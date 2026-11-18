@@ -26,6 +26,8 @@ on_path() { (PATH=$jobpath; command -v "$1") 2> /dev/null; }
 tool() { (PATH=$jobpath; "$PW_ROOT/bin/pitwall" --root "$PW_ROOT" "$@"); }
 gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
+# The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
+mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
 
 probe() {
     say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
@@ -33,8 +35,8 @@ probe() {
     [ -d "$volume" ] || volume=$(dirname "$PW_ROOT")
     [ -d "$volume" ] || volume=/
     say disk_kib "$(df -Pk "$volume" | awk 'NR == 2 { print $4 }')"
-    if [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; then say root mine
-    elif [ -e "$PW_ROOT" ]; then say root other
+    if mine; then say root mine
+    elif [ -e "$PW_ROOT" ] || [ -L "$PW_ROOT" ]; then say root other
     elif [ -w "$(dirname "$PW_ROOT")" ]; then say root "missing writable"
     else say root missing; fi
     if sudo -n true > /dev/null 2>&1; then say sudo yes; else say sudo no; fi
@@ -62,14 +64,14 @@ probe() {
         say linger "$(linger || echo unknown)"
     fi
     # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
-    if [ -O "$PW_ROOT" ] && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+    if mine && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
 }
 
 make_root() {
-    if [ ! -e "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
+    if [ ! -e "$PW_ROOT" ] && [ ! -L "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
         { sudo -n mkdir -p "$PW_ROOT" && sudo -n chown "$user" "$PW_ROOT"; } > /dev/null 2>&1 || fail root_sudo
     fi
-    { [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; } || fail root_owner
+    mine || fail root_owner
     { mkdir -p "$PW_ROOT/bin" "$PW_ROOT/state" && chmod 0700 "$PW_ROOT/state"; } || fail folders
     if [ "$PW_TEST" = 1 ] && [ ! -e "$PW_ROOT/state/settings.json" ]; then
         { mkdir -p "$PW_ROOT/projects" \
@@ -125,6 +127,7 @@ install_linux() {
 }
 
 install() {
+    mine || fail root_owner
     install_programs
     if [ "$os" = macos ]; then install_macos; e=$engine; k=$keeper
     else install_linux; e=$unit_engine; k=$unit_keeper; fi
@@ -140,9 +143,10 @@ install() {
     say step started
 }
 
-token() { tool token new "$PW_NAME" || fail token; }
+token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
 
 remove() {
+    [ -L "$PW_ROOT" ] && fail root_owner
     if [ "$os" = macos ]; then
         launchctl bootout "gui/$uid/$keeper" > /dev/null 2>&1
         sleep "$PW_KEEPER_PAUSE"

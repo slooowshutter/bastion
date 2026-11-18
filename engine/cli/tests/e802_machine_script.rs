@@ -4,15 +4,18 @@
 //! Each test runs the script with `/bin/sh -s`, and again with `/bin/dash -s`
 //! when this Mac has it. Its standard input is the 15 `PW_` lines of 4.2,
 //! written here with plain values (the tool's own `assignments` is card
-//! E801a's), then the script. The shell gets `PATH=<fakes>:/usr/bin:/bin`,
-//! and `PW_PATH` names the fakes too, so a fake `uname` makes this Mac look
-//! like a Mac or like Linux. The fakes are one program, linked under each
+//! E801a's), then the script. The shell gets `PATH=<fakes>` and nothing
+//! else, and `PW_PATH` names the fakes too, so a fake `uname` makes this
+//! Mac look like a Mac or like Linux, and a fake that is missing fails the
+//! test: it never runs the real program. A run on the Mac uses only test
+//! labels, never the stable ones. The fakes are one program, linked under each
 //! name (`FAKE`): it appends `<name> <arguments>` to the file `calls` of
 //! the test, one call a line, and answers from its folder `control`. No
 //! fake runs the real program, and the fake `sudo` never runs its
 //! arguments. `sleep` is a fake too: a wait is counted, never waited.
 //! `HOME` and the root are temp folders under `/tmp`; `id`, `df`, `sed`,
-//! `awk`, `mkdir`, `cp` and `mv` are the real ones.
+//! `awk`, `mkdir`, `cp`, `mv` and the other programs of `REAL` are the real
+//! ones, linked into the fakes folder.
 #![cfg(unix)]
 
 use std::fs;
@@ -246,6 +249,12 @@ const FAKES: [&str; 16] = [
     "curl",
 ];
 
+/// The real programs that the script runs, linked into each fakes folder:
+/// they only read, or write under the temp folders of the test.
+const REAL: [&str; 13] = [
+    "id", "sed", "df", "awk", "dirname", "tr", "head", "grep", "mkdir", "chmod", "rm", "mv", "cp",
+];
+
 /// The folder of the shared programs, in the temp folder of cargo: the fake
 /// `e802-fake`, and `e802-new-pitwalld` and `e802-new-pitwall`, the
 /// programs that a copy stages (they run the fake as `new-<name>`). Each is
@@ -343,6 +352,14 @@ impl World {
         world.uname(system, machine);
         for name in FAKES {
             world.link(&world.fakes.join(name));
+        }
+        for name in REAL {
+            let real = ["/bin", "/usr/bin"]
+                .iter()
+                .map(|folder| Path::new(folder).join(name))
+                .find(|path| path.exists())
+                .unwrap_or_else(|| panic!("{name} is not in /bin or /usr/bin"));
+            std::os::unix::fs::symlink(real, world.fakes.join(name)).expect("a link to a real program");
         }
         world
     }
@@ -513,11 +530,19 @@ impl World {
     /// Runs the script in `mode` with `shell -s`.
     fn run(&self, shell: &'static str, mode: &str, values: &[(&str, &str)]) -> Run {
         let input = format!("{}{SCRIPT}", self.assignments(mode, values));
+        // Every fake that is there is the fake, never a real program.
+        let fake = fs::canonicalize(fake()).expect("the fake");
+        for name in FAKES {
+            let path = self.fakes.join(name);
+            if fs::symlink_metadata(&path).is_ok() {
+                assert_eq!(fs::canonicalize(&path).ok(), Some(fake.clone()), "{name} is not the fake");
+            }
+        }
         let mut child = Command::new(shell)
             .arg("-s")
             .env_clear()
             .env("HOME", &self.home)
-            .env("PATH", format!("{}:/usr/bin:/bin", World::text(&self.fakes)))
+            .env("PATH", &self.fakes)
             .env("E802_CALLS", &self.calls)
             .env("E802_CONTROL", &self.control)
             .env("E802_ROOT", &self.root)
@@ -847,6 +872,51 @@ fn e802_probe_runs_no_program_of_another_user() {
     }
 }
 
+/// A root that is a link (another user can plant one under `/tmp`, and
+/// change it later) is `root other`: the probe runs nothing in it, and the
+/// modes `root`, `install`, `token` and `remove` refuse it. Nothing is
+/// written in the folder that the link names.
+#[test]
+fn e802_root_link_refused() {
+    let looks = [
+        "uname ",
+        "sudo -n true",
+        "tailscale status",
+        "launchctl print gui/",
+        "defaults read ",
+        "systemctl --user show-environment",
+        "loginctl show-user ",
+    ];
+    for shell in shells() {
+        for os in [Os::Mac, Os::Linux] {
+            let world = ready(os, shell, &[]);
+            world.set("linger", "yes\n");
+            let target = world.top.join("target");
+            fs::rename(&world.root, &target).expect("move the root");
+            std::os::unix::fs::symlink(&target, &world.root).expect("a root that is a link");
+            let before = listing(&target, true);
+
+            let run = world.run(shell, "probe", &[]);
+            assert!(run.ok() && run.last() == "end ok", "{}", run.show());
+            assert_eq!(run.value("root"), Some("other"), "{}", run.show());
+            assert_eq!(run.value("engine"), Some("none"), "{}", run.show());
+            for mode in ["root", "install", "token", "remove"] {
+                let run = world.run(shell, mode, &[]);
+                assert_eq!(run.lines, ["fail root_owner"], "{}", run.show());
+                assert_eq!(run.status, Some(1), "{}", run.show());
+                assert_eq!(listing(&target, true), before, "a file changed behind the link: {}", run.show());
+            }
+            let changes: Vec<String> = world
+                .calls()
+                .into_iter()
+                .filter(|call| !call.ends_with(" --version") && !looks.iter().any(|look| call.starts_with(look)))
+                .collect();
+            assert!(changes.is_empty(), "{os:?} under {shell}: more than looks:\n{}", changes.join("\n"));
+            assert!(!world.home.join("Library").exists() && !world.home.join(".config").exists());
+        }
+    }
+}
+
 #[test]
 fn e802_probe_os_and_arch() {
     let cases = [
@@ -959,7 +1029,12 @@ fn e802_test_root_settings() {
             run.show()
         );
         let json: serde_json::Value = serde_json::from_str(&read(&settings)).expect("settings.json is JSON");
-        assert_eq!(json, serde_json::json!({ "projects_folder": format!("{root}/projects") }));
+        assert_eq!(
+            json,
+            serde_json::json!({ "projects_folder": format!("{root}/projects") }),
+            "{}",
+            run.show()
+        );
         assert!(names_in(&world.staged()).is_empty(), "{}", run.show());
         assert!(
             world.calls_of(&["sudo"]).is_empty(),
@@ -1064,16 +1139,18 @@ fn e802_install_macos_test_root() {
     }
 }
 
+/// A root that is not under `/tmp` (`deploy-host.sh --test`, 5.4): the
+/// plists go to `~/Library/LaunchAgents/`, here in the temp `HOME`, with
+/// the test labels.
 #[test]
-fn e802_install_macos_stable() {
+fn e802_install_macos_launch_agents() {
     for shell in shells() {
-        let stable = [("PW_SUFFIX", ""), ("PW_TEST", "0"), ("PW_IN_ROOT", "0")];
-        let world = ready(Os::Mac, shell, &stable);
-        let run = world.run(shell, "install", &stable);
+        let world = ready(Os::Mac, shell, &[]);
+        let run = world.run(shell, "install", &[("PW_IN_ROOT", "0")]);
         assert_eq!(run.lines, INSTALLED, "{}", run.show());
         let agents = world.home.join("Library/LaunchAgents");
-        assert_eq!(read(&agents.join("dev.pitwall.engine.plist")), ENGINE_PLIST, "{}", run.show());
-        assert_eq!(read(&agents.join("dev.pitwall.keeper.plist")), KEEPER_PLIST, "{}", run.show());
+        assert_eq!(read(&agents.join(format!("{ENGINE}.plist"))), ENGINE_PLIST, "{}", run.show());
+        assert_eq!(read(&agents.join(format!("{KEEPER}.plist"))), KEEPER_PLIST, "{}", run.show());
         assert!(!world.root.join("state/services").exists(), "{}", run.show());
         let agents = World::text(&agents);
         let uid = world.uid;
@@ -1085,9 +1162,9 @@ fn e802_install_macos_stable() {
         assert_eq!(
             launchctl,
             [
-                format!("launchctl bootout gui/{uid}/dev.pitwall.engine"),
-                format!("launchctl bootstrap gui/{uid} {agents}/dev.pitwall.keeper.plist"),
-                format!("launchctl bootstrap gui/{uid} {agents}/dev.pitwall.engine.plist"),
+                format!("launchctl bootout gui/{uid}/{ENGINE}"),
+                format!("launchctl bootstrap gui/{uid} {agents}/{KEEPER}.plist"),
+                format!("launchctl bootstrap gui/{uid} {agents}/{ENGINE}.plist"),
             ],
             "{}",
             run.show()
@@ -1109,7 +1186,9 @@ fn e802_install_linux_units() {
         assert_eq!(read(&units.join(UNIT_KEEPER)), KEEPER_UNIT, "{}", run.show());
         assert_eq!(
             read(&world.control.join("units-at-reload")),
-            format!("{UNIT_ENGINE}\n{UNIT_KEEPER}\n")
+            format!("{UNIT_ENGINE}\n{UNIT_KEEPER}\n"),
+            "{}",
+            run.show()
         );
         let user = &world.user;
         assert_eq!(
@@ -1182,10 +1261,11 @@ fn e802_service_json() {
                 run.show()
             );
             let json: serde_json::Value = serde_json::from_str(&text).expect("service.json is JSON");
-            assert_eq!(json, serde_json::json!({ "engine": engine, "keeper": keeper }));
+            assert_eq!(json, serde_json::json!({ "engine": engine, "keeper": keeper }), "{}", run.show());
             // As `doctor` reads it (card E810): a label of 5.3 is `[A-Za-z0-9.-]`.
             for name in [engine, keeper] {
-                assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'), "{name}");
+                let label = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+                assert!(label, "{name}: {}", run.show());
             }
         }
     }
@@ -1445,25 +1525,28 @@ fn e802_token_name_is_one_argument() {
         world.make_root(shell, &[]);
         world.old_install();
         let pwned = World::text(&world.top.join("pwned"));
-        let name = format!("Marc's \"Mac\" $(touch {pwned}) `touch {pwned}` ; * \\ $HOME");
-        let run = world.run(shell, "token", &[("PW_NAME", &name)]);
-        assert_eq!(
-            run.lines,
-            [
-                "device d-e802",
-                "token 0000000000000000000000000000000000000000000000000000000000000000",
-                "end ok"
-            ],
-            "{}",
-            run.show()
-        );
-        assert_eq!(
-            read(&world.control.join("token-args")),
-            format!("--root\n{}\ntoken\nnew\n{name}\n", world.root_text()),
-            "{}",
-            run.show()
-        );
-        assert!(!world.top.join("pwned").exists(), "the name ran as a command: {}", run.show());
+        let quoted = format!("Marc's \"Mac\" $(touch {pwned}) `touch {pwned}` ; * \\ $HOME");
+        // A name that starts with `-` comes after `--`: never an option of pitwall.
+        for name in [quoted.as_str(), "--help", "-x", "--"] {
+            let run = world.run(shell, "token", &[("PW_NAME", name)]);
+            assert_eq!(
+                run.lines,
+                [
+                    "device d-e802",
+                    "token 0000000000000000000000000000000000000000000000000000000000000000",
+                    "end ok"
+                ],
+                "{}",
+                run.show()
+            );
+            assert_eq!(
+                read(&world.control.join("token-args")),
+                format!("--root\n{}\ntoken\nnew\n--\n{name}\n", world.root_text()),
+                "{}",
+                run.show()
+            );
+            assert!(!world.top.join("pwned").exists(), "the name ran as a command: {}", run.show());
+        }
 
         world.flag("token-fails");
         let run = world.run(shell, "token", &[("PW_NAME", "build-box")]);
