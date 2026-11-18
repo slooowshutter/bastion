@@ -12,40 +12,54 @@ import Testing
 /// Keeps a stray stop away from the test runner's own main loop: a run of
 /// the main loop, opened at the runner's level, that opens again whenever a
 /// stop ends it. The tests' jobs run inside it; the runner still ends the
-/// process with its status when the tests are done.
+/// process with its status when the tests are done (from inside the kept
+/// run: it never needs the runner's loop to return).
 ///
 /// Only under Swift Testing's runner: XCTest's runs no main loop of its own,
 /// and its waits would never get their test back.
 @MainActor
 func keepTheMainLoop() {
-    guard Test.current != nil, !keeping else { return }
-    keeping = true
+    guard Test.current != nil, observers.isEmpty else { return }
     // The tests run inside each other's runs of the loop (a wait for a
     // process, a spin), so the runner's own loop may come back only much
-    // later: the keeper opens at its first pass there, before a stop can.
-    let watcher = CFRunLoopObserverCreateWithHandler(
-        nil, CFRunLoopActivity.beforeTimers.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, Int.min
-    ) { watcher, _ in
-        guard atTheRunnersLevel() else { return }
-        CFRunLoopObserverInvalidate(watcher)
-        // One line in the run's output: a run that still ends early shows
-        // whether the keeper was there.
-        FileHandle.standardError.write(Data("LeadMainLoop: the main loop is kept from here on\n".utf8))
-        // ponytail: never returns; the runner's `exit` ends the process from inside it.
-        while true {
-            if CFRunLoopRunInMode(.defaultMode, 1e10, false) == .finished { usleep(1_000) }
+    // later. Two ways in: at its first pass (before timers, before it
+    // sleeps), and, if a stop reaches it first, as that stop ends it
+    // (E901's and A924's gates: a run went 106 seconds with no pass at the
+    // runner's level, then ended).
+    let pass = CFRunLoopActivity.beforeTimers.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+    observers = [(pass, 1), (CFRunLoopActivity.exit.rawValue, 0)].map { activities, runs in
+        CFRunLoopObserverCreateWithHandler(nil, activities, true, Int.min) { _, _ in
+            MainActor.assumeIsolated {
+                guard !observers.isEmpty, atTheRunnersLevel(runsAbove: runs) else { return }
+                keep()
+            }
         }
     }
-    CFRunLoopAddObserver(CFRunLoopGetMain(), watcher, .defaultMode)
+    for observer in observers { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .defaultMode) }
 }
 
 @MainActor
-private var keeping = false
+private var observers: [CFRunLoopObserver] = []
 
-/// True when the run of the main loop under this call is the runner's own,
-/// with no run of a test's between them. (Inside a test, the frames under
-/// its job are not on the stack: the walk follows the test's async calls.)
-private func atTheRunnersLevel() -> Bool {
+/// The kept run. Never returns: the runner's `exit` ends the process from
+/// inside it.
+@MainActor
+private func keep() {
+    for observer in observers { CFRunLoopObserverInvalidate(observer) }
+    // One line in the run's output: a run that still ends early shows
+    // whether the keeper was there.
+    FileHandle.standardError.write(Data("LeadMainLoop: the main loop is kept from here on\n".utf8))
+    while true {
+        if CFRunLoopRunInMode(.defaultMode, 1e10, false) == .finished { usleep(1_000) }
+    }
+}
+
+/// True when this call comes from the runner's own run of the main loop,
+/// with no run of a test's between them: `runsAbove` runs of the loop are
+/// on the stack (1 while the runner's run goes on, 0 as it ends). Inside a
+/// test, the frames under its job are not on the stack (the walk follows
+/// the test's async calls), so the runner's frame is not found there.
+private func atTheRunnersLevel(runsAbove: Int) -> Bool {
     var drain = false
     var runs = 0
     for address in Thread.callStackReturnAddresses {
@@ -57,5 +71,5 @@ private func atTheRunnersLevel() -> Bool {
         default: break
         }
     }
-    return drain && runs == 1
+    return drain && runs == runsAbove
 }

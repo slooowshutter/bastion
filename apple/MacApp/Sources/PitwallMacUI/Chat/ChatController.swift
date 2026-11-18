@@ -148,9 +148,16 @@ public final class ChatController {
     /// chat in front takes.
     var pane: ChatPaneView { frontSlot?.pane ?? spares.last ?? idlePane }
     var overlay: SheetOverlay?
-    private var keyMonitor: Any?
-    private var mouseMonitor: Any?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var mouseMonitor: Any?
     private var keyObserver: (any NSObjectProtocol)?
+
+    // The lead, A924: the monitors go with the controller (the tests make
+    // hundreds of controllers; a monitor left behind is called for every
+    // key and click after).
+    deinit {
+        for monitor in [keyMonitor, mouseMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
+    }
 
     public init(shell: any ChatHost, defaults: UserDefaults?) {
         self.shell = shell

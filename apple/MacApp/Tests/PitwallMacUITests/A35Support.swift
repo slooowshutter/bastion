@@ -228,10 +228,13 @@ private struct A35Transport: Transport {
 
 @MainActor
 func a35Until(_ what: String, _ done: @MainActor () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(10)
+    // The lead (18 Nov): 30 seconds, not 10. The whole suite runs to its
+    // end since A920, and under its load a wait of 10 ran out now and then
+    // (a713a_, a713_); a wait that holds is as quick as before.
+    let deadline = ContinuousClock.now + .seconds(30)
     while !(await done()) {
         guard ContinuousClock.now < deadline else {
-            Issue.record("not in 10 seconds: \(what)")
+            Issue.record("not in 30 seconds: \(what)")
             throw CancellationError()
         }
         try await Task.sleep(for: .milliseconds(5))
