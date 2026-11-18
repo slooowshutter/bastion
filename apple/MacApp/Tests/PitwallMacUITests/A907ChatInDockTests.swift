@@ -122,24 +122,26 @@ private let review = Fixture.chatIDs[1]
     #expect(pane.superview === (try dock.tab(tieRule)))
     #expect(pane.window === scene.window)
 
-    // "Review before merge" came in front where it was: its title and where to click.
+    // "Review before merge" came in front where it was. Card A924 (the
+    // lead changed these lines): it shows itself, in a pane of its own, with
+    // no "Click to show this chat here".
     let other = try dock.tab(review)
     #expect(other.window === scene.window)
-    #expect(other.pane == nil)
-    #expect(text(other, DockChatView.titleID(review)) == "Review before merge")
-    #expect(text(other, DockChatView.hintID(review)) == "Click to show this chat here")
-    #expect(isShown(other, DockChatView.hintID(review)))
+    let otherPane = try #require(other.pane)
+    #expect(otherPane !== pane)
+    #expect(shownText(otherPane).contains("Review the tie-break change before I merge it."))
+    #expect(!isShown(other, DockChatView.hintID(review)))
     #expect(!isShown(try dock.tab(tieRule), DockChatView.hintID(tieRule)))
     try scene.png().write(to: shotsDir.appendingPathComponent("a907-two-chats-graphite.png"))
 
-    // A click on it moves the pane there, and the controller shows that chat.
+    // A click on it makes it the chat in front; each pane stays in its tab.
     let middle = other.convert(CGPoint(x: other.bounds.midX, y: other.bounds.midY), to: scene.dock)
     try pointer.click(at: middle, in: scene.dock)
     scene.root.layoutSubtreeIfNeeded()
     #expect(dock.chat.shown?.chatID == review)
-    #expect(dock.pane === pane)
-    #expect(pane.superview === other)
-    #expect(isShown(try dock.tab(tieRule), DockChatView.hintID(tieRule)))
+    #expect(dock.pane === otherPane && otherPane.superview === other)
+    #expect(pane.superview === (try dock.tab(tieRule)))
+    #expect(!isShown(try dock.tab(tieRule), DockChatView.hintID(tieRule)))
     #expect(text(try dock.tab(tieRule), DockChatView.titleID(tieRule)) == "Tie-break rule")
 }
 
