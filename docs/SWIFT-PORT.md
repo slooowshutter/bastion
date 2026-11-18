@@ -1,6 +1,6 @@
 # Moving the testing UI into the Mac app
 
-Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status on 18 Nov: cards A901 to A921 merged. The dock window is the app's only window and wears one set of values, the web's: design 15 ("Focus"), its window, its tests and its values are gone (A920, A921). Every panel but Search is the real view in the web's look; every daily path is proven on a real engine (A917). The whole MacApp suite runs to its end since A920 (before, it stopped at about 85 seconds with status 0). Next: the command bar, the status bar, the other pages of Settings, the onboarding (step 3), Search (needs the protocol, while part 8 changes it). Section 6 lists what still needs the owner.
+Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status on 18 Nov: cards A901 to A923 and E901 merged. The dock window is the app's only window and wears one set of values, the web's: design 15 ("Focus"), its window, its tests and its values are gone (A920, A921). Every panel is the real view in the web's look, Search included (E901 in the engine, `CONTRACTS-9.md`; A923 the tab), and the command bar opens with ⌘P (A922). Every daily path is proven on a real engine (A917). The whole MacApp suite runs to its end since A920 (before, it stopped at about 85 seconds with status 0). Next: the status bar, the other pages of Settings, the onboarding (step 3). Section 6 lists what still needs the owner.
 
 The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is found. The Mac app (`apple/MacApp`, AppKit) still wears design 15, "Focus": a rail, drawers and a peek window. This plan moves the chosen look, Graphite Dock (v11), and everything around it into the Mac app, and then retires Focus.
 
@@ -21,7 +21,7 @@ The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is fo
 | Editor | Panel `file` | `Code/` | Yes |
 | `.env` view | `variants/v11-env.tsx`, `shared/env-file.ts` | None | The file only |
 | Files | Panel `files` | `FilesDrawerView` | Yes |
-| Search | Panel `search` | None | Not built: a new command (18 Nov, part 8's lead: take `Command` 98+ and `CommandResult` 65+, add at the end of the oneofs, a row in the version table of CONTRACTS-7.md 2.4 and `version.rs`, `is_stored`/`beside` in `engine.rs`, regenerate `pitwall.pb.swift`, pull main right before the PR) |
+| Search | Panel `search` | The Search tab (A923) | `search_files` (E901, `CONTRACTS-9.md`). How it added its command (18 Nov, part 8's lead: take `Command` 98+ and `CommandResult` 65+, add at the end of the oneofs, a row in the version table of CONTRACTS-7.md 2.4 and `version.rs`, `is_stored`/`beside` in `engine.rs`, regenerate `pitwall.pb.swift`, pull main right before the PR) |
 | Checks | Panel `checks` | `ChecksDrawerView` | Yes |
 | Dashboard | `dashboard/pages/`: overview, needs you, agents, usage, machines, tools, habits, memory, building | `UsageSheet` only | Usage yes. Habits (TODO 15), memory (TODO 32) and others not built |
 | Data area | `data-area/pages/`: 18 pages (SQL, Redis, queues, buckets, vectors, documents, warehouse) | None | Not built (TODO 12) |
