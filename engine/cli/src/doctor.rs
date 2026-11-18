@@ -462,12 +462,19 @@ impl Default for ServicePrograms {
 /// is not a label of 5.3 (`[A-Za-z0-9.-]`, no other character), fails with
 /// its cause. The detail names each job or unit and what was found.
 pub async fn check_service(paths: &Paths, programs: &ServicePrograms) -> Check {
-    let text = match std::fs::read_to_string(paths.service_file()) {
-        Ok(text) => text,
+    let file = paths.service_file();
+    // A FIFO or a folder must not make doctor wait: only a plain file is read.
+    match tokio::fs::metadata(&file).await {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return failed("service", format!("{} is not a file", file.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return check("service", true, "no service".to_string());
         }
-        Err(error) => return failed("service", format!("{} cannot be read: {error}", paths.service_file().display())),
+        Err(error) => return failed("service", format!("{} cannot be read: {error}", file.display())),
+    }
+    let text = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => text,
+        Err(error) => return failed("service", format!("{} cannot be read: {error}", file.display())),
     };
     let (engine, keeper) = match service_names(&text) {
         Ok(names) => names,
@@ -488,8 +495,10 @@ pub async fn check_service(paths: &Paths, programs: &ServicePrograms) -> Check {
     check("service", ok, found.join(", "))
 }
 
-/// The labels or units of `state/service.json`, each made of `[A-Za-z0-9.-]`
-/// only (a unit ends in `.service`, a character the same set allows).
+/// The labels or units of `state/service.json`, each in the form of 5.3 for
+/// its role: Mac `dev.pitwall.<role>` and Linux `pitwall-<role>.service`,
+/// each with an optional suffix of 1 to 16 characters of `[a-z0-9]` (joined
+/// by `.` on a Mac, by `-` on Linux). The engine and the Keeper differ.
 fn service_names(text: &str) -> Result<(String, String), String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("does not parse: {error}"))?;
     let mut names = Vec::new();
@@ -498,15 +507,41 @@ fn service_names(text: &str) -> Result<(String, String), String> {
             .get(key)
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| format!("has no text \"{key}\""))?;
-        let plain = !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-        if !plain {
-            return Err(format!("\"{key}\" is not a label ([A-Za-z0-9.-]): {name:?}"));
+        if !is_label(name, key, cfg!(target_os = "macos")) {
+            return Err(format!("\"{key}\" is not the label of 5.3 for the {key}"));
         }
         names.push(name.to_string());
     }
     let keeper = names.pop().unwrap_or_default();
     let engine = names.pop().unwrap_or_default();
     Ok((engine, keeper))
+}
+
+fn is_label(name: &str, role: &str, mac: bool) -> bool {
+    let (base, joint, tail) = if mac {
+        (format!("dev.pitwall.{role}"), '.', "")
+    } else {
+        (format!("pitwall-{role}"), '-', ".service")
+    };
+    let Some(rest) = name.strip_suffix(tail).and_then(|n| n.strip_prefix(base.as_str())) else {
+        return false;
+    };
+    match rest.strip_prefix(joint) {
+        None => rest.is_empty(),
+        Some(suffix) => (1..=16).contains(&suffix.len()) && suffix.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+    }
+}
+
+/// What a program that exited with a status other than `known` said.
+fn said_status(done: &pitwall_work::tools::ToolRun, known: &[i32]) -> String {
+    match done.status {
+        Some(code) if known.contains(&code) => "is not there".to_string(),
+        other => {
+            let last = done.stderr.lines().last().unwrap_or_default().trim();
+            let code = other.map_or("a signal".to_string(), |c| c.to_string());
+            format!("failed with status {code}: {last:?}")
+        }
+    }
 }
 
 /// Asks the OS whether one job or unit is there. The text says what was found.
@@ -521,7 +556,7 @@ async fn job_alive(programs: &ServicePrograms, name: &str) -> (bool, String) {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match pitwall_work::tools::run(program, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
         Ok(done) if done.success() => (true, if cfg!(target_os = "macos") { "loaded" } else { "active" }.to_string()),
-        Ok(_) => (false, "is not there".to_string()),
+        Ok(done) => (false, said_status(&done, if cfg!(target_os = "macos") { &[113] } else { &[3, 4] })),
         Err(error) => (false, format!("could not be asked: {}", error.message)),
     }
 }
@@ -533,7 +568,7 @@ async fn linger_on(programs: &ServicePrograms) -> (bool, String) {
     match pitwall_work::tools::run(&programs.loginctl, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
         Ok(done) if done.success() && done.stdout.trim() == "yes" => (true, "yes".to_string()),
         Ok(done) if done.success() => (false, format!("is {:?}, not yes", done.stdout.trim())),
-        Ok(_) => (false, "could not be read".to_string()),
+        Ok(done) => (false, said_status(&done, &[])),
         Err(error) => (false, format!("could not be asked: {}", error.message)),
     }
 }
@@ -545,45 +580,58 @@ async fn linger_on(programs: &ServicePrograms) -> (bool, String) {
 /// `state/moves/` with no row. No `state/moves/` passes with nothing to
 /// count. Nothing is ever removed.
 pub fn check_moves(paths: &Paths) -> Check {
+    let unread = |error: std::io::Error| failed("moves", format!("{} cannot be read: {error}", paths.moves().display()));
     let entries = match std::fs::read_dir(paths.moves()) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return check("moves", true, "0 old-copy, 0 kept-shared".to_string());
         }
-        Err(error) => return failed("moves", format!("{} cannot be read: {error}", paths.moves().display())),
+        Err(error) => return unread(error),
     };
     let mut folders = Vec::new();
     for entry in entries {
-        match entry {
-            Ok(entry) if entry.path().is_dir() => folders.push(entry.file_name().to_string_lossy().into_owned()),
+        // `file_type` comes from the listing: no stat that could fail unseen.
+        match entry.and_then(|entry| Ok((entry.file_type()?, entry.file_name()))) {
+            Ok((kind, name)) if kind.is_dir() => folders.push(name.to_string_lossy().into_owned()),
             Ok(_) => {}
-            Err(error) => return failed("moves", format!("{} cannot be read: {error}", paths.moves().display())),
+            Err(error) => return unread(error),
         }
+    }
+    if folders.is_empty() {
+        return check("moves", true, "0 old-copy, 0 kept-shared".to_string());
     }
     folders.sort();
     let rows = match pitwall_store::Store::open_read_only(&paths.store()).and_then(|store| store.moves()) {
         Ok(rows) => rows,
-        Err(error) if folders.is_empty() => {
-            tracing::debug!("moves: no folder, and the store did not open: {error}");
-            Vec::new()
-        }
         Err(error) => return failed("moves", format!("the rows of move cannot be read: {error}")),
     };
-    let orphans: Vec<&str> = folders
+    let orphans: Vec<String> = folders
         .iter()
         .filter(|name| !rows.iter().any(|row| &row.move_id == *name))
-        .map(String::as_str)
+        .map(|name| format!("{name:?}"))
         .collect();
     if !orphans.is_empty() {
-        return failed("moves", format!("no move row for: {}", orphans.join(", ")));
+        let more = orphans.len().saturating_sub(MOVES_NAMED);
+        let shown = orphans[..orphans.len() - more].join(", ");
+        let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+        return failed("moves", format!("no move row for: {shown}{tail}"));
     }
-    let count = |inner: &str| folders.iter().filter(|name| paths.move_folder(name).join(inner).is_dir()).count();
-    check(
-        "moves",
-        true,
-        format!("{} old-copy, {} kept-shared", count("old-copy"), count("kept-shared")),
-    )
+    let mut counts = [0, 0];
+    for name in &folders {
+        for (count, inner) in counts.iter_mut().zip(["old-copy", "kept-shared"]) {
+            match std::fs::metadata(paths.move_folder(name).join(inner)) {
+                Ok(meta) if meta.is_dir() => *count += 1,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return failed("moves", format!("{name:?}/{inner} cannot be read: {error}")),
+            }
+        }
+    }
+    check("moves", true, format!("{} old-copy, {} kept-shared", counts[0], counts[1]))
 }
+
+/// How many folders with no row the check `moves` names before "and n more".
+const MOVES_NAMED: usize = 5;
 
 /// Card E810. True when the first line of `git --version` (`git version
 /// 2.39.5 (Apple Git-154)`) names `GIT_MIN_VERSION` or later (CONTRACTS-8.md
@@ -602,8 +650,8 @@ fn git_version(line: &str) -> Option<(u32, u32)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-/// `git` and `gh` are in the PATH of this command, and git is 2.31 or
-/// later (the engine uses `rev-parse --path-format`).
+/// `git` and `gh` are in the PATH of this command, and git is `GIT_MIN_VERSION`
+/// or later (the engine uses `rev-parse --path-format`).
 // ponytail: the PATH of this command, not the one of the engine. Under
 // launchd the two can differ: the deploy script writes the PATH of the job.
 async fn tools() -> Check {
@@ -793,18 +841,34 @@ mod tests {
     }
 
     #[test]
-    fn e810_service_names_ignore_an_extra_key_and_refuse_a_slash() {
-        let ok = service_names(r#"{"engine": "a.b", "keeper": "c-d", "more": 1}"#);
-        assert_eq!(ok, Ok(("a.b".to_string(), "c-d".to_string())));
-        for bad in [
-            r#"{"engine": "a/b", "keeper": "c"}"#,
-            r#"{"engine": "-x", "keeper": "c"}"#,
-            r#"{"engine": "", "keeper": "c"}"#,
-            r#"{"engine": "a", "keeper": 3}"#,
-            r#"{"engine": "a"}"#,
-        ] {
-            assert!(service_names(bad).is_err(), "{bad}");
-        }
+    fn e810_labels_follow_5_3_for_each_role() {
+        assert!(is_label("dev.pitwall.engine", "engine", true));
+        assert!(is_label("dev.pitwall.keeper.p8", "keeper", true));
+        assert!(!is_label("dev.pitwall.keeper", "engine", true), "the roles differ");
+        assert!(!is_label("com.apple.Finder", "engine", true));
+        assert!(!is_label("dev.pitwall.engine.a/b", "engine", true));
+        assert!(!is_label(&format!("dev.pitwall.engine.{}", "a".repeat(17)), "engine", true));
+        assert!(is_label("pitwall-engine.service", "engine", false));
+        assert!(is_label("pitwall-keeper-p8.service", "keeper", false));
+        assert!(!is_label("default.target", "engine", false), "not a unit of Pitwall");
+        assert!(!is_label("pitwall-engine", "engine", false), "no .service");
+        assert!(!is_label("pitwall-engine.service", "keeper", false), "the roles differ");
+        assert!(!is_label("pitwall-engine-.service", "engine", false));
+    }
+
+    #[test]
+    fn e810_service_names_refuse_one_name_for_both_roles_and_extra_text() {
+        let (engine, keeper) = if cfg!(target_os = "macos") {
+            ("dev.pitwall.engine", "dev.pitwall.keeper")
+        } else {
+            ("pitwall-engine.service", "pitwall-keeper.service")
+        };
+        let ok = service_names(&format!(r#"{{"engine": "{engine}", "keeper": "{keeper}", "more": 1}}"#));
+        assert_eq!(ok, Ok((engine.to_string(), keeper.to_string())));
+        let same = service_names(&format!(r#"{{"engine": "{keeper}", "keeper": "{keeper}"}}"#));
+        assert!(same.is_err());
+        assert!(service_names(r#"{"engine": "a"}"#).is_err());
+        assert!(service_names(r#"{"engine": 3, "keeper": "a"}"#).is_err());
     }
 
     #[test]
@@ -939,5 +1003,17 @@ mod tests {
         std::fs::write(paths.state(), b"not a folder").expect("state");
         let found = check_host_key(&paths);
         assert!(!found.ok, "a path that cannot be read is not missing: {}", found.detail);
+    }
+
+    #[test]
+    fn e810_moves_unsearchable_folder_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, paths) = e810_root();
+        std::fs::create_dir_all(paths.move_folder("orphan")).expect("folder");
+        std::fs::set_permissions(paths.moves(), std::fs::Permissions::from_mode(0o600)).expect("mode");
+        let result = check_moves(&paths);
+        std::fs::set_permissions(paths.moves(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+        // As root nothing is refused; the store is missing then, which fails too.
+        assert!(!result.ok, "{result:?}");
     }
 }
