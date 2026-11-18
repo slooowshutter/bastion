@@ -34,7 +34,9 @@ use crate::moves::tree_bytes;
 /// The texts of 7.3 that a client reads. The refusals of an archive keep
 /// their own texts (CONTRACTS-6.md 7.2, `archivable`).
 pub const QUEUED: &str = "a chat of this workspace has prompts in its queue: send or cancel them first";
-/// Followed by the GB (`bytes / 10^9`, rounded up) and ` GB free to make the package`.
+/// Followed by the GB that the host needs free (`(bytes +
+/// MOVE_DISK_SPARE_BYTES) / 10^9`, rounded up) and ` GB free to make the
+/// package`.
 pub const DISK: &str = "this host needs ";
 pub const NOT_SHARED: &str = "not a shared folder of this project";
 pub const BAD_TARGET: &str = "the target host ID is not valid";
@@ -257,12 +259,13 @@ impl Engine {
 
     /// `move_out_prepare` (7.3). Refused before any change, in this order:
     /// the refusals of an archive (`archivable`); a chat with a queued prompt
-    /// (`QUEUED`); `target_host_id` not a valid ID, or the host ID of this
-    /// engine (`INVALID_ARGUMENT` `BAD_TARGET`); an entry of
-    /// `include_shared` that is not a shared folder of the project
-    /// (`INVALID_ARGUMENT` `NOT_SHARED`); less free space on the volume of
-    /// the root than the `bytes` of a preview made now plus
-    /// `MOVE_DISK_SPARE_BYTES` (`FAILED_PRECONDITION` `DISK` …). A workspace
+    /// (`QUEUED`); less free space on the volume of the root than the
+    /// `bytes` of a preview made now plus `MOVE_DISK_SPARE_BYTES`
+    /// (`FAILED_PRECONDITION` `DISK` …); an entry of `include_shared` that is
+    /// not a shared folder of the project (`INVALID_ARGUMENT` `NOT_SHARED`);
+    /// `target_host_id` not a valid ID, or the host ID of this engine
+    /// (`INVALID_ARGUMENT` `BAD_TARGET`). Right before step 1 the workspace
+    /// and the queues are read again: the measure takes time. A workspace
     /// in `MOVING` whose move is prepared (its `move` row has a manifest)
     /// answers that manifest again, and nothing changes.
     ///
@@ -282,10 +285,7 @@ impl Engine {
     ///
     /// The intent stays open: `move_out_finish` or `move_cancel` closes it
     /// (card E806c). The workspace is published at each change of state.
-    ///
-    /// The refusals run in the order of CONTRACTS-8.md 7.3, which wins over
-    /// the list above: the archive's, `QUEUED`, `DISK`, `NOT_SHARED`, then
-    /// `BAD_TARGET`. `moved_to_host_id` is set at step 1 (7.3 step 1).
+    /// `moved_to_host_id` is set at step 1 (7.3 step 1).
     pub(crate) async fn move_out_prepare(&self, ask: pb::MoveOutPrepare) -> Result<pb::MoveManifest, EngineError> {
         let line = self.archive_line(&ask.workspace_id);
         let _one = line.lock().await;
@@ -317,15 +317,38 @@ impl Engine {
         if !is_valid_id(&ask.target_host_id) || ask.target_host_id == self.registry().host_id() {
             return Err(EngineError::invalid(BAD_TARGET));
         }
-        // An open row of a way back that stopped half way: it would hold
-        // the index `move_open`.
+        // An open row or intent of a prepare or a way back that stopped half
+        // way: the row would hold the index `move_open`, and a second
+        // intent would stand beside the one of this move.
         if let Some(stale) = self.store(|s| s.open_move_of(&id, MoveSide::Out))? {
             tracing::warn!(move_id = %stale.move_id, workspace = %id, "an open move of a READY workspace is cancelled first");
             self.back_in_line(&stale.move_id, &id).await?;
         }
+        for stale in self.move_out_intents(&id)? {
+            tracing::warn!(intent = %stale.intent_id, workspace = %id, "an open intent move_out of a READY workspace is closed first");
+            self.store(|s| s.close_intent(&stale.intent_id, now_ms()))?;
+        }
+        // Again, right before step 1: a prompt queued or a change written
+        // while the measure ran (`send_prompt` takes no line of a move;
+        // from `MOVING` on it is refused, 7.12).
+        let workspace = self.workspace(&id)?;
+        self.not_archived(&workspace)?;
+        if workspace.state != WorkspaceState::Ready as i32 {
+            return Err(failed(ErrorCode::FailedPrecondition, "this workspace is not ready"));
+        }
+        if !self.queued_chats_of(&id).is_empty() {
+            return Err(failed(ErrorCode::FailedPrecondition, QUEUED));
+        }
         let move_id = new_id();
-        let intent = self.store(|s| s.open_intent(MOVE_OUT, &id, now_ms()))?;
-        match self.prepare_steps(workspace, &project, &ask, &intent, &move_id).await {
+        let steps = async {
+            let intent = self.store(|s| {
+                let intent = s.open_intent(MOVE_OUT, &id, now_ms())?;
+                s.set_intent_step(&intent, 1)?;
+                Ok(intent)
+            })?;
+            self.prepare_steps(workspace, &project, &ask, &intent, &move_id).await
+        };
+        match steps.await {
             Ok(manifest) => Ok(manifest),
             Err(error) => {
                 if let Err(back) = self.back_in_line(&move_id, &id).await {
@@ -356,8 +379,8 @@ impl Engine {
             .map_err(|error| EngineError::internal("the manifest of a move", error))
     }
 
-    /// Steps 1 to 5 of a prepare. An error leaves the rest to the caller,
-    /// which goes back to `READY`.
+    /// Steps 1 to 5 of a prepare, with the intent at step 1. An error leaves
+    /// the rest to the caller, which goes back to `READY`.
     async fn prepare_steps(
         &self,
         mut workspace: pb::Workspace,
@@ -369,7 +392,7 @@ impl Engine {
         let id = workspace.workspace_id.clone();
         let step = |n: u32| self.store(|s| s.set_intent_step(intent, n));
 
-        step(1)?;
+        // Step 1 is in the intent already.
         self.crash_point("move_out:1").await;
         let row = MoveRow {
             move_id: move_id.to_string(),
@@ -431,10 +454,12 @@ impl Engine {
         };
         let manifest = move_package::make_package(self, &request).await?;
 
+        // The manifest before the step: a start at step 4 goes back to
+        // `READY`, while a step 5 with no manifest could not go on.
         let encoded = manifest.encode_to_vec();
         self.store(|s| {
-            s.set_intent_step(intent, 5)?;
-            s.set_move_manifest(move_id, &encoded)
+            s.set_move_manifest(move_id, &encoded)?;
+            s.set_intent_step(intent, 5)
         })?;
         self.crash_point("move_out:5").await;
         Ok(manifest)
@@ -482,22 +507,23 @@ impl Engine {
         let finished = self
             .store(|s| s.move_row(move_id))?
             .is_some_and(|row| row.state == MoveRowState::Finished);
-        let intents: Vec<_> = self
-            .store(|s| s.open_intents())?
-            .into_iter()
-            .filter(|intent| intent.kind == MOVE_OUT && intent.subject_id == workspace_id)
-            .collect();
+        let intents = self.move_out_intents(workspace_id)?;
         if finished || intents.iter().any(|intent| intent.step >= 6) {
             return Err(failed(ErrorCode::FailedPrecondition, FINISHED));
         }
         let folder = self.paths().move_folder(move_id);
-        tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
+        // A folder that cannot be removed does not hold the workspace in
+        // `MOVING`: the rest goes on, and the error is the answer.
+        let removed = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         })
         .await
-        .map_err(|error| EngineError::internal("remove the package of a move", error))?
-        .map_err(|error| EngineError::internal("remove the package of a move", error))?;
+        .map_err(|error| EngineError::internal("remove the package of a move", error))
+        .and_then(|removed| removed.map_err(|error| EngineError::internal("remove the package of a move", error)));
+        if let Err(error) = &removed {
+            tracing::error!(%error, %move_id, "the package of a move that went back to READY stays on the disk");
+        }
         let mut workspace = self.store(|s| s.workspace(workspace_id))?;
         if let Some(workspace) = workspace.as_mut()
             && workspace.state == WorkspaceState::Moving as i32
@@ -518,7 +544,17 @@ impl Engine {
         }
         let workspace = workspace.ok_or_else(|| EngineError::not_found(format!("no workspace {workspace_id}")))?;
         self.publish_workspace(&workspace);
+        removed?;
         Ok(workspace)
+    }
+
+    /// The open intents `move_out` of a workspace.
+    fn move_out_intents(&self, workspace_id: &str) -> Result<Vec<pitwall_store::IntentRow>, EngineError> {
+        Ok(self
+            .store(|s| s.open_intents())?
+            .into_iter()
+            .filter(|intent| intent.kind == MOVE_OUT && intent.subject_id == workspace_id)
+            .collect())
     }
 
     /// What the package of a workspace would hold now, without shared
@@ -553,16 +589,18 @@ impl Engine {
     }
 
     /// The bytes of the untracked files above `CHECKPOINT_FILE_MAX_BYTES`
-    /// (the lost kind `TOO_LARGE`): at most what `measure` counts, read from
-    /// the metadata only.
+    /// (the lost kind `TOO_LARGE`) outside the folders that a build makes
+    /// again: at most what `measure` counts, read from the metadata only.
     async fn too_large_bytes(&self, workspace: &pb::Workspace, project: &ProjectRow) -> Result<u64, EngineError> {
         let folder = self.worktree_folder(&workspace.workspace_id)?;
         let (tools, env) = (self.tools()?, self.project_env(project)?);
         let status = git_fed(tools, &folder, &env, &UNTRACKED_STATUS, b"").await?;
+        let settings = project.settings.clone();
         tokio::task::spawn_blocking(move || {
             status
                 .split(|byte| *byte == 0)
                 .filter_map(|record| record.strip_prefix(b"? "))
+                .filter(|raw| !rebuilt(&String::from_utf8_lossy(raw), &settings))
                 .filter_map(|raw| std::fs::symlink_metadata(folder.join(OsStr::from_bytes(raw))).ok())
                 .filter(|meta| meta.is_file() && meta.len() > CHECKPOINT_FILE_MAX_BYTES)
                 .map(|meta| meta.len())
@@ -655,9 +693,213 @@ impl Engine {
     }
 }
 
+/// The worlds of the acceptance tests, for the tests below that need a
+/// whole engine and the line of its checkpoints. `archive_crash_tests`
+/// loads them too, as a module of its own that this file cannot reach.
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use pitwall_core::Paths;
+    use pitwall_protocol::pb::command::Body;
+    use pitwall_protocol::pb::prompt_block::Block;
+    use pitwall_protocol::pb::{SessionState, WorkspaceState};
+    use serde_json::{Value, json};
+
+    use super::common::archive_world::work;
+    use super::common::engine_world::{EngineWorld, PATIENCE};
+    use super::common::move_world::{assert_error, intents, move_folder, move_rows, ok, prepare, refused};
+    use super::common::write;
     use super::*;
+
+    fn fake_agent(w: &EngineWorld) {
+        let claude = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/e45_agent.py");
+        write(
+            &Paths::new(w.top.join("root")).settings_file(),
+            &json!({ "claude_path": claude }).to_string(),
+        );
+    }
+
+    fn lines(w: &EngineWorld, name: &str) -> Vec<Value> {
+        std::fs::read_to_string(w.top.join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a line of JSON"))
+            .collect()
+    }
+
+    fn send(chat_id: &str, text: &str) -> Body {
+        Body::SendPrompt(pb::SendPrompt {
+            chat_id: chat_id.to_string(),
+            prompt_id: new_id(),
+            blocks: vec![pb::PromptBlock {
+                block: Some(Block::Text(text.to_string())),
+            }],
+        })
+    }
+
+    fn listed(w: &EngineWorld, chat_id: &str) -> pb::Chat {
+        w.registry
+            .subscribe_host()
+            .snapshot
+            .chats
+            .into_iter()
+            .find(|chat| chat.chat_id == chat_id)
+            .expect("the chat is on the host stream")
+    }
+
+    async fn until<T: std::fmt::Debug>(what: &str, seen: impl Fn() -> T, done: impl Fn(&T) -> bool) {
+        let deadline = Instant::now() + PATIENCE * 2;
+        loop {
+            let now = seen();
+            if done(&now) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} did not happen: {now:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The workspace is `READY` with no move, and no row of `move_id` is open.
+    fn back_and_clear(w: &EngineWorld, id: &str, move_id: &str) {
+        let stored = w.stored_workspace(id);
+        assert_eq!(stored.state, WorkspaceState::Ready as i32, "{stored:?}");
+        assert_eq!(
+            (
+                stored.step,
+                &stored.error,
+                stored.move_id.as_str(),
+                stored.moved_to_host_id.as_str()
+            ),
+            (0, &None, "", ""),
+            "{stored:?}"
+        );
+        assert!(!move_folder(w, move_id).exists(), "the package folder is removed");
+        assert!(intents(w).is_empty(), "{:?}", intents(w));
+        let row = w.store.lock().expect("lock").move_row(move_id).expect("read").expect("the row");
+        assert_eq!(row.state, MoveRowState::Cancelled);
+        assert!(row.done_ms.is_some());
+    }
+
+    /// The check of the queues before step 1 (check finding 1): a prompt
+    /// queued while the measure runs (here it waits for the line of the
+    /// checkpoints, which the test holds) refuses the move, and nothing
+    /// changes: the turn runs on and the prompt waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e806a_prompt_queued_during_the_measure_refused() {
+        let w = EngineWorld::new("exit 1").await;
+        fake_agent(&w);
+        let work = work(&w).await;
+        let id = work.id().to_string();
+        let chat_id = match w
+            .run(Body::CreateChat(pb::CreateChat {
+                workspace_id: id.clone(),
+                ..Default::default()
+            }))
+            .await
+        {
+            Ok(pb::command_result::Result::Chat(chat)) => chat.chat_id,
+            other => panic!("create_chat: {other:?}"),
+        };
+        w.run(send(&chat_id, "first")).await.expect("the first prompt");
+        until(
+            "the end of the first turn",
+            || listed(&w, &chat_id),
+            |chat| chat.state() == SessionState::Idle,
+        )
+        .await;
+        write(&w.top.join("hold"), "");
+        w.run(send(&chat_id, "second")).await.expect("the second prompt");
+        until("the second turn", || lines(&w, "prompts.jsonl"), |prompts| prompts.len() == 2).await;
+
+        let line = w.engine.checkpoint_line(&id);
+        let held = line.lock().await;
+        let queue_meanwhile = async {
+            // Long enough for the prepare to read the queues and reach the
+            // line; a prepare that comes later is refused all the same.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            w.run(send(&chat_id, "third")).await.expect("the third prompt");
+            until("a prompt that waits", || listed(&w, &chat_id), |chat| chat.queued == 1).await;
+            drop(held);
+        };
+        let target = new_id();
+        let (result, ()) = tokio::join!(prepare(&w, &id, &target, &[], false), queue_meanwhile);
+
+        let error = refused("move_out_prepare", result);
+        assert_error(&error, ErrorCode::FailedPrecondition, QUEUED);
+        let stored = w.stored_workspace(&id);
+        assert_eq!(stored.state, WorkspaceState::Ready as i32, "{stored:?}");
+        assert_eq!((stored.move_id.as_str(), stored.moved_to_host_id.as_str()), ("", ""));
+        assert!(intents(&w).is_empty(), "{:?}", intents(&w));
+        assert!(move_rows(&w).is_empty(), "{:?}", move_rows(&w));
+        assert_eq!(listed(&w, &chat_id).state(), SessionState::Running);
+        assert_eq!(listed(&w, &chat_id).queued, 1);
+        assert!(lines(&w, "controls.jsonl").iter().all(|line| line["subtype"] != "interrupt"));
+        std::fs::remove_file(w.top.join("hold")).expect("remove");
+        w.engine.stop_agents().await;
+        w.registry.shutdown().await;
+    }
+
+    /// `move_out_back` of a prepared move (7.3, the card's trap): step 1
+    /// names the target in `moved_to_host_id`; the way back removes the
+    /// package, clears `move_id` and `moved_to_host_id`, cancels the row and
+    /// closes the intent. Again: no error. An unknown move is `NOT_FOUND`,
+    /// a finished one `FINISHED`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e806a_back_from_a_prepared_move() {
+        let w = EngineWorld::new("exit 1").await;
+        let work = work(&w).await;
+        let id = work.id().to_string();
+        let target = new_id();
+        let manifest = ok("move_out_prepare", prepare(&w, &id, &target, &[], false).await);
+        assert_eq!(w.stored_workspace(&id).moved_to_host_id, target);
+        assert!(move_folder(&w, &manifest.move_id).join("repo.bundle").exists());
+
+        let back = w.engine.move_out_back(&manifest.move_id).await.expect("back to READY");
+        assert_eq!(back, w.stored_workspace(&id));
+        back_and_clear(&w, &id, &manifest.move_id);
+        w.engine.move_out_back(&manifest.move_id).await.expect("again: no error");
+        back_and_clear(&w, &id, &manifest.move_id);
+        for unknown in [new_id(), "../x".to_string()] {
+            let error = w.engine.move_out_back(&unknown).await.expect_err("no such move");
+            assert_eq!(error.code, ErrorCode::NotFound, "{unknown}: {error:?}");
+        }
+
+        let again = ok("move_out_prepare", prepare(&w, &id, &target, &[], false).await);
+        w.store
+            .lock()
+            .expect("lock")
+            .end_move(&again.move_id, MoveRowState::Finished, now_ms())
+            .expect("finished");
+        let error = w.engine.move_out_back(&again.move_id).await.expect_err("finished");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, FINISHED));
+        w.registry.shutdown().await;
+    }
+
+    /// 7.3 step 4: a package that cannot be made (a checked shared folder
+    /// that is a link in the main folder) goes back to `READY` after its
+    /// folder was made: the folder is removed, the row cancelled, the
+    /// target cleared.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e806a_package_failure_back_to_ready() {
+        let w = EngineWorld::new("exit 1").await;
+        let work = work(&w).await;
+        let id = work.id().to_string();
+        std::fs::rename(work.main.join("data"), work.main.join("data-real")).expect("aside");
+        std::os::unix::fs::symlink(work.main.join("data-real"), work.main.join("data")).expect("a link");
+
+        let error = refused("move_out_prepare", prepare(&w, &id, &new_id(), &["data"], false).await);
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32, "{error:?}");
+        let rows = move_rows(&w);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        back_and_clear(&w, &id, &rows[0].move_id);
+        w.registry.shutdown().await;
+    }
 
     /// `MOVE_DISK_SPARE_BYTES`: exactly `bytes` and the spare free passes;
     /// one byte less is `DISK`.
