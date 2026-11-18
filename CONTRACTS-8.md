@@ -202,7 +202,8 @@ probe() {
         if systemctl --user show-environment > /dev/null 2>&1; then say systemd yes; else say systemd no; fi
         say linger "$(linger || echo unknown)"
     fi
-    if [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+    # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
+    if [ -O "$PW_ROOT" ] && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
 }
 
 make_root() {
@@ -299,6 +300,7 @@ remove() {
     say step removed
 }
 
+# The shell reads this script on its standard input: no program it runs may read the rest.
 case "$PW_MODE" in
     probe) probe ;;
     root) make_root ;;
@@ -306,7 +308,7 @@ case "$PW_MODE" in
     token) token ;;
     remove) remove ;;
     *) fail mode ;;
-esac
+esac < /dev/null
 say end ok
 ```
 
