@@ -7,8 +7,8 @@
 //!
 //! **Two ways to find the lines.** A project of kind `GIT`: one run of
 //! `git grep`, whose output is read as it comes (2.1). A project of kind
-//! `FOLDER`: the files that `list_files` gives, each opened with the rules
-//! of `read_file` and scanned off the runtime (2.2). Both give each line to
+//! `FOLDER`: the files of one walk of `list_files` (`walk_folder`), each
+//! opened with the rules of `read_file` and scanned off the runtime (2.2). Both give each line to
 //! `Found`, which finds its matches by rule 1.1.5, counts them, and keeps
 //! the lines that fit (1.1.3).
 //!
@@ -22,8 +22,9 @@ use std::time::Instant;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    BINARY_SNIFF_BYTES, FILE_READ_MAX_BYTES, SEARCH_COUNT_MAX, SEARCH_LINE_MAX_BYTES, SEARCH_LINE_SCAN_MAX_BYTES, SEARCH_LINES_MAX,
-    SEARCH_QUERY_MAX_BYTES, SEARCH_QUERY_MIN_CHARS, SEARCH_RESULT_BYTES, SEARCH_TIMEOUT, TOOL_DRAIN, TOOL_OUTPUT_MAX_BYTES,
+    BINARY_SNIFF_BYTES, FILE_LIST_MAX, FILE_READ_MAX_BYTES, SEARCH_COUNT_MAX, SEARCH_LINE_MAX_BYTES, SEARCH_LINE_SCAN_MAX_BYTES,
+    SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES, SEARCH_QUERY_MIN_CHARS, SEARCH_RESULT_BYTES, SEARCH_TIMEOUT, TOOL_DRAIN,
+    TOOL_OUTPUT_MAX_BYTES,
 };
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -50,7 +51,7 @@ const SEARCH_FAILED: &str = "git could not search";
 /// 2. Trimmed at both ends, fewer than `SEARCH_QUERY_MIN_CHARS` characters:
 ///    an empty result with `complete` true, and nothing runs.
 /// 3. A project of kind `FOLDER`: the walk and the scan of 2.2. Any other:
-///    `git grep` (2.1). `tmp` is the folder that `list_files` wants.
+///    `git grep` (2.1).
 /// 4. The counts, the lines that fit, and `complete` false when the count
 ///    stopped at `SEARCH_COUNT_MAX` matching lines or at `SEARCH_TIMEOUT`.
 pub async fn search_files(
@@ -58,7 +59,6 @@ pub async fn search_files(
     workspace: &Path,
     project: &ProjectRow,
     env: &Env,
-    tmp: &Path,
     query: &str,
 ) -> Result<pb::SearchResults, EngineError> {
     if query.len() > SEARCH_QUERY_MAX_BYTES {
@@ -76,7 +76,7 @@ pub async fn search_files(
         deadline: Instant::now() + SEARCH_TIMEOUT,
     };
     let found = if project.kind == pb::ProjectKind::Folder {
-        search_folder(tools, workspace, project, env, tmp, query, stop).await?
+        search_folder(workspace, project, query, stop).await?
     } else {
         search_git(tools, workspace, env, query, stop).await?
     };
@@ -373,6 +373,9 @@ async fn search_git(tools: &Tools, workspace: &Path, env: &Env, query: &str, sto
         "core.quotePath=false",
         "grep",
         "--no-color",
+        // A repository's own config can set `grep.column`, which adds a
+        // field to each record.
+        "--no-column",
         "-I",
         "-n",
         "-z",
@@ -528,47 +531,25 @@ fn search_failed(cause: impl std::fmt::Display) -> EngineError {
 
 // ------------------------------------------------------------ 2.2 a folder
 
-/// 2.2: no git runs. The files are those that `list_files` gives for the
-/// project, page after page, in path order. The files of each page are
-/// scanned off the runtime.
-async fn search_folder(
-    tools: &Tools,
-    workspace: &Path,
-    project: &ProjectRow,
-    env: &Env,
-    tmp: &Path,
-    query: &str,
-    stop: Stop,
-) -> Result<Found, EngineError> {
-    let needle = Needle::new(query);
-    let deadline = tokio::time::Instant::from_std(stop.deadline);
-    let mut found = Found::new();
-    let mut after = String::new();
-    loop {
-        let Ok(page) = tokio::time::timeout_at(deadline, files::list_files(tools, workspace, project, env, tmp, &after)).await else {
-            found.results.complete = false;
-            return Ok(found);
-        };
-        let page = page?;
-        let paths: Vec<String> = page
-            .entries
-            .iter()
-            .filter(|entry| entry.kind == pb::FileKind::File as i32)
-            .map(|entry| entry.path.clone())
-            .collect();
-        let (place, row, needle) = (workspace.to_path_buf(), project.clone(), needle.clone());
-        let (back, go_on) = tokio::task::spawn_blocking(move || {
-            let go_on = scan_files(&place, &row, &needle, &paths, &mut found, stop);
-            (found, go_on)
-        })
-        .await
-        .map_err(|error| EngineError::internal("the search", error))?;
-        found = back;
-        match page.entries.last() {
-            Some(last) if go_on && page.more => after = last.path.clone(),
-            _ => return Ok(found),
-        }
-    }
+/// 2.2: no git runs. The files are those of one walk of `list_files`
+/// (`walk_folder`, at most `FILE_LIST_MAX`), sorted in the byte order of
+/// their paths as `list_files` sorts them. The walk and the scan run off
+/// the runtime.
+async fn search_folder(workspace: &Path, project: &ProjectRow, query: &str, stop: Stop) -> Result<Found, EngineError> {
+    let (workspace, project, needle) = (workspace.to_path_buf(), project.clone(), Needle::new(query));
+    tokio::task::spawn_blocking(move || {
+        let mut items = Vec::new();
+        let (mut skipped, mut cut) = (0, false);
+        files::walk_folder(&workspace, b"", &project, &mut items, &mut skipped, &mut cut, FILE_LIST_MAX);
+        items.sort_by(|a, b| a.path.cmp(&b.path));
+        // The walk lists only paths that are UTF-8 (1.1 rule 4).
+        let paths: Vec<String> = items.into_iter().filter_map(|item| String::from_utf8(item.path).ok()).collect();
+        let mut found = Found::new();
+        scan_files(&workspace, &project, &needle, &paths, &mut found, stop);
+        found
+    })
+    .await
+    .map_err(|error| EngineError::internal("the search", error))
 }
 
 /// Scans the files `paths`, in order, into `found`. False when the search

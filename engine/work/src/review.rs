@@ -112,15 +112,7 @@ impl Engine {
     pub(crate) async fn search_files(&self, search: pb::SearchFiles) -> Result<pb::SearchResults, EngineError> {
         let ready = self.ready(&search.workspace_id)?;
         let env = self.project_env(&ready.project)?;
-        search::search_files(
-            self.tools()?,
-            &ready.folder,
-            &ready.project,
-            &env,
-            &self.tmp_folder()?,
-            &search.query,
-        )
-        .await
+        search::search_files(self.tools()?, &ready.folder, &ready.project, &env, &search.query).await
     }
 
     // -------------------------------------------------------- diff (E43)

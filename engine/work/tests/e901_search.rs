@@ -14,7 +14,8 @@ use std::time::Duration;
 use common::engine_world::EngineWorld;
 use common::{git, git_env, repo, write};
 use pitwall_core::limits::{
-    FILE_READ_MAX_BYTES, MAX_MESSAGE_FRAME, SEARCH_LINE_MAX_BYTES, SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES, SEARCH_RESULT_BYTES,
+    FILE_LIST_PAGE, FILE_READ_MAX_BYTES, MAX_MESSAGE_FRAME, SEARCH_LINE_MAX_BYTES, SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES,
+    SEARCH_RESULT_BYTES,
 };
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::ids::new_id;
@@ -34,7 +35,6 @@ struct World {
     _dir: tempfile::TempDir,
     tools: Tools,
     ws: PathBuf,
-    tmp: PathBuf,
     project: ProjectRow,
 }
 
@@ -68,14 +68,11 @@ impl World {
         git(&ws, &["add", ".gitignore"]);
         git(&ws, &["commit", "-q", "-m", "ignore"]);
         write(&ws.join(".git/info/exclude"), ".context/\n");
-        let tmp = top.join("tmp");
-        std::fs::create_dir_all(&tmp).expect("tmp");
         World {
             tools: common::tools(&top, "exit 1"),
             project: project_row(&ws, pb::ProjectKind::Git),
             _dir: dir,
             ws,
-            tmp,
         }
     }
 
@@ -90,7 +87,7 @@ impl World {
     }
 
     async fn search(&self, query: &str) -> Result<pb::SearchResults, EngineError> {
-        search_files(&self.tools, &self.ws, &self.project, &git_env(), &self.tmp, query).await
+        search_files(&self.tools, &self.ws, &self.project, &git_env(), query).await
     }
 
     async fn found(&self, query: &str) -> pb::SearchResults {
@@ -224,6 +221,31 @@ async fn e901_a_dotted_capital_i_matches_only_itself() {
     assert_eq!(ranges(&plain.files[0].lines[0]), [(8, 10)], "the ix of dotted.txt");
     assert_eq!(paths(&plain), ["dotted.txt", "plain.txt"]);
     assert_eq!(counts(&plain), (2, 2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e901_a_repository_that_sets_grep_column_gives_the_same_lines_and_ranges() {
+    let w = World::new();
+    write(&w.ws.join("a.txt"), "xx Foo and foo\n");
+    write(&w.ws.join("src/b.rs"), "// the FOO\nnone\nfoo\n");
+    let without = w.found("foo").await;
+    // An agent can write the config of the repository. With it, git puts a
+    // column field before each text.
+    git(&w.ws, &["config", "grep.column", "true"]);
+    let said = git(&w.ws, &["grep", "--untracked", "-n", "-z", "-e", "Foo", "--", "a.txt"]);
+    assert!(said.starts_with("a.txt\x001\x004\x00"), "{said:?}");
+    let with = w.found("foo").await;
+    assert_eq!(with, without);
+    assert_eq!(
+        lines(&with),
+        [
+            ("a.txt".into(), 1, "xx Foo and foo".into()),
+            ("src/b.rs".into(), 1, "// the FOO".into()),
+            ("src/b.rs".into(), 3, "foo".into())
+        ]
+    );
+    assert_eq!(ranges(&with.files[0].lines[0]), [(3, 6), (11, 14)]);
+    assert_eq!(ranges(&with.files[1].lines[0]), [(7, 10)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -367,6 +389,28 @@ async fn e901_a_folder_project_is_searched_by_the_walk() {
     let dotted = w.found("İX").await;
     assert_eq!(ranges(&dotted.files[0].lines[0]), [(0, 3)]);
     assert_eq!(counts(&dotted), (1, 1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e901_a_folder_is_walked_once_beyond_a_page_and_in_the_byte_order_of_its_paths() {
+    let w = World::folder();
+    // The walk enters the folder `a` before it sees `a-b`: the paths are
+    // sorted after it.
+    for path in ["a/x", "a.txt", "a-b"] {
+        write(&w.ws.join(path), "key\n");
+    }
+    // More files than one page of `list_files`: the last one is found too.
+    let many = FILE_LIST_PAGE + 100;
+    for n in 0..many {
+        write(
+            &w.ws.join(format!("many/{n:05}.txt")),
+            if n == many - 1 { "the key\n" } else { "-\n" },
+        );
+    }
+    let results = w.found("KEY").await;
+    let last = format!("many/{:05}.txt", many - 1);
+    assert_eq!(paths(&results), ["a-b", "a.txt", "a/x", last.as_str()]);
+    assert_eq!(counts(&results), (4, 4, 4));
 }
 
 // -------------------------------------------------------- through the engine
