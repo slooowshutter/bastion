@@ -90,6 +90,8 @@ public final class DockAppHost: AppHost {
     /// and Tools closed. `store`: where the layout of each workspace is
     /// kept; `nil` keeps none.
     public init(style: StyleModel, store: DockStore?) {
+        // The theme in front from the start: the views made below read it.
+        Theme.style = style.tokens
         self.style = style
         self.store = store
         let workShell = DockWorkShell()

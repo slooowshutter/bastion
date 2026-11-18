@@ -3,13 +3,13 @@ import PitwallKit
 
 // Card A910. A terminal as a tab of the dock: a real `SwiftTermSurface`, in
 // the colors of the theme in front. Card A916: in the web's look
-// (`SwiftTermSurface.setLook`, `Theme.Code.Web`), with no room above the
+// (`SwiftTermSurface.setLook`, `Theme.Code`), with no room above the
 // text, whose top dissolves into the ground.
 
 extension SwiftTermSurface {
     /// Card A916. The web's text of a terminal (`TerminalPanel`, 1190).
     func useTheWebsLook() {
-        let look = Theme.Code.Web.self
+        let look = Theme.Code.self
         setLook(font: Theme.Font.mono(look.terminalSize), lineHeight: look.terminalLineHeight, fade: look.terminalFade)
     }
 }

@@ -136,9 +136,11 @@ public struct ChatListChange: Equatable, Sendable {
 /// `intrinsicContentSize` is some points too narrow, and the text is then cut.
 ///
 /// **The look of each row.**
-/// - `.user`: the line "You" (`userNameSize`, `mute`), `userNameGap`, the
-///   time (`faint`, digits of one width), `userNameLineHeight` high.
-///   `userNameBelow` under it, the
+/// - `.user`: a bubble on `raised` at the right, at most `bubbleMaxShare`
+///   of the row wide, corners of `bubbleRadius`, `bubblePaddingX` and
+///   `bubblePaddingY` inside; under it, `userTimeTop` lower, the time in
+///   `userTimeSize`, `mute`, `userTimeRight` from the right, on a line
+///   `userTimeLineHeight` high. In the bubble, the
 ///   blocks in `Theme.Font.ui(userTextSize, userTextWeight)`, in `text`,
 ///   with the line height `userTextLineHeight` and inline code of
 ///   `userCodeSize`. Its blocks are drawn as the blocks of a text of the
@@ -154,8 +156,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   is longer).
 ///
 ///   **"Restore to here"**: when `restorePoint` is not `nil`, a button
-///   without a border at the right end of the "You" line, with that title
-///   in `restoreSize`, `mute` (`text` while the pointer is over it), and
+///   without a border on the time's line, `turnEndGap` before the time,
+///   with that title in `userTimeSize`, `mute` (`text` while the pointer is over it), and
 ///   the identifier `ChatListID.restore(row.id)`. A click sends
 ///   `.restore(n: restorePoint)`. Its `alphaValue` is 1 while the pointer
 ///   is over the row and 0 else. It is never hidden, so a click of a test
@@ -199,10 +201,10 @@ public struct ChatListChange: Equatable, Sendable {
 ///   - `.rule`: a line of `ruleHeight` in `line` across the column, with
 ///     `ruleSpace` above and under it.
 /// - `.turnEnd`: one line of the height `turnEndLineHeight`, in
-///   `turnEndSize`, digits of one width: the model,
-///   the time and the duration in `faint`, then the status, in `del` when
-///   `isError` and in `mute` else. Empty parts are left out. `turnEndGap`
-///   between two parts.
+///   `turnEndSize`, digits of one width, in `mute`: one sentence of the
+///   model, the time and the duration ("Opus 5.5 at 2:15 PM, worked for
+///   48s"), then the status, in `del` when `isError`. Empty parts are left
+///   out.
 /// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
 ///   in `del`. A notice with a `nestedRun` is a `NestedRunRowView` instead,
@@ -226,10 +228,10 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `noticeButtonHeight` + (rows - 1) times `noticeButtonGap`; with the
 ///   ID in `keptNotices`, or with no button, the height of its text.
 /// - `.restored`: its text, as a notice of the level `info`.
-/// - `.working`: a row of the height `workingLineHeight`: a dot of
-///   `workingDot` in `amber`, `workingGap`, the text in `workingSize`, `mute`. The dot pulses as the working dot of the rail
-///   does: its opacity goes from 1 to 0.35 in 0.8 seconds and back, for
-///   ever (a `CABasicAnimation` with the key "pulse").
+/// - `.working`: a row of the height `workingLineHeight`: an arc of
+///   `workingDot` in `soft` that turns once in 1.6 seconds (still when the
+///   person asked for less motion), `workingGap`, the text in
+///   `workingSize`, `soft`.
 /// - `.tools`, `.reasoning`, `.approval`: the view and the height that
 ///   `ChatBlockViews` gives for the row, the content width, `expanded` and
 ///   `host`. Its actions go to `onAction` as they are.
@@ -412,17 +414,15 @@ public final class ChatListView: NSView {
         emptyLabel.drawsBackground = false
         emptyLabel.cell?.usesSingleLineMode = true
         addSubview(emptyLabel)
-        if Theme.Chat.webLook {
-            let title = NSTextField(labelWithString: "")
-            title.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
-            title.alignment = .center
-            title.maximumNumberOfLines = 1
-            title.lineBreakMode = .byClipping
-            title.drawsBackground = false
-            addSubview(title)
-            emptyTitleLabel = title
-            applyEmptyTitle()
-        }
+        let title = NSTextField(labelWithString: "")
+        title.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
+        title.alignment = .center
+        title.maximumNumberOfLines = 1
+        title.lineBreakMode = .byClipping
+        title.drawsBackground = false
+        addSubview(title)
+        emptyTitleLabel = title
+        applyEmptyTitle()
     }
 
     /// The title in the web's face: medium, a little tighter (612).
@@ -843,20 +843,7 @@ public final class ChatListView: NSView {
     }
 
     private func userContentHeight(_ user: UserRow, width: CGFloat) -> CGFloat {
-        if Theme.Chat.webLook { return bubbleLayout(user, width: width).height }
-        var y = Theme.Chat.userNameLineHeight + Theme.Chat.userNameBelow
-        var previousListItem = false
-        for (index, block) in user.blocks.enumerated() {
-            if index > 0 {
-                y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
-            }
-            y += textBlockHeight(block, spec: userSpec, width: width)
-            previousListItem = isListItem(block)
-        }
-        if !user.attachments.isEmpty {
-            y += Theme.Chat.chipsSpace + chipsHeight(user.attachments, width: width)
-        }
-        return y
+        bubbleLayout(user, width: width).height
     }
 
     private func textBlockHeight(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
@@ -986,7 +973,7 @@ public final class ChatListView: NSView {
     /// Card A912. The owner's message in the web's look (569 to 577 of the
     /// web): a bubble on `raised` at the right, and the time under it at the
     /// right, in `mute`. "Restore to here" sits before the time, shown while
-    /// the pointer is over the row, as in design 15.
+    /// the pointer is over the row.
     private func makeUserBubble(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
         let layout = bubbleLayout(user, width: width)
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: layout.height))
@@ -1026,58 +1013,7 @@ public final class ChatListView: NSView {
     }
 
     private func makeUserContent(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
-        if Theme.Chat.webLook { return makeUserBubble(user, width: width, rowID: rowID) }
-        let total = userContentHeight(user, width: width)
-        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: total))
-        container.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(rowID))
-
-        let nameLine = Theme.Chat.userNameLineHeight
-        // The name line is drawn as a text view, like the text of the message:
-        // a label draws its text some points to the right of it. The name
-        // starts at the same ink as the first text of the message, so their
-        // left edges line up.
-        let nameFont = Theme.Font.ui(Theme.Chat.userNameSize)
-        let nameLeading = inkLeading(NSAttributedString(string: "You", attributes: [.font: nameFont]))
-        var nameX: CGFloat = 0
-        if let first = user.blocks.first, case .paragraph = first {
-            nameX = max(0, inkLeading(attributed(for: first, spec: userSpec)) - nameLeading)
-        }
-        let you = makeNameLine("You", font: nameFont, color: Theme.Color.mute)
-        you.frame.origin = NSPoint(x: nameX, y: (nameLine - you.frame.height) / 2)
-        container.addSubview(you)
-
-        let time = makeNameLine(user.time, font: NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.userNameSize, weight: .regular), color: Theme.Color.faint)
-        time.frame.origin = NSPoint(x: you.frame.width + Theme.Chat.userNameGap, y: (nameLine - time.frame.height) / 2)
-        container.addSubview(time)
-
-        if let restorePoint = user.restorePoint {
-            let restore = ListButton(id: ChatListID.restore(rowID))
-            restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(Theme.Chat.restoreSize), .foregroundColor: Theme.Color.mute])
-            restore.frame.size = restore.fittingSize
-            restore.frame.origin = NSPoint(x: width - restore.frame.width, y: (nameLine - restore.frame.height) / 2)
-            restore.alphaValue = 0
-            restore.onClick = { [weak self] in self?.onAction?(.restore(n: restorePoint)) }
-            container.addSubview(restore)
-        }
-
-        var y = nameLine + Theme.Chat.userNameBelow
-        var previousListItem = false
-        for (index, block) in user.blocks.enumerated() {
-            if index > 0 {
-                y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
-            }
-            let blockView = makeTextBlock(block, spec: userSpec, width: width)
-            blockView.frame.origin = NSPoint(x: 0, y: y)
-            container.addSubview(blockView)
-            y += blockView.frame.height
-            previousListItem = isListItem(block)
-        }
-
-        if !user.attachments.isEmpty {
-            y += Theme.Chat.chipsSpace
-            makeChips(user.attachments, width: width, into: container, at: y)
-        }
-        return container
+        makeUserBubble(user, width: width, rowID: rowID)
     }
 
     private func makeChips(_ attachments: [AttachmentChip], width: CGFloat, into container: NSView, at top: CGFloat) {
@@ -1332,36 +1268,18 @@ public final class ChatListView: NSView {
     private func makeTurnEnd(_ turnEnd: TurnEndRow, width: CGFloat) -> NSView {
         let height = Theme.Chat.turnEndLineHeight
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        if Theme.Chat.webLook {
-            let sentence = Self.turnEndSentence(turnEnd)
-            let font = NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.turnEndSize, weight: .regular)
-            let text = NSMutableAttributedString(string: sentence.text, attributes: [.font: font, .foregroundColor: Theme.Color.mute])
-            if let status = sentence.status {
-                text.append(NSAttributedString(string: status, attributes: [.font: font, .foregroundColor: turnEnd.isError ? Theme.Color.del : Theme.Color.mute]))
-            }
-            let label = oneLineLabel("", font: font, color: Theme.Color.mute, truncating: true)
-            label.attributedStringValue = text
-            let size = label.fittingSize
-            label.frame = NSRect(x: 0, y: (height - size.height) / 2, width: min(width, size.width), height: size.height)
-            label.toolTip = text.string
-            container.addSubview(label)
-            return container
+        let sentence = Self.turnEndSentence(turnEnd)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.turnEndSize, weight: .regular)
+        let text = NSMutableAttributedString(string: sentence.text, attributes: [.font: font, .foregroundColor: Theme.Color.mute])
+        if let status = sentence.status {
+            text.append(NSAttributedString(string: status, attributes: [.font: font, .foregroundColor: turnEnd.isError ? Theme.Color.del : Theme.Color.mute]))
         }
-        var x: CGFloat = 0
-        var parts: [(String, NSColor)] = []
-        if !turnEnd.model.isEmpty { parts.append((turnEnd.model, Theme.Color.faint)) }
-        if !turnEnd.time.isEmpty { parts.append((turnEnd.time, Theme.Color.faint)) }
-        if !turnEnd.duration.isEmpty { parts.append((turnEnd.duration, Theme.Color.faint)) }
-        if let status = turnEnd.status, !status.isEmpty {
-            parts.append((status, turnEnd.isError ? Theme.Color.del : Theme.Color.mute))
-        }
-        for (index, part) in parts.enumerated() {
-            if index > 0 { x += Theme.Chat.turnEndGap }
-            let label = timeLabel(part.0, size: Theme.Chat.turnEndSize, color: part.1)
-            label.frame.origin = NSPoint(x: x, y: (height - label.frame.height) / 2)
-            container.addSubview(label)
-            x += label.frame.width
-        }
+        let label = oneLineLabel("", font: font, color: Theme.Color.mute, truncating: true)
+        label.attributedStringValue = text
+        let size = label.fittingSize
+        label.frame = NSRect(x: 0, y: (height - size.height) / 2, width: min(width, size.width), height: size.height)
+        label.toolTip = text.string
+        container.addSubview(label)
         return container
     }
 
@@ -1458,60 +1376,41 @@ public final class ChatListView: NSView {
     private func makeWorking(_ working: WorkingRow) -> NSView {
         let height = Theme.Chat.workingLineHeight
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
-        if Theme.Chat.webLook {
-            // Card A912. The web's sign (284, 623): a small arc that turns
-            // slowly, still when the person asked for less motion, then the
-            // text in `soft`.
-            let size = Theme.Chat.workingDot
-            let arc = ChatFlipView(frame: NSRect(x: 0, y: ((height - size) / 2).rounded(), width: size, height: size))
-            arc.wantsLayer = true
-            let ring = CAShapeLayer()
-            let line: CGFloat = 1.5
-            ring.frame = arc.bounds
-            ring.path = CGPath(ellipseIn: arc.bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
-            ring.fillColor = nil
-            ring.lineWidth = line
-            ring.strokeColor = Theme.Color.soft.withAlphaComponent(0.28).cgColor
-            let head = CAShapeLayer()
-            head.frame = arc.bounds
-            head.path = ring.path
-            head.fillColor = nil
-            head.lineWidth = line
-            head.strokeColor = Theme.Color.soft.cgColor
-            head.strokeStart = 0
-            head.strokeEnd = 0.25
-            head.lineCap = .round
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let turn = CABasicAnimation(keyPath: "transform.rotation.z")
-                turn.fromValue = 0
-                turn.toValue = -2 * CGFloat.pi
-                turn.duration = 1.6
-                turn.repeatCount = .infinity
-                head.add(turn, forKey: "turn")
-            }
-            arc.layer?.addSublayer(ring)
-            arc.layer?.addSublayer(head)
-            container.addSubview(arc)
-            let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft)
-            label.frame.origin = NSPoint(x: size + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
-            container.addSubview(label)
-            return container
+        // Card A912. The web's sign (284, 623): a small arc that turns
+        // slowly, still when the person asked for less motion, then the
+        // text in `soft`.
+        let size = Theme.Chat.workingDot
+        let arc = ChatFlipView(frame: NSRect(x: 0, y: ((height - size) / 2).rounded(), width: size, height: size))
+        arc.wantsLayer = true
+        let ring = CAShapeLayer()
+        let line: CGFloat = 1.5
+        ring.frame = arc.bounds
+        ring.path = CGPath(ellipseIn: arc.bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
+        ring.fillColor = nil
+        ring.lineWidth = line
+        ring.strokeColor = Theme.Color.soft.withAlphaComponent(0.28).cgColor
+        let head = CAShapeLayer()
+        head.frame = arc.bounds
+        head.path = ring.path
+        head.fillColor = nil
+        head.lineWidth = line
+        head.strokeColor = Theme.Color.soft.cgColor
+        head.strokeStart = 0
+        head.strokeEnd = 0.25
+        head.lineCap = .round
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.fromValue = 0
+            turn.toValue = -2 * CGFloat.pi
+            turn.duration = 1.6
+            turn.repeatCount = .infinity
+            head.add(turn, forKey: "turn")
         }
-        let dot = ChatFlipView(frame: NSRect(x: 0, y: (height - Theme.Chat.workingDot) / 2, width: Theme.Chat.workingDot, height: Theme.Chat.workingDot))
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = Theme.Chat.workingDot / 2
-        dot.layer?.backgroundColor = Theme.Color.amber.cgColor
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 1
-        pulse.toValue = 0.35
-        pulse.duration = 0.8
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        dot.layer?.add(pulse, forKey: "pulse")
-        container.addSubview(dot)
-
-        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.mute)
-        label.frame.origin = NSPoint(x: Theme.Chat.workingDot + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
+        arc.layer?.addSublayer(ring)
+        arc.layer?.addSublayer(head)
+        container.addSubview(arc)
+        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft)
+        label.frame.origin = NSPoint(x: size + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
         container.addSubview(label)
         return container
     }
@@ -1649,15 +1548,6 @@ public final class ChatListView: NSView {
         return view
     }
 
-    /// One line of the "You" line, drawn with the same text view machinery as
-    /// the text of the message.
-    private func makeNameLine(_ text: String, font: NSFont, color: NSColor) -> NSTextView {
-        let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
-        let width = max(1, measuredTextWidth(attr) + 1)
-        let height = measuredTextHeight(attr, width: width)
-        return makeTextView(attr, width: width, height: height, wrap: false)
-    }
-
     private func makeHorizontalScroll(frame: NSRect, document: NSView) -> NSScrollView {
         let scroll = NSScrollView(frame: frame)
         scroll.drawsBackground = false
@@ -1718,14 +1608,6 @@ public final class ChatListView: NSView {
 
     private func measuredLabelWidth(_ text: String, font: NSFont) -> CGFloat {
         (text as NSString).size(withAttributes: [.font: font]).width
-    }
-
-    /// The x of the first ink of the first line of `attr`, from the left of
-    /// the line. It is what the drawn text starts at, not the line origin.
-    private func inkLeading(_ attr: NSAttributedString) -> CGFloat {
-        guard attr.length > 0 else { return 0 }
-        let line = CTLineCreateWithAttributedString(attr)
-        return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).minX
     }
 
     /// The width a one-line label needs for its whole text. Its

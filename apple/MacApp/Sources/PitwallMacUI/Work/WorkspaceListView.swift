@@ -112,21 +112,20 @@ public final class WorkspaceListView: NSView {
     /// that is not here has none, or the mark of its own state (setting up,
     /// failed).
     var agentDots: [String: AgentDot] = [:] {
-        didSet { if agentDots != oldValue, Theme.List.webLook { rebuild() } }
+        didSet { if agentDots != oldValue { rebuild() } }
     }
 
     /// Card A914. The machine of the list when it is not the usual one (the
     /// first host): each row then shows its short name, as the web's row
     /// on another machine. `nil`: none.
     var machine: HostChip? {
-        didSet { if machine != oldValue, Theme.List.webLook { rebuild() } }
+        didSet { if machine != oldValue { rebuild() } }
     }
 
     /// Card A919. The archived workspaces, the group "Archived" at the end
-    /// of the list in the web's look (design 15 shows them under the list,
-    /// in its own view), and what its buttons send.
+    /// of the list in the web's look, and what its buttons send.
     var archived: [ArchivedRow] = [] {
-        didSet { if archived != oldValue, Theme.List.webLook { rebuild() } }
+        didSet { if archived != oldValue { rebuild() } }
     }
     var onArchivedAction: ((ArchivedListAction) -> Void)?
 
@@ -177,7 +176,7 @@ public final class WorkspaceListView: NSView {
         let width = bounds.width
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(contentHeight(), bounds.height))
 
-        var y = Theme.List.webLook ? Theme.List.top : Layout.topPadding
+        var y = Theme.List.top
         for block in blocks {
             y += block.gapBefore
             block.view.frame = NSRect(
@@ -194,65 +193,12 @@ public final class WorkspaceListView: NSView {
             view.removeFromSuperview()
         }
         blocks = []
-        if Theme.List.webLook {
-            rebuildWeb()
-            needsLayout = true
-            return
-        }
-
-        var firstOrganization = true
-        for organization in sections {
-            let header = OrganizationHeaderView(frame: .zero)
-            header.configure(organization: organization)
-            header.settingsButton.onClick = { [weak self] in
-                self?.send(.organizationSettings(organizationID: organization.id))
-            }
-            content.addSubview(header)
-            blocks.append((header, OrganizationHeaderView.height, firstOrganization ? 0 : 8, 0))
-            firstOrganization = false
-
-            var firstProject = true
-            for project in organization.projects {
-                let projectHeader = ProjectHeaderView(frame: .zero)
-                projectHeader.configure(project: project)
-                projectHeader.settingsButton.onClick = { [weak self] in
-                    self?.send(.projectSettings(projectID: project.id))
-                }
-                projectHeader.newButton?.onClick = { [weak self] in
-                    self?.send(.newWorkspace(projectID: project.id))
-                }
-                content.addSubview(projectHeader)
-                blocks.append((projectHeader, ProjectHeaderView.height, firstProject ? 2 : 6, 0))
-                firstProject = false
-
-                for row in project.rows {
-                    let rowView = WorkspaceRowButton(frame: .zero)
-                    rowView.configure(row: row, selected: row.id == selectedWorkspaceID)
-                    rowView.onSelect = { [weak self] in self?.send(.select(workspaceID: row.id)) }
-                    rowView.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
-                    rowView.onDiscard = { [weak self] in self?.send(.discard(workspaceID: row.id)) }
-                    content.addSubview(rowView)
-                    blocks.append((rowView, WorkspaceRowButton.height(for: row), 0, 0))
-                }
-            }
-        }
-
-        let addButton = FlatButton(
-            title: "Add a project",
-            identifier: WorkID.addProject,
-            font: Theme.Font.ui(Theme.Metric.headerTitleSize, .medium),
-            color: Theme.Color.text,
-            background: Theme.Color.raised,
-            radius: 8)
-        addButton.onClick = { [weak self] in self?.send(.addProject) }
-        content.addSubview(addButton)
-        blocks.append((addButton, 40, 8, Layout.horizontalPadding))
-
+        rebuildWeb()
         needsLayout = true
     }
 
     private func contentHeight() -> CGFloat {
-        var height = Theme.List.webLook ? Theme.List.top + Theme.List.bottom : Layout.topPadding + Layout.bottomPadding
+        var height = Theme.List.top + Theme.List.bottom
         for block in blocks {
             height += block.gapBefore + block.height
         }
@@ -944,260 +890,5 @@ private final class AddProjectRow: HoverButton {
         let left = Theme.List.rowPaddingX + Theme.List.markSlot + Theme.List.rowInnerGap
         let size = fittedSize(label)
         label.frame = NSRect(x: left, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
-    }
-}
-
-/// The numbers of the list. They are not in `Theme.Metric` because the list
-/// is not part of the shell.
-private enum Layout {
-    static let topPadding: CGFloat = 8
-    static let bottomPadding: CGFloat = 12
-    static let horizontalPadding: CGFloat = 16
-    static let smallButton: CGFloat = 22
-    static let iconButton: CGFloat = 20
-    static let gap: CGFloat = 6
-}
-
-/// The name of an organization, and its settings button to the right.
-@MainActor
-private final class OrganizationHeaderView: FlippedView {
-    static let height: CGFloat = 30
-
-    let settingsButton = IconButton(frame: .zero)
-    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize, .semibold), color: Theme.Color.soft)
-
-    func configure(organization: OrganizationSection) {
-        identifier = NSUserInterfaceItemIdentifier(WorkID.organization(organization.id))
-        nameField.stringValue = organization.name
-        if nameField.superview == nil { addSubview(nameField) }
-
-        settingsButton.identifier = NSUserInterfaceItemIdentifier(WorkID.organizationSettings(organization.id))
-        settingsButton.toolTip = "Organization settings"
-        settingsButton.configure(symbol: "gearshape", size: 12, color: Theme.Color.mute)
-        if settingsButton.superview == nil { addSubview(settingsButton) }
-    }
-
-    override func layout() {
-        super.layout()
-        let side = Layout.iconButton
-        let padding = Layout.horizontalPadding
-        let size = fittedSize(nameField)
-        nameField.frame = NSRect(
-            x: padding, y: (bounds.height - size.height) / 2, width: max(0, bounds.width - 2 * padding - side - Layout.gap), height: size.height)
-        settingsButton.frame = NSRect(
-            x: bounds.width - padding - side, y: (bounds.height - side) / 2, width: side, height: side)
-    }
-}
-
-/// The name of a project, its settings button, and for a git project its "+".
-@MainActor
-private final class ProjectHeaderView: FlippedView {
-    static let height: CGFloat = 28
-
-    let settingsButton = IconButton(frame: .zero)
-    private(set) var newButton: IconButton?
-    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerTitleSize, .medium), color: Theme.Color.body)
-
-    func configure(project: ProjectSection) {
-        identifier = NSUserInterfaceItemIdentifier(WorkID.project(project.id))
-        nameField.stringValue = project.name
-        if nameField.superview == nil { addSubview(nameField) }
-
-        settingsButton.identifier = NSUserInterfaceItemIdentifier(WorkID.projectSettings(project.id))
-        settingsButton.toolTip = "Project settings"
-        settingsButton.configure(symbol: "gearshape", size: 12, color: Theme.Color.mute)
-        if settingsButton.superview == nil { addSubview(settingsButton) }
-
-        if project.isGit {
-            let button = newButton ?? IconButton(frame: .zero)
-            button.identifier = NSUserInterfaceItemIdentifier(WorkID.newWorkspace(project.id))
-            button.toolTip = "New workspace"
-            button.configure(symbol: "plus", size: 12, color: Theme.Color.mute)
-            if button.superview == nil { addSubview(button) }
-            newButton = button
-        } else {
-            newButton?.removeFromSuperview()
-            newButton = nil
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        let side = Layout.iconButton
-        let padding = Layout.horizontalPadding
-        let indent: CGFloat = 28
-        let size = fittedSize(nameField)
-
-        var right = bounds.width - padding
-        settingsButton.frame = NSRect(x: right - side, y: (bounds.height - side) / 2, width: side, height: side)
-        right -= side
-        if let newButton {
-            right -= Layout.gap
-            newButton.frame = NSRect(x: right - side, y: (bounds.height - side) / 2, width: side, height: side)
-            right -= side
-        }
-
-        nameField.frame = NSRect(
-            x: indent, y: (bounds.height - size.height) / 2, width: max(0, right - Layout.gap - indent), height: size.height)
-    }
-}
-
-/// One workspace: a dot in the color of its status, its name, and under it its
-/// detail when it has one. A failed row also has "Try again" and "Discard".
-@MainActor
-private final class WorkspaceRowButton: NSButton {
-    static func height(for row: WorkspaceRow) -> CGFloat {
-        row.detail.isEmpty ? 32 : 46
-    }
-
-    var onSelect: (() -> Void)?
-    var onRetry: (() -> Void)?
-    var onDiscard: (() -> Void)?
-
-    private let dotView = NSView()
-    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerTitleSize), color: Theme.Color.body)
-    private var detailField: NSTextField?
-    private var retryButton: FlatButton?
-    private var discardButton: FlatButton?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isBordered = false
-        title = ""
-        setButtonType(.momentaryChange)
-        wantsLayer = true
-        focusRingType = .none
-        target = self
-        action = #selector(selectSelf)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("WorkspaceRowButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    func configure(row: WorkspaceRow, selected: Bool) {
-        for view in subviews {
-            view.removeFromSuperview()
-        }
-        identifier = NSUserInterfaceItemIdentifier(WorkID.row(row.id))
-        toolTip = row.name
-        layer?.cornerRadius = 6
-        layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
-
-        let color = NSColor(hexString: RailBuilder.colorHex(row.status)) ?? Theme.Color.mute
-        dotView.wantsLayer = true
-        dotView.layer?.backgroundColor = color.cgColor
-        dotView.layer?.cornerRadius = Theme.Metric.railDot / 2
-        addSubview(dotView)
-
-        nameField.stringValue = row.name
-        nameField.textColor = selected ? Theme.Color.text : Theme.Color.body
-        addSubview(nameField)
-
-        if !row.detail.isEmpty {
-            let field = shellLabel(row.detail, font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.soft)
-            field.identifier = NSUserInterfaceItemIdentifier(WorkID.rowDetail(row.id))
-            addSubview(field)
-            detailField = field
-        } else {
-            detailField = nil
-        }
-
-        if row.status == .failed {
-            let retry = FlatButton(
-                title: "Try again", identifier: WorkID.retry(row.id),
-                font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.soft,
-                background: Theme.Color.raised, radius: 6)
-            retry.onClick = { [weak self] in self?.onRetry?() }
-            addSubview(retry)
-            retryButton = retry
-
-            let discard = FlatButton(
-                title: "Discard", identifier: WorkID.discard(row.id),
-                font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.soft,
-                background: Theme.Color.raised, radius: 6)
-            discard.onClick = { [weak self] in self?.onDiscard?() }
-            addSubview(discard)
-            discardButton = discard
-        } else {
-            retryButton = nil
-            discardButton = nil
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        let dot = Theme.Metric.railDot
-        let left: CGFloat = 28
-        let textLeft = left + dot + 8
-
-        var right = bounds.width - Layout.horizontalPadding
-        if let discardButton {
-            let size = buttonSize(discardButton)
-            discardButton.frame = NSRect(
-                x: right - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-            right -= size.width + Layout.gap
-        }
-        if let retryButton {
-            let size = buttonSize(retryButton)
-            retryButton.frame = NSRect(
-                x: right - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-            right -= size.width + Layout.gap
-        }
-
-        let textWidth = max(0, right - textLeft)
-        if let detailField {
-            let nameSize = fittedSize(nameField)
-            let detailSize = fittedSize(detailField)
-            nameField.frame = NSRect(x: textLeft, y: 7, width: min(textWidth, nameSize.width), height: nameSize.height)
-            detailField.frame = NSRect(x: textLeft, y: 26, width: min(textWidth, detailSize.width), height: detailSize.height)
-            dotView.frame = NSRect(x: left, y: (bounds.height - dot) / 2, width: dot, height: dot)
-        } else {
-            let nameSize = fittedSize(nameField)
-            nameField.frame = NSRect(
-                x: textLeft, y: (bounds.height - nameSize.height) / 2, width: min(textWidth, nameSize.width), height: nameSize.height)
-            dotView.frame = NSRect(x: left, y: (bounds.height - dot) / 2, width: dot, height: dot)
-        }
-    }
-
-    private func buttonSize(_ button: NSButton) -> NSSize {
-        let width = shellTextSize(button.title, font: button.font ?? Theme.Font.ui(Theme.Metric.headerMetaSize)).width
-        return NSSize(width: width + 16, height: Layout.smallButton)
-    }
-
-    @objc private func selectSelf() {
-        onSelect?()
-    }
-}
-
-/// A borderless button with a title and a plain background. A click reports
-/// through `onClick` and changes nothing.
-@MainActor
-private final class FlatButton: NSButton {
-    var onClick: (() -> Void)?
-
-    init(title: String, identifier: String, font: NSFont, color: NSColor, background: NSColor?, radius: CGFloat) {
-        super.init(frame: .zero)
-        self.identifier = NSUserInterfaceItemIdentifier(identifier)
-        isBordered = false
-        wantsLayer = true
-        focusRingType = .none
-        attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
-        layer?.backgroundColor = background?.cgColor
-        layer?.cornerRadius = radius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("FlatButton is made in code")
-    }
-
-    @objc private func fire() {
-        onClick?()
     }
 }

@@ -302,8 +302,8 @@ final class DockHostChipView: NSView {
 /// The window of Graphite Dock (v11): the title bar and the dock, in the
 /// theme in front. Its content fills the whole window under a clear title
 /// bar, with the window's buttons in the middle of the dock's title bar.
-/// While it lives, `Theme.style` is its theme: the chat's views take their
-/// colors from it (card A907).
+/// It puts its theme in `Theme.style` when it is made and at each change,
+/// and the views take their colors from there (cards A907, A921).
 @MainActor
 public final class DockWindowController: NSWindowController {
     public let dock: DockView
@@ -352,11 +352,6 @@ public final class DockWindowController: NSWindowController {
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) { nil }
-
-    isolated deinit {
-        // Design 15's window, and what is made after this one, has its own colors again.
-        Theme.style = nil
-    }
 
     @objc private func styleChanged(_ note: Notification) {
         Theme.style = style.tokens

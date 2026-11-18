@@ -26,8 +26,6 @@ public enum WorkShellID {
 enum WorkMetric {
     // Wide enough for a failed row: its step text beside "Try again" and "Discard".
     static let panelWidth: CGFloat = 360
-    static let chipRowHeight: CGFloat = 44
-    static let chipHeight: CGFloat = 24
     static let sheetRadius: CGFloat = 12
     static let discardSize = NSSize(width: 460, height: 124)
 }
@@ -796,7 +794,7 @@ final class WorkPanelView: FlippedView {
     private let archivedScroll = NSScrollView()
     private let archivedLine = shellLine()
     /// Card A914. The foot of the list in the web's look: the organization
-    /// of the selected workspace. Design 15 has none: it stays hidden.
+    /// of the selected workspace.
     private let footer = ListFooterView()
 
     init() {
@@ -893,43 +891,11 @@ final class WorkPanelView: FlippedView {
         needsLayout = true
     }
 
-    override func layout() {
-        super.layout()
-        if Theme.List.webLook {
-            layoutWeb()
-            return
-        }
-        let width = bounds.width - 1
-        var top: CGFloat = 0
-        if !chips.isEmpty {
-            var x: CGFloat = 16
-            for chip in chips {
-                let chipWidth = chip.measuredWidth()
-                chip.frame = NSRect(
-                    x: x, y: (WorkMetric.chipRowHeight - WorkMetric.chipHeight) / 2, width: chipWidth, height: WorkMetric.chipHeight)
-                x += chipWidth + 6
-            }
-            top = WorkMetric.chipRowHeight
-        }
-        chipLine.isHidden = chips.isEmpty
-        chipLine.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
-        // The group "Archived" at the bottom, at most a third of the panel.
-        let wanted = archived.preferredHeight
-        let shown = wanted == 0 ? 0 : min(wanted + 8, ((bounds.height - top) / 3).rounded())
-        archivedScroll.isHidden = wanted == 0
-        archivedLine.isHidden = wanted == 0
-        archivedScroll.frame = NSRect(x: 0, y: bounds.height - shown, width: width, height: shown)
-        archived.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
-        archivedScroll.documentView?.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
-        archivedLine.frame = NSRect(x: 0, y: bounds.height - shown, width: width, height: 1)
-        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown))
-        edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
-    }
-
     /// Card A914. The web's look: the machines in one quiet line with no
     /// rule under it, the list, the group "Archived", and the footer at the
     /// bottom.
-    private func layoutWeb() {
+    override func layout() {
+        super.layout()
         let width = bounds.width - 1
         let inset = Theme.List.inset
         var top: CGFloat = 0
@@ -1024,44 +990,23 @@ private final class ListFooterView: FlippedView {
     }
 }
 
-/// One host at the top of the panel: its dot and its name. The chip of the
-/// host that the list shows is raised.
+/// One host at the top of the panel. Card A914, the web's look: no dot and
+/// no border; the machine shown in `text` on `press`, another in `mute`,
+/// on `tint` under the pointer.
 @MainActor
 private final class HostChipButton: ShellButton {
-    private let dot = NSView()
     private let label: NSTextField
-    /// Card A914. In the web's look: no dot and no border; the machine shown
-    /// in `text` on `press`, another in `mute`, on `tint` under the pointer.
-    private let isWeb = Theme.List.webLook
     private let selected: Bool
 
     init(host: HostChip, selected: Bool) {
         self.selected = selected
-        if isWeb {
-            label = shellLabel(host.name, font: Theme.Font.ui(Theme.List.machineSize), color: selected ? Theme.Color.text : Theme.List.mute)
-            super.init(frame: .zero)
-            identifier = NSUserInterfaceItemIdentifier(WorkShellID.host(host.id))
-            toolTip = host.name
-            setAccessibilityLabel(host.name)
-            layer?.cornerRadius = Theme.List.machineRadius
-            layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
-            addSubview(label)
-            return
-        }
-        label = shellLabel(
-            host.name, font: Theme.Font.ui(Theme.Metric.headerMetaSize, selected ? .medium : .regular),
-            color: selected ? Theme.Color.text : Theme.Color.soft)
+        label = shellLabel(host.name, font: Theme.Font.ui(Theme.List.machineSize), color: selected ? Theme.Color.text : Theme.List.mute)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(WorkShellID.host(host.id))
         toolTip = host.name
-        layer?.cornerRadius = WorkMetric.chipHeight / 2
+        setAccessibilityLabel(host.name)
+        layer?.cornerRadius = Theme.List.machineRadius
         layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
-        layer?.borderWidth = selected ? 0 : 1
-        layer?.borderColor = Theme.Color.line.cgColor
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = (NSColor(hexString: host.colorHex) ?? Theme.Color.mute).cgColor
-        dot.layer?.cornerRadius = Theme.Metric.tabDot / 2
-        addSubview(dot)
         addSubview(label)
     }
 
@@ -1071,19 +1016,17 @@ private final class HostChipButton: ShellButton {
     }
 
     func measuredWidth() -> CGFloat {
-        if isWeb { return fittedSize(label).width + 2 * Theme.List.machinePaddingX }
-        return 10 + Theme.Metric.tabDot + 6 + fittedSize(label).width + 10
+        fittedSize(label).width + 2 * Theme.List.machinePaddingX
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard isWeb else { return }
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isWeb, !selected else {
+        guard !selected else {
             super.mouseEntered(with: event)
             return
         }
@@ -1092,7 +1035,7 @@ private final class HostChipButton: ShellButton {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard isWeb, !selected else {
+        guard !selected else {
             super.mouseExited(with: event)
             return
         }
@@ -1102,16 +1045,9 @@ private final class HostChipButton: ShellButton {
 
     override func layout() {
         super.layout()
-        if isWeb {
-            let size = fittedSize(label)
-            label.frame = NSRect(
-                x: Theme.List.machinePaddingX, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
-            return
-        }
-        let side = Theme.Metric.tabDot
         let size = fittedSize(label)
-        dot.frame = NSRect(x: 10, y: (bounds.height - side) / 2, width: side, height: side)
-        label.frame = NSRect(x: 10 + side + 6, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        label.frame = NSRect(
+            x: Theme.List.machinePaddingX, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
     }
 }
 

@@ -302,7 +302,7 @@ private final class UsageButton: NSButton {
 ///      "Calls", "Failed" (in `del` when above 0), "Time" and "Output".
 /// 4. **The note** (`UsageSheetID.note`), only when `cut`: "The host cut
 ///    the answer: not everything is here.", `Theme.Review.noteHeight`
-///    high, in `Theme.Font.ui(Theme.Review.noteSize)`, `amber`.
+///    high, in `Theme.Font.ui(Theme.Review.metaSize)`, `amber`.
 ///
 /// Both charts are on `surface`, with their axis text and their legend
 /// in `axisSize` and `mute`, and their grid lines in `line`.
@@ -437,7 +437,7 @@ public final class UsageSheet: NSView {
         addSubview(statusField)
 
         noteField.identifier = NSUserInterfaceItemIdentifier(UsageSheetID.note)
-        noteField.font = Theme.Font.ui(Theme.Review.noteSize)
+        noteField.font = Theme.Font.ui(Theme.Review.metaSize)
         noteField.textColor = Theme.Color.amber
         noteField.maximumNumberOfLines = 1
         addSubview(noteField)
