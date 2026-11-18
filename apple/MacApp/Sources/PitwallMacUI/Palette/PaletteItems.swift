@@ -265,6 +265,10 @@ extension PaletteController {
             list.append(PaletteCommand(id: "go.line", title: "Go to line", keepOpen: true) { [weak self] in self?.setText(":") })
             list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keepOpen: true) { [weak self] in self?.setText("@") })
         }
+        // Card A923. The web's `search.files`, with a workspace to search.
+        if owner.search?.key != nil {
+            list.append(PaletteCommand(id: "search.files", title: "Search: Find in files", keys: ["⇧", "⌘", "F"]) { [weak owner] in owner?.showSearch() })
+        }
         list.append(
             PaletteCommand(id: "prefs.open", title: "Preferences: Open settings", keys: ["⌘", ","]) { [style] in
                 SettingsWindowController.show(style: style)

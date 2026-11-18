@@ -24,6 +24,9 @@ public struct ReviewSample: Sendable {
     public var selectedChange: String?
     /// The file that the Files drawer marks as open. `nil`: none.
     public var openFile: String?
+    /// Card A923. The text of each sample file that has one, by path: what
+    /// the Search tab searches in place of a host.
+    public var searchFiles: [String: String] = [:]
 
     public init() {}
 }

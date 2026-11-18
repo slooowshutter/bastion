@@ -7,7 +7,8 @@ import PitwallKit
 // (docs/SWIFT-PORT.md step 4). Card A907: the chats are the real chat.
 // Card A908: Changes, Files and Checks are the real review, and a file it
 // opens is a tab with the chats. Card A910: Workspaces is the real list of
-// workspaces, and the terminals are real terminals. Search waits.
+// workspaces, and the terminals are real terminals. Card A923: Search
+// searches the sample's files (`ReviewSample.searchFiles`).
 
 extension Fixture {
     /// The two terminals of the sample of design 15:
@@ -23,8 +24,9 @@ extension Fixture {
     /// Checks are the real review of design 15's sample (card A908).
     /// Workspaces is the real list of design 15's eleven workspaces, with
     /// "Standings tie-break" selected, and each terminal is a real terminal
-    /// with design 15's lines (card A910). It reads and saves no layout
-    /// until `keepLayout(in:)`.
+    /// with design 15's lines (card A910). Search searches the sample's
+    /// files with no host (card A923). It reads and saves no layout until
+    /// `keepLayout(in:)`.
     @MainActor
     public static func dockWindow(style: StyleModel) throws -> DockWindowController {
         let chips = try shellModel().hosts
@@ -39,16 +41,14 @@ extension Fixture {
         let chats = chatHost.panels
         // Changes, Files and Checks; their counts come with the review's first render.
         let reviewHost = DockReviewHost(style: style)
-        let search = DockPanel(
-            id: "search", title: "Search",
-            view: DockPlaceholderView(title: "Search", lines: ["Search the files of \(workspace?.name ?? chatWorkspaceID)."], style: style))
+        let search = SearchController()
         let terminals = dockTerminals.map { id, title, host in
             DockPanel(
                 id: "term:\(id)", title: title, aside: hosts[host], monospaced: true,
                 view: DockTerminalView(feed: Data((terminalLines[id] ?? "").utf8), style: style))
         }
 
-        let tools = reviewHost.panels + [search]
+        let tools = reviewHost.panels + [search.panel]
         let layout = DockLayout.standard(left: [workShell.panel.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id))
         let window = DockWindowController(
             title: workspace?.name ?? chatWorkspaceID, branch: workspace?.branch ?? "", workspaceID: chatWorkspaceID,
@@ -89,6 +89,13 @@ extension Fixture {
         window.review = review
         window.reviewHost = reviewHost
         reviewHost.join(window.dock, root: window.root, review: review)
+        window.search = search
+        search.join(window.dock)
+        search.selection = { selection }
+        search.hosts = { workHosts }
+        search.sample = { [weak review] in review?.sample?.searchFiles }
+        search.openLine = { [weak review] path, line in review?.openFile(path, line: line) }
+        search.follow()
         return window
     }
 
@@ -190,57 +197,6 @@ extension Fixture {
         chat.showFolder = { [weak review] path in review?.showFolder(path) }
         chat.turnEdited = { [weak review] hostID, workspaceID in review?.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         return review
-    }
-}
-
-/// The placeholder of a panel (Search, until it has a view): its title and
-/// a few lines, in the theme in front.
-@MainActor
-final class DockPlaceholderView: NSView {
-    private let title: String
-    private let lines: [String]
-    private let style: StyleModel
-
-    init(title: String, lines: [String], style: StyleModel) {
-        self.title = title
-        self.lines = lines
-        self.style = style
-        super.init(frame: .zero)
-        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override var isFlipped: Bool { true }
-
-    @objc private func styleChanged(_ note: Notification) {
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let tokens = style.tokens
-        let inset = DockMetrics.contentInset
-        let room = bounds.insetBy(dx: inset, dy: inset)
-        guard room.width > 0, room.height > 0 else { return }
-        NSGraphicsContext.saveGraphicsState()
-        room.clip()
-        var y = room.minY
-        let heading = NSAttributedString(
-            string: title, attributes: [.font: tokens.displayFont(DockMetrics.contentTitle), .foregroundColor: tokens.text.color()])
-        heading.draw(at: CGPoint(x: room.minX, y: y))
-        y += DockMetrics.contentLeading + DockMetrics.contentTitleGap
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: tokens.font(DockMetrics.contentText), .foregroundColor: tokens.soft.color(), .paragraphStyle: paragraph,
-        ]
-        for line in lines where y < room.maxY {
-            NSAttributedString(string: line, attributes: attributes)
-                .draw(with: CGRect(x: room.minX, y: y, width: room.width, height: DockMetrics.contentLeading), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            y += DockMetrics.contentLeading
-        }
-        NSGraphicsContext.restoreGraphicsState()
     }
 }
 

@@ -473,6 +473,7 @@ extension Fixture {
             "web/app/api/v1/fights/[id]/standings", "web/lib", "web/lib/scoring", "web/lib/types",
         ]
         sample.files[reviewFile] = reviewFileText
+        sample.searchFiles = searchFiles
         sample.openFile = reviewFile
         sample.selectedChange = reviewFile
 

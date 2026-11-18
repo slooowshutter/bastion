@@ -29,7 +29,8 @@ final class DockRootView: NSView {
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
     /// Card A922. A key with Command, before the views under it see it: the
-    /// keys of the command bar (⌘P, ⇧⌘P). True when it took the key.
+    /// keys of the command bar (⌘P, ⇧⌘P) and of Search (⇧⌘F, card A923).
+    /// True when it took the key.
     var keyEquivalent: ((NSEvent) -> Bool)?
 
     init(title: String, branch: String, dock: DockView, style: StyleModel) {
@@ -349,6 +350,9 @@ public final class DockWindowController: NSWindowController {
     /// Card A922. The commands of the app that the bar offers besides the
     /// window's own: the usage, the archive, the agents, the next unread chat.
     public var paletteActions = PaletteActions()
+    /// Card A923. The tab Search of this window. The window keeps it, and
+    /// gives it the colors of each new theme.
+    public internal(set) var search: SearchController?
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
@@ -373,7 +377,10 @@ public final class DockWindowController: NSWindowController {
         window.center()
         super.init(window: window)
         root.onLayout = { [weak self] in self?.placeButtons() }
-        root.keyEquivalent = { [weak self] event in self?.palette.keyEquivalent(event) ?? false }
+        root.keyEquivalent = { [weak self] event in
+            guard let self else { return false }
+            return self.palette.keyEquivalent(event) || self.searchKey(event)
+        }
         root.layoutSubtreeIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -387,6 +394,7 @@ public final class DockWindowController: NSWindowController {
         chat?.pane.applyColors()
         reviewHost?.applyColors()
         workShell?.applyColors()
+        search?.view.applyColors()
         root.applyColors()
     }
 
@@ -400,6 +408,25 @@ public final class DockWindowController: NSWindowController {
     /// "Command Bar…"). `animated` false draws it in place at once.
     public func openPalette(_ text: String = "", animated: Bool = true) {
         palette.open(text, animated: animated)
+    }
+
+    /// Card A923. ⇧⌘F, "Find in Files" and the bar's "Search: Find in
+    /// files": the tab Search comes forward (opened beside the review's
+    /// tabs when it was closed) with the text of its field selected. An open
+    /// bar closes first. Nothing while a sheet covers the window.
+    public func showSearch() {
+        guard let search, !root.hasSheet else { return }
+        if palette.isOpen { palette.close() }
+        search.show()
+    }
+
+    /// ⇧⌘F. False for any other key.
+    private func searchKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "f",
+            event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift], search != nil, !root.hasSheet
+        else { return false }
+        showSearch()
+        return true
     }
 
     /// Shows the layout that `store` saved for this workspace, if a sound one

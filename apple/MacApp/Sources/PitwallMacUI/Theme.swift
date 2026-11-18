@@ -940,6 +940,69 @@ public enum Theme {
         public static let barSpacing: CGFloat = 6
     }
 
+    /// Card A923. The Search tab of the dock as the web draws it
+    /// (`testing-ui/app/variants/v11-graphite-dock.tsx`: `SearchPanel`
+    /// 1098 to 1162, `FileGlyph` 317; `MatchText` of `shared/parts.tsx`
+    /// 417). The field is the one that the filter of Files copied
+    /// (`Review.filter…`); its colors are `raised`, `mute` and `text`, the
+    /// rows' `tint` is `Color.hoverWash`, and `mute` and `faint` are the
+    /// web's (`Review.mute`, `Review.faint`).
+    public enum Search {
+        // MARK: The field and the line under it (1110 to 1129)
+
+        /// While it has the keyboard, a ring of 1 outside it in white at
+        /// this alpha (`focus-within:shadow-[0_0_0_1px_rgba(255,255,255,0.18)]`).
+        public static let ringWidth: CGFloat = 1
+        public static let ringAlpha: CGFloat = 0.18
+        /// The text of the field: 13 in `text`, the placeholder in `mute`.
+        public static let fieldTextSize: CGFloat = 13
+        /// The line of the counts (or of an error): `mt-2.5 px-2
+        /// text-[12px]` in `mute`, on the body's line of 1.5.
+        public static let statusTop: CGFloat = 10
+        public static let statusInset: CGFloat = 8
+        public static let statusSize: CGFloat = 12
+        public static let statusLineHeight: CGFloat = 18
+
+        // MARK: The list (1131 to 1159)
+
+        /// The list `px-2 pb-4`; a file `mt-2.5`, the first `mt-0.5`.
+        public static let listInset: CGFloat = 8
+        public static let listBottom: CGFloat = 16
+        public static let fileTop: CGFloat = 10
+        public static let firstFileTop: CGFloat = 2
+        /// A file's head `h-7 gap-2 px-3`: its `FileGlyph` (15, a line of
+        /// 1.5, `mute`), its name 13 in `text`, its folder 12 in `mute`.
+        public static let fileHeight: CGFloat = 28
+        public static let fileGap: CGFloat = 8
+        public static let filePaddingX: CGFloat = 12
+        public static let nameSize: CGFloat = 13
+        public static let folderSize: CGFloat = 12
+        /// A line `h-[26px] gap-3 rounded-lg pl-3 pr-3`, `tint` under the pointer.
+        public static let lineHeight: CGFloat = 26
+        public static let lineGap: CGFloat = 12
+        public static let linePaddingX: CGFloat = 12
+        public static let lineRadius: CGFloat = 8
+        /// Its number: the code font 11.5 in `faint`, right-aligned in as
+        /// many widths of "0" as the file's last number has figures, never
+        /// under 15 (`min-w-[15px]`).
+        public static let numberSize: CGFloat = 11.5
+        public static let numberMinWidth: CGFloat = 15
+        /// Its text: the code font 12 in `soft`, its leading spaces left
+        /// out, cut with "…"; each match on a wash of white at this alpha,
+        /// corners of 3, in `text` (`rounded-[3px] bg-white/[0.14]`).
+        public static let codeSize: CGFloat = 12
+        public static let markAlpha: CGFloat = 0.14
+        public static let markRadius: CGFloat = 3
+        /// "<n> more lines match…": `px-3 pt-4 text-[12px]` in `mute`.
+        public static let noteTop: CGFloat = 16
+        public static let notePaddingX: CGFloat = 12
+        public static let noteSize: CGFloat = 12
+
+        /// The ring and the wash: white, at their alpha.
+        public static var ring: NSColor { NSColor(white: 1, alpha: ringAlpha) }
+        public static var markWash: NSColor { NSColor(white: 1, alpha: markAlpha) }
+    }
+
     /// The sheets of part 6: the pull request, the push with force, the
     /// archive, the delete, the change of account and the usage. They
     /// follow the sheets of part 2 (`OrganizationSettingsSheet`): `surface`

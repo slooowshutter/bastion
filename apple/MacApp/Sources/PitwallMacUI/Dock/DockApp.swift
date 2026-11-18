@@ -28,8 +28,8 @@ private let appDockLogger = Logger(subsystem: "pitwall", category: "dock")
 /// (`DockReviewHost`), with the terminals and the title bar of the app.
 @MainActor
 public final class DockAppHost: AppHost {
-    /// The tab Search, a placeholder until it has a view.
-    static let searchID = "search"
+    /// The tab Search (card A923).
+    static let searchID = SearchController.panelID
     /// The drawers that have a tab: the review's three, and Tools.
     static let kinds: [DrawerKind] = [.changes, .files, .checks, .tools]
 
@@ -54,6 +54,8 @@ public final class DockAppHost: AppHost {
     let workShell: DockWorkShell
     let chatHost: DockChatHost
     let reviewHost: DockReviewHost
+    /// Card A923. The tab Search, on the review's hosts.
+    let search: SearchController
     private let style: StyleModel
     private let store: DockStore?
     private var dock: DockView { controller.dock }
@@ -102,14 +104,16 @@ public final class DockAppHost: AppHost {
         let model = ShellModel(
             title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, tabs: [], selectedTabID: nil, drawer: nil)
         shown = model
-        let search = DockPanel(
-            id: Self.searchID, title: "Search", view: DockPlaceholderView(title: "Search", lines: ["Search is not built yet."], style: style))
+        let search = SearchController()
+        self.search = search
         let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
         controller = DockWindowController(
-            title: model.title, branch: "", workspaceID: "", panels: [workShell.panel] + reviewHost.panels + [search],
+            title: model.title, branch: "", workspaceID: "", panels: [workShell.panel] + reviewHost.panels + [search.panel],
             layout: DockLayout.standard(left: [DockWorkShell.panelID], middle: [], right: tools, bottom: []), style: style)
         controller.workShell = workShell
         controller.reviewHost = reviewHost
+        controller.search = search
+        search.join(controller.dock)
         root.hostChip.onClick = { [weak self] chip in self?.onHostChip?(chip) }
         reviewHost.home = { [weak self] in self?.workHome }
         dock.onUse.append { [weak self] panel in self?.used(panel) }
@@ -142,6 +146,13 @@ public final class DockAppHost: AppHost {
         work.archivedRows = { _ in [] }
         chatHost.join(dock, chat: chat)
         reviewHost.join(dock, root: root, review: review)
+        // Card A923. Search asks the review's hosts, and opens a line as the review does.
+        search.selection = { [weak work] in work?.selected }
+        search.hosts = { [weak review] in review?.hosts() ?? [] }
+        search.connection = { [weak review] hostID in review?.connection(hostID) }
+        search.sample = { [weak review] in review?.sample?.searchFiles }
+        search.openLine = { [weak review] path, line in review?.openFile(path, line: line) }
+        search.follow()
     }
 
     /// Brings the tab Workspaces forward: the menu item "Workspaces", and
@@ -196,6 +207,7 @@ public final class DockAppHost: AppHost {
         }
         openMissingTerminals()
         dock.standard = standardLayout()
+        search.follow()
 
         if shown.selectedTabID != selectedTab {
             selectedTab = shown.selectedTabID

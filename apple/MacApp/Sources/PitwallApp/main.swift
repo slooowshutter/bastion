@@ -33,6 +33,9 @@ import PitwallMacUI
 //                                              file, "scft" one by its letters, ">" lists the commands, ">theme" lists the
 //                                              theme rows, "@" the symbols of the open file. The sample's file is open first, behind
 //                                              the chat. With --screenshot: drawn into the PNG. ⌘P and ⇧⌘P open it in every window
+//   PitwallApp --fixture --search <text>       the dock window with the tab Search in front on that text (card A923), found in
+//                                              the sample's files. With --screenshot: drawn into the PNG. ⇧⌘F ("Find in Files" of
+//                                              the Edit menu) brings the tab forward in every window
 
 let arguments = CommandLine.arguments
 
@@ -199,6 +202,9 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
                     item("Copy", #selector(copySelection(_:)), "c"),
                     item("Paste", #selector(pasteText(_:)), "v"),
                     item("Select All", #selector(selectEverything(_:)), "a"),
+                    .separator(),
+                    // Card A923. The tab Search, its field's text selected.
+                    SearchMenu.makeItem(),
                 ]))
         // Card A922. "Go to File…" (⌘P) and "Command Bar…" (⇧⌘P).
         main.addItem(PaletteMenu.make())
@@ -383,6 +389,11 @@ MainActor.assumeIsolated {
                 }
                 dock.openPalette(text, animated: value(after: "--screenshot") == nil)
             }
+            if let text = value(after: "--search") {
+                // Card A923. The tab Search in front, its text searched at once.
+                dock.showSearch()
+                dock.search?.find(text)
+            }
             if let path = value(after: "--screenshot") {
                 guard let content = dock.window?.contentView else { fail("the dock window has no content") }
                 try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
@@ -403,6 +414,11 @@ MainActor.assumeIsolated {
         appItem.submenu?.addItem(
             NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.addItem(appItem)
+        // Card A923. "Find in Files" (⇧⌘F), in an Edit menu as in the app.
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = NSMenu(title: "Edit")
+        editItem.submenu?.addItem(SearchMenu.makeItem())
+        menu.addItem(editItem)
         // Card A922. "Go to File…" (⌘P) and "Command Bar…" (⇧⌘P).
         menu.addItem(PaletteMenu.make())
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
