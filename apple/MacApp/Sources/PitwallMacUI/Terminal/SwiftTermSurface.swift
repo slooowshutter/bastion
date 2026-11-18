@@ -117,14 +117,18 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     /// (what is left over stays above them, on the ground of `setColors`),
     /// and the top `fade` points of the first row dissolving into that
     /// ground while lines are above the screen. A new font gives a new
-    /// grid, told through `onResize` as any change of the frame. Design 15
-    /// never calls it: its terminals keep the font of `init` and fill their
-    /// surface.
+    /// grid, told through `onResize` as any change of the frame. Card A920:
+    /// but not while the surface is in no window: the dock gives the look
+    /// when it makes a terminal's tab, before it places the tab, and the
+    /// grid of a frame that nobody placed is a stand-in (A918's rule). The
+    /// tab's place tells the real grid.
     public func setLook(font: NSFont, lineHeight: CGFloat, fade: CGFloat) {
         let natural = font.ascender - font.descender + font.leading
         guard natural > 0, lineHeight > 0 else { return }
         look = (lineHeight, fade)
         metrics = nil
+        let placed = window != nil
+        if !placed { applyingOwnGrid = true }
         terminalView.autoresizingMask = []
         terminalView.font = font
         // SwiftTerm rounds a row's height up: a hair under it gives exactly `lineHeight`.
@@ -136,6 +140,11 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
             fadeView = view
         }
         placeRows()
+        if !placed {
+            applyingOwnGrid = false
+            // Known, so that SwiftTerm's late repeat of it is no news either.
+            knownGrid = TerminalSizeRule.Size(cols: cols, rows: rows)
+        }
         layoutBanner()
         refreshTerminalSnapshot()
         updateFade()
