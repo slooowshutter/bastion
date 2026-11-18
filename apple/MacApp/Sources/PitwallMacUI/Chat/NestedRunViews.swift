@@ -105,7 +105,9 @@ public final class NestedRunRowView: NSView {
 /// knows, in this order: "Allow once" (`ALLOW_ONCE`), "Always"
 /// (`ALLOW_ALWAYS`), "Deny" (`DENY`). A click sends that option through
 /// `onAnswer`. A request with an empty `server` (a question of the agent)
-/// shows no server name and no "Always", whatever its options.
+/// shows no server name and no "Always", whatever its options. Card A925:
+/// a button that would pass `width` starts a new row at the left,
+/// `approvalButtonGap` under the row before, as the buttons of part 5 do.
 public final class EngineQuestionButtons: NSView {
     public var request: PWApprovalRequested {
         didSet { apply() }
@@ -113,10 +115,21 @@ public final class EngineQuestionButtons: NSView {
 
     public var onAnswer: (@MainActor (PWApprovalOption) -> Void)?
 
+    /// Card A925. The width of the card inside its padding: the buttons
+    /// that do not fit in it go on to a next row. Unbounded: one row.
+    var width = CGFloat.greatestFiniteMagnitude {
+        didSet { if width != oldValue { apply() } }
+    }
+
     private let serverLabel = NSTextField(labelWithString: "")
     private let head = NSStackView()
-    private let buttonRow = NSStackView()
+    private let column = NSStackView()
+    /// The rows of the buttons shown, from the top.
+    private var rows: [NSStackView] = []
     private var buttons: [PWApprovalOption: NestedButton] = [:]
+    /// The width of each button, as `makeButton` gives it.
+    private var widths: [PWApprovalOption: CGFloat] = [:]
+    private static let order: [PWApprovalOption] = [.allowOnce, .allowAlways, .deny]
 
     public init(request: PWApprovalRequested) {
         self.request = request
@@ -132,21 +145,16 @@ public final class EngineQuestionButtons: NSView {
         // The card above already shows the title of the tool once.
         head.addArrangedSubview(serverLabel)
 
-        buttonRow.orientation = .horizontal
-        buttonRow.spacing = Theme.Chat.approvalButtonGap
-        buttonRow.alignment = .centerY
         let specs: [(PWApprovalOption, String, (String) -> String)] = [
             (.allowOnce, "Allow once", NestedRunID.allowOnce),
             (.allowAlways, "Always", NestedRunID.always),
             (.deny, "Deny", NestedRunID.deny),
         ]
         for (option, title, id) in specs {
-            let button = makeButton(option, title: title, id: id(request.requestID))
-            buttons[option] = button
-            buttonRow.addArrangedSubview(button)
+            buttons[option] = makeButton(option, title: title, id: id(request.requestID))
         }
 
-        let column = NSStackView(views: [head, buttonRow])
+        column.addArrangedSubview(head)
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = Theme.Chat.approvalButtonsTop
@@ -187,6 +195,7 @@ public final class EngineQuestionButtons: NSView {
             break
         }
         let width = ceil(button.attributedTitle.size().width) + 2 * padding
+        widths[option] = width
         button.heightAnchor.constraint(equalToConstant: Theme.Chat.approvalButtonHeight).isActive = true
         button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.onClick = { [weak self] in self?.onAnswer?(option) }
@@ -208,6 +217,35 @@ public final class EngineQuestionButtons: NSView {
             button.identifier = NSUserInterfaceItemIdentifier(ids[option] ?? "")
             // "Always" is for an engine question only (CONTRACTS-4.md 9 rule 3).
             button.isHidden = !request.options.contains(option) || (option == .allowAlways && !engine)
+        }
+        placeButtons()
+    }
+
+    /// Card A925. The buttons shown, in rows that fit `width`.
+    private func placeButtons() {
+        var groups: [[NestedButton]] = []
+        var x: CGFloat = 0
+        for option in Self.order {
+            guard let button = buttons[option], !button.isHidden else { continue }
+            let buttonWidth = widths[option] ?? 0
+            if groups.isEmpty || (x > 0 && x + buttonWidth > width) {
+                groups.append([])
+                x = 0
+            }
+            groups[groups.count - 1].append(button)
+            x += buttonWidth + Theme.Chat.approvalButtonGap
+        }
+        for row in rows { row.removeFromSuperview() }
+        rows = groups.map { group in
+            let row = NSStackView(views: group)
+            row.orientation = .horizontal
+            row.spacing = Theme.Chat.approvalButtonGap
+            row.alignment = .centerY
+            return row
+        }
+        for row in rows {
+            column.addArrangedSubview(row)
+            column.setCustomSpacing(Theme.Chat.approvalButtonGap, after: row)
         }
     }
 }

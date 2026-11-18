@@ -62,6 +62,12 @@ public enum ChatBlockID {
 /// `text` while the pointer is over the head. The head reaches
 /// `toolHeadInset` out of the column at its left. Then `toolHeadHover` is behind the
 /// head, in a shape with corners of `toolHeadRadius`, as wide as the row.
+/// Card A925: the title ends `toolGap` before the status at the right end
+/// (at the right end itself with no status), cut with "…" at its end when
+/// it does not fit, with the whole title as its tooltip then; with less
+/// room than a "…" it is hidden. The status keeps to the room after the
+/// chevron: in a pane at its narrowest "done" leaves its check alone, and
+/// a word is cut with "…".
 /// At the right end of the head:
 /// - One line, by its status: `.done` the SF Symbol `checkmark` of
 ///   `toolCheck` in `add`, `toolCheckGap`, and "done" in `mute`. `.failed` "failed"
@@ -144,7 +150,12 @@ public enum ChatBlockID {
 ///    `approvalIcon` in `approvalWarm` with a ring of `approvalDotRing`,
 ///    `approvalTitleGap`, the title in `Theme.Font.ui(approvalTitleSize,
 ///    .medium)`, `text`, and with a `host` "on <name>" in
-///    `approvalWarmSoft`, `approvalTitleGap` after it.
+///    `approvalWarmSoft`, `approvalTitleGap` after it. Card A925: the
+///    title stays whole and "on <name>" is cut first, with "…" at its end
+///    and its whole text as its tooltip; when not even "on", the first
+///    letter of the name and "…" fit, it is left out and the title's
+///    tooltip is "<title> on <name>". A title too long for the line alone
+///    is cut with "…" too.
 /// 2. With a `summary.detail`: `approvalDetailTop`, then the detail on one
 ///    line of the height `approvalDetailHeight`: a label with the
 ///    identifier `approvalDetail(requestID)` in
@@ -167,7 +178,9 @@ public enum ChatBlockID {
 ///    reached.
 /// 4. The notes, each a label of one line, `approvalNoteHeight` high, in
 ///    `Theme.Font.ui(approvalNoteSize)`, with `approvalNoteTop` between the
-///    box and the first one. In this order, each only when it holds:
+///    box and the first one (card A925: cut with "…" at the inner right
+///    edge, with its whole text as its tooltip). In this order, each only
+///    when it holds:
 ///    - More laid out lines than `approvalBoxMaxLines`: "<n> lines: scroll
 ///      to read all" in `mute`, with the identifier
 ///      `approvalLinesNote(requestID)`. `n` is the count of laid out lines.
@@ -192,7 +205,8 @@ public enum ChatBlockID {
 ///
 ///    An engine question (`engineQuestion` is set, CONTRACTS-4.md 11.5) has
 ///    an `EngineQuestionButtons` in place of these two, as wide as the
-///    card inside its padding and as high as its `fittingSize`: the server
+///    card inside its padding and as high as its `fittingSize` at that
+///    `width` (card A925: its buttons wrap): the server
 ///    of the request (the title is the top line of the card), then "Allow once", "Always" and
 ///    "Deny", only those of its options. A click sends
 ///    `.decide(requestID: requestID, option: option)`. With
@@ -226,7 +240,7 @@ public enum ChatBlockID {
 ///   `denyNote(requestID)`, `approvalNoteHeight` high, in
 ///   `Theme.Font.ui(approvalNoteSize)`, `mute`, starting at the left edge
 ///   of the first button of the style `.deny` (at the inner left edge when
-///   none has it).
+///   none has it), cut with "…" at the inner right edge as the notes are.
 /// - The `description` of the request (the reason of the agent) is the
 ///   `detail` line of step 2, as for every tool: `ApprovalSummary` already
 ///   puts it there.
@@ -351,20 +365,32 @@ public enum ChatBlockViews {
 
         // The web's title is `soft` (456), `text` under the pointer.
         let rest = Theme.Color.soft
-        let title = oneLineLabel(tools.title, font: Theme.Font.ui(Theme.Chat.toolSize), color: rest)
-        let titleWidth = title.fittingSize.width
-        title.frame = NSRect(x: inset + Theme.Chat.toolChevron + Theme.Chat.toolGap, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        let font = Theme.Font.ui(Theme.Chat.toolSize)
+        let title = oneLineLabel(tools.title, font: font, color: rest, truncating: true)
+        let titleX = inset + Theme.Chat.toolChevron + Theme.Chat.toolGap
+        let status = headStatus(tools, room: head.frame.width - titleX)
+        // Card A925. The state keeps its room at the right end, `toolGap`
+        // after the title; the title takes what is left, cut with "…" at
+        // its end (the web's `truncate`), and shows only from a "…" up.
+        let end = status.map { head.frame.width - $0.frame.width - Theme.Chat.toolGap } ?? head.frame.width
+        let titleWidth = max(0, min(title.fittingSize.width, end - titleX))
+        if titleWidth < title.fittingSize.width { title.toolTip = tools.title }
+        title.isHidden = titleWidth < oneLineLabel("…", font: font, color: rest).fittingSize.width
+        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         head.addSubview(title)
         head.hoverTitle = title
         head.restColor = rest
 
-        if let status = headStatus(tools) {
+        if let status {
             status.frame.origin = NSPoint(x: head.frame.width - status.frame.width, y: (height - status.frame.height) / 2)
             head.addSubview(status)
         }
     }
 
-    private static func headStatus(_ tools: ToolsRow) -> NSView? {
+    /// The state at the right end of a head, at most `room` wide (card
+    /// A925: in a pane at its narrowest, "done" leaves its check alone and
+    /// a word is cut with "…", so the state never reaches the chevron).
+    private static func headStatus(_ tools: ToolsRow, room: CGFloat) -> NSView? {
         let headHeight = Theme.Chat.toolHeadHeight
         let container = BlockFlipView(frame: NSRect(x: 0, y: 0, width: 0, height: headHeight))
         var x: CGFloat = 0
@@ -373,24 +399,35 @@ public enum ChatBlockViews {
             container.addSubview(sub)
             x += sub.frame.width
         }
+        func word(_ text: String, _ color: NSColor) -> NSTextField {
+            let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: color, truncating: true)
+            if label.frame.width > room - x {
+                label.frame.size.width = max(0, room - x)
+                label.toolTip = text
+            }
+            return label
+        }
         if tools.lines.count == 1 {
             switch tools.lines[0].status {
             case .running:
                 add(spinner(Theme.Chat.toolSpinner))
             case .done:
                 add(symbol("checkmark", size: Theme.Chat.toolCheck, color: Theme.Color.add))
-                x += Theme.Chat.toolCheckGap
                 // The web's check is green and its word quiet (461).
-                add(oneLineLabel("done", font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.mute))
+                let done = oneLineLabel("done", font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.mute)
+                if x + Theme.Chat.toolCheckGap + done.frame.width <= room {
+                    x += Theme.Chat.toolCheckGap
+                    add(done)
+                }
             case .failed, .declined:
-                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.del))
+                add(word(tools.lines[0].status.label, Theme.Color.del))
             case .cancelled:
-                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.mute))
+                add(word(tools.lines[0].status.label, Theme.Color.mute))
             case .waiting:
-                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.orange))
+                add(word(tools.lines[0].status.label, Theme.Color.orange))
             }
         } else if tools.failed > 0 {
-            add(oneLineLabel("\(tools.failed) failed", font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.del))
+            add(word("\(tools.failed) failed", Theme.Color.del))
         } else if tools.running {
             add(spinner(Theme.Chat.toolSpinner))
         }
@@ -640,7 +677,7 @@ public enum ChatBlockViews {
         }
         height += Theme.Chat.approvalButtonsTop
         if let question = approval.engineQuestion {
-            height += ceil(EngineQuestionButtons(request: question).fittingSize.height)
+            height += ceil(engineButtons(question, width: inner).fittingSize.height)
         } else {
             height += Theme.Chat.approvalButtonHeight
         }
@@ -698,10 +735,21 @@ public enum ChatBlockViews {
         title.frame = NSRect(x: x, y: y + (titleHeight - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         card.addSubview(title)
         x += titleWidth + Theme.Chat.approvalTitleGap
-        if let host, x < inset + inner {
-            let name = oneLineLabel("on \(host.name)", font: Theme.Font.ui(Theme.Chat.approvalTitleSize), color: Theme.Chat.approvalWarmSoft, truncating: true)
-            name.frame = NSRect(x: x, y: y + (titleHeight - name.fittingSize.height) / 2, width: min(name.fittingSize.width, inset + inner - x), height: name.fittingSize.height)
-            card.addSubview(name)
+        if let host {
+            // Card A925. The machine gives way first, cut with "…" at its
+            // end. With no room for "on" and a first letter of it, it is
+            // left out, never shown as "o…"; the title's tooltip names it.
+            let font = Theme.Font.ui(Theme.Chat.approvalTitleSize)
+            let room = inset + inner - x
+            let name = oneLineLabel("on \(host.name)", font: font, color: Theme.Chat.approvalWarmSoft, truncating: true)
+            let shortest = oneLineLabel("on \(host.name.prefix(1))…", font: font, color: Theme.Chat.approvalWarmSoft).fittingSize.width
+            if room >= min(name.fittingSize.width, shortest) {
+                if room < name.fittingSize.width { name.toolTip = name.stringValue }
+                name.frame = NSRect(x: x, y: y + (titleHeight - name.fittingSize.height) / 2, width: min(name.fittingSize.width, room), height: name.fittingSize.height)
+                card.addSubview(name)
+            } else {
+                title.toolTip = "\(summary.title) \(name.stringValue)"
+            }
         }
         y += titleHeight
 
@@ -822,9 +870,10 @@ public enum ChatBlockViews {
         guard let text = approval.denyNote else { return }
         let firstDeny = zip(approval.buttons, places).first { $0.0.style == .deny }
         let rows = CGFloat((places.last?.row ?? 0) + 1)
-        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: Theme.Color.mute)
+        let noteX = firstDeny?.1.x ?? 0
+        let note = noteLabel(text, color: Theme.Color.mute, room: inner - noteX)
         let noteY = top + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap + Theme.Chat.approvalDenyNoteTop
-        note.frame = NSRect(x: inset + (firstDeny?.1.x ?? 0), y: noteY, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        note.frame.origin = NSPoint(x: inset + noteX, y: noteY)
         note.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.denyNote(requestID))
         card.addSubview(note)
     }
@@ -871,7 +920,7 @@ public enum ChatBlockViews {
         _ question: PWApprovalRequested, to card: NSView, x: CGFloat, y: CGFloat, width: CGFloat, inputCut: Bool,
         onAction: @escaping @MainActor (ChatListAction) -> Void
     ) {
-        let buttons = EngineQuestionButtons(request: question)
+        let buttons = engineButtons(question, width: width)
         let requestID = question.requestID
         buttons.onAnswer = { option in onAction(.decide(requestID: requestID, option: option)) }
         let height = ceil(buttons.fittingSize.height)
@@ -887,6 +936,13 @@ public enum ChatBlockViews {
         }
     }
 
+    /// The buttons of an engine question in rows that fit `width` (card A925).
+    private static func engineButtons(_ question: PWApprovalRequested, width: CGFloat) -> EngineQuestionButtons {
+        let buttons = EngineQuestionButtons(request: question)
+        buttons.width = width
+        return buttons
+    }
+
     private static func control(in root: NSView, id: String) -> NSControl? {
         if let control = root as? NSControl, control.identifier?.rawValue == id { return control }
         for child in root.subviews {
@@ -896,11 +952,23 @@ public enum ChatBlockViews {
     }
 
     private static func addNote(_ card: NSView, at y: CGFloat, text: String, color: NSColor, id: String) -> CGFloat {
-        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: color)
-        note.frame = NSRect(x: 1 + Theme.Chat.approvalPadding, y: y, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        let inset = 1 + Theme.Chat.approvalPadding
+        let note = noteLabel(text, color: color, room: card.frame.width - 2 * inset)
+        note.frame.origin = NSPoint(x: inset, y: y)
         note.identifier = NSUserInterfaceItemIdentifier(id)
         card.addSubview(note)
         return y + Theme.Chat.approvalNoteHeight
+    }
+
+    /// A note of a card, `approvalNoteHeight` high and at most `room` wide.
+    /// Card A925: a longer one is cut with "…" at its end, with its whole
+    /// text as its tooltip.
+    private static func noteLabel(_ text: String, color: NSColor, room: CGFloat) -> NSTextField {
+        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: color, truncating: true)
+        let width = note.fittingSize.width
+        if room < width { note.toolTip = text }
+        note.frame.size = NSSize(width: max(0, min(width, room)), height: Theme.Chat.approvalNoteHeight)
+        return note
     }
 
     private static func approvalButton(_ title: String, id: String, font: NSFont, color: NSColor, fill: NSColor?, paddingX: CGFloat, onClick: @escaping @MainActor () -> Void) -> BlockControl {

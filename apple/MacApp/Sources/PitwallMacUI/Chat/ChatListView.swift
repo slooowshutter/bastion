@@ -204,7 +204,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `turnEndSize`, digits of one width, in `mute`: one sentence of the
 ///   model, the time and the duration ("Opus 5.5 at 2:15 PM, worked for
 ///   48s"), then the status, in `del` when `isError`. Empty parts are left
-///   out.
+///   out. Card A925: a line wider than the column is cut with "…" at its
+///   end, with the whole line as its tooltip.
 /// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
 ///   in `del`. A notice with a `nestedRun` is a `NestedRunRowView` instead,
@@ -219,7 +220,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   edge of the column starts a new row, `noticeButtonGap` under).
 ///   A button has the identifier `ChatListID.noticeButton(row.id, index)`,
 ///   is `noticeButtonHeight` high with corners of `noticeButtonRadius` and
-///   `noticeButtonPaddingX` at each side of its title, in
+///   `noticeButtonPaddingX` at each side of its title (card A925: less in
+///   a column narrower than that, down to none), in
 ///   `Theme.Font.ui(noticeButtonSize, .medium)`, never cut; the first one
 ///   has `Theme.Color.text` behind and its title in `bg`, the others
 ///   `raised` behind and their title in `text`. A click sends
@@ -1271,9 +1273,14 @@ public final class ChatListView: NSView {
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let sentence = Self.turnEndSentence(turnEnd)
         let font = NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.turnEndSize, weight: .regular)
-        let text = NSMutableAttributedString(string: sentence.text, attributes: [.font: font, .foregroundColor: Theme.Color.mute])
+        // Card A925. An attributed text is cut as its paragraph style says,
+        // not as the label does: without this its end is clipped in the
+        // middle of a glyph, with no "…".
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingTail
+        let text = NSMutableAttributedString(string: sentence.text, attributes: [.font: font, .foregroundColor: Theme.Color.mute, .paragraphStyle: cut])
         if let status = sentence.status {
-            text.append(NSAttributedString(string: status, attributes: [.font: font, .foregroundColor: turnEnd.isError ? Theme.Color.del : Theme.Color.mute]))
+            text.append(NSAttributedString(string: status, attributes: [.font: font, .foregroundColor: turnEnd.isError ? Theme.Color.del : Theme.Color.mute, .paragraphStyle: cut]))
         }
         let label = oneLineLabel("", font: font, color: Theme.Color.mute, truncating: true)
         label.attributedStringValue = text
@@ -1342,7 +1349,10 @@ public final class ChatListView: NSView {
         var x: CGFloat = 0
         var y: CGFloat = 0
         for button in buttons {
-            let width = ceil(measuredLabelWidth(button.title, font: noticeButtonFont)) + 2 * Theme.Chat.noticeButtonPaddingX
+            // Card A925. In a narrow column the padding gives way, down to
+            // none; the title is never cut.
+            let title = ceil(measuredLabelWidth(button.title, font: noticeButtonFont))
+            let width = max(title, min(title + 2 * Theme.Chat.noticeButtonPaddingX, contentWidth))
             if x > 0, x + width > contentWidth {
                 x = 0
                 y += Theme.Chat.noticeButtonHeight + Theme.Chat.noticeButtonGap
