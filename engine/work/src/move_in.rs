@@ -213,8 +213,10 @@ pub fn check_manifest(manifest: &pb::MoveManifest, organization_id: &str, head: 
             },
         ),
         ("checkpoint_max", !head || m.checkpoint_max == 0),
-        ("branch", check_branch_name(&m.branch).is_ok()),
-        ("base_branch", check_branch_name(&m.base_branch).is_ok()),
+        // ASCII only: a volume of macOS takes an NFC and an NFD name as one
+        // branch, and only case twins can be compared without a dependency.
+        ("branch", m.branch.is_ascii() && check_branch_name(&m.branch).is_ok()),
+        ("base_branch", m.base_branch.is_ascii() && check_branch_name(&m.base_branch).is_ok()),
         // With no origin it is the folder of the new project (7.8 step 3).
         (
             "project_name",
@@ -279,7 +281,16 @@ fn name_ok(name: &str) -> bool {
 fn is_format(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -1210,7 +1221,24 @@ mod tests {
     #[test]
     fn e808a_format_characters_refused() {
         for format in [
-            '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{FEFF}',
+            '\u{00AD}',
+            '\u{061C}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{200F}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202A}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{FEFF}',
+            '\u{FFF9}',
+            '\u{FFFB}',
+            '\u{E0001}',
+            '\u{E007F}',
         ] {
             let mut manifest = good();
             manifest.origin_url = "https://github.com/owner/r".into();
@@ -1259,6 +1287,22 @@ mod tests {
         assert_eq!(field_of(&manifest).as_deref(), Some("files"));
         manifest.files[1].bytes = u64::MAX;
         assert_eq!(field_of(&manifest).as_deref(), Some("files"));
+    }
+
+    /// A branch that is not ASCII is refused: its NFC and NFD forms are one
+    /// branch on a volume of macOS, and no compare here tells them apart.
+    #[test]
+    fn e808a_branch_not_ascii_refused() {
+        let mut manifest = good();
+        manifest.branch = "caf\u{e9}".into();
+        assert_eq!(field_of(&manifest).as_deref(), Some("branch"));
+        manifest.branch = "cafe\u{301}".into();
+        assert_eq!(field_of(&manifest).as_deref(), Some("branch"));
+        manifest.branch = "pw/cafe".into();
+        manifest.base_branch = "caf\u{e9}".into();
+        assert_eq!(field_of(&manifest).as_deref(), Some("base_branch"));
+        manifest.base_branch = "Main".into();
+        assert_eq!(field_of(&manifest), None);
     }
 
     #[test]
