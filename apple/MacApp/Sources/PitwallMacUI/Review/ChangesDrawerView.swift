@@ -264,73 +264,73 @@ public final class DiffCountView: NSView {
 /// with "…".
 ///
 /// **With no file**, a label with the identifier `ChangesID.empty` shows
-/// `model.emptyText`, centered, `emptyTop` under the top, in
-/// `Theme.Font.ui(emptySize)`, `mute`, and nothing else shows.
+/// `model.emptyText` as the web's `Quiet` (`quietLabel`, `placeQuiet`), and
+/// nothing else shows.
 ///
-/// **The layout** with files, from the top:
+/// **The layout** with files (card A915, the web's `ChangesPanel` and
+/// `Diff`, `Theme.Review`), from the top:
 ///
-/// 1. **The list of files**, with `bodyPaddingX` at each side: one row for
-///    each file, `changeRowHeight` high, in a scroll view with no scroller
+/// 1. **The list of files**, `listInset` from each side: one row for each
+///    file, `changeRowHeight` high, in a scroll view with no scroller
 ///    shown. The list is as high as its rows, and at most
 ///    `changeListMaxShare` of the height of the view: then it scrolls. A
 ///    row is a button (an `NSControl`) with the identifier
 ///    `ChangesID.file(path)` and corners of `rowRadius`: `hover` behind
 ///    the row of `model.selectedPath`, `hoverWash` under the pointer, else
-///    nothing. A click sends `.select(path)`. From the left,
-///    `changeRowPaddingX` from the edge and `changeGap` apart:
-///    - the icon of the file, `changeIcon` wide, in `soft`: the SF Symbol
-///      `doc.text` for a name that ends in ".md", `curlybraces` for
-///      ".json", else `doc`;
-///    - the name (after the last "/") in `Theme.Font.ui(changeNameSize)`:
-///      `text`, and for a deleted file `mute` with a line through it;
+///    nothing. A click sends `.select(path)`. From the left, `rowPaddingX`
+///    from the edge and `rowGap` apart:
+///    - the web's `FileGlyph` of the file, `glyph` wide, in the web's `mute`;
+///    - the name (after the last "/") in `Theme.Font.ui(textSize)`: `text`
+///      when selected, else `soft`, and for a deleted file the web's `mute`
+///      with a line through it;
 ///    - the folder (the path before the last "/", empty at the top) in
-///      `Theme.Font.ui(changeDirSize)`, `mute`, cut with "…". For a rename
-///      it reads "from <oldPath>". The name is never cut before the
-///      folder is.
+///      `Theme.Font.ui(metaSize)`, the web's `mute`, cut with "…". For a
+///      rename it reads "from <old name>" when the folder stayed, else
+///      "from <old folder>". The name is never cut before the folder is.
 ///
-///    At the right, `changeRowPaddingX` from the edge: a `DiffCountView`
-///    with the identifier `ChangesID.counts(path)` and the counts of the
-///    file. A binary file has there the word "binary" in
-///    `Theme.Font.mono(countSize)`, `mute`, in a label with the same
-///    identifier.
+///    At the right, `rowPaddingX` from the edge: a `DiffCountView` (the
+///    web's `Counts`) with the identifier `ChangesID.counts(path)` and the
+///    counts of the file. A binary file has there "Binary", a file moved
+///    with no change "Moved", in `metaFont`, the web's `mute`, in a label
+///    with the same identifier.
 /// 2. With a note: the label `ChangesID.note`, `noteHeight` high, at
-///    `bodyPaddingX` + `changeRowPaddingX` from the left,
-///    `Theme.Font.ui(noteSize)`, `mute`, cut with "…".
-/// 3. `changeListBottom`, then a line of 1 in `line` over the whole width.
+///    `listInset` + `rowPaddingX` from the left, `Theme.Font.ui(metaSize)`,
+///    the web's `mute`, cut with "…".
+/// 3. `changeListBottom`, then, only while the list scrolls, a line of 1
+///    in `line` over the whole width.
 /// 4. **The diff**, down to the bottom, on `bg`: an `NSTableView` with the
 ///    identifier `ChangesID.diff` in a scroll view (no border, scrollers
-///    of the overlay style, both directions). One column, no head, no
-///    grid, no space between rows, no selection highlight of AppKit. One
-///    row for each entry of `model.diffRows`; only the rows on the screen
-///    have a view. `diffPaddingY` of empty space is above the first row
-///    and under the last. The column is as wide as the widest row, and at
-///    least as wide as the drawer: long lines scroll sideways and never
-///    wrap. Every text is `Theme.Font.mono(diffSize)`. The view of a row
-///    has the identifier `ChangesID.diffRow(index)`:
-///    - **A hunk row** is `hunkRowHeight` high: the head line in `mute`,
-///      `hunkPaddingX` from the left, centered in the height.
-///    - **A line row** is `diffLineHeight` high. From the left: the number
-///      of the old side, then the number of the new side, each in a
-///      column of `diffNumberWidth`, right aligned with
-///      `diffNumberPaddingRight` at its right, in `faint` (an empty place
-///      for a side that the line does not have); the sign in a column of
-///      `diffSignWidth`: "+" in `add`, "-" in `del`, nothing for a line of
-///      context; the text of the line; `diffPaddingRight`. An added line
-///      has `diffAddBackground` behind the whole row and its text in
-///      `diffAddText`; a removed line `diffDelBackground` and
-///      `diffDelText`; a line of context nothing behind it and its text in
-///      `soft`. A tab of the text is drawn as four spaces.
-///    - **A note row** (`DiffLine.Kind.note`) is `diffLineHeight` high: "\"
-///      and a space and the text of the note, in `faint`, where the text
-///      of a line starts.
+///    of the overlay style, both directions), its right `fade` dissolving.
+///    One column, no head, no grid, no space between rows, no selection
+///    highlight of AppKit. One row for each entry of `model.diffRows`;
+///    only the rows on the screen have a view. `diffBottom` of empty space
+///    is under the last row. The column is as wide as the widest row, and
+///    at least as wide as the view: long lines scroll sideways and never
+///    wrap. The code is `Theme.Font.mono(codeSize)`. The view of a row has
+///    the identifier `ChangesID.diffRow(index)`:
+///    - **A hunk row** is the place of the hunk (`DiffRowView.place`: its
+///      head with no "@@ … @@", or "From line <n>") in the web's `mute`,
+///      `placeLeft` from the left, on a line of `lineHeight`, with
+///      `placeBelow` under it and `placeAbove` above it after a hunk.
+///    - **A line row** is `lineHeight` high. From the left: one number (the
+///      new side's, the old side's for a removed line) in a column of
+///      `numberWidth`, right aligned, in the web's `faint`, or in the
+///      line's green or red at `toneAlpha`; the mark in a column of
+///      `signWidth`: "+" in the web's green, "−" in its red, nothing for a
+///      line of context; the code in the colors of the editor on `body`;
+///      `codeRight`. An added line has `addWash` behind the whole row, a
+///      removed line `delWash`. A tab of the text is drawn as four spaces.
+///    - **A note row** (`DiffLine.Kind.note`) is `lineHeight` high: "\"
+///      and a space and the text of the note, in the web's `faint`, where
+///      the code of a line starts.
 ///
 ///    A click on a row does what `activateDiffRow` does.
 /// 5. **The note of the diff**: a label with the identifier
-///    `ChangesID.diffNote`, `Theme.Font.ui(noteSize)`, `mute`. While
-///    `hunks` is empty it is centered in the width, `emptyTop` under the
-///    line of step 3. With hunks it is a bar of `noteHeight` at the bottom
-///    of the view, on `surface`, with a line of 1 in `line` above it and
-///    its text `hunkPaddingX` from the left. With an empty note it is hidden.
+///    `ChangesID.diffNote`, `Theme.Font.ui(noteSize)`, the web's `mute`,
+///    `placeLeft` from the left. While `hunks` is empty it stands
+///    `noteTop` under the list. With hunks it is a bar of `noteHeight` at
+///    the bottom of the view, with a line of 1 in `line` above it. With an
+///    empty note it is hidden.
 @MainActor
 public final class ChangesDrawerView: NSView {
     private var storedModel: ChangesDrawerModel

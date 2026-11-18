@@ -107,53 +107,52 @@ public enum FilesID {
 /// one line is as wide as its `fittingSize` (its `intrinsicContentSize` is
 /// some points too narrow), or it cuts its text with "…".
 ///
-/// **The layout**, from the top, with `bodyPaddingX` at each side:
-/// 1. The filter: `filterHeight` high, `raised` behind, corners of
-///    `rowRadius`. Inside, `filterPaddingX` from the left: the SF Symbol
-///    `magnifyingglass` of `filterIcon` in `mute`, `filterGap`, and a text
-///    field with the identifier `FilesID.filter` up to `filterPaddingX`
-///    from the right: no border, no background, no focus ring,
-///    `Theme.Font.ui(filterTextSize)` in `text`, the placeholder "Filter
-///    files" in `mute`. Then `filterBottom`.
-/// 2. The list: an `NSTableView` with the identifier `FilesID.table` in a
-///    scroll view (no border, no background, the vertical scroller of the
-///    overlay style), down to the note or to the bottom. One column, no
-///    head, no grid, a row height of `treeRowHeight`, no space between
-///    rows, no selection highlight of AppKit. It has one row for each
-///    entry of `model.rows`: a table of 200,000 rows makes only the views
-///    of the rows on the screen. Under the last row the scroll view has
-///    `bodyPaddingBottom` of empty space.
-/// 3. With a note: a label with the identifier `FilesID.note`,
-///    `noteHeight` high, `Theme.Font.ui(noteSize)` in `mute`, cut with "…".
+/// **The layout** (card A915, the web's `FilesPanel`, `Theme.Review`), from
+/// the top:
+/// 1. The filter, `filterInset` from each side: `filterHeight` high,
+///    `raised` behind, corners of `filterRadius`. Inside, `filterPaddingX`
+///    from the left: the web's search glyph of `filterIcon` in `mute`,
+///    `filterGap`, and a text field with the identifier `FilesID.filter`
+///    up to `filterPaddingX` from the right: no border, no background, no
+///    focus ring, `Theme.Font.ui(filterTextSize)` in `text`, the
+///    placeholder "Filter files" in the web's `mute`. Then `filterBottom`.
+/// 2. The list, `listInset` from each side: an `NSTableView` with the
+///    identifier `FilesID.table` in a scroll view (no border, no
+///    background, the vertical scroller of the overlay style), down to the
+///    note or to the bottom. One column, no head, no grid, a row height of
+///    `treeRowHeight`, no space between rows, no selection highlight of
+///    AppKit. It has one row for each entry of `model.rows`: a table of
+///    200,000 rows makes only the views of the rows on the screen. Under
+///    the last row the scroll view has `treeBottom` of empty space.
+/// 3. With a note: a label with the identifier `FilesID.note`, `noteHeight`
+///    high, `rowPaddingX` in from the list, `Theme.Font.ui(metaSize)` in
+///    the web's `mute`, cut with "…".
 ///
 /// While `model.rows` is empty, the list is hidden and a label with the
-/// identifier `FilesID.empty` shows `model.emptyText`, centered, `emptyTop`
-/// under the filter, in `Theme.Font.ui(emptySize)`, `mute`. With rows that
-/// label is hidden.
+/// identifier `FilesID.empty` shows `model.emptyText` as the web's `Quiet`
+/// (`quietLabel`, `placeQuiet`), in the room under the filter. With rows
+/// that label is hidden.
 ///
 /// **A row** is a view with the identifier `FilesID.row(id)`, as wide as
 /// the list, with corners of `rowRadius`. `hover` is behind it when its
-/// `id` is `model.selectedPath`, `hoverWash` while the pointer is over it,
-/// else nothing. From the left, each part centered in the height:
+/// `id` is `model.selectedPath`, else `hoverWash` while the pointer is over
+/// it, else nothing. From the left, each part centered in the height:
 /// 1. `treeIndentBase` + `depth` times `treeIndentStep` of space.
-/// 2. A place of `treeChevron`: for a folder the SF Symbol `chevron.right`
-///    (closed) or `chevron.down` (open) in `faint`; empty for the others.
-/// 3. `treeGap`, then an icon of `treeIcon`: for a folder the SF Symbol
-///    `folder` in `mute`; for a submodule `shippingbox` in `mute`; for a
-///    link `arrow.up.right.square` in `soft`; for a file `doc.text` when
-///    its name ends in ".md", `curlybraces` when it ends in ".json", else
-///    `doc`, in `soft`.
-/// 4. `treeGap`, then the name: a label with the identifier
-///    `FilesID.name(id)`, `Theme.Font.ui(treeTextSize)`, cut with "…".
-/// 5. In the list of the filter (`dir` is not empty): `treeGap`, then the
-///    label `FilesID.dir(id)` with `dir`, `Theme.Font.ui(treeDirSize)`,
-///    `mute`, cut with "…". The name is never cut before the folder is.
-/// 6. At the right end, `treeRowPaddingRight` from the edge: the label
-///    `FilesID.mark(id)` with `state.mark`, `Theme.Font.mono(treeMarkSize)`.
-///    With an empty mark there is no such label.
-///
-/// **The color** of the name and of the mark is `color(for:)` of the state
-/// of the row. The name of the selected row is `text`.
+/// 2. For a folder, Lucide's chevron of `chevron` (right when closed, down
+///    when open); for a file, the web's `FileGlyph` of `glyph`; for a link
+///    or a submodule, the SF Symbol `arrow.up.right.square` or
+///    `shippingbox`; all in the web's `mute`.
+/// 3. `rowGap`, then the name: a label with the identifier
+///    `FilesID.name(id)`, `Theme.Font.ui(textSize)`, cut with "…": a
+///    folder's in `soft` (`text` under the pointer), a file's in
+///    `color(for:)` of its state (`text` when it is the selected one).
+/// 4. In the list of the filter (`dir` is not empty): `rowGap`, then the
+///    label `FilesID.dir(id)` with `dir`, `Theme.Font.ui(metaSize)`, the
+///    web's `mute`, cut with "…". The name is never cut before the folder is.
+/// 5. At the right end, `rowPaddingX` from the edge, for a changed file: a
+///    dot of `markDot` in `color(for:)` of its state, with the identifier
+///    `FilesID.mark(id)` and the state as its tooltip and accessibility
+///    label. With an empty mark there is no dot.
 ///
 /// **A click** on a row does what `activate(row:)` does.
 ///

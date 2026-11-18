@@ -158,8 +158,6 @@ public enum Theme {
         /// The text of an empty chat: its size, in `mute`, centered, `mt-1.5`
         /// under its title (613).
         public static let emptySize: CGFloat = 13.5
-        /// The text of an empty chat starts this far under the top padding. d15 397.
-        public static let emptyTop: CGFloat = 128
 
         // MARK: A message of the owner
 
@@ -773,7 +771,9 @@ public enum Theme {
         /// the interface font, medium, for "Push" and "Rebase". Ours.
         public static let chipSize: CGFloat = 11.5
 
-        // MARK: The archived list of the open rail (177 to 262)
+        // MARK: Design 15's archived list (`ArchivedListView`; 177 to 262 of
+        // `v15-focus-peek.tsx`). The dock draws its archived group in the
+        // list (`WorkspaceListView`, card A919).
 
         /// The head of a group ("Archived", and its count in `faint` at
         /// the right): 11 medium in `mute`, 8 at each side, 4 under it,

@@ -37,8 +37,8 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private var showsHostGrid = false
     /// What one cell and the scroller measure, found once by `measure`.
     private var metrics: CellMetrics?
-    /// Card A916. The look of a terminal of the dock (`setLook`). `nil`:
-    /// design 15's, the rows fill the surface and nothing fades.
+    /// Card A916. The look of a terminal of the dock (`setLook`). `nil`
+    /// until it is given: the rows fill the surface and nothing fades.
     private var look: (lineHeight: CGFloat, fade: CGFloat)?
     /// The top of the rows dissolving into the ground, while lines are
     /// above the screen. Only with a `look`.
@@ -96,8 +96,8 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
 
     /// Card A910. The colors of a theme of the dock: the default background
     /// and text, and the cursor. The 16 colors of the terminal's palette,
-    /// and the colors that the program writes, stay. Design 15 never calls
-    /// it: its terminals keep the colors of `init`.
+    /// and the colors that the program writes, stay. A surface that is not
+    /// given them keeps the colors of `init`.
     public func setColors(background: NSColor, text: NSColor, cursor: NSColor) {
         // The opacity rides on the alpha of the background (see `init`).
         let opacity = terminalView.backgroundOpacity

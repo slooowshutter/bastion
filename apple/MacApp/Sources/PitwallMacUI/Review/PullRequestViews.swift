@@ -99,14 +99,14 @@ public enum PullRequestBarAction: Equatable, Sendable {
     /// A click on the chip: its URL. The owner of the view opens it in the
     /// browser.
     case openURL(String)
-    /// "Open PR": the owner of the view shows the pull request sheet.
+    /// "Create PR": the owner of the view shows the pull request sheet.
     case createPullRequest
     /// "Push": `push_branch` with no force.
     case push
 }
 
 public enum PullRequestBarID {
-    /// The chip "#<number>".
+    /// The chip "PR #<number>".
     public static let chip = "prbar.chip"
     public static let create = "prbar.create"
     public static let push = "prbar.push"
@@ -114,10 +114,10 @@ public enum PullRequestBarID {
     public static let error = "prbar.error"
 }
 
-/// The part of the header about the pull request: a row of chips, each
-/// `Theme.Review.chipHeight` high with corners of `chipRadius`,
-/// `chipPaddingX` at each side, `raised` behind and `hover` under the
-/// pointer, `chipGap` apart. The view is as high as a chip. It is "dumb":
+/// The part of the title bar about the pull request, in the web's look
+/// (card A916, `Theme.Review.bar…`): a row of chips, each `barHeight` high
+/// with corners of `barRadius`, `barSpacing` apart, the words in
+/// `Theme.Font.ui(barSize)`. The view is as high as a chip. It is "dumb":
 /// a click sends an action and changes nothing. Every chip is an
 /// `NSControl`. From the left, each only when its rule holds:
 ///
@@ -125,31 +125,26 @@ public enum PullRequestBarID {
 ///    empty: the SF Symbol `exclamationmark.triangle` of 12 in `amber`,
 ///    with `error` as its tooltip. It is an image view, no button.
 /// 2. **The chip of the pull request** (`PullRequestBarID.chip`), when
-///    there is one: "#<number>" in `Theme.Font.mono(chipSize)`, in the
-///    color of its state (CONTRACTS-6.md 5.5): open `add`, draft `soft`,
-///    merged `blue`, closed `mute`. Its tooltip is "Pull request
-///    #<number>, <state>" with the state as "open", "draft", "merged" or
-///    "closed". A click sends `.openURL(url)`. With a URL that
+///    there is one: a quiet chip, `quietPaddingX` at each side, nothing
+///    behind until the pointer is over it (`hoverWash`): Lucide's
+///    `git-pull-request` of `barGlyph` in the color of its state
+///    (CONTRACTS-6.md 5.5: open `add`, draft `soft`, merged `blue`, closed
+///    `mute`), `barGap`, then "PR #<number>" in `soft`. Its tooltip is
+///    "Pull request #<number>, <state>" with the state as "open", "draft",
+///    "merged" or "closed". A click sends `.openURL(url)`. With a URL that
 ///    `isOpenableURL` refuses, the chip is not enabled.
-/// 3. **"Open PR"** (`PullRequestBarID.create`), when there is no pull
+/// 3. **"Create PR"** (`PullRequestBarID.create`), when there is no pull
 ///    request, or the one there is merged or closed, and `canCreate` is
-///    true: the title in `Theme.Font.ui(chipSize, .medium)`, `text`. A
-///    click sends `.createPullRequest`.
+///    true: on `raised` (`barHover` under the pointer), `barPaddingX` at
+///    each side, the glyph in `soft` and the words in `text`. A click
+///    sends `.createPullRequest`.
 /// 4. **"Push"** (`PullRequestBarID.push`), when `unpushed` is above 0:
-///    the title "Push" in the same font, `text`; its tooltip is "1 commit
-///    is not on origin" or "<n> commits are not on origin". While
-///    `isPushing` its title is "Pushing…", in `mute`, and it is not
-///    enabled. A click sends `.push`.
+///    "Push" on `raised`, in `text`; its tooltip is "1 commit is not on
+///    origin" or "<n> commits are not on origin". While `isPushing` its
+///    title is "Pushing…", in `mute`, and it is not enabled. A click sends
+///    `.push`.
 ///
 /// With nothing to show the view is empty and its width is 0.
-///
-/// Card A916. A bar made while the dock's window lives has the web's look of
-/// the title bar (`Theme.Review.bar…`): every chip `barHeight` high,
-/// `barSpacing` apart. The pull request is a quiet chip: Lucide's
-/// `git-pull-request` in the color of its state, then "PR #<number>" in
-/// `soft`, nothing behind until the pointer is over it (`hoverWash`). "Open
-/// PR" is the web's "Create PR": the glyph in `soft` and the words in `text`
-/// on `raised`; "Push" is on `raised` too. What a click sends stays.
 @MainActor
 public final class PullRequestBarView: NSView {
     /// The width of the warning mark: the SF Symbol of 12.
@@ -700,33 +695,36 @@ public enum ChecksID {
 /// (the head with "Checks" and `model.meta`). The view is "dumb" and lays
 /// out with no window on the screen.
 ///
-/// **The list**: one row for each check, from the top, with
-/// `bodyPaddingX` at each side, in a scroll view with a vertical scroller
-/// of the overlay style, down to the note or to the bottom. A row is a
-/// button (an `NSControl`) with the identifier `ChecksID.row(name)`,
-/// `checkRowHeight` high, with corners of `rowRadius` and `hoverWash`
-/// behind it while the pointer is over it. A click sends `.openURL(url)`;
-/// with a URL that `isOpenableURL` refuses, the row is not enabled. From
-/// the left, `checkRowPaddingX` from the edge and `checkGap` apart:
-/// - the icon of the state, `checkIcon` wide: passed, the SF Symbol
-///   `checkmark` in `add`; pending, `circle.dashed` in `amber` (it pulses
-///   as a working dot: SHEET.md, "Motion"); failed, `xmark.circle` in
-///   `del`; skipped and cancelled, `slash.circle` in `faint`;
-/// - the name (`ChecksID.name(name)`) in `Theme.Font.ui(checkNameSize)`:
-///   `text`, and `mute` for a skipped or cancelled check; cut with "…".
+/// **The list** (card A915, the web's `ChecksPanel`, `Theme.Review`): one
+/// row for each check, from the top, `listInset` from each side, on the
+/// panel's own ground, in a scroll view with a vertical scroller of the
+/// overlay style, down to the note or to the bottom. A row is a button (an
+/// `NSControl`) with the identifier `ChecksID.row(name)`, `checkRowHeight`
+/// high, with corners of `rowRadius` and `hoverWash` behind it while the
+/// pointer is over it. A click sends `.openURL(url)`; with a URL that
+/// `isOpenableURL` refuses, the row is not enabled. Its tooltip is the
+/// word of its state. From the left, `rowPaddingX` from the edge and
+/// `checkGap` apart:
+/// - the mark of the state (`ChecksID.mark(name)`) in a slot of
+///   `checkSlot`: a check or a cross of `checkIcon` with a line of
+///   `checkStroke` in the web's green or red, the arc of `Working` for a
+///   running check, a circle with a minus in the web's `faint` for a
+///   skipped or cancelled one;
+/// - the name (`ChecksID.name(name)`) in `Theme.Font.ui(textSize)`: `text`,
+///   and the web's `mute` for a skipped or cancelled check; cut with "…".
 ///
-/// At the right, `checkRowPaddingX` from the edge: the word of the state
-/// (`ChecksID.word(name)`: `state.word`) in
-/// `Theme.Font.mono(checkMetaSize)`, `mute`. The name ends `checkGap`
-/// before it.
+/// At the right, `rowPaddingX` from the edge, for a running, skipped or
+/// cancelled check: the word of the state (`ChecksID.word(name)`:
+/// `state.word`, drawn with a capital) in `metaFont`, the web's `mute`. A
+/// passed or failed check says its state by its mark alone. The name ends
+/// `checkGap` before the word.
 ///
 /// **The note** (`ChecksID.note`), when not empty: `noteHeight` high at
-/// the bottom, `bodyPaddingX` + `checkRowPaddingX` from the left,
-/// `Theme.Font.ui(noteSize)`, `amber`, cut with "…".
+/// the bottom, `listInset` + `rowPaddingX` from the left,
+/// `Theme.Font.ui(metaSize)`, `amber`, cut with "…".
 ///
 /// **With no check**, a label with the identifier `ChecksID.empty` shows
-/// `model.emptyText`, centered, `emptyTop` under the top, in
-/// `Theme.Font.ui(emptySize)`, `mute`.
+/// `model.emptyText` as the web's `Quiet` (`quietLabel`, `placeQuiet`).
 @MainActor
 public final class ChecksDrawerView: NSView {
     private var storedModel: ChecksDrawerModel

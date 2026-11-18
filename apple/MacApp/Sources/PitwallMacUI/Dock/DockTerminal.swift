@@ -70,9 +70,9 @@ final class DockTerminalView: NSView {
         place()
     }
 
-    /// The surface in the tab, inside the paddings of a terminal (the web's
-    /// while the dock's window lives). The first time it has room, it fits
-    /// it and takes its bytes.
+    /// The surface in the tab, inside the web's room around a terminal
+    /// (`Theme.Metric.terminalPadding…`). The first time it has room, it
+    /// fits it and takes its bytes.
     private func place() {
         let room = CGRect(
             x: Theme.Metric.terminalPaddingX, y: Theme.Metric.terminalPaddingTop,

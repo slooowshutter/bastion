@@ -295,8 +295,10 @@ public final class ChatListView: NSView {
     /// The text of a chat with no row, for example "New chat in ~/code/web.
     /// Ask for a change." It has the identifier `ChatListID.empty`, is in
     /// `Theme.Font.ui(Theme.Chat.emptySize)`, `mute`, centered in the
-    /// column, and its top is `Theme.Chat.topPadding` + `Theme.Chat.emptyTop`
-    /// under the top of the view. It is hidden while the list has a row.
+    /// column, `emptyTitleGap` under the web's title "What should we
+    /// change?" (`ChatListID.emptyTitle`); the two lines sit in the middle
+    /// of the list above `bottomPadding`. Both are hidden while the list
+    /// has a row.
     public var emptyText: String {
         get { emptyLabel.stringValue }
         set {
@@ -338,10 +340,9 @@ public final class ChatListView: NSView {
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat.column"))
     private let emptyLabel = NSTextField(labelWithString: "")
-    /// Card A912. The web's title of an empty chat, above `emptyText`. Only
-    /// in the web's look.
+    /// Card A912. The web's title of an empty chat, above `emptyText`.
     static let emptyTitle = "What should we change?"
-    private var emptyTitleLabel: NSTextField?
+    private let emptyTitleLabel = NSTextField(labelWithString: "")
 
     /// The rows of the last `setRows`: not in the table yet.
     private var pendingRows: [ChatRow] = []
@@ -414,14 +415,12 @@ public final class ChatListView: NSView {
         emptyLabel.drawsBackground = false
         emptyLabel.cell?.usesSingleLineMode = true
         addSubview(emptyLabel)
-        let title = NSTextField(labelWithString: "")
-        title.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
-        title.alignment = .center
-        title.maximumNumberOfLines = 1
-        title.lineBreakMode = .byClipping
-        title.drawsBackground = false
-        addSubview(title)
-        emptyTitleLabel = title
+        emptyTitleLabel.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
+        emptyTitleLabel.alignment = .center
+        emptyTitleLabel.maximumNumberOfLines = 1
+        emptyTitleLabel.lineBreakMode = .byClipping
+        emptyTitleLabel.drawsBackground = false
+        addSubview(emptyTitleLabel)
         applyEmptyTitle()
     }
 
@@ -430,7 +429,7 @@ public final class ChatListView: NSView {
         let size = Theme.Chat.emptyTitleSize
         let centered = NSMutableParagraphStyle()
         centered.alignment = .center
-        emptyTitleLabel?.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
+        emptyTitleLabel.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
             .font: Theme.Font.ui(size, Theme.Chat.emptyTitleWeight), .foregroundColor: Theme.Color.text, .kern: size * Theme.Chat.emptyTitleTracking,
             .paragraphStyle: centered,
         ])
@@ -781,22 +780,17 @@ public final class ChatListView: NSView {
 
     private func updateEmptyVisibility() {
         emptyLabel.isHidden = !tableRows.isEmpty
-        emptyTitleLabel?.isHidden = !tableRows.isEmpty
+        emptyTitleLabel.isHidden = !tableRows.isEmpty
     }
 
     private func layoutEmpty() {
+        // Card A912. The web centers the two lines in the list (610).
         let size = emptyLabel.fittingSize
-        if let title = emptyTitleLabel {
-            // Card A912. The web centers the two lines in the list (610).
-            let titleHeight = ceil(title.fittingSize.height)
-            let total = titleHeight + Theme.Chat.emptyTitleGap + size.height
-            let top = ((bounds.height - Theme.Chat.bottomPadding - total) / 2).rounded()
-            title.frame = NSRect(x: 0, y: top, width: bounds.width, height: titleHeight)
-            emptyLabel.frame = NSRect(x: 0, y: top + titleHeight + Theme.Chat.emptyTitleGap, width: bounds.width, height: size.height)
-            return
-        }
-        let top = Theme.Chat.topPadding + Theme.Chat.emptyTop
-        emptyLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: size.height)
+        let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
+        let total = titleHeight + Theme.Chat.emptyTitleGap + size.height
+        let top = ((bounds.height - Theme.Chat.bottomPadding - total) / 2).rounded()
+        emptyTitleLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: titleHeight)
+        emptyLabel.frame = NSRect(x: 0, y: top + titleHeight + Theme.Chat.emptyTitleGap, width: bounds.width, height: size.height)
     }
 
     // MARK: - The heights of the rows
