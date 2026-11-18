@@ -9,6 +9,7 @@
 //! itself.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use pitwall_core::EngineError;
@@ -22,7 +23,7 @@ use prost::Message;
 use crate::engine::{Engine, MOVE_OUT, failed, now_ms};
 use crate::move_package::LOST_JSON;
 
-/// The text of a cancel or a finish of a move that finished here (7.9).
+/// The text of a cancel of a move that finished here (7.9).
 pub const FINISHED: &str = "the move finished on this host";
 /// The text of `move_read` or `move_out_finish` of a move that is not
 /// prepared here as `out` (7.6, 7.8).
@@ -71,10 +72,19 @@ fn out_intents(engine: &Engine, workspace_id: &str) -> Result<Vec<IntentRow>, En
 }
 
 /// At most `MOVE_CHUNK_BYTES` of the file at `path` from `offset`; nothing
-/// at or past its end (an offset above `i64::MAX` cannot be sought to).
-fn read_chunk(path: &Path, offset: u64) -> std::io::Result<Vec<u8>> {
-    let mut file = std::fs::File::open(path)?;
-    let length = file.metadata()?.len();
+/// at or past its end, which is `bytes` of the manifest at most (an offset
+/// above `i64::MAX` cannot be sought to). A link at `path`, or anything but
+/// a regular file, is refused.
+fn read_chunk(path: &Path, offset: u64, bytes: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("a file of the package is not a regular file"));
+    }
+    let length = meta.len().min(bytes);
     if offset >= length {
         return Ok(Vec::new());
     }
@@ -129,7 +139,11 @@ impl Engine {
         let line = self.archive_line(&row.workspace_id);
         let _one = line.lock().await;
         let row = out_row(self, &ask.move_id)?;
-        if !is_prepared(&row) {
+        // A finish that began wrote `MOVED`: the package is not read any more.
+        let moving = self
+            .store(|s| s.workspace(&row.workspace_id))?
+            .is_some_and(|workspace| workspace.state == WorkspaceState::Moving as i32 && workspace.move_id == row.move_id);
+        if !is_prepared(&row) || !moving {
             return Err(not_prepared());
         }
         let manifest =
@@ -142,9 +156,9 @@ impl Engine {
                 ask.file, row.move_id
             )));
         };
-        let path = self.paths().move_folder(&row.move_id).join(&file.name);
+        let (path, bytes) = (self.paths().move_folder(&row.move_id).join(&file.name), file.bytes);
         let offset = ask.offset;
-        let data = tokio::task::spawn_blocking(move || read_chunk(&path, offset))
+        let data = tokio::task::spawn_blocking(move || read_chunk(&path, offset, bytes))
             .await
             .map_err(|error| EngineError::internal("read a file of a package", error))?
             .map_err(|error| {
@@ -242,13 +256,17 @@ impl Engine {
 /// `move_out_finish` beside the start. Nothing is removed but what
 /// `move_out_back` removes. A failure is logged with its cause and leaves
 /// the intent open.
+///
+/// At steps 1 to 5, an intent whose workspace has no open move of the side
+/// `out` is closed: its prepare wrote no row yet, or a way back stopped
+/// before it closed the intent.
 pub(crate) async fn intent_at_start(engine: &Engine, intent: IntentRow) -> Option<IntentRow> {
     let id = intent.subject_id.clone();
     match intent.step {
-        PREPARED => None,
         step if step > PREPARED => Some(intent),
         step => {
             match engine.store(|s| s.open_move_of(&id, MoveSide::Out)) {
+                Ok(Some(_)) if step == PREPARED => {}
                 Ok(Some(row)) => match engine.move_out_back(&row.move_id).await {
                     Ok(_) => {
                         tracing::info!(move_id = %row.move_id, workspace = %id, step, "a move that was being prepared went back to READY")
@@ -258,8 +276,8 @@ pub(crate) async fn intent_at_start(engine: &Engine, intent: IntentRow) -> Optio
                     }
                 },
                 // The prepare stopped before it wrote its row (step 1), or a
-                // way back stopped before it closed the intent: nothing else
-                // holds the workspace.
+                // way back stopped before it closed the intent (any step to
+                // 5): nothing else holds the workspace.
                 Ok(None) => {
                     if let Err(error) = engine.store(|s| s.close_intent(&intent.intent_id, now_ms())) {
                         tracing::error!(%error, workspace = %id, step, "the intent of a move with no open row could not be closed");
@@ -413,8 +431,9 @@ mod tests {
     /// 7.10: at steps 2 and 3 a start goes back to `READY` (7.3); at step 5
     /// the move stays prepared and the intent open; at step 6 the answer is
     /// the intent and nothing changes yet (`go_on` finishes). An intent of
-    /// step 1 whose prepare wrote no row yet is closed, and nothing else
-    /// changes.
+    /// step 1 whose prepare wrote no row yet, and one of step 5 whose way
+    /// back cancelled the row but stopped before it closed the intent, are
+    /// closed, and nothing else changes.
     #[tokio::test(flavor = "multi_thread")]
     async fn e806c_start_rule_at_each_step() {
         let w = EngineWorld::new("exit 1").await;
@@ -457,23 +476,27 @@ mod tests {
         w.registry.shutdown().await;
 
         let w = EngineWorld::new("exit 1").await;
-        let subject = new_id();
-        let intent = {
-            let store = w.store.lock().expect("lock");
-            let intent = store.open_intent(MOVE_OUT, &subject, now_ms()).expect("an intent");
-            store.set_intent_step(&intent, 1).expect("the step");
-            intent
-        };
-        let intent = IntentRow {
-            intent_id: intent,
-            kind: MOVE_OUT.to_string(),
-            subject_id: subject,
-            step: 1,
-            created_ms: now_ms(),
-            done_ms: None,
-        };
-        assert!(intent_at_start(&w.engine, intent).await.is_none());
-        assert!(intents(&w).is_empty(), "{:?}", intents(&w));
+        let cancelled = row(MoveSide::Out, MoveRowState::Cancelled, vec![1]);
+        insert(&w, &cancelled);
+        for (step, subject) in [(1, new_id()), (PREPARED, cancelled.workspace_id.clone())] {
+            let intent = {
+                let store = w.store.lock().expect("lock");
+                let intent = store.open_intent(MOVE_OUT, &subject, now_ms()).expect("an intent");
+                store.set_intent_step(&intent, step).expect("the step");
+                intent
+            };
+            let intent = IntentRow {
+                intent_id: intent,
+                kind: MOVE_OUT.to_string(),
+                subject_id: subject,
+                step,
+                created_ms: now_ms(),
+                done_ms: None,
+            };
+            assert!(intent_at_start(&w.engine, intent).await.is_none(), "step {step}");
+            assert!(intents(&w).is_empty(), "step {step}: {:?}", intents(&w));
+        }
+        assert_eq!(stored_row(&w, &cancelled.move_id), cancelled);
         w.registry.shutdown().await;
     }
 
@@ -519,18 +542,64 @@ mod tests {
         w.registry.shutdown().await;
     }
 
-    /// A chunk at the end of a file holds what is left; an offset that
-    /// cannot be sought to is past the end.
+    /// 7.6, 7.8: a prepared row whose workspace is not `MOVING` with this
+    /// move is not prepared: a finish and a read are refused and nothing
+    /// changes. Back in `MOVING` with no open intent, the finish opens its
+    /// intent and closes it at the end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e806c_finish_refused_unless_moving() {
+        let w = EngineWorld::new("exit 1").await;
+        let work = work(&w).await;
+        let id = work.id().to_string();
+        let manifest = ok("move_out_prepare", prepare(&w, &id, &new_id(), &[], false).await);
+        let moving = w.stored_workspace(&id);
+        let mut ready = moving.clone();
+        ready.state = WorkspaceState::Ready as i32;
+        ready.move_id = String::new();
+        w.store.lock().expect("lock").update_workspace(&ready).expect("READY");
+
+        let error = refused("move_out_finish", out_finish(&w, &manifest.move_id).await);
+        assert_error(&error, ErrorCode::FailedPrecondition, NOT_PREPARED);
+        let error = refused("move_read", read(&w, &manifest.move_id, "repo.bundle", 0).await);
+        assert_error(&error, ErrorCode::FailedPrecondition, NOT_PREPARED);
+        assert_eq!(w.stored_workspace(&id), ready);
+        assert_eq!(intents(&w), vec![(MOVE_OUT.to_string(), id.clone(), PREPARED)]);
+        assert_eq!(stored_row(&w, &manifest.move_id).state, MoveRowState::Open);
+        assert!(move_folder(&w, &manifest.move_id).join("repo.bundle").exists());
+
+        w.store.lock().expect("lock").update_workspace(&moving).expect("MOVING");
+        let intent = out_intent(&w).intent_id;
+        w.store.lock().expect("lock").close_intent(&intent, now_ms()).expect("closed");
+        let moved = ok("move_out_finish", out_finish(&w, &manifest.move_id).await);
+        assert_eq!(moved.state, WorkspaceState::Moved as i32, "{moved:?}");
+        assert_eq!(stored_row(&w, &manifest.move_id).state, MoveRowState::Finished);
+        assert!(intents(&w).is_empty(), "{:?}", intents(&w));
+        w.registry.shutdown().await;
+    }
+
+    /// A chunk at the end of a file holds what is left; the end is the size
+    /// of the manifest when the file is longer; an offset that cannot be
+    /// sought to is past the end. A link, or a folder, at the name is
+    /// refused.
     #[test]
     fn e806c_chunk_of_a_short_file() {
         let top = tempfile::tempdir().expect("a folder");
         let path = top.path().join("f");
         std::fs::write(&path, b"0123456789").expect("write");
-        assert_eq!(read_chunk(&path, 0).expect("read"), b"0123456789");
-        assert_eq!(read_chunk(&path, 7).expect("read"), b"789");
-        assert!(read_chunk(&path, 10).expect("read").is_empty());
-        assert!(read_chunk(&path, i64::MAX as u64 + 1).expect("read").is_empty());
-        assert!(read_chunk(&path, u64::MAX).expect("read").is_empty());
+        assert_eq!(read_chunk(&path, 0, 10).expect("read"), b"0123456789");
+        assert_eq!(read_chunk(&path, 7, 10).expect("read"), b"789");
+        assert_eq!(read_chunk(&path, 0, 4).expect("read"), b"0123");
+        assert_eq!(read_chunk(&path, 2, 4).expect("read"), b"23");
+        assert!(read_chunk(&path, 4, 4).expect("read").is_empty());
+        assert_eq!(read_chunk(&path, 7, u64::MAX).expect("read"), b"789");
+        assert!(read_chunk(&path, 10, 10).expect("read").is_empty());
+        assert!(read_chunk(&path, i64::MAX as u64 + 1, u64::MAX).expect("read").is_empty());
+        assert!(read_chunk(&path, u64::MAX, u64::MAX).expect("read").is_empty());
+
+        let link = top.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).expect("a link");
+        read_chunk(&link, 0, 10).expect_err("a link is not opened");
+        read_chunk(top.path(), 0, 10).expect_err("a folder is not a file of a package");
     }
 
     /// The folder of a finished move keeps `lost.json` only; a link is
