@@ -11,7 +11,7 @@ struct SearchViewModel: Equatable {
     /// In place of the field and the list, as the web's `Quiet`: why there
     /// is nothing to search. `nil`: the field.
     var quiet: String?
-    /// Under the field: the counts, "No results", the error of the last
+    /// Under the field: the counts, "Nothing found.", "Type two letters or more.", the error of the last
     /// search, or nothing.
     var status = ""
     var files: [PWSearchFile] = []

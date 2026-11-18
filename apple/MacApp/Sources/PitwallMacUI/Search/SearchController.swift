@@ -244,6 +244,8 @@ public final class SearchController {
             model.quiet = "Update Pitwall on \(PairSheetModel.shown(name)) to search its files."
             return model
         }
+        // The web's words: a query too short says so, as on the web.
+        if !Self.isSearchable(queries[key] ?? "") { model.status = "Type two letters or more." }
         if let results {
             model.files = results.files
             let shown = results.files.reduce(0) { $0 + $1.lines.count }
@@ -255,9 +257,9 @@ public final class SearchController {
     }
 
     /// "<n> results in <m> files", each count with "+" when the count
-    /// stopped before the end; "No results" with none.
+    /// stopped before the end; "Nothing found." with none (the web's words).
     static func counts(_ results: PWSearchResults) -> String {
-        guard results.matchCount > 0 || !results.files.isEmpty else { return "No results" }
+        guard results.matchCount > 0 || !results.files.isEmpty else { return "Nothing found." }
         let more = results.complete ? "" : "+"
         let matches = Int(results.matchCount)
         let files = Int(results.fileCount)

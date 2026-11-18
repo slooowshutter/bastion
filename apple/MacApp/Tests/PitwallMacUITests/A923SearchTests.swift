@@ -464,7 +464,7 @@ private func withScene(theme: String = "graphite", host: A923Host = A923Host(), 
         try scene.clear()
         try scene.type(" c ")
         // At once: no wait for the debounce, and nothing on the screen but the field.
-        #expect(scene.view.model.files.isEmpty && scene.view.model.status.isEmpty)
+        #expect(scene.view.model.files.isEmpty && scene.view.model.status == "Type two letters or more.")
         try await Task.sleep(for: .milliseconds(Int(Limits.searchDebounce * 1000) * 2))
         #expect(await scene.host.searches.count == 1)
         #expect(scene.list.rows.isEmpty)
@@ -707,7 +707,7 @@ private func withScene(theme: String = "graphite", host: A923Host = A923Host(), 
 
             try scene.clear()
             try scene.type("zebraQuartz")
-            try await a923Until("no results") { scene.view.model.status == "No results" }
+            try await a923Until("no results") { scene.view.model.status == "Nothing found." }
             try scene.picture("a923-none-\(theme).png")
         }
     }
