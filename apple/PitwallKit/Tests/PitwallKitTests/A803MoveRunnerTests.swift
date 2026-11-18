@@ -120,6 +120,8 @@ private actor A803Source: MoveHost {
 
     func moveOutPrepare(workspaceID: String, targetHostID: String, includeShared: [String], fullBundle: Bool) async throws -> PWMoveManifest {
         await journal.add("source prepare \(targetHostID)")
+        // As an engine: a workspace that is not here is not found.
+        guard workspaceID == a803Workspace else { throw CommandError(code: .notFound, message: "no workspace \(workspaceID)") }
         state = .moving
         return manifest
     }
@@ -440,7 +442,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
 
 @Test func a803_cancelTargetFirst() async throws {
     var bench = a803Bench()
-    #expect(try await bench.runner.cancel(moveID: a803Move, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
+    #expect(try await bench.runner.cancel(moveID: a803Move, workspaceID: a803Workspace, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
     var calls = await bench.journal.calls
     #expect(calls == ["target cancel", "source cancel"], "\(calls)")
 
@@ -449,7 +451,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
     await bench.target.setKnown(.finishing)
     await bench.target.setCancelRefusal(CommandError(code: .failedPrecondition, message: a803PastPoint))
     await #expect(throws: CommandError(code: .failedPrecondition, message: a803PastPoint)) {
-        try await bench.runner.cancel(moveID: a803Move, source: bench.source, target: bench.target, targetName: "build-box")
+        try await bench.runner.cancel(moveID: a803Move, workspaceID: a803Workspace, source: bench.source, target: bench.target, targetName: "build-box")
     }
     calls = await bench.journal.calls
     #expect(!calls.contains("source cancel") && !calls.contains("source finish"), "\(calls)")
@@ -460,7 +462,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
     await bench.source.hold()
     let running = Task { try await bench.runner.move(a803Plan(), source: bench.source, target: bench.target, progress: { _ in }) }
     try await a803Until("the first read") { await bench.journal.calls.contains { $0.hasPrefix("source read") } }
-    #expect(try await bench.runner.cancel(moveID: a803Move, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
+    #expect(try await bench.runner.cancel(moveID: a803Move, workspaceID: a803Workspace, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
     await bench.source.release()
     await #expect(throws: CancellationError.self) { try await running.value }
     let calls = await bench.journal.calls
@@ -476,7 +478,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
     // The target finished the move: it refuses the cancel, and says FINISHED when asked.
     await bench.target.setKnown(.finished)
     await bench.target.setCancelRefusal(CommandError(code: .failedPrecondition, message: a803Finished))
-    let outcome = try await bench.runner.cancel(moveID: a803Move, source: bench.source, target: bench.target, targetName: "build-box")
+    let outcome = try await bench.runner.cancel(moveID: a803Move, workspaceID: a803Workspace, source: bench.source, target: bench.target, targetName: "build-box")
     #expect(outcome == .moved)
     let calls = await bench.journal.calls
     #expect(calls.first == "target cancel")
@@ -487,7 +489,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
 @Test func a803_sourceAloneOnlyWhenTargetNeverOpened() async throws {
     // No connection to the target, and it never opened this move: the source alone.
     var bench = a803Bench()
-    #expect(try await bench.runner.cancel(moveID: a803Move, source: bench.source, target: nil, targetName: "build-box") == .cancelled)
+    #expect(try await bench.runner.cancel(moveID: a803Move, workspaceID: a803Workspace, source: bench.source, target: nil, targetName: "build-box") == .cancelled)
     #expect(await bench.journal.calls == ["source cancel"])
 
     // A move that a target opened: never the source alone.
@@ -495,7 +497,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
     let source = A803Source(journal: journal)
     let opened = MoveRunner(opened: [a803Move])
     await #expect(throws: MoveRunnerError.unreachable("Connect to build-box to cancel this move.")) {
-        try await opened.cancel(moveID: a803Move, source: source, target: nil, targetName: "build-box")
+        try await opened.cancel(moveID: a803Move, workspaceID: a803Workspace, source: source, target: nil, targetName: "build-box")
     }
     #expect(await journal.calls.isEmpty)
 
@@ -505,7 +507,7 @@ private func a803Bench() -> (journal: A803Journal, source: A803Source, target: A
     await target.setReachable(false)
     let after = MoveRunner(opened: [a803Move])
     await #expect(throws: MoveRunnerError.unreachable("Connect to build-box to cancel this move.")) {
-        try await after.cancel(moveID: a803Move, source: bench.source, target: target, targetName: "build-box")
+        try await after.cancel(moveID: a803Move, workspaceID: a803Workspace, source: bench.source, target: target, targetName: "build-box")
     }
     #expect(!(await bench.journal.calls.contains("source cancel")))
 
