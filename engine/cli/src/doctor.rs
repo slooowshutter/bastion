@@ -424,8 +424,7 @@ fn workspaces(paths: &Paths) -> Check {
 /// `vec![check_service(paths, &ServicePrograms::default()).await,
 /// check_moves(paths)]`, and the check `tools` use `git_new_enough`.
 pub async fn run_checks_part8(paths: &Paths) -> Vec<Check> {
-    let _ = paths;
-    Vec::new()
+    vec![check_service(paths, &ServicePrograms::default()).await, check_moves(paths)]
 }
 
 /// The programs of the check `service`. `Default` is the fixed set of this
@@ -463,8 +462,80 @@ impl Default for ServicePrograms {
 /// is not a label of 5.3 (`[A-Za-z0-9.-]`, no other character), fails with
 /// its cause. The detail names each job or unit and what was found.
 pub async fn check_service(paths: &Paths, programs: &ServicePrograms) -> Check {
-    let _ = (paths, programs);
-    pitwall_protocol::not_built("E810")
+    let text = match std::fs::read_to_string(paths.service_file()) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check("service", true, "no service".to_string());
+        }
+        Err(error) => return failed("service", format!("{} cannot be read: {error}", paths.service_file().display())),
+    };
+    let (engine, keeper) = match service_names(&text) {
+        Ok(names) => names,
+        Err(cause) => return failed("service", format!("{}: {cause}", paths.service_file().display())),
+    };
+    let mut found = Vec::new();
+    let mut ok = true;
+    for name in [&engine, &keeper] {
+        let (alive, said) = job_alive(programs, name).await;
+        ok &= alive;
+        found.push(format!("{name} {said}"));
+    }
+    if !cfg!(target_os = "macos") {
+        let (linger, said) = linger_on(programs).await;
+        ok &= linger;
+        found.push(format!("linger {said}"));
+    }
+    check("service", ok, found.join(", "))
+}
+
+/// The labels or units of `state/service.json`, each made of `[A-Za-z0-9.-]`
+/// only (a unit ends in `.service`, a character the same set allows).
+fn service_names(text: &str) -> Result<(String, String), String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("does not parse: {error}"))?;
+    let mut names = Vec::new();
+    for key in ["engine", "keeper"] {
+        let name = value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("has no text \"{key}\""))?;
+        let plain = !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        if !plain {
+            return Err(format!("\"{key}\" is not a label ([A-Za-z0-9.-]): {name:?}"));
+        }
+        names.push(name.to_string());
+    }
+    let keeper = names.pop().unwrap_or_default();
+    let engine = names.pop().unwrap_or_default();
+    Ok((engine, keeper))
+}
+
+/// Asks the OS whether one job or unit is there. The text says what was found.
+async fn job_alive(programs: &ServicePrograms, name: &str) -> (bool, String) {
+    let (program, args): (&Path, Vec<String>) = if cfg!(target_os = "macos") {
+        let target = format!("gui/{}/{name}", rustix::process::getuid().as_raw());
+        (&programs.launchctl, vec!["print".to_string(), target])
+    } else {
+        let args = ["--user", "is-active", "--quiet", name].map(String::from);
+        (&programs.systemctl, args.to_vec())
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match pitwall_work::tools::run(program, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
+        Ok(done) if done.success() => (true, if cfg!(target_os = "macos") { "loaded" } else { "active" }.to_string()),
+        Ok(_) => (false, "is not there".to_string()),
+        Err(error) => (false, format!("could not be asked: {}", error.message)),
+    }
+}
+
+/// Linux: the user manager stays after the last login (`Linger=yes`).
+async fn linger_on(programs: &ServicePrograms) -> (bool, String) {
+    let user = rustix::process::getuid().as_raw().to_string();
+    let args = ["show-user", user.as_str(), "-p", "Linger", "--value"];
+    match pitwall_work::tools::run(&programs.loginctl, &args, Path::new("/"), &[], limits::TOOL_TIMEOUT).await {
+        Ok(done) if done.success() && done.stdout.trim() == "yes" => (true, "yes".to_string()),
+        Ok(done) if done.success() => (false, format!("is {:?}, not yes", done.stdout.trim())),
+        Ok(_) => (false, "could not be read".to_string()),
+        Err(error) => (false, format!("could not be asked: {}", error.message)),
+    }
 }
 
 /// Card E810. The check `moves` (CONTRACTS-8.md 7.10): every folder of
@@ -474,8 +545,44 @@ pub async fn check_service(paths: &Paths, programs: &ServicePrograms) -> Check {
 /// `state/moves/` with no row. No `state/moves/` passes with nothing to
 /// count. Nothing is ever removed.
 pub fn check_moves(paths: &Paths) -> Check {
-    let _ = paths;
-    pitwall_protocol::not_built("E810")
+    let entries = match std::fs::read_dir(paths.moves()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check("moves", true, "0 old-copy, 0 kept-shared".to_string());
+        }
+        Err(error) => return failed("moves", format!("{} cannot be read: {error}", paths.moves().display())),
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) if entry.path().is_dir() => folders.push(entry.file_name().to_string_lossy().into_owned()),
+            Ok(_) => {}
+            Err(error) => return failed("moves", format!("{} cannot be read: {error}", paths.moves().display())),
+        }
+    }
+    folders.sort();
+    let rows = match pitwall_store::Store::open_read_only(&paths.store()).and_then(|store| store.moves()) {
+        Ok(rows) => rows,
+        Err(error) if folders.is_empty() => {
+            tracing::debug!("moves: no folder, and the store did not open: {error}");
+            Vec::new()
+        }
+        Err(error) => return failed("moves", format!("the rows of move cannot be read: {error}")),
+    };
+    let orphans: Vec<&str> = folders
+        .iter()
+        .filter(|name| !rows.iter().any(|row| &row.move_id == *name))
+        .map(String::as_str)
+        .collect();
+    if !orphans.is_empty() {
+        return failed("moves", format!("no move row for: {}", orphans.join(", ")));
+    }
+    let count = |inner: &str| folders.iter().filter(|name| paths.move_folder(name).join(inner).is_dir()).count();
+    check(
+        "moves",
+        true,
+        format!("{} old-copy, {} kept-shared", count("old-copy"), count("kept-shared")),
+    )
 }
 
 /// Card E810. True when the first line of `git --version` (`git version
@@ -483,8 +590,10 @@ pub fn check_moves(paths: &Paths) -> Check {
 /// 12, 13: the number of CONTRACTS-2.md 11, now named). False for a line
 /// that does not parse.
 pub fn git_new_enough(version_line: &str) -> bool {
-    let _ = version_line;
-    pitwall_protocol::not_built("E810")
+    let mut words = version_line.split_whitespace();
+    words.next() == Some("git")
+        && words.next() == Some("version")
+        && git_version(version_line).is_some_and(|version| version >= limits::GIT_MIN_VERSION)
 }
 
 /// `major.minor` in the first line of `git --version`.
@@ -518,9 +627,11 @@ async fn tools() -> Check {
             Err(error) => return failed("tools", error),
         }
     }
-    match git_version(&lines[0]) {
-        Some(version) if version >= (2, 31) => check("tools", true, lines.join(", ")),
-        _ => failed("tools", format!("git must be 2.31 or later: {}", lines[0])),
+    if git_new_enough(&lines[0]) {
+        check("tools", true, lines.join(", "))
+    } else {
+        let (major, minor) = limits::GIT_MIN_VERSION;
+        failed("tools", format!("git must be {major}.{minor} or later: {}", lines[0]))
     }
 }
 
@@ -673,6 +784,47 @@ async fn terminal_usage() -> Result<(u64, u64), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn e810_root() -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(paths.state()).expect("state");
+        (dir, paths)
+    }
+
+    #[test]
+    fn e810_service_names_ignore_an_extra_key_and_refuse_a_slash() {
+        let ok = service_names(r#"{"engine": "a.b", "keeper": "c-d", "more": 1}"#);
+        assert_eq!(ok, Ok(("a.b".to_string(), "c-d".to_string())));
+        for bad in [
+            r#"{"engine": "a/b", "keeper": "c"}"#,
+            r#"{"engine": "-x", "keeper": "c"}"#,
+            r#"{"engine": "", "keeper": "c"}"#,
+            r#"{"engine": "a", "keeper": 3}"#,
+            r#"{"engine": "a"}"#,
+        ] {
+            assert!(service_names(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn e810_git_line_with_a_tab() {
+        assert!(git_new_enough("git\tversion\t2.40.1"));
+        assert!(!git_new_enough("git\tversion\t2.1.0"));
+    }
+
+    #[test]
+    fn e810_moves_ignore_a_file_and_fail_when_unreadable() {
+        let (_dir, paths) = e810_root();
+        std::fs::create_dir_all(paths.moves()).expect("moves");
+        std::fs::write(paths.moves().join("stray.txt"), "x").expect("file");
+        assert!(check_moves(&paths).ok);
+        // A file where the folder should be: it cannot be read as one.
+        let (_other, paths) = e810_root();
+        std::fs::write(paths.moves(), "x").expect("file");
+        let result = check_moves(&paths);
+        assert!(!result.ok, "{result:?}");
+    }
 
     #[test]
     fn e12_the_nearest_existing_folder_walks_up() {
