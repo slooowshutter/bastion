@@ -26,7 +26,7 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::{CLONE_TIMEOUT, TOOL_TIMEOUT};
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
-use pitwall_protocol::pb::{ErrorCode, WorkspaceState, WorkspaceStep};
+use pitwall_protocol::pb::{ErrorCode, MoveLackKind, WorkspaceState, WorkspaceStep};
 use pitwall_store::{ChatRow, IntentRow, MoveRow, MoveRowState, MoveSide, ProjectRow};
 use prost::Message;
 
@@ -221,7 +221,8 @@ fn unpack(folder: &Path, manifest: &pb::MoveManifest) -> Result<MoveRows, Engine
 }
 
 /// The checks of 7.8 step 2 of `rows` against the manifest and `here`, the
-/// chat rows of this host, before any row or file is written: every chat
+/// chat rows of this host, before any row or file is written: the workspace
+/// row has the manifest's `name`, `branch` and `start_ref`; every chat
 /// row and checkpoint row has the manifest's `workspace_id`; the chat IDs are
 /// `manifest.chat_ids`, each once; each (agent, account) of a chat is in
 /// `needs`; no chat ID is here in another workspace; a chat of `claude` or
@@ -232,6 +233,11 @@ fn unpack(folder: &Path, manifest: &pb::MoveManifest) -> Result<MoveRows, Engine
 /// a refusal, for the log.
 fn checked_rows(manifest: &pb::MoveManifest, mut rows: MoveRows, here: &[ChatRow]) -> Result<MoveRows, String> {
     let id = manifest.workspace_id.as_str();
+    // Later steps use these values as checked: the manifest's are (7.7).
+    let workspace = &rows.workspace;
+    if (&workspace.name, &workspace.branch, &workspace.start_ref) != (&manifest.name, &manifest.branch, &manifest.start_ref) {
+        return Err("the workspace row of rows.json is not the workspace of the manifest".to_string());
+    }
     if let Some(chat) = rows.chats.iter().find(|chat| chat.workspace_id != id) {
         return Err(format!("the chat {} of rows.json is of another workspace", chat.chat_id));
     }
@@ -541,7 +547,10 @@ impl Engine {
             // under way, and the lengths stay.
             let lock = move_lock(&barrier);
             drop(lock.lock().unwrap_or_else(PoisonError::into_inner));
-            complete(&barrier, &files)
+            complete(&barrier, &files)?;
+            // What an earlier run unpacked is not counted by the lack `DISK`:
+            // step 2 makes it again.
+            remove_folder(&barrier.join(UNPACKED)).map_err(disk("remove the unpacked packs of an earlier run"))
         })
         .await?;
         let project_id = match self.made_before(row, manifest).await? {
@@ -568,10 +577,21 @@ impl Engine {
 
         // 3. The project.
         step(3)?;
+        let made = !matches!(source, Some(ProjectSource::Existing(_)));
         let project = self.step_3(manifest, source, &organization_id, &folder).await?;
 
         // 4. The refs, the head and the branch.
         step(4)?;
+        // The lack `BRANCH` for a project that step 3 made, which step 1
+        // could not look at: never the branch of the new main folder.
+        if made {
+            let again = self
+                .lacks(manifest, &organization_id, &project.project_id, LackCall::Finish(&row.move_id))
+                .await?;
+            if let Some(lack) = again.lacks.iter().find(|lack| lack.kind() == MoveLackKind::Branch) {
+                return Err(failed(ErrorCode::FailedPrecondition, lack.text.clone()));
+            }
+        }
         let head = self.step_4(&project, manifest, &folder).await?;
 
         // 5. The workspace row.
@@ -784,10 +804,12 @@ impl Engine {
             .must(&["bundle", "list-heads", bundle, &branch], "git bundle list-heads", TOOL_TIMEOUT)
             .await?;
         let listed = heads.lines().any(|line| line.split_whitespace().nth(1) == Some(branch.as_str()));
-        // Fetched again with `+`: a run before may have fetched them.
+        // Fetched again with `+`: a run before may have fetched them. Never
+        // pruned (`fetch.prune` of the owner): refs of the old copy that the
+        // package lacks stay for step 6.
         let checkpoints = format!("+refs/pitwall/cp/{0}/*:refs/pitwall/cp/{0}/*", manifest.workspace_id);
         let moved = format!("+{branch}:{head_ref}");
-        let mut fetch = vec!["fetch", "--no-tags", "--no-recurse-submodules", bundle, &checkpoints];
+        let mut fetch = vec!["fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", bundle, &checkpoints];
         if listed {
             fetch.push(&moved);
         }
@@ -952,6 +974,19 @@ impl Engine {
     }
 }
 
+/// True when this host has a move of the side `in` of the workspace (the
+/// caller found none open): it ended, finished or cancelled. A store that
+/// cannot be read answers false, and the intent stays.
+fn ended_here(engine: &Engine, workspace_id: &str) -> bool {
+    match engine.store(|s| s.moves()) {
+        Ok(moves) => moves.iter().any(|row| row.side == MoveSide::In && row.workspace_id == workspace_id),
+        Err(error) => {
+            tracing::error!(%error, workspace = %workspace_id, "the moves could not be read: the intent move_in stays");
+            false
+        }
+    }
+}
+
 /// An intent `move_in` that a start of the engine finds (7.10), before the
 /// chats are read (`load_chats` skips the chats of a workspace with an
 /// intent `move_in` at step 6 or later). At steps 1 to 4: the intent is
@@ -978,21 +1013,24 @@ pub(crate) async fn intent_at_start(engine: &Engine, intent: IntentRow) -> Optio
             }
             Some(intent)
         }
-        // No open move of this workspace here: nothing to go on with, and
-        // the intent stays as it is (its chats stay out of the engine).
-        Ok(None) if intent.step >= ROW_STEP => {
-            tracing::warn!(workspace = %id, step = intent.step, "an intent move_in from step 5 on has no open move here: it stays open");
+        // No move of the side `in` of this workspace at all (a store from
+        // a backup): the intent stays as it is, its chats out of the engine
+        // (test `e806c_start_keeps_move_intents_and_skips_moving_in_chats`).
+        Ok(None) if intent.step >= ROW_STEP && !ended_here(engine, &id) => {
+            tracing::warn!(workspace = %id, step = intent.step, "an intent move_in from step 5 on has no move here: it stays open");
             None
         }
-        // Before step 5, or a step 5 that wrote no row (a stop between the
-        // two writes): nothing of the workspace was written.
+        // Before step 5, a step 5 that wrote no row (a stop between the two
+        // writes): nothing of the workspace was written. Or the move ended
+        // (finished, a stop before step 14 closed its intent; or cancelled),
+        // as a restore whose workspace is `READY` already.
         Ok(_) => {
             match engine.store(|s| s.close_intent(&intent.intent_id, now_ms())) {
                 Ok(()) => {
-                    tracing::info!(workspace = %id, step = intent.step, "a move that stopped before step 5 stays open: the next move_in_finish runs its steps again")
+                    tracing::info!(workspace = %id, step = intent.step, "an intent move_in with nothing to go on with is closed: a move before step 5 stays open, and the next move_in_finish runs its steps again")
                 }
                 Err(error) => {
-                    tracing::error!(%error, workspace = %id, step = intent.step, "the intent of a move that stopped before step 5 could not be closed")
+                    tracing::error!(%error, workspace = %id, step = intent.step, "an intent move_in with nothing to go on with could not be closed")
                 }
             }
             None
@@ -1094,6 +1132,9 @@ mod tests {
     fn package(workspace_id: &str, chats: Vec<MoveChatRow>) -> (pb::MoveManifest, MoveRows) {
         let manifest = pb::MoveManifest {
             workspace_id: workspace_id.to_string(),
+            name: "lisbon".to_string(),
+            branch: "pw-moved".to_string(),
+            start_ref: "main".to_string(),
             chat_ids: chats.iter().map(|chat| chat.chat_id.clone()).collect(),
             needs: chats
                 .iter()
@@ -1149,6 +1190,26 @@ mod tests {
         );
         let mine = here(&rows.chats[0].chat_id, &id, SESSION);
         assert_eq!(checked_rows(&manifest, rows.clone(), &[mine]), Ok(rows));
+    }
+
+    /// 7.8 step 2 (lead, check of E809a): the workspace row of `rows.json`
+    /// with a `name`, `branch` or `start_ref` that is not the manifest's
+    /// (later steps use them as checked).
+    #[test]
+    fn e809a_rows_workspace_not_the_manifests() {
+        let id = new_id();
+        let (manifest, rows) = package(&id, vec![chat(&id, "claude", SESSION)]);
+        let changes: [fn(&mut MoveWorkspaceRow); 3] = [
+            |workspace| workspace.name = "porto".to_string(),
+            |workspace| workspace.branch = "main".to_string(),
+            |workspace| workspace.start_ref = "--upload-pack=x".to_string(),
+        ];
+        for change in changes {
+            let mut other = rows.clone();
+            change(&mut other.workspace);
+            assert!(checked_rows(&manifest, other.clone(), &[]).is_err(), "{:?}", other.workspace);
+        }
+        assert!(checked_rows(&manifest, rows, &[]).is_ok());
     }
 
     /// 7.8 step 2: a chat row of another workspace ID.
@@ -1504,6 +1565,42 @@ mod tests {
         for file in &manifest.files {
             let held = std::fs::metadata(move_folder(&two.target, &manifest.move_id).join(&file.name)).expect("kept");
             assert_eq!(held.len(), file.bytes, "{}", file.name);
+        }
+    }
+
+    /// 7.10 (check of E809a): an intent `move_in` whose move ended is closed
+    /// at a start, as a restore whose workspace is `READY` already: the stop
+    /// came after step 14 marked the move finished and before it closed the
+    /// intent, or a cancel ended the move. With no move of the workspace
+    /// here at all, the intent stays (`e806c_start_keeps_move_intents_…`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809a_start_after_the_move_ended() {
+        let w = EngineWorld::new("exit 1").await;
+        for (state, step, closed) in [
+            (Some(MoveRowState::Finished), 14, true),
+            (Some(MoveRowState::Cancelled), 6, true),
+            (None, 6, false),
+        ] {
+            let id = new_id();
+            if let Some(state) = state {
+                let row = MoveRow {
+                    move_id: new_id(),
+                    workspace_id: id.clone(),
+                    side: MoveSide::In,
+                    manifest: Vec::new(),
+                    include_shared: Vec::new(),
+                    target_host_id: String::new(),
+                    organization_id: String::new(),
+                    project_id: String::new(),
+                    state,
+                    created_ms: 1_000,
+                    done_ms: Some(2_000),
+                };
+                w.store.lock().expect("lock").insert_move(&row).expect("the move");
+            }
+            let intent = open_intent(&w, &id, step);
+            assert!(intent_at_start(&w.engine, intent).await.is_none(), "{state:?}: nothing goes on");
+            assert_eq!(finish_intents(&w, &id).is_empty(), closed, "{state:?} at step {step}");
         }
     }
 
