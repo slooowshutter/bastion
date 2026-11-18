@@ -246,8 +246,7 @@ pub fn target(args: &MachineArgs) -> Result<Target, MachineError> {
     if Path::new(root).components().any(|part| part == Component::ParentDir) {
         return Err(MachineError::Options(format!("the root {root:?} holds a '..'")));
     }
-    // Compared by its parts, so that `/opt/pitwall/` is the stable root too.
-    if Path::new(root) == Path::new(STABLE_ROOT) {
+    if is_stable_root(root) {
         return Err(MachineError::Options(format!(
             "--root cannot be {STABLE_ROOT}, the root of the stable engine"
         )));
@@ -356,7 +355,15 @@ pub fn ssh_args(target: &Target) -> Vec<OsString> {
 /// `-q`, `[-F <ssh config>]`, `--`, the files, `<ssh name>:<remote_folder>/`.
 pub fn scp_args(target: &Target, files: &[PathBuf], remote_folder: &str) -> Vec<OsString> {
     let mut args = leading(target, "-q");
-    args.extend(files.iter().map(|file| file.clone().into_os_string()));
+    // scp reads a `:` before the first `/` as `host:path`: a relative file
+    // starts with `./`, so it is always read as a local file.
+    args.extend(files.iter().map(|file| {
+        if file.is_relative() {
+            Path::new(".").join(file).into_os_string()
+        } else {
+            file.clone().into_os_string()
+        }
+    }));
     args.push(format!("{}:{remote_folder}/", target.ssh_name).into());
     args
 }
@@ -399,26 +406,30 @@ pub async fn copy(
     remote_folder: &str,
     wait: Duration,
 ) -> Result<bool, MachineError> {
+    // The remote folder is read by the machine: it holds only what a root may.
+    check_root(remote_folder)?;
     let mut child = Command::new(&programs.scp)
         .args(scp_args(target, files, remote_folder))
         .stdin(Stdio::null())
         // The standard output of the tool holds its JSON lines only (4.5).
         .stdout(io::stderr())
         .stderr(Stdio::inherit())
+        // The leader of its own group: scp runs ssh, and a stop reaches it.
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .map_err(|source| MachineError::Io { what: "start scp", source })?;
     match tokio::time::timeout(wait, child.wait()).await {
         Ok(Ok(status)) => Ok(status.success()),
         Ok(Err(source)) => {
-            stop(&mut child, "scp").await;
+            stop_group(&mut child, "scp").await;
             Err(MachineError::Io {
                 what: "wait for scp",
                 source,
             })
         }
         Err(_) => {
-            stop(&mut child, "scp").await;
+            stop_group(&mut child, "scp").await;
             Err(MachineError::Timeout("scp", wait))
         }
     }
@@ -512,6 +523,34 @@ async fn read_capped(stdout: ChildStdout) -> io::Result<(Vec<u8>, bool)> {
 /// The lines of an output: split at `\n`, a last line with no `\n` counts.
 fn lines_of(bytes: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(bytes).split_terminator('\n').map(str::to_string).collect()
+}
+
+/// The stable root by another spelling: a Mac volume ignores case, and
+/// `/opt` is also `/System/Volumes/Data/opt` there (a firmlink). The root
+/// is ASCII by rule 8, and `..` is refused before.
+fn is_stable_root(root: &str) -> bool {
+    let folded = PathBuf::from(root.to_ascii_lowercase());
+    match folded.strip_prefix("/system/volumes/data") {
+        Ok(rest) => Path::new("/").join(rest) == Path::new(STABLE_ROOT),
+        Err(_) => folded == Path::new(STABLE_ROOT),
+    }
+}
+
+/// Kills the group of a program that leads its own group, then the program
+/// itself, and reaps it. The group goes first: while the leader is not
+/// reaped, its number names no other group.
+async fn stop_group(child: &mut Child, what: &'static str) {
+    let group = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw);
+    if let Some(group) = group {
+        match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+            Err(error) => tracing::warn!(%error, "could not stop the group of {what}"),
+        }
+    }
+    stop(child, what).await;
 }
 
 /// Kills a program and reaps it: no process outlives its run.
@@ -725,6 +764,95 @@ mod tests {
         }
         assert!(target(&test_args(OsStr::new("/opt/pitwall2"))).is_ok());
         assert!(target(&test_args(OsStr::new("/opt/pitwall/test"))).is_ok());
+    }
+
+    /// True while a process lives (a zombie is gone).
+    fn alive(pid: &str) -> bool {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "state=", "-p", pid])
+            .output()
+            .expect("ps runs");
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        out.status.success() && !state.is_empty() && !state.starts_with('Z')
+    }
+
+    /// The stable root on a Mac machine: by case, and by the firmlink of
+    /// `/opt` in the data volume.
+    #[test]
+    fn e801a_stable_root_mac_spellings() {
+        for root in [
+            "/OPT/pitwall",
+            "/opt/Pitwall",
+            "/Opt/PITWALL/",
+            "/System/Volumes/Data/opt/pitwall",
+            "/system/volumes/data/OPT/Pitwall",
+            "/System//Volumes/Data/opt/pitwall/",
+        ] {
+            assert!(
+                matches!(target(&test_args(OsStr::new(root))), Err(MachineError::Options(_))),
+                "{root}"
+            );
+        }
+        assert!(target(&test_args(OsStr::new("/System/Volumes/Data/opt/pitwall-test"))).is_ok());
+        assert!(target(&test_args(OsStr::new("/System/Volumes/opt/pitwall"))).is_ok());
+    }
+
+    /// A copy past its wait ends what scp started too: scp runs ssh.
+    #[tokio::test]
+    async fn e801a_copy_timeout_kills_the_group() {
+        let dir = temp();
+        let child_pid = dir.path().join("child.pid");
+        let scp = dir.path().join("scp");
+        std::fs::write(
+            &scp,
+            format!(
+                "#!/bin/sh
+sleep 30 &
+echo $! > '{}'
+exec sleep 30
+",
+                child_pid.display()
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(&scp, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let programs = Programs {
+            ssh: dir.path().join("no-ssh"),
+            scp,
+        };
+        let copied = copy(&programs, &stable(), &[], "/opt/pitwall/state/tmp/install", Duration::from_secs(3)).await;
+        assert!(matches!(copied, Err(MachineError::Timeout("scp", _))), "{copied:?}");
+        let pid = std::fs::read_to_string(&child_pid).expect("the child of scp started");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(pid.trim()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive(pid.trim()), "the child of scp was killed");
+    }
+
+    /// A relative file is never read as `host:path`.
+    #[test]
+    fn e801a_scp_relative_file() {
+        let files = [PathBuf::from("out:1/pitwalld"), PathBuf::from("/tmp/a:b")];
+        let args: Vec<String> = scp_args(&stable(), &files, "/opt/pitwall")
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[args.len() - 3..], ["./out:1/pitwalld", "/tmp/a:b", "build-box:/opt/pitwall/"]);
+    }
+
+    /// The remote folder of a copy holds only what a root may: nothing runs.
+    #[tokio::test]
+    async fn e801a_copy_remote_folder_checked() {
+        let dir = temp();
+        let programs = Programs {
+            ssh: dir.path().join("no-ssh"),
+            scp: dir.path().join("no-scp"),
+        };
+        for folder in ["/opt/a b", "/opt/$(id)", "opt/x", "/opt/a;b"] {
+            let copied = copy(&programs, &stable(), &[], folder, Duration::from_secs(3)).await;
+            assert!(matches!(copied, Err(MachineError::Options(_))), "{folder}: {copied:?}");
+        }
     }
 
     fn stable() -> Target {

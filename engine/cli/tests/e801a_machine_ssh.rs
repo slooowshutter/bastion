@@ -506,7 +506,7 @@ async fn e801a_probe_timeout() {
     fake.reply("probe", &["os linux".to_string()]);
     fake.hang("probe");
     let started = Instant::now();
-    let run = run_script(&fake.programs, &stable_target(), b"PW_MODE='probe'\n", Duration::from_millis(500)).await;
+    let run = run_script(&fake.programs, &stable_target(), b"PW_MODE='probe'\n", Duration::from_secs(3)).await;
     assert!(matches!(run, Err(MachineError::Timeout(_, _))), "{run:?}");
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     let pid = fake.ssh_pid(1).expect("the run");
