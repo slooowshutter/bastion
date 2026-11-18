@@ -601,15 +601,22 @@ impl Engine {
     /// `load_chats` does at a start: the open of CONTRACTS-3.md 6.5 (with no
     /// `chat_turn` row it reads the journal from its start and makes the
     /// rows of `chat_turn` and `chat_prompt`), its `parent_chat_id`, then the
-    /// chat joins the others. For a chat that a move brought (CONTRACTS-8.md
-    /// 7.8 step 12, 8.1). A journal that does not open is the error.
+    /// chat joins the others and goes on the `host` stream, as a new chat of
+    /// `create_chat` does. For a chat that a move brought (CONTRACTS-8.md
+    /// 7.8 step 12, 8.1). A chat that is a chat of the engine already (step
+    /// 12 that runs again) is left as it is. A journal that does not open is
+    /// the error.
     // Not used until card E807b is merged: it calls this at step 12.
     #[allow(dead_code)]
     pub(crate) async fn load_one_chat(&self, row: ChatRow) -> Result<(), EngineError> {
+        if self.chats().all.lock().map_err(super::poisoned)?.contains_key(&row.chat_id) {
+            return Ok(());
+        }
         let parent = self.store(|s| s.parent_chat_id(&row.chat_id))?;
         let mut state = self.load_row(row).await??;
         state.parent_chat_id = parent;
-        self.add_chat(state)?;
+        let chat = self.add_chat(state)?;
+        self.publish_chat(&mut *chat.state.lock().await);
         Ok(())
     }
 
