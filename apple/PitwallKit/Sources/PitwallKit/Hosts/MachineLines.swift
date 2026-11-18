@@ -123,13 +123,11 @@ public struct MachineCredential: Equatable, Sendable, CustomStringConvertible, C
 
     /// The name, the URL and the device ID; never the token.
     public var description: String {
-        notBuilt("A801")
+        "MachineCredential(name: \(name), url: \(url.absoluteString), deviceID: \(deviceID))"
     }
 
     /// As `description`.
-    public var debugDescription: String {
-        notBuilt("A801")
-    }
+    public var debugDescription: String { description }
 }
 
 public enum MachineLines {
@@ -153,6 +151,113 @@ public enum MachineLines {
     /// ignores such a line; it logs at most its length, never its text (a
     /// broken credential line can hold a token).
     public static func parse(_ line: String) -> MachineLine? {
-        notBuilt("A801")
+        let data = Data(line.utf8)
+        let decoder = JSONDecoder()
+        guard let kind = try? decoder.decode(Kind.self, from: data) else { return nil }
+        switch kind.kind {
+        case "check":
+            guard let raw = try? decoder.decode(RawCheck.self, from: data) else { return nil }
+            return .check(MachineCheck(name: raw.name, ok: raw.ok, required: raw.required, value: raw.value, text: raw.text, command: raw.command))
+        case "end":
+            guard let raw = try? decoder.decode(RawEnd.self, from: data) else { return nil }
+            return .end(
+                MachineEnd(ready: raw.ready, os: raw.os, arch: raw.arch, hostName: raw.hostName, address: raw.address, engine: raw.engine))
+        case "step":
+            guard let raw = try? decoder.decode(RawStep.self, from: data), let state = MachineStepState(rawValue: raw.state) else { return nil }
+            return .step(MachineStep(name: raw.name, state: state, text: raw.text, command: raw.command))
+        case "credential":
+            guard let raw = try? decoder.decode(RawCredential.self, from: data), !raw.name.isEmpty,
+                PitwallID.isValid(raw.deviceID), isToken(raw.token), let url = socketURL(raw.url)
+            else { return nil }
+            return .credential(MachineCredential(name: raw.name, url: url, deviceID: raw.deviceID, token: raw.token))
+        default:
+            return nil
+        }
+    }
+
+    /// The rule of `Pairing.addHost`, and no user, query or fragment.
+    private static func socketURL(_ text: String) -> URL? {
+        guard let url = URL(string: text), url.scheme == "ws", let host = url.host, !host.isEmpty, url.port != nil,
+            url.path == Limits.socketPath, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { return nil }
+        return url
+    }
+
+    private static func isToken(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    private struct Kind: Decodable {
+        let kind: String
+    }
+
+    private struct Keys: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// A field that the line does not name is empty or false; one that it
+    /// names must have the JSON type (a `null` is a wrong type).
+    private static func text(_ c: KeyedDecodingContainer<Keys>, _ key: String) throws -> String {
+        let k = Keys(key)
+        return c.contains(k) ? try c.decode(String.self, forKey: k) : ""
+    }
+
+    private static func flag(_ c: KeyedDecodingContainer<Keys>, _ key: String) throws -> Bool {
+        let k = Keys(key)
+        return c.contains(k) ? try c.decode(Bool.self, forKey: k) : false
+    }
+
+    private struct RawCheck: Decodable {
+        let name, value, text, command: String
+        let ok, required: Bool
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            name = try MachineLines.text(c, "name")
+            value = try MachineLines.text(c, "value")
+            text = try MachineLines.text(c, "text")
+            command = try MachineLines.text(c, "command")
+            ok = try MachineLines.flag(c, "ok")
+            required = try MachineLines.flag(c, "required")
+        }
+    }
+
+    private struct RawEnd: Decodable {
+        let os, arch, hostName, address, engine: String
+        let ready: Bool
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            os = try MachineLines.text(c, "os")
+            arch = try MachineLines.text(c, "arch")
+            hostName = try MachineLines.text(c, "host_name")
+            address = try MachineLines.text(c, "address")
+            engine = try MachineLines.text(c, "engine")
+            ready = try MachineLines.flag(c, "ready")
+        }
+    }
+
+    private struct RawStep: Decodable {
+        let name, state, text, command: String
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            name = try MachineLines.text(c, "name")
+            state = try MachineLines.text(c, "state")
+            text = try MachineLines.text(c, "text")
+            command = try MachineLines.text(c, "command")
+        }
+    }
+
+    private struct RawCredential: Decodable {
+        let name, url, deviceID, token: String
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            name = try MachineLines.text(c, "name")
+            url = try MachineLines.text(c, "url")
+            deviceID = try MachineLines.text(c, "device_id")
+            token = try MachineLines.text(c, "token")
+        }
     }
 }
