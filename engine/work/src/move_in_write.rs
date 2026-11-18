@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -44,8 +44,10 @@ const ROW_STEP: u32 = 5;
 
 /// The lock of the move whose folder is `folder`: one for each move in the
 /// process, held on a blocking thread only. Keyed by the folder, so two
-/// engines on two roots never share one.
-fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
+/// engines on two roots never share one. `move_in_finish` (card E809a) can
+/// take and drop it once after it writes step 1, so no write is under way
+/// when it reads the lengths.
+pub(crate) fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
     static LOCKS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
     // Each change of the map is one call: a panic leaves it whole.
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -59,13 +61,14 @@ fn move_lock(folder: &Path) -> Arc<Mutex<()>> {
     lock
 }
 
-/// The open intent `move_in` of a workspace: `move_in_finish` began, and
-/// its step says where it stands. `None` when it has none.
-fn finish_intent(engine: &Engine, workspace_id: &str) -> Result<Option<IntentRow>, EngineError> {
+/// The open intents `move_in` of a workspace: `move_in_finish` began, and
+/// the highest step says where it stands. Empty when it has none.
+fn finish_intents(engine: &Engine, workspace_id: &str) -> Result<Vec<IntentRow>, EngineError> {
     Ok(engine
         .store(|s| s.open_intents())?
         .into_iter()
-        .find(|intent| intent.kind == MOVE_IN && intent.subject_id == workspace_id))
+        .filter(|intent| intent.kind == MOVE_IN && intent.subject_id == workspace_id)
+        .collect())
 }
 
 fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
@@ -78,7 +81,9 @@ fn manifest_of(row: &MoveRow) -> Result<pb::MoveManifest, EngineError> {
 /// a new file, never through a link) only when there is something to write.
 /// `whole`: the file reaches its size with this write, and gets `fsync`. A
 /// write or an `fsync` that fails cuts the file back to `offset`, so the app
-/// sends the chunk again and a file at its size was always synced.
+/// sends the chunk again. (A crash between the write and the `fsync` leaves
+/// a whole file that was not synced; the hashes of the finish catch a tail
+/// that a power cut lost.)
 fn append(path: &Path, offset: u64, data: &[u8], whole: bool) -> std::io::Result<(u64, bool)> {
     let nofollow = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
     let held = match std::fs::OpenOptions::new().append(true).custom_flags(nofollow).open(path) {
@@ -122,9 +127,35 @@ fn append(path: &Path, offset: u64, data: &[u8], whole: bool) -> std::io::Result
     Ok((offset + data.len() as u64, true))
 }
 
+/// Sets every folder of the tree at `top` to 0700, a folder before what it
+/// holds, and follows no link (a link is never a folder here). The pack
+/// reader gives each folder the mode of the pack, and `remove_dir_all`
+/// cannot empty a folder of 0500 or 0000, as `move_pack::discard` knows.
+fn open_folders(top: &Path) -> std::io::Result<()> {
+    let mut folders = vec![top.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        match std::fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Removes the folder of a move, not through a link (`remove_dir_all`
-/// removes a link as a link). A folder that is gone is no error.
-fn remove_folder(folder: &Path) -> std::io::Result<()> {
+/// removes a link as a link), its closed folders opened first. A folder
+/// that is gone is no error. For the finish too (`unpacked/` again, step 14).
+pub(crate) fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    open_folders(folder)?;
     match std::fs::remove_dir_all(folder) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -164,7 +195,7 @@ impl Engine {
         let row = self
             .store(|s| s.move_row(&ask.move_id))?
             .ok_or_else(|| EngineError::not_found(NO_MOVE))?;
-        if row.side != MoveSide::In || row.state != MoveRowState::Open || finish_intent(self, &row.workspace_id)?.is_some() {
+        if row.side != MoveSide::In || row.state != MoveRowState::Open || !finish_intents(self, &row.workspace_id)?.is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, NOT_OPEN));
         }
         let manifest = manifest_of(&row)?;
@@ -224,8 +255,8 @@ impl Engine {
             MoveRowState::Finished => return Err(failed(ErrorCode::FailedPrecondition, FINISHED)),
             MoveRowState::Open => {}
         }
-        let intent = finish_intent(self, &row.workspace_id)?;
-        if intent.as_ref().is_some_and(|intent| intent.step >= ROW_STEP) {
+        let intents = finish_intents(self, &row.workspace_id)?;
+        if intents.iter().any(|intent| intent.step >= ROW_STEP) {
             return Err(failed(ErrorCode::FailedPrecondition, PAST_CANCEL));
         }
         // The folder and the ref are built from the ID and from nothing else.
@@ -236,7 +267,7 @@ impl Engine {
         self.remove_move_ref(&row).await?;
         let engine = self.clone();
         let move_id = row.move_id.clone();
-        tokio::task::spawn_blocking(move || engine.drop_move(&move_id, intent))
+        tokio::task::spawn_blocking(move || engine.drop_move(&move_id, &intents))
             .await
             .map_err(|error| EngineError::internal("cancel a move", error))??;
         tracing::info!(move_id = %row.move_id, workspace = %row.workspace_id, "a move was cancelled on this host as its target");
@@ -244,10 +275,10 @@ impl Engine {
     }
 
     /// The end of a cancel, on a blocking thread, under the lock of the
-    /// move: its folder goes, then the row is `cancelled` and the intent
-    /// closed. The folder goes first, so a cancel that stopped in between
+    /// move: its folder goes, then the intents are closed, then the row is
+    /// `cancelled`. The row is the last, so a cancel that stopped before it
     /// runs again; a folder that is gone already is no error.
-    fn drop_move(&self, move_id: &str, intent: Option<IntentRow>) -> Result<(), EngineError> {
+    fn drop_move(&self, move_id: &str, intents: &[IntentRow]) -> Result<(), EngineError> {
         let folder = self.paths().move_folder(move_id);
         let lock = move_lock(&folder);
         let _one = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -256,11 +287,10 @@ impl Engine {
             EngineError::internal("remove the folder of a move", error)
         })?;
         self.store(|s| {
-            s.end_move(move_id, MoveRowState::Cancelled, now_ms())?;
-            match &intent {
-                Some(intent) => s.close_intent(&intent.intent_id, now_ms()),
-                None => Ok(()),
+            for intent in intents {
+                s.close_intent(&intent.intent_id, now_ms())?;
             }
+            s.end_move(move_id, MoveRowState::Cancelled, now_ms())
         })
     }
 
@@ -270,13 +300,20 @@ impl Engine {
     /// origin; with no origin, one with no origin (made from the bundle). A
     /// ref that is not there is no error. A project where git fails is
     /// logged and left: the ref holds nothing that a later move needs, and a
-    /// cancel does not wait on it.
+    /// cancel does not wait on it. A manifest that does not decode is logged,
+    /// and only the first two are looked at.
     async fn remove_move_ref(&self, row: &MoveRow) -> Result<(), EngineError> {
-        let manifest = manifest_of(row)?;
+        // `Some(None)`: a manifest with no origin.
+        let origin = match manifest_of(row) {
+            Ok(manifest) => Some((!manifest.origin_url.is_empty()).then(|| normalized_origin(&manifest.origin_url))),
+            Err(error) => {
+                tracing::error!(%error, move_id = %row.move_id, "the manifest of a cancelled move does not decode: the cancel goes on");
+                None
+            }
+        };
         let moved = self
             .store(|s| s.workspace(&row.workspace_id))?
             .map(|workspace| workspace.project_id);
-        let origin = (!manifest.origin_url.is_empty()).then(|| normalized_origin(&manifest.origin_url));
         let projects: Vec<_> = self
             .store(|s| s.projects())?
             .into_iter()
@@ -285,8 +322,9 @@ impl Engine {
                     && (project.project_id == row.project_id
                         || moved.as_ref() == Some(&project.project_id)
                         || match &origin {
-                            Some(origin) => !project.origin_url.is_empty() && normalized_origin(&project.origin_url) == *origin,
-                            None => project.origin_url.is_empty(),
+                            Some(Some(origin)) => !project.origin_url.is_empty() && normalized_origin(&project.origin_url) == *origin,
+                            Some(None) => project.origin_url.is_empty(),
+                            None => false,
                         })
             })
             .collect();
@@ -331,8 +369,6 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use pitwall_protocol::ids::new_id;
 
     use super::common::engine_world::EngineWorld;
@@ -389,6 +425,24 @@ mod tests {
 
     fn answer(written: &pb::MoveWritten) -> (u64, bool) {
         (written.received, written.written)
+    }
+
+    /// How long a write is seen to wait for the lock of its move.
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+    /// The lock of the move of `folder`, held by another thread until a
+    /// unit is sent on the answer's sender; the thread is the second part.
+    fn hold_lock(folder: PathBuf) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let lock = move_lock(&folder);
+            let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            held_tx.send(()).expect("held");
+            free_rx.recv().ok();
+        });
+        held_rx.recv().expect("the lock is held");
+        (free_tx, holder)
     }
 
     /// 7.6: a write of 0 bytes at `received` changes nothing and is
@@ -488,18 +542,7 @@ mod tests {
         let chunk: Vec<u8> = (0..1_024).map(|i| (i % 251) as u8).collect();
         ok("move_write", write(&w, &m.move_id, "chats.pack", 0, chunk.clone()).await);
 
-        // The lock of the move, held by another thread until the writes wait.
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
-        let folder = move_folder(&w, &m.move_id);
-        let holder = std::thread::spawn(move || {
-            let lock = move_lock(&folder);
-            let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            held_tx.send(()).expect("held");
-            free_rx.recv().ok();
-        });
-        held_rx.recv().expect("the lock is held");
-
+        let (free, holder) = hold_lock(move_folder(&w, &m.move_id));
         let mut writes = tokio::task::JoinSet::new();
         for _ in 0..8 {
             let engine = w.engine.clone();
@@ -511,9 +554,9 @@ mod tests {
             };
             writes.spawn(async move { engine.move_write(ask).await });
         }
-        let waiting = tokio::time::timeout(std::time::Duration::from_millis(300), writes.join_next()).await;
+        let waiting = tokio::time::timeout(WAIT, writes.join_next()).await;
         assert!(waiting.is_err(), "a write ran while the lock of its move was held: {waiting:?}");
-        free_tx.send(()).expect("free");
+        free.send(()).expect("free");
         holder.join().expect("the holder");
         let mut answers = Vec::new();
         while let Some(done) = writes.join_next().await {
@@ -524,6 +567,119 @@ mod tests {
         wanted.push((2_048, true));
         assert_eq!(answers, wanted);
         assert_eq!(held(&w, &m.move_id, "chats.pack"), Some([chunk.clone(), chunk].concat()));
+        w.registry.shutdown().await;
+    }
+
+    /// A write that waits for the lock of its move while a cancel ends the
+    /// row reads the row under the lock: `NOT_OPEN`, and nothing is written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e808b_write_after_a_cancel_not_open() {
+        let w = EngineWorld::new("exit 1").await;
+        let m = manifest(&[("repo.bundle", 6)]);
+        open(&w, &m, "").await;
+        ok("move_write", write(&w, &m.move_id, "repo.bundle", 0, b"abc".to_vec()).await);
+
+        let (free, holder) = hold_lock(move_folder(&w, &m.move_id));
+        let engine = w.engine.clone();
+        let ask = pb::MoveWrite {
+            move_id: m.move_id.clone(),
+            file: "repo.bundle".to_string(),
+            offset: 3,
+            data: b"def".to_vec(),
+        };
+        let mut waiting = tokio::spawn(async move { engine.move_write(ask).await });
+        assert!(
+            tokio::time::timeout(WAIT, &mut waiting).await.is_err(),
+            "the write waits for the lock"
+        );
+        w.store
+            .lock()
+            .expect("lock")
+            .end_move(&m.move_id, MoveRowState::Cancelled, 3_000)
+            .expect("cancelled");
+        free.send(()).expect("free");
+        holder.join().expect("the holder");
+
+        let error = waiting.await.expect("the task").expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, NOT_OPEN));
+        assert_eq!(held(&w, &m.move_id, "repo.bundle").as_deref(), Some(&b"abc"[..]));
+        w.registry.shutdown().await;
+    }
+
+    /// 7.9 after a failed finish: the pack reader left folders of mode 0500
+    /// and 0000 in `unpacked/` (the modes of the pack). A cancel opens them
+    /// and removes the whole folder of the move; a link in it to a closed
+    /// folder elsewhere is removed as a link, and that folder keeps its mode.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e808b_cancel_removes_closed_folders() {
+        let w = EngineWorld::new("exit 1").await;
+        let m = manifest(&[("worktree.pack", 6)]);
+        open(&w, &m, "").await;
+        let folder = move_folder(&w, &m.move_id);
+        let pack = folder.join("unpacked/worktree.pack");
+        let elsewhere = w.top.join("elsewhere");
+        for (name, mode) in [("closed", 0o500), ("shut", 0o000)] {
+            let inner = pack.join(name).join("deep");
+            std::fs::create_dir_all(&inner).expect("folders");
+            std::fs::write(inner.join("f"), "x").expect("a file");
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(mode)).expect("the mode");
+            std::fs::set_permissions(pack.join(name), std::fs::Permissions::from_mode(mode)).expect("the mode");
+        }
+        std::fs::create_dir_all(&elsewhere).expect("a folder");
+        std::fs::write(elsewhere.join("keep"), "keep").expect("a file");
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o500)).expect("the mode");
+        std::os::unix::fs::symlink(&elsewhere, pack.join("link")).expect("a link");
+
+        ok("move_cancel", cancel(&w, &m.move_id).await);
+
+        assert!(!folder.exists(), "the folder of the move is removed");
+        assert_eq!(stored_row(&w, &m.move_id).state, MoveRowState::Cancelled);
+        let mode = std::fs::metadata(&elsewhere).expect("it stays").permissions().mode();
+        assert_eq!(mode & 0o777, 0o500, "nothing through the link");
+        assert!(elsewhere.join("keep").exists());
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).expect("open again");
+        w.registry.shutdown().await;
+    }
+
+    /// 7.9: a manifest that does not decode does not stop the cancel (lead,
+    /// check of E808b): the folder goes, every intent `move_in` of the
+    /// workspace is closed, the row is `cancelled`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e808b_cancel_of_a_manifest_that_does_not_decode() {
+        let w = EngineWorld::new("exit 1").await;
+        let (move_id, workspace_id) = (new_id(), new_id());
+        let row = MoveRow {
+            move_id: move_id.clone(),
+            workspace_id: workspace_id.clone(),
+            side: MoveSide::In,
+            manifest: vec![0xff],
+            include_shared: Vec::new(),
+            target_host_id: String::new(),
+            organization_id: PERSONAL.to_string(),
+            project_id: String::new(),
+            state: MoveRowState::Open,
+            created_ms: 1,
+            done_ms: None,
+        };
+        manifest_of(&row).expect_err("the manifest does not decode");
+        {
+            let store = w.store.lock().expect("lock");
+            store.insert_move(&row).expect("the row");
+            for step in [1, 3] {
+                let intent = store.open_intent(MOVE_IN, &workspace_id, 2_000).expect("an intent");
+                store.set_intent_step(&intent, step).expect("the step");
+            }
+        }
+        let folder = move_folder(&w, &move_id);
+        std::fs::create_dir_all(&folder).expect("the folder");
+        std::fs::write(folder.join("repo.bundle"), "abc").expect("a file");
+
+        ok("move_cancel", cancel(&w, &move_id).await);
+
+        assert!(!folder.exists());
+        assert_eq!(stored_row(&w, &move_id).state, MoveRowState::Cancelled);
+        let open = w.store.lock().expect("lock").open_intents().expect("read");
+        assert!(open.is_empty(), "{open:?}");
         w.registry.shutdown().await;
     }
 
