@@ -424,7 +424,11 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         #expect(press(bench.root, ChatBlockID.choice("0:2", "denyAndStop")))
         try await a35Until("the answer") { await answers() == [[codexID, "0:2", "denyAndStop", ""]] }
         // Return takes the first button that allows, Escape the first that denies.
+        // The lead: each answer goes in a task of its own, so the next key
+        // waits for the answer before it (two at once could reach the host
+        // in either order, about one run in three).
         #expect(bench.chat.handleKey(try bench.key(36, "\r")))
+        try await a35Until("the answer of Return") { await answers().count == 2 }
         #expect(bench.chat.handleKey(try bench.key(53, "\u{1B}")))
         try await a35Until("the keys") { await answers().count == 3 }
         #expect(await Array(answers().suffix(2)) == [[codexID, "0:2", "allowOnce", ""], [codexID, "0:2", "deny", ""]])
@@ -435,6 +439,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         try await a35Until("the choice") { await answers().count == 4 }
         #expect(await answers().last == [openCodeID, "0:0", "allowSession", "always"])
         #expect(bench.chat.handleKey(try bench.key(36, "\r")))
+        try await a35Until("the answer of Return to a choice") { await answers().count == 5 }
         #expect(bench.chat.handleKey(try bench.key(53, "\u{1B}")))
         try await a35Until("the keys of the choices") { await answers().count == 6 }
         #expect(await Array(answers().suffix(2)) == [[openCodeID, "0:0", "allowOnce", "once"], [openCodeID, "0:0", "deny", "reject"]])
