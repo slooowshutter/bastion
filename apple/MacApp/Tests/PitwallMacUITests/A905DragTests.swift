@@ -39,6 +39,10 @@ final class A905Scene {
 
     func finish() {
         UserDefaults.standard.removePersistentDomain(forName: suite)
+        // Card A920: design 15's colors back at once. The window would give
+        // them back when it goes, but AppKit may keep it a moment longer,
+        // and the next test (one of design 15's values) may start before.
+        Theme.style = nil
     }
 
     /// The middle of the tab of `panel`, in the dock.

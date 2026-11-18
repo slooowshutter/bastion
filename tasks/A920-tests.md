@@ -290,3 +290,7 @@ Counts: 143 moved, 37 retired, 10 kept (test functions; a test with arguments co
 - M `a23_theControlsOfTheComposerSendTheirCommands`: through the bench, on the dock.
 - M `a23_theDraftSurvivesASwitchOfChat`: the draft and the selected chat kept across a switch and a new window; on the dock.
 - M `a23_aCommandWithNoHostSaysSoAboveTheComposer`: with no host, Allow and a prompt say so and the prompt comes back; on the dock.
+
+## Round 2 (no test moved or retired)
+- `A713Bench` and the a713 tests are unchanged. They failed alone on the dock because the dock gave a terminal's surface the web's look before its tab was placed, and the font change told the host the grid of the stand-in frame (201x55) before the real one; the host's echo made the view yield for a moment. Fixed in `SwiftTermSurface.setLook`: in no window, the look's grid is known, not told.
+- A905DragTests.swift (support `A905Scene`, no test changed): `finish()` puts design 15's colors back (`Theme.style = nil`) at once. Before, the scene's window gave them back only when AppKit let it go, and a test of design 15's values (`a19_`) that started in between saw the dock's look; the whole suite, now run to its end, showed it.
