@@ -7,12 +7,14 @@
 //! hash, branch, name, origin and need is checked before anything is stored
 //! or looked up (CONTRACTS-8.md section 11).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{AGENT_ID_MAX, MOVE_DISK_SPARE_BYTES, MOVE_MANIFEST_MAX_BYTES, NAME_SUFFIX_MAX, TOOL_TIMEOUT};
+use pitwall_core::limits::{
+    AGENT_ID_MAX, MOVE_DISK_SPARE_BYTES, MOVE_MANIFEST_MAX_BYTES, MOVE_PACKAGE_MAX_BYTES, NAME_SUFFIX_MAX, TOOL_TIMEOUT,
+};
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{ErrorCode, MoveLackKind, MoveState, WorkspaceState};
@@ -241,23 +243,30 @@ fn is_commit(text: &str) -> bool {
 }
 
 /// Each name one of the five of 7.4, at most once, each `sha256` 64
-/// lower-case hex characters.
+/// lower-case hex characters, and their sizes at most
+/// `MOVE_PACKAGE_MAX_BYTES` together: what `move_write` takes is bounded
+/// (section 11).
 fn files_ok(files: &[pb::MoveFile]) -> bool {
     let mut seen = HashSet::new();
-    files.iter().all(|file| {
-        PACKAGE_FILES.contains(&file.name.as_str())
-            && seen.insert(file.name.as_str())
-            && file.sha256.len() == 64
-            && is_lower_hex(&file.sha256)
-    })
+    let total = files.iter().try_fold(0u64, |sum, file| sum.checked_add(file.bytes));
+    total.is_some_and(|total| total <= MOVE_PACKAGE_MAX_BYTES)
+        && files.iter().all(|file| {
+            PACKAGE_FILES.contains(&file.name.as_str())
+                && seen.insert(file.name.as_str())
+                && file.sha256.len() == 64
+                && is_lower_hex(&file.sha256)
+        })
 }
 
-/// The name rule of CONTRACTS-2.md 3.1 (`check_name`): 1 to 64 characters
-/// after trimming, no `/`, no control character. `check_name` trims a name
-/// it stores; a name of a manifest is used as it came, so a control
-/// character at its ends is refused too.
+/// The name rule of CONTRACTS-2.md 3.1 (`check_name`): 1 to 64 characters,
+/// no `/`, no control character. `check_name` trims a name it stores; a
+/// name of a manifest is used as it came (a folder, a text), so a space or a
+/// control character at its ends is refused.
 fn name_ok(name: &str) -> bool {
-    (1..=NAME_MAX_CHARS).contains(&name.trim().chars().count()) && !name.contains('/') && !name.chars().any(char::is_control)
+    name == name.trim()
+        && (1..=NAME_MAX_CHARS).contains(&name.chars().count())
+        && !name.contains('/')
+        && !name.chars().any(char::is_control)
 }
 
 /// The workspace-name rule of CONTRACTS-2.md 3.1: a city of the list, or a
@@ -276,7 +285,9 @@ fn workspace_name_ok(name: &str) -> bool {
         && suffix.parse::<u32>().is_ok_and(|n| (2..=NAME_SUFFIX_MAX).contains(&n))
 }
 
-/// `origin_url` of 7.7 step 2.
+/// `origin_url` of 7.7 step 2. Printable ASCII only: a space, a control
+/// character, or a bidi or zero-width character that would make the text of
+/// `PROJECT` read as another origin, is refused.
 fn origin_ok(origin: &str) -> bool {
     if origin.is_empty() {
         return true;
@@ -285,7 +296,7 @@ fn origin_ok(origin: &str) -> bool {
         .iter()
         .any(|scheme| origin.starts_with(scheme));
     origin.len() <= ORIGIN_MAX_BYTES
-        && !origin.chars().any(|c| c.is_whitespace() || c.is_control())
+        && origin.chars().all(|c| c.is_ascii_graphic())
         && !origin.starts_with('-')
         && (scheme || scp_like(origin).is_some())
 }
@@ -359,15 +370,22 @@ fn in_table_order(lacks: &mut [pb::MoveLack]) {
     lacks.sort_by_key(|lack| TABLE.iter().position(|kind| *kind == lack.kind()).unwrap_or(TABLE.len()));
 }
 
-/// True when `porcelain` (`git worktree list --porcelain`) has `branch`
-/// checked out in a worktree that is not one of `own`.
+/// True when two branch names are one branch here: a volume of macOS folds
+/// case, so `refs/heads/Main` is the file of `refs/heads/main`.
+fn same_branch(one: &str, other: &str) -> bool {
+    one == other || one.to_lowercase() == other.to_lowercase()
+}
+
+/// True when `porcelain` (`git worktree list --porcelain`) has `branch`, or
+/// a case twin of it, checked out in a worktree that is not one of `own`.
 fn checked_out_elsewhere(porcelain: &str, branch: &str, own: &[PathBuf]) -> bool {
-    let wanted = format!("refs/heads/{branch}");
     let mut folder: Option<&str> = None;
     for line in porcelain.lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
             folder = Some(path);
-        } else if line.strip_prefix("branch ") == Some(wanted.as_str())
+        } else if line
+            .strip_prefix("branch refs/heads/")
+            .is_some_and(|there| same_branch(there, branch))
             && !folder.is_some_and(|path| own.iter().any(|mine| mine == Path::new(path)))
         {
             return true;
@@ -433,11 +451,11 @@ impl Engine {
         // 1. Where a known move stands, before any check (W10). The ID is
         // only a value of a query here.
         if !manifest.move_id.is_empty()
-            && let Some(row) = self
-                .store(|s| s.move_row(&manifest.move_id))?
-                .filter(|row| row.side == MoveSide::In)
+            && let Some(row) = self.store(|s| s.move_row(&manifest.move_id))?
         {
-            return self.known_move(&row, &manifest).await;
+            // A move of this host as its source is never checked, nor does
+            // it cancel anything (step 4).
+            return self.won(&row, &manifest).await;
         }
         // 2. The names.
         check_manifest(&manifest, &ask.organization_id, ask.check_only)?;
@@ -655,6 +673,10 @@ impl Engine {
             return existing(row);
         }
         if !project_id.is_empty() {
+            // The text of `NOT_FOUND` names the ID: only a checked one.
+            if !is_valid_id(project_id) {
+                return Err(EngineError::not_found("the chosen project is not on this host"));
+            }
             let row = self.project(project_id)?;
             if row.kind != pb::ProjectKind::Git {
                 return Err(failed(ErrorCode::FailedPrecondition, NOT_GIT));
@@ -739,10 +761,10 @@ impl Engine {
         organization: Option<&pb::Organization>,
         host: &str,
     ) -> Result<Vec<pb::MoveLack>, EngineError> {
-        let mut agents: Vec<(String, Option<pb::Agent>)> = Vec::new();
+        let mut agents: HashMap<&str, Option<pb::Agent>> = HashMap::new();
         let mut lacks = Vec::new();
         for need in needs {
-            if agents.iter().any(|(id, _)| *id == need.agent_id) {
+            if agents.contains_key(need.agent_id.as_str()) {
                 continue;
             }
             let entry = self.store(|s| s.agent(&need.agent_id))?;
@@ -762,7 +784,7 @@ impl Engine {
                 let label = entry.as_ref().map_or(need.agent_id.as_str(), |agent| agent.name.as_str());
                 lacks.push(lack(MoveLackKind::Agent, format!("{label} is not installed on {host}.")));
             }
-            agents.push((need.agent_id.clone(), entry));
+            agents.insert(need.agent_id.as_str(), entry);
         }
         let home = &self.inner.options.home;
         let mut seen = HashSet::new();
@@ -771,7 +793,7 @@ impl Engine {
             if account == "a" || account.starts_with("provider:") || !seen.insert((need.agent_id.as_str(), account)) {
                 continue;
             }
-            let Some((_, Some(agent))) = agents.iter().find(|(id, _)| *id == need.agent_id) else {
+            let Some(Some(agent)) = agents.get(need.agent_id.as_str()) else {
                 continue;
             };
             let kind = match agent.kind() {
@@ -811,7 +833,7 @@ impl Engine {
         host: &str,
     ) -> Result<Option<pb::MoveLack>, EngineError> {
         let branch = &manifest.branch;
-        if *branch == project.settings.base_branch {
+        if same_branch(branch, &project.settings.base_branch) {
             return Ok(Some(lack(
                 MoveLackKind::Branch,
                 format!("The branch {branch} is the base branch of the project on {host}."),
@@ -939,7 +961,8 @@ impl Engine {
         Ok(status)
     }
 
-    /// The answer for a row of this `move_id` that another call wrote.
+    /// The answer for a row of this `move_id` here: at step 1, or a row
+    /// that another call wrote.
     async fn won(&self, row: &MoveRow, manifest: &pb::MoveManifest) -> Result<pb::MoveInStatus, EngineError> {
         match row.side {
             MoveSide::In => self.known_move(row, manifest).await,
@@ -1022,7 +1045,18 @@ mod tests {
             manifest.origin_url = fine.to_string();
             assert_eq!(field_of(&manifest), None, "{fine}");
         }
-        for bad in ["github.com:o/r", "@h:p", "u@:p", "u@h:", "a/b@h:p", "https://h/\tr", "ext::sh"] {
+        for bad in [
+            "github.com:o/r",
+            "@h:p",
+            "u@:p",
+            "u@h:",
+            "a/b@h:p",
+            "https://h/\tr",
+            "ext::sh",
+            "https://h/o/\u{202e}r",
+            "https://h/o/\u{200b}r",
+            "https://h/é",
+        ] {
             manifest.origin_url = bad.to_string();
             assert_eq!(field_of(&manifest).as_deref(), Some("origin_url"), "{bad:?}");
         }
@@ -1105,6 +1139,8 @@ mod tests {
             "b/c",
             "b\u{7}",
             "b\n",
+            " b",
+            "b ",
             "x".repeat(NAME_MAX_CHARS + 1).as_str(),
         ] {
             assert_eq!(field_of(&with_need("claude", bad)).as_deref(), Some("needs"), "{bad:?}");
@@ -1112,6 +1148,34 @@ mod tests {
         for bad_agent in ["", "Claude", "1claude", "-claude", "cl_aude", "c".repeat(AGENT_ID_MAX + 1).as_str()] {
             assert_eq!(field_of(&with_need(bad_agent, "a")).as_deref(), Some("needs"), "{bad_agent:?}");
         }
+    }
+
+    #[test]
+    fn e808a_project_name_with_a_space_at_an_end() {
+        let mut manifest = good();
+        manifest.project_name = "my beta".into();
+        assert_eq!(field_of(&manifest), None);
+        for bad in [" beta", "beta ", "beta\u{3000}", "\tbeta"] {
+            manifest.project_name = bad.into();
+            assert_eq!(field_of(&manifest).as_deref(), Some("project_name"), "{bad:?}");
+        }
+    }
+
+    /// The files of a whole manifest hold at most `MOVE_PACKAGE_MAX_BYTES`
+    /// together; a sum that does not fit a `u64` is refused.
+    #[test]
+    fn e808a_files_at_the_package_limit() {
+        let mut manifest = good();
+        manifest.files.push(pb::MoveFile {
+            name: "repo.bundle".into(),
+            bytes: MOVE_PACKAGE_MAX_BYTES - 2,
+            sha256: hash(),
+        });
+        assert_eq!(field_of(&manifest), None);
+        manifest.files[1].bytes += 1;
+        assert_eq!(field_of(&manifest).as_deref(), Some("files"));
+        manifest.files[1].bytes = u64::MAX;
+        assert_eq!(field_of(&manifest).as_deref(), Some("files"));
     }
 
     #[test]
@@ -1217,6 +1281,66 @@ mod tests {
         assert!(checked_out_elsewhere(porcelain, "main", &own));
         assert!(!checked_out_elsewhere(porcelain, "spare", &own));
         assert!(!checked_out_elsewhere(porcelain, "pw", &[]), "a whole name only");
+    }
+
+    /// A volume of macOS folds case: `PW-Moved` is the branch `pw-moved`,
+    /// `Main` is `main`.
+    #[test]
+    fn e808a_case_twin_is_the_same_branch() {
+        let porcelain = "worktree /r/main\nHEAD 1111\nbranch refs/heads/main\n\n\
+                         worktree /r/w/other\nHEAD 2222\nbranch refs/heads/pw-moved\n\n";
+        assert!(checked_out_elsewhere(porcelain, "PW-Moved", &[]));
+        assert!(checked_out_elsewhere(porcelain, "MAIN", &[]));
+        assert!(!checked_out_elsewhere(porcelain, "PW-Moved", &[PathBuf::from("/r/w/other")]));
+        assert!(same_branch("Main", "main"));
+        assert!(same_branch("ÉTÉ", "été"));
+        assert!(!same_branch("main", "main2"));
+    }
+
+    /// The order of the table through `lacks` itself: `ORGANIZATION` (an
+    /// organization that is not here) before `PROJECT` (a folder of that
+    /// name), before `TOOLS`, though `lacks` finds the project first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e808a_lacks_of_an_engine_in_table_order() {
+        use std::sync::{Arc, Mutex};
+
+        use pitwall_store::Store;
+        use pitwall_term::registry::{Registry, RegistryOptions};
+
+        let dir = tempfile::Builder::new().prefix("pw808a").tempdir_in("/tmp").expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        for folder in ["root/state", "home/Code/epsilon"] {
+            std::fs::create_dir_all(top.join(folder)).expect("folder");
+        }
+        let paths = pitwall_core::Paths::new(top.join("root"));
+        let store = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry: registry.clone(),
+            tools: Err(EngineError::not_found("no git and no gh in this test")),
+            home: top.join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        let mut manifest = good();
+        manifest.project_name = "epsilon".into();
+        let found = engine.lacks(&manifest, OTHER, "", LackCall::Begin).await.expect("the lacks");
+        let kinds: Vec<MoveLackKind> = found.lacks.iter().map(|lack| lack.kind()).collect();
+        assert_eq!(
+            kinds,
+            [MoveLackKind::Organization, MoveLackKind::Project, MoveLackKind::Tools],
+            "{:?}",
+            found.lacks
+        );
+        assert_eq!(found.project, Some(ProjectSource::FromBundle));
+        registry.shutdown().await;
     }
 
     #[test]
