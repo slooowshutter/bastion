@@ -43,6 +43,7 @@ pub mod push;
 pub mod push_key;
 pub mod push_rows;
 mod review;
+pub mod search;
 pub mod secrets;
 pub mod shared;
 pub mod tool_memory;

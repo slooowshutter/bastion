@@ -1,7 +1,8 @@
 //! The lead's wiring of the commands of part 6 that a builder card does:
 //! the files (card E42), the diff (card E43), the pushes and the pull
-//! requests (card E44). CONTRACTS-6.md sections 2 to 5. This file finds the
-//! workspace, checks its state and its project, and calls the card.
+//! requests (card E44). CONTRACTS-6.md sections 2 to 5. And the search of
+//! the files (card E901, CONTRACTS-9.md). This file finds the workspace,
+//! checks its state and its project, and calls the card.
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_store::ProjectRow;
 
 use crate::engine::{Engine, failed, workspace_env, workspace_folder};
-use crate::{diff, files, git, pulls, shared};
+use crate::{diff, files, git, pulls, search, shared};
 
 /// A workspace that a command of part 6 works on.
 struct Ready {
@@ -102,6 +103,24 @@ impl Engine {
         if let Err(error) = added.await {
             tracing::warn!(%error, project = %project.name, "the exclude file could not get the line of the write files");
         }
+    }
+
+    // ----------------------------------------------------- search (E901)
+
+    /// Refused unless the workspace is `READY`, as `list_files`
+    /// (CONTRACTS-9.md section 1).
+    pub(crate) async fn search_files(&self, search: pb::SearchFiles) -> Result<pb::SearchResults, EngineError> {
+        let ready = self.ready(&search.workspace_id)?;
+        let env = self.project_env(&ready.project)?;
+        search::search_files(
+            self.tools()?,
+            &ready.folder,
+            &ready.project,
+            &env,
+            &self.tmp_folder()?,
+            &search.query,
+        )
+        .await
     }
 
     // -------------------------------------------------------- diff (E43)

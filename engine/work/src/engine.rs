@@ -1057,6 +1057,8 @@ impl Engine {
             Body::MoveInBegin(_) => move_not_built(),
             Body::MoveWrite(_) => move_not_built(),
             Body::MoveInFinish(_) => move_not_built(),
+            // Search (CONTRACTS-9.md section 1).
+            Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1626,6 +1628,9 @@ impl Upper for Engine {
                 | Some(Body::MoveInBegin(_))
                 | Some(Body::MoveWrite(_))
                 | Some(Body::MoveInFinish(_))
+                // Search (CONTRACTS-9.md section 1): git or a walk of the
+                // folder, up to `SEARCH_TIMEOUT`.
+                | Some(Body::SearchFiles(_))
         )
     }
 
@@ -1822,6 +1827,7 @@ fn body_name(body: &Body) -> &'static str {
         Body::MoveInBegin(_) => "move_in_begin",
         Body::MoveWrite(_) => "move_write",
         Body::MoveInFinish(_) => "move_in_finish",
+        Body::SearchFiles(_) => "search_files",
     }
 }
 
