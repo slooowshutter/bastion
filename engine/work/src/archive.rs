@@ -749,7 +749,26 @@ impl Engine {
         let main = Path::new(&project.main_path);
         let kept = self.kept_folder(id)?;
         let mark = kept.join(REMOVING);
-        if std::fs::symlink_metadata(&mark).is_err() {
+        // CONTRACTS-8.md 7.11 a, as step 6 of a move does: a link or a file
+        // at the place of the worktree, or a `.git` whose git folder is not
+        // this worktree's, is not the engine's. Nothing is removed, and the
+        // owner moves it away. A folder with no `.git` goes on only after
+        // the mark: a removal that stopped half way.
+        let marked = tokio::fs::symlink_metadata(&mark).await.is_ok();
+        match tokio::fs::symlink_metadata(folder).await {
+            Ok(meta) => {
+                let foreign = !meta.is_dir()
+                    || (self.own_git_folder(main, folder, &env).await?.is_none()
+                        && (!marked || tokio::fs::symlink_metadata(folder.join(".git")).await.is_ok()));
+                if foreign {
+                    tracing::error!(workspace = %id, folder = %folder.display(), "the folder of a worktree that is archived is not a worktree of its project: nothing of it was removed");
+                    return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(EngineError::internal("a look at a worktree", error)),
+        }
+        if !marked {
             if self.own_git_folder(main, folder, &env).await?.is_some() {
                 let now = self.lost_of(workspace, project).await?;
                 let choices = self.stored_choices(id)?;

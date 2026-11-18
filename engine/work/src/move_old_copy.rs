@@ -805,4 +805,68 @@ mod tests {
         two.source.registry.shutdown().await;
         two.target.registry.shutdown().await;
     }
+
+    /// 7.11 a in the archive: step 7 of an archive whose worktree got a
+    /// `.git` that names the git folder of another workspace refuses, before
+    /// it removes anything, as step 6 does. The archive stays `ARCHIVING`
+    /// with the error, every file of the worktree stays, and so do the git
+    /// parts of both worktrees.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809c_archive_refuses_a_foreign_git_folder() {
+        use super::common::archive_world::{archive_body, choices, picture, preview, stored_when, work};
+        use pitwall_term::registry::Upper;
+        let mut w = EngineWorld::new("exit 1").await;
+        let work = work(&w).await;
+        let id = work.id().to_string();
+        let other = w.workspace(&work.project.project_id).await;
+        let other_folder = w.folder(&other.workspace_id);
+        git(&other_folder, &["update-ref", "refs/worktree/other", "HEAD"]);
+        let other_own = PathBuf::from(git(&other_folder, &["rev-parse", "--absolute-git-dir"]).trim());
+        write(&other_own.join("modules/sub/HEAD"), "the submodule of the other workspace\n");
+        git(&work.folder, &["update-ref", "refs/worktree/kept", "HEAD"]);
+        let own = PathBuf::from(git(&work.folder, &["rev-parse", "--absolute-git-dir"]).trim());
+        write(&own.join("modules/sub/HEAD"), "the submodule of the archived workspace\n");
+
+        // The archive stops for ever as its step 7 begins: a kill there.
+        let seen = preview(&w, &id).await.expect("the preview");
+        w.engine.crash_at("archive:7");
+        let engine = w.engine.clone();
+        let body = archive_body(&id, choices(&seen, &[]));
+        let command = tokio::spawn(async move {
+            engine
+                .execute(
+                    pb::Command {
+                        command_id: new_id(),
+                        body: Some(body),
+                    },
+                    true,
+                )
+                .await
+        });
+        tokio::time::timeout(PATIENCE, w.engine.crashed())
+            .await
+            .expect("the archive came to step 7");
+        command.abort();
+        // Meanwhile: an edit, and the `.git` names the other git folder.
+        write(&work.folder.join("after.txt"), "written while the archive waited\n");
+        write(&work.folder.join(".git"), &format!("gitdir: {}\n", other_own.display()));
+        let parts = |own: &Path| GIT_PARTS.map(|part| files_in(&own.join(part)));
+        let (files_before, own_before, other_before) = (picture(&work.folder), parts(&own), parts(&other_own));
+
+        // The start goes on from step 7, which refuses.
+        w.restart(false).await;
+        let stopped = stored_when(&w, &id, "the refusal of step 7", |now| now.is_some_and(|now| now.error.is_some()))
+            .await
+            .expect("the row");
+        assert_eq!(stopped.state, WorkspaceState::Archiving as i32, "{stopped:?}");
+        let error = stopped.error.expect("the error");
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (ErrorCode::FailedPrecondition as i32, FOLDER_THERE)
+        );
+        assert_eq!(picture(&work.folder), files_before, "every file of the worktree stays");
+        assert_eq!(parts(&own), own_before, "the git parts of the archived worktree");
+        assert_eq!(parts(&other_own), other_before, "the git parts of the other worktree");
+        w.registry.shutdown().await;
+    }
 }
