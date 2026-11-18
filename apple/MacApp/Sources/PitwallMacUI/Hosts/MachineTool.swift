@@ -83,10 +83,10 @@ public final class MachineTool: Sendable {
         let log = self.log
         return AsyncThrowingStream { continuation in
             let run = MachineRun(continuation: continuation, log: log)
-            run.start(program: program, arguments: command.arguments)
             continuation.onTermination = { @Sendable reason in
                 if case .cancelled = reason { run.cancel() }
             }
+            run.start(program: program, arguments: command.arguments)
         }
     }
 
@@ -98,20 +98,31 @@ public final class MachineTool: Sendable {
     }
 }
 
+/// The most that the runner holds of one line: the engine's
+/// TOOL_OUTPUT_MAX_BYTES. The lead moves it to Limits.swift.
+private let machineOutputMaxBytes = 65_536
+
+/// The bytes of one pipe that wait for their line end.
+private struct PendingLine {
+    var data = Data()
+    /// The line over the cap: its rest is dropped up to its line end.
+    var skipping = false
+}
+
 /// One process and its two pipes. The handlers of the pipes run on system
 /// queues, so the state is behind a lock; lines are yielded under the lock,
 /// which keeps their order. `Process` and `FileHandle` never leave this type.
 private final class MachineRun: Sendable {
     private struct State {
         var process: Process?
-        var out = Data()
-        var err = Data()
+        var out = PendingLine()
+        var err = PendingLine()
         var openPipes = 2
         var status: Int32?
         var finished = false
     }
 
-    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let continuation: AsyncThrowingStream<MachineLine, any Error>.Continuation
     private let log: @Sendable (String) -> Void
 
@@ -147,10 +158,9 @@ private final class MachineRun: Sendable {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-            try? outPipe.fileHandleForWriting.close()
-            try? errPipe.fileHandleForWriting.close()
+            for handle in [outPipe.fileHandleForReading, errPipe.fileHandleForReading, outPipe.fileHandleForWriting, errPipe.fileHandleForWriting] {
+                closeHandle(handle)
+            }
             let text = String(describing: error)
             log("machine tool did not start: \(text)")
             let already = state.withLock { state -> Bool in
@@ -164,8 +174,12 @@ private final class MachineRun: Sendable {
         }
         log("machine tool started: \(arguments.first ?? "") \(arguments.dropFirst().first ?? "")")
         // The parent's copies of the write ends must close, or no EOF comes.
-        try? outPipe.fileHandleForWriting.close()
-        try? errPipe.fileHandleForWriting.close()
+        closeHandle(outPipe.fileHandleForWriting)
+        closeHandle(errPipe.fileHandleForWriting)
+    }
+
+    private func closeHandle(_ handle: FileHandle) {
+        do { try handle.close() } catch { log("machine tool: close failed: \(error)") }
     }
 
     func cancel() {
@@ -188,31 +202,49 @@ private final class MachineRun: Sendable {
                 handle.readabilityHandler = nil
                 // The last line may have no line end.
                 if isOut {
-                    if !state.out.isEmpty { emitOut(state.out); state.out = Data() }
-                } else if !state.err.isEmpty {
-                    emitErr(state.err)
-                    state.err = Data()
+                    if !state.out.skipping { emitOut(state.out.data) }
+                    state.out = PendingLine()
+                } else {
+                    emitErr(state.err.data)
+                    state.err = PendingLine()
                 }
                 state.openPipes -= 1
                 return
             }
             if isOut {
-                state.out.append(data)
-                while let newline = state.out.firstIndex(of: 0x0A) {
-                    let line = state.out[state.out.startIndex..<newline]
-                    emitOut(Data(line))
-                    state.out = Data(state.out[state.out.index(after: newline)...])
-                }
+                feed(data, into: &state.out, keepLast: false, emit: emitOut)
             } else {
-                state.err.append(data)
-                while let newline = state.err.firstIndex(of: 0x0A) {
-                    let line = state.err[state.err.startIndex..<newline]
-                    emitErr(Data(line))
-                    state.err = Data(state.err[state.err.index(after: newline)...])
-                }
+                feed(data, into: &state.err, keepLast: true, emit: emitErr)
             }
         }
         if data.isEmpty { finishIfDone() }
+    }
+
+    /// Cuts `chunk` at its line ends, scanning only the new bytes. A line
+    /// over the cap is dropped whole (standard output, one log line) or
+    /// kept as its last bytes (standard error): memory stays bounded.
+    private func feed(_ chunk: Data, into pending: inout PendingLine, keepLast: Bool, emit: (Data) -> Void) {
+        var position = chunk.startIndex
+        while position < chunk.endIndex {
+            let newline = chunk[position...].firstIndex(of: 0x0A)
+            let piece = chunk[position..<(newline ?? chunk.endIndex)]
+            if keepLast {
+                pending.data.append(piece)
+                if pending.data.count > machineOutputMaxBytes { pending.data = pending.data.suffix(machineOutputMaxBytes) }
+            } else if !pending.skipping {
+                if pending.data.count + piece.count > machineOutputMaxBytes {
+                    pending.skipping = true
+                    pending.data = Data()
+                    log("machine tool: a line over \(machineOutputMaxBytes) bytes is dropped")
+                } else {
+                    pending.data.append(piece)
+                }
+            }
+            guard let newline else { return }
+            if !pending.skipping { emit(pending.data) }
+            pending = PendingLine()
+            position = chunk.index(after: newline)
+        }
     }
 
     /// Standard output: parse; never log the text, only the length.

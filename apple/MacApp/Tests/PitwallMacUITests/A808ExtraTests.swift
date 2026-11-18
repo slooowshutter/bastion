@@ -38,7 +38,7 @@ private func extraCollect(_ tool: MachineTool) async -> (lines: [MachineLine], e
 
 private let extraEnd = #"{"kind":"end","ready":true,"os":"linux","arch":"arm64","host_name":"b","address":"100.64.0.7","engine":""}"#
 
-@Test func a808_longLine() async throws {
+@Test(.timeLimit(.minutes(1))) func a808_longLine() async throws {
     let folder = try extraFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let pad = String(repeating: "x", count: 100_000)
@@ -49,7 +49,7 @@ private let extraEnd = #"{"kind":"end","ready":true,"os":"linux","arch":"arm64",
     if case .check(let check)? = run.lines.first { #expect(check.value.count == 100_000) } else { Issue.record("no check line") }
 }
 
-@Test func a808_lastLineWithoutEnd() async throws {
+@Test(.timeLimit(.minutes(1))) func a808_lastLineWithoutEnd() async throws {
     let folder = try extraFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let program = try extraScript(in: folder, body: "printf '%s' '\(extraEnd)'")
@@ -57,12 +57,12 @@ private let extraEnd = #"{"kind":"end","ready":true,"os":"linux","arch":"arm64",
     #expect(run.error == nil && run.lines.count == 1)
 }
 
-@Test func a808_bothPipesFill() async throws {
+@Test(.timeLimit(.minutes(1))) func a808_bothPipesFill() async throws {
     let folder = try extraFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let body = """
         i=0
-        while [ $i -lt 1024 ]; do
+        while [ $i -lt 4096 ]; do
           printf '%063d\\n' 0 >&2
           printf '%s\\n' '\(extraEnd)'
           i=$((i+1))
@@ -71,36 +71,62 @@ private let extraEnd = #"{"kind":"end","ready":true,"os":"linux","arch":"arm64",
     let program = try extraScript(in: folder, body: body)
     let log = ExtraLog()
     let run = await extraCollect(MachineTool(program: program, log: log.add))
-    #expect(run.error == nil && run.lines.count == 1024)
-    #expect(log.all.filter { $0.count == 63 }.count == 1024)
+    #expect(run.error == nil && run.lines.count == 4096)
+    #expect(log.all.filter { $0.count == 63 }.count == 4096)
 }
 
-@Test func a808_cancelEndsProcess() async throws {
+@Test(.timeLimit(.minutes(1))) func a808_cancelEndsProcess() async throws {
     let folder = try extraFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let pidFile = folder.appendingPathComponent("pid").path
-    let program = try extraScript(in: folder, body: "echo $$ > '\(pidFile)'\nexec sleep 30")
+    let childFile = folder.appendingPathComponent("child").path
+    // The tool has a child, as the real one has (ssh).
+    let program = try extraScript(in: folder, body: "sleep 30 &\necho $! > '\(childFile)'\necho $$ > '\(pidFile)'\nwait")
     let tool = MachineTool(program: program, log: { _ in })
     let task = Task { for try await _ in tool.run(.probe(sshName: "box", update: false)) {} }
-    var pid: Int32 = 0
+    func pidIn(_ path: String) -> Int32? {
+        (try? String(contentsOfFile: path, encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+    var pids: (Int32, Int32)?
     for _ in 0..<100 {
-        if let text = try? String(contentsOfFile: pidFile, encoding: .utf8), let value = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            pid = value
-            break
-        }
+        if let tool = pidIn(pidFile), let child = pidIn(childFile) { pids = (tool, child); break }
         try await Task.sleep(for: .milliseconds(50))
     }
-    #expect(pid > 0)
+    let (toolPid, childPid) = try #require(pids)
     task.cancel()
     var gone = false
     for _ in 0..<100 {
-        if kill(pid, 0) != 0 { gone = true; break }
+        if kill(toolPid, 0) != 0 && kill(childPid, 0) != 0 { gone = true; break }
         try await Task.sleep(for: .milliseconds(50))
     }
-    #expect(gone, "the process is gone after the cancel")
+    #expect(gone, "the tool and its child are gone after the cancel")
+    _ = await task.result
 }
 
-@Test func a808_standardInputEmpty() async throws {
+@Test(.timeLimit(.minutes(1))) func a808_stdoutLineOverCapDropped() async throws {
+    let folder = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    // 1 MB with no line end, then a whole line: the long one is dropped, the run ends.
+    let program = try extraScript(in: folder, body: "head -c 1048576 /dev/zero | tr '\\0' x\nprintf '\\n%s\\n' '\(extraEnd)'")
+    let log = ExtraLog()
+    let run = await extraCollect(MachineTool(program: program, log: log.add))
+    #expect(run.error == nil && run.lines.count == 1)
+    #expect(log.all.filter { $0.contains("dropped") }.count == 1)
+    #expect(log.all.allSatisfy { $0.count < 200 }, "no long line reaches the log")
+}
+
+@Test(.timeLimit(.minutes(1))) func a808_stderrKeepsLastBytes() async throws {
+    let folder = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let program = try extraScript(in: folder, body: "head -c 1048576 /dev/zero | tr '\\0' x >&2\nprintf 'END' >&2")
+    let log = ExtraLog()
+    let run = await extraCollect(MachineTool(program: program, log: log.add))
+    #expect(run.error == nil)
+    let kept = log.all.filter { $0.hasSuffix("END") }
+    #expect(kept.count == 1 && kept[0].utf8.count == 65_536)
+}
+
+@Test(.timeLimit(.minutes(1))) func a808_standardInputEmpty() async throws {
     let folder = try extraFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let program = try extraScript(in: folder, body: "n=$(cat | wc -c)\nif [ \"$n\" -eq 0 ]; then printf '%s\\n' '\(extraEnd)'; fi")
