@@ -276,12 +276,12 @@ private func click(at point: CGPoint, in window: NSWindow) -> NSEvent? {
     #expect(items["Workspace: Archive the workspace…"] != nil)
     // No file is open: the commands on a file are left out, as the web's `when`. The fixture has no app: no usage.
     #expect(items["Go to line"] == nil && items["Go to symbol in file"] == nil && items["Usage: Show the usage"] == nil)
-    // Every row of the Settings window, as "Appearance: <label>" with its value.
-    #expect(items["Appearance: Color theme"]?.aside == .text("Graphite"))
-    #expect(items["Appearance: Depth"]?.aside == .text("70%"))
-    #expect(items["Appearance: Line under tabs"]?.aside == .toggle(true))
-    #expect(items["Appearance: Accent"]?.aside == .color(RGB(hex: "#d9c7a5"), "#D9C7A5"))
-    #expect(ThemeRow.all.allSatisfy { items["Appearance: \($0.label)"]?.gear != nil })
+    // Every row of the Settings window, as "Theme: <label>" with its value.
+    #expect(items["Theme: Color theme"]?.aside == .text("Graphite"))
+    #expect(items["Theme: Depth"]?.aside == .text("70%"))
+    #expect(items["Theme: Line under tabs"]?.aside == .toggle(true))
+    #expect(items["Theme: Accent"]?.aside == .color(RGB(hex: "#d9c7a5"), "#D9C7A5"))
+    #expect(ThemeRow.all.allSatisfy { items["Theme: \($0.label)"]?.gear != nil })
     // With nothing typed, by name.
     #expect(bar.labels == bar.labels.sorted { $0.localizedCompare($1) == .orderedAscending })
     try bar.picture("test-commands-graphite.png")
@@ -303,15 +303,15 @@ private func click(at point: CGPoint, in window: NSWindow) -> NSEvent? {
     defer { bar.finish() }
     try bar.keys.commandP(shift: true)
     try bar.keys.type("line under")
-    #expect(bar.labels.first == "Appearance: Line under tabs")
+    #expect(bar.labels.first == "Theme: Line under tabs")
     try bar.keys.enter()
 
     #expect(bar.scene.style.settings.look.tabLine == false)
     #expect(!bar.palette.isOpen)
-    #expect(bar.palette.shownToast == "Appearance: Line under tabs, Off")
+    #expect(bar.palette.shownToast == "Theme: Line under tabs, Off")
     try bar.picture("test-toast-graphite.png")
     try bar.keys.commandP(shift: true)
-    #expect(bar.palette.items.first?.label == "Appearance: Line under tabs" && bar.palette.items.first?.aside == .toggle(false))
+    #expect(bar.palette.items.first?.label == "Theme: Line under tabs" && bar.palette.items.first?.aside == .toggle(false))
 }
 
 @MainActor @Test func a922_theThemeStepShowsEachThemeLiveAndEscapePutsTheFirstBack() throws {
@@ -321,8 +321,9 @@ private func click(at point: CGPoint, in window: NSWindow) -> NSEvent? {
     let order = Themes.all.map(\.id)
     let start = try #require(order.firstIndex(of: "graphite"))
     try bar.keys.commandP(shift: true)
-    try bar.keys.type("theme")
-    #expect(bar.labels.first == "Appearance: Color theme")
+    // Every row is "Theme: …" (the web's section), so the query names the row.
+    try bar.keys.type("color theme")
+    #expect(bar.labels.first == "Theme: Color theme")
     try bar.keys.enter()
 
     // The list of the themes, at the one in front, checked.
@@ -352,7 +353,7 @@ private func click(at point: CGPoint, in window: NSWindow) -> NSEvent? {
     try bar.keys.down()
     try bar.keys.enter()
     #expect(!bar.palette.isOpen && style.settings.themeID == order[start + 1])
-    #expect(bar.palette.shownToast == "Appearance: Color theme, \(Themes.all[start + 1].name)")
+    #expect(bar.palette.shownToast == "Theme: Color theme, \(Themes.all[start + 1].name)")
 }
 
 @MainActor @Test func a922_aColorAsksForItsValue() throws {

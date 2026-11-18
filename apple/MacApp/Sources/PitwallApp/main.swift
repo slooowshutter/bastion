@@ -30,8 +30,8 @@ import PitwallMacUI
 //   PitwallApp --fixture --settings            the Settings window alone (card A906). ⌘, opens it in the app and in every fixture
 //   PitwallApp --fixture --settings --screenshot out.png  draws the Settings window into a PNG and ends (with --size: at that size)
 //   PitwallApp --fixture --palette <text>      the dock window with the command bar open on that text (card A922): "" finds a
-//                                              file, "scft" one by its letters, ">" lists the commands, ">theme" finds the
-//                                              theme, "@" the symbols of the open file. The sample's file is open first, behind
+//                                              file, "scft" one by its letters, ">" lists the commands, ">theme" lists the
+//                                              theme rows, "@" the symbols of the open file. The sample's file is open first, behind
 //                                              the chat. With --screenshot: drawn into the PNG. ⌘P and ⇧⌘P open it in every window
 
 let arguments = CommandLine.arguments

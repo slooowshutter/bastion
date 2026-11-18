@@ -105,9 +105,10 @@ struct PaletteCommand {
 }
 
 extension PaletteController {
-    /// The word before the colon of a setting, as "Appearance: Depth": the
-    /// Settings window's rows are the theme's, and the card names them so.
-    static let settingsCategory = "Appearance"
+    /// The word before the colon of a setting, as "Theme: Depth": the
+    /// Settings window's rows are the web's Theme section, whose category is
+    /// "Theme" (`v11-settings.ts`).
+    static let settingsCategory = "Theme"
     /// How many commands "Recently used" keeps.
     static let recentCount = 5
     /// How many files a search shows at most.
@@ -319,7 +320,7 @@ extension PaletteController {
         }
     }
 
-    /// How a setting reads in the confirmation: "Appearance: Depth, 50%".
+    /// How a setting reads in the confirmation: "Theme: Depth, 50%".
     private func said(_ row: ThemeRow) -> String {
         let value = settings.value(of: row.field)
         let shown: String
