@@ -257,4 +257,34 @@ public enum Limits {
     /// The files of one package, shared folders included, in bytes
     /// (`MOVE_PACKAGE_MAX_BYTES`).
     public static let movePackageMaxBytes: UInt64 = 4_294_967_296
+
+    // Search: CONTRACTS-9.md section 5. Each is also in `limits.rs`.
+
+    /// A query of `search_files`, in UTF-8 bytes (`SEARCH_QUERY_MAX_BYTES`
+    /// of CONTRACTS-9.md section 5).
+    public static let searchQueryMaxBytes = 1_024
+    /// Characters of a trimmed query before a search runs: a shorter one
+    /// asks nothing and clears the list (`SEARCH_QUERY_MIN_CHARS` of
+    /// CONTRACTS-9.md section 5).
+    public static let searchQueryMinChars = 2
+    /// Lines of one `search_results` (`SEARCH_LINES_MAX` of CONTRACTS-9.md
+    /// section 5).
+    public static let searchLinesMax = 500
+    /// The text of one line in a result, in bytes (`SEARCH_LINE_MAX_BYTES`
+    /// of CONTRACTS-9.md section 5).
+    public static let searchLineMaxBytes = 1_000
+    /// What of one line the engine scans for matches, in bytes
+    /// (`SEARCH_LINE_SCAN_MAX_BYTES` of CONTRACTS-9.md section 5).
+    public static let searchLineScanMaxBytes = 65_536
+    /// Encoded `files` of one result, in bytes (768 KiB,
+    /// `SEARCH_RESULT_BYTES` of CONTRACTS-9.md section 5).
+    public static let searchResultBytes = 786_432
+    /// Matching lines that the engine counts before the count stops
+    /// (`SEARCH_COUNT_MAX` of CONTRACTS-9.md section 5).
+    public static let searchCountMax = 50_000
+    /// One search, in seconds (`SEARCH_TIMEOUT` of CONTRACTS-9.md section 5).
+    public static let searchTimeout: TimeInterval = 10
+    /// From the last key to the search, in seconds (`SEARCH_DEBOUNCE` of
+    /// CONTRACTS-9.md section 5).
+    public static let searchDebounce: TimeInterval = 0.25
 }

@@ -1,8 +1,9 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
 //! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
-//! CONTRACTS-7.md section 14 and of CONTRACTS-8.md section 12. Code never
-//! writes one of these numbers a second time. The Swift copy is `Limits.swift` in PitwallKit.
+//! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12 and of
+//! CONTRACTS-9.md section 5. Code never writes one of these numbers a second
+//! time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
 
@@ -875,3 +876,39 @@ pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
 /// The lowest git of a host: the engine uses `rev-parse --path-format`
 /// (CONTRACTS-2.md 11, named in CONTRACTS-8.md 12).
 pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
+
+// ------------------------------------------------ search (CONTRACTS-9.md 5)
+// Each is also in `Limits.swift`.
+
+/// A query of `search_files`, in UTF-8 (CONTRACTS-9.md 1.1 rule 1).
+pub const SEARCH_QUERY_MAX_BYTES: usize = 1_024;
+
+/// Characters of a trimmed query before a search runs: a shorter one gives
+/// an empty result and runs nothing (the web's, CONTRACTS-9.md 1.1 rule 1).
+pub const SEARCH_QUERY_MIN_CHARS: usize = 2;
+
+/// Lines of one `search_results` (the web's, CONTRACTS-9.md 1.1 rule 3).
+pub const SEARCH_LINES_MAX: usize = 500;
+
+/// The text of one line in a result. A longer line is cut at a character
+/// boundary (CONTRACTS-9.md 1.1 rule 3).
+pub const SEARCH_LINE_MAX_BYTES: usize = 1_000;
+
+/// What of one line is scanned for matches: a minified file can have a line
+/// of megabytes (CONTRACTS-9.md 1.1 rule 6).
+pub const SEARCH_LINE_SCAN_MAX_BYTES: usize = 65_536;
+
+/// Encoded `files` of one result (768 KiB, as `FILE_LIST_PAGE_BYTES`): the
+/// result fits in a message frame (CONTRACTS-9.md 1.1 rules 3 and 8).
+pub const SEARCH_RESULT_BYTES: usize = 786_432;
+
+/// Matching lines counted before the count stops, and the result says that
+/// it is not complete (CONTRACTS-9.md 1.1 rule 3, section 2).
+pub const SEARCH_COUNT_MAX: usize = 50_000;
+
+/// One search. At its end the run stops, and what was found until then is
+/// the answer (CONTRACTS-9.md 1.1 rule 3, section 2).
+pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The app: from the last key to the search (app only, CONTRACTS-9.md 4.2).
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
