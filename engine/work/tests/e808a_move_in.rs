@@ -462,7 +462,10 @@ async fn e808a_known_move_gives_state() {
     let finished = ok("move_in_begin", begin(&w, &manifest, PERSONAL, "", false).await);
     assert_eq!(finished.state(), MoveState::Finished);
 
-    let other = full(&head());
+    // Another project name: the folder `beta` made above is the lack
+    // PROJECT for a project of that name (lead, 18 Nov).
+    let mut other = full(&head());
+    other.project_name = "gamma".into();
     ok("move_in_begin", begin(&w, &other, PERSONAL, "", false).await);
     w.store
         .lock()
