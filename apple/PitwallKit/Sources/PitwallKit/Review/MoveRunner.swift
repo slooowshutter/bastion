@@ -160,8 +160,11 @@ public actor MoveRunner {
         var moveID = ""
         /// What `progress` got last.
         var shown: MoveProgress
-        /// A cancel stopped it: it sends nothing more.
+        /// A cancel stopped it: it sends nothing more to the target.
         var cancelled = false
+        /// The cancel came before the move had an ID and sent nothing: the
+        /// run cancels the move when its prepare answers.
+        var cancelOwed = false
         /// The run itself and each cancel of it that runs: `running` stays
         /// until all of them ended (section 9, one move at a time).
         var holders = 1
@@ -180,6 +183,9 @@ public actor MoveRunner {
     private var opened: Set<String>
     private var run: Run?
     private var lastToken = 0
+    /// The moves whose `move_out_finish` this runner sent: a run and a
+    /// cancel of it may both come to it, and a source takes it once.
+    private var finishedOut: Set<String> = []
 
     /// `log` gets one line for each command sent and each answer, with the
     /// move ID, the file name, the offset and the size: never the bytes of
@@ -262,7 +268,7 @@ public actor MoveRunner {
         try live(token)
         guard look.status.lacks.isEmpty else { throw MoveRunnerError.lacks(look.status.lacks) }
         guard look.preview.queuedChats.isEmpty else { throw MoveRunnerError.queued(look.preview.queuedChats) }
-        return try await prepareAndFollow(token, plan, source: source, target: target)
+        return try await prepareAndFollow(token, plan, fresh: true, source: source, target: target)
     }
 
     /// "Go on" for a workspace in `MOVING` (7.1): `.busy` as `move`; then
@@ -277,16 +283,24 @@ public actor MoveRunner {
     ) async throws -> MoveOutcome {
         let token = try start(plan.workspaceID, phase: .preparing, progress: progress)
         defer { release(token) }
-        return try await prepareAndFollow(token, plan, source: source, target: target)
+        return try await prepareAndFollow(token, plan, fresh: false, source: source, target: target)
     }
 
     /// "Cancel" (7.9): the target first, the source only after the target
-    /// answered `done`. A move that runs in this app (`move` or `goOn`)
-    /// sends nothing more: it throws `CancellationError` when the command on
-    /// its way answers. The cancel does not wait for that answer.
+    /// answered `done`. A move that runs in this app (`move` or `goOn`) of
+    /// this workspace sends nothing more to the target: it throws
+    /// `CancellationError` when the command on its way answers. The cancel
+    /// does not wait for that answer. Before that move's prepare answered,
+    /// `moveID` may be empty: nothing is sent now, and when the prepare
+    /// answers, the run cancels the move itself (a new move on the source
+    /// alone, as no target heard of it; one that `goOn` found, as below)
+    /// and never sends `move_in_begin`. A target that answered `READY` or
+    /// `FINISHED` is past every cancel: the run finishes the source.
     /// `workspaceID`: the workspace of the move (its `Workspace.move_id`),
     /// for the `move_out_prepare` below, also for a move that this runner
-    /// never prepared (after a restart, or from another app).
+    /// never prepared (after a restart, or from another app). Pass `target`
+    /// `nil` when its record is not connected: a connection keeps a command
+    /// over a reconnect, so a cut shows only once it is stopped.
     ///
     /// - `target` is `nil` (not connected), or its call failed with no
     ///   answer of the host (a cut, not a `CommandError`): the source is
@@ -303,8 +317,21 @@ public actor MoveRunner {
     public func cancel(
         moveID: String, workspaceID: String, source: any MoveHost, target: (any MoveHost)?, targetName: String
     ) async throws -> MoveOutcome {
-        let held = stop(moveID)
-        defer { if let held { release(held) } }
+        let stopped = stop(moveID: moveID, workspaceID: workspaceID)
+        defer { if let stopped { release(stopped.token) } }
+        // The move that runs for this workspace is the one to cancel.
+        let moveID = stopped.map(\.moveID).flatMap { $0.isEmpty ? nil : $0 } ?? moveID
+        guard !moveID.isEmpty else {
+            log("workspace \(workspaceID): cancelled before its prepare answered: the run cancels the move then")
+            return .cancelled
+        }
+        return try await cancelSteps(moveID, workspaceID: workspaceID, source: source, target: target, targetName: targetName)
+    }
+
+    /// The steps of `cancel` for a move with an ID.
+    private func cancelSteps(
+        _ moveID: String, workspaceID: String, source: any MoveHost, target: (any MoveHost)?, targetName: String
+    ) async throws -> MoveOutcome {
         guard let target else {
             return try await cancelSourceAlone(moveID, source: source, targetName: targetName)
         }
@@ -332,8 +359,11 @@ public actor MoveRunner {
 
     // MARK: The path
 
-    /// `move_out_prepare`, then what the target says (`follow`).
-    private func prepareAndFollow(_ token: Int, _ plan: MovePlan, source: any MoveHost, target: any MoveHost) async throws -> MoveOutcome {
+    /// `move_out_prepare`, then what the target says (`follow`). `fresh`:
+    /// the source was `READY`, so the prepare makes a move no target heard of.
+    private func prepareAndFollow(
+        _ token: Int, _ plan: MovePlan, fresh: Bool, source: any MoveHost, target: any MoveHost
+    ) async throws -> MoveOutcome {
         show(token) { $0.phase = .preparing }
         let manifest = try await send("workspace \(plan.workspaceID): source move_out_prepare to host \(plan.targetHostID)") {
             try await source.moveOutPrepare(
@@ -341,6 +371,11 @@ public actor MoveRunner {
             )
         } answer: {
             "move_manifest of move \($0.moveID): \($0.files.count) files, \($0.bytes) bytes"
+        }
+        if let current = run, current.token == token, current.cancelled {
+            let outcome = try await cancelPrepared(manifest.moveID, plan, owed: current.cancelOwed, fresh: fresh, source: source, target: target)
+            if outcome == .moved { return .moved }
+            throw CancellationError()
         }
         try live(token)
         run?.moveID = manifest.moveID
@@ -368,7 +403,8 @@ public actor MoveRunner {
             }
             // Before anything else: a cancel looks at this (7.9).
             if !status.moveID.isEmpty { opened.insert(status.moveID) }
-            try live(token)
+            // A target that finished the move is past every cancel.
+            if status.state != .finished { try live(token) }
             guard status.lacks.isEmpty else { throw MoveRunnerError.lacks(status.lacks) }
             switch status.state {
             case .unspecified, .open:
@@ -400,8 +436,12 @@ public actor MoveRunner {
                 try live(token)
                 continue
             }
-            try live(token)
-            guard workspace.state == .ready else { throw MoveRunnerError.notReady(workspace.state) }
+            // A target in `READY` is past every cancel: the source is
+            // finished whatever came meanwhile (no two live copies).
+            guard workspace.state == .ready else {
+                try live(token)
+                throw MoveRunnerError.notReady(workspace.state)
+            }
             return try await finishSource(token, manifest, source: source)
         }
     }
@@ -427,12 +467,21 @@ public actor MoveRunner {
                 }
                 try live(token)
                 guard !chunk.data.isEmpty else { throw MoveRunnerError.shortFile(file: file.name, offset: offset) }
+                guard chunk.file == file.name, chunk.offset == offset,
+                    UInt64(chunk.data.count) <= min(UInt64(Limits.moveChunkBytes), file.bytes - offset)
+                else {
+                    throw CommandError(code: .internal, message: "the source answered another chunk than \(file.name) at \(offset)")
+                }
                 let written = try await send("move \(moveID): target move_write \(file.name) at \(offset), \(chunk.data.count) bytes") {
                     try await target.moveWrite(moveID: moveID, file: file.name, offset: offset, data: chunk.data)
                 } answer: {
                     "move_written: received \($0.received), written \($0.written)"
                 }
                 try live(token)
+                // Else the same chunk would go again and again.
+                guard written.written ? written.received > offset : written.received != offset else {
+                    throw CommandError(code: .internal, message: "the target takes no bytes of \(file.name) at \(offset)")
+                }
                 // Written or not, `received` is where the file stands on the target.
                 offset = written.received
                 received[file.name] = offset
@@ -445,12 +494,26 @@ public actor MoveRunner {
     /// last command: a cancel that came meanwhile does not change its answer.
     private func finishSource(_ token: Int, _ manifest: PWMoveManifest, source: any MoveHost) async throws -> MoveOutcome {
         show(token) { $0 = MoveProgress(moveID: manifest.moveID, phase: .finishingSource, sent: manifest.bytes, total: manifest.bytes) }
-        try await send("move \(manifest.moveID): source move_out_finish") {
-            try await source.moveOutFinish(moveID: manifest.moveID)
-        } answer: {
-            "workspace in state \($0.state)"
-        }
+        try await finishOut(manifest.moveID, source: source)
         return .moved
+    }
+
+    /// `move_out_finish`, once for each move.
+    private func finishOut(_ moveID: String, source: any MoveHost) async throws {
+        guard finishedOut.insert(moveID).inserted else {
+            log("move \(moveID): move_out_finish went to the source already")
+            return
+        }
+        do {
+            try await send("move \(moveID): source move_out_finish") {
+                try await source.moveOutFinish(moveID: moveID)
+            } answer: {
+                "workspace in state \($0.state)"
+            }
+        } catch {
+            finishedOut.remove(moveID)
+            throw error
+        }
     }
 
     /// The bytes of the package that the target holds, as it said last.
@@ -491,11 +554,7 @@ public actor MoveRunner {
         }
         if !status.moveID.isEmpty { opened.insert(status.moveID) }
         guard status.state == .finished else { throw refusal }
-        try await send("move \(moveID): source move_out_finish, the target finished the move") {
-            try await source.moveOutFinish(moveID: moveID)
-        } answer: {
-            "workspace in state \($0.state)"
-        }
+        try await finishOut(moveID, source: source)
         return .moved
     }
 
@@ -522,16 +581,38 @@ public actor MoveRunner {
         }
     }
 
-    /// Stops the move that runs here when it is `moveID`: it sends nothing
-    /// more, shows `.cancelling`, and stays `running` until this cancel
-    /// ended. The token of that run, or `nil`.
-    private func stop(_ moveID: String) -> Int? {
-        guard var current = run, !moveID.isEmpty, current.moveID == moveID else { return nil }
+    /// Stops the move that runs here when it is of this workspace or this
+    /// move: it sends nothing more to the target, shows `.cancelling`, and
+    /// stays `running` until this cancel ended. With no ID on either side,
+    /// the run owes the cancel. The token and the move ID of that run
+    /// (empty before its prepare answered), or `nil`.
+    private func stop(moveID: String, workspaceID: String) -> (token: Int, moveID: String)? {
+        guard var current = run, current.workspaceID == workspaceID || (!moveID.isEmpty && current.moveID == moveID) else { return nil }
         current.cancelled = true
         current.holders += 1
+        if moveID.isEmpty, current.moveID.isEmpty { current.cancelOwed = true }
         run = current
         show(current.token) { $0.phase = .cancelling }
-        return current.token
+        return (current.token, current.moveID)
+    }
+
+    /// A cancel came while the prepare was on its way, so no begin goes to
+    /// the target. A fresh move is cancelled on the source alone: no target
+    /// heard of it (7.9). A move that `goOn` found is cancelled as `cancel`
+    /// does, when that cancel had no ID to send.
+    private func cancelPrepared(
+        _ moveID: String, _ plan: MovePlan, owed: Bool, fresh: Bool, source: any MoveHost, target: any MoveHost
+    ) async throws -> MoveOutcome {
+        if fresh {
+            try await send("move \(moveID): source move_cancel, cancelled while it was prepared") {
+                try await source.moveCancel(moveID: moveID)
+            } answer: { _ in
+                "done"
+            }
+            return .cancelled
+        }
+        guard owed else { return .cancelled }
+        return try await cancelSteps(moveID, workspaceID: plan.workspaceID, source: source, target: target, targetName: plan.targetName)
     }
 
     // MARK: The state of the run

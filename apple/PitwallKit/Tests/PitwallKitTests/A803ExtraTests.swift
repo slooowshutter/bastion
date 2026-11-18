@@ -13,6 +13,7 @@ private let xWorkspace = "21111111-2222-4333-8444-555555555555"
 private let xMove = "baaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 private let xTargetHost = "98999999-8888-4777-8666-555555555555"
 private let xFinished = "the move finished on this host"
+private let xPastPoint = "the move is past the point where it can be cancelled on this host: finish it, or remove the half-made copy"
 
 private struct XCut: Error {}
 
@@ -47,10 +48,47 @@ private struct XState: Sendable {
     /// Another app writes these bytes of a file right after a begin answered.
     var otherWriter: XFile?
     var cancelRefusal: CommandError?
+    /// The next writes answer `written` true and take nothing.
+    var stuckWrites = 0
+    /// Reads of this file answer one byte more than the file holds.
+    var longChunk: String?
+    /// `move_cancel` waits for a `move_in_finish` on its way, as the one
+    /// line of a workspace on an engine makes it.
+    var cancelWaitsForFinish = false
+}
+
+/// Holds a command of a host until the test lets it go.
+private actor XHolds {
+    private var held: Set<String> = []
+    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    func hold(_ name: String) { held.insert(name) }
+    func waiters(_ name: String) -> Int { waiting[name]?.count ?? 0 }
+    func pass(_ name: String) async {
+        guard held.contains(name) else { return }
+        await withCheckedContinuation { waiting[name, default: []].append($0) }
+    }
+    func release(_ name: String) {
+        held.remove(name)
+        for waiter in waiting.removeValue(forKey: name) ?? [] { waiter.resume() }
+    }
+}
+
+/// Waits until `condition` holds, at most ten seconds, looking every 5 ms.
+private func xUntil(_ what: String, _ condition: () async -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(10)
+    while !(await condition()) {
+        guard ContinuousClock.now < end else {
+            Issue.record("never: \(what)")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
 }
 
 private final class XWorld: Sendable {
     private let lock: OSAllocatedUnfairLock<XState>
+    let holds = XHolds()
 
     init(files: [XFile] = xFiles()) {
         lock = OSAllocatedUnfairLock(initialState: XState(files: files))
@@ -92,12 +130,17 @@ private struct XSource: MoveHost {
     }
 
     func moveOutPrepare(workspaceID: String, targetHostID: String, includeShared: [String], fullBundle: Bool) async throws -> PWMoveManifest {
-        try world.with { state in
+        await world.holds.pass("prepare")
+        return try world.with { state in
             state.calls.append("source prepare")
             // As an engine: a workspace that is not here is not found; a
-            // prepared move answers its manifest again; else a target host
-            // ID that is not valid is refused before any change.
+            // prepared move answers its manifest again; a moved workspace is
+            // refused; else a target host ID that is not valid is refused
+            // before any change.
             guard workspaceID == xWorkspace else { throw CommandError(code: .notFound, message: "no workspace \(workspaceID)") }
+            if state.sourceState == .moved {
+                throw CommandError(code: .failedPrecondition, message: "this workspace moved to another host")
+            }
             if state.sourceState == .ready, targetHostID.isEmpty {
                 throw CommandError(code: .invalidArgument, message: "not a valid host ID")
             }
@@ -122,14 +165,19 @@ private struct XSource: MoveHost {
             if state.emptyReads != file {
                 let start = Int(min(offset, UInt64(data.count)))
                 chunk.data = data.subdata(in: start..<min(data.count, start + 1_000))
+                if state.longChunk == file, start + chunk.data.count == data.count { chunk.data.append(0) }
             }
             return chunk
         }
     }
 
     func moveOutFinish(moveID: String) async throws -> PWWorkspace {
-        world.with { state in
+        try world.with { state in
             state.calls.append("source finish")
+            // As an engine: refused unless the move is prepared here.
+            guard state.sourceState == .moving else {
+                throw CommandError(code: .failedPrecondition, message: "the move is not prepared on this host")
+            }
             state.sourceState = .moved
             var workspace = PWWorkspace()
             workspace.state = .moved
@@ -201,6 +249,12 @@ private struct XTarget: MoveHost {
             var have = state.held[file] ?? Data()
             var answer = PWMoveWritten()
             answer.file = file
+            if state.stuckWrites > 0 {
+                state.stuckWrites -= 1
+                answer.written = true
+                answer.received = offset
+                return answer
+            }
             if offset == UInt64(have.count) {
                 have.append(data)
                 state.held[file] = have
@@ -212,7 +266,8 @@ private struct XTarget: MoveHost {
     }
 
     func moveInFinish(moveID: String) async throws -> PWWorkspace {
-        try world.with { state in
+        await world.holds.pass("finish")
+        return try world.with { state in
             state.calls.append("target finish")
             for file in state.files where (state.held[file.name]?.count ?? 0) < file.data.count {
                 throw CommandError(code: .failedPrecondition, message: "the package is not complete")
@@ -225,6 +280,7 @@ private struct XTarget: MoveHost {
     }
 
     func moveCancel(moveID: String) async throws {
+        if world.with({ $0.cancelWaitsForFinish }) { await world.holds.pass("finish") }
         try world.with { state in
             state.calls.append("target cancel")
             if let refusal = state.cancelRefusal { throw refusal }
@@ -429,4 +485,108 @@ private func xBench(files: [XFile] = xFiles()) -> (world: XWorld, source: XSourc
     let finishing = try #require(seen.values.first { $0.progress.phase == .finishing })
     #expect(finishing.progress.sent == 7_220 && finishing.progress.total == 7_220)
     #expect(bench.world.calls == ["source prepare", "target begin", "target finish", "source finish"])
+}
+
+@Test func a803_cancelWhilePreparing() async throws {
+    let bench = xBench()
+    await bench.world.holds.hold("prepare")
+    let running = Task { try await bench.runner.move(xPlan(), source: bench.source, target: bench.target, progress: { _ in }) }
+    try await xUntil("the prepare is on its way") { await bench.world.holds.waiters("prepare") == 1 }
+    // The sheet has no move ID yet: nothing is sent now.
+    #expect(try await bench.runner.cancel(moveID: "", workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
+    #expect(await bench.runner.running == xWorkspace, "the run holds it until it ended")
+    await bench.world.holds.release("prepare")
+    await #expect(throws: CancellationError.self) { try await running.value }
+    // A fresh move: the source alone, and never a begin on the target.
+    #expect(bench.world.calls == ["source preview", "target check", "source prepare", "source cancel"])
+    #expect(bench.world.with { $0.sourceState } == .ready)
+    #expect(await bench.runner.running == nil)
+}
+
+@Test func a803_cancelWhileGoOnPrepares() async throws {
+    let bench = xBench()
+    bench.world.with { state in
+        state.known = .open
+        state.sourceState = .moving
+    }
+    await bench.world.holds.hold("prepare")
+    let running = Task { try await bench.runner.goOn(xPlan(), source: bench.source, target: bench.target, progress: { _ in }) }
+    try await xUntil("the prepare is on its way") { await bench.world.holds.waiters("prepare") == 1 }
+    #expect(try await bench.runner.cancel(moveID: "", workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
+    await bench.world.holds.release("prepare")
+    await #expect(throws: CancellationError.self) { try await running.value }
+    // A move that the target may hold: the target first, then the source.
+    #expect(bench.world.calls == ["source prepare", "target cancel", "source cancel"])
+    #expect(bench.world.with { $0.sourceState } == .ready)
+}
+
+@Test func a803_readyAfterCancelFinishesSource() async throws {
+    let bench = xBench()
+    await bench.world.holds.hold("finish")
+    let running = Task { try await bench.runner.move(xPlan(), source: bench.source, target: bench.target, progress: { _ in }) }
+    try await xUntil("the finish is on its way") { await bench.world.holds.waiters("finish") == 1 }
+    let past = CommandError(code: .failedPrecondition, message: xPastPoint)
+    bench.world.with { state in
+        state.known = .finishing
+        state.cancelRefusal = past
+    }
+    await #expect(throws: past) {
+        try await bench.runner.cancel(moveID: xMove, workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box")
+    }
+    await bench.world.holds.release("finish")
+    // The target answered READY: the source is finished, never left MOVING.
+    #expect(try await running.value == .moved)
+    let calls = bench.world.calls
+    #expect(calls.last == "source finish" && !calls.contains("source cancel"), "\(calls)")
+    #expect(bench.world.with { $0.sourceState } == .moved)
+    #expect(await bench.runner.running == nil)
+}
+
+@Test func a803_cancelAndRunFinishTheSourceOnce() async throws {
+    // As on an engine: the cancel of the target waits for its finish, then
+    // says the move finished. The run and the cancel both reach the finish
+    // of the source; it goes once.
+    let bench = xBench()
+    let finished = CommandError(code: .failedPrecondition, message: xFinished)
+    bench.world.with { state in
+        state.cancelWaitsForFinish = true
+        state.cancelRefusal = finished
+    }
+    await bench.world.holds.hold("finish")
+    let running = Task { try await bench.runner.move(xPlan(), source: bench.source, target: bench.target, progress: { _ in }) }
+    try await xUntil("the finish is on its way") { await bench.world.holds.waiters("finish") == 1 }
+    let cancelling = Task {
+        try await bench.runner.cancel(moveID: xMove, workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box")
+    }
+    try await xUntil("the cancel waits for the finish") { await bench.world.holds.waiters("finish") == 2 }
+    await bench.world.holds.release("finish")
+    #expect(try await running.value == .moved)
+    switch await cancelling.result {
+    case .success(let outcome): #expect(outcome == .moved)
+    case .failure(let error): #expect(error as? CommandError == finished)
+    }
+    #expect(bench.world.calls.filter { $0 == "source finish" }.count == 1, "\(bench.world.calls)")
+    #expect(bench.world.with { $0.sourceState } == .moved)
+}
+
+@Test func a803_targetThatTakesNothingStops() async throws {
+    let bench = xBench()
+    bench.world.with { $0.stuckWrites = 3 }
+    await #expect(throws: CommandError.self) {
+        try await bench.runner.move(xPlan(), source: bench.source, target: bench.target, progress: { _ in })
+    }
+    let calls = bench.world.calls
+    #expect(calls.filter { $0 == "target write repo.bundle 0 1000" }.count == 1, "the same chunk never goes again: \(calls)")
+    #expect(!calls.contains("target finish"))
+}
+
+@Test func a803_chunkLongerThanFileStops() async throws {
+    let bench = xBench()
+    bench.world.with { $0.longChunk = "rows.json" }
+    await #expect(throws: CommandError.self) {
+        try await bench.runner.move(xPlan(), source: bench.source, target: bench.target, progress: { _ in })
+    }
+    let calls = bench.world.calls
+    #expect(!calls.contains { $0.hasPrefix("target write rows.json") }, "\(calls)")
+    #expect(!calls.contains("target finish"))
 }
