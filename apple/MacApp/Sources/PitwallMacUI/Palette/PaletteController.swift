@@ -41,7 +41,8 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private var stepNumber = 0
     /// What had the keyboard before the bar opened.
     private weak var before: NSResponder?
-    private var watcher: Any?
+    /// The watch on the clicks while the bar is open (an `NSEvent` monitor).
+    nonisolated(unsafe) private var watcher: Any?
     /// The bar on the screen; nil while it is closed.
     private(set) var card: PaletteCardView?
     private var toast: PaletteToastView?
@@ -50,6 +51,10 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         self.owner = owner
         self.style = style
         super.init()
+    }
+
+    deinit {
+        if let watcher { NSEvent.removeMonitor(watcher) }
     }
 
     /// True while the bar is on the screen.
@@ -64,7 +69,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     /// the commands), or puts that text in the open one. `animated`: it comes
     /// in as the web's (not with "Reduce motion", nor for a picture).
     public func open(_ initial: String = "", animated: Bool = true) {
-        guard let owner, let window = owner.window else { return }
+        guard let owner, let window = owner.window, !owner.root.hasSheet else { return }
         let root = owner.root
         let card: PaletteCardView
         let isNew = self.card == nil
@@ -142,7 +147,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// ⌘P opens the bar on the files, ⇧⌘P on the commands. False for any other key.
     func keyEquivalent(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "p" else { return false }
+        guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "p", owner?.root.hasSheet == false else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if flags == .command {
             open("")

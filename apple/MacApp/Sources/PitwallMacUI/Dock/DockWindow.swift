@@ -104,6 +104,12 @@ final class DockRootView: NSView {
         needsLayout = true
     }
 
+    /// Card A922. True while a sheet covers the window (a sheet is put over
+    /// the whole content): the command bar does not open over it.
+    var hasSheet: Bool {
+        subviews.contains { $0 !== dock && !($0 is any DockRootOverlay) && !$0.isHidden && $0.frame == bounds }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if keyEquivalent?(event) == true { return true }
         return super.performKeyEquivalent(with: event)

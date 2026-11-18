@@ -195,6 +195,22 @@ private func descendant<T: NSView>(_ type: T.Type, of view: NSView?) -> T? {
     let group = try #require(bar.scene.dock.model.group(holding: "file:\(testFile)"))
     #expect(group.active == "file:\(testFile)")
     #expect(bar.review?.openFile?.path == testFile)
+    // The keyboard goes to the text of the file, as VS Code's.
+    let editor = try #require(bar.scene.dock.panel("file:\(testFile)")?.view)
+    #expect((bar.window.firstResponder as? NSView)?.isDescendant(of: editor) == true)
+}
+
+@MainActor @Test func a922_theBarDoesNotOpenOverASheet() throws {
+    let bar = try Bar()
+    defer { bar.finish() }
+    let sheet = NSView(frame: bar.scene.controller.root.bounds)
+    bar.scene.controller.root.addSubview(sheet)
+    #expect(!bar.window.performKeyEquivalent(with: try bar.keys.event("p", code: 35, flags: .command)))
+    bar.scene.controller.openPalette()
+    #expect(!bar.palette.isOpen)
+    sheet.removeFromSuperview()
+    try bar.keys.commandP()
+    #expect(bar.palette.isOpen)
 }
 
 @MainActor @Test func a922_aNameMatchRanksAboveAPathMatch() throws {
@@ -293,6 +309,7 @@ private func click(at point: CGPoint, in window: NSWindow) -> NSEvent? {
     #expect(bar.scene.style.settings.look.tabLine == false)
     #expect(!bar.palette.isOpen)
     #expect(bar.palette.shownToast == "Appearance: Line under tabs, Off")
+    try bar.picture("test-toast-graphite.png")
     try bar.keys.commandP(shift: true)
     #expect(bar.palette.items.first?.label == "Appearance: Line under tabs" && bar.palette.items.first?.aside == .toggle(false))
 }

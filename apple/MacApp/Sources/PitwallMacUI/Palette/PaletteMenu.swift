@@ -39,6 +39,7 @@ public enum PaletteMenu {
             dockWindow.openPalette(text)
         }
 
-        func validateMenuItem(_ item: NSMenuItem) -> Bool { dockWindow != nil }
+        /// Off while no dock window is open, or while a sheet covers it.
+        func validateMenuItem(_ item: NSMenuItem) -> Bool { dockWindow.map { !$0.root.hasSheet } ?? false }
     }
 }
