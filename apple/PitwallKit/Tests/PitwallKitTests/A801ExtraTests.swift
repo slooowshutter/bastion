@@ -65,3 +65,26 @@ private func a801xCredential(url: String = "ws://100.64.0.7:7433/v1/socket", tok
     let line = #"{"kind":"check","name":"git","ok":true,"required":false,"value":"v","text":"t","command":""}"#
     #expect(MachineLines.parse(line) == .check(MachineCheck(name: "git", ok: true, required: false, value: "v", text: "t", command: "")))
 }
+
+@Test func a801_credentialWrongTypesAndPorts() {
+    let bad = [
+        #"{"kind":"credential","name":5,"url":"ws://100.64.0.7:7433/v1/socket","device_id":""# + a801xDevice + #"","token":""# + a801xToken + #""}"#,
+        #"{"kind":"credential","name":"b","url":"ws://100.64.0.7:7433/v1/socket","device_id":null,"token":""# + a801xToken + #""}"#,
+        #"{"kind":"credential","name":"b","url":"ws://100.64.0.7:7433/v1/socket","device_id":""# + a801xDevice + #"","token":12}"#,
+        a801xCredential(url: "ws://100.64.0.7:0/v1/socket"),
+        a801xCredential(url: "ws://100.64.0.7:65536/v1/socket"),
+    ]
+    for line in bad { #expect(MachineLines.parse(line) == nil, "\(line.count) bytes") }
+    #expect(MachineLines.parse(a801xCredential(url: "ws://100.64.0.7:65535/v1/socket")) != nil)
+}
+
+@Test func a801_credentialHiddenFromDump() throws {
+    let url = try #require(URL(string: "ws://100.64.0.7:7433/v1/socket"))
+    let credential = MachineCredential(name: "b", url: url, deviceID: a801xDevice, token: a801xToken)
+    var out = ""
+    dump(credential, to: &out)
+    dump(MachineLine.credential(credential), to: &out)
+    out += String(reflecting: credential) + String(reflecting: MachineLine.credential(credential))
+    #expect(!out.contains(a801xToken))
+    #expect(!out.contains(String(a801xToken.prefix(16))))
+}

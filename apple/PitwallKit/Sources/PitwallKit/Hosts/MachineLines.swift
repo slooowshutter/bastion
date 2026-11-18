@@ -104,7 +104,7 @@ public struct MachineStep: Equatable, Sendable {
 /// The token is a secret. `description` and `debugDescription` never hold
 /// it, so a log line, a `print` or a failed `#expect` that shows this value
 /// shows no token.
-public struct MachineCredential: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct MachineCredential: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     /// The name of the new record (`name` of the line).
     public var name: String
     /// The endpoint: "ws://<address>:<port>/v1/socket".
@@ -128,6 +128,11 @@ public struct MachineCredential: Equatable, Sendable, CustomStringConvertible, C
 
     /// As `description`.
     public var debugDescription: String { description }
+
+    /// `dump` and `Mirror` show no token either.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["name": name, "url": url, "deviceID": deviceID, "token": "<hidden>"], displayStyle: .struct)
+    }
 }
 
 public enum MachineLines {
@@ -177,7 +182,7 @@ public enum MachineLines {
 
     /// The rule of `Pairing.addHost`, and no user, query or fragment.
     private static func socketURL(_ text: String) -> URL? {
-        guard let url = URL(string: text), url.scheme == "ws", let host = url.host, !host.isEmpty, url.port != nil,
+        guard let url = URL(string: text), url.scheme == "ws", let host = url.host, !host.isEmpty, let port = url.port, (1...65535).contains(port),
             url.path == Limits.socketPath, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
         else { return nil }
         return url
