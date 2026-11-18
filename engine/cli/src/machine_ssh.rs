@@ -10,10 +10,17 @@
 //! 5): what it prints comes back as lines that `machine.rs` checks.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_protocol::not_built;
+use pitwall_core::limits::{
+    KEEPER_RETRY, MACHINE_CONNECT_TIMEOUT, MACHINE_ENGINE_WAIT, MACHINE_JOB_WAIT, MACHINE_OUTPUT_MAX_BYTES, MACHINE_TURN_STEP,
+    MACHINE_TURN_WAIT, PORT_STABLE, SSH_NAME_MAX,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 /// The script of 4.3, the one fixed text that the tool runs on a machine.
 pub const SCRIPT: &str = include_str!("../../../deploy/machine.sh");
@@ -28,6 +35,18 @@ pub const REMOTE_COMMAND: &str = "/bin/sh -s";
 /// The text of a name that breaks rule 1, as `pitwall: not an SSH name`
 /// on standard error with status 2.
 pub const NOT_SSH_NAME: &str = "not an SSH name";
+
+/// The root of the stable engine on a machine (4.1 rule 7).
+const STABLE_ROOT: &str = "/opt/pitwall";
+
+/// The longest test label suffix (4.1 rule 7).
+const LABEL_SUFFIX_MAX: usize = 16;
+
+// The numbers of 4.2, computed from the limits when the tool is built.
+const TURN_TRIES: u64 = MACHINE_TURN_WAIT.as_secs() / MACHINE_TURN_STEP.as_secs();
+const JOB_TRIES: u128 = MACHINE_JOB_WAIT.as_millis() / 100;
+const ENGINE_TRIES: u128 = MACHINE_ENGINE_WAIT.as_millis() / 100;
+const KEEPER_PAUSE: u64 = KEEPER_RETRY.as_secs() + 1;
 
 /// What `pitwall machine` was given on its command line: the SSH name and
 /// the test options of 4.1 rule 7 (`root` is the global `--root` of the
@@ -167,15 +186,26 @@ impl std::error::Error for MachineError {
 /// Rule 1: 1 to `SSH_NAME_MAX` characters of `[A-Za-z0-9._@-]`, not
 /// starting with `-`. Else `MachineError::NotSshName`.
 pub fn check_ssh_name(name: &str) -> Result<(), MachineError> {
-    let _ = name;
-    not_built("E801a")
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'@' | b'-');
+    // Every allowed character is one byte, so the length in bytes is the
+    // length in characters of a name that passes.
+    if !name.is_empty() && name.len() <= SSH_NAME_MAX && !name.starts_with('-') && name.bytes().all(allowed) {
+        Ok(())
+    } else {
+        Err(MachineError::NotSshName)
+    }
 }
 
 /// Rule 8: every root matches `^/[A-Za-z0-9._/-]+$`. Else
 /// `MachineError::Options` naming the root.
 pub fn check_root(root: &str) -> Result<(), MachineError> {
-    let _ = root;
-    not_built("E801a")
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'/' | b'-');
+    match root.strip_prefix('/') {
+        Some(rest) if !rest.is_empty() && rest.bytes().all(allowed) => Ok(()),
+        _ => Err(MachineError::Options(format!(
+            "the root {root:?} is not a / followed by only A-Z, a-z, 0-9, '.', '_', '/' and '-'"
+        ))),
+    }
 }
 
 /// The target of `args` by rules 1, 7 and 8: the SSH name checked; the test
@@ -187,22 +217,82 @@ pub fn check_root(root: &str) -> Result<(), MachineError> {
 /// port `PORT_STABLE`, no suffix. `in_root` by the text of the root. Each
 /// refusal is `MachineError::Options` with a text that names the option.
 pub fn target(args: &MachineArgs) -> Result<Target, MachineError> {
-    let _ = args;
-    not_built("E801a")
+    check_ssh_name(&args.ssh_name)?;
+    let (root, port, suffix) = match (&args.root, args.port, &args.label_suffix) {
+        (None, None, None) if args.ssh_config.is_none() => {
+            return Ok(Target {
+                ssh_name: args.ssh_name.clone(),
+                root: STABLE_ROOT.into(),
+                port: PORT_STABLE,
+                suffix: String::new(),
+                test: false,
+                in_root: false,
+                ssh_config: None,
+            });
+        }
+        (Some(root), Some(port), Some(suffix)) => (root, port, suffix),
+        _ => {
+            return Err(MachineError::Options(
+                "the test options --root, --port and --label-suffix go together, and --ssh-config needs them".into(),
+            ));
+        }
+    };
+    let Some(root) = root.to_str() else {
+        return Err(MachineError::Options(format!("the root {root:?} is not UTF-8")));
+    };
+    check_root(root)?;
+    // A `..` can name any folder, the stable root too; the text of the root is
+    // all that the tool sees of it.
+    if Path::new(root).components().any(|part| part == Component::ParentDir) {
+        return Err(MachineError::Options(format!("the root {root:?} holds a '..'")));
+    }
+    // Compared by its parts, so that `/opt/pitwall/` is the stable root too.
+    if Path::new(root) == Path::new(STABLE_ROOT) {
+        return Err(MachineError::Options(format!(
+            "--root cannot be {STABLE_ROOT}, the root of the stable engine"
+        )));
+    }
+    if port == PORT_STABLE {
+        return Err(MachineError::Options(format!(
+            "--port cannot be {PORT_STABLE}, the port of the stable engine"
+        )));
+    }
+    let suffix_ok =
+        (1..=LABEL_SUFFIX_MAX).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    if !suffix_ok {
+        return Err(MachineError::Options(format!(
+            "--label-suffix is 1 to {LABEL_SUFFIX_MAX} characters of a-z and 0-9"
+        )));
+    }
+    Ok(Target {
+        ssh_name: args.ssh_name.clone(),
+        root: root.to_string(),
+        port,
+        suffix: suffix.clone(),
+        test: true,
+        in_root: root.starts_with("/tmp/") || root.starts_with("/private/tmp/"),
+        ssh_config: args.ssh_config.clone(),
+    })
 }
 
 /// A value in single quotes, each `'` written `'\''` (4.2).
 pub fn quote(value: &str) -> String {
-    let _ = value;
-    not_built("E801a")
+    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 /// The PATH of the engine job of a service template: the text of the
 /// `<string>` after `<key>PATH</key>` of a plist, or after
 /// `Environment=PATH=` of a unit. `None` when there is none.
 pub fn job_path(template: &str) -> Option<String> {
-    let _ = template;
-    not_built("E801a")
+    if let Some((_, after)) = template.split_once("<key>PATH</key>") {
+        let value = after.trim_start().strip_prefix("<string>")?;
+        let (path, _) = value.split_once("</string>")?;
+        return Some(path.to_string());
+    }
+    template
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Environment=PATH="))
+        .map(str::to_string)
 }
 
 /// The assignments of 4.2, one line each, in the order of 4.2 (`PW_MODE`,
@@ -215,24 +305,60 @@ pub fn job_path(template: &str) -> Option<String> {
 /// `KEEPER_RETRY` + 1 second. A value with `\n`, `\r` or a NUL is
 /// `MachineError::LineEnd` with its name, and nothing is written.
 pub fn assignments(mode: Mode, target: &Target, values: &Values) -> Result<String, MachineError> {
-    let _ = (mode, target, values);
-    not_built("E801a")
+    let flag = |on: bool| if on { "1" } else { "0" };
+    let port = target.port.to_string();
+    let (turn_tries, turn_step) = (TURN_TRIES.to_string(), MACHINE_TURN_STEP.as_secs().to_string());
+    let (job_tries, engine_tries, keeper_pause) = (JOB_TRIES.to_string(), ENGINE_TRIES.to_string(), KEEPER_PAUSE.to_string());
+    let lines: [(&'static str, &str); 15] = [
+        ("PW_MODE", mode.as_str()),
+        ("PW_ROOT", &target.root),
+        ("PW_PORT", &port),
+        ("PW_SUFFIX", &target.suffix),
+        ("PW_TEST", flag(target.test)),
+        ("PW_IN_ROOT", flag(target.in_root)),
+        ("PW_PATH", &values.job_path),
+        ("PW_BUILD", &values.build),
+        ("PW_NOW", flag(values.now)),
+        ("PW_NAME", &values.name),
+        ("PW_TURN_TRIES", &turn_tries),
+        ("PW_TURN_STEP", &turn_step),
+        ("PW_JOB_TRIES", &job_tries),
+        ("PW_ENGINE_TRIES", &engine_tries),
+        ("PW_KEEPER_PAUSE", &keeper_pause),
+    ];
+    // Checked before anything is written: a line end would start an
+    // assignment or a command of its own.
+    if let Some((name, _)) = lines.iter().find(|(_, value)| value.contains(['\n', '\r', '\0'])) {
+        return Err(MachineError::LineEnd(name));
+    }
+    let mut text = String::new();
+    for (name, value) in lines {
+        text.push_str(name);
+        text.push('=');
+        text.push_str(&quote(value));
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// The arguments after the program for one run of the script (rule 3):
 /// `-o BatchMode=yes -o ConnectTimeout=<MACHINE_CONNECT_TIMEOUT in seconds>
 /// -o ServerAliveInterval=10 -T [-F <ssh config>] -- <ssh name> /bin/sh -s`.
 pub fn ssh_args(target: &Target) -> Vec<OsString> {
-    let _ = target;
-    not_built("E801a")
+    let mut args = leading(target, "-T");
+    args.push(target.ssh_name.clone().into());
+    args.push(REMOTE_COMMAND.into());
+    args
 }
 
 /// The arguments after `scp` for a copy of `files` into the folder
 /// `remote_folder` of the machine: the same `-o` options as `ssh_args`,
 /// `-q`, `[-F <ssh config>]`, `--`, the files, `<ssh name>:<remote_folder>/`.
 pub fn scp_args(target: &Target, files: &[PathBuf], remote_folder: &str) -> Vec<OsString> {
-    let _ = (target, files, remote_folder);
-    not_built("E801a")
+    let mut args = leading(target, "-q");
+    args.extend(files.iter().map(|file| file.clone().into_os_string()));
+    args.push(format!("{}:{remote_folder}/", target.ssh_name).into());
+    args
 }
 
 /// Runs `programs.ssh` with `ssh_args(target)`, writes `input` (the
@@ -242,8 +368,26 @@ pub fn scp_args(target: &Target, files: &[PathBuf], remote_folder: &str) -> Vec<
 /// standard error of the tool. Past `wait` the process is killed and the
 /// answer is `MachineError::Timeout`. No shell runs on the client.
 pub async fn run_script(programs: &Programs, target: &Target, input: &[u8], wait: Duration) -> Result<ScriptRun, MachineError> {
-    let _ = (programs, target, input, wait);
-    not_built("E801a")
+    let mut child = Command::new(&programs.ssh)
+        .args(ssh_args(target))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| MachineError::Io { what: "start ssh", source })?;
+    let pipes = (child.stdin.take(), child.stdout.take());
+    match tokio::time::timeout(wait, talk(&mut child, pipes, input)).await {
+        Ok(Ok(run)) => Ok(run),
+        Ok(Err(error)) => {
+            stop(&mut child, "ssh").await;
+            Err(error)
+        }
+        Err(_) => {
+            stop(&mut child, "ssh").await;
+            Err(MachineError::Timeout("ssh", wait))
+        }
+    }
 }
 
 /// Runs `programs.scp` with `scp_args`. Past `wait` the process is killed
@@ -255,6 +399,339 @@ pub async fn copy(
     remote_folder: &str,
     wait: Duration,
 ) -> Result<bool, MachineError> {
-    let _ = (programs, target, files, remote_folder, wait);
-    not_built("E801a")
+    let mut child = Command::new(&programs.scp)
+        .args(scp_args(target, files, remote_folder))
+        .stdin(Stdio::null())
+        // The standard output of the tool holds its JSON lines only (4.5).
+        .stdout(io::stderr())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| MachineError::Io { what: "start scp", source })?;
+    match tokio::time::timeout(wait, child.wait()).await {
+        Ok(Ok(status)) => Ok(status.success()),
+        Ok(Err(source)) => {
+            stop(&mut child, "scp").await;
+            Err(MachineError::Io {
+                what: "wait for scp",
+                source,
+            })
+        }
+        Err(_) => {
+            stop(&mut child, "scp").await;
+            Err(MachineError::Timeout("scp", wait))
+        }
+    }
+}
+
+/// The options of ssh and scp (rule 3), `flag` (`-T` or `-q`), `-F` with an
+/// ssh config, and `--`: what follows is never read as an option.
+fn leading(target: &Target, flag: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        format!("ConnectTimeout={}", MACHINE_CONNECT_TIMEOUT.as_secs()).into(),
+        "-o".into(),
+        "ServerAliveInterval=10".into(),
+        flag.into(),
+    ];
+    if let Some(config) = &target.ssh_config {
+        args.push("-F".into());
+        args.push(config.clone().into_os_string());
+    }
+    args.push("--".into());
+    args
+}
+
+/// Writes the input and reads the output at the same time: a program that
+/// prints before it reads would else stop on a full pipe. Past the cap the
+/// program is killed at once, and the rest is never read.
+async fn talk(child: &mut Child, pipes: (Option<ChildStdin>, Option<ChildStdout>), input: &[u8]) -> Result<ScriptRun, MachineError> {
+    let (Some(mut stdin), Some(stdout)) = pipes else {
+        return Err(MachineError::Io {
+            what: "open the pipes of ssh",
+            source: io::Error::from(io::ErrorKind::BrokenPipe),
+        });
+    };
+    let write = async move {
+        let written = stdin.write_all(input).await;
+        // The end of the input is the end of the script for `/bin/sh -s`.
+        drop(stdin);
+        written
+    };
+    let read = async {
+        let read = read_capped(stdout).await;
+        if let Ok((_, true)) = read
+            && let Err(error) = child.start_kill()
+        {
+            tracing::warn!(%error, "could not stop ssh after the cap on its output");
+        }
+        read
+    };
+    let (written, read) = tokio::join!(write, read);
+    let (bytes, cut) = read.map_err(|source| MachineError::Io {
+        what: "read the output of ssh",
+        source,
+    })?;
+    match written {
+        Ok(()) => {}
+        // ssh ended, or was stopped, before it read all of its input: its
+        // status says why.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            tracing::debug!(%error, "ssh did not read all of its input");
+        }
+        Err(source) => {
+            return Err(MachineError::Io {
+                what: "write the input of ssh",
+                source,
+            });
+        }
+    }
+    let status = child.wait().await.map_err(|source| MachineError::Io {
+        what: "wait for ssh",
+        source,
+    })?;
+    Ok(ScriptRun {
+        status: status.code(),
+        lines: lines_of(&bytes),
+        cut,
+    })
+}
+
+/// At most `MACHINE_OUTPUT_MAX_BYTES` of the output, and whether more came:
+/// one byte past the cap is read to know it, never kept.
+async fn read_capped(stdout: ChildStdout) -> io::Result<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    stdout.take(MACHINE_OUTPUT_MAX_BYTES as u64 + 1).read_to_end(&mut bytes).await?;
+    let cut = bytes.len() > MACHINE_OUTPUT_MAX_BYTES;
+    bytes.truncate(MACHINE_OUTPUT_MAX_BYTES);
+    Ok((bytes, cut))
+}
+
+/// The lines of an output: split at `\n`, a last line with no `\n` counts.
+fn lines_of(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes).split_terminator('\n').map(str::to_string).collect()
+}
+
+/// Kills a program and reaps it: no process outlives its run.
+async fn stop(child: &mut Child, what: &'static str) {
+    if let Err(error) = child.kill().await {
+        tracing::warn!(%error, "could not stop {what}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// What `/bin/sh` reads back from `X=<quote(value)>`.
+    fn read_back(value: &str) -> String {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("X={}\nprintf '%s' \"$X\"", quote(value)))
+            .output()
+            .expect("sh runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).expect("utf-8")
+    }
+
+    fn test_args(root: &OsStr) -> MachineArgs {
+        MachineArgs {
+            ssh_name: "build-box".into(),
+            root: Some(PathBuf::from(root)),
+            port: Some(48101),
+            label_suffix: Some("x1".into()),
+            ssh_config: None,
+        }
+    }
+
+    /// A fake ssh in `dir` that runs `body` with `/bin/sh`.
+    fn fake(dir: &Path, body: &str) -> Programs {
+        let ssh = dir.join("ssh");
+        std::fs::write(&ssh, format!("#!/bin/sh\n{body}\n")).expect("write");
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        Programs {
+            ssh,
+            scp: dir.join("no-scp"),
+        }
+    }
+
+    fn temp() -> tempfile::TempDir {
+        tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir")
+    }
+
+    #[test]
+    fn e801a_quote_only_quotes() {
+        for value in ["'", "''", "''''"] {
+            assert_eq!(read_back(value), value);
+        }
+        assert_eq!(quote("''"), r"''\'''\'''");
+    }
+
+    #[test]
+    fn e801a_quote_tab_and_backslash() {
+        for value in ["a\tb", "a\\b", "\t\\'\\\t", "\\n\\0"] {
+            assert_eq!(read_back(value), value);
+        }
+    }
+
+    #[test]
+    fn e801a_job_path_plist_without_string() {
+        let other = "<dict>\n<key>PATH</key>\n<integer>3</integer>\n<string>/usr/bin</string>\n</dict>";
+        assert_eq!(job_path(other), None);
+        assert_eq!(job_path("<dict>\n<key>PATH</key>\n</dict>"), None);
+        assert_eq!(job_path("<key>PATH</key><string>/usr/bin"), None, "no end of the string");
+        assert_eq!(job_path("<key>PATH</key>\n\t<string></string>").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn e801a_assignments_private_tmp_root() {
+        let target = target(&test_args(OsStr::new("/private/tmp/pw-e801a"))).expect("the test options");
+        assert!(target.in_root && target.test);
+        let text = assignments(Mode::Probe, &target, &Values::default()).expect("the assignments");
+        for line in [
+            "PW_ROOT='/private/tmp/pw-e801a'",
+            "PW_PORT='48101'",
+            "PW_SUFFIX='x1'",
+            "PW_TEST='1'",
+            "PW_IN_ROOT='1'",
+        ] {
+            assert!(text.lines().any(|l| l == line), "no line {line} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn e801a_ssh_name_each_kind_at_limit() {
+        for kind in [".", "_", "@", "0", "9", "Z"] {
+            assert!(check_ssh_name(&kind.repeat(SSH_NAME_MAX)).is_ok(), "{kind}");
+            assert!(
+                matches!(check_ssh_name(&kind.repeat(SSH_NAME_MAX + 1)), Err(MachineError::NotSshName)),
+                "{kind}"
+            );
+        }
+        let dashes = format!("a{}", "-".repeat(SSH_NAME_MAX - 1));
+        assert!(check_ssh_name(&dashes).is_ok());
+        assert!(matches!(check_ssh_name(&format!("{dashes}-")), Err(MachineError::NotSshName)));
+        assert!(matches!(check_ssh_name(&"-".repeat(SSH_NAME_MAX)), Err(MachineError::NotSshName)));
+    }
+
+    #[tokio::test]
+    async fn e801a_output_exact_limit_no_line_end() {
+        let dir = temp();
+        let reply = dir.path().join("reply");
+        let line = format!("{}\n", "x".repeat(1023));
+        let mut text = line.repeat(MACHINE_OUTPUT_MAX_BYTES / line.len() - 1);
+        text.push_str(&"x".repeat(line.len()));
+        assert_eq!(text.len(), MACHINE_OUTPUT_MAX_BYTES);
+        std::fs::write(&reply, &text).expect("write");
+        let programs = fake(dir.path(), &format!("cat > /dev/null\ncat '{}'", reply.display()));
+        let run = run_script(&programs, &stable(), b"PW_MODE='probe'\n", Duration::from_secs(30))
+            .await
+            .expect("the run");
+        assert_eq!(run.status, Some(0));
+        assert!(!run.cut, "exactly the limit is not cut");
+        assert_eq!(run.lines.len(), MACHINE_OUTPUT_MAX_BYTES / line.len());
+        assert_eq!(
+            run.lines.last().map(String::len),
+            Some(line.len()),
+            "the last line has no line end and counts"
+        );
+    }
+
+    /// A program that prints much before it reads its input: both go on at
+    /// the same time, and neither pipe stops the other.
+    #[tokio::test]
+    async fn e801a_prints_before_it_reads() {
+        let dir = temp();
+        let reply = dir.path().join("reply");
+        let got = dir.path().join("got");
+        std::fs::write(&reply, "y\n".repeat(150_000)).expect("write");
+        let programs = fake(dir.path(), &format!("cat '{}'\ncat > '{}'", reply.display(), got.display()));
+        let input = "PW_MODE='probe'\n".repeat(20_000);
+        let run = run_script(&programs, &stable(), input.as_bytes(), Duration::from_secs(30))
+            .await
+            .expect("the run");
+        assert_eq!(run.status, Some(0));
+        assert_eq!(run.lines.len(), 150_000);
+        assert_eq!(std::fs::read(&got).expect("the input"), input.as_bytes());
+    }
+
+    /// A program that prints forever and never reads its input is stopped at
+    /// the cap: the run neither waits for it nor for its input.
+    #[tokio::test]
+    async fn e801a_prints_forever_never_reads() {
+        let dir = temp();
+        let programs = fake(dir.path(), "exec /usr/bin/yes");
+        let input = vec![b'#'; 4 * MACHINE_OUTPUT_MAX_BYTES];
+        let started = Instant::now();
+        let run = run_script(&programs, &stable(), &input, Duration::from_secs(30))
+            .await
+            .expect("the run");
+        assert!(run.cut);
+        assert_eq!(run.status, None, "killed");
+        assert_eq!(run.lines.iter().map(|l| l.len() + 1).sum::<usize>(), MACHINE_OUTPUT_MAX_BYTES);
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn e801a_scp_args_no_file() {
+        let args: Vec<String> = scp_args(&stable(), &[], "/opt/pitwall/state/tmp/install")
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                &format!("ConnectTimeout={}", MACHINE_CONNECT_TIMEOUT.as_secs()),
+                "-o",
+                "ServerAliveInterval=10",
+                "-q",
+                "--",
+                "build-box:/opt/pitwall/state/tmp/install/",
+            ]
+        );
+    }
+
+    #[test]
+    fn e801a_target_root_not_utf8() {
+        let root = OsStr::from_bytes(b"/tmp/pw-\xff");
+        assert!(matches!(target(&test_args(root)), Err(MachineError::Options(_))));
+    }
+
+    /// The stable root by another spelling is the stable root, and a `..`
+    /// could name it.
+    #[test]
+    fn e801a_stable_root_spelled_otherwise() {
+        for root in [
+            "/opt/pitwall/",
+            "/opt//pitwall",
+            "/opt/./pitwall",
+            "/opt/x/../pitwall",
+            "/tmp/../opt/pitwall",
+        ] {
+            assert!(
+                matches!(target(&test_args(OsStr::new(root))), Err(MachineError::Options(_))),
+                "{root}"
+            );
+        }
+        assert!(target(&test_args(OsStr::new("/opt/pitwall2"))).is_ok());
+        assert!(target(&test_args(OsStr::new("/opt/pitwall/test"))).is_ok());
+    }
+
+    fn stable() -> Target {
+        target(&MachineArgs {
+            ssh_name: "build-box".into(),
+            ..MachineArgs::default()
+        })
+        .expect("the stable target")
+    }
 }
