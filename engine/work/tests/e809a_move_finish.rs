@@ -608,3 +608,63 @@ async fn e809a_branch_from_head_commit() {
         whole.as_ref(),
     );
 }
+
+/// CONTRACTS-8.md 8.5 (lead, check of E807a): the rule of a session ID is
+/// only for chats of `claude` and `codex`. An OpenCode chat that ran has an
+/// ID of its own form (`ses_…`): `rows.json` is not refused for it, and the
+/// target clears it (its session does not travel).
+#[tokio::test(flavor = "multi_thread")]
+async fn e809a_opencode_session_id_cleared() {
+    let mut two = Two::new().await;
+    let (_, workspace) = work(&two.source, "").await;
+    let id = workspace.workspace_id.clone();
+    let chat_id = new_id();
+    let chat = ChatRow {
+        chat_id: chat_id.clone(),
+        workspace_id: id.clone(),
+        agent: "opencode".into(),
+        account: "a".into(),
+        title: "an OpenCode chat".into(),
+        model: String::new(),
+        effort: String::new(),
+        native_session_id: "ses_4b1f2c9a0d7e".into(),
+        last_seq: 0,
+        cuts: 0,
+        created_ms: 1_000,
+        active_ms: 1_000,
+    };
+    two.source.store.lock().expect("lock").insert_chat(&chat).expect("a chat");
+    std::fs::create_dir_all(e809_world::paths(&two.source).chat(&chat_id)).expect("its journal folder");
+    // The target has the agent of the chat (no lack AGENT).
+    write(
+        &e809_world::paths(&two.target).settings_file(),
+        r#"{"agent_paths": {"opencode": "/bin/sh"}}"#,
+    );
+    two.source.restart(true).await;
+    two.target.restart(true).await;
+
+    let (manifest, _) = opened(&two.source, &two.target, &id, &[], "").await;
+    assert_eq!(manifest.chat_ids, vec![chat_id.clone()], "{manifest:?}");
+    // Not refused as damaged: the finish passes step 2.
+    let whole = finish_through_step_5(&two.target, &manifest.move_id).await;
+    let project = project_at(&two.target, &two.target.main("alpha")).expect("the project of step 3");
+    assert_step_5_row(
+        &two.target,
+        &id,
+        &manifest.move_id,
+        &host_id(&two.source),
+        &project.project_id,
+        whole.as_ref(),
+    );
+    if whole.is_some() {
+        let moved = two
+            .target
+            .store
+            .lock()
+            .expect("lock")
+            .chat(&chat_id)
+            .expect("read")
+            .expect("the chat moved");
+        assert_eq!(moved.native_session_id, "", "the session of an OpenCode chat does not travel");
+    }
+}
