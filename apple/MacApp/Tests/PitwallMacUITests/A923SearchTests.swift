@@ -471,6 +471,58 @@ private func withScene(theme: String = "graphite", host: A923Host = A923Host(), 
     }
 }
 
+@MainActor @Test func a923_eachWorkspaceKeepsItsQueryAndAnotherWorkspacesLateAnswerIsDropped() async throws {
+    // The app's dock host, wired as `AppModel` wires it: its Search asks the review's host.
+    keepTheMainLoop()
+    let host = A923Host()
+    let other = a923Results([a923File("other.ts", [a923Line(1, "tied", [(0, 4)])])])
+    await host.set { command in
+        guard case .searchFiles(let search)? = command.body else { return nil }
+        return .searchResults(search.workspaceID == Fixture.chatWorkspaceID ? a923CompetitionRank() : other)
+    }
+    let window = try FixtureDock.chat()
+    let connection = try await a923Connect(host)
+    window.connect(connection, review: true)
+    let search = window.dock.search
+    func type(_ text: String) throws {
+        window.dock.bringTabForward(SearchController.panelID)
+        if !search.view.field.hasKeyboard { #expect(search.view.window?.makeFirstResponder(search.view.field) == true) }
+        let editor = try #require(search.view.window?.firstResponder as? NSTextView)
+        for character in text { editor.insertText(String(character), replacementRange: editor.selectedRange()) }
+    }
+    do {
+        #expect(search.key?.workspaceID == Fixture.chatWorkspaceID)
+        try type("competitionRank")
+        try await a923Until("the list of the first workspace") { search.view.model.files.map(\.path) == [scoreTest, scoreFight] }
+
+        // Another workspace: its own empty field, nothing asked for it.
+        window.work.railClick("ws-ide-rebuild")
+        window.root.layoutSubtreeIfNeeded()
+        #expect(search.key?.workspaceID == "ws-ide-rebuild" && search.view.query.isEmpty && search.view.model.files.isEmpty)
+        await host.hold { command in
+            if case .searchFiles(let search)? = command.body { return search.query == "tied" }
+            return false
+        }
+        try type("tied")
+        try await a923Until("the second workspace's search is on its way") { await host.searches.last?.workspaceID == "ws-ide-rebuild" }
+
+        // Back: the first query again, asked again at once, and the late answer of the other workspace dropped.
+        window.work.railClick(Fixture.chatWorkspaceID)
+        window.root.layoutSubtreeIfNeeded()
+        #expect(search.view.query == "competitionRank")
+        try await a923Until("asked again") { await host.searches.count == 3 }
+        #expect(await host.searches.map(\.query) == ["competitionRank", "tied", "competitionRank"])
+        try await a923Until("the first workspace's list again") { search.view.model.files.map(\.path) == [scoreTest, scoreFight] }
+        await host.release()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(search.view.model.files.map(\.path) == [scoreTest, scoreFight] && search.view.model.status == "5 results in 2 files")
+    } catch {
+        await connection.stop()
+        throw error
+    }
+    await connection.stop()
+}
+
 // MARK: - A click and the keys
 
 @MainActor @Test func a923_aClickOnALineOpensThatFileAtThatLine() async throws {
