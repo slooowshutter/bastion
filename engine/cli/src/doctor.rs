@@ -415,6 +415,78 @@ fn workspaces(paths: &Paths) -> Check {
     }
 }
 
+// ------------------------------------------------------------- part 8
+
+/// The checks that part 8 adds (CONTRACTS-8.md 6.1, 7.10, 13): `service`
+/// and `moves`, after the others. Every `pitwall doctor` runs this; until
+/// card E810 is built it gives no check (a hook on the path of every
+/// doctor is never `not_built`). Card E810 makes it
+/// `vec![check_service(paths, &ServicePrograms::default()).await,
+/// check_moves(paths)]`, and the check `tools` use `git_new_enough`.
+pub async fn run_checks_part8(paths: &Paths) -> Vec<Check> {
+    let _ = paths;
+    Vec::new()
+}
+
+/// The programs of the check `service`. `Default` is the fixed set of this
+/// OS: `/bin/launchctl`, `/usr/bin/systemctl` (or `/bin/systemctl` when only
+/// that one exists), `/usr/bin/loginctl`. A test gives scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicePrograms {
+    pub launchctl: PathBuf,
+    pub systemctl: PathBuf,
+    pub loginctl: PathBuf,
+}
+
+impl Default for ServicePrograms {
+    fn default() -> ServicePrograms {
+        let systemctl = ["/usr/bin/systemctl", "/bin/systemctl"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.exists())
+            .unwrap_or_else(|| PathBuf::from("/usr/bin/systemctl"));
+        ServicePrograms {
+            launchctl: PathBuf::from("/bin/launchctl"),
+            systemctl,
+            loginctl: PathBuf::from("/usr/bin/loginctl"),
+        }
+    }
+}
+
+/// Card E810. The check `service` (CONTRACTS-8.md 6.1): `state/service.json`
+/// (`{"engine": "<label or unit>", "keeper": "<label or unit>"}`, written by
+/// an install, 4.3). With no such file (the Local engine, a hand start) it
+/// passes with "no service". On a Mac: `launchctl print gui/<uid>/<label>`
+/// of both jobs answers with status 0. On Linux: `systemctl --user
+/// is-active --quiet <unit>` of both units, and `loginctl show-user <user>
+/// -p Linger --value` is `yes`. A file that does not parse, or a value that
+/// is not a label of 5.3 (`[A-Za-z0-9.-]`, no other character), fails with
+/// its cause. The detail names each job or unit and what was found.
+pub async fn check_service(paths: &Paths, programs: &ServicePrograms) -> Check {
+    let _ = (paths, programs);
+    pitwall_protocol::not_built("E810")
+}
+
+/// Card E810. The check `moves` (CONTRACTS-8.md 7.10): every folder of
+/// `state/moves/` has a row of `move` in the store (read only); then it
+/// passes, and the detail counts the folders `old-copy/` and `kept-shared/`
+/// kept on purpose. It fails, naming each folder, for a folder of
+/// `state/moves/` with no row. No `state/moves/` passes with nothing to
+/// count. Nothing is ever removed.
+pub fn check_moves(paths: &Paths) -> Check {
+    let _ = paths;
+    pitwall_protocol::not_built("E810")
+}
+
+/// Card E810. True when the first line of `git --version` (`git version
+/// 2.39.5 (Apple Git-154)`) names `GIT_MIN_VERSION` or later (CONTRACTS-8.md
+/// 12, 13: the number of CONTRACTS-2.md 11, now named). False for a line
+/// that does not parse.
+pub fn git_new_enough(version_line: &str) -> bool {
+    let _ = version_line;
+    pitwall_protocol::not_built("E810")
+}
+
 /// `major.minor` in the first line of `git --version`.
 fn git_version(line: &str) -> Option<(u32, u32)> {
     let mut numbers = line.split_whitespace().nth(2)?.split('.');

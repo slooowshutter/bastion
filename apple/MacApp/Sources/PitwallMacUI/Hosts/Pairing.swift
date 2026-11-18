@@ -47,3 +47,45 @@ public enum Pairing {
         return record
     }
 }
+
+// Card A802. A machine added by `pitwall machine install` (CONTRACTS-8.md
+// 5.5): the record and the token come from the `credential` line of the
+// tool (5.2), never from typed text.
+extension Pairing {
+    /// The record of the app for a machine whose tailnet address is
+    /// `address` (`MachineEnd.address`): a record on the tailnet whose
+    /// endpoint URL has that host. `nil`: a new machine. The sheet runs an
+    /// update for a machine that has one (5.5).
+    public static func machineRecord(address: String, in records: [HostRecord]) -> HostRecord? {
+        notBuilt("A802")
+    }
+
+    /// The short name of a machine: the first word of `name` (up to the
+    /// first space), cut to 8 characters (5.5).
+    public static func shortName(of name: String) -> String {
+        notBuilt("A802")
+    }
+
+    /// Adds the host of an install from its credential (5.5), as `addHost`
+    /// does for the two lines of `pitwall token new`:
+    ///
+    /// - The record: a new ID (`PitwallID.make`), the name
+    ///   `credential.name`, `shortName(of:)` of it, the first color of
+    ///   `colors` that no other record on the tailnet has (when every color
+    ///   is taken, as `addHost` picks), the endpoint `credential.url`, the
+    ///   device ID `credential.deviceID`.
+    /// - A record whose address is the same (`machineRecord`) is the same
+    ///   host: it keeps its ID, its name and its color, and gets the new
+    ///   device ID and token.
+    /// - `credential.url` must be "ws://<host>:<port>/v1/socket", else
+    ///   `PairingError.badURL` and nothing is written.
+    /// - The token goes into `tokens` first, then the record into the file:
+    ///   a record with no token only shows "pair it again", a token with no
+    ///   record is never read.
+    ///
+    /// The token is never logged and never written anywhere else.
+    @discardableResult
+    public static func addMachine(_ credential: MachineCredential, hostsFile: URL, tokens: any TokenStore) throws -> HostRecord {
+        notBuilt("A802")
+    }
+}

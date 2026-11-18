@@ -21,6 +21,8 @@ use rusqlite::Connection;
 pub mod agents;
 mod backup;
 pub mod chats;
+// Part 8 (CONTRACTS-8.md 10.1): the table `move`, card E806a.
+pub mod moves;
 pub mod orgs;
 pub mod projects;
 pub mod push;
@@ -32,6 +34,7 @@ pub mod usage_query;
 pub mod workspaces;
 
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
+pub use moves::{MoveRow, MoveRowState, MoveSide};
 pub use orgs::GitLoginRow;
 pub use projects::ProjectRow;
 pub use push::PushTargetRow;
