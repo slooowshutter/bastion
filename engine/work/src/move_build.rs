@@ -375,12 +375,17 @@ impl Engine {
         Ok(())
     }
 
-    /// Step 14. The row `READY` and the move row `finished` are one call of
-    /// the store. When the end of the move row fails, the row goes back to
-    /// `MOVING`, so the finish goes on from step 14. A stop between the two
-    /// writes leaves a `READY` workspace with an open move, which the cancel
-    /// of the target refuses (it would remove `old-copy/` and
-    /// `kept-shared/`).
+    /// Step 14. The row `READY`, the move row `finished` and the intent
+    /// closed are one call of the store, under its lock: no reader sees one
+    /// without the others. `READY` comes first because a move row that is
+    /// finished is never gone on with (card E809a: a resend answers the row
+    /// as it is, a start closes the intent), so it is written only when the
+    /// row is `READY`. When the end of the move row fails, the row goes back
+    /// to `MOVING`, and the finish goes on from step 14. A stop between the
+    /// two writes leaves a `READY` workspace with an open move, which the
+    /// cancel of the target refuses (it would remove `old-copy/` and
+    /// `kept-shared/`). The folder of the move goes after that, except what
+    /// the owner keeps; a folder that stays is logged.
     async fn step_end(&self, f: &mut Finishing) -> Result<pb::Workspace, EngineError> {
         let mut ready = f.workspace.clone();
         ready.state = WorkspaceState::Ready as i32;
@@ -390,12 +395,15 @@ impl Engine {
         // What a `MOVED` row held: it is here now.
         ready.moved_to_host_id.clear();
         ready.moved_ms = 0;
-        let (moving, move_id) = (&f.workspace, &f.row.move_id);
+        let (moving, move_id, intent) = (&f.workspace, &f.row.move_id, &f.intent_id);
         self.store(|s| {
             s.update_workspace(&ready)?;
             if let Err(error) = s.end_move(move_id, MoveRowState::Finished, now_ms()) {
                 s.update_workspace(moving)?;
                 return Err(error);
+            }
+            if let Err(error) = s.close_intent(intent, now_ms()) {
+                tracing::error!(%error, %move_id, "the intent of a finished move could not be closed: the next start closes it");
             }
             Ok(())
         })?;
@@ -405,9 +413,6 @@ impl Engine {
         let folder = f.folder.clone();
         if let Err(error) = blocking(move || clear_move_folder(&folder)).await {
             tracing::warn!(%error, %move_id, "the folder of a finished move could not be removed: it stays");
-        }
-        if let Err(error) = self.store(|s| s.close_intent(&f.intent_id, now_ms())) {
-            tracing::error!(%error, %move_id, "the intent of a finished move could not be closed: the next start closes it");
         }
         tracing::info!(%move_id, workspace = %workspace.workspace_id, "a move finished here: the workspace is ready");
         Ok(workspace.clone())
@@ -1159,7 +1164,12 @@ mod tests {
             commit_in(&main, &format!("refs/heads/{}", manifest.branch)),
             Some(manifest.head_commit.clone())
         );
-        assert!(!move_folder(&two.target, &manifest.move_id).exists(), "nothing kept");
+        // The folder goes just after the row is `READY`.
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while move_folder(&two.target, &manifest.move_id).exists() {
+            assert!(std::time::Instant::now() < deadline, "step {step}: the folder of the move stays");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         let row = move_rows(&two.target)
             .into_iter()
             .find(|row| row.move_id == manifest.move_id)
