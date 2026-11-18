@@ -128,6 +128,17 @@ async fn open_terminal(w: &EngineWorld, workspace_id: &str) -> pb::TerminalInfo 
 /// `move_id`, its files as they were, no intent, no `move` row that is
 /// open, no checkpoint ref.
 fn untouched(w: &EngineWorld, work: &Work, before: &std::collections::BTreeMap<String, String>) {
+    untouched_since(w, work, before, &[]);
+}
+
+/// As `untouched`, for a workspace whose chats made checkpoints before the
+/// move command: the checkpoint refs are those of before (lead, 18 Nov).
+fn untouched_since(
+    w: &EngineWorld,
+    work: &Work,
+    before: &std::collections::BTreeMap<String, String>,
+    refs_before: &[String],
+) {
     let stored = w.stored_workspace(work.id());
     assert_eq!(stored.state, WorkspaceState::Ready as i32, "{stored:?}");
     assert_eq!((stored.step, &stored.error, stored.move_id.as_str()), (0, &None, ""), "{stored:?}");
@@ -135,7 +146,7 @@ fn untouched(w: &EngineWorld, work: &Work, before: &std::collections::BTreeMap<S
     let intents = w.store.lock().expect("lock").open_intents().expect("read");
     assert!(intents.is_empty(), "{intents:?}");
     assert!(move_rows(w).iter().all(|row| row.state != MoveRowState::Open), "{:?}", move_rows(w));
-    assert!(checkpoint_refs(&work.main, work.id()).is_empty(), "no checkpoint was made");
+    assert_eq!(checkpoint_refs(&work.main, work.id()), refs_before, "no checkpoint was made");
 }
 
 /// The free bytes of the volume of `path`, as an engine reads them.
@@ -301,6 +312,7 @@ async fn e806a_queued_prompt_refused() {
     w.run(send(&chat_id, "third")).await.expect("the third prompt");
     until("a prompt that waits", || listed(&w, &chat_id), |chat| chat.queued == 1).await;
     let before = picture(&work.folder);
+    let refs_before = checkpoint_refs(&work.main, &id);
 
     let seen = ok("preview_move", preview(&w, &id).await);
     assert_eq!(seen.queued_chats, vec![chat_id.clone()]);
@@ -308,7 +320,7 @@ async fn e806a_queued_prompt_refused() {
 
     let error = refused("move_out_prepare", prepare(&w, &id, &new_id(), &[], false).await);
     assert_error(&error, ErrorCode::FailedPrecondition, QUEUED);
-    untouched(&w, &work, &before);
+    untouched_since(&w, &work, &before, &refs_before);
     assert!(move_rows(&w).is_empty());
     // The turn was not interrupted and the queue stays.
     assert_eq!(listed(&w, &chat_id).state(), SessionState::Running);
@@ -467,6 +479,10 @@ async fn e806a_checkpoint_before_move() {
     let work = work(&w).await;
     let id = work.id().to_string();
     let chat_id = idle_chat(&w, &id).await;
+    // A change after the chat's last checkpoint, so the move makes a new
+    // one (with nothing changed, it reuses that checkpoint, as an archive
+    // does: checkpoint.rs, lead, 18 Nov).
+    write(&work.folder.join("after-the-chat.txt"), "after\n");
 
     let manifest = ok("move_out_prepare", prepare(&w, &id, &new_id(), &[], false).await);
 
@@ -494,6 +510,7 @@ async fn e806a_checkpoint_before_move() {
     assert_eq!(show("src/lib.rs"), "pub fn one() -> u32 {\n    2\n}\n");
     assert_eq!(show("staged-new.txt"), "new and staged\n");
     assert_eq!(show("notes/todo.txt"), "untracked\n");
+    assert_eq!(show("after-the-chat.txt"), "after\n");
     // No note in any chat (7.3 step 3, as an archive).
     match w
         .run(Body::ReadEvents(pb::ReadEvents {
