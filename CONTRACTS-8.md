@@ -611,6 +611,8 @@ Step 6 of 7.8, after the branch check of step 4 and the row of step 5:
 
 Nothing is lost: what a checkpoint keeps is in step 2, the rest in `old-copy/`, which only the owner removes. One workspace ID and the same chat IDs on every host.
 
+**After the check of E809c (lead, 18 Nov):** (a) the git folder of the old copy is used only when it is `<common>/worktrees/<name>` and its `gitdir` file points back to `<folder>/.git` (else nothing of the git folder moves, a log line names it, and `git worktree prune` is not run for it); the archive keeps the same rule. (b) Each run of step 6, a resend included, takes the checkpoint of the old copy again before it removes anything (no new number when nothing changed), so edits made between a failed step 6 and its resend are kept. (c) Step 4 never replaces a ref of `refs/pitwall/cp/<workspace_id>/` that points at another commit than the package's: before the fetch, each such ref is kept as `refs/pitwall/kept/<workspace_id>/<n>-<move_id>`, so a checkpoint of an old copy is never lost to a later move whose numbers meet it. The layout of `old-copy/` is `files/`, `context/`, `chats/<chat_id>/`, `git/`; a file `removing` in the move folder marks that the removal of the worktree began.
+
 ### 7.12 The commands of older parts in `MOVING` and `MOVED`
 
 Both refuse what `ARCHIVING` and `ARCHIVED` refuse (CONTRACTS-6.md section 2, "Commands of older parts in the new states"), with the texts `this workspace is moving` and `this workspace moved to another host`; `read_events`, `list_checkpoints` and the `session:` streams work. Also refused in both: `archive_workspace`, `restore_workspace`, `preview_move`.
