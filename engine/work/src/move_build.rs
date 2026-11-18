@@ -44,6 +44,9 @@ const BUILD_STOPPED: &str =
 /// The texts of CONTRACTS-6.md 7.5 step 2, as a restore says them.
 const FOLDER_THERE: &str = "the folder of this workspace is there already: move it away first";
 const CHECKED_OUT: &str = "the branch is checked out in another folder";
+/// The text of CONTRACTS-6.md 7.5 step 1: the branch holds commits that the
+/// `HEAD` of the checkpoint does not (lead, check of E809b).
+const BRANCH_AHEAD: &str = "the branch has new commits since the archive: make a new workspace from it";
 
 /// The allowances of project config, NULL on the target (7.8 step 8, W5).
 const ALLOWANCES: [pb::AgentKind; 3] = [pb::AgentKind::Claude, pb::AgentKind::Codex, pb::AgentKind::Acp];
@@ -85,7 +88,8 @@ impl Engine {
     /// 7. the branch made at the head of step 4, or moved to it with `git
     ///    update-ref refs/heads/<branch> <head> <old>`;
     ///    `refs/pitwall/move/<move_id>/head` removed;
-    /// 8. the rows, in one transaction: the workspace row gets its name (the
+    /// 8. the rows, in one call of the store, each write safe to run again
+    ///    (below): the workspace row gets its name (the
     ///    next free `-<n>` of CONTRACTS-2.md 6.2 when another workspace of the
     ///    project here has it), branch, `start_ref`, `created_ms`; the chat
     ///    rows of `rows.json` (replacing rows with the same ID); their
@@ -97,7 +101,9 @@ impl Engine {
     /// 9. `git worktree add <root>/w/<workspace_id> <branch>`, the command of
     ///    CONTRACTS-6.md 7.5 step 2 with its texts;
     /// 10. `checkpoint::checkout` of `manifest.checkpoint_n`: the work is back
-    ///    as uncommitted, unstaged work;
+    ///    as uncommitted, unstaged work; first, as a restore does, the
+    ///    branch must be an ancestor of the `HEAD` of that checkpoint, which
+    ///    the checkout moves it to;
     /// 11. `worktree.pack` unpacked into the worktree with
     ///    `Conflict::Replace`; each folder of `shared.pack` into
     ///    `<main>/<entry>` when that is missing or an empty folder, else into
@@ -120,7 +126,8 @@ impl Engine {
     /// again from the intent (and `load_chats` skips the chats of this
     /// workspace until then, 7.11). A checkpoint row that is here already
     /// keeps its bytes: the row of step 6, and the rows that an earlier move
-    /// brought with the same number and the same content.
+    /// brought with the same number and the same content; any other row here
+    /// with the number of a row of the package refuses it as damaged.
     pub(crate) async fn move_build(&self, finishing: &mut Finishing, from: u32) -> Result<pb::Workspace, EngineError> {
         self.build_steps(finishing, from).await.map_err(hidden)
     }
@@ -208,6 +215,23 @@ impl Engine {
     /// of a `MOVED` workspace has it already).
     fn step_rows(&self, f: &mut Finishing) -> Result<(), EngineError> {
         let checkpoints = f.rows.checkpoints.iter().map(checkpoint_row).collect::<Result<Vec<_>, _>>()?;
+        // Only the row of step 6 differs from a row of a sound package: a
+        // row here and its ref, which step 4 took from the bundle, would
+        // name two commits.
+        let clash = self.store(|s| {
+            for row in &checkpoints {
+                if let Some(here) = s.checkpoint(&row.workspace_id, row.n)?
+                    && here != *row
+                    && here.kind != pb::CheckpointKind::BeforeMoveIn
+                {
+                    return Ok(Some(row.n));
+                }
+            }
+            Ok(None)
+        })?;
+        if let Some(n) = clash {
+            return Err(damaged(format!("the checkpoint {n} of rows.json is another one here")));
+        }
         let mut workspace = f.workspace.clone();
         workspace.branch = f.manifest.branch.clone();
         workspace.start_ref = f.manifest.start_ref.clone();
@@ -294,7 +318,27 @@ impl Engine {
             )));
         }
         let (tools, env) = (self.tools()?, self.project_env(&f.project)?);
-        checkpoint::checkout(tools, &self.worktree_folder(id)?, &env, n, &f.manifest.checkpoint_commit).await
+        let main = Path::new(&f.project.main_path);
+        let commit = &f.manifest.checkpoint_commit;
+        // The checkout moves the branch to the `HEAD` of the checkpoint:
+        // only forward (CONTRACTS-6.md 7.5 step 1). A commit that is gone
+        // is the checkout's to say.
+        if let Some(head_then) = checkpoint::head_of(tools, main, &env, n, commit).await? {
+            let branch = format!("refs/heads/{}", f.manifest.branch);
+            let known = run(
+                &tools.git,
+                &["merge-base", "--is-ancestor", &branch, &head_then],
+                main,
+                &env,
+                TOOL_TIMEOUT,
+            )
+            .await?;
+            if known.status == Some(1) {
+                return Err(failed(ErrorCode::FailedPrecondition, BRANCH_AHEAD));
+            }
+            known.ok("git merge-base --is-ancestor")?;
+        }
+        checkpoint::checkout(tools, &self.worktree_folder(id)?, &env, n, commit).await
     }
 
     /// Step 11, with the settings of the project now.
@@ -331,22 +375,32 @@ impl Engine {
         Ok(())
     }
 
-    /// Step 14. The row is `READY` before the move row is finished: a stop
-    /// between the two leaves a workspace that works, never one that waits.
+    /// Step 14. The row `READY` and the move row `finished` are one call of
+    /// the store. When the end of the move row fails, the row goes back to
+    /// `MOVING`, so the finish goes on from step 14. A stop between the two
+    /// writes leaves a `READY` workspace with an open move, which the cancel
+    /// of the target refuses (it would remove `old-copy/` and
+    /// `kept-shared/`).
     async fn step_end(&self, f: &mut Finishing) -> Result<pb::Workspace, EngineError> {
-        let workspace = &mut f.workspace;
-        workspace.state = WorkspaceState::Ready as i32;
-        workspace.step = WorkspaceStep::Unspecified as i32;
-        workspace.error = None;
-        workspace.move_id.clear();
+        let mut ready = f.workspace.clone();
+        ready.state = WorkspaceState::Ready as i32;
+        ready.step = WorkspaceStep::Unspecified as i32;
+        ready.error = None;
+        ready.move_id.clear();
         // What a `MOVED` row held: it is here now.
-        workspace.moved_to_host_id.clear();
-        workspace.moved_ms = 0;
-        let move_id = &f.row.move_id;
+        ready.moved_to_host_id.clear();
+        ready.moved_ms = 0;
+        let (moving, move_id) = (&f.workspace, &f.row.move_id);
         self.store(|s| {
-            s.update_workspace(workspace)?;
-            s.end_move(move_id, MoveRowState::Finished, now_ms())
+            s.update_workspace(&ready)?;
+            if let Err(error) = s.end_move(move_id, MoveRowState::Finished, now_ms()) {
+                s.update_workspace(moving)?;
+                return Err(error);
+            }
+            Ok(())
         })?;
+        f.workspace = ready;
+        let (workspace, move_id) = (&f.workspace, &f.row.move_id);
         self.publish_workspace(workspace);
         let folder = f.folder.clone();
         if let Err(error) = blocking(move || clear_move_folder(&folder)).await {
@@ -362,9 +416,10 @@ impl Engine {
 
 /// Step 7 in the repository of `main`: the branch made at `head` when it is
 /// missing, or moved there with `git update-ref <branch> <head> <old>` when
-/// its tip `<old>` is an ancestor of `head` (git refuses the write when the
-/// branch moved after it was read). A branch that moved since step 4 to a
-/// commit that `head` does not hold is refused and never written over. Then
+/// its tip `<old>` is an ancestor of `head` and no worktree has it checked
+/// out (git refuses the write when the branch moved after it was read). A
+/// branch that moved since step 4 to a commit that `head` does not hold is
+/// refused and never written over. Then
 /// `refs/pitwall/move/<move_id>/head` is removed. Can run again.
 async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, head: &str, move_id: &str) -> Result<(), EngineError> {
     let name = format!("refs/heads/{branch}");
@@ -379,6 +434,18 @@ async fn move_branch(tools: &Tools, main: &Path, env: &git::Env, branch: &str, h
                 ));
             }
             known.ok("git merge-base --is-ancestor")?;
+            // `update-ref` would move it under a worktree that has it (a new
+            // workspace may have taken the name after a failed step 7).
+            let listed = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
+                .await?
+                .ok("git worktree list")?;
+            if listed
+                .stdout
+                .lines()
+                .any(|line| line.strip_prefix("branch ") == Some(name.as_str()))
+            {
+                return Err(failed(ErrorCode::FailedPrecondition, CHECKED_OUT));
+            }
             run(&tools.git, &["update-ref", &name, head, &old], main, env, TOOL_TIMEOUT)
                 .await?
                 .ok("git update-ref")?;
@@ -508,7 +575,8 @@ fn checkpoint_row(row: &MoveCheckpointRow) -> Result<CheckpointRow, EngineError>
 /// `<main>/<entry>` when that is missing or an empty folder reached through
 /// folders, else into `kept/<entry>`; whatever else it holds goes into
 /// `kept/` too. Never into a folder that other workspaces of this host use.
-/// Each entry is chosen by a rename into `unpacked/to-main/` first.
+/// Each entry is chosen by a rename into `unpacked/to-main/` first, and
+/// looked at again before it goes into the main folder.
 fn place_shared(unpacked: &Path, main: &Path, kept: &Path, entries: &[String]) -> Result<(), EngineError> {
     let (pack, to_main) = (unpacked.join(SHARED_PACK), unpacked.join(TO_MAIN));
     let disk = |what: &'static str| move |error: std::io::Error| EngineError::internal(what, error);
@@ -524,7 +592,23 @@ fn place_shared(unpacked: &Path, main: &Path, kept: &Path, entries: &[String]) -
         }
     }
     for entry in entries {
-        moves::move_into(&to_main.join(entry), &main.join(entry), Conflict::Beside).map_err(moved)?;
+        let chosen = to_main.join(entry);
+        if std::fs::symlink_metadata(&chosen).is_err() {
+            continue;
+        }
+        // Again: other workspaces may have filled it since the choice (a
+        // step that runs again after a stop). An empty folder there goes
+        // first, so the move is one rename on one disk.
+        let place = main.join(entry);
+        if !free_in_main(main, entry) {
+            moves::move_into(&chosen, &kept.join(entry), Conflict::Beside).map_err(moved)?;
+            continue;
+        }
+        match std::fs::remove_dir(&place) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(disk("empty the place of a shared folder")(error)),
+            _ => {}
+        }
+        moves::move_into(&chosen, &place, Conflict::Beside).map_err(moved)?;
     }
     // The folders that held the entries, empty now.
     moves::remove_empty_tree(&to_main);
@@ -592,14 +676,16 @@ mod tests {
     use pitwall_store::{ChatPromptRow, ChatTurnRow, MoveRow, MoveSide, ProjectRow};
 
     use super::common::archive_world::status;
+    use super::common::codex_world::notices;
     use super::common::engine_world::{EngineWorld, PATIENCE};
     use super::common::move_world::{
-        PERSONAL, Two, begin, carry, head_of, host_id, intents, move_folder, move_rows, ok, prepare, preview, settled,
+        PERSONAL, Two, begin, carry, head_of, host_id, in_finish, intents, move_folder, move_rows, ok, prepare, preview, refused, settled,
     };
     use super::common::{git, git_env, repo, tools, write};
     use super::*;
     use crate::engine::MOVE_IN;
     use crate::move_package::{MoveRows, MoveWorkspaceRow};
+    use pitwall_term::registry::Upper;
 
     // ------------------------------------------------------------ step 7
 
@@ -667,6 +753,19 @@ mod tests {
             "the branch pw-side on this host has commits that the moved workspace does not have"
         );
         assert_eq!(commit_in(&main, "refs/heads/pw-side"), Some(side), "never written over");
+
+        // A workspace made here after a failed step 7 took the name: its
+        // branch is an ancestor of the head, and checked out in its folder.
+        let other = top.join("other");
+        git(
+            &main,
+            &["worktree", "add", "-q", "-b", "pw-taken", other.to_str().expect("utf-8"), &first],
+        );
+        let error = move_branch(&tools, &main, &env, "pw-taken", &head, &move_id)
+            .await
+            .expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, CHECKED_OUT));
+        assert_eq!(commit_in(&main, "refs/heads/pw-taken"), Some(first), "never moved under a worktree");
     }
 
     // ------------------------------------------------------------ step 8
@@ -993,6 +1092,28 @@ mod tests {
         found
     }
 
+    /// Runs `move_in_finish` on `w` to the end of the work of `step`, where
+    /// it stops for ever, as a kill there (`Engine::crash_point`); then that
+    /// task is gone. The intent still names `step`.
+    async fn stop_after(w: &EngineWorld, step: u32, move_id: &str, workspace_id: &str) {
+        let engine = w.engine.clone();
+        engine.crash_at(&format!("move_in:{step}"));
+        let move_id = move_id.to_string();
+        let finish = tokio::spawn(async move { engine.move_in_finish(pb::MoveInFinish { move_id }).await });
+        tokio::time::timeout(PATIENCE, w.engine.crashed())
+            .await
+            .unwrap_or_else(|_| panic!("the finish never came to the end of step {step}"));
+        finish.abort();
+        assert!(finish.await.is_err_and(|error| error.is_cancelled()), "the task is gone");
+        w.engine.crash_at("no point");
+        let steps: Vec<u32> = intents(w)
+            .into_iter()
+            .filter(|(kind, subject, _)| kind == MOVE_IN && subject == workspace_id)
+            .map(|(_, _, step)| step)
+            .collect();
+        assert_eq!(steps, [step], "the intent holds the step that stopped");
+    }
+
     /// 7.8, 7.10: the engine is killed after the work of `step` and before
     /// the intent names the next step. At the next start the finish goes on
     /// by itself from `step`, which runs again: the workspace ends `READY`
@@ -1010,21 +1131,7 @@ mod tests {
         write(&from.join(".context/plan.md"), "the plan\n");
         let before = status(&from);
         let manifest = open_on_target(&two, &id, &["data"]).await;
-
-        let engine = two.target.engine.clone();
-        engine.crash_at(&format!("move_in:{step}"));
-        let move_id = manifest.move_id.clone();
-        let finish = tokio::spawn(async move { engine.move_in_finish(pb::MoveInFinish { move_id }).await });
-        tokio::time::timeout(PATIENCE, two.target.engine.crashed())
-            .await
-            .unwrap_or_else(|_| panic!("the finish never came to the end of step {step}"));
-        finish.abort();
-        let steps: Vec<u32> = intents(&two.target)
-            .into_iter()
-            .filter(|(kind, subject, _)| kind == MOVE_IN && *subject == id)
-            .map(|(_, _, step)| step)
-            .collect();
-        assert_eq!(steps, [step], "the intent holds the step that was killed");
+        stop_after(&two.target, step, &manifest.move_id, &id).await;
         two.target.restart(false).await;
 
         let there = settled(&two.target, &id, WorkspaceState::Ready).await;
@@ -1098,5 +1205,256 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn e809b_killed_after_step_13_goes_on() {
         killed_after(13).await;
+    }
+
+    // ---------------------------------------------- the lead's check (E809b)
+
+    /// 7.8 step 8: a row here with the number of a row of the package and
+    /// other content, which is not the row of step 6, is a damaged package:
+    /// its ref (step 4) and the row would name two commits. Nothing is
+    /// written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_step_8_refuses_another_checkpoint_here() {
+        let w = EngineWorld::new("exit 0").await;
+        let project = w.project("alpha", "").await;
+        let mut moved = finishing(&w, &w.row(&project.project_id), "lisbon");
+        let id = moved.workspace.workspace_id.clone();
+        let here = checkpoint(&id, 1, 'c', pb::CheckpointKind::TurnEnd);
+        w.store.lock().expect("lock").insert_checkpoint(&here).expect("a row here");
+        moved.rows.checkpoints = vec![package_row(&checkpoint(&id, 1, 'd', pb::CheckpointKind::TurnEnd))];
+        moved.rows.chats = vec![chat(&id, "a chat", "")];
+        let error = w.engine.step_rows(&mut moved).expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, DAMAGED));
+        let store = w.store.lock().expect("lock");
+        assert_eq!(store.checkpoint(&id, 1).expect("read"), Some(here));
+        assert_eq!(store.chat(&moved.rows.chats[0].chat_id).expect("read"), None, "nothing written");
+    }
+
+    /// 7.8 step 14: when the end of the move row fails, the row goes back to
+    /// `MOVING` with its move, so the finish goes on from step 14; never a
+    /// `READY` row with an open move.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_step_14_back_to_moving_when_the_move_row_fails() {
+        let w = EngineWorld::new("exit 0").await;
+        let project = w.project("alpha", "").await;
+        // The move has no row here: its end fails.
+        let mut moved = finishing(&w, &w.row(&project.project_id), "lisbon");
+        let id = moved.workspace.workspace_id.clone();
+        w.engine.step_end(&mut moved).await.expect_err("the end of the move row fails");
+        let now = stored(&w, &id);
+        assert_eq!(now.state, WorkspaceState::Moving as i32, "{now:?}");
+        assert_eq!(now.move_id, moved.row.move_id, "{now:?}");
+        assert!(
+            intents(&w).iter().any(|(kind, subject, _)| kind == MOVE_IN && *subject == id),
+            "the intent stays: a resend goes on from step 14"
+        );
+    }
+
+    /// 7.9, 10.2 (lead, check of E809b): a stop of step 14 between the row
+    /// `READY` and the end of the move row leaves the move open; a cancel of
+    /// it is refused and never removes `old-copy/` or `kept-shared/`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_cancel_refused_for_a_ready_workspace() {
+        let w = EngineWorld::new("exit 0").await;
+        let project = w.project("alpha", "").await;
+        let moved = finishing(&w, &w.row(&project.project_id), "lisbon");
+        let mut ready = moved.workspace.clone();
+        ready.state = WorkspaceState::Ready as i32;
+        ready.step = WorkspaceStep::Unspecified as i32;
+        ready.move_id.clear();
+        {
+            let store = w.store.lock().expect("lock");
+            store.update_workspace(&ready).expect("READY");
+            store.insert_move(&moved.row).expect("the move row, still open");
+            // The start closed the intent: the workspace is `READY`.
+            store.close_intent(&moved.intent_id, 6_000).expect("closed");
+        }
+        let folder = move_folder(&w, &moved.row.move_id);
+        write(&folder.join("kept-shared/data/shared.txt"), "kept\n");
+        write(&folder.join("old-copy/top.log"), "old\n");
+
+        let error = w.engine.move_cancel_in(&moved.row).await.expect_err("refused");
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (ErrorCode::FailedPrecondition, crate::move_out_end::FINISHED)
+        );
+        assert!(folder.join("kept-shared/data/shared.txt").exists() && folder.join("old-copy/top.log").exists());
+        let row = move_rows(&w)
+            .into_iter()
+            .find(|row| row.move_id == moved.row.move_id)
+            .expect("the move");
+        assert_eq!(row.state, MoveRowState::Open);
+    }
+
+    /// 7.8 step 11: a shared folder that a run chose for the main folder and
+    /// that other workspaces filled before the move into it (a stop in
+    /// between) goes to `kept-shared/` instead; an empty folder or nothing
+    /// there takes it.
+    #[test]
+    fn e809b_shared_chosen_then_filled_goes_aside() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let (unpacked, main, kept) = (top.join("unpacked"), top.join("main"), top.join("kept-shared"));
+        write(&unpacked.join(TO_MAIN).join("data/shared.txt"), "from the package\n");
+        write(&main.join("data/mine.txt"), "of another workspace\n");
+        write(&unpacked.join(TO_MAIN).join("logs/a.txt"), "a log of the package\n");
+        std::fs::create_dir_all(main.join("logs")).expect("an empty folder");
+        write(&unpacked.join(TO_MAIN).join("cache/c.txt"), "a cache of the package\n");
+        let entries = ["cache".to_string(), "data".to_string(), "logs".to_string()];
+        place_shared(&unpacked, &main, &kept, &entries).expect("placed");
+
+        let names = |folder: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(folder)
+                .expect("read")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&main.join("data")), ["mine.txt"], "the folder of the others is untouched");
+        assert_eq!(
+            std::fs::read_to_string(kept.join("data/shared.txt")).expect("kept aside"),
+            "from the package\n"
+        );
+        assert_eq!(names(&main.join("logs")), ["a.txt"]);
+        assert_eq!(names(&main.join("cache")), ["c.txt"]);
+        assert_eq!(names(&kept), ["data"]);
+    }
+
+    /// 7.8 step 10, CONTRACTS-6.md 7.5 step 1 (lead, check of E809b): the
+    /// checkout moves the branch to the `HEAD` of the checkpoint, so a
+    /// branch that holds commits that this `HEAD` does not is refused with
+    /// the text of a restore, and stays where it is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_step_10_refuses_a_branch_ahead_of_the_checkpoint() {
+        use prost::Message;
+        let two = Two::new().await;
+        let project = two.source.project("alpha", "").await;
+        let workspace = two.source.workspace(&project.project_id).await;
+        let id = workspace.workspace_id.clone();
+        write(&two.source.folder(&id).join("README.md"), "changed on the source\n");
+        let mut manifest = open_on_target(&two, &id, &[]).await;
+        stop_after(&two.target, 7, &manifest.move_id, &id).await;
+        // A package whose branch is past the `HEAD` of its checkpoint.
+        let main = two.target.main("alpha");
+        let tree = format!("{}^{{tree}}", manifest.head_commit);
+        let ahead = git(&main, &["commit-tree", &tree, "-p", &manifest.head_commit, "-m", "ahead"])
+            .trim()
+            .to_string();
+        let branch = format!("refs/heads/{}", manifest.branch);
+        git(&main, &["update-ref", &branch, &ahead]);
+        manifest.head_commit = ahead.clone();
+        two.target
+            .store
+            .lock()
+            .expect("lock")
+            .set_move_manifest(&manifest.move_id, &manifest.encode_to_vec())
+            .expect("the manifest");
+
+        let error = refused("the finish", in_finish(&two.target, &manifest.move_id).await);
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (ErrorCode::FailedPrecondition as i32, BRANCH_AHEAD)
+        );
+        assert_eq!(commit_in(&main, &branch), Some(ahead), "the branch stays");
+        let now = stored(&two.target, &id);
+        assert!(now.state == WorkspaceState::Moving as i32 && now.error.is_some(), "{now:?}");
+    }
+
+    /// 7.8 steps 12 and 13 run again after a stop at their end, by a start
+    /// (`restart`) or by a resend: the moved chat is a chat of the engine
+    /// once, with one notice of a new session in its journal (8.5), and the
+    /// workspace has one terminal, its Setup terminal.
+    async fn chat_and_setup_after(step: u32, restart: bool) {
+        let mut two = Two::new().await;
+        let project = two.source.project("alpha", r#"{"setupCommand": "echo set up"}"#).await;
+        let workspace = two.source.workspace(&project.project_id).await;
+        let id = workspace.workspace_id.clone();
+        // An OpenCode chat: its session does not travel (8.5).
+        let chat_id = new_id();
+        let row = ChatRow {
+            chat_id: chat_id.clone(),
+            workspace_id: id.clone(),
+            agent: "opencode".into(),
+            account: "a".into(),
+            title: "a chat".into(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: 1_000,
+            active_ms: 1_000,
+        };
+        two.source.store.lock().expect("lock").insert_chat(&row).expect("a chat");
+        let (source, target) = (
+            pitwall_core::Paths::new(two.source.top.join("root")),
+            pitwall_core::Paths::new(two.target.top.join("root")),
+        );
+        std::fs::create_dir_all(source.chat(&chat_id)).expect("its journal folder");
+        write(&target.settings_file(), r#"{"agent_paths": {"opencode": "/bin/sh"}}"#);
+        two.source.restart(true).await;
+        two.target.restart(true).await;
+        let manifest = open_on_target(&two, &id, &[]).await;
+        assert_eq!(manifest.chat_ids, std::slice::from_ref(&chat_id));
+
+        stop_after(&two.target, step, &manifest.move_id, &id).await;
+        let there = if restart {
+            two.target.restart(false).await;
+            settled(&two.target, &id, WorkspaceState::Ready).await
+        } else {
+            ok("move_in_finish again", in_finish(&two.target, &manifest.move_id).await)
+        };
+        let what = format!("after step {step}, restart {restart}");
+        assert_eq!(there.state, WorkspaceState::Ready as i32, "{what}");
+        let listed = two.target.registry.subscribe_host().snapshot.chats;
+        assert_eq!(listed.iter().filter(|chat| chat.chat_id == chat_id).count(), 1, "{what}");
+        let mut watched = Upper::watch_session(&two.target.engine, chat_id.clone(), None, false)
+            .await
+            .expect("a chat of the running engine");
+        let mut events = Vec::new();
+        while let Some(event) = watched.replay.recv().await {
+            events.push(event.expect("a stored event"));
+        }
+        let new_session = notices(&events)
+            .into_iter()
+            .filter(|notice| notice.text == crate::move_chats_in::NEW_SESSION)
+            .count();
+        assert_eq!(new_session, 1, "{what}: one notice");
+        let stored_chat = two
+            .target
+            .store
+            .lock()
+            .expect("lock")
+            .chat(&chat_id)
+            .expect("read")
+            .expect("the row");
+        assert_eq!(stored_chat.cuts, 0, "{what}");
+        assert!(!there.setup_terminal_id.is_empty(), "{what}");
+        assert_eq!(
+            two.target.registry.terminals_of(&id),
+            std::slice::from_ref(&there.setup_terminal_id),
+            "{what}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_chat_and_setup_after_a_kill_at_12() {
+        chat_and_setup_after(12, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_chat_and_setup_after_a_kill_at_13() {
+        chat_and_setup_after(13, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_chat_and_setup_resent_after_12() {
+        chat_and_setup_after(12, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809b_chat_and_setup_resent_after_13() {
+        chat_and_setup_after(13, false).await;
     }
 }
