@@ -71,24 +71,24 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // The window of a test is never the key window: nothing is "seen" yet.
     app.chat.windowIsKey = { false }
 
-    /// The dots that the rail showed for the workspace, in order.
+    /// The marks of the agent that the list showed for the workspace, in
+    /// order: "none" while it has no chat. Card A921: design 15's rail
+    /// (`ShellModel.rail`) went; the dock's list shows the agent's dot
+    /// (`ChatController.dot(ofWorkspace:onHost:)`, card A914).
     var dots: [String] = []
     var workspaceID = ""
+    var markHostID = ""
     app.onChange = {
-        guard let item = app.host.model.rail.flatMap(\.items).first(where: { $0.id == workspaceID }) else { return }
-        if dots.last != item.colorHex { dots.append(item.colorHex) }
-    }
-    func hex(_ color: NSColor) -> String {
-        guard let srgb = color.usingColorSpace(.sRGB) else { return "" }
-        return String(
-            format: "#%02x%02x%02x", Int((srgb.redComponent * 255).rounded()), Int((srgb.greenComponent * 255).rounded()),
-            Int((srgb.blueComponent * 255).rounded()))
+        guard !workspaceID.isEmpty else { return }
+        let mark = app.chat.chats(ofWorkspace: workspaceID, onHost: markHostID).isEmpty ? "none" : app.chat.dot(ofWorkspace: workspaceID, onHost: markHostID).label
+        if dots.last != mark { dots.append(mark) }
     }
 
     do {
         try await app.start()
         try await eventually("the host sent its organizations") { !app.work.sections.isEmpty }
         let hostID = try #require(app.host.model.hosts.first?.id)
+        markHostID = hostID
         _ = try await app.work.openProject(atPath: folder.path, onHost: hostID)
         // A project of a plain folder has one workspace: the folder itself.
         try await eventually("the workspace of the folder is ready") {
@@ -100,7 +100,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
         // No chat yet.
         #expect(!app.chat.showsChat && find(content, ChatShellID.pane) == nil)
-        #expect(dots == [RailBuilder.colorHex(.ready)], "without a chat the dot is the one of the status")
+        #expect(dots == ["none"], "without a chat the list shows no mark of an agent")
 
         // New Chat (cmd-N, the dock's "+"; design 15's "+" of its chat tabs) makes a chat, in a tab of its own.
         _ = await app.chat.newChat(inWorkspace: workspaceID, onHost: hostID)
@@ -111,7 +111,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         #expect(defaults.string(forKey: "pitwall.chat.selected.\(workspaceID)") == chatID)
         try await eventually("the stream of the chat started") { app.chat.model?.state.chat.chatID == chatID }
         #expect(isShown(content, ChatListID.empty))
-        #expect(dots.last == hex(Theme.Color.faint), "a chat that nobody wrote in is idle")
+        #expect(dots.last == AgentDot.idle.label, "a chat that nobody wrote in is idle")
         #expect(shownText(find(content, ChatShellID.pane)).contains("Runs on"))
 
         // The owner writes a prompt and sends it.
@@ -141,8 +141,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
         #expect(!isShown(content, ChatListID.empty))
         try Snapshotter.png(of: content, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-engine.png"))
 
-        // The dot of the rail: working, then unread, because the window is not key.
-        let working = hex(Theme.Color.amber), unread = hex(Theme.Color.blue), idle = hex(Theme.Color.faint)
+        // The mark of the list: working, then unread, because the window is not key.
+        let working = AgentDot.working.label, unread = AgentDot.unread.label, idle = AgentDot.idle.label
         try await eventually("the dot says unread") { dots.last == unread }
         let after = Array(dots.drop { $0 != working })
         #expect(after.first == working && after.last == unread, "the dots were \(dots)")

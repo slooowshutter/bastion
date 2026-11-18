@@ -28,8 +28,9 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
 @MainActor @Test func a16_theFixtureShowsTheWorkspacesInTheRail() throws {
     let window = try FixtureDock.work()
     let model = window.shown
-    #expect(model.rail.map(\.items.count) == [2, 3], "one group for each organization")
-    #expect(model.rail.flatMap(\.items).filter(\.selected).map(\.id) == [Fixture.workspaceID])
+    // Card A921: the list in place of design 15's rail (`ShellModel.rail`).
+    #expect(window.work.sections.map { $0.projects.flatMap(\.rows).count } == [2, 3], "the workspaces of each organization")
+    #expect(window.work.selectedWorkspaceID == Fixture.workspaceID)
     #expect(model.title == "caracas" && model.subtitle == "fitfight · marc/caracas · port 41010" && model.headerHostID == Fixture.workHostID)
     #expect(find(window.root, WorkShellID.panel) != nil && find(window.root, WorkShellID.sheet) == nil, "the list in its tab, no sheet")
     let png = try shot(window, "rail")

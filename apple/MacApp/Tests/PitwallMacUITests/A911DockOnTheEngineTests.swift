@@ -117,7 +117,7 @@ private final class DockRig {
         store = DockStore(directory: scratch.appendingPathComponent("dock"))
         style = StyleModel(defaults: styleDefaults)
         dock = DockAppHost(style: style, store: store)
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
         let config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
         app = AppModel(config: config, tokens: A911Tokens(), defaults: defaults, dock: dock)
         app.chat.windowIsKey = { true }
@@ -344,7 +344,7 @@ private final class DockRig {
         rig.style.select("graphite")
         rig.layout()
         try Snapshotter.png(of: rig.root, size: rig.root.bounds.size).write(to: shotsDir.appendingPathComponent("a911-chat.png"))
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
     } catch {
         await rig.stop()
         throw error

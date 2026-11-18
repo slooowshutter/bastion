@@ -211,10 +211,10 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     let rig = try Rig()
     try await rig.start()
 
-    // No workspace yet: the rail shows the machine, as in part 1.
+    // No workspace yet: the window names the machine (card A921: design
+    // 15's rail of machines went with `ShellModel.rail`).
     let hostID = try #require(rig.model.hosts.first?.id)
-    #expect(rig.model.rail.flatMap(\.items).map(\.id) == [hostID])
-    #expect(rig.model.title == "Pitwall")
+    #expect(rig.rows.isEmpty && rig.model.title == "Pitwall")
 
     // Add the project by its folder.
     let project = try await rig.addProject()
@@ -226,17 +226,16 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(!row.name.isEmpty && row.name != "New workspace" && row.branch == row.name && row.portBase > 0)
     #expect(rig.work.selectedWorkspaceID == row.id, "a new workspace is the selected one")
 
-    // The model's rail has it. Its dot (design 15's rail, gone with card
-    // A920: what its click called) lets go of it, a click in the list
-    // selects it again; the dock's list stays open in its tab.
-    #expect(rig.model.rail.flatMap(\.items).map(\.id) == [row.id])
+    // The list has it. Its dot (design 15's rail, gone with card A920:
+    // what its click called) lets go of it, a click in the list selects it
+    // again; the dock's list stays open in its tab.
+    #expect(rig.rows.map(\.id) == [row.id])
     rig.work.railClick(row.id)
     #expect(rig.work.selectedWorkspaceID == nil && rig.model.title == "Pitwall")
     #expect(rig.work.isListOpen && press(rig.root, WorkID.row(row.id)))
     #expect(rig.work.selectedWorkspaceID == row.id && rig.work.isListOpen)
     #expect(find(rig.root, WorkShellID.panel) != nil)
-    let item = try #require(rig.model.rail.flatMap(\.items).first)
-    #expect(item.selected && item.label == row.name && item.colorHex == RailBuilder.colorHex(.ready))
+    #expect(rig.rows.first?.status == .ready && rig.rows.first?.name == row.name)
 
     // The header names the workspace, its project, its branch and its port.
     #expect(rig.model.title == row.name)
@@ -404,7 +403,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await eventually("the sheet closed") { rig.work.sheet == nil }
     let row = try await rig.newWorkspace(in: project, ends: .failed)
     #expect(row.detail.hasPrefix("Linking shared folders"), "the row says \(row.detail)")
-    #expect(rig.model.rail.flatMap(\.items).first?.colorHex == RailBuilder.colorHex(.failed))
+    #expect(rig.rows.first?.status == .failed)
 
     // The workspace is selected: the bar says what failed (under the list
     // in the dock, card A910).
@@ -431,8 +430,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(rig.work.sheet == nil)
     try await eventually("the workspace is gone") { rig.rows.isEmpty }
     #expect(find(rig.root, WorkspaceBarID.text) == nil, "no workspace, no bar")
-    #expect(rig.model.title == "Pitwall")
-    #expect(rig.model.rail.flatMap(\.items).map(\.label) == ["This Mac"], "the rail shows the machine again")
+    #expect(rig.model.title == "Pitwall" && rig.model.hosts.map(\.name) == ["This Mac"], "the window names the machine again")
 
     // A command with no sheet tells its error as a notice: this workspace
     // does not exist any more.

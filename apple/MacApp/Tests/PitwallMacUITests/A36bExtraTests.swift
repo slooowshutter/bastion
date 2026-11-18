@@ -16,8 +16,9 @@ import Testing
     let view = LimitWaitView(model: model)
     view.frame.size = NSSize(width: width, height: 10)
     let oneLine = view.preferredHeight
-    // This text needs two lines at this width.
-    model.text = "Account a is at its limit. It resets at 3:40 PM."
+    // This text needs two lines at this width (card A921: longer, for the
+    // web's notice text of 13, which was design 15's 13.5).
+    model.text = "Account a is at its limit. It resets at 3:40 PM today."
     view.model = model
     let twoLines = view.preferredHeight
     #expect(twoLines - oneLine == Theme.Chat.noticeLineHeight, "\(oneLine) -> \(twoLines)")

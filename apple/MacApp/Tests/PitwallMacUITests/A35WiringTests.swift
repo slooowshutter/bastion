@@ -69,7 +69,7 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         }
         // The header: the counts of the diff and the pull request, in the title bar.
         #expect(text(reviewHeader(root), ChangesID.added) == "+32" && text(reviewHeader(root), ChangesID.removed) == "-4")
-        #expect(text(root, PullRequestBarID.chip) == "#412")
+        #expect(text(root, PullRequestBarID.chip) == "PR #412")
         #expect(find(root, ReviewID.header)?.superview === root, "the parts are in the title bar")
         // The count of the changed files on the tab of Changes.
         #expect(window.dock.changesCount == 3 && window.view.panel("changes")?.aside == "3")
@@ -90,9 +90,10 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
     let panel = try #require(window.dock.panelView("files"))
     let filter = try #require(find(root, FilesID.filter))
     #expect(nsWindow.makeFirstResponder(filter))
-    // A dot of the rail changes: the window shows the new model.
+    // The model changes (card A921: its subtitle; design 15's rail went):
+    // the window shows the new model.
     var model = window.shown
-    model.rail[0].items[1].pulses.toggle()
+    model.subtitle += " again"
     window.dock.model = model
     root.layoutSubtreeIfNeeded()
     #expect(window.dock.panelView("files") === panel && find(root, FilesID.filter) === filter, "the same views")
@@ -441,7 +442,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         pushes = await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }
         #expect(pushes.count == 2 && pushes[1].force)
         #expect(find(root, WorkShellID.sheet) == nil)
-        #expect(text(root, PullRequestBarID.chip) == "#7" && !isShown(root, PullRequestBarID.push), "the answer of the push shows at once")
+        #expect(text(root, PullRequestBarID.chip) == "PR #7" && !isShown(root, PullRequestBarID.push), "the answer of the push shows at once")
 
         // Any other refusal is no offer of force: it is said, with its text.
         await bench.host.sendGit(gitState(unpushed: 1), of: a35Workspace)
@@ -456,7 +457,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         await bench.host.sendGit(
             gitState(behind: 3, pullRequest: pullRequest(412, .draft, checks: [("ci / test", .failed, "https://ci.example/1"), ("lint", .passed, "http://plain.example/2")])),
             of: a35Workspace)
-        try await a35Until("the chip of the pull request") { text(root, PullRequestBarID.chip) == "#412" }
+        try await a35Until("the chip of the pull request") { text(root, PullRequestBarID.chip) == "PR #412" }
         #expect(close((find(root, PullRequestBarID.chip) as? NSButton)?.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.soft), "a draft is soft")
         #expect(text(root, BehindID.text) == "Behind origin/main by 3" && isShown(root, BehindID.rebase))
         #expect(!isShown(root, PullRequestBarID.push) && !isShown(root, PullRequestBarID.create))
@@ -529,7 +530,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         try await a35Until("the sheet closes") { !bench.review.hasSheet }
         creates = await bench.commands { if case .createPullRequest(let create) = $0 { create } else { nil } }
         #expect(creates.count == 2 && find(root, WorkShellID.sheet) == nil)
-        #expect(text(root, PullRequestBarID.chip) == "#9")
+        #expect(text(root, PullRequestBarID.chip) == "PR #9")
         #expect(text(root, ChecksID.empty) == "This pull request has no check.")
     }
 }
@@ -1114,11 +1115,10 @@ private func lost(_ path: String, _ why: PWLostWhy, bytes: UInt64 = 10) -> PWLos
     }) { bench in
         let root = bench.root
         let archive = bench.window.archive
-        // The archived workspaces are not in the rail and not in the list: they are a group of their own.
+        // The archived workspaces are not in the list: they are a group of their own.
         // Card A920: the dock's group (the end of its list, in the web's look,
         // `a919_`) sends what design 15's group under the list sent: its
         // buttons are the archive's actions here, and its rows the archive's.
-        #expect(!bench.window.shown.rail.flatMap(\.items).contains { $0.id == "ws-onboarding" })
         #expect(find(root, WorkID.row("ws-onboarding")) == nil)
         let archived = archive.rows(ofHost: Fixture.workHostID)
         #expect(archived.map(\.id) == ["ws-onboarding", "ws-push-tokens"], "the newest archive first")

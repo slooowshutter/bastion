@@ -5,7 +5,8 @@ import Testing
 @testable import PitwallMacUI
 
 // Tests of card A915: in the dock window, Changes, Files and Checks wear the
-// web's look (`Theme.Review.Web`, `v11-graphite-dock.tsx`); design 15's
+// web's look (`Theme.Review`, `v11-graphite-dock.tsx`; card A921 folded
+// `Review.Web` into it); design 15's
 // drawers, which drew byte for byte as before, went with its window (card
 // A920). The window is the fixture's
 // (`A905Scene`), never on the screen. A table there never runs its own loop
@@ -70,7 +71,7 @@ private func textColor(_ view: NSView?) -> NSColor? {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let dock = try A915Review(scene)
-    let look = Theme.Review.Web.self
+    let look = Theme.Review.self
     let graphite = StyleTokens.of("graphite")
     let changes = try dock.body(.changes, as: ChangesDrawerView.self)
     let png = try scene.png()
@@ -115,7 +116,7 @@ private func textColor(_ view: NSView?) -> NSColor? {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let dock = try A915Review(scene)
-    let look = Theme.Review.Web.self
+    let look = Theme.Review.self
     let work = StyleTokens.of("graphite").work.color()
     let changes = try dock.body(.changes, as: ChangesDrawerView.self)
     let rows = changes.model.diffRows
@@ -166,7 +167,7 @@ private func textColor(_ view: NSView?) -> NSColor? {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let dock = try A915Review(scene)
-    let look = Theme.Review.Web.self
+    let look = Theme.Review.self
     try dock.show(.files)
     let files = try dock.body(.files, as: FilesDrawerView.self)
     let folder = "web/lib/scoring"
@@ -221,7 +222,7 @@ private func textColor(_ view: NSView?) -> NSColor? {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let dock = try A915Review(scene)
-    let look = Theme.Review.Web.self
+    let look = Theme.Review.self
     try dock.show(.checks)
     let checks = try dock.body(.checks, as: ChecksDrawerView.self)
     let png = try scene.png()
@@ -256,7 +257,7 @@ private func textColor(_ view: NSView?) -> NSColor? {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let dock = try A915Review(scene)
-    let look = Theme.Review.Web.self
+    let look = Theme.Review.self
 
     // No workspace: the title alone, and its button under it.
     dock.review.selection = { nil }
@@ -313,7 +314,6 @@ func a915_picturesOfChangesFilesAndChecksInFront(_ theme: String) throws {
     let scene = try A905Scene(theme: theme)
     defer { scene.finish() }
     let dock = try A915Review(scene)
-    #expect(Theme.Review.Web.isOn)
     try scene.png().write(to: shotsDir.appendingPathComponent("a915-\(theme)-changes.png"))
     try dock.show(.files)
     #expect(try dock.body(.files, as: FilesDrawerView.self).window === scene.window)

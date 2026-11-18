@@ -227,7 +227,7 @@ private final class A917Rig {
         let config = AppConfig(
             enginePath: engine, toolPath: tool, hostsFile: place.engineRoot.appendingPathComponent("hosts.json"), localRoot: place.engineRoot)
         app = AppModel(config: config, tokens: A917Tokens(), defaults: defaults, dock: dock)
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
         app.chat.windowIsKey = { true }
         app.appIsActive = { true }
         // The review reads the lists again soon after a file changes on the host.
@@ -250,7 +250,7 @@ private final class A917Rig {
     /// app makes them. It must not wait.
     func inTheme<T>(_ body: () throws -> T) rethrows -> T {
         Theme.style = style.tokens
-        defer { Theme.style = nil }
+        defer { Theme.style = Theme.defaultStyle }
         return try body()
     }
 
@@ -858,7 +858,7 @@ struct A917RealEngineTests {
             settingsWindow.ignoresMouseEvents = true
             defer {
                 settingsWindow.orderOut(nil)
-                Theme.style = nil
+                Theme.style = Theme.defaultStyle
             }
             let target = try #require(item.target)
             let action = try #require(item.action)

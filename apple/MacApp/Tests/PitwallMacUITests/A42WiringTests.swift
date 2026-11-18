@@ -270,7 +270,9 @@ private func notice(_ text: String, action: String, subject: String = "", level:
     for id in [Fixture.chatIDs[0], codexID, openCodeID] {
         #expect(window.view.panel(DockChatHost.panelID(id)) != nil, "the tab of \(id)")
     }
-    #expect(text(root, ComposerID.agentName) == "Codex")
+    // Card A921: the web's row has no agent chip; the composer knows the
+    // agent, which heads the model's menu.
+    #expect((find(root, ComposerID.box)?.superview as? ComposerView)?.model.agentName == "Codex")
     #expect(shownText(find(root, ComposerID.model)).contains("GPT-5.6-Sol"), "the name from the list of the engine")
     #expect(shownText(find(root, ComposerID.effort)).contains("High"))
     #expect(isShown(root, ChatBlockID.choice("0:2", "denyAndStop")) && text(root, ChatBlockID.choice("0:2", "denyAndStop")) == "Deny and stop")
@@ -282,20 +284,20 @@ private func notice(_ text: String, action: String, subject: String = "", level:
     window.chat.send(ChatTabsAction.select(openCodeID))
     root.layoutSubtreeIfNeeded()
     #expect(window.chat.shown?.chatID == openCodeID)
-    #expect(text(root, ComposerID.agentName) == "OpenCode")
+    #expect((find(root, ComposerID.box)?.superview as? ComposerView)?.model.agentName == "OpenCode")
     for choice in ["once", "always", "reject"] {
         #expect(isShown(root, ChatBlockID.choice("0:0", choice)), "the choice \(choice)")
     }
     #expect(text(root, ChatBlockID.denyNote("0:0")) == "This agent ends its turn after a deny.")
-    #expect(shownText(find(root, ComposerID.account)).contains("Own login"), "no account capability: a label")
+    #expect(find(root, ComposerID.account) == nil || !isShown(root, ComposerID.account), "no account capability: no account control (the web's row)")
     let openCode = try shoot(root, size: size, as: "a42-opencode.png")
     #expect(inkShare(of: openCode, background: Theme.Color.bg) > 0.02)
 
-    // The plain sample is as before, with the chip of its agent.
+    // The plain sample is as before, with its agent.
     let plain = try FixtureDock.chat()
     #expect(plain.chat.shown?.chatID == Fixture.chatIDs[0])
     #expect(plain.view.panel(DockChatHost.panelID(codexID)) == nil && plain.view.panel(DockChatHost.panelID(openCodeID)) == nil)
-    #expect(text(plain.root, ComposerID.agentName) == "Claude Code")
+    #expect((find(plain.root, ComposerID.box)?.superview as? ComposerView)?.model.agentName == "Claude Code")
     try shoot(plain.root, size: size, as: "a42-fixture.png")
 }
 
@@ -788,6 +790,9 @@ private func notice(_ text: String, action: String, subject: String = "", level:
 
         // A checkpoint that is gone: "Choose another checkpoint" takes the
         // owner to the message whose "Restore to here" restores the one before.
+        // Card A921: the window at its lowest height, so the web's chat (its
+        // text at 13.5 in a column of 1024) is taller than its list.
+        try #require(bench.root.window).setContentSize(NSSize(width: Theme.Metric.referenceSize.width, height: Theme.Metric.windowMinHeight))
         bench.select(Fixture.chatIDs[0])
         let points = chatRows(ChatSamples.reference()).compactMap { row -> (id: String, n: UInt32)? in
             guard case .user(let user) = row, let n = user.restorePoint else { return nil }
@@ -820,8 +825,8 @@ private func notice(_ text: String, action: String, subject: String = "", level:
 @MainActor
 private func rowControls(_ composer: NSView) -> [(id: String, frame: NSRect)] {
     let ids = [
-        ComposerID.agent, ComposerID.model, ComposerID.effort, ComposerID.account, ComposerID.attach, ComposerID.send, ComposerID.stop,
-        ComposerID.dictate, ComposerID.host, ComposerID.hostDot,
+        ComposerID.model, ComposerID.effort, ComposerID.account, ComposerID.attach, ComposerID.send, ComposerID.stop,
+        ComposerID.dictate, ComposerID.host,
     ]
     return ids.compactMap { id in
         guard let view = find(composer, id), !view.isHidden, view.superview != nil else { return nil }
@@ -870,16 +875,17 @@ private func isWhole(_ root: NSView?) -> Bool {
         // The model pill is at most its width, its name cut and whole in its tooltip.
         let model = try #require(find(composer, ComposerID.model))
         #expect(model.frame.width <= Theme.Chat.modelPillMaxWidth && model.toolTip == name)
-        // The chip of the account, the paperclip and "Runs on Home Mac" are whole.
-        #expect(isWhole(find(composer, ComposerID.account)) && isShown(composer, ComposerID.attach))
+        // The paperclip and "Runs on Home Mac" are whole (no account control: the web's row).
+        #expect(isShown(composer, ComposerID.attach))
         #expect(isShown(composer, ComposerID.host) && !isCut(composer, ComposerID.host), "the row of the window has room for it")
         let box = topFrame(try #require(find(composer, ComposerID.box)), in: composer)
         #expect(rowControls(composer).allSatisfy { box.contains($0.frame) }, "every control is inside the box")
         try shoot(root, size: size, as: shot)
     }
 
-    // A narrower composer: "Runs on <host>" goes first and its dot stays,
-    // then the model pill gets narrower. Nothing overlaps.
+    // A narrower composer: "Runs on <host>" goes first, then (card A921, the
+    // web's row of A912) dictate, attach and the effort; then the model pill
+    // gets narrower. Nothing overlaps.
     var model = ComposerModel()
     model.agentName = "OpenCode"
     model.capabilities = AgentSamples.openCodeChat.capabilities
@@ -888,11 +894,10 @@ private func isWhole(_ root: NSView?) -> Bool {
     model.hostName = "Home Mac"
     model.hostColorHex = "#4ade80"
     var modelWidths: [CGFloat] = []
-    for width in [Theme.Chat.composerMaxWidth + 2 * Theme.Chat.composerSidePadding, 600, 520] {
+    for width in [Theme.Chat.composerMaxWidth + 2 * Theme.Chat.composerSidePadding, 440, 250] {
         let composer = ComposerView(model: model)
         _ = host(composer, size: NSSize(width: width, height: composer.preferredHeight))
         #expect(overlaps(composer).isEmpty, "\(width): \(overlaps(composer))")
-        #expect(isShown(composer, ComposerID.hostDot) && isWhole(find(composer, ComposerID.account)))
         let runsOn = isShown(composer, ComposerID.host)
         #expect(runsOn == (width > 600), "\(width): the text goes before the row is cut further")
         if runsOn { #expect(!isCut(composer, ComposerID.host)) }

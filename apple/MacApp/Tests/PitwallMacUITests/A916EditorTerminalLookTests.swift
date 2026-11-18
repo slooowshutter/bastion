@@ -5,9 +5,10 @@ import Testing
 @testable import PitwallMacUI
 
 // Tests of card A916: in the dock window, a file's tab, the terminals and
-// the right side of the title bar wear the web's look (`Theme.Code.Web`,
-// `Theme.Review.Web`, `v11-graphite-dock.tsx`); design 15's window, which
-// drew byte for byte as before, went with card A920. The window is the
+// the right side of the title bar wear the web's look (`Theme.Code`,
+// `Theme.Review`, `v11-graphite-dock.tsx`; card A921 folded the tables
+// `Code.Web` and `Review.Web` into them); design 15's window went with card
+// A920. The window is the
 // fixture's (`A905Scene`), never on the screen; a click on a button is its
 // `performClick`.
 
@@ -42,7 +43,7 @@ private func colorOf(_ text: String, in field: NSTextField) -> NSColor? {
 func a916_aFileTabShowsThePathLineAndTheCodeAtTheWebsSize(_ theme: String) throws {
     let scene = try A905Scene(theme: theme)
     defer { scene.finish() }
-    let look = Theme.Code.Web.self
+    let look = Theme.Code.self
     let tokens = StyleTokens.of(theme)
     let editor = try openScoreFight(scene)
     #expect(editor.window === scene.window)
@@ -92,7 +93,7 @@ func a916_aFileTabShowsThePathLineAndTheCodeAtTheWebsSize(_ theme: String) throw
 @MainActor @Test func a916_afterClayTheEditorIsOnClaysWorkAndSaveShowsOnlyWithSomethingToSave() throws {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
-    let look = Theme.Code.Web.self
+    let look = Theme.Code.self
     let editor = try openScoreFight(scene)
     let code = try #require(find(editor, EditorID.code))
     let point = CGPoint(x: editor.bounds.midX, y: editor.bounds.height - 4)
@@ -129,13 +130,14 @@ func a916_aFileTabShowsThePathLineAndTheCodeAtTheWebsSize(_ theme: String) throw
 @MainActor @Test func a916_aTerminalTabsSurfaceHasTheWebsPaddingAndRows() throws {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
-    let look = Theme.Code.Web.self
+    let look = Theme.Code.self
     let tab = try #require(scene.dock.panel("term:t-tests")?.view as? DockTerminalView)
     let surface = tab.surface
     #expect(surface.window === scene.window)
-    // The web's `pb-4` and no room above the text; the sides keep 16 (see `Theme.Metric`).
-    #expect(Theme.Metric.terminalPaddingTop == look.terminalPaddingTop)
-    #expect(surface.frame == CGRect(x: 16, y: 0, width: tab.bounds.width - 32, height: tab.bounds.height - 16))
+    // The web's `px-5 pb-4` and no room above the text (card A921: the
+    // sides take the web's 20, they kept design 15's 16).
+    #expect(Theme.Metric.terminalPaddingTop == 0 && Theme.Metric.terminalPaddingX == 20)
+    #expect(surface.frame == CGRect(x: 20, y: 0, width: tab.bounds.width - 40, height: tab.bounds.height - 16))
     // Rows of 20: as many as fit, the sample's last line on the last.
     #expect(surface.rows == Int(surface.frame.height / look.terminalLineHeight))
     #expect(trimmed(surface.screenLines()).last == "standings-tie-break git:(bern/standings-tie-break)")
@@ -164,7 +166,7 @@ private func ink(_ png: Data, rows: Range<CGFloat>, width: CGFloat) throws -> Do
 }
 
 @MainActor @Test func a916_theTopOfATerminalDissolvesOnlyWhileLinesAreAboveTheScreen() throws {
-    let look = Theme.Code.Web.self
+    let look = Theme.Code.self
     let ground = NSColor(srgbHex: 0x1a1a19)
     func picture(lines: Int) throws -> (png: Data, surface: SwiftTermSurface) {
         let size = NSSize(width: 360, height: 6 * look.terminalLineHeight + 10)
@@ -205,7 +207,7 @@ private func ink(_ png: Data, rows: Range<CGFloat>, width: CGFloat) throws -> Do
 @MainActor @Test func a916_theTitleBarShowsTheSamplesPRAsAQuietChipAndCreatePRWithoutOne() throws {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
-    let look = Theme.Review.Web.self
+    let look = Theme.Review.self
     let graphite = StyleTokens.of("graphite")
     let review = try #require(scene.controller.review)
     let parts = try #require(find(scene.root, ReviewID.header))

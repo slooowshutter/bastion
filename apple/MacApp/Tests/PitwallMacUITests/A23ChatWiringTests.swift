@@ -232,13 +232,6 @@ private func terminalSurface(in view: NSView?) -> SwiftTermSurface? {
     return (view as? SwiftTermSurface) ?? view.subviews.lazy.compactMap(terminalSurface(in:)).first
 }
 
-private func hex(_ color: NSColor) -> String {
-    guard let srgb = color.usingColorSpace(.sRGB) else { return "" }
-    return String(
-        format: "#%02x%02x%02x", Int((srgb.redComponent * 255).rounded()), Int((srgb.greenComponent * 255).rounded()),
-        Int((srgb.blueComponent * 255).rounded()))
-}
-
 // MARK: - The window of the fixture
 
 @MainActor @Test func a23_theFixtureWindowHasTheChatTheComposerAndThreeTabs() throws {
@@ -262,9 +255,9 @@ private func hex(_ color: NSColor) -> String {
     #expect(list.minY == holder.minY && list.maxY <= box.minY, "the list ends above the composer")
     #expect(isShown(root, ChatBlockID.allow("req-1")), "the end of the chat is on the screen: the approval card")
 
-    // The composer of the design.
+    // The composer of the design (card A921: the web's placeholder).
     let words = shownText(find(root, ChatShellID.pane))
-    for word in ["Opus 5.5", "Extra high", "Runs on Home Mac", "Ask for a change, @ for files, / for skills"] {
+    for word in ["Opus 5.5", "Extra high", "Runs on Home Mac", "Ask for a change"] {
         #expect(words.contains(word), "the composer shows \(word)")
     }
 
@@ -278,19 +271,21 @@ private func hex(_ color: NSColor) -> String {
     #expect(window.shown.title == "Standings tie-break" && window.shown.subtitle == "bern/standings-tie-break")
     #expect(window.root.title == "Standings tie-break" && window.root.branch == "bern/standings-tie-break")
 
-    // The rail: the dots of the reference picture, in three groups.
-    let C = Theme.Color.self
-    let rail = window.shown.rail
-    #expect(
-        rail.map { $0.items.map(\.colorHex) } == [
-            [C.orange, C.amber, C.blue, C.amber, C.faint, C.del].map(hex), [C.faint, C.blue].map(hex), [C.faint, C.faint, C.faint].map(hex),
-        ])
-    #expect(rail.flatMap(\.items).filter(\.pulses).map(\.id) == ["ws-ide-rebuild", "ws-strava"], "a working agent pulses")
-    #expect(rail[0].items[0].selected && rail[0].items[0].label == "Standings tie-break, needs you")
+    // The marks of the agents in the list, as the reference picture has
+    // them, in three groups (card A921: design 15's rail went; the dock's
+    // list shows the same states, card A914).
+    let workList = try #require((find(window.root, WorkShellID.panel) as? WorkPanelView)?.list)
+    let marks: [[AgentDot?]] = window.work.sections.map { section in section.projects.flatMap(\.rows).map { workList.agentDots[$0.id] } }
+    let reference: [[AgentDot?]] = [[.needsYou, .working, .unread, .working, .idle, .error], [.idle, .unread], [.idle, .idle, .idle]]
+    #expect(marks == reference, "\(marks)")
+    #expect(workList.agentDots.filter { $0.value == .working }.keys.sorted() == ["ws-ide-rebuild", "ws-strava"], "the agents at work")
+    let first = try #require(window.work.sections.first?.projects.first?.rows.first)
+    #expect(window.work.selectedWorkspaceID == first.id && first.name == "Standings tie-break" && workList.agentDots[first.id] == AgentDot.needsYou)
 
     // The terminals are not with the chats.
     #expect(window.view.model.group(holding: "term:t-tests")?.id != group.id)
-    #expect(strays(pane).isEmpty, "\(strays(pane))")
+    // The web's head of a tool group reaches `toolHeadInset` out of the column (A912).
+    #expect(strays(pane).filter { !$0.hasPrefix("chat.toolsToggle.") }.isEmpty, "\(strays(pane))")
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.02)
 }
 
@@ -334,9 +329,11 @@ private func hex(_ color: NSColor) -> String {
     #expect(groups[middle].tabs.allSatisfy(terminals.contains))
     #expect(middle > (groups.firstIndex { $0.tabs.contains(DockWorkShell.panelID) } ?? .max) && middle < (groups.firstIndex { $0.tabs.contains("changes") } ?? -1))
     #expect(find(window.root, ChatShellID.pane) == nil && !window.chat.showsChat)
-    #expect(window.shown.subtitle == "fitfight · marc/caracas · port 41010" && window.shown.subtitleSymbol == nil)
-    // Without a chat the dot of a workspace is the one of its status.
-    #expect(window.shown.rail.flatMap(\.items).first { $0.id == "w-caracas" }?.colorHex == RailBuilder.colorHex(.ready))
+    #expect(window.shown.subtitle == "fitfight · marc/caracas · port 41010")
+    // Without a chat a workspace has no mark of an agent in the list (card
+    // A921: the list's in place of design 15's rail).
+    let list = try #require((find(window.root, WorkShellID.panel) as? WorkPanelView)?.list)
+    #expect(list.agentDots["w-caracas"] == nil)
 }
 
 // MARK: - The tabs

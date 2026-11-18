@@ -124,6 +124,9 @@ private final class A919Link {
 @MainActor @Test func a919_renameInTheMenuOfAChatTabEditsItsTitleInPlaceReturnSendsItAndEscapeKeepsTheOldOne() async throws {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
+    // The dock's colors stay out of the other tests while this one waits
+    // (card A921: before the first wait, the link's start, too).
+    Theme.style = Theme.defaultStyle
     let link = try await A919Link { command in
         guard case .updateChat(let update)? = command.body else { return nil }
         var chat = PWChat()
@@ -133,8 +136,6 @@ private final class A919Link {
     }
     let chat = try #require(scene.controller.chat)
     chat.connection = { _ in link.connection }
-    // The dock's colors stay out of the other tests while this one waits.
-    Theme.style = nil
     do {
         let group = try #require(scene.dock.groupView(try scene.groupID(holding: reviewChat)))
         // Only a chat's tab has a menu, and it says "Rename…".
@@ -167,7 +168,7 @@ private final class A919Link {
         Theme.style = scene.style.tokens
         try FileManager.default.createDirectory(at: a919Shots, withIntermediateDirectories: true)
         try scene.png().write(to: a919Shots.appendingPathComponent("a919-rename-field-graphite.png"))
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
 
         // Return: the field goes, and the controller sends the new title to the host.
         #expect(type(scene.root, DockRenameField.id + ".text", "Review, second pass"))
@@ -474,7 +475,7 @@ private final class A919Rig {
         (app, controller) = AppWindow.open(style: style, layouts: root.appendingPathComponent("dock")) { dock in
             AppModel(config: config, tokens: A919Tokens(), defaults: defaults, dock: dock)
         }
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
         app.chat.windowIsKey = { true }
         app.appIsActive = { true }
     }
@@ -490,7 +491,7 @@ private final class A919Rig {
     /// the time. It must not wait.
     func inTheme<T>(_ body: () throws -> T) rethrows -> T {
         Theme.style = style.tokens
-        defer { Theme.style = nil }
+        defer { Theme.style = Theme.defaultStyle }
         return try body()
     }
 

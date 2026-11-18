@@ -179,7 +179,9 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
 
         // The Checks drawer of a branch with no GitHub origin: no pull request, and it says so.
         dock.bringTabForward("checks")
-        #expect(text(content, ReviewID.hintText)?.contains("the origin of this project is not there") == true)
+        // Card A921: the web's `Quiet` says the first sentence as its title and the rest under it.
+        let hint = [text(content, ReviewID.hintText), text(content, DrawerHintView.detailID)].compactMap { $0 }.joined(separator: " ")
+        #expect(hint.lowercased().contains("the origin of this project is not there"), "\(hint)")
         #expect(text(content, ReviewID.hintButton) == "Show changes" && isOn(content, ReviewID.hintButton))
         #expect(find(content, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
 
@@ -236,7 +238,7 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
             !app.archive.hasSheet && app.archive.rows(ofHost: hostID).contains { $0.id == workspaceID && $0.state == .archived }
         }
         #expect(!FileManager.default.fileExists(atPath: folder.path), "the worktree is gone")
-        #expect(app.work.selected == nil && !app.host.model.rail.flatMap(\.items).contains { $0.id == workspaceID })
+        #expect(app.work.selected == nil && !app.work.sections.flatMap(\.projects).flatMap(\.rows).contains { $0.id == workspaceID })
         // The group "Archived" of the list has it (the end of the dock's list, in its look); "Restore" brings the work back.
         try inDockLook {
             let panel = try #require(dock.workShell.view.list as? WorkPanelView)

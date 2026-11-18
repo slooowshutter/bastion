@@ -204,7 +204,7 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     #expect(surface.window === scene.window)
     #expect(scene.dock.panel(terminalPanel("t-tests"))?.title == "tests")
     #expect(scene.dock.panel(terminalPanel("t-tests"))?.aside == "Home Mac")
-    // Sized to its tab, inside design 15's room around a terminal.
+    // Sized to its tab, inside the web's room around a terminal (card A921).
     let room = CGRect(
         x: Theme.Metric.terminalPaddingX, y: Theme.Metric.terminalPaddingTop, width: tests.bounds.width - 2 * Theme.Metric.terminalPaddingX,
         height: tests.bounds.height - Theme.Metric.terminalPaddingTop - Theme.Metric.terminalPaddingBottom)
@@ -233,7 +233,10 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     #expect(zsh.window === scene.window)
     let zshScreen = trimmed(zsh.screenLines())
     #expect(zshScreen.last == sampleLines("t-zsh").last)
-    #expect(zshScreen.joined().components(separatedBy: "git status --short").count == 2, "fed once")
+    // Card A921: on the web's rows of 20 the first line can be above the
+    // screen: the screen and what is above it hold the command once.
+    zsh.selectAll()
+    #expect((zsh.selectedText() ?? "").components(separatedBy: "git status --short").count == 2, "fed once")
 
     // And back: the same surface with the same screen.
     try pointer.drag(from: scene.tab(terminalPanel("t-tests")), to: scene.tab(terminalPanel("t-zsh")), in: scene.dock)
@@ -270,9 +273,12 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     // The lines wrap at the new width. The line of the cursor is the
     // program's to draw again (a shell does after a resize; the sample has
     // no program): SwiftTerm cuts it at the new width.
+    // Card A921: where it wraps follows the columns (the web's sides of 20
+    // leave 41 here, design 15's 16 left 42).
     let screen = trimmed(surface.screenLines())
-    #expect(screen.contains("  ✔ synced today uses the member time zone"))
-    #expect(screen.contains(" (1.92ms)"))
+    let synced = "  ✔ synced today uses the member time zone (1.92ms)"
+    #expect(screen.contains(String(synced.prefix(surface.cols))))
+    #expect(screen.contains(String(synced.dropFirst(surface.cols))))
     let last = try #require(sampleLines("t-tests").last)
     #expect(last.count > surface.cols)
     #expect(screen.last == String(last.prefix(surface.cols)))

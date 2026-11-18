@@ -40,29 +40,32 @@ private struct DockChat {
 private let tieRule = Fixture.chatIDs[0]
 private let review = Fixture.chatIDs[1]
 
-@MainActor @Test func a907_withNoStyleEveryColorIsDesign15s() {
-    Theme.style = nil
-    #expect(Theme.Color.bg == NSColor(srgbHex: 0x000000))
-    #expect(Theme.Color.surface == NSColor(srgbHex: 0x0b0b0c))
-    #expect(Theme.Color.raised == NSColor(srgbHex: 0x131314))
-    #expect(Theme.Color.hover == NSColor(srgbHex: 0x19191b))
-    #expect(Theme.Color.line == NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08))
-    #expect(Theme.Color.lineStrong == NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14))
-    #expect(Theme.Color.hoverWash == NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.06))
-    #expect(Theme.Color.text == NSColor(srgbHex: 0xf4f4f5))
-    #expect(Theme.Color.body == NSColor(srgbHex: 0xd0d0d4))
-    #expect(Theme.Color.soft == NSColor(srgbHex: 0xa0a0a6))
-    #expect(Theme.Color.mute == NSColor(srgbHex: 0x6c6c73))
-    #expect(Theme.Color.faint == NSColor(srgbHex: 0x3f3f45))
+/// Card A921: with no style model the colors are those of the default
+/// theme (the first of `Themes.all`); the states' colors are the same in
+/// every theme. (Before: "with no style every color is design 15's".)
+@MainActor @Test func a907_withTheDefaultThemeEveryColorComesFromItsTokens() {
+    Theme.style = Theme.defaultStyle
+    let tokens = StyleTokens.of(Themes.all[0].id)
+    #expect(Theme.defaultStyle == tokens)
+    #expect(Theme.Color.bg == tokens.work.color())
+    #expect(Theme.Color.surface == tokens.frame.color())
+    #expect(Theme.Color.raised == tokens.raised.color())
+    #expect(Theme.Color.hover == tokens.text.color(tokens.pressAlpha))
+    #expect(Theme.Color.line == tokens.lineColor)
+    #expect(Theme.Color.lineStrong == tokens.text.color(0.14))
+    #expect(Theme.Color.hoverWash == tokens.text.color(tokens.tintAlpha))
+    #expect(Theme.Color.text == tokens.text.color())
+    #expect(Theme.Color.soft == tokens.soft.color())
+    #expect(Theme.Color.mute == tokens.faint.color())
+    #expect(Theme.Color.blue == tokens.accent.color())
     #expect(Theme.Color.add == NSColor(srgbHex: 0x74d39a))
     #expect(Theme.Color.del == NSColor(srgbHex: 0xf0766b))
     #expect(Theme.Color.amber == NSColor(srgbHex: 0xf0b545))
     #expect(Theme.Color.orange == NSColor(srgbHex: 0xf5894d))
-    #expect(Theme.Color.blue == NSColor(srgbHex: 0x6ea8ff))
 }
 
 @MainActor @Test func a907_withGraphitesTokensTheChatTakesItsColorsFromTheTable() {
-    defer { Theme.style = nil }
+    defer { Theme.style = Theme.defaultStyle }
     let graphite = StyleTokens.of("graphite")
     Theme.style = graphite
     #expect(Theme.Color.bg == graphite.work.color())
@@ -73,8 +76,8 @@ private let review = Fixture.chatIDs[1]
     #expect(Theme.Color.body == RGB.mix(graphite.text, graphite.soft, 0.6).color())
     // Made once for the style: a read makes no new color.
     #expect(Theme.Color.bg === Theme.Color.bg)
-    Theme.style = nil
-    #expect(Theme.Color.bg == NSColor(srgbHex: 0x000000))
+    Theme.style = Theme.defaultStyle
+    #expect(Theme.Color.bg == Theme.defaultStyle.work.color())
 }
 
 @MainActor @Test func a907_theFrontChatTabHoldsThePaneAndAClickOnAnotherTabMovesIt() throws {
@@ -195,14 +198,15 @@ private let review = Fixture.chatIDs[1]
     #expect(find(scene.root, WorkShellID.sheet) == nil)
 }
 
-@MainActor @Test func a907_theDockWindowGivesItsStyleBackWhenItGoes() throws {
+@MainActor @Test func a907_theDockWindowPutsItsThemeInFrontAndTheSceneGivesTheDefaultBack() throws {
     do {
         let scene = try A905Scene(theme: "clay")
         defer { scene.finish() }
         #expect(Theme.style == StyleTokens.of("clay"))
         #expect(Theme.Color.bg == StyleTokens.of("clay").work.color())
     }
-    // Design 15's window and every test after a dock window see today's colors.
-    #expect(Theme.style == nil)
-    #expect(Theme.Color.bg == NSColor(srgbHex: 0x000000))
+    // Card A921: one set of values. Every test after a dock window in
+    // another theme sees the default theme's colors.
+    #expect(Theme.style == Theme.defaultStyle)
+    #expect(Theme.Color.bg == Theme.defaultStyle.work.color())
 }

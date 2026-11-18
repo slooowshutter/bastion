@@ -80,9 +80,6 @@ private func liveChat(_ id: String, title: String, created: UInt64, parent: Stri
         seen.actions == [
             .decide(requestID: "hub-1", option: .allowAlways), .decide(requestID: "hub-1", option: .allowOnce), .decide(requestID: "hub-1", option: .deny),
         ])
-    // The hint of the keys stays on the first card.
-    #expect(find(view, ChatBlockID.hint) != nil)
-
     // Only the options of the request.
     let two = make(approvalRow(question(options: [.allowOnce, .deny])), seen: seen)
     #expect(!isShown(two, NestedRunID.always("hub-1")))

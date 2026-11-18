@@ -13,9 +13,9 @@ import Testing
 // dock as its window, as the tests `a911_` and `a917_` do.
 //
 // The dock window sets `Theme.style`, a global that other tests of this
-// package read on the main actor while these wait. So both put design 15's
-// colors back once the window is made, as `a911_` does: the behavior is
-// what these tests check, not the look.
+// package read on the main actor while these wait. Card A921: both put the
+// default theme (the first of `Themes.all`) back once the window is made,
+// with no wait in between, so no test reads another test's theme.
 
 /// The defaults of the theme of `dockHost()`'s windows: nothing is saved there.
 private let dockStyleSuite = "pitwall.test.a920.dock"
@@ -27,17 +27,16 @@ func dockHost() -> DockAppHost {
     keepTheMainLoop()
     let style = StyleModel(defaults: UserDefaults(suiteName: dockStyleSuite) ?? .standard)
     let dock = DockAppHost(style: style, store: nil)
-    Theme.style = nil
+    Theme.style = Theme.defaultStyle
     return dock
 }
 
-/// `body` with the theme of `dockHost()`'s windows in `Theme.style`, as the
-/// app has it all the time: what only the dock's look draws (the archived
-/// group at the end of the list, card A919). It must not wait.
+/// `body` with the theme of `dockHost()`'s windows in `Theme.style`: the
+/// default theme, as the app has it with nothing saved. It must not wait.
 @MainActor
 func inDockLook<T>(_ body: () throws -> T) rethrows -> T {
     Theme.style = StyleModel(defaults: UserDefaults(suiteName: dockStyleSuite) ?? .standard).tokens
-    defer { Theme.style = nil }
+    defer { Theme.style = Theme.defaultStyle }
     return try body()
 }
 
@@ -150,7 +149,7 @@ final class FixtureDock {
         let suite = "pitwall.test.a920.fixture"
         style = StyleModel(defaults: UserDefaults(suiteName: suite) ?? .standard)
         dock = DockAppHost(style: style, store: nil)
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
         work = WorkController(shell: dock)
         chat = ChatController(shell: dock, defaults: defaults)
         review = ReviewController(shell: dock)
@@ -331,7 +330,7 @@ final class FixtureDock {
         }
         chat.follow()
         review.follow()
-        let decorated = review.decorate(chat.decorate(work.decorate(model), railHostID: work.currentHostID))
+        let decorated = chat.decorate(work.decorate(model))
         if dock.model != decorated {
             dock.model = decorated
         }

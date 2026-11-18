@@ -4,10 +4,9 @@ import Testing
 
 @testable import PitwallMacUI
 
-// Tests of card A912: in the dock window the chat wears the look of the
-// web's Graphite Dock chat (testing-ui/app/variants/v11-graphite-dock.tsx);
-// with no style, design 15's values are as they were (its window, and so
-// its picture, went with card A920). Pictures go to `shotsDir`, for the lead.
+// Tests of card A912: the chat wears the look of the web's Graphite Dock
+// chat (testing-ui/app/variants/v11-graphite-dock.tsx). Card A921: it is the
+// one look, in every theme. Pictures go to `shotsDir`, for the lead.
 
 /// The text view whose text starts with `prefix`, under `root`.
 @MainActor
@@ -34,138 +33,10 @@ private func dockComposer() -> ComposerView {
     return ComposerView(model: model)
 }
 
-@MainActor @Test func a912_withNoStyleEveryValueOfTheChatIsDesign15s() {
-    Theme.style = nil
-    #expect(!Theme.Chat.webLook)
-    // The values that follow the style, as design 15 wrote them before this card.
-    let lengths: [(String, CGFloat, CGFloat)] = [
-        ("columnWidth", Theme.Chat.columnWidth, 680),
-        ("sidePadding", Theme.Chat.sidePadding, 16),
-        ("topPadding", Theme.Chat.topPadding, 40),
-        ("bottomPadding", Theme.Chat.bottomPadding, 48),
-        ("gapMessage", Theme.Chat.gapMessage, 36),
-        ("gapBlock", Theme.Chat.gapBlock, 16),
-        ("gapParagraph", Theme.Chat.gapParagraph, 12),
-        ("gapListItem", Theme.Chat.gapListItem, 8),
-        ("emptySize", Theme.Chat.emptySize, 16),
-        ("userTextSize", Theme.Chat.userTextSize, 19),
-        ("userTextLineHeight", Theme.Chat.userTextLineHeight, 28.5),
-        ("userCodeSize", Theme.Chat.userCodeSize, 15),
-        ("textSize", Theme.Chat.textSize, 16),
-        ("textLineHeight", Theme.Chat.textLineHeight, 27.2),
-        ("codeSize", Theme.Chat.codeSize, 13.5),
-        ("codeRadius", Theme.Chat.codeRadius, 6),
-        ("codePaddingX", Theme.Chat.codePaddingX, 6),
-        ("codePaddingY", Theme.Chat.codePaddingY, 2),
-        ("heading1Size", Theme.Chat.heading1Size, 20),
-        ("heading2Size", Theme.Chat.heading2Size, 17),
-        ("heading3Size", Theme.Chat.heading3Size, 16),
-        ("listIndent", Theme.Chat.listIndent, 20),
-        ("listLevelIndent", Theme.Chat.listLevelIndent, 20),
-        ("quoteIndent", Theme.Chat.quoteIndent, 14),
-        ("codeBlockSize", Theme.Chat.codeBlockSize, 13),
-        ("codeBlockLineHeight", Theme.Chat.codeBlockLineHeight, 20),
-        ("codeBlockRadius", Theme.Chat.codeBlockRadius, 10),
-        ("codeBlockPaddingX", Theme.Chat.codeBlockPaddingX, 14),
-        ("codeBlockPaddingY", Theme.Chat.codeBlockPaddingY, 12),
-        ("tableTextSize", Theme.Chat.tableTextSize, 14),
-        ("tableLineHeight", Theme.Chat.tableLineHeight, 22),
-        ("turnEndSize", Theme.Chat.turnEndSize, 12),
-        ("turnEndLineHeight", Theme.Chat.turnEndLineHeight, 18),
-        ("noticeSize", Theme.Chat.noticeSize, 13.5),
-        ("workingSize", Theme.Chat.workingSize, 14),
-        ("workingDot", Theme.Chat.workingDot, 8),
-        ("toolSize", Theme.Chat.toolSize, 13.5),
-        ("toolLineHeight", Theme.Chat.toolLineHeight, 26),
-        ("toolHeadHeight", Theme.Chat.toolHeadHeight, 34),
-        ("toolChevron", Theme.Chat.toolChevron, 16),
-        ("toolGap", Theme.Chat.toolGap, 10),
-        ("toolCheck", Theme.Chat.toolCheck, 14),
-        ("toolVerbWidth", Theme.Chat.toolVerbWidth, 62),
-        ("toolNameSize", Theme.Chat.toolNameSize, 12.5),
-        ("toolMetaSize", Theme.Chat.toolMetaSize, 11.5),
-        ("reasoningSize", Theme.Chat.reasoningSize, 13.5),
-        ("reasoningLineHeight", Theme.Chat.reasoningLineHeight, 26),
-        ("reasoningIcon", Theme.Chat.reasoningIcon, 16),
-        ("reasoningGap", Theme.Chat.reasoningGap, 10),
-        ("reasoningTextLineHeight", Theme.Chat.reasoningTextLineHeight, 21),
-        ("approvalRadius", Theme.Chat.approvalRadius, 16),
-        ("approvalPadding", Theme.Chat.approvalPadding, 20),
-        ("approvalTitleSize", Theme.Chat.approvalTitleSize, 14),
-        ("approvalIcon", Theme.Chat.approvalIcon, 18),
-        ("approvalDetailSize", Theme.Chat.approvalDetailSize, 12.5),
-        ("approvalDetailHeight", Theme.Chat.approvalDetailHeight, 18),
-        ("approvalBoxTop", Theme.Chat.approvalBoxTop, 12),
-        ("approvalBoxSize", Theme.Chat.approvalBoxSize, 13.5),
-        ("approvalBoxPaddingX", Theme.Chat.approvalBoxPaddingX, 14),
-        ("approvalBoxPaddingY", Theme.Chat.approvalBoxPaddingY, 10),
-        ("approvalButtonsTop", Theme.Chat.approvalButtonsTop, 16),
-        ("approvalButtonHeight", Theme.Chat.approvalButtonHeight, 36),
-        ("approvalButtonSize", Theme.Chat.approvalButtonSize, 14),
-        ("approvalAllowPaddingX", Theme.Chat.approvalAllowPaddingX, 20),
-        ("approvalDenyPaddingX", Theme.Chat.approvalDenyPaddingX, 16),
-        ("composerMaxWidth", Theme.Chat.composerMaxWidth, 712),
-        ("composerSidePadding", Theme.Chat.composerSidePadding, 16),
-        ("composerBottomPadding", Theme.Chat.composerBottomPadding, 24),
-        ("composerRadius", Theme.Chat.composerRadius, 20),
-        ("composerTextSize", Theme.Chat.composerTextSize, 16),
-        ("composerLineHeight", Theme.Chat.composerLineHeight, 24),
-        ("composerPaddingX", Theme.Chat.composerPaddingX, 20),
-        ("composerPaddingTop", Theme.Chat.composerPaddingTop, 16),
-        ("controlRowHeight", Theme.Chat.controlRowHeight, 32),
-        ("controlRowBottom", Theme.Chat.controlRowBottom, 12),
-        ("controlRowPaddingX", Theme.Chat.controlRowPaddingX, 12),
-        ("controlGap", Theme.Chat.controlGap, 4),
-        ("controlSize", Theme.Chat.controlSize, 13),
-        ("pillPaddingX", Theme.Chat.pillPaddingX, 10),
-        ("pillChevron", Theme.Chat.pillChevron, 14),
-        ("pillGap", Theme.Chat.pillGap, 6),
-        ("attachIcon", Theme.Chat.attachIcon, 16),
-        ("micButton", Theme.Chat.micButton, 30),
-        ("micIcon", Theme.Chat.micIcon, 18),
-        ("micLeft", Theme.Chat.micLeft, 8),
-        ("sendButton", Theme.Chat.sendButton, 32),
-        ("sendIcon", Theme.Chat.sendIcon, 16),
-    ]
-    for (name, value, design15) in lengths {
-        #expect(value == design15, "\(name)")
-    }
-    let weights: [(String, NSFont.Weight, NSFont.Weight)] = [
-        ("userTextWeight", Theme.Chat.userTextWeight, .medium),
-        ("boldWeight", Theme.Chat.boldWeight, .semibold),
-        ("approvalAllowWeight", Theme.Chat.approvalAllowWeight, .semibold),
-        ("approvalDenyWeight", Theme.Chat.approvalDenyWeight, .medium),
-    ]
-    for (name, value, design15) in weights {
-        #expect(value == design15, "\(name)")
-    }
-    // The values only the web draws change nothing in design 15.
-    #expect(Theme.Chat.bubbleMaxShare == 1)
-    #expect(Theme.Chat.codeSideSpace == 0)
-    #expect(Theme.Chat.linkWeight == .regular)
-    #expect(Theme.Chat.toolHeadInset == 0)
-    #expect(Theme.Chat.toolBoxPaddingY == 0)
-    #expect(Theme.Chat.toolLineGap == Theme.Chat.toolGap)
-    #expect(Theme.Chat.toolStatusSize == Theme.Chat.toolSize)
-    #expect(Theme.Chat.approvalMaxWidth == .greatestFiniteMagnitude)
-    #expect(Theme.Chat.approvalButtonRadius == Theme.Chat.approvalButtonHeight / 2)
-    #expect(Theme.Chat.modelWeight == .medium)
-    #expect(Theme.Chat.pillPaddingRight == Theme.Chat.pillPaddingX)
-    #expect(Theme.Chat.pillRadius == 0)
-    #expect(Theme.Chat.iconButtonRadius >= Theme.Chat.micButton / 2)
-    #expect(Theme.Chat.sendLeft == 0)
-    // The colors that both looks read are design 15's own.
-    #expect(Theme.Chat.agentText == Theme.Color.body)
-    #expect(Theme.Chat.composerBorder == Theme.Color.lineStrong)
-    #expect(Theme.Chat.sendOff == Theme.Color.raised)
-    #expect(Theme.Chat.approvalBoxFill == Theme.Color.bg)
-}
-
 @MainActor @Test func a912_withGraphitesTokensTheChatTakesTheWebsValues() {
-    defer { Theme.style = nil }
+    defer { Theme.style = Theme.defaultStyle }
     let graphite = StyleTokens.of("graphite")
     Theme.style = graphite
-    #expect(Theme.Chat.webLook)
     // The column (93), the text at the chat size 13.5 with `leading-[1.6]` (543).
     #expect(Theme.Chat.columnWidth == 1080 && Theme.Chat.sidePadding == 28)
     #expect(Theme.Chat.textSize == 13.5 && Theme.Chat.textLineHeight == 13.5 * 1.6)
@@ -181,8 +52,9 @@ private func dockComposer() -> ComposerView {
     #expect(Theme.Chat.approvalBoxFill == graphite.window.color(0.5))
     // Made once for the style: a read makes no new color.
     #expect(Theme.Chat.agentText === Theme.Chat.agentText)
-    Theme.style = nil
-    #expect(Theme.Chat.columnWidth == 680 && !Theme.Chat.webLook)
+    // Card A921: the lengths are the web's in every theme, the default too.
+    Theme.style = Theme.defaultStyle
+    #expect(Theme.Chat.columnWidth == 1080 && Theme.Chat.agentText == Theme.defaultStyle.text.color())
 }
 
 @MainActor @Test func a912_inTheDockTheOwnersMessageIsABubbleAtTheRight() throws {
@@ -239,8 +111,6 @@ private func dockComposer() -> ComposerView {
     #expect(card.frame.width <= 720)
     #expect(abs(deny.frame.maxX - (card.bounds.width - 1 - Theme.Chat.approvalPadding)) < 0.5, "Deny ends at the card's inner right edge")
     #expect(deny.frame.minY == allow.frame.minY)
-    // No hint of the keys: Deny stands in its place.
-    #expect(find(pane, ChatBlockID.hint) == nil)
 }
 
 @MainActor @Test func a912_inTheDockAnOpenToolGroupSitsInTheWebsSoftBox() throws {
@@ -278,7 +148,7 @@ private func dockComposer() -> ComposerView {
 }
 
 @MainActor @Test func a912_theComposerAt440_600And900HasNoTwoControlsOverlapping() throws {
-    defer { Theme.style = nil }
+    defer { Theme.style = Theme.defaultStyle }
     Theme.style = StyleTokens.of("graphite")
     let ids = [ComposerID.model, ComposerID.effort, ComposerID.account, ComposerID.attach, ComposerID.host, ComposerID.dictate, ComposerID.send]
     var shown: [CGFloat: [String]] = [:]
@@ -296,8 +166,6 @@ private func dockComposer() -> ComposerView {
                 #expect(!view.frame.intersects(otherView.frame), "\(id) and \(other) overlap at \(width)")
             }
         }
-        // The web's row: no agent chip and no dot before "Runs on".
-        #expect(find(composer, ComposerID.agent) == nil && find(composer, ComposerID.hostDot) == nil)
         #expect(text(composer, ComposerID.placeholder) == "Ask for a change")
         withExtendedLifetime(window) {}
     }
@@ -394,7 +262,7 @@ private func dockComposer() -> ComposerView {
 }
 
 @MainActor @Test func a912_anEmptyNewChatInTheDockAsksWhatToChange() throws {
-    defer { Theme.style = nil }
+    defer { Theme.style = Theme.defaultStyle }
     let graphite = StyleTokens.of("graphite")
     Theme.style = graphite
     let pane = ChatPaneView()

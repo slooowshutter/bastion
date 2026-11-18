@@ -280,7 +280,7 @@ private final class PlusRig {
         let styleDefaults = try #require(UserDefaults(suiteName: suite + ".style"))
         let style = StyleModel(defaults: styleDefaults)
         dock = DockAppHost(style: style, store: DockStore(directory: scratch.appendingPathComponent("dock")))
-        Theme.style = nil
+        Theme.style = Theme.defaultStyle
         let config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
         app = AppModel(config: config, tokens: A913Tokens(), defaults: defaults, dock: dock)
         app.chat.windowIsKey = { true }

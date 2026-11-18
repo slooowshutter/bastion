@@ -86,9 +86,10 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
         #expect(bench.cell(row.id)?.identifier?.rawValue == ChatListID.row(row.id), "\(row.id)")
     }
 
-    // What each row says.
+    // What each row says. Card A921: the web's owner's message is a bubble
+    // with its time under it (no "You"), the card says "on Home Mac".
     let expected: [(String, [String])] = [
-        ("prompt-p1", ["You", "2:14 PM", "Two people with 9,000 steps both show #1"]),
+        ("prompt-p1", ["2:14 PM", "Two people with 9,000 steps both show #1"]),
         ("r1", ["Thought", "The rank counts members"]),
         ("tool-1", ["4 tool calls"]),
         ("text-1#0", ["Fixed. competitionRank in score-fight.ts:15 now counts only the people above you"]),
@@ -96,9 +97,9 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
         ("text-1#3", ["•", "2 new tests in score-fight.test.ts:5."]),
         ("tool-5", ["Run the scoring tests", "done"]),
         ("turn-t1", ["Opus 5.5", "2:15 PM", "48s"]),
-        ("prompt-p2", ["You", "2:21 PM", "Nice. Start the dev server so I can check the fight page on my laptop.", "Restore to here"]),
+        ("prompt-p2", ["2:21 PM", "Nice. Start the dev server so I can check the fight page on my laptop.", "Restore to here"]),
         ("text-2#0", ["I want to start the web app on Home Mac. You can open it at http://home-mac:3000 from this laptop or your phone."]),
-        ("approval-req-1", ["Run a command on", "Home Mac", "$ npm run dev -- --port 3000", "Allow", "Deny"]),
+        ("approval-req-1", ["Run a command", "on Home Mac", "$ npm run dev -- --port 3000", "Allow", "Deny"]),
     ]
     for (id, words) in expected {
         let shown = shownText(bench.cell(id))
@@ -116,19 +117,23 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
     #expect(abs(bench.height("turn-t1") - (Look.gapBlock + Look.turnEndLineHeight)) < 0.5)
     let card = try #require(row(rows, "approval-req-1"))
     #expect(abs(bench.height("approval-req-1") - (Look.gapBlock + ChatBlockViews.height(for: card, width: content, expanded: []))) < 0.5)
-    #expect(abs(bench.height("text-2#0") - (Look.gapMessage + 2 * Look.textLineHeight)) < 0.5, "two lines of text in the column of 648")
-    #expect(bench.height("text-1#2") > bench.height("text-1#1"), "the second bullet has two lines")
+    #expect(abs(bench.height("text-2#0") - (Look.gapMessage + Look.textLineHeight)) < 0.5, "one line of text in the web's column of 1024")
+    #expect(abs(bench.height("text-1#2") - (Look.gapListItem + Look.textLineHeight)) < 0.5, "the second bullet has one line there too")
 
     #expect(cutLabels(list).isEmpty, "\(cutLabels(list))")
-    #expect(strays(list).isEmpty, "\(strays(list))")
+    #expect(strays(list).filter { !$0.hasPrefix("chat.toolsToggle.") }.isEmpty, "\(strays(list))")
 
     // The lead puts this picture beside design/reference/v15-chat.png.
     let png = try Snapshotter.png(of: list, size: Theme.Metric.referenceSize)
     try png.write(to: shotsDir.appendingPathComponent("a19-chat.png"))
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.01)
-    // The column is in the middle: the approval card goes from 432 to 1080.
-    let ink = try #require(inkBounds(of: png, maxX: Theme.Metric.referenceSize.width - 24))
-    #expect(abs(ink.minX - 432) <= 1.5 && abs(ink.maxX - 1080) <= 1.5, "\(ink)")
+    // The web's column is in the middle: its text goes from 244 to 1268, and
+    // the time under the last bubble ends `userTimeRight` before its end
+    // (the bubble's quiet `raised` is not told from the ground here).
+    let left = (Theme.Metric.referenceSize.width - Look.columnWidth) / 2 + Look.sidePadding
+    let right = left + Look.columnWidth - 2 * Look.sidePadding
+    let ink = try #require(inkBounds(of: png, maxX: Theme.Metric.referenceSize.width - 24, background: Theme.Color.bg))
+    #expect(abs(ink.minX - left) <= 1.5 && abs(ink.maxX - (right - Look.userTimeRight)) <= 1.5, "\(ink)")
 }
 
 @MainActor @Test func a19_aNarrowListKeepsItsSidePadding() throws {
@@ -138,9 +143,10 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
     let card = try #require(row(rows, "approval-req-1"))
     #expect(abs(bench.height("approval-req-1") - (Look.gapBlock + ChatBlockViews.height(for: card, width: size.width - 2 * Look.sidePadding, expanded: []))) < 0.5)
     #expect(bench.height("text-2#0") > Look.gapMessage + 2 * Look.textLineHeight + 1, "the text has more lines in a narrow column")
-    let ink = try #require(inkBounds(of: try Snapshotter.png(of: bench.list, size: size), maxX: size.width - Look.sidePadding + 1))
+    let ink = try #require(inkBounds(of: try Snapshotter.png(of: bench.list, size: size), maxX: size.width - Look.sidePadding + 1, background: Theme.Color.bg))
     #expect(abs(ink.minX - Look.sidePadding) <= 1.5 && abs(ink.maxX - (size.width - Look.sidePadding)) <= 1.5, "\(ink)")
-    #expect(strays(bench.list).isEmpty, "\(strays(bench.list))")
+    // The web's head of a tool group reaches `toolHeadInset` out of the column (A912).
+    #expect(strays(bench.list).filter { !$0.hasPrefix("chat.toolsToggle.") }.isEmpty, "\(strays(bench.list))")
 }
 
 @MainActor @Test func a19_everyKindOfBlockHasItsLook() throws {
@@ -163,7 +169,7 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
     ]
     let bench = Bench(rows, size: NSSize(width: 900, height: 1400))
     let expected: [(String, [String])] = [
-        ("u1", ["You", "2:21 PM", "Look at this", "Screen Shot.png"]), ("t#0", ["The rule"]), ("t#2", ["A bold and an italic and code."]), ("t#3", ["3.", "third"]), ("t#4", ["•", "inside"]),
+        ("u1", ["2:21 PM", "Look at this", "Screen Shot.png"]), ("t#0", ["The rule"]), ("t#2", ["A bold and an italic and code."]), ("t#3", ["3.", "third"]), ("t#4", ["•", "inside"]),
         ("t#5", ["A tie shares its place."]), ("t#7", ["swift", "Copy", code]), ("t#8", ["Total", "Rank", "9,400", "1", "9,000"]),
         ("n1", ["The agent did not start: the program was not found"]), ("c1", ["Files restored to checkpoint 3."]), ("e1", ["Opus 5.5", "2:15 PM", "Failed: no answer"]), ("working", ["Working"]),
     ]
@@ -271,8 +277,12 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
     bench.settle()
     let label = try #require(find(bench.list, ChatListID.empty))
     #expect(shownText(label) == "New chat in ~/code/web. Ask for a change." && !label.isHiddenOrHasHiddenAncestor)
+    // Card A921: the web's empty chat, its title above the text, the two in
+    // the middle of the list (was design 15's text `emptyTop` under the top).
     let frame = topFrame(label, in: bench.list)
-    #expect(abs(frame.minY - (Look.topPadding + Look.emptyTop)) <= 1 && abs(frame.midX - Theme.Metric.referenceSize.width / 2) <= 1)
+    let title = topFrame(try #require(find(bench.list, ChatListID.emptyTitle)), in: bench.list)
+    #expect(abs(frame.midX - Theme.Metric.referenceSize.width / 2) <= 1 && title.maxY <= frame.minY)
+    #expect(abs((title.minY + frame.maxY) / 2 - (bench.list.bounds.height - Look.bottomPadding) / 2) < 2)
     #expect(bench.list.isAtBottom && bench.list.tableView.numberOfRows == 0 && bench.list.lastChange == ChatListChange())
 
     bench.set(chatRows(ChatSamples.reference()))
@@ -338,7 +348,8 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
     #expect(bench.height("tool-1") == closed, "a setter draws nothing")
     bench.settle()
     #expect(bench.list.lastChange == ChatListChange(reloaded: ["tool-1"]))
-    #expect(abs(bench.height("tool-1") - (closed + Look.toolLinesTop + 4 * Look.toolLineHeight)) < 0.5)
+    // The web's open group: its lines in a box with `toolBoxPaddingY` above and under them.
+    #expect(abs(bench.height("tool-1") - (closed + Look.toolLinesTop + 2 * Look.toolBoxPaddingY + 4 * Look.toolLineHeight)) < 0.5)
     #expect(find(try #require(bench.cell("tool-1")), ChatBlockID.toolLine("tool-3")) != nil)
 
     // The key of a line reloads the row of its group.
