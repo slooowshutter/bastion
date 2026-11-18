@@ -619,6 +619,8 @@ Both refuse what `ARCHIVING` and `ARCHIVED` refuse (CONTRACTS-6.md section 2, "C
 
 **"Remove the old copy"**: `delete_workspace` takes a `MOVED` workspace. First, before anything is removed, it compares the worktree tree now, made in the mode of an archive (`checkpoint::worktree_tree_all`: the flags cleared, as the `BEFORE_MOVE` checkpoint was made), with the tree of checkpoint `checkpoint_n` of the manifest of its finished move, and the lost entries now with `lost.json` (path, bytes, modification time). Any difference: `FAILED_PRECONDITION` `the old copy changed after the move: <n> files`, unless `even_if_changed` is true (the app's second typed confirmation, which names the count). Then the order of CONTRACTS-6.md 7.6, with `git worktree remove --force` of its folder first, and `state/moves/<move_id>/` of that move removed. Nothing on the target is touched.
 
+**After the check of E809d (lead, 18 Nov):** (a) a file of `.context/` whose modification time is after `moved_ms` counts as a change of the old copy (the tree and `lost.json` leave `.context/` out). (b) A delete intent left open by a failed delete goes on at an engine start only when no move of this workspace into this host finished after the intent opened; else the intent is closed and nothing is removed, so a later copy is never removed without a new typed name.
+
 ## 8. What a chat brings (D8)
 
 ### 8.1 Rows and journals
