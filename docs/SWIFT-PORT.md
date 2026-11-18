@@ -21,7 +21,7 @@ The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is fo
 | Editor | Panel `file` | `Code/` | Yes |
 | `.env` view | `variants/v11-env.tsx`, `shared/env-file.ts` | None | The file only |
 | Files | Panel `files` | `FilesDrawerView` | Yes |
-| Search | Panel `search` | None | To check (ARCHITECTURE.md section 11) |
+| Search | Panel `search` | None | Not built: a new command (18 Nov, part 8's lead: take `Command` 98+ and `CommandResult` 65+, add at the end of the oneofs, a row in the version table of CONTRACTS-7.md 2.4 and `version.rs`, `is_stored`/`beside` in `engine.rs`, regenerate `pitwall.pb.swift`, pull main right before the PR) |
 | Checks | Panel `checks` | `ChecksDrawerView` | Yes |
 | Dashboard | `dashboard/pages/`: overview, needs you, agents, usage, machines, tools, habits, memory, building | `UsageSheet` only | Usage yes. Habits (TODO 15), memory (TODO 32) and others not built |
 | Data area | `data-area/pages/`: 18 pages (SQL, Redis, queues, buckets, vectors, documents, warehouse) | None | Not built (TODO 12) |
