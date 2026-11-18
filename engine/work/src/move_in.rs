@@ -21,7 +21,7 @@ use pitwall_protocol::pb::{ErrorCode, MoveLackKind, MoveState, WorkspaceState};
 use pitwall_store::{MoveRow, MoveRowState, MoveSide, ProjectRow, StoreError};
 use prost::Message;
 
-use crate::chats::accounts::{account_folder, kind_accounts};
+use crate::chats::accounts::{account_folder, codex_folder, config_folder, kind_accounts};
 use crate::engine::{Engine, MOVE_IN, failed, now_ms};
 use crate::move_package::{MANIFEST_VERSION, PACKAGE_FILES};
 use crate::project_file::check_branch_name;
@@ -215,7 +215,11 @@ pub fn check_manifest(manifest: &pb::MoveManifest, organization_id: &str, head: 
         ("checkpoint_max", !head || m.checkpoint_max == 0),
         ("branch", check_branch_name(&m.branch).is_ok()),
         ("base_branch", check_branch_name(&m.base_branch).is_ok()),
-        ("project_name", name_ok(&m.project_name)),
+        // With no origin it is the folder of the new project (7.8 step 3).
+        (
+            "project_name",
+            name_ok(&m.project_name) && (!m.origin_url.is_empty() || folder_name_ok(&m.project_name)),
+        ),
         ("name", workspace_name_ok(&m.name)),
         ("origin_url", origin_ok(&m.origin_url)),
     ];
@@ -266,7 +270,25 @@ fn name_ok(name: &str) -> bool {
     name == name.trim()
         && (1..=NAME_MAX_CHARS).contains(&name.chars().count())
         && !name.contains('/')
-        && !name.chars().any(char::is_control)
+        && !name.chars().any(|c| c.is_control() || is_format(c))
+}
+
+/// A Unicode format character that turns or hides text (bidi, zero-width):
+/// a name with one could read as another in a text of the app (lead, check
+/// of E808a). `origin_url` is printable ASCII, which leaves them out too.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+/// The project folder name rule of CONTRACTS-2.md 3.1:
+/// `[A-Za-z0-9._-]{1,64}`, not `.` or `..`, not starting with `.` or `-`.
+fn folder_name_ok(name: &str) -> bool {
+    (1..=NAME_MAX_CHARS).contains(&name.len())
+        && !name.starts_with(['.', '-'])
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// The workspace-name rule of CONTRACTS-2.md 3.1: a city of the list, or a
@@ -752,9 +774,12 @@ impl Engine {
     }
 
     /// The lacks `AGENT` (an agent of `needs` that is not in the registry
-    /// here, or whose program is not found) and `ACCOUNT` (an account that is
-    /// not `a`, not `provider:<p>`, and not an account of `organization` for
-    /// the kind of the agent with its config folder here, 13.1).
+    /// here, or whose program is not found) and `ACCOUNT` (13.1): an account
+    /// that is not `a` and not an account of `organization` for the kind of
+    /// the agent, or whose config folder is not here (`a` included:
+    /// `codex_folder` for Codex, `<home>/.claude` or `account_folder` for
+    /// Claude); the kind `acp` takes `a` only, with no folder.
+    /// `provider:<p>` needs the agent entry only.
     async fn need_lacks(
         &self,
         needs: &[pb::MoveNeed],
@@ -790,7 +815,7 @@ impl Engine {
         let mut seen = HashSet::new();
         for need in needs {
             let account = need.account.as_str();
-            if account == "a" || account.starts_with("provider:") || !seen.insert((need.agent_id.as_str(), account)) {
+            if account.starts_with("provider:") || !seen.insert((need.agent_id.as_str(), account)) {
                 continue;
             }
             let Some(Some(agent)) = agents.get(need.agent_id.as_str()) else {
@@ -801,15 +826,25 @@ impl Engine {
                 pb::AgentKind::Codex => Some("codex"),
                 pb::AgentKind::Acp | pb::AgentKind::Unspecified => None,
             };
-            let named = kind
-                .zip(organization)
-                .is_some_and(|(kind, organization)| kind_accounts(organization, kind).iter().any(|name| name == account));
-            let folder = kind.and_then(|kind| account_folder(home, kind, account));
+            let named = account == "a"
+                || kind
+                    .zip(organization)
+                    .is_some_and(|(kind, organization)| kind_accounts(organization, kind).iter().any(|name| name == account));
+            let folder = match kind {
+                Some("codex") => codex_folder(home, account),
+                Some("claude") if account == "a" => Some(config_folder(home, account)),
+                Some(kind) => account_folder(home, kind, account),
+                None => None,
+            };
             let has_folder = match folder {
                 Some(folder) => tokio::fs::metadata(&folder).await.is_ok_and(|meta| meta.is_dir()),
                 None => false,
             };
-            if !(named && has_folder) {
+            let fine = match kind {
+                Some(_) => named && has_folder,
+                None => account == "a",
+            };
+            if !fine {
                 lacks.push(lack(
                     MoveLackKind::Account,
                     format!(
@@ -1150,9 +1185,57 @@ mod tests {
         }
     }
 
+    /// With no origin, `project_name` is the folder of the new project: the
+    /// project folder name rule too. With an origin, only the name rule.
+    #[test]
+    fn e808a_project_name_as_a_folder() {
+        let mut manifest = good();
+        for fine in ["beta", "beta.v2_x-1", "B"] {
+            manifest.project_name = fine.into();
+            assert_eq!(field_of(&manifest), None, "{fine}");
+        }
+        for bad in ["My Project", ".hidden", ".git", "-x", "..", ".", "été", "a:b"] {
+            manifest.project_name = bad.into();
+            assert_eq!(field_of(&manifest).as_deref(), Some("project_name"), "{bad:?}");
+        }
+        manifest.origin_url = "https://github.com/owner/r".into();
+        manifest.project_name = "My Project".into();
+        assert_eq!(field_of(&manifest), None, "with an origin the name rule only");
+        manifest.project_name = ".hidden".into();
+        assert_eq!(field_of(&manifest), None);
+    }
+
+    /// Bidi and zero-width characters are refused in every name, an account
+    /// and the origin.
+    #[test]
+    fn e808a_format_characters_refused() {
+        for format in [
+            '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{FEFF}',
+        ] {
+            let mut manifest = good();
+            manifest.origin_url = "https://github.com/owner/r".into();
+            manifest.project_name = format!("my{format}beta");
+            assert_eq!(field_of(&manifest).as_deref(), Some("project_name"), "{format:?}");
+            manifest.project_name = "beta".into();
+            manifest.name = format!("lis{format}bon");
+            assert_eq!(field_of(&manifest).as_deref(), Some("name"), "{format:?}");
+            manifest.name = "lisbon".into();
+            manifest.origin_url = format!("https://github.com/owner/r{format}");
+            assert_eq!(field_of(&manifest).as_deref(), Some("origin_url"), "{format:?}");
+            assert_eq!(
+                field_of(&with_need("claude", &format!("b{format}"))).as_deref(),
+                Some("needs"),
+                "{format:?}"
+            );
+        }
+        assert!(!is_format('\u{2065}') && !is_format('\u{2070}') && !is_format('\u{200A}'));
+    }
+
     #[test]
     fn e808a_project_name_with_a_space_at_an_end() {
         let mut manifest = good();
+        // With an origin a space inside a name is fine (the name rule only).
+        manifest.origin_url = "https://github.com/owner/r".into();
         manifest.project_name = "my beta".into();
         assert_eq!(field_of(&manifest), None);
         for bad in [" beta", "beta ", "beta\u{3000}", "\tbeta"] {
@@ -1302,14 +1385,71 @@ mod tests {
     /// name), before `TOOLS`, though `lacks` finds the project first.
     #[tokio::test(flavor = "multi_thread")]
     async fn e808a_lacks_of_an_engine_in_table_order() {
+        let dir = tempfile::Builder::new().prefix("pw808a").tempdir_in("/tmp").expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        std::fs::create_dir_all(top.join("home/Code/epsilon")).expect("folder");
+        let (engine, registry) = engine_at(&top).await;
+        let mut manifest = good();
+        manifest.project_name = "epsilon".into();
+        let found = engine.lacks(&manifest, OTHER, "", LackCall::Begin).await.expect("the lacks");
+        let kinds: Vec<MoveLackKind> = found.lacks.iter().map(|lack| lack.kind()).collect();
+        assert_eq!(
+            kinds,
+            [MoveLackKind::Organization, MoveLackKind::Project, MoveLackKind::Tools],
+            "{:?}",
+            found.lacks
+        );
+        assert_eq!(found.project, Some(ProjectSource::FromBundle));
+        registry.shutdown().await;
+    }
+
+    /// 13.1: the config folder of every need is looked at, `a` included
+    /// (`<home>/.claude`, `<home>/.codex`); `a` of an ACP agent has none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e808a_account_a_needs_its_folder() {
+        let dir = tempfile::Builder::new().prefix("pw808a").tempdir_in("/tmp").expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let (engine, registry) = engine_at(&top).await;
+        let mut manifest = good();
+        manifest.needs = ["claude", "codex", "opencode"]
+            .into_iter()
+            .map(|agent_id| pb::MoveNeed {
+                agent_id: agent_id.into(),
+                account: "a".into(),
+            })
+            .collect();
+        let accounts = |found: &Lacks| -> Vec<String> {
+            found
+                .lacks
+                .iter()
+                .filter(|lack| lack.kind() == MoveLackKind::Account)
+                .map(|lack| lack.text.clone())
+                .collect()
+        };
+        let found = engine.lacks(&manifest, "", "", LackCall::Begin).await.expect("the lacks");
+        let missing = accounts(&found);
+        assert_eq!(missing.len(), 2, "{missing:?}");
+        assert!(
+            missing[0].starts_with("The account a of Claude Code has no folder on "),
+            "{missing:?}"
+        );
+        assert!(missing[1].starts_with("The account a of Codex has no folder on "), "{missing:?}");
+        for folder in ["home/.claude", "home/.codex"] {
+            std::fs::create_dir_all(top.join(folder)).expect("an account folder");
+        }
+        let found = engine.lacks(&manifest, "", "", LackCall::Begin).await.expect("the lacks");
+        assert_eq!(accounts(&found), Vec::<String>::new());
+        registry.shutdown().await;
+    }
+
+    /// An engine on `top/root`, home `top/home`, with no git and no gh.
+    async fn engine_at(top: &Path) -> (Engine, pitwall_term::registry::Registry) {
         use std::sync::{Arc, Mutex};
 
         use pitwall_store::Store;
         use pitwall_term::registry::{Registry, RegistryOptions};
 
-        let dir = tempfile::Builder::new().prefix("pw808a").tempdir_in("/tmp").expect("temp dir");
-        let top = std::fs::canonicalize(dir.path()).expect("resolve");
-        for folder in ["root/state", "home/Code/epsilon"] {
+        for folder in ["root/state", "home/Code"] {
             std::fs::create_dir_all(top.join(folder)).expect("folder");
         }
         let paths = pitwall_core::Paths::new(top.join("root"));
@@ -1329,18 +1469,7 @@ mod tests {
         })
         .await
         .expect("the engine");
-        let mut manifest = good();
-        manifest.project_name = "epsilon".into();
-        let found = engine.lacks(&manifest, OTHER, "", LackCall::Begin).await.expect("the lacks");
-        let kinds: Vec<MoveLackKind> = found.lacks.iter().map(|lack| lack.kind()).collect();
-        assert_eq!(
-            kinds,
-            [MoveLackKind::Organization, MoveLackKind::Project, MoveLackKind::Tools],
-            "{:?}",
-            found.lacks
-        );
-        assert_eq!(found.project, Some(ProjectSource::FromBundle));
-        registry.shutdown().await;
+        (engine, registry)
     }
 
     #[test]
