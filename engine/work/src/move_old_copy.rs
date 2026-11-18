@@ -10,14 +10,15 @@
 //! `<root>/w/<id>`, its own git folder, the journals of its chats.
 //!
 //! `old-copy/` holds each part as `state/archive/<id>/` does for an archive
-//! (CONTRACTS-6.md 7.4, decision 35): the lost entries at their paths under
-//! `files/`, `.context/` as `context/`, the journal of each chat as
-//! `chats/<chat_id>/`, and the git parts under `git/`. So no part can take
-//! the name of another.
+//! (CONTRACTS-6.md 7.4, decision 35; 7.11 after the check of E809c): the
+//! lost entries at their paths under `files/`, `.context/` as `context/`,
+//! the journal of each chat as `chats/<chat_id>/`, and the git parts under
+//! `git/`. So no part can take the name of another.
 
 use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
+use pitwall_core::limits::TOOL_TIMEOUT;
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -55,28 +56,18 @@ async fn look(path: &Path) -> Result<Option<std::fs::Metadata>, EngineError> {
     }
 }
 
-/// `moves::move_into` with `Conflict::Beside`, on a blocking thread: a
-/// folder of the old copy can hold gigabytes. A `src` that is gone moved
-/// already.
-async fn kept(src: PathBuf, dest: PathBuf) -> Result<(), EngineError> {
-    tokio::task::spawn_blocking(move || moves::move_into(&src, &dest, Conflict::Beside))
+/// Disk work on a blocking thread: a folder of the old copy can hold
+/// gigabytes.
+async fn blocking(work: impl FnOnce() -> Result<(), EngineError> + Send + 'static) -> Result<(), EngineError> {
+    tokio::task::spawn_blocking(work)
         .await
-        .map_err(|error| EngineError::internal("a move of the old copy", error))?
-        .map_err(|error| EngineError::internal("a move of the old copy", error))
+        .map_err(|error| EngineError::internal("the disk work of an old copy", error))?
 }
 
-/// Writes the mark `REMOVING`, synced with its folder.
-async fn mark(path: PathBuf) -> Result<(), EngineError> {
-    tokio::task::spawn_blocking(move || {
-        std::fs::File::create(&path)?.sync_all()?;
-        match path.parent() {
-            Some(folder) => std::fs::File::open(folder)?.sync_all(),
-            None => Ok(()),
-        }
-    })
-    .await
-    .map_err(|error| EngineError::internal("the mark of the removal of an old copy", error))?
-    .map_err(|error| EngineError::internal("the mark of the removal of an old copy", error))
+/// `moves::move_into` with `Conflict::Beside`. A `src` that is gone moved
+/// already.
+fn kept(src: &Path, dest: &Path) -> Result<(), EngineError> {
+    moves::move_into(src, dest, Conflict::Beside).map_err(|error| EngineError::internal("a move of the old copy", error))
 }
 
 impl Engine {
@@ -110,18 +101,15 @@ impl Engine {
         let removing = f.folder.join(REMOVING);
         let main = Path::new(&f.project.main_path);
         let env = self.project_env(&f.project)?;
-        let worktree = look(&folder).await?;
-        if let Some(meta) = &worktree
-            && look(&removing).await?.is_none()
-        {
-            // Only a worktree of this project can be kept by a checkpoint.
-            // Anything else at its place is not the engine's: it stays, and
-            // the owner moves it away.
-            if !meta.is_dir() || self.own_git_folder(main, &folder, &env).await?.is_none() {
-                tracing::error!(workspace = %id, folder = %folder.display(), "the folder of an old copy is not a worktree of its project: nothing of it was removed");
-                return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
-            }
-            // 2.
+        let marked = look(&removing).await?.is_some();
+        let worktree = look(&folder).await?.is_some();
+        let own = match worktree {
+            true => self.own_worktree(id, main, &folder, &env, marked).await?,
+            false => None,
+        };
+        if own.is_some() && !marked {
+            // 2. On every run, a resend included: what the owner did since
+            // the run before is kept too.
             self.old_copy_checkpoint(f, &folder, &env).await?;
             self.crash_point("move_in:6:checkpoint").await;
             // 3. What no checkpoint keeps.
@@ -131,13 +119,21 @@ impl Engine {
         // it is gone, for step 12 writes the moved journals at their place.
         self.keep_journals(id, &old_copy).await?;
         self.crash_point("move_in:6:journals").await;
-        if worktree.is_some() {
-            mark(removing.clone()).await?;
+        if worktree {
+            let path = removing.clone();
+            blocking(move || {
+                let synced = std::fs::File::create(&path)
+                    .and_then(|mark| mark.sync_all())
+                    .and_then(|()| path.parent().map_or(Ok(()), |folder| std::fs::File::open(folder)?.sync_all()));
+                synced.map_err(|error| EngineError::internal("the mark of the removal of an old copy", error))
+            })
+            .await?;
             // 3. What git keeps for this worktree alone, in its own folder
             // inside the repository, which goes with the worktree.
-            if let Some(own) = self.own_git_folder(main, &folder, &env).await? {
+            if let Some(own) = &own {
                 for part in GIT_PARTS {
-                    kept(own.join(part), old_copy.join(GIT).join(part)).await?;
+                    let (src, dest) = (own.join(part), old_copy.join(GIT).join(part));
+                    blocking(move || kept(&src, &dest)).await?;
                 }
             }
             self.crash_point("move_in:6:git").await;
@@ -154,62 +150,92 @@ impl Engine {
         }
     }
 
-    /// Point 2. Not taken twice: a row of the kind `BEFORE_MOVE_IN` above
-    /// every number of `rows.json` is the one of an earlier run of this
-    /// step. The owner's index is kept beside the checkpoint before its row
-    /// is written, so a run that stopped before the row takes both again
-    /// (the ref at that number has no row, and is written over). When the
-    /// old copy equals the checkpoint `last`, none is made: that one keeps
-    /// it already, and its row is here or comes at step 8.
+    /// The own git folder of the worktree at `folder`, which is there. A
+    /// link or a file at its place, or a `.git` that names a git folder that
+    /// is not this worktree's (7.11 a), is not the engine's: nothing of it is
+    /// used, moved or removed, and the owner moves it away. With the mark
+    /// `REMOVING` a folder with no `.git` is a worktree that git removed in
+    /// part: `None`, and the removal goes on.
+    async fn own_worktree(
+        &self,
+        id: &str,
+        main: &Path,
+        folder: &Path,
+        env: &git::Env,
+        marked: bool,
+    ) -> Result<Option<PathBuf>, EngineError> {
+        let real = look(folder).await?.is_some_and(|meta| meta.is_dir());
+        let own = match real {
+            true => self.own_git_folder(main, folder, env).await?,
+            false => None,
+        };
+        if own.is_none() && (!real || !marked || look(&folder.join(".git")).await?.is_some()) {
+            tracing::error!(workspace = %id, folder = %folder.display(), "the folder of an old copy is not a worktree of its project: nothing of it was used or removed");
+            return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
+        }
+        Ok(own)
+    }
+
+    /// Point 2, on each run: `take_after` with `last` the highest row here
+    /// (a checkpoint of the old copy that a run before made) or of
+    /// `rows.json`. Nothing that changed: no new number. The owner's index
+    /// is kept beside it before its row is written, so a run that stopped
+    /// before the row takes both again (the ref at that number has no row,
+    /// and is written over). Then, as archive step 7 does, the checkpoint
+    /// that keeps the old copy must be there with every object whole, before
+    /// anything of the worktree goes.
     async fn old_copy_checkpoint(&self, f: &Finishing, folder: &Path, env: &git::Env) -> Result<(), EngineError> {
         let id = &f.workspace.workspace_id;
-        let here = self.store(|s| s.checkpoints_of(id, usize::MAX))?;
+        let here = self.store(|s| s.checkpoints_of(id, 1))?;
         let package = f
             .rows
             .checkpoints
             .iter()
             .max_by_key(|row| row.n)
             .map(|row| (row.n, row.commit_id.as_str()));
-        let package_max = package.map_or(0, |(n, _)| n);
-        if here
-            .iter()
-            .any(|row| row.kind == pb::CheckpointKind::BeforeMoveIn && row.n > package_max)
-        {
-            return Ok(());
-        }
-        // The rows here come newest first. On the same number the commit of
-        // `rows.json` is the one that step 4 fetched.
+        // On the same number the commit of `rows.json` is the one that step
+        // 4 fetched.
         let last = match (package, here.first().map(|row| (row.n, row.commit_id.as_str()))) {
             (Some(package), Some(here)) if here.0 > package.0 => Some(here),
             (package, here) => package.or(here),
         };
         let kind = pb::CheckpointKind::BeforeMoveIn;
+        let tools = self.tools()?;
         let taken = {
             let line = self.checkpoint_line(id);
             let _one_at_a_time = line.lock().await;
-            checkpoint::take_after(self.tools()?, folder, env, id, kind, "", last).await?
+            checkpoint::take_after(tools, folder, env, id, kind, "", last).await?
         };
         self.keep_index(&f.workspace, &f.project, taken.n).await?;
         self.crash_point("move_in:6:index").await;
-        if !taken.made {
-            tracing::info!(workspace = %id, n = taken.n, "the old copy equals a checkpoint of the package: no checkpoint of it is made");
-            return Ok(());
+        if taken.made {
+            self.store(|s| {
+                s.insert_checkpoint(&CheckpointRow {
+                    workspace_id: id.clone(),
+                    n: taken.n,
+                    commit_id: taken.commit_id.clone(),
+                    head_id: taken.head_id.clone(),
+                    branch: taken.branch.clone(),
+                    kind,
+                    turn_id: String::new(),
+                    created_ms: now_ms(),
+                    skipped: taken.skipped.clone(),
+                })
+            })?;
+            tracing::info!(workspace = %id, n = taken.n, "the checkpoint of the old copy is kept");
+        } else {
+            tracing::info!(workspace = %id, n = taken.n, "the old copy equals checkpoint n: no new one is made");
         }
-        self.store(|s| {
-            s.insert_checkpoint(&CheckpointRow {
-                workspace_id: id.clone(),
-                n: taken.n,
-                commit_id: taken.commit_id.clone(),
-                head_id: taken.head_id.clone(),
-                branch: taken.branch.clone(),
-                kind,
-                turn_id: String::new(),
-                created_ms: now_ms(),
-                skipped: taken.skipped.clone(),
-            })
-        })?;
-        tracing::info!(workspace = %id, n = taken.n, "the checkpoint of the old copy is kept");
-        Ok(())
+        let (main, n, commit) = (Path::new(&f.project.main_path), taken.n, taken.commit_id.as_str());
+        if checkpoint::head_of(tools, main, env, n, commit).await?.is_none() {
+            return Err(EngineError::internal(
+                "the old copy",
+                format!("its checkpoint {n} is not there: nothing was removed"),
+            ));
+        }
+        checkpoint::check_objects_within(tools, main, env, n, commit, TOOL_TIMEOUT)
+            .await
+            .map_err(|error| EngineError::internal("the old copy", format!("{}: nothing was removed", error.message)))
     }
 
     /// Point 3 in the worktree: every entry of the lost list as it is now
@@ -219,19 +245,23 @@ impl Engine {
         let list = self.lost_of(&f.workspace, &f.project).await?;
         let files = old_copy.join(FILES);
         for entry in &list.entries {
-            let relative = entry.relative();
-            // A folder on the way that became a link since the list was made
-            // would lead out of the worktree.
-            if !moves::stays_inside(folder, &relative) {
-                return Err(EngineError::internal(
-                    "keep a file of an old copy",
-                    format!("{} leaves the worktree", entry.path),
-                ));
-            }
-            kept(folder.join(&relative), files.join(&relative)).await?;
+            let (folder, relative, files) = (folder.to_path_buf(), entry.relative(), files.clone());
+            blocking(move || {
+                // A folder on the way that became a link since the list was
+                // made would lead out of the worktree.
+                if !moves::stays_inside(&folder, &relative) {
+                    return Err(EngineError::internal(
+                        "keep a file of an old copy",
+                        format!("{} leaves the worktree", relative.display()),
+                    ));
+                }
+                kept(&folder.join(&relative), &files.join(&relative))
+            })
+            .await?;
             self.crash_point("move_in:6:kept").await;
         }
-        kept(folder.join(".context"), old_copy.join(CONTEXT)).await
+        let (src, dest) = (folder.join(".context"), old_copy.join(CONTEXT));
+        blocking(move || kept(&src, &dest)).await
     }
 
     /// Point 3 for the chats: the journal of each chat of the old copy. The
@@ -243,7 +273,8 @@ impl Engine {
             if !is_valid_id(&chat.chat_id) {
                 return Err(EngineError::internal("the journal of a chat", "its ID is not a UUID"));
             }
-            kept(self.paths().chat(&chat.chat_id), old_copy.join(CHATS).join(&chat.chat_id)).await?;
+            let (src, dest) = (self.paths().chat(&chat.chat_id), old_copy.join(CHATS).join(&chat.chat_id));
+            blocking(move || kept(&src, &dest)).await?;
         }
         Ok(())
     }
@@ -417,6 +448,26 @@ mod tests {
             self.w.engine.keep_old_copy(&self.f).await.expect("step 6");
         }
 
+        /// Runs step 6 until `point`, where it stops for ever, as a kill
+        /// there (`Engine::crash_point`); then that task is gone.
+        async fn stop_at(&self, point: &str) {
+            let engine = self.w.engine.clone();
+            engine.crash_at(point);
+            let finishing = self.f.clone();
+            let task = tokio::spawn(async move { engine.keep_old_copy(&finishing).await });
+            tokio::time::timeout(PATIENCE, self.w.engine.crashed())
+                .await
+                .unwrap_or_else(|_| panic!("step 6 never came to {point}"));
+            task.abort();
+            assert!(task.await.is_err_and(|error| error.is_cancelled()), "the task is gone");
+            self.w.engine.crash_at("no point");
+        }
+
+        /// The own git folder of the worktree, as git names it.
+        fn own(&self) -> PathBuf {
+            PathBuf::from(git(&self.folder, &["rev-parse", "--absolute-git-dir"]).trim())
+        }
+
         /// The rows of the kind `BEFORE_MOVE_IN`.
         fn kept_checkpoints(&self) -> Vec<CheckpointRow> {
             let rows = self
@@ -580,16 +631,7 @@ mod tests {
             "archive:7:removed",
         ] {
             let o = OldCopy::new().await;
-            let engine = o.w.engine.clone();
-            engine.crash_at(point);
-            let finishing = o.f.clone();
-            let task = tokio::spawn(async move { engine.keep_old_copy(&finishing).await });
-            tokio::time::timeout(PATIENCE, o.w.engine.crashed())
-                .await
-                .unwrap_or_else(|_| panic!("step 6 never came to {point}"));
-            task.abort();
-            assert!(task.await.is_err_and(|error| error.is_cancelled()), "the task is gone");
-            o.w.engine.crash_at("no point");
+            o.stop_at(point).await;
             o.keep().await;
             o.keep().await;
             o.assert_kept_whole();
@@ -633,5 +675,134 @@ mod tests {
         );
         assert!(o.kept_checkpoints().is_empty());
         o.w.registry.shutdown().await;
+    }
+
+    /// 7.11 a: a `.git` of the old copy rewritten to name the git folder of
+    /// another workspace. Nothing of that git folder is used or moved (its
+    /// `modules/`, `logs/` and `refs/` stay where they are), nothing of the
+    /// old copy is removed, and the owner is told to move it away.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809c_foreign_git_folder_untouched() {
+        let o = OldCopy::new().await;
+        let other = o.w.workspace(&o.f.project.project_id).await;
+        let other_folder = o.w.folder(&other.workspace_id);
+        git(&other_folder, &["update-ref", "refs/worktree/other", "HEAD"]);
+        let other_own = PathBuf::from(git(&other_folder, &["rev-parse", "--absolute-git-dir"]).trim());
+        write(&other_own.join("modules/sub/HEAD"), "the submodule of the other workspace\n");
+        let own = o.own();
+        let parts = |own: &Path| GIT_PARTS.map(|part| files_in(&own.join(part)));
+        let (other_before, own_before) = (parts(&other_own), parts(&own));
+        assert!(other_before.iter().all(|files| !files.is_empty()), "{other_before:?}");
+        write(&o.folder.join(".git"), &format!("gitdir: {}\n", other_own.display()));
+
+        let env = o.w.engine.project_env(&o.f.project).expect("env");
+        let main = o.main.clone();
+        assert_eq!(o.w.engine.own_git_folder(&main, &o.folder, &env).await.expect("look"), None);
+        assert_eq!(
+            o.w.engine.own_git_folder(&main, &other_folder, &env).await.expect("look"),
+            Some(std::fs::canonicalize(&other_own).expect("real"))
+        );
+        let error = o.w.engine.keep_old_copy(&o.f).await.expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, FOLDER_THERE));
+        assert_eq!(parts(&other_own), other_before, "the git parts of the other workspace");
+        assert_eq!(parts(&own), own_before, "the git parts of the old copy");
+        assert!(o.folder.join("top.log").exists() && o.folder.join("late.txt").exists());
+        assert!(o.kept_checkpoints().is_empty());
+        o.w.registry.shutdown().await;
+    }
+
+    /// A link at the place of the worktree is refused on every run, the run
+    /// after the mark `REMOVING` too: the worktree it leads to stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809c_link_at_worktree_refused_after_mark() {
+        let o = OldCopy::new().await;
+        let other = o.w.workspace(&o.f.project.project_id).await;
+        let other_folder = o.w.folder(&other.workspace_id);
+        git(&o.main, &["worktree", "remove", "--force", o.folder.to_str().expect("utf-8")]);
+        std::os::unix::fs::symlink(&other_folder, &o.folder).expect("a link");
+        write(&o.f.folder.join(REMOVING), "");
+        let error = o.w.engine.keep_old_copy(&o.f).await.expect_err("refused");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, FOLDER_THERE));
+        assert!(other_folder.join("README.md").exists(), "the other worktree stays");
+        let listed = git(&o.main, &["worktree", "list", "--porcelain"]);
+        assert!(listed.contains(&other.workspace_id), "{listed}");
+        o.w.registry.shutdown().await;
+    }
+
+    /// 7.11 b: a step 6 that stopped after its checkpoint, an edit of the
+    /// old copy, then a resend: the resend takes the checkpoint again, so
+    /// the edit is kept before the worktree goes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809c_resend_takes_the_checkpoint_again() {
+        let o = OldCopy::new().await;
+        o.stop_at("move_in:6:checkpoint").await;
+        write(&o.folder.join("README.md"), "# test\n\nedited before the resend\n");
+        o.keep().await;
+        let kept = o.kept_checkpoints();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(o.in_commit(&kept[0].commit_id, "README.md"), "# test\n\nedited before the resend\n");
+        assert_eq!(o.in_commit(&kept[1].commit_id, "README.md"), "# test\n\nchanged in the old copy\n");
+        assert!(!o.folder.exists());
+        o.w.registry.shutdown().await;
+    }
+
+    /// An old copy that equals the newest checkpoint of the package makes no
+    /// new one: that checkpoint keeps it. The rest is kept as always.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809c_old_copy_equal_makes_no_checkpoint() {
+        let o = OldCopy::new().await;
+        std::fs::remove_file(o.folder.join("late.txt")).expect("as at the move");
+        o.keep().await;
+        assert!(o.kept_checkpoints().is_empty());
+        let rows =
+            o.w.store
+                .lock()
+                .expect("lock")
+                .checkpoints_of(&o.f.workspace.workspace_id, usize::MAX)
+                .expect("read");
+        assert_eq!(rows.iter().map(|row| row.n).collect::<Vec<_>>(), [o.package_n]);
+        let files = files_in(&o.old_copy().join(FILES));
+        assert_eq!(files.keys().collect::<Vec<_>>(), [Path::new(".env"), Path::new("top.log")]);
+        assert!(!o.folder.exists());
+        o.w.registry.shutdown().await;
+    }
+
+    /// 7.11 c: a checkpoint ref here at a number of the package, with
+    /// another commit (as the checkpoint of an old copy that "Remove the
+    /// half-made copy" left): step 4 keeps it under
+    /// `refs/pitwall/kept/<id>/<n>-<move_id>` before the package's comes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809c_step_4_keeps_a_ref_that_the_package_replaces() {
+        use super::common::move_world::{PERSONAL, Two, begin, carry, head_of, host_id, in_finish, move_workspace, ok, prepare, preview};
+        let two = Two::new().await;
+        for w in [&two.source, &two.target] {
+            for folder in [".claude", ".codex"] {
+                std::fs::create_dir_all(w.top.join("home").join(folder)).expect("an account folder");
+            }
+        }
+        let project = two.source.project("alpha", "").await;
+        let id = two.source.workspace(&project.project_id).await.workspace_id;
+        write(&two.source.folder(&id).join("README.md"), "# test\n\nchanged on A\n");
+        ok("the first move", move_workspace(&two.source, &two.target, &id).await);
+        write(&two.target.folder(&id).join("README.md"), "# test\n\nchanged on B\n");
+
+        // The send back, opened on A.
+        let seen = ok("preview", preview(&two.target, &id).await);
+        let checked = ok("check only", begin(&two.source, &head_of(&seen), PERSONAL, "", true).await);
+        assert!(checked.lacks.is_empty(), "{:?}", checked.lacks);
+        let manifest = ok("prepare", prepare(&two.target, &id, &host_id(&two.source), &[], false).await);
+        let main = two.source.main("alpha");
+        let name = format!("refs/pitwall/cp/{id}/{}", manifest.checkpoint_max);
+        let planted = git(&main, &["rev-parse", "main"]).trim().to_string();
+        git(&main, &["update-ref", &name, &planted]);
+        let status = ok("begin", begin(&two.source, &manifest, PERSONAL, "", false).await);
+        ok("carry", carry(&two.target, &two.source, &manifest, &status).await);
+        ok("the send back", in_finish(&two.source, &manifest.move_id).await);
+
+        let kept = format!("refs/pitwall/kept/{id}/{}-{}", manifest.checkpoint_max, manifest.move_id);
+        assert_eq!(git(&main, &["rev-parse", &kept]).trim(), planted, "kept");
+        assert_ne!(git(&main, &["rev-parse", &name]).trim(), planted, "the package's");
+        two.source.registry.shutdown().await;
+        two.target.registry.shutdown().await;
     }
 }

@@ -804,10 +804,36 @@ impl Engine {
             .must(&["bundle", "list-heads", bundle, &branch], "git bundle list-heads", TOOL_TIMEOUT)
             .await?;
         let listed = heads.lines().any(|line| line.split_whitespace().nth(1) == Some(branch.as_str()));
+        // A checkpoint ref here that the package names with another commit
+        // (the checkpoint of an old copy that "Remove the half-made copy"
+        // left, whose number a later move meets) is kept under another name
+        // before the fetch writes over it (7.11 c).
+        let prefix = format!("refs/pitwall/cp/{}/", manifest.workspace_id);
+        let here = repo
+            .must(
+                &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
+                "git for-each-ref",
+                TOOL_TIMEOUT,
+            )
+            .await?;
+        let in_bundle = repo
+            .must(&["bundle", "list-heads", bundle], "git bundle list-heads", TOOL_TIMEOUT)
+            .await?;
+        for (object, name) in in_bundle.lines().filter_map(|line| line.split_once(' ')) {
+            let Some(n) = name.strip_prefix(&prefix) else { continue };
+            let Some((old, _)) = here.lines().filter_map(|line| line.split_once(' ')).find(|(_, here)| *here == name) else {
+                continue;
+            };
+            if old != object {
+                let kept = format!("refs/pitwall/kept/{}/{n}-{}", manifest.workspace_id, manifest.move_id);
+                repo.must(&["update-ref", &kept, old], "git update-ref", TOOL_TIMEOUT).await?;
+                tracing::warn!(%name, %kept, "a checkpoint ref here names another commit than the package's: it is kept");
+            }
+        }
         // Fetched again with `+`: a run before may have fetched them. Never
         // pruned (`fetch.prune` of the owner): refs of the old copy that the
         // package lacks stay for step 6.
-        let checkpoints = format!("+refs/pitwall/cp/{0}/*:refs/pitwall/cp/{0}/*", manifest.workspace_id);
+        let checkpoints = format!("+{prefix}*:{prefix}*");
         let moved = format!("+{branch}:{head_ref}");
         let mut fetch = vec!["fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", bundle, &checkpoints];
         if listed {

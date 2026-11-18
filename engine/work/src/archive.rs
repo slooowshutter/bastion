@@ -814,10 +814,15 @@ impl Engine {
     }
 
     /// The folder of a worktree inside the repository of its project
-    /// (`<common git folder>/worktrees/<name>`). `None`: the worktree is
-    /// not there, or git does not know it.
+    /// (`<common git folder>/worktrees/<name>`), only when its `gitdir`
+    /// file points back to `<folder>/.git` (CONTRACTS-8.md 7.11 a). `None`:
+    /// the worktree is not there, git does not know it, or its `.git`
+    /// names the git folder of another worktree (a log line names it).
     pub(crate) async fn own_git_folder(&self, main: &Path, folder: &Path, env: &git::Env) -> Result<Option<PathBuf>, EngineError> {
-        if std::fs::symlink_metadata(folder.join(".git")).is_err() {
+        let dot_git = folder.join(".git");
+        // A link at the place of the worktree leads to another folder.
+        let real = tokio::fs::symlink_metadata(folder).await.is_ok_and(|meta| meta.is_dir());
+        if !real || tokio::fs::symlink_metadata(&dot_git).await.is_err() {
             return Ok(None);
         }
         let tools = self.tools()?;
@@ -825,11 +830,26 @@ impl Engine {
         if !said.success() {
             return Ok(None);
         }
-        let own =
-            std::fs::canonicalize(said.stdout.trim()).map_err(|error| EngineError::internal("the git folder of a worktree", error))?;
+        let own = tokio::fs::canonicalize(said.stdout.trim())
+            .await
+            .map_err(|error| EngineError::internal("the git folder of a worktree", error))?;
         // Never the git folder of the main folder, or of another repository.
         let worktrees = git::common_dir(tools, main, env).await?.join("worktrees");
-        Ok(Some(own).filter(|own| own.parent() == Some(worktrees.as_path())))
+        if own.parent() != Some(worktrees.as_path()) {
+            return Ok(None);
+        }
+        // A `.git` can be written to name the git folder of another
+        // worktree: that folder points back to its own worktree only. Its
+        // `gitdir` holds an absolute path, or one relative to it.
+        let back = match tokio::fs::read_to_string(own.join("gitdir")).await {
+            Ok(text) => tokio::fs::canonicalize(own.join(text.trim())).await.ok(),
+            Err(_) => None,
+        };
+        if back.is_none() || back != tokio::fs::canonicalize(&dot_git).await.ok() {
+            tracing::warn!(folder = %folder.display(), git_folder = %own.display(), "the .git of a worktree names a git folder that does not point back to it: that git folder is not used");
+            return Ok(None);
+        }
+        Ok(Some(own))
     }
 
     /// Removes the worktree of a workspace from git and from the disk. The
