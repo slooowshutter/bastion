@@ -143,6 +143,8 @@ public final class AppModel {
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
     }
+    /// Card A924. The dot of each chat that the notifier got last.
+    private var notifiedDots: [String: AgentDot] = [:]
     /// True while the app is the active app of the Mac. A test sets its own.
     public var appIsActive: @MainActor () -> Bool = { NSApp?.isActive ?? false }
     /// Opens Screen Sharing for a host (card A34). A test sets its own.
@@ -363,6 +365,32 @@ public final class AppModel {
         chat.show(chatID, inWorkspace: workspaceID)
         work.show(workspaceID: workspaceID, onHost: hostID)
         chat.focusComposer()
+    }
+
+    /// Card A924. The notifications of the dots of now. Every chat with a
+    /// pane on the screen counts as looked at, not only the chat in front.
+    /// `NotifyRule` takes one chat on the screen, so the notifier first
+    /// gets the other chats on the screen with the dots it got last (no
+    /// change, no notification), then each of them with its new dot, as
+    /// the chat on the screen of its own pass.
+    private func notify(_ dots: [ChatDotInfo]) {
+        let active = appIsActive()
+        let now = Date()
+        let screen = chat.chatsOnScreen
+        let others = active ? Array(screen.dropFirst()) : []
+        var current = dots.map { info -> ChatDotInfo in
+            var info = info
+            if others.contains(info.id), let before = notifiedDots[info.id] { info.dot = before }
+            return info
+        }
+        notifier.update(current: current, onScreenChatID: screen.first, appActive: active, now: now)
+        for chatID in others {
+            guard let index = current.firstIndex(where: { $0.id == chatID }), let info = dots.first(where: { $0.id == chatID }), current[index].dot != info.dot
+            else { continue }
+            current[index].dot = info.dot
+            notifier.update(current: current, onScreenChatID: chatID, appActive: active, now: now)
+        }
+        notifiedDots = Dictionary(dots.map { ($0.id, $0.dot) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// True when "Next Unread" has a chat to show (the menu item is on).
@@ -1412,7 +1440,7 @@ public final class AppModel {
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
         host.unreadCount = NextUnread.count(rail: dots)
-        notifier.update(current: dots, onScreenChatID: chat.shown?.chatID, appActive: appIsActive(), now: Date())
+        notify(dots)
         presence.chatInFront(chat.shown)
         if hadKeyboard, let shownView, shownView.window != nil {
             host.window?.makeFirstResponder(shownView)

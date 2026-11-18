@@ -173,7 +173,13 @@ public final class DockAppHost: AppHost {
             return
         }
         syncing = true
-        defer { syncing = false }
+        // Card A924. Tabs that go behind while the dock follows the app are
+        // no doing of the person: the chat's panes follow when they are placed.
+        chatHost.isSyncing = true
+        defer {
+            syncing = false
+            chatHost.isSyncing = false
+        }
         repeat {
             syncAgain = false
             applying = true
@@ -454,11 +460,13 @@ public final class DockAppHost: AppHost {
 
     // MARK: ChatHost
 
-    public func setChat(_ view: NSView?) {
+    public func setPanes(_ panes: [String: NSView], near: String?) {
         // The chats of the workspace may have changed with no change of the model.
         sync()
-        chatHost.setChat(view)
+        chatHost.setPanes(panes, near: near)
     }
+
+    public var frontChats: [String] { chatHost.frontChats }
 
     /// The chat's tabs are not shown: the dock's tabs are the chats.
     public func setHeaderCenter(_ view: NSView?, width: CGFloat) {}

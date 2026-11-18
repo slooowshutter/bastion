@@ -36,6 +36,8 @@ import PitwallMacUI
 //   PitwallApp --fixture --search <text>       the dock window with the tab Search in front on that text (card A923), found in
 //                                              the sample's files. With --screenshot: drawn into the PNG. ⇧⌘F ("Find in Files" of
 //                                              the Edit menu) brings the tab forward in every window
+//   PitwallApp --fixture --split-chats         the dock window with two chats side by side (card A924): the second chat in a
+//                                              group of its own at the right of the first, each with its own pane
 
 let arguments = CommandLine.arguments
 
@@ -388,6 +390,10 @@ MainActor.assumeIsolated {
                     if let chat = dock.dock.model.panels.first(where: { $0.hasPrefix("chat:") }) { dock.dock.change { $0.activate(chat) } }
                 }
                 dock.openPalette(text, animated: value(after: "--screenshot") == nil)
+            }
+            if arguments.contains("--split-chats") {
+                // Card A924. "Review before merge" dragged beside "Tie-break rule".
+                dock.splitChats()
             }
             if let text = value(after: "--search") {
                 // Card A923. The tab Search in front, its text searched at once.

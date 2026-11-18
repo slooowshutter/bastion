@@ -6,6 +6,8 @@ import PitwallKit
 // with their actions, the attachments, the approvals and "Restore to here".
 // `AppModel` owns one controller and gives it the hosts. The fixture mode
 // gives it sample chats. CONTRACTS-3.md sections 7, 8, 10, 11 and 15.
+// Card A924: a pane for each chat in front of a group of the dock, and the
+// chat in front among them (`ChatPanes.swift`).
 
 /// The chat that the window shows.
 public struct ShownChat: Equatable, Sendable {
@@ -78,9 +80,18 @@ public final class ChatController {
 
     // MARK: State
 
+    /// The chat in front (card A924): the one whose pane has the keyboard,
+    /// else the one whose tab the owner used last. The app's commands, the
+    /// keys of an approval and the composer's menus act on it.
     public private(set) var shown: ShownChat?
-    /// The chat on the screen, from its stream. `nil` with no connection.
-    public private(set) var model: ChatModel?
+    /// Card A924. A pane for each chat in front of a group, by chat ID: the
+    /// chat in front, and each other chat of its workspace whose tab is in
+    /// front of a group (`ChatPanes.swift`).
+    var slots: [String: ChatPaneSlot] = [:]
+    /// The panes that no chat holds now, for the next chat that comes in front.
+    var spares: [ChatPaneView] = []
+    /// The chat in front, from its stream. `nil` with no connection.
+    public var model: ChatModel? { frontSlot?.model }
     /// The selected chat of each workspace.
     private var selected: [String: String] = [:]
     /// A chat that this app just made, until its host lists it.
@@ -106,28 +117,36 @@ public final class ChatController {
     /// limit: the line names it, also after the chat moved to another one
     /// (the engine keeps `LIMIT_WAIT` over a change of account).
     private var limitAccounts: [String: String] = [:]
-    /// The turns of the chat on the screen that had a tool call of the
-    /// kind `EDIT` (CONTRACTS-6.md 3.5).
-    private var editTurns: Set<String> = []
     /// Called at the end of a turn that edited files, with the workspace.
     var turnEdited: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
     /// For the limit line. The fixture mode pins it.
     public var now: @MainActor () -> Date = { Date() }
     /// The message that "Restore to here" asks about.
     private var restoring: (chat: ShownChat, n: UInt32)?
-    /// The last error of a command of the chat on the screen.
-    public private(set) var lastError: String?
-    /// The rows of the list are older than the state.
-    private var rowsAreStale = true
-    /// The nested runs from the records that the rows of the list were made with.
-    private var shownNested: [PWAgentEvent] = []
+    /// The last error of a command of the chat in front.
+    public var lastError: String? { frontSlot?.lastError }
     /// `watchChat` and `unwatchChat` go to the connection in their order.
     private var watching: Task<Void, Never>?
-    /// The chat on the screen is a new one: its composer gets the keyboard.
+    /// The chat in front is a new one: its composer gets the keyboard.
     private var wantsKeyboard = false
+    /// Card A924. True while the panes are drawn and placed; a change of
+    /// the chats in front that comes then (`frontChanged`) is kept for the
+    /// end of it.
+    var rendering = false
+    var frontIsStale = false
+    /// Card A924. The chat beside whose tab the tab of a chat that this
+    /// controller put in front by itself opens, when that tab was closed:
+    /// the chat in front before, or the chat whose link was used.
+    var bringNear: String?
+    private var keyboardObservation: NSKeyValueObservation?
 
     let header = ChatHeaderView()
-    let pane = ChatPaneView()
+    /// The first pane. Before any chat is in front, the pane that the
+    /// first one takes.
+    let idlePane = ChatPaneView()
+    /// The pane of the chat in front; with none, the pane that the next
+    /// chat in front takes.
+    var pane: ChatPaneView { frontSlot?.pane ?? spares.last ?? idlePane }
     var overlay: SheetOverlay?
     private var keyMonitor: Any?
     private var keyObserver: (any NSObjectProtocol)?
@@ -167,15 +186,8 @@ public final class ChatController {
         header.tabs.onAction = { [weak self] action in self?.send(action) }
         header.onRename = { [weak self] chatID, title in self?.rename(chatID, to: title) }
         header.onRenameEnded = { [weak self] in self?.focusComposer() }
-        pane.composer.onAction = { [weak self] action in self?.send(action) }
-        pane.onDrop = { [weak self] files in self?.attach(files: files) }
-        pane.onCloseNotice = { [weak self] in
-            self?.lastError = nil
-            self?.renderPane()
-        }
-        pane.list.onAction = { [weak self] action in self?.send(action) }
-        pane.onLimitAction = { [weak self] action in self?.send(action) }
-        pane.onOpenParent = { [weak self] chatID in self?.open(chatID) }
+        wire(idlePane)
+        spares = [idlePane]
     }
 
     // MARK: - Which chat shows
@@ -206,34 +218,26 @@ public final class ChatController {
         return chatID.map { ShownChat(hostID: selection.hostID, workspaceID: workspaceID, chatID: $0) }
     }
 
-    /// Follows the selection: lets go of the chat that showed and watches
-    /// the one that shows now. Then the chat on the screen counts as seen.
+    /// Follows the selection: the chat in front is the selected chat of
+    /// the workspace. Card A924: then each chat in front of a group has a
+    /// pane and is watched, and each other one is let go (`syncSlots`).
+    /// The chats on the screen count as seen.
     public func follow() {
         let next = target()
         if next != shown {
             saveDrafts()
-            if let old = shown, let connection = connection(old.hostID) {
-                inOrder { await connection.unwatchChat(old.chatID) }
-            }
+            // A tab that this brings in front opens beside the chat in front before.
+            if bringNear == nil { bringNear = shown?.chatID }
             shown = next
-            model = nil
-            lastError = nil
-            editTurns = []
             header.endRename(commit: false)
-            pane.replaceList()
-            pane.list.onAction = { [weak self] action in self?.send(action) }
-            rowsAreStale = true
-            wantsKeyboard = next != nil
+            // A chat that comes in front takes the keyboard, unless the owner put it there.
+            wantsKeyboard = next != nil && !paneHasKeyboard(next)
         }
-        // The connection of a host can come after its workspace is selected.
-        if let shown, model == nil, let connection = connection(shown.hostID) {
-            model = ChatModel(chatID: shown.chatID, connection: connection)
-            inOrder { await connection.watchChat(shown.chatID) }
-        }
+        syncSlots()
         markSeen()
     }
 
-    private func inOrder(_ work: @escaping @Sendable () async -> Void) {
+    func inOrder(_ work: @escaping @Sendable () async -> Void) {
         let before = watching
         watching = Task {
             await before?.value
@@ -241,19 +245,24 @@ public final class ChatController {
         }
     }
 
-    /// The state of a chat that this app holds: of the chat on the screen
+    /// The state of a chat that this app holds: of a chat with a pane
     /// from its stream, or a sample of the fixture mode.
     private func state(of chatID: String) -> ChatState? {
         if let sample = sampleState(chatID) { return sample }
         // Before the first reset of its stream the state says nothing.
-        if shown?.chatID == chatID, let state = model?.state, !state.chat.chatID.isEmpty { return state }
+        if let state = slots[chatID]?.model?.state, !state.chat.chatID.isEmpty { return state }
         return nil
     }
 
-    /// The state of the chat on the screen. Empty until its stream starts.
+    /// The state of the chat in front. Empty until its stream starts.
     public var state: ChatState {
         guard let shown else { return ChatState() }
-        return state(of: shown.chatID) ?? model?.state ?? ChatState()
+        return state(in: shown)
+    }
+
+    /// The state of a chat with a pane. Empty until its stream starts.
+    func state(in chat: ShownChat) -> ChatState {
+        state(of: chat.chatID) ?? slots[chat.chatID]?.model?.state ?? ChatState()
     }
 
     // MARK: - Seen, and the dots
@@ -269,15 +278,18 @@ public final class ChatController {
         return stored
     }
 
-    /// The chat on the screen while the window is key: the owner saw its
-    /// newest event.
-    private func markSeen() {
-        guard let shown, windowIsKey() else { return }
-        let record = record(of: shown)
-        let newest = max(record?.lastSeq ?? 0, state(of: shown.chatID)?.lastSeq ?? 0)
-        guard newest > seenSeq(shown.chatID) else { return }
-        seen[shown.chatID] = newest
-        defaults?.set(Int(clamping: newest), forKey: Self.seenKey(shown.chatID))
+    /// The chats on the screen while the window is key: the owner saw
+    /// the newest event of each (card A924: of each chat with a pane).
+    func markSeen() {
+        guard windowIsKey() else { return }
+        for slot in slots.values { markSeen(slot.chat) }
+    }
+
+    private func markSeen(_ chat: ShownChat) {
+        let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
+        guard newest > seenSeq(chat.chatID) else { return }
+        seen[chat.chatID] = newest
+        defaults?.set(Int(clamping: newest), forKey: Self.seenKey(chat.chatID))
     }
 
     func record(of chat: ShownChat) -> PWChat? {
@@ -319,8 +331,8 @@ public final class ChatController {
             let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
             for row in rows {
                 for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
-                    // The tool of the oldest approval: known for the chat on the screen.
-                    let tool = shown?.chatID == chat.chatID ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
+                    // The tool of the oldest approval: known for the chats on the screen.
+                    let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
                     out.append(
                         ChatDotInfo(
                             id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat),
@@ -349,13 +361,13 @@ public final class ChatController {
         return model
     }
 
-    /// Puts the tabs, the pane and the question into the shell, as the
+    /// Puts the tabs, the panes and the question into the shell, as the
     /// state says now.
     public func render() {
         installHooks()
         guard let selection = selection() else {
             shell.setHeaderCenter(nil, width: 0)
-            shell.setChat(nil)
+            placePanes()
             renderSheet()
             return
         }
@@ -374,16 +386,11 @@ public final class ChatController {
             shell.setHeaderCenter(header, width: header.fittingSize.width)
             header.needsLayout = true
         }
-        if shown == nil {
-            shell.setChat(nil)
-        } else {
-            renderPane()
-            shell.setChat(pane)
-            // A chat that just came on the screen takes the keyboard.
-            if wantsKeyboard {
-                wantsKeyboard = false
-                focusComposer()
-            }
+        placePanes()
+        // A chat that just came in front takes the keyboard.
+        if wantsKeyboard, shown != nil {
+            wantsKeyboard = false
+            focusComposer()
         }
         renderSheet()
     }
@@ -391,10 +398,17 @@ public final class ChatController {
     /// True while the middle of the window is a chat.
     public var showsChat: Bool { shown != nil }
 
-    /// The list and the composer of the chat on the screen.
+    /// The list and the composer of the chat in front.
     func renderPane() {
-        guard let shown else { return }
-        let state = state
+        guard let frontSlot else { return }
+        renderPane(frontSlot)
+    }
+
+    /// The list and the composer of a chat with a pane.
+    func renderPane(_ slot: ChatPaneSlot) {
+        let shown = slot.chat
+        let pane = slot.pane
+        let state = state(in: shown)
         let record = record(of: shown) ?? state.chat
         let host = hosts().first { $0.chip.id == shown.hostID }?.chip
 
@@ -411,10 +425,10 @@ public final class ChatController {
         let kept = keptNotices(of: shown.chatID)
         if list.keptNotices != kept { list.keptNotices = kept }
         let nested = nestedRuns(of: shown, state: state)
-        if rowsAreStale || nested != shownNested {
-            rowsAreStale = false
-            shownNested = nested
-            list.setRows(ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && model != nil)
+        if slot.rowsAreStale || nested != slot.nested {
+            slot.rowsAreStale = false
+            slot.nested = nested
+            list.setRows(ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && slot.model != nil)
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
@@ -456,7 +470,7 @@ public final class ChatController {
             pane.routeDropsToThePane()
             pane.needsLayout = true
         }
-        pane.notice = lastError
+        pane.notice = slot.lastError
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
     }
 
@@ -585,16 +599,15 @@ public final class ChatController {
     /// True while the question of this controller is over the window.
     public var hasSheet: Bool { restoring != nil || accountChange != nil || part5.sheet != nil }
 
-    /// Gives the keyboard to the text of the composer.
+    /// Gives the keyboard to the text of the composer of the chat in front.
     public func focusComposer() {
-        guard shown != nil, !hasSheet, !otherSheetIsOpen(), let text = pane.composerText, text.window != nil else { return }
+        guard !hasSheet, !otherSheetIsOpen(), let text = frontSlot?.pane.composerText, text.window != nil else { return }
         text.window?.makeFirstResponder(text)
     }
 
-    /// True when the keyboard is in the chat: in its list or its composer.
+    /// True when the keyboard is in the chat in front: in its list or its composer.
     public var hasKeyboard: Bool {
-        guard let responder = pane.window?.firstResponder as? NSView else { return false }
-        return responder.isDescendant(of: pane)
+        paneHasKeyboard(shown)
     }
 
     private func installHooks() {
@@ -615,68 +628,78 @@ public final class ChatController {
                 return nil
             }
         }
+        // Card A924. The keyboard in the pane of another chat on the screen
+        // makes that chat the chat in front.
+        if keyboardObservation == nil, let window = shell.window {
+            keyboardObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in
+                MainActor.assumeIsolated { self?.keyboardMoved(to: window.firstResponder) }
+            }
+        }
     }
 
     // MARK: - What the connection tells
 
-    /// An event of `chatEvents` of a host.
+    /// An event of `chatEvents` of a host, for the chat with a pane that it names.
     public func receive(_ event: ChatEvent, from hostID: String) {
-        guard let shown, shown.hostID == hostID, let model else { return }
+        let chatID: String
         switch event {
-        case .streamFailed(let chatID, _, let message):
-            if chatID == shown.chatID { fail("The stream of this chat stopped", message) }
+        case .streamFailed(let id, _, let message):
+            if let slot = slots[id], slot.chat.hostID == hostID { fail("The stream of this chat stopped", message, in: slot.chat) }
             return
         case .catchingUp:
             // The Mac shows no "catching up" mark for a chat.
             return
-        case .reset, .event:
-            break
+        case .reset(let id, _), .event(let id, _):
+            chatID = id
         }
-        let before = shellKey()
+        guard let slot = slots[chatID], slot.chat.hostID == hostID, let model = slot.model else { return }
+        let before = shellKey(slot)
         model.receive(event)
-        noteEdits(event, of: shown)
-        stateChanged(from: before)
+        noteEdits(event, of: slot)
+        stateChanged(slot, from: before)
     }
 
     /// CONTRACTS-6.md 3.5: the files and the diff are read again at the
     /// end of a turn that had a tool call of the kind `EDIT`, not at each call.
-    private func noteEdits(_ event: ChatEvent, of chat: ShownChat) {
+    private func noteEdits(_ event: ChatEvent, of slot: ChatPaneSlot) {
+        let chat = slot.chat
         guard case .event(let chatID, let event) = event, chatID == chat.chatID else { return }
         switch event.body {
-        case .itemStarted(let started)? where started.item.toolKind == .edit: editTurns.insert(event.turnID)
-        case .itemUpdated(let updated)? where updated.item.toolKind == .edit: editTurns.insert(event.turnID)
-        case .itemCompleted(let completed)? where completed.item.toolKind == .edit: editTurns.insert(event.turnID)
+        case .itemStarted(let started)? where started.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
+        case .itemUpdated(let updated)? where updated.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
+        case .itemCompleted(let completed)? where completed.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
         case .turnCompleted?:
-            if editTurns.remove(event.turnID) != nil { turnEdited(chat.hostID, chat.workspaceID) }
+            if slot.editTurns.remove(event.turnID) != nil { turnEdited(chat.hostID, chat.workspaceID) }
         default: break
         }
     }
 
-    /// A message of the `host` stream of a host: the record of the chat on
-    /// the screen may be in it.
+    /// A message of the `host` stream of a host: the record of a chat with
+    /// a pane may be in it.
     public func receive(_ message: PWHostMessage, from hostID: String) {
-        guard shown?.hostID == hostID, let model else { return }
-        let before = model.state
-        model.receive(message)
-        if model.state != before { rowsAreStale = true }
+        for slot in slots.values where slot.chat.hostID == hostID {
+            guard let model = slot.model else { continue }
+            let before = model.state
+            model.receive(message)
+            if model.state != before { slot.rowsAreStale = true }
+        }
     }
 
-    /// What the shell model shows of the chat on the screen.
-    private func shellKey() -> [AgentDot] {
-        guard let shown else { return [] }
-        return [record(of: shown).map { dot(of: $0) } ?? .idle]
+    /// What the shell model shows of a chat with a pane.
+    private func shellKey(_ slot: ChatPaneSlot) -> [AgentDot] {
+        [record(of: slot.chat).map { dot(of: $0) } ?? .idle]
     }
 
-    /// The state of the chat on the screen changed. The pane is drawn
-    /// again. The whole shell only when a dot changed: a text that streams
+    /// The state of a chat with a pane changed. Its pane is drawn again.
+    /// The whole shell only when its dot changed: a text that streams
     /// changes many times each second.
-    private func stateChanged(from before: [AgentDot]) {
-        rowsAreStale = true
-        markSeen()
-        if shellKey() != before {
+    private func stateChanged(_ slot: ChatPaneSlot, from before: [AgentDot]) {
+        slot.rowsAreStale = true
+        if windowIsKey() { markSeen(slot.chat) }
+        if shellKey(slot) != before {
             changed()
         } else {
-            renderPane()
+            renderPane(slot)
         }
     }
 
@@ -700,7 +723,7 @@ public final class ChatController {
         }
     }
 
-    private func select(_ chatID: String, inWorkspace workspaceID: String) {
+    func select(_ chatID: String, inWorkspace workspaceID: String) {
         selected[workspaceID] = chatID
         defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
     }
@@ -740,19 +763,26 @@ public final class ChatController {
 
     // MARK: - The list
 
+    /// An action of the list of the chat in front.
     func send(_ action: ChatListAction) {
-        guard let shown else { return }
+        guard let frontSlot else { return }
+        send(action, in: frontSlot)
+    }
+
+    /// An action of the list of a chat with a pane: it acts on that chat.
+    func send(_ action: ChatListAction, in slot: ChatPaneSlot) {
+        let shown = slot.chat
         switch action {
         case .loadOlder:
-            guard let model else { return }
+            guard let model = slot.model else { return }
             Task {
                 do {
                     try await model.loadOlder()
-                    guard self.model === model else { return }
-                    self.rowsAreStale = true
-                    self.renderPane()
+                    guard let slot = self.slots[shown.chatID], slot.model === model else { return }
+                    slot.rowsAreStale = true
+                    self.renderPane(slot)
                 } catch {
-                    self.fail("The older messages were not read", error)
+                    self.fail("The older messages were not read", error, in: shown)
                 }
             }
         case .openLink(let url):
@@ -763,71 +793,80 @@ public final class ChatController {
             var open = expanded[shown.chatID] ?? []
             if open.contains(key) { open.remove(key) } else { open.insert(key) }
             expanded[shown.chatID] = open
-            renderPane()
+            renderPane(slot)
         case .restore(let n):
             restoring = (shown, n)
             renderSheet()
         case .answer(let requestID, let allow):
-            answer(requestID, allow: allow)
+            answer(requestID, decision: allow ? .allowOnce : .deny, in: shown)
         case .choose(let requestID, let answer):
-            self.answer(requestID, with: answer)
+            self.answer(requestID, with: answer, in: shown)
         case .notice(let rowID, let action):
-            run(action, rowID: rowID)
+            run(action, rowID: rowID, in: shown)
         case .decide(let requestID, let option):
-            answer(requestID, decision: option)
+            answer(requestID, decision: option, in: shown)
         case .openChat(let chatID):
-            open(chatID)
+            open(chatID, from: shown)
         }
     }
 
-    /// "Allow" or "Deny" of an approval of the chat on the screen.
+    /// "Allow" or "Deny" of an approval of the chat in front.
     public func answer(_ requestID: String, allow: Bool) {
         answer(requestID, decision: allow ? .allowOnce : .deny)
     }
 
-    /// An option of an approval of the chat on the screen: "Allow once",
+    /// An option of an approval of the chat in front: "Allow once",
     /// "Always" or "Deny" of an engine question (CONTRACTS-4.md 9 rule 3).
     public func answer(_ requestID: String, decision: PWApprovalOption) {
         guard let shown else { return }
-        command("The answer was not sent", onHost: shown.hostID) {
-            try await $0.answerApproval(requestID, in: shown.chatID, decision: decision)
+        answer(requestID, decision: decision, in: shown)
+    }
+
+    /// An option of an approval of a chat on the screen (card A924: a click
+    /// on its card answers that chat, in front or not).
+    func answer(_ requestID: String, decision: PWApprovalOption, in chat: ShownChat) {
+        command("The answer was not sent", onHost: chat.hostID, in: chat) {
+            try await $0.answerApproval(requestID, in: chat.chatID, decision: decision)
         }
     }
 
-    /// Shows another chat of the workspace on the screen: the nested chat
-    /// of a `nested_run` row, or the parent of a nested chat.
-    func open(_ chatID: String) {
-        guard let shown else { return }
-        select(chatID, inWorkspace: shown.workspaceID)
+    /// Shows another chat of the workspace: the nested chat of a
+    /// `nested_run` row, or the parent of a nested chat, from the pane of
+    /// `chat`. Card A924: its tab comes in front where it is, else beside
+    /// the tab of `chat`.
+    func open(_ chatID: String, from chat: ShownChat) {
+        select(chatID, inWorkspace: chat.workspaceID)
+        bringNear = chat.chatID
         changed()
         focusComposer()
     }
 
-    /// A key of the window. While the first approval waits and the composer
-    /// has no text, Return allows it and Escape denies it. True: the key
-    /// was used. Only while the keyboard is in the chat or nowhere: a key
-    /// that the owner types into a terminal or a sheet answers nothing.
+    /// A key of the window. While the first approval of the chat in front
+    /// waits and its composer has no text, Return allows it and Escape
+    /// denies it. True: the key was used. Only while the keyboard is in
+    /// that chat or nowhere: a key that the owner types into a terminal or
+    /// a sheet answers nothing.
     public func handleKey(_ event: NSEvent) -> Bool {
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         guard isReturn || event.keyCode == 53 else { return false }
         guard event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty else { return false }
-        guard shown != nil, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
+        guard let front = frontSlot, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
         guard let approval = state.approvals.first else { return false }
-        let text = pane.composerText
+        let text = front.pane.composerText
         guard text?.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true, text?.hasMarkedText() != true else { return false }
-        guard (attachments[shown?.chatID ?? ""] ?? []).isEmpty else { return false }
-        let responder = pane.window?.firstResponder
-        guard responder == nil || responder === pane.window || hasKeyboard else { return false }
+        guard (attachments[front.chat.chatID] ?? []).isEmpty else { return false }
+        let responder = front.pane.window?.firstResponder
+        guard responder == nil || responder === front.pane.window || hasKeyboard else { return false }
         // Card A42: a card of part 5 answers with its own buttons. Return
         // takes the first that allows, Escape the first that denies; a card
         // with no usable choice has no answer for Return.
         if !ApprovalChoices.isPartThree(approval.request) {
             let style: ApprovalButtonStyle = isReturn ? .allow : .deny
             guard let button = ApprovalChoices.make(approval.request).first(where: { $0.style == style }) else { return false }
-            answer(approval.id, with: button.answer)
+            answer(approval.id, with: button.answer, in: front.chat)
             return true
         }
-        answer(approval.id, allow: isReturn)
+        answer(approval.id, decision: isReturn ? .allowOnce : .deny, in: front.chat)
         return true
     }
 
@@ -886,41 +925,48 @@ public final class ChatController {
         }
     }
 
+    /// An action of the composer of the chat in front.
     func send(_ action: ComposerAction) {
-        guard let shown else { return }
+        guard let frontSlot else { return }
+        send(action, in: frontSlot)
+    }
+
+    /// An action of the composer of a chat with a pane: it acts on that chat.
+    func send(_ action: ComposerAction, in slot: ChatPaneSlot) {
+        let shown = slot.chat
         let chatID = shown.chatID
         switch action {
         case .draftChanged(let text):
             setDraft(text, of: chatID)
             // The box grows with its text.
-            var composer = pane.composer.model
+            var composer = slot.pane.composer.model
             composer.draft = text
-            pane.composer.model = composer
-            pane.needsLayout = true
+            slot.pane.composer.model = composer
+            slot.pane.needsLayout = true
         case .send(let text):
             sendPrompt(text, to: shown)
         case .stop:
-            command("The turn was not stopped", onHost: shown.hostID) { try await $0.interruptChat(chatID, cancelQueued: false) }
+            command("The turn was not stopped", onHost: shown.hostID, in: shown) { try await $0.interruptChat(chatID, cancelQueued: false) }
         case .pickModel(let id):
             pick(model: id, in: shown)
         case .pickEffort(let id):
             pick(effort: id, in: shown)
         case .modelMenuOpened, .retryModels:
             // Card A42: the list of the engine, asked at each open (11.3).
-            askModels(shown, model: record(of: shown)?.model ?? state.chat.model)
-            renderPane()
+            askModels(shown, model: record(of: shown)?.model ?? state(in: shown).chat.model)
+            renderPane(slot)
         case .pickAccount(let name):
             // The owner confirms first: the sheet lists the costs (card A36a).
             var change = AccountChangeModel()
-            change.from = record(of: shown)?.account ?? state.chat.account
+            change.from = record(of: shown)?.account ?? state(in: shown).chat.account
             change.to = name
             guard change.from != name else { return }
             accountChange = (shown, change)
             renderSheet()
         case .attach:
             chooseFiles { [weak self] files in
-                guard let self, self.shown == shown else { return }
-                self.attach(files: files)
+                guard let self, self.slots[chatID]?.chat == shown else { return }
+                for file in files { self.attach(file: file, to: shown) }
             }
         case .paste(let items):
             for item in items {
@@ -933,11 +979,12 @@ public final class ChatController {
             uploads.removeValue(forKey: id)?.cancel()
             uploaded[id] = nil
             attachments[chatID]?.removeAll { $0.id == id }
-            renderPane()
+            renderPane(slot)
         case .cancelQueued(let promptID):
-            command("The prompt was not taken back", onHost: shown.hostID) { try await $0.cancelPrompt(promptID, in: chatID) }
+            command("The prompt was not taken back", onHost: shown.hostID, in: shown) { try await $0.cancelPrompt(promptID, in: chatID) }
         case .dictate:
-            focusComposer()
+            // The text of this composer takes the keyboard: its chat is the chat in front then.
+            if !hasSheet, !otherSheetIsOpen(), let text = slot.pane.composerText, text.window != nil { text.window?.makeFirstResponder(text) }
             NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
         }
     }
@@ -992,36 +1039,42 @@ public final class ChatController {
         }
     }
 
-    /// The line of a chat that waits at a limit.
+    /// The line of the chat in front that waits at a limit.
     func send(_ action: LimitWaitAction) {
-        guard let shown else { return }
+        guard let frontSlot else { return }
+        send(action, in: frontSlot)
+    }
+
+    /// The line of a chat with a pane that waits at a limit.
+    func send(_ action: LimitWaitAction, in slot: ChatPaneSlot) {
+        let shown = slot.chat
         switch action {
         case .wait:
             // Nothing starts by itself (CONTRACTS-6.md 9.2): the line goes
             // until the chat waits at another reset.
-            limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state.chat.resetsAtMs)
-            renderPane()
+            limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state(in: shown).chat.resetsAtMs)
+            renderPane(slot)
         case .continueOn(let account):
             guard !limitBusy.contains(shown.chatID) else { return }
             guard let connection = connection(shown.hostID) else {
-                fail("The chat did not change its account", "no connection to this host")
+                fail("The chat did not change its account", "no connection to this host", in: shown)
                 return
             }
             limitBusy.insert(shown.chatID)
-            renderPane()
+            renderPane(slot)
             // The chat is on that account already (a change whose turn did
             // not start): only the turn is asked again.
-            let current = record(of: shown)?.account ?? state.chat.account
+            let current = record(of: shown)?.account ?? state(in: shown).chat.account
             Task {
                 do {
                     // The change first, then the turn again (9.2).
                     if account != current { _ = try await connection.updateChat(shown.chatID, account: account) }
                     try await connection.retryChat(shown.chatID)
                 } catch {
-                    self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error)
+                    self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error, in: shown)
                 }
                 self.limitBusy.remove(shown.chatID)
-                if self.shown == shown { self.renderPane() }
+                self.renderPane(of: shown)
             }
         }
     }
@@ -1046,9 +1099,9 @@ public final class ChatController {
         do {
             // Through the model of the chat on the screen, so the prompt
             // shows as "Sending" at once.
-            if let model, model.chatID == chatID {
+            if let model = slots[chatID]?.model, model.chatID == chatID {
                 try await model.send([block])
-                if self.model === model { stateChanged(from: shellKey()) }
+                if let slot = slots[chatID], slot.model === model { stateChanged(slot, from: shellKey(slot)) }
             } else {
                 _ = try await connection.sendPrompt([block], to: chatID)
             }
@@ -1075,7 +1128,7 @@ public final class ChatController {
         // Before the draft is cleared: the composer keeps a text this large
         // in its box (review finding 6).
         guard text.utf8.count <= Limits.promptTextMaxBytes else {
-            fail("The prompt was not sent", "its text is larger than \(Limits.promptTextMaxBytes / 1024) KB")
+            fail("The prompt was not sent", "its text is larger than \(Limits.promptTextMaxBytes / 1024) KB", in: chat)
             return
         }
         let files = attachments[chat.chatID] ?? []
@@ -1094,7 +1147,7 @@ public final class ChatController {
         guard !blocks.isEmpty else { return }
         attachments[chat.chatID] = []
         setDraft("", of: chat.chatID)
-        lastError = nil
+        slots[chat.chatID]?.lastError = nil
         // The owner may have begun the next prompt while this one was on
         // its way. Both texts stay, apart, and the notice says so: neither
         // is lost, and they are not sent as one by surprise (review finding 12).
@@ -1108,9 +1161,9 @@ public final class ChatController {
                 self.setDraft(text, of: chat.chatID)
             }
             self.attachments[chat.chatID] = files + (self.attachments[chat.chatID] ?? [])
-            self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason)
+            self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason, in: chat)
         }
-        guard let model, model.chatID == chat.chatID else {
+        guard let model = slots[chat.chatID]?.model, model.chatID == chat.chatID else {
             Task { giveBack("no connection to this host") }
             return
         }
@@ -1118,7 +1171,7 @@ public final class ChatController {
             // The prompt shows as "Sending" a moment later, before the host answers.
             let showSending = Task {
                 await Task.yield()
-                if self.model === model { self.stateChanged(from: self.shellKey()) }
+                if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
             }
             do {
                 try await model.send(blocks)
@@ -1127,16 +1180,16 @@ public final class ChatController {
                 giveBack(Self.text(of: error))
             }
             await showSending.value
-            if self.model === model { self.stateChanged(from: self.shellKey()) }
+            if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
         }
-        renderPane()
+        renderPane(of: chat)
     }
 
     // MARK: - Attachments
 
     static let tooLargeText = "Larger than \(Limits.attachmentMaxBytes / 1_048_576) MB"
 
-    /// Files from the picker, a paste or a drop, for the chat on the screen.
+    /// Files from the picker, a paste or a drop, for the chat in front.
     public func attach(files: [URL]) {
         guard let shown else { return }
         for file in files { attach(file: file, to: shown) }
@@ -1147,7 +1200,7 @@ public final class ChatController {
         return count == 0 ? "Pasted image.png" : "Pasted image \(count + 1).png"
     }
 
-    private func attach(file: URL, to chat: ShownChat) {
+    func attach(file: URL, to chat: ShownChat) {
         let name = file.lastPathComponent
         let mediaType = AttachmentUpload.mediaType(forFileName: name)
         let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
@@ -1161,7 +1214,7 @@ public final class ChatController {
             chip.state = .failed(Self.tooLargeText)
         }
         attachments[chat.chatID, default: []].append(chip)
-        renderPane()
+        renderPane(of: chat)
         guard case .uploading = chip.state else { return }
         uploads[id] = Task {
             let read = await Task.detached { Result { try Data(contentsOf: file, options: .mappedIfSafe) } }.value
@@ -1180,7 +1233,7 @@ public final class ChatController {
         let id = PitwallID.make()
         attachments[chat.chatID, default: []].append(
             ComposerAttachment(id: id, name: name, bytes: UInt64(data.count), isImage: mediaType.hasPrefix("image/"), state: .uploading(0)))
-        renderPane()
+        renderPane(of: chat)
         uploads[id] = Task { await self.upload(data, id: id, name: name, mediaType: mediaType, to: chat) }
     }
 
@@ -1222,7 +1275,7 @@ public final class ChatController {
         guard var chip = attachments[chatID]?[index] else { return }
         change(&chip)
         attachments[chatID]?[index] = chip
-        if shown?.chatID == chatID { renderPane() }
+        if let slot = slots[chatID] { renderPane(slot) }
     }
 
     // MARK: - Commands and their errors
@@ -1240,37 +1293,40 @@ public final class ChatController {
         }
     }
 
-    /// Sends a command of the chat on the screen. An error of the host
-    /// shows above the composer, with its text.
-    func command(_ what: String, onHost hostID: String, _ run: @escaping @Sendable (Connection) async throws -> Void) {
+    /// Sends a command of a chat. An error of the host shows above the
+    /// composer of `chat` when it has a pane, else of the chat in front,
+    /// with its text.
+    func command(_ what: String, onHost hostID: String, in chat: ShownChat? = nil, _ run: @escaping @Sendable (Connection) async throws -> Void) {
         guard let connection = connection(hostID) else {
-            fail(what, "no connection to this host")
+            fail(what, "no connection to this host", in: chat)
             return
         }
         Task {
             do {
                 try await run(connection)
             } catch {
-                self.fail(what, error)
+                self.fail(what, error, in: chat)
             }
         }
     }
 
-    /// A notice of the app that is not about this chat (a host that does
-    /// not answer): the same line above the composer, so the owner sees it.
-    func showNotice(_ text: String) {
-        lastError = text
-        if shown != nil { renderPane() }
+    /// A notice of the app that is not about one chat (a host that does
+    /// not answer): the line above the composer of the chat in front, so
+    /// the owner sees it. `chat`: about that chat, above its composer
+    /// when it has a pane.
+    func showNotice(_ text: String, in chat: ShownChat? = nil) {
+        guard let slot = chat.flatMap({ slots[$0.chatID] }) ?? frontSlot else { return }
+        slot.lastError = text
+        renderPane(slot)
     }
 
-    func fail(_ what: String, _ error: any Error) {
-        fail(what, Self.text(of: error))
+    func fail(_ what: String, _ error: any Error, in chat: ShownChat? = nil) {
+        fail(what, Self.text(of: error), in: chat)
     }
 
-    func fail(_ what: String, _ message: String) {
+    func fail(_ what: String, _ message: String, in chat: ShownChat? = nil) {
         let text = "\(what): \(message)"
-        lastError = text
         notice(text)
-        if shown != nil { renderPane() }
+        showNotice(text, in: chat)
     }
 }

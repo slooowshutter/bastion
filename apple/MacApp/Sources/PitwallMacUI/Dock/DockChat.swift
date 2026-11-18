@@ -1,17 +1,20 @@
 import AppKit
 import PitwallKit
 
-// Card A907. The real chat in the dock: the chat tabs hold the one pane of
-// the `ChatController` (its list, its blocks, its approval cards and its
-// composer), in the colors of the theme in front (`Theme.style`).
+// Card A907. The real chat in the dock: the chat tabs hold the panes of the
+// `ChatController` (a list, blocks, approval cards and a composer each), in
+// the colors of the theme in front (`Theme.style`). Card A924: each chat tab
+// in front of a group holds the pane of its own chat, so two chats (or more)
+// show side by side, as the web's dock does.
 
 /// The dock as the window of the chat. Each chat of the workspace is a tab
-/// whose view is a `DockChatView`. The controller shows one chat at a time
-/// in its one pane, and the pane sits in the tab of that chat: the same
-/// view, moved, never made again. A chat whose tab the person uses (a
-/// click, a drop, "+") is selected in the controller. With two chat tabs in
-/// front, in two groups, the one used last holds the pane. The chat's own
-/// tabs are not shown: the dock's tab is the title. A sheet covers the
+/// whose view is a `DockChatView`. Each chat whose tab is in front of a
+/// group holds a pane of its own (card A924), the same view when its tab
+/// moves to another group. The chat in front of the controller is the one
+/// whose tab the person used last, or whose pane has the keyboard; when its
+/// tab closes or goes behind, the chat that took its place in that group,
+/// else the one used last of those in front, takes its place. The chat's
+/// own tabs are not shown: the dock's tab is the title. A sheet covers the
 /// window's content.
 @MainActor
 final class DockChatHost: ChatHost {
@@ -20,12 +23,18 @@ final class DockChatHost: ChatHost {
     private let style: StyleModel
     private weak var dock: DockView?
     private weak var chat: ChatController?
-    private var pane: NSView?
+    /// The pane of each chat, as the controller gave them last.
+    private var panes: [String: NSView] = [:]
     private var sheet: NSView?
-    /// The chats whose tabs the person used, the last first.
+    /// The chats that were in front of the controller, the last first.
     private var history: [String] = []
-    /// The chat whose tab the pane went into last.
+    /// The chat in front of the controller when its tab was in front last.
+    /// When that tab goes, the person closed it or put it behind.
     private var placed: String?
+    /// Card A924. True while the app's dock follows the app (`DockAppHost`):
+    /// a tab that goes behind then is no doing of the person, and the panes
+    /// follow when the controller places them.
+    var isSyncing = false
 
     init(chats: [(id: String, title: String)], style: StyleModel) {
         self.style = style
@@ -71,7 +80,8 @@ final class DockChatHost: ChatHost {
     }
 
     /// Joins the dock and the controller, and shows the chat whose tab is in
-    /// front (the first one when several are).
+    /// front (the first one when several are; the others get their panes
+    /// when the controller follows).
     func join(_ dock: DockView, chat: ChatController) {
         self.dock = dock
         self.chat = chat
@@ -93,7 +103,7 @@ final class DockChatHost: ChatHost {
     }
 
     /// Card A908. The group of the chats, where a file opens as a tab (the
-    /// web's "home"): the group of the chat shown, else of any chat's tab.
+    /// web's "home"): the group of the chat in front, else of any chat's tab.
     var home: String? {
         guard let dock else { return nil }
         let shown = chat?.shown.map { Self.panelID($0.chatID) }
@@ -124,54 +134,76 @@ final class DockChatHost: ChatHost {
         return view(of: chatID)?.superview?.superview === dock
     }
 
-    private var frontChats: [String] {
-        views.map(\.chatID).filter(isFront)
-    }
-
-    /// The person used a tab. A chat's tab takes the pane.
+    /// The person used a tab. A chat's tab makes its chat the chat in front.
     private func tabUsed(_ panel: String) {
         guard let view = views.first(where: { Self.panelID($0.chatID) == panel }) else { return }
         use(view.chatID)
     }
 
-    /// The chat used last: the controller selects it, and its tab gets the
-    /// pane when the controller draws it (`setChat`).
+    /// The chat used last: the controller selects it as the chat in front.
     private func use(_ chatID: String) {
         history = [chatID] + history.filter { $0 != chatID }
         guard let chat, chat.shown?.chatID != chatID else { return }
         chat.send(ChatTabsAction.select(chatID))
     }
 
-    /// Puts the pane in the tab of the chat on the screen. When that tab
-    /// closed or went behind, the chat used last of those whose tab is in
-    /// front is selected in its place. A chat with no tab here keeps the
-    /// pane where it is.
+    /// After each placing of the groups: each chat in front holds its pane.
+    /// When the tab of the chat in front closed or went behind (a click on
+    /// another tab, a tab dropped over it), the chat that took its place in
+    /// that group, else the one used last of the chats in front, is the
+    /// chat in front. When chats came in front or went behind, the
+    /// controller gives or takes their panes.
     private func arrange() {
-        guard let chat, let pane, let shown = chat.shown?.chatID, let holder = view(of: shown) else { return }
-        if isFront(shown) {
-            if pane.superview !== holder { holder.hold(pane) }
-            placed = shown
-            return
+        guard let dock, let chat else { return }
+        for view in views where isFront(view.chatID) {
+            if let pane = panes[view.chatID], pane.superview !== view { view.hold(pane) }
         }
-        let front = frontChats
-        guard let next = history.first(where: front.contains) ?? front.first else { return }
-        chat.send(ChatTabsAction.select(next))
+        guard !isSyncing else { return }
+        if let shown = chat.shown?.chatID, view(of: shown) != nil {
+            if isFront(shown) {
+                placed = shown
+                if history.first != shown { history = [shown] + history.filter { $0 != shown } }
+            } else if shown == placed {
+                let front = frontChats
+                let took = dock.model.group(holding: Self.panelID(shown)).flatMap { chatID(ofPanel: $0.active) }.flatMap { front.contains($0) ? $0 : nil }
+                if let next = took ?? history.first(where: front.contains) ?? front.first {
+                    chat.send(ChatTabsAction.select(next))
+                    return
+                }
+            }
+        }
+        if Set(frontChats) != Set(panes.keys) { chat.frontChanged() }
     }
 
     // MARK: ChatHost
 
     var window: NSWindow? { dock?.window }
 
-    func setChat(_ view: NSView?) {
-        if pane !== view {
-            pane?.removeFromSuperview()
-            pane = view
+    /// The chats whose tab is in front of a group on the screen, in the
+    /// order of the groups. Then the chat that the controller put in front
+    /// by itself, whose tab comes in front at the next `setPanes`.
+    var frontChats: [String] {
+        guard let dock else { return [] }
+        var front = dock.placement.groups.compactMap { placed -> String? in
+            guard let active = dock.model.group(placed.id)?.active, let chatID = chatID(ofPanel: active), isFront(chatID) else { return nil }
+            return chatID
         }
-        guard view != nil, let dock, let shown = chat?.shown?.chatID, self.view(of: shown) != nil else { return }
-        // The controller showed another chat by itself (a link to a parent
-        // chat): its tab comes in front, in the group of the pane.
-        if shown != placed, !isFront(shown) {
-            let group = placed.flatMap { dock.model.group(holding: Self.panelID($0))?.id }
+        if let shown = chat?.shown?.chatID, shown != placed, view(of: shown) != nil, !front.contains(shown) { front.append(shown) }
+        return front
+    }
+
+    func setPanes(_ panes: [String: NSView], near: String?) {
+        let given = Set(panes.values.map(ObjectIdentifier.init))
+        for pane in self.panes.values where !given.contains(ObjectIdentifier(pane)) {
+            pane.removeFromSuperview()
+        }
+        self.panes = panes
+        // The controller put a chat in front by itself (a link, a
+        // notification, a new chat): its tab comes in front where it is,
+        // else beside the tab of `near`. A chat whose tab the person put
+        // behind stays there.
+        if let dock, let shown = chat?.shown?.chatID, shown != placed, view(of: shown) != nil, !isFront(shown) {
+            let group = ([near].compactMap { $0 } + history).lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first ?? home
             dock.change { $0.add(Self.panelID(shown), to: group) }
         }
         arrange()
@@ -191,9 +223,25 @@ final class DockChatHost: ChatHost {
     }
 }
 
+extension DockWindowController {
+    /// Card A924. Two chats side by side, as the web's `v11-split-chats`
+    /// shows one chat dragged into a group of its own: the second chat of
+    /// the chats' group moves to a new group at the right of it, and each
+    /// shows its own chat (`PitwallApp --fixture --split-chats`).
+    public func splitChats() {
+        let chats = dock.model.panels.filter { $0.hasPrefix("chat:") }
+        guard chats.count > 1, let first = dock.model.group(holding: chats[0]), let second = first.tabs.first(where: { $0 != first.active && $0.hasPrefix("chat:") })
+        else { return }
+        dock.change(using: second) { $0.move(second, to: first.id, edge: .right) }
+        root.layoutSubtreeIfNeeded()
+    }
+}
+
 /// The view of a chat's tab. While the tab holds the chat's pane, the pane
 /// fills it. Else it shows the chat's title and a quiet "Click to show this
 /// chat here", in the theme in front, and a click on it brings the pane.
+/// Card A924: a tab in front gets its pane when the controller places the
+/// panes, so the title shows only for that moment.
 @MainActor
 final class DockChatView: NSView {
     static let hint = "Click to show this chat here"

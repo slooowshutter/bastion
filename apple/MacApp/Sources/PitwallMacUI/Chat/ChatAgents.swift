@@ -437,7 +437,7 @@ extension ChatController {
             // A newer question of the same chat wins.
             guard self.part5.modelLists[chat.chatID]?.model == model, self.part5.modelLists[chat.chatID]?.state == .loading else { return }
             self.part5.modelLists[chat.chatID] = (state, model)
-            if self.shown == chat { self.renderPane() }
+            self.renderPane(of: chat)
         }
     }
 
@@ -447,14 +447,14 @@ extension ChatController {
         let retries = part5.retryAfterPick.remove(chat.chatID) != nil
         let what = model == nil ? "The effort was not changed" : "The model was not changed"
         guard let connection = connection(chat.hostID) else {
-            fail(what, "no connection to this host")
+            fail(what, "no connection to this host", in: chat)
             return
         }
         Task {
             do {
                 _ = try await connection.updateChat(chat.chatID, model: model, effort: effort)
             } catch {
-                self.fail(what, error)
+                self.fail(what, error, in: chat)
                 return
             }
             if retries { self.retry(chat.chatID, onHost: chat.hostID) }
@@ -463,15 +463,20 @@ extension ChatController {
 
     // MARK: - Approvals (18.3, section 9)
 
-    /// A button of an approval card of part 5.
+    /// A button of an approval card of part 5, of the chat in front.
     func answer(_ requestID: String, with answer: ApprovalAnswer) {
+        guard let shown else { return }
+        self.answer(requestID, with: answer, in: shown)
+    }
+
+    /// A button of an approval card of part 5, of a chat on the screen.
+    func answer(_ requestID: String, with answer: ApprovalAnswer, in chat: ShownChat) {
         switch answer {
         case .decision(let decision):
-            self.answer(requestID, decision: decision)
+            self.answer(requestID, decision: decision, in: chat)
         case .choice(let id, let kind):
-            guard let shown else { return }
-            command("The answer was not sent", onHost: shown.hostID) {
-                try await $0.answerApproval(requestID, in: shown.chatID, decision: kind, choiceID: id)
+            command("The answer was not sent", onHost: chat.hostID, in: chat) {
+                try await $0.answerApproval(requestID, in: chat.chatID, decision: kind, choiceID: id)
             }
         }
     }
@@ -503,10 +508,15 @@ extension ChatController {
         defaults?.set(kept.sorted(), forKey: Self.keptKey(chatID))
     }
 
-    /// A button under a notice of the chat on the screen.
+    /// A button under a notice of the chat in front.
     func run(_ action: NoticeButtonAction, rowID: String) {
-        guard let chat = shown else { return }
-        let record = record(of: chat) ?? state.chat
+        guard let shown else { return }
+        run(action, rowID: rowID, in: shown)
+    }
+
+    /// A button under a notice of a chat on the screen.
+    func run(_ action: NoticeButtonAction, rowID: String, in chat: ShownChat) {
+        let record = record(of: chat) ?? state(in: chat).chat
         let agentID = record.agent.isEmpty ? "claude" : record.agent
         let account = record.account
         switch action {
@@ -527,7 +537,7 @@ extension ChatController {
             }
         case .chooseModel:
             part5.retryAfterPick.insert(chat.chatID)
-            openModelPicker()
+            openModelPicker(of: chat)
         case .manageAgents:
             openAgentsSheet(onHost: chat.hostID)
         case .openFile(let path):
@@ -540,21 +550,21 @@ extension ChatController {
             startAnyway(chat, agentID: agentID)
         case .removeNestedRepo(let path):
             guard let connection = connection(chat.hostID) else {
-                showNotice("no connection to this host")
+                showNotice("no connection to this host", in: chat)
                 return
             }
             Task {
                 do {
                     try await connection.removeNestedRepo(workspaceID: chat.workspaceID, path: path)
                     self.keep(rowID, of: chat.chatID)
-                    if self.shown == chat { self.renderPane() }
+                    self.renderPane(of: chat)
                 } catch {
-                    self.showNotice(Self.text(of: error))
+                    self.showNotice(Self.text(of: error), in: chat)
                 }
             }
         case .keepNestedRepo:
             keep(rowID, of: chat.chatID)
-            renderPane()
+            renderPane(of: chat)
         case .retry:
             retry(chat.chatID, onHost: chat.hostID)
         case .stopThenRetry:
@@ -580,7 +590,7 @@ extension ChatController {
     /// A command, then `retry_chat` when the host took it.
     private func commandThenRetry(_ chat: ShownChat, _ first: @escaping @Sendable (Connection) async throws -> Void) {
         guard let connection = connection(chat.hostID) else {
-            showNotice("no connection to this host")
+            showNotice("no connection to this host", in: chat)
             return
         }
         Task {
@@ -588,14 +598,14 @@ extension ChatController {
                 try await first(connection)
                 try await connection.retryChat(chat.chatID)
             } catch {
-                self.showNotice(Self.text(of: error))
+                self.showNotice(Self.text(of: error), in: chat)
             }
         }
     }
 
-    /// "Choose a model": the model picker of the composer opens.
-    private func openModelPicker() {
-        guard let pill = Self.view(in: pane.composer, ComposerID.model), let menu = pill.menu else { return }
+    /// "Choose a model": the model picker of the composer of `chat` opens.
+    private func openModelPicker(of chat: ShownChat) {
+        guard let pane = slots[chat.chatID]?.pane, let pill = Self.view(in: pane.composer, ComposerID.model), let menu = pill.menu else { return }
         popUpMenu(menu, pill)
     }
 
@@ -688,7 +698,7 @@ extension ChatController {
     /// checkpoint that is gone or damaged, show the question.
     func restore(_ chat: ShownChat, n: UInt32, check: PWCheckpointCheck) {
         guard let connection = connection(chat.hostID) else {
-            fail("The files were not restored", "no connection to this host")
+            fail("The files were not restored", "no connection to this host", in: chat)
             return
         }
         Task {
@@ -711,7 +721,7 @@ extension ChatController {
                     self.part5.sheet = .checkpoint(chat: chat, model: model)
                     self.renderSheet()
                 } else {
-                    self.fail("The files were not restored", error)
+                    self.fail("The files were not restored", error, in: chat)
                 }
             }
         }
@@ -746,7 +756,7 @@ extension ChatController {
             // before the checkpoint that cannot be restored.
             part5.sheet = nil
             renderSheet()
-            if shown == chat {
+            if let pane = slots[chat.chatID]?.pane {
                 pane.applyOffScreen()
                 pane.list.showRestorePoint(near: model.n)
             }

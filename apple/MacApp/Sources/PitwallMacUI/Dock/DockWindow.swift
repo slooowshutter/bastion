@@ -327,8 +327,8 @@ public final class DockWindowController: NSWindowController {
     let root: DockRootView
     private let style: StyleModel
     private let workspaceID: String
-    /// The chat whose pane sits in the chat tabs (card A907). The window
-    /// keeps it, and gives it the colors of each new theme.
+    /// The chat whose panes sit in the chat tabs (cards A907, A924). The
+    /// window keeps it, and gives its panes the colors of each new theme.
     public internal(set) var chat: ChatController?
     /// The review whose views sit in the tabs Changes, Files and Checks
     /// (card A908). The window keeps it; its host gets the colors of each
@@ -391,7 +391,8 @@ public final class DockWindowController: NSWindowController {
     @objc private func styleChanged(_ note: Notification) {
         Theme.style = style.tokens
         window?.backgroundColor = style.tokens.window.color()
-        chat?.pane.applyColors()
+        // Card A924: the pane of each chat in front, and the spare ones.
+        chat?.applyColors()
         reviewHost?.applyColors()
         workShell?.applyColors()
         search?.view.applyColors()
