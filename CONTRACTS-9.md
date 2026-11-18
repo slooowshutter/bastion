@@ -31,17 +31,18 @@ The protocol rules come from part 8's lead (18 Nov): take the next free arms (`C
 
 One run of git in the folder of the workspace, with the environment of the project and the tools of `Tools`, as `list_files` runs git (`engine/work/src/files.rs`, `list_git`):
 
-`git -c core.quotePath=false grep --no-color -I -n -z -i -F --untracked --exclude-standard --no-recurse-submodules -e <query> --`
+`git -c core.quotePath=false grep --no-color --no-column -I -n -z -i -F --untracked --exclude-standard --no-recurse-submodules -e <query> --`
 
 - `--untracked --exclude-standard`: the tracked files and the untracked ones that git does not ignore, as `list_files` rule 1. The roots of `list_files` rule 2 (`.context/`, the shared folders, the copied files) are not searched: git ignores them, and so does a search in VS Code by default.
 - `-i -F`: plain text with no regard to case for git's own choice of lines; the engine then finds the ranges by rule 1.1.5 and drops a line where it finds none (git's `-i` and rule 1.1.5 differ only for a few characters outside ASCII).
+- `--no-column`: a repository's own config can set `grep.column`, and an agent can write that config; with it each line would carry a column field (E901 round 1).
 - `-z`: each output line is `<path>\0<line number>\0<text>\n`. The output is read as it comes (a pipe read to its end, never a blocked pipe, AGENTS.md), parsed, and counted; reading stops at `SEARCH_COUNT_MAX` matching lines (the process is then stopped).
 - Exit status 1 with no output: no match (an empty result, `complete` true). Any other failure: `TOOL_FAILED` with the fixed text `git could not search` (CONTRACTS-6.md section 2: what git printed goes to the log of the engine only).
 - `SEARCH_TIMEOUT` after the start, the process (and what it started) is stopped; the answer is what was read until then, with `complete` false.
 
 ### 2.2 A project of kind `FOLDER`
 
-No git runs (CONTRACTS-6.md 3.2 rule 6). The files are those that `list_files` gives for that project (the same walk, `walk_folder`: links not followed, `.git`, `REBUILD_FOLDERS` and the project's `rebuildable` left out, at most `FILE_LIST_MAX`), in path order; each is opened with the rules of `read_file` (CONTRACTS-6.md 3.1: `O_NOFOLLOW`, the inode check), skipped when its first `BINARY_SNIFF_BYTES` hold a NUL or when it is above `FILE_READ_MAX_BYTES`, and its lines are found by rule 1.1.5 off the runtime. `SEARCH_COUNT_MAX` and `SEARCH_TIMEOUT` hold as in 2.1.
+No git runs (CONTRACTS-6.md 3.2 rule 6). The files are those that `list_files` gives for that project, from one walk (`walk_folder` itself, not page by page: links not followed, `.git`, `REBUILD_FOLDERS` and the project's `rebuildable` left out, at most `FILE_LIST_MAX`), in path order; each is opened with the rules of `read_file` (CONTRACTS-6.md 3.1: `O_NOFOLLOW`, the inode check), skipped when its first `BINARY_SNIFF_BYTES` hold a NUL or when it is above `FILE_READ_MAX_BYTES`, and its lines are found by rule 1.1.5 off the runtime. `SEARCH_COUNT_MAX` and `SEARCH_TIMEOUT` hold as in 2.1.
 
 ## 3. Protocol 2 only
 
@@ -90,3 +91,4 @@ The lead writes each in `engine/core/src/limits.rs` and `apple/PitwallKit/Source
 2. **Plain text with no regard to case only**, as the web's Search tab. A regular expression, whole words and case are later options, each a field of `SearchFiles` (a new field only adds, CONTRACTS-7.md 6.5).
 3. **One answer, no pages.** The web shows the first 500 lines and asks the owner to type more; so does the app. Paging would add a cursor for little.
 4. **The roots are not searched** (2.1): VS Code does the same by default, and `.context/` holds the agents' scratch files.
+5. **Case outside ASCII follows git's locale** in a project of kind `GIT`: when the engine has no UTF-8 locale, git's `-i` folds ASCII letters only, so "É" does not find "é" there (a project of kind `FOLDER` folds them, rule 1.1.5). Accepted for now (E901 round 1); a later card can give git a UTF-8 locale when the host has one.
