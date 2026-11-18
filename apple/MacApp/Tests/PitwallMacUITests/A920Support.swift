@@ -24,6 +24,7 @@ private let dockStyleSuite = "pitwall.test.a920.dock"
 /// saves, and no layout kept.
 @MainActor
 func dockHost() -> DockAppHost {
+    keepTheMainLoop()
     let style = StyleModel(defaults: UserDefaults(suiteName: dockStyleSuite) ?? .standard)
     let dock = DockAppHost(style: style, store: nil)
     Theme.style = nil

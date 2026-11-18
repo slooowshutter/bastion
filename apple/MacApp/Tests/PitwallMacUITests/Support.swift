@@ -51,6 +51,7 @@ func topFrame(_ view: NSView, in root: NSView) -> NSRect {
 @MainActor
 func host(_ view: NSView, size: NSSize) -> NSWindow {
     _ = NSApplication.shared
+    keepTheMainLoop()
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
     window.contentView = view
     view.frame = NSRect(origin: .zero, size: size)

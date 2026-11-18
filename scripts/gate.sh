@@ -117,6 +117,23 @@ step() {  # step <name> <command...>
     rm -f "$log"
 }
 
+# `swift test`, failed also when the Swift Testing run ends before its
+# summary line. A stray stop of the main run loop once ended the run of
+# MacApp at about 85 seconds with status 0, a quarter of its tests never
+# run, and the gate passed (found after A920: LeadMainLoop.swift in the
+# tests of MacApp).
+swift_test() {
+    local out; out="$(mktemp)"
+    swift test "$@" 2>&1 | tee "$out"
+    local status=${PIPESTATUS[0]}
+    if [ "$status" -eq 0 ] && ! grep -q "Test run with .* passed after" "$out"; then
+        echo "The Swift Testing run ended before its summary line: some tests never ran."
+        status=1
+    fi
+    rm -f "$out"
+    return "$status"
+}
+
 # The schema may only add to the frozen schema of each older protocol version
 # (CONTRACTS-7.md 6.4). In every form of the gate: a Swift card can change the
 # schema too. scripts/proto-compat.py needs protoc and nothing else.
@@ -173,7 +190,7 @@ if [ "$only" != "--rust" ]; then
     step "swift licenses" python3 scripts/check-swift-licenses.py
     if in_scope PitwallKit; then
         step "PitwallKit build" swift build --package-path apple/PitwallKit
-        step "PitwallKit test"  swift test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
+        step "PitwallKit test"  swift_test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
     fi
     if in_scope MacApp; then
         # SwiftPM does not always compile the tests of MacApp again when only
@@ -186,7 +203,7 @@ if [ "$only" != "--rust" ]; then
             mkdir -p apple/MacApp/.build && touch "$stamp"
         fi
         step "MacApp build"     swift build --package-path apple/MacApp
-        step "MacApp test"      swift test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
+        step "MacApp test"      swift_test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
         if [ "$in_sandbox" = 1 ]; then
             echo "skip  app bundle (xcodebuild): not inside the sandbox of a builder"
         else
@@ -204,7 +221,7 @@ if [ "$only" != "--rust" ]; then
     # the phone too, and then does not find it.
     if [ -f apple/PhoneApp/Package.swift ] && in_scope PhoneApp; then
         step "PhoneApp build"   swift build --package-path apple/PhoneApp
-        step "PhoneApp test"    swift test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
+        step "PhoneApp test"    swift_test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
         if [ "$in_sandbox" = 1 ]; then
             echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
         else
