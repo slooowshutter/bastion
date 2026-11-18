@@ -236,11 +236,11 @@ final class A923Scene {
     let scene: A905Scene
     let host: A923Host
     let connection: Connection
+    let search: SearchController
 
     var window: NSWindow { scene.window }
     var dock: DockView { scene.dock }
     var controller: DockWindowController { scene.controller }
-    var search: SearchController { controller.search ?? SearchController() }
     var view: SearchView { search.view }
     var list: SearchListView { view.list }
 
@@ -249,7 +249,7 @@ final class A923Scene {
         scene = try A905Scene(theme: theme)
         Theme.style = Theme.defaultStyle
         self.host = host
-        try #require(scene.controller.search != nil)
+        search = try #require(scene.controller.search)
         connection = try await a923Connect(host)
         let connection = connection
         // The sample answers no more: the host does, as the app's Search asks its host.

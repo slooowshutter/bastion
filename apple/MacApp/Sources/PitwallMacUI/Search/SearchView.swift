@@ -35,7 +35,11 @@ final class SearchField: NSTextField {
 
     override func becomeFirstResponder() -> Bool {
         let took = super.becomeFirstResponder()
-        if took { onFocus?() }
+        if took {
+            onFocus?()
+            // The field editor may take its place only once this returns: look again then.
+            Task { @MainActor [weak self] in self?.onFocus?() }
+        }
         return took
     }
 
@@ -185,6 +189,8 @@ final class SearchView: NSView, NSTextFieldDelegate {
         status.textColor = Theme.Review.mute
         quiet.textColor = Theme.Color.soft
         list.needsDisplay = true
+        // Another theme can stand the field elsewhere under the tab bar.
+        needsLayout = true
     }
 
     private func showRing() {
@@ -372,7 +378,7 @@ final class SearchListView: NSView {
             case .line(let file, let line): drawLine(file, line, in: rect, hovered: index == hovered)
             case .note:
                 noteText.draw(
-                    with: rect.insetBy(dx: Theme.Search.notePaddingX, dy: 0).offsetBy(dx: 0, dy: 0), options: .usesLineFragmentOrigin)
+                    with: rect.insetBy(dx: Theme.Search.notePaddingX, dy: 0), options: .usesLineFragmentOrigin)
             }
         }
     }
