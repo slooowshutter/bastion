@@ -125,7 +125,10 @@ private func followRedirect(of page: URL, code: String, state: String) {
     let connection = Connection(dialer: LoginDialer(host: host), credentials: Credentials(deviceID: "d", token: "t", build: "b"), timing: fast)
     await connection.start()
     let opened = Opened()
-    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: 5) { url in
+    // The lead (18 Nov): 5 seconds ran out now and then under the whole
+    // suite, which runs to its end since A920; the browser's redirect is
+    // local and quick alone.
+    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: 30) { url in
         opened.urls.append(url)
         followRedirect(of: url, code: "code-1", state: "st-1")
     }

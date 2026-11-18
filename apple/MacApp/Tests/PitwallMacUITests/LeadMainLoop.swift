@@ -28,6 +28,9 @@ func keepTheMainLoop() {
     ) { watcher, _ in
         guard atTheRunnersLevel() else { return }
         CFRunLoopObserverInvalidate(watcher)
+        // One line in the run's output: a run that still ends early shows
+        // whether the keeper was there.
+        FileHandle.standardError.write(Data("LeadMainLoop: the main loop is kept from here on\n".utf8))
         // ponytail: never returns; the runner's `exit` ends the process from inside it.
         while true {
             if CFRunLoopRunInMode(.defaultMode, 1e10, false) == .finished { usleep(1_000) }
