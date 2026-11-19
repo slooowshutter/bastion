@@ -216,12 +216,13 @@ pub(crate) fn failed(code: ErrorCode, message: impl Into<String>) -> EngineError
 }
 
 /// The rule of a name of an organization, a login or a project (3.1).
-fn check_name(what: &str, name: &str) -> Result<String, EngineError> {
+pub(crate) fn check_name(what: &str, name: &str) -> Result<String, EngineError> {
     let name = name.trim();
     let count = name.chars().count();
-    if count == 0 || count > 64 || name.contains('/') || name.chars().any(char::is_control) {
+    if count == 0 || count > limits::NAME_MAX_CHARS || name.contains('/') || name.chars().any(char::is_control) {
         return Err(EngineError::invalid(format!(
-            "the name of {what} must have 1 to 64 characters, with no / and no control character"
+            "the name of {what} must have 1 to {} characters, with no / and no control character",
+            limits::NAME_MAX_CHARS
         )));
     }
     Ok(name.to_string())

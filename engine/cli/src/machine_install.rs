@@ -22,7 +22,7 @@ use pitwall_net::pairing::check_device_name;
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use serde::Serialize;
 
-use crate::machine::{CheckLine, Probed, clean, evaluate, local_tailscale, probe_with};
+use crate::machine::{CheckLine, NOT_CHECKED, Probed, clean, evaluate, local_tailscale, probe_with};
 use crate::machine_ssh::{
     ENGINE_PLIST, MachineArgs, MachineError, Mode, Programs, SCRIPT, ScriptRun, Target, Values, assignments, check_root, copy, job_path,
     run_script, target,
@@ -531,9 +531,6 @@ fn not_answered(target: &Target, update: bool) -> Probed {
     }
     probed
 }
-
-/// The text of 4.4 for a check of a probe that did not run.
-const NOT_CHECKED: &str = "Not checked: the machine did not answer.";
 
 /// Step 3: the programs checked, the two service files rendered into a temp
 /// folder of the client, one `scp` of the four, the folder removed.
