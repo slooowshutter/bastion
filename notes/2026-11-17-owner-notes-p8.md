@@ -88,3 +88,9 @@ Checked by the lead: account b at 2%; the laptop on battery at 18% (54 min left)
 ## p8-11, 19 Nov 2026
 
 > all good i think
+
+## p8-12, 19 Nov 2026, 20:35: relayed by the planning chat (caracas-v1), not the owner's own words
+
+> Tailscale is back on the 16 and the 14 answers. The owner quit NordVPN and reconnected; ssh charlot-ts answers, port 22 open, Tailscale online with health ok. The laptop is on AC power at 99%. The batch gate that failed can run again, and the drill I802 can start.
+
+Already checked by the lead at 20:22 (same result).
