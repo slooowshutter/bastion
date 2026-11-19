@@ -67,3 +67,12 @@ Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8
 ## p8-7, 19 Nov 2026: one gate for up to three cards
 
 > To save time: merge up to three checked cards into your branch, then run one full gate for the batch instead of one per card. If it fails, test the cards one at a time to find which one.
+
+## p8-8, 19 Nov 2026, 18:32: relayed by the planning chat (caracas-v1), not the owner's own words
+
+> Continue: relayed by the planning chat (caracas-v1) at 18:32 for the owner, who said he restarted you but no message of his reached this chat since 15:10. Record it as relayed, not as his words.
+> Usage is no longer the limit: account b, the one this chat runs on, shows 2% of its week (it was reset), and account a works again.
+> Before the drill I802, check two things: the laptop is on battery at about 30% (power source "Battery Power" at 18:30), so start the drill only on AC power or with enough charge to finish and clean up the 14; and the 14 must answer over Tailscale.
+> If the drill has to wait for power, go on with the machine cards meanwhile (E801b, E803a, E803b, A802, A806b, S8c). Standing rules unchanged: one full gate per batch of up to three cards, 40 GB free before a gate, delete a card's folder when it merges, Linux (E804, I801) waits for the owner's word.
+
+Checked by the lead: account b at 2%; the laptop on battery at 18% (54 min left); the 14 does not answer over Tailscale (SSH times out); 33 GB free. So the drill waits; the machine cards go on, one builder at a time (the battery).
