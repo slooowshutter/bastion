@@ -76,3 +76,7 @@ Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8
 > If the drill has to wait for power, go on with the machine cards meanwhile (E801b, E803a, E803b, A802, A806b, S8c). Standing rules unchanged: one full gate per batch of up to three cards, 40 GB free before a gate, delete a card's folder when it merges, Linux (E804, I801) waits for the owner's word.
 
 Checked by the lead: account b at 2%; the laptop on battery at 18% (54 min left); the 14 does not answer over Tailscale (SSH times out); 33 GB free. So the drill waits; the machine cards go on, one builder at a time (the battery).
+
+## p8-9, 19 Nov 2026
+
+> continue
