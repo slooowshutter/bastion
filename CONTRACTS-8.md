@@ -342,7 +342,7 @@ The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove
 
 **The tailnet rule (D1).** The machine passes when all hold: its `Self.TailscaleIPs` are tailnet addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) with at least one IPv4; its `Self.UserID` equals the `Self.UserID` of the client's own `tailscale status --json`; its `Self.Tags` is absent or empty; and the client's own `Peer` map holds a peer whose `TailscaleIPs` contain that IPv4, with the same `UserID` and no `Tags`. These are the conditions of check 5 of CONTRACTS.md 11.1, checked before anything is installed, from the client's own Tailscale (the machine's word alone is not trusted). The engine itself only reads Tailscale (`status`, `whois`): the user needs to be its operator only when those fail.
 
-**When SSH fails** (status 255, a timeout, or ssh does not start; lead, 19 Nov, check of E801b): the check `ssh` fails with its text, and every other check of the probe reads state `skipped` with the text "Not checked: the machine did not answer." and no command to copy. No other verdict is made from a probe that did not run.
+**When SSH fails** (status 255, a timeout, or ssh does not start; lead, 19 Nov, check of E801b): the check `ssh` fails with its text, and every other check line of the probe has `"ok": false`, the text "Not checked: the machine did not answer.", an empty `value` and an empty `command` (no command to copy). No other verdict is made from a probe that did not run.
 
 ### 4.5 The lines of the tool
 
