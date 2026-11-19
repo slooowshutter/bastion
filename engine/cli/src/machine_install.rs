@@ -22,7 +22,7 @@ use pitwall_net::pairing::check_device_name;
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use serde::Serialize;
 
-use crate::machine::{CheckLine, Probed, clean, local_tailscale, probe_with};
+use crate::machine::{CheckLine, Probed, clean, evaluate, local_tailscale, probe_with};
 use crate::machine_ssh::{
     ENGINE_PLIST, MachineArgs, MachineError, Mode, Programs, SCRIPT, ScriptRun, Target, Values, assignments, check_root, copy, job_path,
     run_script, target,
@@ -155,16 +155,25 @@ pub fn render_services(os: &str, target: &Target, home: &str) -> Services {
 /// that is not the tool's (`pitwall_core::BUILD`), is
 /// `MachineError::Options` with a text that names it.
 pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: &str) -> Result<ProgramSet, MachineError> {
-    let helpers = tool.parent().unwrap_or(Path::new(""));
+    // The folders of the tool, never the working directory: a relative tool
+    // path has none.
+    let helpers = Some(tool).filter(|tool| tool.is_absolute()).and_then(Path::parent);
+    let unknown = || MachineError::Options(format!("The folder of this tool ({}) is not known.", tool.display()));
     let folder = match (os, arch, programs) {
         ("macos", "arm64", Some(given)) | ("linux", "arm64" | "x86_64", Some(given)) => given.join(format!("{os}-{arch}")),
-        ("macos", "arm64", None) => helpers.to_path_buf(),
+        ("macos", "arm64", None) => helpers.ok_or_else(unknown)?.to_path_buf(),
         ("linux", "arm64" | "x86_64", None) => helpers
-            .parent()
-            .unwrap_or(Path::new(""))
+            .and_then(Path::parent)
+            .ok_or_else(unknown)?
             .join(format!("Resources/engines/linux-{arch}")),
         _ => return Err(MachineError::Options(format!("Pitwall has no programs for {os} {arch}."))),
     };
+    if !tokio::fs::metadata(&folder).await.is_ok_and(|meta| meta.is_dir()) {
+        return Err(MachineError::Options(format!(
+            "The programs for {os} {arch} are not found: {} is not a folder.",
+            folder.display()
+        )));
+    }
     let (pitwalld, pitwall) = (folder.join("pitwalld"), folder.join("pitwall"));
     for program in [&pitwalld, &pitwall] {
         match tokio::fs::metadata(program).await {
@@ -461,26 +470,37 @@ async fn probe_step(
     out: &mut (dyn Write + Send),
     log: &mut (dyn Write + Send),
 ) -> Result<(Probed, String), Failed> {
-    let probed = match probe_with(programs, tailscale, &args.machine, args.update).await {
+    let mut probed = match probe_with(programs, tailscale, &args.machine, args.update).await {
         Ok(probed) => probed,
+        Err(error @ (MachineError::Timeout(..) | MachineError::Io { .. })) => {
+            say(log, &format!("pitwall: the probe of {}: {error}", target.ssh_name));
+            not_answered(target, args.update)
+        }
         Err(error) => {
             say(log, &format!("pitwall: the probe of {}: {error}", target.ssh_name));
-            return Err(match error {
-                MachineError::Timeout(..) | MachineError::Io { .. } => cannot_reach(&target.ssh_name),
-                _ => Failed::text(error.to_string()),
-            });
+            return Err(Failed::text(error.to_string()));
         }
     };
+    // The URL of the credential is the address of the tailnet rule: with
+    // `--update` too, it is required then.
+    if args.device_name.is_some() {
+        for check in probed.checks.iter_mut().filter(|check| check.name == "tailnet") {
+            check.required = true;
+        }
+    }
     for check in &probed.checks {
         write_line(out, log, &check.json());
     }
-    // The URL of the credential is the address of the tailnet rule: with
-    // `--update` too, it must hold then.
-    let needed = |check: &&CheckLine| !check.ok && (check.required || (args.device_name.is_some() && check.name == "tailnet"));
-    let failing: Vec<&CheckLine> = probed.checks.iter().filter(needed).collect();
+    let failing: Vec<&CheckLine> = probed.checks.iter().filter(|check| !check.ok && check.required).collect();
     if !failing.is_empty() {
         say(log, &format!("pitwall: {} is not ready", target.ssh_name));
-        let texts: Vec<&str> = failing.iter().map(|check| check.text.as_str()).collect();
+        // Each text once: when SSH fails, every other check says "Not checked".
+        let mut texts: Vec<&str> = Vec::new();
+        for check in &failing {
+            if !texts.contains(&check.text.as_str()) {
+                texts.push(&check.text);
+            }
+        }
         let command = failing
             .iter()
             .map(|check| check.command.as_str())
@@ -494,6 +514,26 @@ async fn probe_step(
     let job_path = job_path_of(&probed.end.os)?;
     Ok((probed, job_path))
 }
+
+/// The lines of 4.4 "When SSH fails" for a probe that did not end (its
+/// wait, or ssh did not start), as `machine probe` prints them: the check
+/// `ssh` fails with its text, every other check is not checked.
+fn not_answered(target: &Target, update: bool) -> Probed {
+    let mut probed = evaluate(target, &ScriptRun::default(), None, update);
+    for check in probed.checks.iter_mut().filter(|check| check.name != "ssh") {
+        *check = CheckLine {
+            name: std::mem::take(&mut check.name),
+            ok: false,
+            required: check.required,
+            text: NOT_CHECKED.to_string(),
+            ..CheckLine::default()
+        };
+    }
+    probed
+}
+
+/// The text of 4.4 for a check of a probe that did not run.
+const NOT_CHECKED: &str = "Not checked: the machine did not answer.";
 
 /// Step 3: the programs checked, the two service files rendered into a temp
 /// folder of the client, one `scp` of the four, the folder removed.
@@ -614,18 +654,19 @@ const SSH_OWN_FAILURE: i32 = 255;
 /// of its own.
 fn fail_text(word: Option<&str>, target: &Target, user: &str) -> Failed {
     let (name, root) = (&target.ssh_name, &target.root);
-    // The commands of the check root (4.4); none for a test root, which is
-    // often under /tmp, where a link or another user's folder can be planted.
-    let for_root = |command: String| if target.test { String::new() } else { command };
     let (text, command) = match word {
+        // The command of the check root (4.4); none for a test root, which is
+        // often under /tmp, where a link or another user's folder can be planted.
         Some("root_sudo") => (
             format!("{root} is missing, and sudo needs a password."),
-            for_root(format!("sudo mkdir -p {root} && sudo chown $USER {root}")),
+            if target.test {
+                String::new()
+            } else {
+                format!("sudo mkdir -p {root} && sudo chown $USER {root}")
+            },
         ),
-        Some("root_owner") => (
-            format!("{root} belongs to another user."),
-            for_root(format!("sudo chown $USER {root}")),
-        ),
+        // No command: 5.1 gives none, and `chown` follows a link.
+        Some("root_owner") => (format!("{root} belongs to another user."), String::new()),
         Some("folders") => (format!("The folders of {root} could not be made on {name}."), String::new()),
         Some("program") => (format!("The programs could not be put into {root}/bin on {name}."), String::new()),
         Some("build") => (
@@ -806,20 +847,12 @@ mod tests {
         }
     }
 
-    /// A probe on a Mac whose home folder is `/Users/marc`: the copy takes
-    /// the two plists rendered for that home, and `PW_PATH` is the plist's.
-    #[tokio::test]
-    async fn e803a_mac_probe_renders_plists() {
-        let dir = temp();
-        let fake = dir.path().join("fake");
-        let text = fake.to_str().expect("utf-8");
+    /// What the script prints in the mode probe on a Mac `mac-box` that
+    /// passes every check.
+    fn mac_probe() -> Vec<String> {
         let machine = serde_json::json!({"BackendState": "Running",
             "Self": {"HostName": "mac-box", "UserID": 42, "TailscaleIPs": ["100.64.0.9"]}});
-        let client = serde_json::json!({"Self": {"UserID": 42, "TailscaleIPs": ["100.64.0.1"]},
-            "Peer": {"k": {"UserID": 42, "TailscaleIPs": ["100.64.0.9"]}}});
-        std::fs::create_dir_all(&fake).expect("folder");
-        std::fs::write(fake.join("client.json"), client.to_string()).expect("write");
-        let probe = [
+        [
             "os macos",
             "arch arm64",
             "user marc",
@@ -833,7 +866,23 @@ mod tests {
             "desktop yes",
             "icloud 0 0",
             "engine none",
-        ];
+        ]
+        .map(str::to_string)
+        .to_vec()
+    }
+
+    /// A fake Mac in `<dir>/fake`: its ssh prints `probe` in the mode probe,
+    /// then `end ok` in every mode, and keeps its input as `stdin-<mode>`;
+    /// its scp keeps each file in `copied/`; the client's tailscale sees it.
+    /// The answer: the programs, the client's tailscale, and the arguments
+    /// of an install of `mac-box` with programs of the Mac.
+    fn fake_mac(dir: &Path, probe: &[String]) -> (Programs, PathBuf, InstallArgs) {
+        let fake = dir.join("fake");
+        let text = fake.to_str().expect("utf-8");
+        let client = serde_json::json!({"Self": {"UserID": 42, "TailscaleIPs": ["100.64.0.1"]},
+            "Peer": {"k": {"UserID": 42, "TailscaleIPs": ["100.64.0.9"]}}});
+        std::fs::create_dir_all(&fake).expect("folder");
+        std::fs::write(fake.join("client.json"), client.to_string()).expect("write");
         std::fs::write(fake.join("probe"), format!("{}\n", probe.join("\n"))).expect("write");
         let ssh = fake.join("ssh");
         script(
@@ -850,7 +899,7 @@ mod tests {
         );
         let tailscale = fake.join("tailscale");
         script(&tailscale, &format!("cat '{text}/client.json'"));
-        let programs = dir.path().join("programs");
+        let programs = dir.join("programs");
         script(&programs.join("macos-arm64/pitwalld"), &format!("printf '%s\\n' '{BUILD}'"));
         script(&programs.join("macos-arm64/pitwall"), "exit 0");
         let args = InstallArgs {
@@ -861,18 +910,36 @@ mod tests {
             programs: Some(programs),
             ..InstallArgs::default()
         };
+        (Programs { ssh, scp }, tailscale, args)
+    }
 
+    /// An install: whether it passed, and the JSON lines it wrote.
+    async fn run_install(programs: &Programs, tailscale: &Path, dir: &Path, args: &InstallArgs) -> (bool, Vec<serde_json::Value>) {
         let (mut out, mut log) = (Vec::new(), Vec::new());
-        let passed = install_with(
-            &Programs { ssh, scp },
-            &[tailscale],
-            &dir.path().join("pitwall"),
-            &args,
-            &mut out,
-            &mut log,
+        let passed = install_with(programs, &[tailscale.to_path_buf()], &dir.join("pitwall"), args, &mut out, &mut log).await;
+        let lines = String::from_utf8_lossy(&out)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        (passed, lines)
+    }
+
+    fn checks_and_steps(lines: &[serde_json::Value]) -> (Vec<&serde_json::Value>, Vec<&serde_json::Value>) {
+        (
+            lines.iter().filter(|line| line["kind"] == "check").collect(),
+            lines.iter().filter(|line| line["kind"] == "step").collect(),
         )
-        .await;
-        assert!(passed, "{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&log));
+    }
+
+    /// A probe on a Mac whose home folder is `/Users/marc`: the copy takes
+    /// the two plists rendered for that home, and `PW_PATH` is the plist's.
+    #[tokio::test]
+    async fn e803a_mac_probe_renders_plists() {
+        let dir = temp();
+        let (programs, tailscale, args) = fake_mac(dir.path(), &mac_probe());
+        let (passed, lines) = run_install(&programs, &tailscale, dir.path(), &args).await;
+        assert!(passed, "{lines:?}");
+        let fake = dir.path().join("fake");
         let copied = |name: &str| std::fs::read_to_string(fake.join("copied").join(name)).ok();
         let engine = copied("engine.plist").expect("engine.plist");
         assert_eq!(
@@ -895,5 +962,110 @@ mod tests {
         let root = std::fs::read_to_string(fake.join("stdin-root")).expect("the run of root");
         let path = job_path(ENGINE_PLIST).expect("the PATH of the plist");
         assert!(root.lines().any(|line| line == format!("PW_PATH='{path}'")), "{root:.600}");
+    }
+
+    /// 4.4 "When SSH fails": ssh's own failure (255), and an ssh that does
+    /// not start, both print the check lines with every check but `ssh` not
+    /// checked; the step says "Not checked" once.
+    #[tokio::test]
+    async fn e803a_ssh_fails_not_checked_once() {
+        let dir = temp();
+        let (mut programs, tailscale, args) = fake_mac(dir.path(), &mac_probe());
+        let own_failure = dir.path().join("ssh-255");
+        script(&own_failure, "cat > /dev/null\nexit 255");
+        for ssh in [own_failure, dir.path().join("no-ssh")] {
+            programs.ssh = ssh;
+            let (passed, lines) = run_install(&programs, &tailscale, dir.path(), &args).await;
+            assert!(!passed);
+            let (checks, steps) = checks_and_steps(&lines);
+            assert_eq!(checks.first().map(|check| &check["name"]), Some(&serde_json::json!("ssh")));
+            assert!(checks.len() > 1 && checks.iter().all(|check| check["ok"] == false), "{checks:?}");
+            assert!(
+                checks[1..]
+                    .iter()
+                    .all(|check| check["text"] == NOT_CHECKED && check["command"] == "")
+            );
+            let failed = steps.last().expect("a step");
+            assert_eq!(
+                (&failed["name"], &failed["state"]),
+                (&serde_json::json!("probe"), &serde_json::json!("fail"))
+            );
+            let text = failed["text"].as_str().unwrap_or_default();
+            assert!(text.starts_with("Pitwall cannot reach mac-box with SSH."), "{text}");
+            assert_eq!(text.matches(NOT_CHECKED).count(), 1, "{text}");
+            assert_eq!(failed["command"], "ssh mac-box true");
+        }
+    }
+
+    /// 5.1 gives `root_owner` no command, and `chown` follows a link.
+    #[test]
+    fn e803a_root_owner_no_command() {
+        let stable = target(&MachineArgs {
+            ssh_name: "box".into(),
+            ..MachineArgs::default()
+        })
+        .expect("the stable target");
+        let owner = fail_text(Some("root_owner"), &stable, "marc");
+        assert_eq!(owner.text, "/opt/pitwall belongs to another user.");
+        assert_eq!(owner.command, "");
+        assert!(!fail_text(Some("root_sudo"), &stable, "marc").command.is_empty());
+    }
+
+    /// With `--device-name`, the tailnet line is required, with `--update`
+    /// too: the credential's URL is its address.
+    #[tokio::test]
+    async fn e803a_tailnet_required_with_device_name() {
+        let dir = temp();
+        let probe: Vec<String> = mac_probe()
+            .into_iter()
+            .map(|line| {
+                if line.starts_with("tailscale ") {
+                    "tailscale missing".into()
+                } else {
+                    line
+                }
+            })
+            .collect();
+        let (programs, tailscale, mut args) = fake_mac(dir.path(), &probe);
+        args.update = true;
+        args.device_name = Some("MacBook".into());
+        let (passed, lines) = run_install(&programs, &tailscale, dir.path(), &args).await;
+        assert!(!passed);
+        let (checks, steps) = checks_and_steps(&lines);
+        let tailnet = checks.iter().find(|check| check["name"] == "tailnet").expect("the tailnet line");
+        assert_eq!(
+            (&tailnet["ok"], &tailnet["required"]),
+            (&serde_json::json!(false), &serde_json::json!(true))
+        );
+        assert!(steps.last().is_some_and(|step| step["name"] == "probe" && step["state"] == "fail"));
+        assert!(!dir.path().join("fake/stdin-root").exists(), "nothing ran after the probe");
+
+        // An update with no credential does not need it.
+        args.device_name = None;
+        let (passed, lines) = run_install(&programs, &tailscale, dir.path(), &args).await;
+        assert!(passed, "{lines:?}");
+        let (checks, _) = checks_and_steps(&lines);
+        assert!(checks.iter().any(|check| check["name"] == "tailnet" && check["required"] == false));
+    }
+
+    /// The programs never come from the working directory: a tool path with
+    /// no folder, and a folder that is not there, are refused.
+    #[tokio::test]
+    async fn e803a_programs_no_working_directory() {
+        for (tool, os, arch) in [
+            ("pitwall", "macos", "arm64"),
+            ("Helpers/pitwall", "linux", "arm64"),
+            ("/pitwall", "linux", "x86_64"),
+        ] {
+            match programs_for(Path::new(tool), None, os, arch).await {
+                Err(error @ MachineError::Options(_)) => assert!(error.to_string().contains("is not known"), "{error}"),
+                other => panic!("{tool}: {other:?}"),
+            }
+        }
+        let dir = temp();
+        match programs_for(Path::new("/pitwall"), Some(dir.path()), "linux", "arm64").await {
+            Err(error @ MachineError::Options(_)) => assert!(error.to_string().contains("not found"), "{error}"),
+            other => panic!("{other:?}"),
+        }
     }
 }
