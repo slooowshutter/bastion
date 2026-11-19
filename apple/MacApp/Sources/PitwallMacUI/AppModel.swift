@@ -450,6 +450,7 @@ public final class AppModel {
     public func stop() async {
         chat.saveDrafts()
         stopping = true
+        endMachineRun()
         presence.stop()
         for id in order {
             guard let host = hosts[id] else { continue }
@@ -1454,6 +1455,16 @@ public final class AppModel {
     /// The move sheet or the old copy sheet over the window, and its height.
     fileprivate var moveOverlay: (view: SheetOverlay, height: CGFloat)?
 
+    // MARK: Part 8 (card A806b): "Add a machine…"
+
+    /// The one tool of the app (`Contents/Helpers/pitwall`). A test gives a script, never a real ssh.
+    lazy var machineTool = MachineTool(program: config.toolPath)
+    /// The open sheet: its controller, its view, its overlay.
+    fileprivate var addMachine: (controller: AddMachineController, view: AddMachineSheet, overlay: SheetOverlay)?
+    /// The run of the tool now: one at a time. A closed sheet or a quit app cancels it,
+    /// which ends the process (`MachineTool.run`).
+    fileprivate var machineRunTask: Task<Void, Never>?
+
     private func sendPresence(_ presence: MacPresence.Presence, toHost hostID: String) {
         guard let host = hosts[hostID] else { return }
         let (connection, name, before) = (host.connection, host.record.name, presenceSends[hostID])
@@ -1716,7 +1727,8 @@ extension AppModel {
             }
         }
         menu = pairing.addItem(to: menu, hostID: hostID)
-        return addMoveItems(to: menu, hostID: hostID)
+        // Card A806b: "Add a machine…", always on (it runs the tool of this Mac).
+        return HostChipMenu.addMachineItem(to: addMoveItems(to: menu, hostID: hostID)) { [weak self] in self?.openAddMachine() }
     }
 
     // MARK: The MCP servers sheet (11.4)
@@ -2438,7 +2450,8 @@ private final class MovedItemAction: NSObject {
 
 extension AppModel {
     /// The move sheet or the old copy sheet is over the window.
-    var moveSheetIsOpen: Bool { moves.sheet != nil || oldCopy != nil }
+    /// Card A806b: the sheet "Add a machine" counts too, so every other sheet waits for it.
+    var moveSheetIsOpen: Bool { moves.sheet != nil || oldCopy != nil || addMachine != nil }
 
     fileprivate func wireMoves() {
         moves.host = { [weak self] recordID in self?.moveHost(recordID) }
@@ -2861,5 +2874,127 @@ extension AppModel {
             if let hit = moveView(in: child, withID: id) { return hit }
         }
         return nil
+    }
+}
+
+// Card A806b. "Add a machine…" (CONTRACTS-8.md 5.5): the sheet of card A802
+// over the window, the tool of card A808, and the record that an install
+// adds or updates, which the app connects to. The credential reaches only
+// `Pairing.addMachine` inside the controller: nothing here reads, keeps or
+// logs a token.
+extension AppModel {
+    /// The sheet "Add a machine" is over the window.
+    var addMachineSheetIsOpen: Bool { addMachine != nil }
+
+    /// Opens the sheet, unless another sheet is over the window.
+    func openAddMachine() {
+        guard addMachine == nil, !moveSheetIsOpen, work.sheet == nil, !chat.hasSheet, !review.hasSheet, !usage.hasSheet, !archive.hasSheet,
+            serversSheet == nil, !pairing.hasSheet
+        else { return }
+        let controller = AddMachineController(hostsFile: config.hostsFile, tokens: tokens, deviceName: Self.deviceName) { [weak self] command in
+            guard let self else { return AsyncThrowingStream { $0.finish() } }
+            return self.startMachineRun(command)
+        }
+        let view = AddMachineSheet(model: controller.model)
+        let overlay = SheetOverlay(content: view, size: AddMachineSheet.size)
+        overlay.onCancel = { [weak self] in self?.closeAddMachine() }
+        view.onAction = { [weak self, weak controller] action in
+            switch action {
+            case .close: self?.closeAddMachine()
+            case .openTerminal: self?.openTerminalOfAddedMachine()
+            default: controller?.send(action)
+            }
+        }
+        controller.changed = { [weak view, weak controller] in
+            guard let view, let controller else { return }
+            if view.model != controller.model { view.model = controller.model }
+        }
+        controller.added = { [weak self] record in
+            Task { await self?.machineAdded(record) }
+        }
+        addMachine = (controller, view, overlay)
+        shell.setSheet(overlay)
+        shell.window?.makeFirstResponder(Self.moveView(in: overlay, withID: AddMachineID.name) ?? overlay)
+    }
+
+    /// Closes the sheet and ends the tool. The controller of a closed sheet
+    /// keeps its `added`: a record that was written reaches the host list.
+    func closeAddMachine() {
+        guard let open = addMachine else { return }
+        addMachine = nil
+        endMachineRun()
+        open.controller.changed = {}
+        if open.overlay.superview === shell { shell.setSheet(nil) }
+        render()
+    }
+
+    /// One run of the tool, one at a time: the controller reads the lines
+    /// from here. Cancelling `machineRunTask` ends the process and the stream.
+    func startMachineRun(_ command: MachineCommand) -> AsyncThrowingStream<MachineLine, any Error> {
+        // A sheet that closed, or a quit, starts no new process.
+        guard !stopping, addMachine != nil else { return AsyncThrowingStream { $0.finish() } }
+        endMachineRun()
+        let source = machineTool.run(command)
+        let (stream, continuation) = AsyncThrowingStream<MachineLine, any Error>.makeStream()
+        let task = Task {
+            do {
+                for try await line in source { continuation.yield(line) }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { @Sendable _ in task.cancel() }
+        machineRunTask = task
+        return stream
+    }
+
+    fileprivate func endMachineRun() {
+        machineRunTask?.cancel()
+        machineRunTask = nil
+    }
+
+    /// The record of an install: a new host is connected, a known one is
+    /// connected again (its engine restarted, and it may have a new token).
+    fileprivate func machineAdded(_ record: HostRecord) async {
+        guard !stopping else { return }
+        // The record of the app, not the one read at Check time: its switches may be newer.
+        let current = hosts[record.id]?.record ?? record
+        if let old = hosts[record.id] {
+            hosts[record.id] = nil
+            await old.connection.stop()
+            old.listener.cancel()
+            old.chatListener.cancel()
+            old.gitListener.cancel()
+            old.deviceListener?.cancel()
+        }
+        do {
+            try await connect(current)
+        } catch {
+            notice("\(record.name) was added, but the app could not connect to it: \(error)")
+        }
+        render()
+    }
+
+    /// The button of the login hint: a terminal on the new host, when it is ready.
+    private func openTerminalOfAddedMachine() {
+        guard let record = addMachine?.controller.model.record else { return }
+        closeAddMachine()
+        Task { [weak self] in
+            let deadline = ContinuousClock.now + .seconds(15)
+            while ContinuousClock.now < deadline {
+                guard let self, !self.stopping else { return }
+                if let host = self.hosts[record.id], host.connectionState == .ready, host.state.epoch != nil {
+                    do {
+                        _ = try await self.newTerminal(onHost: record.id)
+                    } catch {
+                        self.notice("No terminal was opened on \(record.name): \(error)")
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            self?.notice("\(record.name) was not ready in 15 seconds: no terminal was opened.")
+        }
     }
 }
