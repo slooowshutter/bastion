@@ -2123,7 +2123,7 @@ The grid of section 12.2 shows an image, not the text of its bytes.
 - **Editing Word, spreadsheets, slides and PDFs.** View only. "Open with the default app" is for edits.
 - **A tree view for JSON.** The code view folds it.
 - **Math and Mermaid diagrams in Markdown.** Mermaid needs its JavaScript library in a web view, a new dependency (AGENTS.md rule 4). Open question 5.
-- **Notebooks (`.ipynb`).** Later, if asked. They show as JSON until then.
+- **Notebooks (`.ipynb`).** Asked on 19 Nov: see section 51.
 - **A hex view for other binary files.** The card and "Open with the default app" cover them.
 - **Comparing two versions of a PDF or a Word file.** Later, if asked.
 - **Putting a new image into a database cell by drop.** Later, with the edits of 12.3.
@@ -5566,7 +5566,340 @@ Inside one kind: square first, then the larger size, then the shorter path (`pub
 4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
 5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
 
-## 51. Still to do for this list
+## 51. Notebooks with an agent inside: write what you want in a cell, @ a cell, the agent writes, runs and fixes it
+
+Asked by the owner on 19 Nov, in the owner's words:
+
+> could ahve a claud ein jupyter notebooks running in teh file!!! you say what you wanna say inside each cell (code/markdown/more...) can tag those cells like in cursor when you @ a file with like here it can ref the block. the agent can also suggest stuff but you make it good.. etc..
+> add this in the todo.md with rbainstorm this idea
+>
+> also to parallel reseach on if an agent can do research about the project of jupyter notebook and we can write in rust a fster server for it? right in the app?do they have testing and benchmarks they have we could use for base undertanding of how it works?
+
+**What exists already.** Nothing. Section 16.5 left notebooks out ("Later, if asked. They show as JSON until then."). This is the ask. The agents already edit `.ipynb` files blind: Claude Code has a `NotebookEdit` tool, and the owner then opens the file in another app to see the result. The engine has no kernel, and the protocol has no notebook command.
+
+**The idea in one line.** The notebook is the conversation. The owner writes the ask inside the notebook, next to the cells it is about, and the agent answers with cells: code that it wrote, ran and checked. The ask stays in the file above its answer, so a notebook keeps why each cell exists, not only what it does.
+
+### 51.1 What it is
+
+1. A `.ipynb` file opens in Pitwall as cells, with their outputs: text, tables, charts, errors. Not as JSON.
+2. The cells run in a real Jupyter kernel on the host, in the workspace's folder and Python environment.
+3. **Every cell can carry an ask**, whatever its kind: the owner writes in plain words what the cell must do, and the agent writes the code or the text of the cell from it. The cell has two faces, the ask and the result, and cmd-J flips between them, as the Chatbook of Notebook Intelligence does with Ctrl-J. The ask stays in the cell, so the notebook keeps why each cell exists.
+4. **An Ask cell** for a bigger ask, one that needs several cells: "Load `@sales.csv`, keep 2026, plot revenue by month." The agent answers under it with code cells and markdown cells, runs them, reads the outputs, fixes what fails, and stops when the result is right.
+5. **cmd-K on any cell** asks for a change to that cell only: "make it a bar chart", "this is slow, vectorize it". The answer is a diff in the cell.
+6. **@ refers to anything in the notebook**, as Cursor's `@file`: a cell by its name, its output, its error, a variable of the kernel, a file of the workspace.
+7. **The agent suggests, the owner decides.** Every change of the agent shows as a proposal on its cell, kept or dropped with one click, unless the owner lets it apply by itself (section 7, modes).
+8. **"Make it good"**: one action turns a messy exploration into a clean notebook, and proves it by running it from an empty kernel (51.7).
+9. The file stays a normal `.ipynb`. It opens in JupyterLab, VS Code and on GitHub with nothing lost. The ask of a cell is in its metadata there, and an Ask cell is a Markdown cell.
+
+### 51.2 The cells
+
+| Kind | What the owner writes | What runs | In the `.ipynb` |
+|---|---|---|---|
+| Code | Python, or the language of the kernel | The kernel | A code cell |
+| Markdown | Text, headings, math | Nothing. Drawn as rich text | A Markdown cell |
+| Ask | Words for the agent, with @ references, for an answer of several cells | The agent | A Markdown cell, with `metadata.pitwall.kind = "ask"`. Other apps show the words as text |
+| SQL (later) | A query, on a connection of section 12 | The engine, on the database. The result comes back as a dataframe named by the owner, so the next code cell uses it | A code cell with `%%sql`, so it also runs in Jupyter with the `jupysql` extension |
+| Shell (later) | A command | The kernel, with `!` | A code cell starting with `!` |
+
+- **The ask of a cell** is kept in `metadata.pitwall.ask`, with a hash of the code that the agent made from it. When the owner then changes the code by hand, the cell shows "Edited by hand" in grey, and "Write again from the ask" stays one click away. The owner's code is never replaced without a click.
+- Each cell has a short name, shown in grey in its corner: the one the owner gives, or else one the agent gives when it writes the cell (`load_sales`, `plot_by_month`), or else its number. The name is what @ shows.
+- References use the cell's `id`, which every notebook has since nbformat 4.5. A reference stays right when cells move, and survives a save in another app.
+- An Ask cell and the cells that answered it are a group: a thin bar on the left joins them. Folding the Ask folds its answer. Deleting the Ask asks whether to delete the answer too.
+
+### 51.3 @ references
+
+Typing `@` opens a list, filtered as the owner types, in this order: cells of this notebook, variables of the kernel, files of the workspace. A picked item becomes a pill, as the pill of section 11.
+
+| Pill | Means | What the agent gets |
+|---|---|---|
+| `@load_sales` | A cell | Its source, its outputs (cut at a limit), and whether it ran since its last edit |
+| `@load_sales.out` | The output of a cell | The output alone. A chart is sent as an image, so the agent sees the chart it drew |
+| `@load_sales.error` | The error of the last run | The full traceback, and the source of the lines in it |
+| `@df` | A variable of the kernel | Its type, and a short view of it: shape, columns and their types, the first rows, the count of empty values. Asked from the kernel at the time of the ask, so it is what exists now, not what the code says |
+| `@sales.csv` | A file of the workspace | As in the chat: the path, and the first lines for a text file |
+| `@above` | All the cells above this one | Their sources and short outputs |
+
+- A pill that points to a cell that was deleted turns grey and red: "cell deleted". The ask still sends, without it.
+- Pasting cells into the chat of the workspace makes the same pills, so a chat outside the notebook can talk about its cells too. A selection sent to the agent always carries the cell's id and name, never only its text: without the id, Claude Code reads the whole notebook to find it (issue 46013).
+- **What the agent sees, the owner controls.** Each cell has "Hide from the agent" (secrets, a huge output, a dead end) and "Pin" (always sent), as Solveit does. Under each ask, folded, "Sent to the agent": the cells, the outputs and the rows that went to the model for that ask.
+
+### 51.4 What the agent sees and does
+
+The agent is a normal chat of the workspace (Claude Code or Codex, picked as any chat), with the notebook attached. It works through **notebook tools that the engine gives it**, not by writing the file:
+
+| Tool | Does |
+|---|---|
+| `notebook_summary` | One short view of the whole notebook: each cell's id, name, kind, whether it ran, failed or is stale, the kinds of its outputs, and the variables of the kernel. The agent reads this first, and the cells it needs after |
+| `notebook_read_cells` | The sources and outputs of some cells. Long outputs are cut, with a pointer to read more. Images are sent as images, made smaller (768 px at most, as ipyai does), so the agent sees its charts |
+| `notebook_scratch` | Runs code in the kernel without adding a cell, to try things first. The notebook keeps only the steps that worked, as marimo pair's scratchpad does |
+| `notebook_propose` | A batch of changes (new cells, edits, deletions, moves), checked as one before the owner sees it: syntax, a name defined in two cells, a name removed but still used below. A batch that fails a check is refused whole, with the cells named, as marimo pair does. A batch that passes shows as proposals (51.5) |
+| `notebook_run` | Runs cells, when the mode allows (51.6), and returns their outputs, errors and images. After an error it tells the agent to fix it before it runs more cells, as VS Code's tool does |
+| `notebook_variables` | The variables of the kernel, with the short view of 51.3 |
+| `notebook_restart_and_run_all` | The proof of 51.7 |
+
+**Why tools, and never a write of the file.** This is the first lesson of every product that tried (51.9). When the agent writes the `.ipynb` on disk, the open notebook does not show it (Claude Code issue 15379, open since Dec 2025), its edits cannot be undone (Cursor, Feb 2026), and the file comes out broken or noisy: Cursor's `EditNotebook` strips every cell id, and Claude Code's `NotebookEdit` rewrites cells that it did not touch (issue 100982, open). The open notebook in Pitwall is live (outputs stream, the kernel holds state), and the owner types in it while the agent works. With the tools, the engine is the only writer of the file, as with every other save (file saves carry a revision, decided).
+
+- The tools reach the agent through the MCP server of Pitwall (section 38), with `--mcp-config`. While a notebook is open, the agent starts with `--disallowedTools NotebookEdit`. Both are official flags: the `claude` binary stays unchanged.
+- An agent can still write the file through its shell (open Claude Code bugs show it does). The engine watches the file, and turns an outside write into proposals on the cells, never a silent overwrite. Nobody does this today: jupyter-live-content calls it unsolved.
+
+**The loop for one ask.**
+
+1. The agent reads the summary, the ask and its pills.
+2. It tries code in the scratch, when it needs to look at the data first.
+3. It proposes the cells in one batch, under the ask.
+4. It runs them, when the mode allows (51.6). An error goes back to it with the traceback, and it fixes the cell. At most a few tries, then it stops and says what it tried.
+5. It looks at the outputs, charts included, and checks them against the ask: the axis has months, the total is not zero.
+6. It writes one line under the answer, in grey: what it did, and anything it is not sure of ("dropped 12 rows with no date").
+
+The owner sees each step live: the cell that is being written, the cell that runs, its output as it comes. The view follows the agent from cell to cell. A scroll of the owner stops the follow, and "Follow the agent" brings it back, as Positron and VS Code do.
+
+### 51.5 How a change shows
+
+- **A new cell** of the agent shows with a soft colored edge and "Proposed" at its top, until the owner keeps it.
+- **A change to a cell** shows as a diff inside the cell: removed lines in red, added lines in green, as the Changes tab does. Its outputs show the old and the new, side by side, when both exist.
+- **A cell to delete** stays, struck through, with "Delete" and "Keep". When the cell took long to run, or cells below use its variables, it says so first, as marimo does: "This cell took 2 min to run, and 3 cells below use `df`."
+- **Keep** and **Drop** on each cell, and "Keep all" and "Drop all" on the ask. "Next" and "Previous" jump between proposals in a long notebook. cmd-Enter keeps the cell that has the focus.
+- **Undo** goes back one change of the agent, cell by cell, even after Keep. It is Pitwall's own undo, on the engine's notebook, so it works whatever the agent is.
+- **A checkpoint before each ask.** "Back to before this ask" puts the whole notebook back as it was, as Hex does for each thread.
+- When the owner types in a cell that the agent is writing, the agent stops on that cell, and its proposal stays aside, to keep or drop later.
+
+### 51.6 Running cells: who may
+
+The kernel runs any Python, with the same rights as the owner on the host. So "the agent runs a cell" is the same as "the agent runs a command", and the mode of section 7 decides, as for the terminal.
+
+| Mode | The agent may |
+|---|---|
+| Ask first | Propose cells. Each run waits for the owner's Run |
+| Run what it wrote | Run its own cells and the cells above them, by itself. The default |
+| Full | Also restart the kernel, and run every cell |
+
+- **Even in "Run what it wrote", a cell that reaches outside the notebook asks first**: a shell line (`!`, `%pip`), `subprocess`, writing or deleting files, a network call. A plain scan of the code finds them, as the "Confirm if risky" mode of Notebook Intelligence does. "Don't ask again for this ask" stops the questions until the ask is done.
+- A run of the agent shows the same way as the owner's run, with a small mark of the agent.
+- A cell that runs longer than a limit shows a Stop. Stop sends an interrupt to the kernel.
+- The kernel lives on the host, so a run goes on when the laptop sleeps, as an agent does. Its outputs are kept, and show when the laptop comes back.
+
+### 51.7 Suggestions, and "make it good"
+
+Suggestions are quiet. They never change the notebook by themselves. Each one is a small grey chip under the cell that the owner just ran, one click to act, gone at the next run. One cell at a time has chips, never the whole notebook.
+
+| When | Chip |
+|---|---|
+| A cell fails | "Fix" and "Explain". Fix gives the agent the traceback, and it proposes a change to the cell |
+| A dataframe or table shows | Two or three next steps, from its columns: "Plot revenue by month", "Check empty values" |
+| A cell is stale | "Run again" (below) |
+| A chart shows | "Explain this chart" (adds a Markdown cell under it) |
+
+- "Suggest next" on demand (a key, as Positron's cmd-shift-G) shows one proposed next cell in grey under the current one, to keep, edit or drop.
+- An off switch for the chips, for one notebook or for all, that the settings can turn back on. Positron's users asked for exactly this after "don't suggest" hid them for good.
+
+**Stale outputs, shown in a plain `.ipynb`.** An output is a picture of the last run, not of the code now. Each output keeps a hash of the code that made it, and of the cells above it that it used, in `metadata.pitwall`. When either changed, the output gets a grey dot and "Run again". It works after the file is closed and opened again, and the agent's summary says which cells are stale, so it never trusts an old output. Deepnote does this only in its own format, and marimo only by being reactive.
+
+**Try several ways.** On an ask, "Try 3 ways" starts three agents, each in its own copy of the workspace (Pitwall's worktrees), each with its own kernel. Their notebooks show side by side: the cells, the charts, the numbers. The owner keeps one, or takes cells from each. No notebook product does this: it needs parallel workspaces, which are what Pitwall is.
+
+**Make it good.** One button on the notebook, also an action of the command bar (section 31). The agent:
+
+1. Reads the whole notebook and what each Ask wanted.
+2. Proposes a clean version: cells that no longer matter removed, repeated code merged, imports at the top, a heading and a short sentence for each part, names that say what each cell does.
+3. Restarts the kernel and runs every cell from the top, in order.
+4. Shows the result as one review: every change, and a line "Ran from an empty kernel, 14 cells, no error, 38 s". A notebook that does not run from the top is the most common flaw of notebooks, so this line is the proof (section 49).
+
+The owner keeps all, or cell by cell. Undo puts back the messy version.
+
+### 51.8 The file, git and the Changes tab
+
+- **The Changes tab** shows a notebook as cells, not JSON: each changed cell with its diff, its output changes beside it, a chart as the old and new image. "Raw" shows the JSON diff.
+- **Outputs in git.** Kept by default, because GitHub draws them and they are the result. A project setting removes them on save, as `nbstripout` does, for a team that wants small diffs.
+- **Written as Jupyter writes it.** The engine saves the file the way `nbformat.write` does, byte for byte (indent of 1, sorted keys, `source` as a list of lines, a newline at the end), and only the cells that changed change. Noisy diffs from rewritten cells are the top complaint about Claude Code and Cursor on notebooks. Tested against real saves of Jupyter: open, save, compare.
+- **What Pitwall adds to the file**: only `metadata.pitwall` on a cell: its ask, its name, and the hashes of 51.2 and 51.7. No chat text, no token count, nothing private. The chat itself stays in Pitwall's own folder (section 20).
+
+### 51.9 What the best do, and what we take
+
+From `research/2026-11-19-notebook-agents-prior-art.md` (19 Nov, 17 products, each claim with its source).
+
+| Product | What it does | What we take |
+|---|---|---|
+| Notebook Intelligence 6.x, "Chatbook" (Sep 2026, GPL-3.0) | The closest to this idea. Each cell is a prompt or code, Ctrl-J flips it. The prompt, the code made from it and their hashes are in the cell's metadata. Three run modes: always confirm, confirm if risky (a scan of the code), auto-run | The ask inside each cell, the flip, the hashes, the risk scan. Not its code: GPL |
+| marimo, and marimo pair (Claude Code and Codex in the terminal) | Agent cells shown as "staged": Keep or Discard each, accept all, next and previous. The agent tries in a scratchpad in the live kernel, then commits several cells at once; a batch that fails a check is refused whole. `@df` sends a dataframe's columns | Staged proposals, the scratch, the checked batch, `@` of variables |
+| VS Code Copilot | Inserted, deleted and modified cells each look different, Keep or Undo on each. Tools: a summary of the notebook, edit, run, read an output; images go to the model; after an error it must fix before it runs more. The view follows the cell that runs | The look of each kind of change, the shape of the tools, follow mode |
+| Hex | Each cell that the agent touches is a pending change, Confirm or Undo, and one window lists them all. A version is saved at the start of each thread. Deletions ask first. `@` cells, tables, dataframes | The checkpoint for each ask, the list of pending changes |
+| Positron | After a run, one greyed "ghost" next cell to keep or drop. Fix and Explain on a failed cell. A deleted cell leaves an Undo line. Saves outputs but not run counts | The on-demand next cell, Fix and Explain, the quiet rules learned from its users |
+| Deepnote (open format) | Each output keeps a hash of the code that made it | Stale outputs, in plain `.ipynb` |
+| Solveit (Answer.AI) | Dialogs are `.ipynb`. Hide a message from the AI, or pin it | Hide and Pin on a cell |
+| Snowflake Cortex Code Desktop | Works on a plain `.ipynb`: reads outputs, variables, schemas and sample rows, Keep or Undo on each agent cell, asks before a restart of the kernel | Confirms the plan: all of this on a plain `.ipynb` is possible |
+| Claude Code today | `NotebookEdit` writes the file, with no preview. Most of its notebook issues were closed "not planned" in 2026 | What not to do. We give it tools and remove `NotebookEdit` (51.4) |
+| Cursor | `EditNotebook` strips cell ids. Its Review tab shows notebooks as JSON. No undo of agent edits in notebooks (Feb 2026) | What not to do. The Changes tab shows cells (51.8) |
+| Jupyter AI 3 | A chat panel in JupyterLab. Claude Code, Codex and others as `@` personas, through ACP adapters | Nothing yet. The ACP adapter wraps the Agent SDK, not the `claude` binary: to check against the rules of `research/07-terms-compliance.md` before any use |
+
+**What people complain about, and the answer of this section.**
+
+| Complaint | Answer |
+|---|---|
+| The agent says it edited, the notebook shows nothing | One notebook in the engine, for the agent and the view (51.4) |
+| Agent edits cannot be undone | Proposals, Pitwall's own undo, a checkpoint before each ask (51.5) |
+| The file comes out broken, or its diff is huge | One writer, byte for byte as Jupyter (51.8) |
+| The wrong cell was changed | Cells named, and found by their id, never by their number (51.2) |
+| The review shows JSON | The Changes tab shows cells (51.8) |
+| The agent trusts an old output | Stale outputs marked, also in the agent's summary (51.7) |
+| A big notebook fills the agent's context | A summary first, cells on demand, outputs cut, images made smaller (51.4) |
+| Asked before each run, or never asked | Three modes and a risk scan (51.6) |
+| Data goes to the model without the owner knowing | "Sent to the agent" under each ask, and Hide (51.3) |
+
+**What nobody does well, that Pitwall can own.** The official `claude` and `codex` with a real notebook around them, outside JupyterLab. An outside write merged into an open notebook as proposals. Names for `@` that survive a move. Stale outputs in a plain `.ipynb`. A kernel on the host that runs on when the laptop closes. "Done" proven by a run from an empty kernel. Several agents trying several ways at once.
+
+### 51.10 The kernel, and a faster Jupyter server in Rust
+
+From `research/2026-11-19-jupyter-rust-server.md` (19 Nov, sources and measures in it).
+
+**The answer: no Jupyter server at all, in Python or in Rust.** The engine talks to the kernel itself, with Jupyter's kernel protocol (ZeroMQ, five channels, signed messages), and sends everything to the Mac over Pitwall's one WebSocket. `jupyter_server` exists to serve JupyterLab in a browser. Pitwall's client is native, so it needs none of that server's REST and WebSocket API. VS Code, Zed, Positron, nteract and even Project Jupyter's own agent tool (`nb-cli`) already skip `jupyter_server` for local kernels.
+
+**Rust does not make notebooks fast. The kernel is Python.** Measured on the laptop on 19 Nov, with the Python already on it:
+
+| What | Time | Does the engine in Rust change it? |
+|---|---|---|
+| A run of an empty cell, there and back over ZeroMQ | 2 ms | Hardly: already fast |
+| Start a kernel until it is ready | 0.6 s | No: Python loads `ipykernel`. The engine can start one ahead for each workspace |
+| `import numpy, pandas` | 0.64 s | No: user code |
+| A 10 MB print | 53 ms | No: the transport is not the limit |
+| `jupyter_server`'s own hop | 45 ms per message, from a missing `TCP_NODELAY` (issue 1721, open) | Yes, because there is no server |
+| A 33 MB notebook opened through `jupyter_server` | about 30 s (100 ms from a plain web server) | Yes: the engine sends the cells first and the outputs after, and the Mac draws only what shows |
+
+**What the engine in Rust wins, for real.**
+
+1. **No output is lost.** The engine stays on the kernel's output channel and logs each message with a sequence number, so a cell that runs while the laptop is closed keeps all its output, and the Mac catches up when it opens. This is Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, 2015 to 2023, closed with no fix).
+2. One protocol and one WebSocket, as everything else in Pitwall. No Python server to install, keep running, give a port and a token.
+3. The agent's notebook tools (51.4) live in the engine, on the same notebook that the owner sees.
+4. It works the same on a Linux host later.
+
+**How the engine does it.**
+
+| Part | How |
+|---|---|
+| Libraries | `jupyter-protocol` 2.0.3 (the typed messages, BSD-3), `zeromq` 0.7.0 (ZeroMQ in pure Rust, MIT), the `nbformat` crate 3.0.0 (read and write `.ipynb`, BSD-3). All pass `engine/deny.toml`. Not `jupyter-zmq-client` (what Zed uses): it pulls `option-ext`, which is MPL-2.0 and fails `deny.toml` |
+| Find Python | The worktree's `.venv`, then `uv run --with ipykernel` (it adds ipykernel without touching the project's files), then the installed kernelspecs, then conda. Never the system Python. The engine runs under launchd with a short `PATH`, so it finds `uv` and `conda` by their full paths |
+| Start | A new process group, in the worktree. Unix sockets (IPC), not TCP ports: no port clash, and no other process can connect. The kernel is not tied to the engine's life, so an engine restart reconnects to it |
+| Interrupt, restart, crash | SIGINT to the group, or an interrupt message when the kernelspec asks for it. Shutdown, then SIGTERM, then SIGKILL. The engine sees a crash at once and keeps the last lines the kernel printed |
+| Outputs | Logged with a sequence number. Images and big outputs stored once, by content, fetched by the Mac when shown |
+| Versions | ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5. The engine reads the kernel's list of features, never its version number |
+
+**Tests and benchmarks of Jupyter that we reuse.** Jupyter's tests mostly check a kernel, the Python server or the browser UI. What fits:
+
+| Asset | Use |
+|---|---|
+| nbformat's test notebooks and JSON schemas | Every notebook reads, and saves byte for byte as Python's `nbformat.write` does (51.8) |
+| `jupyter_kernel_test` (13 scenarios, and `msgspec_v5`, the rules of every message kind) | Ported to Rust tests against a real ipykernel, and a check of every message the engine receives |
+| `runtimed/kernel-testbed` (23 Rust tests in 4 tiers) | A client test suite written from our side of the protocol. Its list is our list |
+| The fixture kernels of `jupyter_client` (`signalkernel.py`, `problemkernel.py`) | Real kernels that ignore SIGTERM, never answer a shutdown, or die at start: the hard cases of interrupt and crash |
+| runtimed's mock kernel in Rust | Fast tests in `cargo test`, with no Python |
+| `jupyterlab/benchmarks` notebooks (1,000 cells, 50,000 errors, long outputs, big plotly) | Load tests for the engine and the Swift view, with times to beat |
+| nteract's measures of output cost and notebook open | Their method, and their numbers as the bar |
+
+`jupyter_server`'s own test suite does not fit (it tests the Python server in its own process), and no fuzzer of the protocol exists: a `cargo fuzz` of the message decoder is ours to write, since a broken message already crashed runtimed (PR 332).
+
+**Size, estimated.** The engine: 5,000 to 8,000 lines, and 3,000 to 5,000 of tests. The Swift notebook view: 6,000 to 10,000. Widgets later: 2,000 to 4,000, with a web view.
+
+**Widgets matter more than they seem.** `tqdm.auto` draws its progress bar as a widget in any notebook, and Hugging Face uses it for every download. JavaScript charts (plotly, altair, bokeh) need a web view even without widgets. With no web view they show as text. So: text first, then a web view for HTML and widgets, as VS Code does.
+
+**Code to read, not to take.** Kallichore (Positron's kernel supervisor in Rust) is under the Elastic License 2.0, and Zed's REPL under GPL-3.0. nteract's `runtimed` (150,000 lines of Rust, BSD-3) is the closest to this whole idea, a daemon that owns the kernels while agents and the app work on one live notebook, but too big to embed: read its design notes and measures.
+
+**The first try (1 to 2 days).** On the home Mac, against ipykernel 7.4.0: the round trip, an interrupt, a restart, a 10 MB output, and a `kill -9` of the engine followed by a reconnect to the same kernel with no output lost. The pass rules are in section 5 of the research.
+
+**Found on the way.** Pitwall's own engine does not set `TCP_NODELAY` on its WebSocket either (`engine/net/src/ws.rs`). That is the bug that costs Jupyter 45 ms a message. Whether it slows Pitwall's own traffic is not measured yet. The fix is one line.
+
+### 51.11 Open questions, each with a proposal
+
+1. The ask inside each cell, an Ask cell, or both? Proposed: all three ways. The ask of a cell for one cell, the Ask cell for an answer of several cells, cmd-K for "change this cell".
+2. The agent changes the notebook through the engine's tools, or by writing the file? Proposed: the tools (51.4). The file stays one writer.
+3. The agent through MCP tools, or through an ACP adapter as Jupyter AI and marimo do? Proposed: MCP, with the official `claude` and `codex` unchanged. ACP adapters wrap the Agent SDK, not the CLI.
+4. Outputs and data rows go to the model by default? Proposed: yes, because the agent checks its work by them. A switch for one notebook, "Outputs stay private", and "Sent to the agent" under each ask.
+5. The agent runs cells without asking? Proposed: yes for its own cells and the cells above them (51.6), because the run is how it checks its work. The mode of section 7 can turn it off.
+6. Outputs in git by default? Proposed: kept. A project setting strips them.
+7. Notebooks as plain `.py` files too (the `# %%` cells of Jupytext and VS Code, or marimo)? Proposed: later. `.ipynb` first, because it is what other people send.
+8. Other kernels than Python (R, Julia, Deno)? Proposed: any kernel that is installed works, since the protocol is the same. Python is the one tested.
+9. Widgets (sliders, `ipywidgets`, `tqdm` progress bars) and JavaScript charts? Proposed: second step, not "much later", because `tqdm.auto` and Hugging Face downloads draw widgets in every notebook (51.10). A web view for HTML and widgets, as VS Code does, with the widget JavaScript as a new dependency for the owner to approve. Text until then.
+10. Three new crates for the engine: `jupyter-protocol`, `zeromq` and `nbformat` (51.10)? Proposed: yes, all three pass `deny.toml`. A new dependency needs the owner's yes (AGENTS.md rule 4).
+11. Which part of PLAN.md? The owner said "build it" on 19 Nov (note nb-2). Proposed: part 10, "Notebooks", built in the steps of 51.12.
+
+### 51.12 How we build it
+
+Built as parts 7 and 8 were: a lead in its own workspace, a contract, cards with failing tests, builders, one gate, a PR after each merged card.
+
+**Step 0. The first try of the kernel (outside the repository).** A throwaway Rust program in `/tmp`, on `jupyter-protocol` and `zeromq`, that drives a real ipykernel 7.4.0 on the home Mac. It passes when: a run of an empty cell comes back in 2 ms or less; an interrupt stops a cell in under 100 ms; a restart is ready again in under 1 s; a 10 MB print and 100,000 prints arrive whole while the program grows by less than 50 MB; `input()` gets its answer; and after a `kill -9` of the program, a new one reconnects to the same kernel from its connection file and the kernel's variables are still there. It also checks the hard kernels of `jupyter_client` (one that ignores SIGTERM, one that dies at start), the licenses with `engine/deny.toml`, a byte-for-byte round trip of every nbformat test notebook, and what `tqdm`, a slider and a plotly chart show with text only. It decides the three crates (51.11, question 10). Section 5 of the research has each step.
+
+**Step 1. The scope and the contract.** The lead of part 10 gives the scope as a numbered list, and the owner's answers to 51.11 (a question with no answer takes its proposal). Then `CONTRACTS-10.md`, the protobuf messages, the migration, the signature files and the failing acceptance tests, and one Opus check of the contract. A change to a shared file (`proto/`, limits, migrations, `scripts/`) goes to main first, alone.
+
+**Step 2. The cards, in four steps.** Each step works alone, so the owner can use it before the next one starts.
+
+| Step | What the owner gets | Engine | App |
+|---|---|---|---|
+| A. Open and run | Any `.ipynb` opens as cells and runs on the host. A cell that runs while the laptop is closed keeps all its output. No AI yet | The kernel: start, IPC, signing, the five channels, interrupt, restart, crash, reconnect (the hard card: Opus). Find Python and the kernelspecs. The notebook: read, write byte for byte as Jupyter, revisions, outside writes. Outputs: the log with sequence numbers, stored images, catch-up | The notebook view: cells with the editor of part 6, text with colors, images, Markdown, tables, errors, drawn only when on screen. Run, Stop, Restart, the state of the kernel, the choice of Python. The Changes tab shows cells |
+| B. The agent in the notebook | Claude or Codex works in an open notebook. Its changes are proposals | The notebook tools in the tool hub (51.4), the run modes and the risk scan (51.6), `--disallowedTools NotebookEdit`, an outside write turned into proposals | Proposals: the diff in the cell, Keep and Drop, Next and Previous, follow the agent, the checkpoint before each ask |
+| C. Asks in the cells | The ask inside each cell (cmd-J), the Ask cell, cmd-K, @ | What each @ sends: cells, outputs, errors, variables, files. "Sent to the agent" | The ask face of a cell, the Ask cell, the @ list and its pills, Hide and Pin |
+| D. Make it good | Stale outputs, the chips, "Make it good", "Try 3 ways", then HTML, JavaScript charts and widgets | The stale hashes. Three agents and three kernels in three worktrees. Comms for widgets | The chips. The review of "Make it good". Three notebooks side by side. A web view for HTML and widgets |
+
+- **A drill at the end of step A**, on the home Mac: a real notebook of the owner's, a cell that runs 5 minutes, the laptop closed in the middle, then opened. Every output is there.
+- **Who builds:** Sonnet for plain cards and screens, Opus for the kernel card and for the one check of each card. One engine builder and one app builder at a time, one gate at a time.
+- **Size, estimated:** the engine 5,000 to 8,000 lines and 3,000 to 5,000 of tests, the app 6,000 to 10,000, widgets 2,000 to 4,000 more.
+- **When:** steps 0 and 1 are light, and can run beside part 8 now. The builds of step 2 start when part 8's builds end, so the Mac never runs two parts' builders at once (the crash of 15 Nov).
+
+### 51.13 The conversation of 19 Nov, message by message
+
+Every message of the owner word for word, and what the assistant answered, in order. The same messages are in `notes/2026-11-19-owner-notes-notebooks.md`.
+
+**nb-1. The owner: the idea, and the research.** Word for word at the top of this section.
+
+The assistant's answer:
+
+1. Two research agents started at once, each in the background: one on the products that already put AI in notebooks, one on Jupyter's own code, a server in Rust, and Jupyter's tests and benchmarks.
+2. Meanwhile, the brainstorm of the idea was written here (51.1 to 51.8): a notebook that opens as cells and runs on the host; an Ask cell; cmd-K on a cell; @ for cells, outputs, errors, variables and files; every change of the agent as a proposal, with Keep, Drop and Undo; quiet chips for suggestions; "Make it good", which cleans the notebook and proves it by a run from an empty kernel; the agent works through the engine's tools and never writes the file; the file stays a normal `.ipynb`.
+3. Section 16.5 ("Notebooks later, if asked") now points here.
+
+**The first research: AI inside notebooks** (`research/2026-11-19-notebook-agents-prior-art.md`, 17 products). Its five findings, as reported:
+
+1. Never let the agent write the `.ipynb` file. The top complaints all come from direct writes: the open notebook does not refresh (Claude Code issue 15379, open since Dec 2025), agent edits cannot be undone (Cursor, a "critical data loss" thread of Feb 2026), and the file comes out broken or noisy (Cursor's `EditNotebook` strips cell ids; Claude Code issue 100982, open). The good products (marimo, VS Code, Hex, Snowflake) show each change on the live notebook as a pending change with Keep and Discard.
+2. Prompts inside cells already work. Notebook Intelligence 6.x has "Chatbook" (Sep 2026): each cell is a prompt or code, Ctrl-J flips it, the prompt and the code made from it are kept in the cell's metadata, and runs have three modes: always confirm, confirm if risky, auto-run. Solveit and ipyai keep prompts as `.ipynb` cells. The closest to this idea.
+3. Claude Code's own notebook support is thin and not getting better: most of its notebook issues were closed "not planned" in 2026. So: the official `claude` unchanged, a notebook MCP server of Pitwall, `NotebookEdit` removed with `--disallowedTools`, and a watcher of the file, because the agent can still write it through its shell.
+4. marimo pair has the best loop: the agent tries code in a scratchpad in the live kernel, then commits several cells at once, and a batch that fails a check is refused whole.
+5. What nobody does well: merging an outside write into an open notebook with a running kernel, `@cell` names that survive a move, stale outputs in a plain `.ipynb`, a kernel that runs on when the laptop closes, and "restart and run all" as the proof that the work is done.
+
+What changed in the design after it: the ask inside every cell with cmd-J (51.1, 51.2), the tools and the reasons for them (51.4), the scratch and the checked batch (51.4), the checkpoint before each ask and the warning before a costly delete (51.5), the risk scan (51.6), stale outputs by hashes and "Try 3 ways" (51.7), the byte-for-byte writer (51.8), Hide, Pin and "Sent to the agent" (51.3), and the table of 51.9.
+
+**The second research: a Jupyter server in Rust** (`research/2026-11-19-jupyter-rust-server.md`). Its answer, as reported:
+
+- Do not build a faster `jupyter_server`. Build a small kernel supervisor in the engine that talks to ipykernel itself, over ZeroMQ, and sends everything to the Mac over Pitwall's one WebSocket. `jupyter-protocol` 2.0.3 (BSD-3) and `zeromq` 0.7.0 (MIT, pure Rust). Unix sockets, not TCP ports. The engine is the only writer of the notebook, so no CRDT. The agents work through tools of the hub.
+- Size: 5,000 to 8,000 lines in the engine with its tests apart, 6,000 to 10,000 in the Swift notebook view. Widgets later, in a web view.
+- Tests to reuse: nbformat's test notebooks and schemas, the scenarios and message rules of `jupyter_kernel_test`, `runtimed/kernel-testbed` (23 Rust tests) and its mock kernel in Rust, the misbehaving test kernels of `jupyter_client`, and the notebooks of `jupyterlab/benchmarks` as load tests. `jupyter_server`'s own tests do not fit, and no fuzzer of the protocol exists.
+
+Its three surprises:
+
+1. Local kernels already skip `jupyter_server`: VS Code, Zed, Positron (Kallichore, in Rust), nteract (a Rust daemon of 150,000 lines) and Project Jupyter's own agent tool `nb-cli` all talk to the kernel directly. Deno went further in June 2026: it dropped the Rust crates for about 800 lines of its own ZeroMQ.
+2. Speed is not the win. Measured on the laptop with the Python already on it: 2 ms for a cell there and back, 53 ms for a 10 MB print, about 0.6 s to start a kernel, 0.64 s to import numpy and pandas. That time is Python, which Rust cannot change. Jupyter's worst latency bug is a missing `TCP_NODELAY` (45 ms a message in place of 4.5 ms), and Pitwall's engine does not set it either: not measured yet, a fix of one line. The real win is that outputs are kept while the laptop is closed, Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, closed in 2023 with no fix).
+3. A license trap: `jupyter-zmq-client`, the helper crate of Zed, pulls `option-ext`, which is MPL-2.0 and fails `engine/deny.toml`. Kallichore is under the Elastic License 2.0: to read only. And ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5, so the engine reads the kernel's list of features, never its version number.
+
+What it changed here: 51.10, open questions 9 to 11 (widgets sooner, the three crates, the part).
+
+**nb-2. The owner: build it.**
+
+> okay we shuld still build the thing in whatever language then how do we do this
+
+The assistant's answer: build it in Rust in the engine, not for speed but so that no output is lost. Proposed as part 10, "Notebooks", built as parts 7 and 8 were (51.12): step 0, the first try of the kernel; step 1, the contract; step 2, the cards in four steps (A open and run, B the agent in the notebook, C asks in the cells, D make it good). The owner's two messages went into `notes/`, and a line for part 10 into `PLAN.md`.
+
+The five calls asked of the owner. An unanswered call takes its default.
+
+| # | Call | Default | State |
+|---|---|---|---|
+| 1 | Name it part 10, "Notebooks" (same as 51.11, question 11) | Yes | 🟠 waiting |
+| 2 | The three crates `jupyter-protocol`, `zeromq` and `nbformat` (same as 51.11, question 10) | Yes, when step 0 passes | 🟠 waiting |
+| 3 | Start step 0 now, beside part 8 | Yes, on the home Mac (Tailscale up), else on the laptop | 🟠 waiting |
+| 4 | The open questions of 51.11 | Their proposals | 🟠 waiting |
+| 5 | The builds of step A start when part 8's builds end | Yes | 🟠 waiting |
+
+**nb-3. The owner: put it all here.**
+
+> let'a dd all i atelkdda bout and the whole cnovo in todo md
+
+The assistant's answer: this section, the first message completed word for word at the top of section 51, and the note in `notes/`.
+
+## 52. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
