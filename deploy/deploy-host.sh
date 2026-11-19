@@ -96,9 +96,14 @@ elif [ "$dry" = 1 ] || [ "$print_plist" = 1 ]; then
     # Nothing may touch the host here: the name and the ID of this Mac stand in.
     home="/Users/$(id -un)"
     uid="$(id -u)"
+elif [ "$restart_keeper" = 0 ]; then
+    # The tool does the remote work (5.4): the script asks the host for nothing.
+    root="/opt/pitwall$suffix"
+    home=""
+    uid=""
 else
     root="/opt/pitwall$suffix"
-    # The home folder and the user ID of the host, asked from the host itself.
+    # Only the stop of the Keeper needs them: asked from the host itself.
     home="$(ssh "$host" 'printf %s "$HOME"')"
     uid="$(ssh "$host" id -u)"
     case "$home$uid" in
@@ -180,7 +185,19 @@ if [ -n "$token_name" ]; then
     exit 0
 fi
 
+# The tool of the fresh build does the remote work (CONTRACTS-8.md 5.4, D2).
+# --test passes the test options of the test engine, all three or none.
+tool="$repo/engine/target/release/pitwall"
+tool_test_options=()
+if [ "$test_engine" = 1 ]; then
+    tool_test_options=(--root "$root" --port "$port" --label-suffix test)
+fi
+
 # The job goes away. Its root, with the terminals and the devices, stays.
+if [ "$remove" = 1 ] && [ "$local_target" = 0 ]; then
+    run "$tool" machine remove "$host" ${tool_test_options[@]+"${tool_test_options[@]}"}
+    exit 0
+fi
 if [ "$remove" = 1 ]; then
     # The Keeper goes first, so that the engine stops its terminals itself.
     stop_keeper
@@ -189,16 +206,6 @@ if [ "$remove" = 1 ]; then
     on_target rm -f "$plist"
     job_gone "$label"
     exit 0
-fi
-
-# The fixed root of an SSH host is made by one `sudo` command of the person, not
-# by this script. Stop with that command when the folder is missing.
-if [ "$local_target" = 0 ] && [ "$dry" = 0 ]; then
-    if ! ssh "$host" test -d "$root"; then
-        printf 'deploy-host.sh: %s is missing on %s.\n' "$root" "$host" >&2
-        printf "Run this one command there first: sudo mkdir -p %s && sudo chown \$USER %s\n" "$root" "$root" >&2
-        exit 1
-    fi
 fi
 
 # 1. Build the engine with the commit in its build string. A host takes only
@@ -210,6 +217,26 @@ if [ "$dry" = 0 ] && [ -n "$(git -C "$repo" status --porcelain -- engine proto)"
 fi
 build_sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
 ( cd "$repo/engine" && run env "PITWALL_BUILD=$build_sha" cargo build --release -p pitwall-cli )
+
+# An SSH host: the tool does the rest (the root check, the copies, the
+# signing, the wait for turns, the services, the doctor check). Its programs
+# are the two of the build above, in a folder under engine/target/.
+if [ "$local_target" = 0 ]; then
+    programs="$repo/engine/target/deploy-programs"
+    run mkdir -p "$programs/macos-arm64"
+    run cp "$repo/engine/target/release/pitwalld" "$programs/macos-arm64/pitwalld"
+    run cp "$repo/engine/target/release/pitwall" "$programs/macos-arm64/pitwall"
+    # The Keeper stops first: the tool then installs and starts the services.
+    if [ "$restart_keeper" = 1 ]; then
+        printf 'deploy-host.sh: the Keeper starts again. Every terminal of this engine ends\n' >&2
+        stop_keeper
+    fi
+    now_option=()
+    if [ "$now" = 1 ]; then now_option=(--now); fi
+    run "$tool" machine install "$host" --update --programs "$programs" \
+        ${now_option[@]+"${now_option[@]}"} ${tool_test_options[@]+"${tool_test_options[@]}"}
+    exit 0
+fi
 
 # 2. The folders of the root.
 on_target mkdir -p "$root/bin"
