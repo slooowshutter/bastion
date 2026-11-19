@@ -51,3 +51,11 @@ Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8
 ## p8-4, 18 Nov 2026: two builders, no stops, merge to main step by step
 
 > Until I say otherwise: run two builders at a time, one engine card and one app screen (A801 to A808), since they don't touch the same files. Still one gate at a time. Don't stop for questions: take the safe default, note it, and continue. Skip what needs me. Merge to main step by step when the full gate passes; your branch is 128 commits ahead.
+
+## p8-5, 19 Nov 2026: the gates, then the move, one builder
+
+> Continue: the disk has 62 GB free. Run the six waiting gates one at a time, merge, and open the PR to main.
+>
+> Then finish "move" before anything else: A805, A806, then the drill I802. One builder at a time from now on, because account b has about 11% of its week left. The machine cards come after; Linux (E804, I801) waits for my word.
+>
+> Before each gate, check that 40 GB is free. If not, run the sweep and wait; don't stop. Don't stop for questions either: take the safe default and note it. At 97% of the week, stop cleanly with Progress up to date so "continue" is enough on Sunday.
