@@ -84,3 +84,7 @@ Checked by the lead: account b at 2%; the laptop on battery at 18% (54 min left)
 ## p8-10, 19 Nov 2026
 
 > tailscale is on
+
+## p8-11, 19 Nov 2026
+
+> all good i think
