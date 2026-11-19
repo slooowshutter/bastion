@@ -259,15 +259,12 @@ public enum Limits {
     public static let movePackageMaxBytes: UInt64 = 4_294_967_296
     /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
     public static let moveOriginMaxBytes = 2_048
-    /// A project, organization or account name, in characters
+    /// A project, organization, account or GitHub login name, in characters
     /// (`NAME_MAX_CHARS`).
     public static let nameMaxChars = 64
-    /// The longest suffix of a test label, in characters
-    /// (`LABEL_SUFFIX_MAX`).
-    public static let labelSuffixMax = 16
     /// An SSH name, in characters (`SSH_NAME_MAX`).
     public static let sshNameMax = 253
-    /// The most that the machine tool holds of one output line, in bytes
-    /// (`TOOL_OUTPUT_MAX_BYTES`).
+    /// What is kept of the output of a tool, in bytes: the line limit of the
+    /// machine tool (`TOOL_OUTPUT_MAX_BYTES`).
     public static let toolOutputMaxBytes = 65_536
 }

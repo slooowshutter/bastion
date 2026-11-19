@@ -733,10 +733,10 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MOVE_PACK_PATH_MAX_BYTES` | 4,096 | A path, or a link target, in a pack | `e805_path_at_limit` |
 | `MOVE_MANIFEST_MAX_BYTES` | 65,536 | One encoded `MoveManifest` | `e808a_manifest_at_limit` |
 | `MOVE_ROWS_MAX_BYTES` | 67,108,864 | `rows.json`, read whole by the target | `e807b_rows_at_limit` |
-| `MOVE_ORIGIN_MAX_BYTES` | 2,048 | `origin_url` of a manifest (7.7 step 2) | `e808a_origin_at_its_limit` |
+| `MOVE_ORIGIN_MAX_BYTES` | 2,048 | `origin_url` of a manifest (7.7 step 2; client too) | `e808a_origin_at_its_limit` |
 | `NAME_MAX_CHARS` | 64 characters | A project, organization, account or GitHub login name (`check_name`, CONTRACTS-2.md 3.1; client too) | `e808a_account_that_check_name_refuses` |
 | `LABEL_SUFFIX_MAX` | 16 characters | The test label suffix of `pitwall machine` (4.1 rule 7) | none: the existing tests of the option do not reach 16 |
-| `SSH_NAME_MAX` | 253 characters | An SSH name | `e801a_ssh_name_at_limit` |
+| `SSH_NAME_MAX` | 253 characters | An SSH name (client too) | `e801a_ssh_name_at_limit` |
 | `MACHINE_CONNECT_TIMEOUT` | 15 seconds | `ConnectTimeout` of ssh and scp | `e801a_ssh_line` |
 | `MACHINE_PROBE_TIMEOUT` | 60 seconds | One run of the probe | `e801a_probe_timeout` |
 | `MACHINE_STEP_TIMEOUT` | 900 seconds | One copy or one run of the script in `install` (holds `MACHINE_TURN_WAIT`) | `e803a_step_timeout` |
@@ -748,7 +748,7 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MACHINE_OUTPUT_MAX_BYTES` | 1,048,576 | What the tool reads of one run of the script | `e801a_output_at_limit` |
 | `GIT_MIN_VERSION` | 2.31 | git of a host (the number of CONTRACTS-2.md 11, now named; `doctor` uses it) | `e801b_git_at_limit`, `e810_git_at_limit` |
 
-Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLONE_TIMEOUT`, `TOOL_TIMEOUT`, `CHECKPOINT_FILE_MAX_BYTES`, `REBUILD_FOLDERS`, `LOST_LIST_MAX`, `LOST_LIST_BYTES`.
+Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLONE_TIMEOUT`, `TOOL_TIMEOUT`, `TOOL_OUTPUT_MAX_BYTES` (client too: the line limit of the machine tool), `CHECKPOINT_FILE_MAX_BYTES`, `REBUILD_FOLDERS`, `LOST_LIST_MAX`, `LOST_LIST_BYTES`.
 
 **Test ports.** Part 8 uses 48000 to 48999: the drill engine 48000, the VM engine 48010; tests that need a fixed port take one from 48100 up.
 
