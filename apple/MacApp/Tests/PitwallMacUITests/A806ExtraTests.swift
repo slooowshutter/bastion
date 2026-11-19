@@ -324,7 +324,7 @@ private func a806Manifest() -> PWMoveManifest {
         // A workspace of a host with no `move` gets no move item (3.4).
         let menu = try bench.chipMenu(showing: "rec-box")
         #expect(!a806Titles(menu).contains("Take offline") && !a806Titles(menu).contains("Move to"))
-        #expect(menu.item(withTitle: "Add a machine…") == nil, "card A802 wires it later")
+        #expect(menu.item(withTitle: "Add a machine…") != nil, "card A806b wires it (lead, 19 Nov)")
     }
 }
 
