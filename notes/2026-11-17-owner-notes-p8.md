@@ -59,3 +59,7 @@ Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8
 > Then finish "move" before anything else: A805, A806, then the drill I802. One builder at a time from now on, because account b has about 11% of its week left. The machine cards come after; Linux (E804, I801) waits for my word.
 >
 > Before each gate, check that 40 GB is free. If not, run the sweep and wait; don't stop. Don't stop for questions either: take the safe default and note it. At 97% of the week, stop cleanly with Progress up to date so "continue" is enough on Sunday.
+
+## p8-6, 19 Nov 2026: delete merged card folders
+
+> From now on, when a card is merged, delete its whole folder under ~/pitwall-build/p8, not only its build output. Keep a folder only if it has uncommitted files or a commit that isn't on your branch.
