@@ -1,0 +1,15 @@
+[Unit]
+Description=Pitwall Keeper @LABEL@
+
+[Service]
+ExecStart=@ROOT@/bin/pitwalld --role keeper --root @ROOT@
+WorkingDirectory=@HOME@
+Restart=always
+RestartSec=1
+TimeoutStopSec=30
+LimitNOFILE=4096
+StandardOutput=append:@ROOT@/state/keeper.out.log
+StandardError=append:@ROOT@/state/keeper.err.log
+
+[Install]
+WantedBy=default.target
