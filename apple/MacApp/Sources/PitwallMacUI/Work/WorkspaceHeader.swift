@@ -338,7 +338,23 @@ public enum WorkspaceMoveMenu {
     ///
     /// Every item is off (`isOn` false) while `moveRuns`.
     public static func items(for workspace: PWWorkspace, on here: String, hosts: [MoveMenuHost], moveRuns: Bool) -> [MoveMenuItem] {
-        notBuilt("A805")
+        guard workspace.state == .ready,
+            let source = hosts.first(where: { $0.recordID == here }), source.connected, source.hasMove
+        else { return [] }
+        let on = !moveRuns
+        var items: [MoveMenuItem] = []
+        for host in hosts where host.recordID != here && !host.isLocal && host.connected && host.hasMove {
+            items.append(MoveMenuItem(kind: .moveTo, title: host.name, targetRecordID: host.recordID, isOn: on))
+        }
+        if !source.isLocal, let local = hosts.first(where: { $0.isLocal && $0.connected && $0.hasMove }) {
+            items.append(MoveMenuItem(kind: .takeOffline, title: "Take offline", targetRecordID: local.recordID, isOn: on))
+        }
+        if !workspace.cameFromHostID.isEmpty,
+            let back = hosts.first(where: { $0.hostID == workspace.cameFromHostID && $0.recordID != here && $0.connected && $0.hasMove })
+        {
+            items.append(MoveMenuItem(kind: .sendBack, title: "Send back to \(back.name)", targetRecordID: back.recordID, isOn: on))
+        }
+        return items
     }
 
     /// The items as menu items, after a separator when `menu` has items:
@@ -350,7 +366,56 @@ public enum WorkspaceMoveMenu {
     /// `pick` one time with its item. No item: `menu` as it was.
     @MainActor
     public static func add(_ items: [MoveMenuItem], to menu: NSMenu?, pick: @escaping @MainActor (MoveMenuItem) -> Void) -> NSMenu {
-        notBuilt("A805")
+        let menu = menu ?? NSMenu()
+        guard !items.isEmpty else { return menu }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+
+        let moveTo = items.filter { $0.kind == .moveTo }
+        if !moveTo.isEmpty {
+            let parent = NSMenuItem(title: "Move to", action: nil, keyEquivalent: "")
+            parent.identifier = NSUserInterfaceItemIdentifier(WorkspaceMoveMenuID.moveTo)
+            let submenu = NSMenu(title: "Move to")
+            submenu.autoenablesItems = false
+            for item in moveTo {
+                submenu.addItem(menuItem(item, id: WorkspaceMoveMenuID.moveToHost(item.targetRecordID), pick: pick))
+            }
+            parent.submenu = submenu
+            parent.isEnabled = moveTo.contains { $0.isOn }
+            menu.addItem(parent)
+        }
+        for item in items where item.kind != .moveTo {
+            let id = item.kind == .takeOffline ? WorkspaceMoveMenuID.takeOffline : WorkspaceMoveMenuID.sendBack
+            menu.addItem(menuItem(item, id: id, pick: pick))
+        }
+        return menu
+    }
+
+    @MainActor
+    private static func menuItem(_ item: MoveMenuItem, id: String, pick: @escaping @MainActor (MoveMenuItem) -> Void) -> NSMenuItem {
+        let target = MoveMenuTarget(item: item, pick: pick)
+        let entry = NSMenuItem(title: item.title, action: #selector(MoveMenuTarget.fire), keyEquivalent: "")
+        entry.identifier = NSUserInterfaceItemIdentifier(id)
+        entry.target = target
+        // `target` of a menu item is weak: the item holds its target here.
+        entry.representedObject = target
+        entry.isEnabled = item.isOn
+        return entry
+    }
+}
+
+/// The target of one move item: a pick calls `pick` once with its item.
+@MainActor
+private final class MoveMenuTarget: NSObject {
+    let item: MoveMenuItem
+    let pick: @MainActor (MoveMenuItem) -> Void
+
+    init(item: MoveMenuItem, pick: @escaping @MainActor (MoveMenuItem) -> Void) {
+        self.item = item
+        self.pick = pick
+    }
+
+    @objc func fire() {
+        pick(item)
     }
 }
 
@@ -391,7 +456,18 @@ public struct MoveBarModel: Equatable, Sendable {
     ///   `bothConnected` (both hosts of the move are connected and this app
     ///   knows the other one), and no button otherwise.
     public static func make(_ workspace: PWWorkspace, running: MoveProgress?, targetName: String, bothConnected: Bool) -> MoveBarModel? {
-        notBuilt("A805")
+        guard workspace.state == .moving else { return nil }
+        let id = workspace.workspaceID
+        if let running {
+            let fraction = running.total == 0 ? 0 : min(1, Double(running.sent) / Double(running.total))
+            return MoveBarModel(workspaceID: id, text: "Moving to \(targetName)…", buttons: [], fraction: fraction)
+        }
+        let message = workspace.error.message
+        if workspace.step == .moveIn, !message.isEmpty || workspace.error.code != .unspecified {
+            let text = message.isEmpty ? "The move stopped" : "The move stopped: \(message)"
+            return MoveBarModel(workspaceID: id, text: text, buttons: [.tryAgain, .removeHalfMade], fraction: nil)
+        }
+        return MoveBarModel(workspaceID: id, text: "Moving", buttons: bothConnected ? [.goOn, .cancelMove] : [], fraction: nil)
     }
 }
 
@@ -411,15 +487,105 @@ public enum MoveBarID {
 /// its button through `onAction` and changes nothing.
 @MainActor
 public final class MoveBarView: NSView {
-    public var model: MoveBarModel
+    public var model: MoveBarModel {
+        didSet { rebuild() }
+    }
     public var onAction: ((MoveBarButton) -> Void)?
 
+    private let dotView = NSView()
+    private let textField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.body)
+    private let track = NSView()
+    private let fill = NSView()
+    private var buttons: [NSButton] = []
+
+    private static let barWidth: CGFloat = 160
+    private static let barHeight: CGFloat = 4
+
     public init(model: MoveBarModel) {
-        notBuilt("A805")
+        self.model = model
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        rebuild()
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("this view is made in code")
+    }
+
+    override public var isFlipped: Bool { true }
+
+    override public func layout() {
+        super.layout()
+        let padding = Theme.Metric.headerPadding
+        let dot = Theme.Metric.railDot
+        let gap: CGFloat = 8
+
+        var right = bounds.width - padding
+        for button in buttons.reversed() {
+            let width = shellTextSize(button.title, font: Theme.Font.ui(Theme.Metric.headerMetaSize)).width + 16
+            button.frame = NSRect(x: right - width, y: (bounds.height - 22) / 2, width: width, height: 22)
+            right -= width + 6
+        }
+
+        dotView.frame = NSRect(x: padding, y: (bounds.height - dot) / 2, width: dot, height: dot)
+        let textLeft = padding + dot + gap
+        var textRight = max(textLeft, right - gap)
+        if model.fraction != nil {
+            // The bar of the bytes sits after the text, and gives way when it is narrow.
+            let barWidth = min(Self.barWidth, max(0, (textRight - textLeft) / 3))
+            textRight -= barWidth + gap
+            track.frame = NSRect(
+                x: textRight + gap, y: (bounds.height - Self.barHeight) / 2, width: barWidth, height: Self.barHeight)
+            fill.frame = NSRect(x: 0, y: 0, width: barWidth * CGFloat(model.fraction ?? 0), height: Self.barHeight)
+        }
+        let textSize = fittedSize(textField)
+        textField.frame = NSRect(
+            x: textLeft, y: (bounds.height - textSize.height) / 2, width: max(0, textRight - textLeft), height: textSize.height)
+    }
+
+    private func rebuild() {
+        for view in subviews { view.removeFromSuperview() }
+        buttons = []
+
+        // The status colors of the rail: setting up while it runs, failed when it stopped.
+        let stopped = model.buttons.contains(.tryAgain)
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor =
+            (NSColor(hexString: RailBuilder.colorHex(stopped ? .failed : .settingUp)) ?? Theme.Color.mute).cgColor
+        dotView.layer?.cornerRadius = Theme.Metric.railDot / 2
+        addSubview(dotView)
+
+        textField.stringValue = model.text
+        textField.identifier = NSUserInterfaceItemIdentifier(MoveBarID.text)
+        addSubview(textField)
+
+        if model.fraction != nil {
+            track.wantsLayer = true
+            track.layer?.backgroundColor = Theme.Color.raised.cgColor
+            track.layer?.cornerRadius = Self.barHeight / 2
+            track.identifier = NSUserInterfaceItemIdentifier(MoveBarID.bar)
+            fill.wantsLayer = true
+            fill.layer?.backgroundColor = (NSColor(hexString: RailBuilder.colorHex(.settingUp)) ?? Theme.Color.soft).cgColor
+            fill.layer?.cornerRadius = Self.barHeight / 2
+            track.addSubview(fill)
+            addSubview(track)
+        }
+
+        for kind in model.buttons {
+            let (title, id): (String, String) =
+                switch kind {
+                case .goOn: ("Go on", MoveBarID.goOn)
+                case .cancelMove: ("Cancel the move", MoveBarID.cancelMove)
+                case .tryAgain: ("Try again", MoveBarID.tryAgain)
+                case .removeHalfMade: ("Remove the half-made copy…", MoveBarID.removeHalfMade)
+                }
+            let button = BarButton(title: title, identifier: id)
+            button.onClick = { [weak self] in self?.onAction?(kind) }
+            addSubview(button)
+            buttons.append(button)
+        }
+        needsLayout = true
     }
 }
