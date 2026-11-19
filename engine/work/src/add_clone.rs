@@ -14,7 +14,7 @@ use crate::tools::{Tools, run};
 /// True when `part` is one part of a repository name by the rule of 3.1:
 /// 1 to 100 characters of `[A-Za-z0-9._-]`, not `.` or `..`, not starting
 /// with `-`. An empty owner is fine for `list_repos` and checked elsewhere.
-fn part_ok(part: &str) -> bool {
+pub(crate) fn part_ok(part: &str) -> bool {
     let len = part.chars().count();
     if len == 0 || len > 100 {
         return false;

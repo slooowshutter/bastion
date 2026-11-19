@@ -143,6 +143,26 @@ impl Paths {
     pub fn chat(&self, chat_id: &str) -> PathBuf {
         self.chats().join(chat_id)
     }
+
+    // Part 8 (CONTRACTS-8.md 10.2).
+
+    /// The folders of the moves: `state/moves`.
+    pub fn moves(&self) -> PathBuf {
+        self.state().join("moves")
+    }
+
+    /// The folder of one move, mode 0700: its package on the source, what
+    /// arrived on the target. The caller checks the ID first: the path is
+    /// built from nothing else.
+    pub fn move_folder(&self, move_id: &str) -> PathBuf {
+        self.moves().join(move_id)
+    }
+
+    /// `state/service.json`: the labels or units that an install of
+    /// `pitwall machine` started for this root, for `doctor` (4.3, 6.1).
+    pub fn service_file(&self) -> PathBuf {
+        self.state().join("service.json")
+    }
 }
 
 #[cfg(test)]

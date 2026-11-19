@@ -287,4 +287,15 @@ public enum Limits {
     /// From the last key to the search, in seconds (`SEARCH_DEBOUNCE` of
     /// CONTRACTS-9.md section 5).
     public static let searchDebounce: TimeInterval = 0.25
+
+    /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
+    public static let moveOriginMaxBytes = 2_048
+    /// A project, organization, account or GitHub login name, in characters
+    /// (`NAME_MAX_CHARS`).
+    public static let nameMaxChars = 64
+    /// An SSH name, in characters (`SSH_NAME_MAX`).
+    public static let sshNameMax = 253
+    /// What is kept of the output of a tool, in bytes: the line limit of the
+    /// machine tool (`TOOL_OUTPUT_MAX_BYTES`).
+    public static let toolOutputMaxBytes = 65_536
 }

@@ -1,0 +1,175 @@
+# The script of `pitwall machine` (CONTRACTS-8.md 4.3). The tool sends it to
+# `/bin/sh -s`, after its PW_ lines. The mode probe changes nothing.
+set -u
+LC_ALL=C
+export LC_ALL
+uid=$(id -u)
+user=$(id -un)
+case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) os=other ;; esac
+case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x86_64 ;; *) arch=other ;; esac
+jobpath=$(printf '%s' "$PW_PATH" | sed "s|@HOME@|$HOME|g")
+engine=dev.pitwall.engine${PW_SUFFIX:+.$PW_SUFFIX}
+keeper=dev.pitwall.keeper${PW_SUFFIX:+.$PW_SUFFIX}
+unit_engine=pitwall-engine${PW_SUFFIX:+-$PW_SUFFIX}.service
+unit_keeper=pitwall-keeper${PW_SUFFIX:+-$PW_SUFFIX}.service
+if [ "$PW_IN_ROOT" = 1 ]; then agents=$PW_ROOT/state/services; else agents=$HOME/Library/LaunchAgents; fi
+units=$HOME/.config/systemd/user
+staged=$PW_ROOT/state/tmp/install
+if [ "$os" = linux ] && [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$uid" ]; then
+    XDG_RUNTIME_DIR=/run/user/$uid
+    export XDG_RUNTIME_DIR
+fi
+
+say() { printf '%s %s\n' "$1" "$2"; }
+fail() { say fail "$1"; exit 1; }
+on_path() { (PATH=$jobpath; command -v "$1") 2> /dev/null; }
+tool() { (PATH=$jobpath; "$PW_ROOT/bin/pitwall" --root "$PW_ROOT" "$@"); }
+gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
+linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
+# The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
+mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
+
+probe() {
+    say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
+    volume=$PW_ROOT
+    [ -d "$volume" ] || volume=$(dirname "$PW_ROOT")
+    [ -d "$volume" ] || volume=/
+    say disk_kib "$(df -Pk "$volume" | awk 'NR == 2 { print $4 }')"
+    if mine; then say root mine
+    elif [ -e "$PW_ROOT" ] || [ -L "$PW_ROOT" ]; then say root other
+    elif [ -w "$(dirname "$PW_ROOT")" ]; then say root "missing writable"
+    else say root missing; fi
+    if sudo -n true > /dev/null 2>&1; then say sudo yes; else say sudo no; fi
+    ts=$(on_path tailscale)
+    mac_ts=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+    [ -z "$ts" ] && [ -x "$mac_ts" ] && ts=$mac_ts
+    if [ -z "$ts" ]; then say tailscale missing
+    else
+        status=$("$ts" status --json --peers=false 2> /dev/null) || status=$("$ts" status --json 2> /dev/null) || status=
+        say tailscale "$(printf '%s' "$status" | tr -d '\n')"
+    fi
+    for name in git gh claude codex opencode curl; do
+        program=$(on_path "$name")
+        # On a Mac with no developer tools /usr/bin/git is a shim that opens a dialog there.
+        if [ "$program" = /usr/bin/git ] && [ "$os" = macos ] && ! xcode-select -p > /dev/null 2>&1; then program=; fi
+        if [ -z "$program" ]; then say tool "$name -"
+        else say tool "$name $(PATH=$jobpath "$program" --version 2> /dev/null | head -n 1)"; fi
+    done
+    if [ "$os" = macos ]; then
+        if launchctl print "gui/$uid" > /dev/null 2>&1; then say desktop yes; else say desktop no; fi
+        say icloud "$(defaults read com.apple.finder FXICloudDriveDesktop 2> /dev/null || echo 0) $(defaults read com.apple.finder FXICloudDriveDocuments 2> /dev/null || echo 0)"
+    fi
+    if [ "$os" = linux ]; then
+        if systemctl --user show-environment > /dev/null 2>&1; then say systemd yes; else say systemd no; fi
+        say linger "$(linger || echo unknown)"
+    fi
+    # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
+    if mine && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+}
+
+make_root() {
+    if [ ! -e "$PW_ROOT" ] && [ ! -L "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
+        { sudo -n mkdir -p "$PW_ROOT" && sudo -n chown "$user" "$PW_ROOT"; } > /dev/null 2>&1 || fail root_sudo
+    fi
+    mine || fail root_owner
+    { mkdir -p "$PW_ROOT/bin" "$PW_ROOT/state" && chmod 0700 "$PW_ROOT/state"; } || fail folders
+    if [ "$PW_TEST" = 1 ] && [ ! -e "$PW_ROOT/state/settings.json" ]; then
+        { mkdir -p "$PW_ROOT/projects" \
+            && printf '{"projects_folder": "%s/projects"}\n' "$PW_ROOT" > "$PW_ROOT/state/settings.json"; } || fail folders
+    fi
+    { rm -rf "$staged" && mkdir -p "$staged"; } || fail folders
+    say step root
+}
+
+install_programs() {
+    for program in pitwalld pitwall; do
+        chmod 0755 "$staged/$program" || fail program
+        if [ "$os" = macos ]; then codesign --force --sign - "$staged/$program" > /dev/null 2>&1 || fail codesign; fi
+    done
+    [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
+    if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/pitwall" ]; then
+        tries=0
+        while :; do
+            busy=$(tool chat list 2> /dev/null | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)
+            [ "$busy" = 0 ] && break
+            tries=$((tries + 1))
+            [ "$tries" -gt "$PW_TURN_TRIES" ] && fail turns
+            say wait "$busy"
+            sleep "$PW_TURN_STEP"
+        done
+    fi
+    { mv -f "$staged/pitwalld" "$PW_ROOT/bin/pitwalld" && mv -f "$staged/pitwall" "$PW_ROOT/bin/pitwall"; } || fail program
+    say step programs
+}
+
+install_macos() {
+    { mkdir -p "$agents" && cp "$staged/engine.plist" "$agents/$engine.plist" \
+        && cp "$staged/keeper.plist" "$agents/$keeper.plist"; } || fail service
+    launchctl bootout "gui/$uid/$engine" > /dev/null 2>&1
+    tries=0
+    while gui_job "$engine"; do
+        tries=$((tries + 1)); [ "$tries" -gt "$PW_JOB_TRIES" ] && fail service; sleep 0.1
+    done
+    gui_job "$keeper" || launchctl bootstrap "gui/$uid" "$agents/$keeper.plist" || fail service
+    launchctl bootstrap "gui/$uid" "$agents/$engine.plist" || fail service
+}
+
+install_linux() {
+    if [ "$(linger)" != yes ]; then sudo -n loginctl enable-linger "$user" > /dev/null 2>&1 || fail linger; fi
+    { mkdir -p "$units" && cp "$staged/engine.service" "$units/$unit_engine" \
+        && cp "$staged/keeper.service" "$units/$unit_keeper"; } || fail service
+    systemctl --user daemon-reload || fail service
+    systemctl --user is-active --quiet "$unit_keeper" || systemctl --user start "$unit_keeper" || fail service
+    systemctl --user restart "$unit_engine" || fail service
+    if [ -z "$PW_SUFFIX" ]; then
+        systemctl --user enable "$unit_keeper" "$unit_engine" > /dev/null 2>&1 || fail service
+    fi
+}
+
+install() {
+    mine || fail root_owner
+    install_programs
+    if [ "$os" = macos ]; then install_macos; e=$engine; k=$keeper
+    else install_linux; e=$unit_engine; k=$unit_keeper; fi
+    # What `doctor` checks as the services of this root (CONTRACTS-8.md 6.1).
+    printf '{"engine": "%s", "keeper": "%s"}\n' "$e" "$k" > "$PW_ROOT/state/service.json" || fail service
+    say step services
+    tries=0
+    until tool doctor 2> /dev/null | awk '$1 == "ok" && $2 == "engine" { f = 1 } END { exit !f }'; do
+        tries=$((tries + 1)); [ "$tries" -gt "$PW_ENGINE_TRIES" ] && fail engine; sleep 0.1
+    done
+    tool doctor 2> /dev/null | awk '{ print "check", $1, $2 }'
+    tool doctor 2> /dev/null | grep -q "the Keeper holds" || fail keeper
+    say step started
+}
+
+token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
+
+remove() {
+    [ -L "$PW_ROOT" ] && fail root_owner
+    if [ "$os" = macos ]; then
+        launchctl bootout "gui/$uid/$keeper" > /dev/null 2>&1
+        sleep "$PW_KEEPER_PAUSE"
+        launchctl bootout "gui/$uid/$engine" > /dev/null 2>&1
+        rm -f "$agents/$keeper.plist" "$agents/$engine.plist"
+    else
+        systemctl --user disable --now "$unit_keeper" > /dev/null 2>&1
+        sleep "$PW_KEEPER_PAUSE"
+        systemctl --user disable --now "$unit_engine" > /dev/null 2>&1
+        rm -f "$units/$unit_keeper" "$units/$unit_engine"
+        systemctl --user daemon-reload
+    fi
+    rm -f "$PW_ROOT/state/service.json"
+    say step removed
+}
+
+# The shell reads this script on its standard input: no program it runs may read the rest.
+case "$PW_MODE" in
+    probe) probe ;;
+    root) make_root ;;
+    install) install ;;
+    token) token ;;
+    remove) remove ;;
+    *) fail mode ;;
+esac < /dev/null
+say end ok

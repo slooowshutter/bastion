@@ -14,6 +14,8 @@ public enum HostChipMenuID {
     public static let mcpServers = "hostchip.mcpServers"
     /// Part 7 (card A706): "Add a phone…".
     public static let addPhone = "hostchip.addPhone"
+    /// Part 8 (card A802): "Add a machine…".
+    public static let addMachine = "hostchip.addMachine"
 }
 
 // Card A408. The items of the device tool in the menu of a host
@@ -82,6 +84,21 @@ extension HostChipMenu {
         // One text for both causes of an off item: no connection, or no approver (5.1).
         if !enabled { added.toolTip = "Connect to \(PairSheetModel.shown(host.name)) to add a phone." }
         menu.addItem(added)
+        return menu
+    }
+
+    /// Card A802 (CONTRACTS-8.md 5.5). The item "Add a machine…"
+    /// (`HostChipMenuID.addMachine`), after a separator when `menu` has
+    /// items, always on: the sheet works with no host connected (it runs
+    /// the tool of this Mac). It has a target and an action of its own, so
+    /// `performActionForItem(at:)` picks it as a click does. A pick calls
+    /// `open` one time; the wiring (card A806) opens the sheet.
+    public static func addMachineItem(to menu: NSMenu?, open: @escaping @MainActor () -> Void) -> NSMenu {
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(item("Add a machine…", id: HostChipMenuID.addMachine, on: false, enabled: true, action: MenuAction(open)))
         return menu
     }
 

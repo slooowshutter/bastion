@@ -32,6 +32,23 @@ mod git_stream;
 pub mod logins;
 pub mod lost;
 pub mod mcp_servers;
+// Part 8 (CONTRACTS-8.md section 7): the move of a workspace between two
+// hosts. One card for each file: `move_pack.rs` E805, `move_chats_out.rs`
+// E807a, `move_package.rs` E806b, `move_out.rs` E806a, `move_out_end.rs`
+// E806c, `move_in.rs` E808a, `move_in_write.rs` E808b, `move_chats_in.rs`
+// E807b, `move_finish.rs` E809a, `move_build.rs` E809b, `move_old_copy.rs`
+// E809c. `engine.rs` routes the commands and the start to them.
+pub mod move_build;
+pub mod move_chats_in;
+pub mod move_chats_out;
+pub mod move_finish;
+pub mod move_in;
+pub mod move_in_write;
+pub mod move_old_copy;
+pub mod move_out;
+pub mod move_out_end;
+pub mod move_pack;
+pub mod move_package;
 pub mod moves;
 pub mod names;
 pub mod ports;

@@ -353,3 +353,20 @@ private struct Counts: View {
             .fixedSize()
     }
 }
+
+// Card A807 (CONTRACTS-8.md section 9): the phone shows a workspace that
+// moves or moved, and sends no command of a move (3.2: a keyed device gets
+// "Move a workspace from a Mac.").
+enum PhoneMoveRows {
+    /// The line of a row: "Moving" for `MOVING`, "Moved" for `MOVED`, `nil`
+    /// for any other state (the line of the dot stays). `PhoneRoot.workspace`
+    /// uses it before the line of the dot; both rows stay in the list
+    /// (`PhoneRoot.isListed`).
+    static func detail(of state: PWWorkspaceState) -> String? {
+        switch state {
+        case .moving: return "Moving"
+        case .moved: return "Moved"
+        default: return nil
+        }
+    }
+}

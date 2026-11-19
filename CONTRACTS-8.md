@@ -167,6 +167,8 @@ on_path() { (PATH=$jobpath; command -v "$1") 2> /dev/null; }
 tool() { (PATH=$jobpath; "$PW_ROOT/bin/pitwall" --root "$PW_ROOT" "$@"); }
 gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
+# The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
+mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
 
 probe() {
     say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
@@ -174,8 +176,8 @@ probe() {
     [ -d "$volume" ] || volume=$(dirname "$PW_ROOT")
     [ -d "$volume" ] || volume=/
     say disk_kib "$(df -Pk "$volume" | awk 'NR == 2 { print $4 }')"
-    if [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; then say root mine
-    elif [ -e "$PW_ROOT" ]; then say root other
+    if mine; then say root mine
+    elif [ -e "$PW_ROOT" ] || [ -L "$PW_ROOT" ]; then say root other
     elif [ -w "$(dirname "$PW_ROOT")" ]; then say root "missing writable"
     else say root missing; fi
     if sudo -n true > /dev/null 2>&1; then say sudo yes; else say sudo no; fi
@@ -202,14 +204,15 @@ probe() {
         if systemctl --user show-environment > /dev/null 2>&1; then say systemd yes; else say systemd no; fi
         say linger "$(linger || echo unknown)"
     fi
-    if [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+    # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
+    if mine && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
 }
 
 make_root() {
-    if [ ! -e "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
+    if [ ! -e "$PW_ROOT" ] && [ ! -L "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
         { sudo -n mkdir -p "$PW_ROOT" && sudo -n chown "$user" "$PW_ROOT"; } > /dev/null 2>&1 || fail root_sudo
     fi
-    { [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; } || fail root_owner
+    mine || fail root_owner
     { mkdir -p "$PW_ROOT/bin" "$PW_ROOT/state" && chmod 0700 "$PW_ROOT/state"; } || fail folders
     if [ "$PW_TEST" = 1 ] && [ ! -e "$PW_ROOT/state/settings.json" ]; then
         { mkdir -p "$PW_ROOT/projects" \
@@ -265,6 +268,7 @@ install_linux() {
 }
 
 install() {
+    mine || fail root_owner
     install_programs
     if [ "$os" = macos ]; then install_macos; e=$engine; k=$keeper
     else install_linux; e=$unit_engine; k=$unit_keeper; fi
@@ -280,9 +284,10 @@ install() {
     say step started
 }
 
-token() { tool token new "$PW_NAME" || fail token; }
+token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
 
 remove() {
+    [ -L "$PW_ROOT" ] && fail root_owner
     if [ "$os" = macos ]; then
         launchctl bootout "gui/$uid/$keeper" > /dev/null 2>&1
         sleep "$PW_KEEPER_PAUSE"
@@ -299,6 +304,7 @@ remove() {
     say step removed
 }
 
+# The shell reads this script on its standard input: no program it runs may read the rest.
 case "$PW_MODE" in
     probe) probe ;;
     root) make_root ;;
@@ -306,7 +312,7 @@ case "$PW_MODE" in
     token) token ;;
     remove) remove ;;
     *) fail mode ;;
-esac
+esac < /dev/null
 say end ok
 ```
 
@@ -335,6 +341,8 @@ The Keeper stops first in `remove`, then the engine, as `deploy-host.sh --remove
 | `engine` | `engine` | always | no | "Pitwall build <b> is there: install updates it." / nothing | — |
 
 **The tailnet rule (D1).** The machine passes when all hold: its `Self.TailscaleIPs` are tailnet addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) with at least one IPv4; its `Self.UserID` equals the `Self.UserID` of the client's own `tailscale status --json`; its `Self.Tags` is absent or empty; and the client's own `Peer` map holds a peer whose `TailscaleIPs` contain that IPv4, with the same `UserID` and no `Tags`. These are the conditions of check 5 of CONTRACTS.md 11.1, checked before anything is installed, from the client's own Tailscale (the machine's word alone is not trusted). The engine itself only reads Tailscale (`status`, `whois`): the user needs to be its operator only when those fail.
+
+**When SSH fails** (status 255, a timeout, or ssh does not start; lead, 19 Nov, check of E801b): the check `ssh` fails with its text, and every other check line of the probe has `"ok": false`, the text "Not checked: the machine did not answer.", an empty `value` and an empty `command` (no command to copy). No other verdict is made from a probe that did not run.
 
 ### 4.5 The lines of the tool
 
@@ -491,7 +499,7 @@ Gives `move_preview { bytes, shared, stays, running_chats, live_terminals, queue
 
 **Steps**, with the intent `move_out` (subject: the workspace), its step written before each:
 
-1. State `MOVING`, step `MOVE_OUT`, `Workspace.move_id` a new ID, the row of `move` (side `out`). Every chat is marked as being stopped, a turn that runs is interrupted (its end is the turn boundary of D6), every process is stopped, pending approvals end: CONTRACTS-6.md 7.4 step 1.
+1. State `MOVING`, step `MOVE_OUT`, `Workspace.move_id` a new ID, the row of `move` (side `out`). Every chat is marked as being stopped, a turn that runs is interrupted (its end is the turn boundary of D6), every process is stopped, pending approvals end: CONTRACTS-6.md 7.4 step 1. `Workspace.moved_to_host_id` is set to `target_host_id` here (so another app can "Go on" to the right host, 7.1), and cleared again whenever the workspace goes back to `READY` (lead, 17 Nov, from S8b).
 2. Every terminal of the workspace is closed (7.4 step 2).
 3. A checkpoint of the kind `BEFORE_MOVE`. `checkpoint.rs` treats it as `BEFORE_ARCHIVE` (S8: `matches!(kind, BeforeArchive | BeforeMove | BeforeMoveIn)` in its two places): the skip-worktree and assume-unchanged flags are cleared in the scratch index, and the owner's index is kept (CONTRACTS-6.md decision 35). It writes no note in any chat, as an archive. A failure: back to `READY`, `TOOL_FAILED` `the checkpoint failed: nothing moved`.
 4. The package (7.4) in `state/moves/<move_id>/`. Above `MOVE_PACKAGE_MAX_BYTES`: back to `READY`, `LIMIT_EXCEEDED` `the package is larger than <n> GB`. A git or disk error: back to `READY`, `TOOL_FAILED` `the package could not be made. The log of the engine has the cause.`
@@ -523,7 +531,7 @@ entry:  kind u8 (1 file, 2 folder, 3 link) | path length u16 BE | path |
 end:    kind 0, and nothing after it
 ```
 
-- **The writer** walks with `symlink_metadata` and follows no link. A folder comes before its entries. A file's data is its bytes; a link's data is its target text; a folder has size 0. FIFOs, sockets and devices are left out, with a log line. `chats.pack` holds no link: a link there is left out, with a log line. At most `MOVE_PACK_ENTRIES_MAX` entries and paths and link targets of at most `MOVE_PACK_PATH_MAX_BYTES` (`LIMIT_EXCEEDED`).
+- **The writer** walks with `symlink_metadata` and follows no link. A folder comes before its entries. A file's data is its bytes; a link's data is its target text; a folder has size 0. FIFOs, sockets and devices are left out, with a log line. `chats.pack` and `worktree.pack` hold no link: a link there is left out, with a log line, and stays in the old copy (`preview_move` lists it in `stays`); the reader refuses a link in either (lead, 17 Nov, second review of E805: the engine writes below `.context/` and the copy list after the unpack, so no link may sit above those places). At most `MOVE_PACK_ENTRIES_MAX` entries and paths and link targets of at most `MOVE_PACK_PATH_MAX_BYTES` (`LIMIT_EXCEEDED`). The writer applies the path rule of the reader to every entry it would write; an entry that breaks it (a `.git` part with no regard to case, a control character such as the `\r` of `Icon\r`, a name that is not UTF-8) stops the pack with `FAILED_PRECONDITION` `<path> cannot travel: rename or remove it, then move again` (prepare goes back to `READY`, nothing travels, nothing is lost). A pack that the writer makes is always one that the reader takes (lead, 17 Nov, check of E805). **The reader** resolves each link target only through folders that this pack made: a `..` that would pop a part that is not a folder of this pack, or that would leave the root, refuses the pack.
 - **The reader** refuses the whole pack (`FAILED_PRECONDITION` `the package is damaged`) for: another first line; more than `MOVE_PACK_ENTRIES_MAX` entries; a path or a link target above `MOVE_PACK_PATH_MAX_BYTES`; a path that breaks the path rule of CONTRACTS-6.md 3.1 (empty, absolute, an empty, `.` or `..` part, a NUL or a control character, not UTF-8, a `.git` part with no regard to case); a path whose parent is not a folder entry that this pack made before it; a path seen twice; a kind it does not know; data shorter than its size; anything after the end; **a link in `chats.pack`**; in `worktree.pack` and `shared.pack`, a link whose target is absolute or, joined to the folder of the link, leaves the root of the pack; in `worktree.pack`, a link at `.context` or at a path that the copy list matches. A name that the disk takes as one already made (a case or a Unicode form that the volume does not tell apart) is `FAILED_PRECONDITION` `two files of the package have the same name on this disk: <path>`.
 - It unpacks into a new empty folder `state/moves/<move_id>/unpacked/<pack>/`, creates each file with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode `mode & 0o777`, and creates a link only as a link. Every parent is a folder that this reader made, so no entry writes through a link. The files then move into place with `moves::move_into` (which follows no link).
 
@@ -565,9 +573,9 @@ With `check_only` (or with any lack) nothing is stored: steps 2 and 3 only.
 **`move_in_finish`**, with the intent `move_in` (subject: the workspace ID of the manifest). `NOT_FOUND`: no move with this ID here. A finished move answers the workspace as it is. `FAILED_PRECONDITION` `the package is not complete`: a file whose `received` is below its size. Steps:
 
 1. **The lacks again**, only while the move has not reached step 5 (7.7 step 3: the organization, the accounts, the tools or the disk may have changed): a lack is `FAILED_PRECONDITION` with its text. Here `DISK` asks for what is still needed, 2 × `manifest.bytes` + `MOVE_DISK_SPARE_BYTES` (the package is on the disk already), and `WORKSPACE` and `BRANCH` leave out this move's own row and branch. Then **the hashes**: each file against its `sha256`. A file that differs is cut to 0 bytes, and the answer is `FAILED_PRECONDITION` `a file of the package was damaged on the way: it is sent again` (the app sends it again from 0).
-2. **Unpack** (7.5; a folder `unpacked/` from an earlier run is removed and made again). Then **`rows.json`**, refused as `the package is damaged` unless: every chat row and every checkpoint row has the manifest's `workspace_id`; the set of `chat_id` equals `manifest.chat_ids`; every (agent, account) of a chat row is in `needs`; every `native_session_id` passes its rule (8.3, 8.4) or is empty; no `chat_id` is here in another workspace.
+2. **Unpack** (7.5; a folder `unpacked/` from an earlier run is removed and made again). Then **`rows.json`**, refused as `the package is damaged` unless: every chat row and every checkpoint row has the manifest's `workspace_id`; the set of `chat_id` equals `manifest.chat_ids`; every (agent, account) of a chat row is in `needs`; every `native_session_id` passes its rule (8.3, 8.4) or is empty; no `chat_id` is here in another workspace; no `native_session_id` of a chat of `claude` or `codex` is the session ID of a chat of another workspace here (their session files share one folder of the account: lead, 18 Nov, check of E807b). The workspace row of `rows.json` has the manifest's `name`, `branch` and `start_ref` (lead, 18 Nov, check of E809a: later steps use those values as checked).
 3. **The project** (7.7): a clone with `clone_project` (CONTRACTS-2.md 5.1, the login of the organization, `CLONE_TIMEOUT`); or, with no origin, `git clone --branch <base branch> <bundle> <projects folder>/<project name>` then `git remote remove origin`; then the project row as `open_project` makes it.
-4. **The refs.** `git bundle verify`; a missing prerequisite after one `git fetch origin`: `FAILED_PRECONDITION` `origin lacks commits that the package needs: cancel, then move again with the whole history` (the app offers that move with `full_bundle`). Then `git fetch <bundle> +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/* +refs/heads/<branch>:refs/pitwall/move/<move_id>/head`. **The branch:** missing here, or a branch whose tip is an ancestor of that head (`git merge-base --is-ancestor`), passes: moving it loses nothing. That covers the branch of a `MOVED` row, and the branch that "Remove the old copy" or "Remove the half-made copy" left behind (both keep the branch, CONTRACTS-6.md 7.6). Else `FAILED_PRECONDITION` `the branch <branch> on this host has commits that the moved workspace does not have`.
+4. **The refs.** `git bundle verify`; a missing prerequisite after one `git fetch origin`: `FAILED_PRECONDITION` `origin lacks commits that the package needs: cancel, then move again with the whole history` (the app offers that move with `full_bundle`). Then `git fetch <bundle> +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*`, and `+refs/heads/<branch>:refs/pitwall/move/<move_id>/head` when `git bundle list-heads` names that ref. **A branch with no commit of its own** (its tip is a commit that origin has, the usual case of uncommitted work) is not in a thin bundle: git leaves out every ref whose tip is one of the `--not` objects. Then the head is `manifest.head_commit`: `git update-ref refs/pitwall/move/<move_id>/head <head_commit>` after `git cat-file -e <head_commit>^{commit}` passes (it passes after the `git fetch origin` above; else the same `FAILED_PRECONDITION` `origin lacks commits …`). Either way the head must equal `manifest.head_commit`, else `FAILED_PRECONDITION` `the package is damaged` (lead, 17 Nov, from the tests of S8b). **The branch:** missing here, or a branch whose tip is an ancestor of that head (`git merge-base --is-ancestor`), passes: moving it loses nothing. That covers the branch of a `MOVED` row, and the branch that "Remove the old copy" or "Remove the half-made copy" left behind (both keep the branch, CONTRACTS-6.md 7.6). Else `FAILED_PRECONDITION` `the branch <branch> on this host has commits that the moved workspace does not have`.
 5. **The workspace row**, written now, before the old copy or the branch is touched: made (or the `MOVED` row updated) in `MOVING`, step `MOVE_IN`, `move_id` set, `came_from_host_id` = `manifest.source_host_id`, the project of step 3. When another workspace holds its old port block (`port_block_taken`), `port_base` becomes 0 first, as restore step 2 does. From this step on, a failure leaves this row with `error` set.
 6. **The old copy** (only when the workspace was here as `MOVED`, D7, 7.11).
 7. **The branch** is made at that head, or moved to it with `git update-ref refs/heads/<branch> <head> <old>`. `refs/pitwall/move/<move_id>/head` is removed.
@@ -611,11 +619,15 @@ Step 6 of 7.8, after the branch check of step 4 and the row of step 5:
 
 Nothing is lost: what a checkpoint keeps is in step 2, the rest in `old-copy/`, which only the owner removes. One workspace ID and the same chat IDs on every host.
 
+**After the check of E809c (lead, 18 Nov):** (a) the git folder of the old copy is used only when it is `<common>/worktrees/<name>` and its `gitdir` file points back to `<folder>/.git` (else nothing of the git folder moves, a log line names it, and `git worktree prune` is not run for it); the archive keeps the same rule. (b) Each run of step 6, a resend included, takes the checkpoint of the old copy again before it removes anything (no new number when nothing changed), so edits made between a failed step 6 and its resend are kept. (c) Step 4 never replaces a ref of `refs/pitwall/cp/<workspace_id>/` that points at another commit than the package's: before the fetch, each such ref is kept as `refs/pitwall/kept/<workspace_id>/<n>-<move_id>`, so a checkpoint of an old copy is never lost to a later move whose numbers meet it. The layout of `old-copy/` is `files/`, `context/`, `chats/<chat_id>/`, `git/`; a file `removing` in the move folder marks that the removal of the worktree began.
+
 ### 7.12 The commands of older parts in `MOVING` and `MOVED`
 
 Both refuse what `ARCHIVING` and `ARCHIVED` refuse (CONTRACTS-6.md section 2, "Commands of older parts in the new states"), with the texts `this workspace is moving` and `this workspace moved to another host`; `read_events`, `list_checkpoints` and the `session:` streams work. Also refused in both: `archive_workspace`, `restore_workspace`, `preview_move`.
 
 **"Remove the old copy"**: `delete_workspace` takes a `MOVED` workspace. First, before anything is removed, it compares the worktree tree now, made in the mode of an archive (`checkpoint::worktree_tree_all`: the flags cleared, as the `BEFORE_MOVE` checkpoint was made), with the tree of checkpoint `checkpoint_n` of the manifest of its finished move, and the lost entries now with `lost.json` (path, bytes, modification time). Any difference: `FAILED_PRECONDITION` `the old copy changed after the move: <n> files`, unless `even_if_changed` is true (the app's second typed confirmation, which names the count). Then the order of CONTRACTS-6.md 7.6, with `git worktree remove --force` of its folder first, and `state/moves/<move_id>/` of that move removed. Nothing on the target is touched.
+
+**After the check of E809d (lead, 18 Nov):** (a) a file of `.context/` whose modification time is after `moved_ms` counts as a change of the old copy (the tree and `lost.json` leave `.context/` out). (b) A delete intent left open by a failed delete goes on at an engine start only when no move of this workspace into this host finished after the intent opened; else the intent is closed and nothing is removed, so a later copy is never removed without a new typed name.
 
 ## 8. What a chat brings (D8)
 
@@ -649,6 +661,8 @@ The session file of CONTRACTS-5.md 13.2 step 2 (`<CODEX_HOME>/sessions/<yyyy>/<m
 ### 8.5 OpenCode and sessions that cannot move
 
 OpenCode keeps its sessions in one SQLite database of the user, `~/.local/share/opencode/opencode.db`, shared with his terminal use (`tests/fixtures/opencode-acp/README.md`, "Load and resume"). A session is not a file: it does not travel. For such a chat, and for a Claude or Codex chat whose file was not found, the target clears `native_session_id` and writes the note `notice` (level `info`) with the text of CONTRACTS-5.md 5.5: "A new session of the agent starts here. The agent does not remember the turns above." The history stays in the journal; the next prompt starts a new session. No new note kind: `DECODER_VERSION` does not change.
+
+**Which chats carry session files** (lead, 17 Nov, check of E807a): a chat of the agent entry `claude` carries its Claude transcript, a chat of the entry `codex` its Codex session file. A chat of any other entry (OpenCode, `codex-local`, an entry the owner added, even of kind `claude` or `codex`) carries its journal only and starts a new session on the target, as above: nothing is lost. On the target, the rule of a session ID (`session_id_ok`) applies only to chats of `claude` and `codex`; for every other chat the target clears `native_session_id` whatever it holds, and never refuses `rows.json` for it.
 
 ### 8.6 Queued prompts
 
@@ -719,7 +733,10 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MOVE_PACK_PATH_MAX_BYTES` | 4,096 | A path, or a link target, in a pack | `e805_path_at_limit` |
 | `MOVE_MANIFEST_MAX_BYTES` | 65,536 | One encoded `MoveManifest` | `e808a_manifest_at_limit` |
 | `MOVE_ROWS_MAX_BYTES` | 67,108,864 | `rows.json`, read whole by the target | `e807b_rows_at_limit` |
-| `SSH_NAME_MAX` | 253 characters | An SSH name | `e801a_ssh_name_at_limit` |
+| `MOVE_ORIGIN_MAX_BYTES` | 2,048 | `origin_url` of a manifest (7.7 step 2; client too) | `e808a_origin_at_its_limit` |
+| `NAME_MAX_CHARS` | 64 characters | A project, organization, account or GitHub login name (`check_name`, CONTRACTS-2.md 3.1; client too) | `e808a_account_that_check_name_refuses` |
+| `LABEL_SUFFIX_MAX` | 16 characters | The test label suffix of `pitwall machine` (4.1 rule 7) | none: the existing tests of the option do not reach 16 |
+| `SSH_NAME_MAX` | 253 characters | An SSH name (client too) | `e801a_ssh_name_at_limit` |
 | `MACHINE_CONNECT_TIMEOUT` | 15 seconds | `ConnectTimeout` of ssh and scp | `e801a_ssh_line` |
 | `MACHINE_PROBE_TIMEOUT` | 60 seconds | One run of the probe | `e801a_probe_timeout` |
 | `MACHINE_STEP_TIMEOUT` | 900 seconds | One copy or one run of the script in `install` (holds `MACHINE_TURN_WAIT`) | `e803a_step_timeout` |
@@ -731,7 +748,7 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MACHINE_OUTPUT_MAX_BYTES` | 1,048,576 | What the tool reads of one run of the script | `e801a_output_at_limit` |
 | `GIT_MIN_VERSION` | 2.31 | git of a host (the number of CONTRACTS-2.md 11, now named; `doctor` uses it) | `e801b_git_at_limit`, `e810_git_at_limit` |
 
-Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLONE_TIMEOUT`, `TOOL_TIMEOUT`, `CHECKPOINT_FILE_MAX_BYTES`, `REBUILD_FOLDERS`, `LOST_LIST_MAX`, `LOST_LIST_BYTES`.
+Reused: `PORT_STABLE`, `DEVICE_NAME_MAX`, `DISK_LOW_BYTES`, `KEEPER_RETRY`, `CLONE_TIMEOUT`, `TOOL_TIMEOUT`, `TOOL_OUTPUT_MAX_BYTES` (client too: the line limit of the machine tool), `CHECKPOINT_FILE_MAX_BYTES`, `REBUILD_FOLDERS`, `LOST_LIST_MAX`, `LOST_LIST_BYTES`.
 
 **Test ports.** Part 8 uses 48000 to 48999: the drill engine 48000, the VM engine 48010; tests that need a fixed port take one from 48100 up.
 

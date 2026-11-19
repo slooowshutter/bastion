@@ -136,3 +136,4 @@ pub mod archive_world;
 pub mod claude_world;
 pub mod codex_world;
 pub mod engine_world;
+pub mod move_world;
