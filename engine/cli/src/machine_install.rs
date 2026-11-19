@@ -11,20 +11,32 @@
 //! The token of the credential lives only in the SSH channel, in memory and
 //! on standard output (5.2): never in a file, an argument or a log line.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
-use pitwall_protocol::not_built;
+use pitwall_core::BUILD;
+use pitwall_core::limits::{MACHINE_STEP_TIMEOUT, TOOL_TIMEOUT};
+use pitwall_net::pairing::check_device_name;
+use pitwall_protocol::ids::{is_valid_id, new_id};
+use serde::Serialize;
 
-use crate::machine_ssh::{MachineArgs, MachineError, Programs, Target};
+use crate::machine::{CheckLine, Probed, clean, local_tailscale, probe_with};
+use crate::machine_ssh::{
+    ENGINE_PLIST, MachineArgs, MachineError, Mode, Programs, SCRIPT, ScriptRun, Target, Values, assignments, check_root, copy, job_path,
+    run_script, target,
+};
 
 /// The keeper LaunchAgent template (5.3).
 pub const KEEPER_PLIST: &str = include_str!("../../../deploy/keeper.plist.template");
 
 /// The steps of 5.1, in order: the `name` of their step lines (4.5).
 pub const STEPS: [&str; 5] = ["probe", "root", "copy", "install", "credential"];
+
+/// The two systemd units of 5.3.
+const ENGINE_UNIT: &str = include_str!("../../../deploy/pitwall-engine.service.template");
+const KEEPER_UNIT: &str = include_str!("../../../deploy/pitwall-keeper.service.template");
 
 /// What `pitwall machine install` was given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,8 +78,17 @@ pub struct Services {
 /// Linux (the units add `.service`), with `.<suffix>` (Mac) or `-<suffix>`
 /// (Linux) for a test install. `keeper` picks the Keeper's.
 pub fn label(os: &str, keeper: bool, suffix: &str) -> String {
-    let _ = (os, keeper, suffix);
-    not_built("E803a")
+    let role = if keeper { "keeper" } else { "engine" };
+    let (base, separator) = if os == "macos" {
+        (format!("dev.pitwall.{role}"), '.')
+    } else {
+        (format!("pitwall-{role}"), '-')
+    };
+    if suffix.is_empty() {
+        base
+    } else {
+        format!("{base}{separator}{suffix}")
+    }
 }
 
 /// Fills `@LABEL@`, `@ROOT@`, `@PORT@` and `@HOME@` of a template (5.3). With
@@ -75,8 +96,19 @@ pub fn label(os: &str, keeper: bool, suffix: &str) -> String {
 /// same values, a plist is byte for byte what `deploy-host.sh
 /// --print-plist` prints.
 pub fn render(template: &str, label: &str, root: &str, port: u16, home: &str, xml: bool) -> String {
-    let _ = (template, label, root, port, home, xml);
-    not_built("E803a")
+    let value = |text: &str| {
+        if xml {
+            text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        } else {
+            text.to_string()
+        }
+    };
+    // One field after the other, in the order of the `sed` of `deploy-host.sh`.
+    template
+        .replace("@LABEL@", &value(label))
+        .replace("@ROOT@", &value(root))
+        .replace("@PORT@", &port.to_string())
+        .replace("@HOME@", &value(home))
 }
 
 /// The home folder of the machine may go into a service file only when it
@@ -84,15 +116,32 @@ pub fn render(template: &str, label: &str, root: &str, port: u16, home: &str, xm
 /// with "The home folder of <user> on <name> holds characters that a
 /// service file cannot hold." (`user` and `ssh_name` cleaned).
 pub fn check_home(home: &str, user: &str, ssh_name: &str) -> Result<(), MachineError> {
-    let _ = (home, user, ssh_name);
-    not_built("E803a")
+    // The rule of a root (4.1 rule 8) is this same pattern; only the text differs.
+    check_root(home).map_err(|_| {
+        MachineError::Options(format!(
+            "The home folder of {} on {} holds characters that a service file cannot hold.",
+            shown_user(user),
+            clean(ssh_name)
+        ))
+    })
 }
 
 /// The two service files of `os` (`macos` or `linux`) for `target` and the
 /// home folder `home` (checked by `check_home` before).
 pub fn render_services(os: &str, target: &Target, home: &str) -> Services {
-    let _ = (os, target, home);
-    not_built("E803a")
+    let mac = os == "macos";
+    let (engine, keeper, kind) = if mac {
+        (ENGINE_PLIST, KEEPER_PLIST, "plist")
+    } else {
+        (ENGINE_UNIT, KEEPER_UNIT, "service")
+    };
+    let fill = |template: &str, keeper: bool| render(template, &label(os, keeper, &target.suffix), &target.root, target.port, home, mac);
+    Services {
+        engine_name: format!("engine.{kind}"),
+        engine: fill(engine, false),
+        keeper_name: format!("keeper.{kind}"),
+        keeper: fill(keeper, true),
+    }
 }
 
 /// The programs for a machine of `os` and `arch` (5.1). `tool` is the path
@@ -106,8 +155,40 @@ pub fn render_services(os: &str, target: &Target, home: &str) -> Services {
 /// that is not the tool's (`pitwall_core::BUILD`), is
 /// `MachineError::Options` with a text that names it.
 pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: &str) -> Result<ProgramSet, MachineError> {
-    let _ = (tool, programs, os, arch);
-    not_built("E803a")
+    let helpers = tool.parent().unwrap_or(Path::new(""));
+    let folder = match (os, arch, programs) {
+        ("macos", "arm64", Some(given)) | ("linux", "arm64" | "x86_64", Some(given)) => given.join(format!("{os}-{arch}")),
+        ("macos", "arm64", None) => helpers.to_path_buf(),
+        ("linux", "arm64" | "x86_64", None) => helpers
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join(format!("Resources/engines/linux-{arch}")),
+        _ => return Err(MachineError::Options(format!("Pitwall has no programs for {os} {arch}."))),
+    };
+    let (pitwalld, pitwall) = (folder.join("pitwalld"), folder.join("pitwall"));
+    for program in [&pitwalld, &pitwall] {
+        match tokio::fs::metadata(program).await {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(MachineError::Options(format!("{} is not a program.", program.display()))),
+            Err(error) => return Err(MachineError::Options(format!("{} is missing: {error}.", program.display()))),
+        }
+    }
+    let (build, from) = if os == "macos" {
+        (build_of(&pitwalld).await?, pitwalld.clone())
+    } else {
+        let file = folder.join("BUILD");
+        match tokio::fs::read_to_string(&file).await {
+            Ok(text) => (first_line(&text), file),
+            Err(error) => return Err(MachineError::Options(format!("{} cannot be read: {error}.", file.display()))),
+        }
+    };
+    if build != BUILD {
+        return Err(MachineError::Options(format!(
+            "{} gives the build {build:?}, not {BUILD:?}, the build of this tool.",
+            from.display()
+        )));
+    }
+    Ok(ProgramSet { pitwalld, pitwall, build })
 }
 
 /// The credential line of 4.5 from the lines of the script in the mode
@@ -117,8 +198,24 @@ pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: 
 /// `name` is the `host_name` of the probe, the URL is
 /// `ws://<address>:<port>/v1/socket`.
 pub fn credential_line(lines: &[String], name: &str, address: &str, port: u16) -> Result<String, MachineError> {
-    let _ = (lines, name, address, port);
-    not_built("E803a")
+    // A later line wins: what a login file of the machine prints comes first.
+    let said = |word: &str| lines.iter().rev().find_map(|line| line.strip_prefix(word)?.strip_prefix(' '));
+    let device_id = said("device").filter(|id| is_valid_id(id));
+    let token = said("token").filter(|token| token.len() == 64 && token.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+    let (Some(device_id), Some(token)) = (device_id, token) else {
+        return Err(MachineError::Options(format!("the token of {name} could not be read")));
+    };
+    let line = CredentialJson {
+        kind: "credential",
+        name,
+        url: &format!("ws://{address}:{port}/v1/socket"),
+        device_id,
+        token,
+    };
+    serde_json::to_string(&line).map_err(|error| MachineError::Io {
+        what: "write the credential line",
+        source: io::Error::other(error),
+    })
 }
 
 /// The install of 5.1 with the programs given: `probe` (`machine::probe_with`;
@@ -140,8 +237,7 @@ pub async fn install_with(
     out: &mut (dyn Write + Send),
     log: &mut (dyn Write + Send),
 ) -> bool {
-    let _ = (programs, tailscale, tool, args, out, log);
-    not_built("E803a")
+    install_within(programs, tailscale, tool, args, MACHINE_STEP_TIMEOUT, out, log).await
 }
 
 /// `install_with` with `step_wait` in place of `MACHINE_STEP_TIMEOUT` for
@@ -156,8 +252,75 @@ pub async fn install_within(
     out: &mut (dyn Write + Send),
     log: &mut (dyn Write + Send),
 ) -> bool {
-    let _ = (programs, tailscale, tool, args, step_wait, out, log);
-    not_built("E803a")
+    let target = match checked(args) {
+        Ok(target) => target,
+        Err(error) => {
+            say(log, &format!("pitwall: {error}"));
+            return false;
+        }
+    };
+    let run = |mode, values| ScriptStep {
+        programs,
+        target: &target,
+        mode,
+        values,
+        wait: step_wait,
+    };
+    // What the probe found: the steps after it are for that machine.
+    let mut found = (Probed::default(), String::new());
+    let mut credential = None;
+    for step in STEPS {
+        if step == "credential" && args.device_name.is_none() {
+            continue;
+        }
+        if !write_line(out, log, &step_line(step, "run", &Failed::default())) {
+            return false;
+        }
+        let (probed, job_path) = &found;
+        let values = Values {
+            job_path: job_path.clone(),
+            ..Values::default()
+        };
+        let user = shown_user(&probed.user);
+        let done = match step {
+            "probe" => probe_step(programs, tailscale, args, &target, out, log)
+                .await
+                .map(|probe| found = probe),
+            "root" => run(Mode::Root, values).go(&user, log).await.map(drop),
+            "copy" => copy_step(programs, tool, args, &target, probed, step_wait, log).await,
+            "install" => {
+                let values = Values {
+                    build: BUILD.to_string(),
+                    now: args.now,
+                    ..values
+                };
+                run(Mode::Install, values).go(&user, log).await.map(drop)
+            }
+            _ => {
+                let values = Values {
+                    name: args.device_name.clone().unwrap_or_default(),
+                    ..values
+                };
+                let lines = run(Mode::Token, values).go(&user, log).await.map(|run| run.lines);
+                lines.and_then(|lines| {
+                    credential_line(&lines, &probed.end.host_name, &probed.end.address, target.port)
+                        .map(|line| credential = Some(line))
+                        .map_err(|error| {
+                            say(log, &format!("pitwall: {error}"));
+                            fail_text(Some("token"), &target, &user)
+                        })
+                })
+            }
+        };
+        let (state, failed) = match done {
+            Ok(()) => ("ok", Failed::default()),
+            Err(failed) => ("fail", failed),
+        };
+        if !write_line(out, log, &step_line(step, state, &failed)) || state == "fail" {
+            return false;
+        }
+    }
+    credential.is_none_or(|line| write_line(out, log, &line))
 }
 
 /// `pitwall machine install`: `install_with` with `Programs::default()`,
@@ -165,21 +328,572 @@ pub async fn install_within(
 /// error. Status 0 when every step passed; 2 for a refused argument (as
 /// `machine::probe`); 1 otherwise.
 pub async fn install(args: &InstallArgs) -> ExitCode {
-    let _ = args;
-    not_built("E803a")
+    let mut log = io::stderr();
+    if let Err(error) = checked(args) {
+        say(&mut log, &format!("pitwall: {error}"));
+        return ExitCode::from(2);
+    }
+    let tool = match std::env::current_exe() {
+        Ok(tool) => tool,
+        Err(error) => {
+            say(&mut log, &format!("pitwall: the path of this tool is not known: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut out = io::stdout();
+    if install_with(&Programs::default(), &local_tailscale(), &tool, args, &mut out, &mut log).await {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// The removal of 4.3 (`remove`) with the programs given: the script in the
 /// mode `remove`, within `MACHINE_STEP_TIMEOUT`, one step line `remove` to
 /// `out`. The root stays. `true` when it passed.
 pub async fn remove_with(programs: &Programs, args: &MachineArgs, out: &mut (dyn Write + Send), log: &mut (dyn Write + Send)) -> bool {
-    let _ = (programs, args, out, log);
-    not_built("E803a")
+    let target = match target(args) {
+        Ok(target) => target,
+        Err(error) => {
+            say(log, &format!("pitwall: {error}"));
+            return false;
+        }
+    };
+    if !write_line(out, log, &step_line("remove", "run", &Failed::default())) {
+        return false;
+    }
+    // The mode remove runs no program of the PATH: the macOS one, as the probe's (4.2).
+    let done = match job_path_of("macos") {
+        Ok(job_path) => {
+            let step = ScriptStep {
+                programs,
+                target: &target,
+                mode: Mode::Remove,
+                values: Values {
+                    job_path,
+                    ..Values::default()
+                },
+                wait: MACHINE_STEP_TIMEOUT,
+            };
+            step.go(&shown_user(""), log).await.map(drop)
+        }
+        Err(failed) => Err(failed),
+    };
+    match done {
+        Ok(()) => write_line(out, log, &step_line("remove", "ok", &Failed::default())),
+        Err(failed) => {
+            write_line(out, log, &step_line("remove", "fail", &failed));
+            false
+        }
+    }
 }
 
 /// `pitwall machine remove`: `remove_with` with the fixed programs,
 /// standard output and standard error. Status as `install`.
 pub async fn remove(args: &MachineArgs) -> ExitCode {
-    let _ = args;
-    not_built("E803a")
+    let mut log = io::stderr();
+    if let Err(error) = target(args) {
+        say(&mut log, &format!("pitwall: {error}"));
+        return ExitCode::from(2);
+    }
+    if remove_with(&Programs::default(), args, &mut io::stdout(), &mut log).await {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Why a step failed, as its line shows it: the text for people and the one
+/// command (4.5). The cause goes to the log where it happened.
+#[derive(Debug, Default)]
+struct Failed {
+    text: String,
+    command: String,
+}
+
+impl Failed {
+    fn text(text: String) -> Failed {
+        Failed {
+            text,
+            command: String::new(),
+        }
+    }
+}
+
+// The fields in the order of 4.5: `serde_json::Map` would sort the keys.
+#[derive(Serialize)]
+struct StepJson<'a> {
+    kind: &'static str,
+    name: &'a str,
+    state: &'a str,
+    text: &'a str,
+    command: &'a str,
+}
+
+#[derive(Serialize)]
+struct CredentialJson<'a> {
+    kind: &'static str,
+    name: &'a str,
+    url: &'a str,
+    device_id: &'a str,
+    token: &'a str,
+}
+
+/// The target of the arguments, and the device name by the name rule
+/// (CONTRACTS-7.md 1; it refuses a line end and a NUL too, 4.2): checked
+/// before anything runs.
+fn checked(args: &InstallArgs) -> Result<Target, MachineError> {
+    let target = target(&args.machine)?;
+    if let Some(name) = &args.device_name {
+        check_device_name(name).map_err(|text| MachineError::Options(format!("the device name is refused: {text}")))?;
+    }
+    Ok(target)
+}
+
+/// Step 1: the probe of 4.4, its check lines on `out`, then what the steps
+/// after it need: a ready machine, a home folder that may go into a service
+/// file, and the PATH of the engine template of its OS (`PW_PATH`, 4.2).
+async fn probe_step(
+    programs: &Programs,
+    tailscale: &[PathBuf],
+    args: &InstallArgs,
+    target: &Target,
+    out: &mut (dyn Write + Send),
+    log: &mut (dyn Write + Send),
+) -> Result<(Probed, String), Failed> {
+    let probed = match probe_with(programs, tailscale, &args.machine, args.update).await {
+        Ok(probed) => probed,
+        Err(error) => {
+            say(log, &format!("pitwall: the probe of {}: {error}", target.ssh_name));
+            return Err(match error {
+                MachineError::Timeout(..) | MachineError::Io { .. } => cannot_reach(&target.ssh_name),
+                _ => Failed::text(error.to_string()),
+            });
+        }
+    };
+    for check in &probed.checks {
+        write_line(out, log, &check.json());
+    }
+    // The URL of the credential is the address of the tailnet rule: with
+    // `--update` too, it must hold then.
+    let needed = |check: &&CheckLine| !check.ok && (check.required || (args.device_name.is_some() && check.name == "tailnet"));
+    let failing: Vec<&CheckLine> = probed.checks.iter().filter(needed).collect();
+    if !failing.is_empty() {
+        say(log, &format!("pitwall: {} is not ready", target.ssh_name));
+        let texts: Vec<&str> = failing.iter().map(|check| check.text.as_str()).collect();
+        let command = failing
+            .iter()
+            .map(|check| check.command.as_str())
+            .find(|command| !command.is_empty());
+        return Err(Failed {
+            text: texts.join(" "),
+            command: command.unwrap_or_default().to_string(),
+        });
+    }
+    check_home(&probed.home, &probed.user, &target.ssh_name).map_err(|error| Failed::text(error.to_string()))?;
+    let job_path = job_path_of(&probed.end.os)?;
+    Ok((probed, job_path))
+}
+
+/// Step 3: the programs checked, the two service files rendered into a temp
+/// folder of the client, one `scp` of the four, the folder removed.
+async fn copy_step(
+    programs: &Programs,
+    tool: &Path,
+    args: &InstallArgs,
+    target: &Target,
+    probed: &Probed,
+    wait: Duration,
+    log: &mut (dyn Write + Send),
+) -> Result<(), Failed> {
+    let set = programs_for(tool, args.programs.as_deref(), &probed.end.os, &probed.end.arch)
+        .await
+        .map_err(|error| {
+            say(log, &format!("pitwall: {error}"));
+            Failed::text(error.to_string())
+        })?;
+    let services = render_services(&probed.end.os, target, &probed.home);
+    let folder = std::env::temp_dir().join(format!("pitwall-install-{}", new_id()));
+    let copied = async {
+        let cause = |what| move |source| MachineError::Io { what, source };
+        tokio::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .await
+            .map_err(cause("make a temp folder"))?;
+        let (engine, keeper) = (folder.join(&services.engine_name), folder.join(&services.keeper_name));
+        tokio::fs::write(&engine, &services.engine)
+            .await
+            .map_err(cause("write a service file"))?;
+        tokio::fs::write(&keeper, &services.keeper)
+            .await
+            .map_err(cause("write a service file"))?;
+        let files = [set.pitwalld, set.pitwall, engine, keeper];
+        copy(programs, target, &files, &format!("{}/state/tmp/install", target.root), wait).await
+    }
+    .await;
+    if let Err(error) = tokio::fs::remove_dir_all(&folder).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        say(log, &format!("pitwall: {} could not be removed: {error}", folder.display()));
+    }
+    match copied {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            say(log, "pitwall: scp failed");
+            Err(Failed::text(format!("The copy to {} failed.", target.ssh_name)))
+        }
+        Err(error) => {
+            say(log, &format!("pitwall: the copy: {error}"));
+            Err(Failed::text(format!("The copy to {} failed.", target.ssh_name)))
+        }
+    }
+}
+
+/// One run of the script in a mode (4.3), the one way every step runs it.
+struct ScriptStep<'a> {
+    programs: &'a Programs,
+    target: &'a Target,
+    mode: Mode,
+    values: Values,
+    wait: Duration,
+}
+
+impl ScriptStep<'_> {
+    /// The assignments, then the script, within the wait. It passed when ssh
+    /// ended with 0, nothing was cut and the last line is `end ok`; else its
+    /// last `fail <word>` becomes the text of 5.1 (`user`, cleaned, for the
+    /// texts that name the user). Its lines are never logged: the mode token
+    /// prints the token.
+    async fn go(self, user: &str, log: &mut (dyn Write + Send)) -> Result<ScriptRun, Failed> {
+        let (target, mode) = (self.target, self.mode.as_str());
+        let mut input = assignments(self.mode, target, &self.values)
+            .map_err(|error| {
+                say(log, &format!("pitwall: {error}"));
+                Failed::text(error.to_string())
+            })?
+            .into_bytes();
+        input.extend_from_slice(SCRIPT.as_bytes());
+        let run = match run_script(self.programs, target, &input, self.wait).await {
+            Ok(run) => run,
+            Err(error) => {
+                say(log, &format!("pitwall: the mode {mode} on {}: {error}", target.ssh_name));
+                return Err(match error {
+                    MachineError::Timeout(_, wait) => Failed::text(format!(
+                        "{} did not finish this step in {} seconds.",
+                        target.ssh_name,
+                        wait.as_secs()
+                    )),
+                    _ => cannot_reach(&target.ssh_name),
+                });
+            }
+        };
+        if run.status == Some(0) && !run.cut && run.lines.last().is_some_and(|line| line == "end ok") {
+            return Ok(run);
+        }
+        say(
+            log,
+            &format!(
+                "pitwall: the mode {mode} on {} failed: status {:?}, output cut {}",
+                target.ssh_name, run.status, run.cut
+            ),
+        );
+        let word = run.lines.iter().rev().find_map(|line| line.strip_prefix("fail "));
+        Err(match word {
+            None if run.status == Some(SSH_OWN_FAILURE) => cannot_reach(&target.ssh_name),
+            word => fail_text(word, target, user),
+        })
+    }
+}
+
+/// The exit status of ssh for its own errors (`man ssh`).
+const SSH_OWN_FAILURE: i32 = 255;
+
+/// The text of 5.1 for a word that the script printed after `fail`, never
+/// the word itself; `None` or a word the script does not print has a text
+/// of its own.
+fn fail_text(word: Option<&str>, target: &Target, user: &str) -> Failed {
+    let (name, root) = (&target.ssh_name, &target.root);
+    // The commands of the check root (4.4); none for a test root, which is
+    // often under /tmp, where a link or another user's folder can be planted.
+    let for_root = |command: String| if target.test { String::new() } else { command };
+    let (text, command) = match word {
+        Some("root_sudo") => (
+            format!("{root} is missing, and sudo needs a password."),
+            for_root(format!("sudo mkdir -p {root} && sudo chown $USER {root}")),
+        ),
+        Some("root_owner") => (
+            format!("{root} belongs to another user."),
+            for_root(format!("sudo chown $USER {root}")),
+        ),
+        Some("folders") => (format!("The folders of {root} could not be made on {name}."), String::new()),
+        Some("program") => (format!("The programs could not be put into {root}/bin on {name}."), String::new()),
+        Some("build") => (
+            format!("The programs copied to {name} do not give the build {BUILD}."),
+            String::new(),
+        ),
+        Some("codesign") => (format!("The programs could not be signed on {name}."), String::new()),
+        Some("turns") => (
+            format!("A chat of {name} still runs a turn. Install again with --now to stop it."),
+            String::new(),
+        ),
+        Some("linger") => (
+            format!("The services of {user} would stop when {user} logs out of {name}."),
+            "sudo loginctl enable-linger $USER".to_string(),
+        ),
+        Some("service") => (format!("The services of Pitwall could not be started on {name}."), String::new()),
+        Some("engine") => (format!("The new engine on {name} did not answer."), String::new()),
+        Some("keeper") => (format!("The new engine on {name} has no Keeper."), String::new()),
+        Some("token") => (format!("Pitwall could not get a device token from {name}."), String::new()),
+        _ => (format!("The script of Pitwall failed on {name}."), String::new()),
+    };
+    Failed { text, command }
+}
+
+/// The check `ssh` of 4.4: ssh did not start, or did not reach the machine.
+fn cannot_reach(name: &str) -> Failed {
+    Failed {
+        text: format!("Pitwall cannot reach {name} with SSH. `ssh {name}` must work in a terminal with a key, with no password."),
+        command: format!("ssh {name} true"),
+    }
+}
+
+/// `PW_PATH` (4.2): the PATH of the engine template of the OS.
+fn job_path_of(os: &str) -> Result<String, Failed> {
+    let template = if os == "macos" { ENGINE_PLIST } else { ENGINE_UNIT };
+    job_path(template).ok_or_else(|| Failed::text("The service template of Pitwall has no PATH.".to_string()))
+}
+
+/// A user of the machine as a text shows it (4.1 rule 5).
+fn shown_user(user: &str) -> String {
+    match clean(user) {
+        user if user.is_empty() => "the user".to_string(),
+        user => user,
+    }
+}
+
+/// The build that `pitwalld --build` prints, within `TOOL_TIMEOUT`.
+async fn build_of(pitwalld: &Path) -> Result<String, MachineError> {
+    let run = tokio::process::Command::new(pitwalld)
+        .arg("--build")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(TOOL_TIMEOUT, run).await {
+        Ok(Ok(output)) if output.status.success() => Ok(first_line(&String::from_utf8_lossy(&output.stdout))),
+        Ok(Ok(output)) => Err(MachineError::Options(format!(
+            "{} --build failed: {}.",
+            pitwalld.display(),
+            output.status
+        ))),
+        Ok(Err(source)) => Err(MachineError::Io {
+            what: "run pitwalld --build",
+            source,
+        }),
+        Err(_) => Err(MachineError::Timeout("pitwalld --build", TOOL_TIMEOUT)),
+    }
+}
+
+/// The first line of a text, with no `\n` or `\r\n`.
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or_default().to_string()
+}
+
+fn step_line(name: &str, state: &str, failed: &Failed) -> String {
+    let line = StepJson {
+        kind: "step",
+        name,
+        state,
+        text: &failed.text,
+        command: &failed.command,
+    };
+    serde_json::to_string(&line).unwrap_or_else(|error| {
+        // Text always serializes: this is never reached.
+        tracing::error!(%error, "a step line could not be written");
+        String::new()
+    })
+}
+
+/// One JSON line on `out`. `false` when it could not be written: nobody
+/// reads the install any more, so it stops.
+fn write_line(out: &mut (dyn Write + Send), log: &mut (dyn Write + Send), line: &str) -> bool {
+    match writeln!(out, "{line}").and_then(|()| out.flush()) {
+        Ok(()) => true,
+        Err(error) => {
+            say(log, &format!("pitwall: a line could not be written: {error}"));
+            false
+        }
+    }
+}
+
+/// One line for the log of the app.
+fn say(log: &mut (dyn Write + Send), line: &str) {
+    if let Err(error) = writeln!(log, "{}", line.replace('\n', " ")) {
+        tracing::warn!(%error, "the log could not be written");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pitwall_core::limits::PORT_STABLE;
+
+    use super::*;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn temp() -> tempfile::TempDir {
+        tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir")
+    }
+
+    fn script(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    #[test]
+    fn e803a_render_escapes_each_alone() {
+        for (raw, escaped) in [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;")] {
+            let root = format!("/opt/a{raw}b");
+            let plist = render(ENGINE_PLIST, "dev.pitwall.engine", &root, 7433, "/Users/marc", true);
+            assert!(plist.contains(&format!("<string>/opt/a{escaped}b/bin/pitwalld</string>")), "{raw}");
+            assert!(!plist.contains(&root), "{raw}");
+        }
+        // A unit escapes none of them.
+        let unit = render(ENGINE_UNIT, "pitwall-engine", "/opt/a&b<c>", 7433, "/home/m&<>", false);
+        assert!(unit.contains("ExecStart=/opt/a&b<c>/bin/pitwalld --role host --root /opt/a&b<c> --port 7433"));
+        assert!(unit.contains("WorkingDirectory=/home/m&<>"));
+        assert!(!unit.contains("&amp;") && !unit.contains("&lt;") && !unit.contains("&gt;"));
+    }
+
+    #[test]
+    fn e803a_label_both_oses() {
+        assert_eq!(label("macos", false, ""), "dev.pitwall.engine");
+        assert_eq!(label("macos", true, ""), "dev.pitwall.keeper");
+        assert_eq!(label("macos", false, "x1"), "dev.pitwall.engine.x1");
+        assert_eq!(label("macos", true, "x1"), "dev.pitwall.keeper.x1");
+        assert_eq!(label("linux", false, ""), "pitwall-engine");
+        assert_eq!(label("linux", true, ""), "pitwall-keeper");
+        assert_eq!(label("linux", false, "x1"), "pitwall-engine-x1");
+        assert_eq!(label("linux", true, "x1"), "pitwall-keeper-x1");
+    }
+
+    #[test]
+    fn e803a_credential_line_other_order() {
+        let id = new_id();
+        let lines = [format!("token {TOKEN}"), "end ok".to_string(), format!("device {id}")];
+        let line = credential_line(&lines, "box", "100.64.0.9", 48100).expect("a line");
+        let json: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+        assert_eq!(json["device_id"], id.as_str());
+        assert_eq!(json["token"], TOKEN);
+        assert_eq!(json["url"], "ws://100.64.0.9:48100/v1/socket");
+    }
+
+    #[tokio::test]
+    async fn e803a_build_file_line_ends() {
+        let dir = temp();
+        let folder = dir.path().join("linux-x86_64");
+        script(&folder.join("pitwalld"), "exit 1");
+        script(&folder.join("pitwall"), "exit 1");
+        for text in [BUILD.to_string(), format!("{BUILD}\r\nmore\r\n")] {
+            std::fs::write(folder.join("BUILD"), &text).expect("write BUILD");
+            let set = programs_for(Path::new("/nowhere/pitwall"), Some(dir.path()), "linux", "x86_64")
+                .await
+                .expect("the programs");
+            assert_eq!(set.build, BUILD, "{text:?}");
+        }
+    }
+
+    /// A probe on a Mac whose home folder is `/Users/marc`: the copy takes
+    /// the two plists rendered for that home, and `PW_PATH` is the plist's.
+    #[tokio::test]
+    async fn e803a_mac_probe_renders_plists() {
+        let dir = temp();
+        let fake = dir.path().join("fake");
+        let text = fake.to_str().expect("utf-8");
+        let machine = serde_json::json!({"BackendState": "Running",
+            "Self": {"HostName": "mac-box", "UserID": 42, "TailscaleIPs": ["100.64.0.9"]}});
+        let client = serde_json::json!({"Self": {"UserID": 42, "TailscaleIPs": ["100.64.0.1"]},
+            "Peer": {"k": {"UserID": 42, "TailscaleIPs": ["100.64.0.9"]}}});
+        std::fs::create_dir_all(&fake).expect("folder");
+        std::fs::write(fake.join("client.json"), client.to_string()).expect("write");
+        let probe = [
+            "os macos",
+            "arch arm64",
+            "user marc",
+            "home /Users/marc",
+            "disk_kib 52428800",
+            "root mine",
+            "sudo no",
+            &format!("tailscale {machine}"),
+            "tool git git version 2.39.5 (Apple Git-154)",
+            "tool gh gh version 2.45.0 (2024-03-04)",
+            "desktop yes",
+            "icloud 0 0",
+            "engine none",
+        ];
+        std::fs::write(fake.join("probe"), format!("{}\n", probe.join("\n"))).expect("write");
+        let ssh = fake.join("ssh");
+        script(
+            &ssh,
+            &format!(
+                "cat > '{text}/stdin'\nmode=$(sed -n \"s/^PW_MODE='\\(.*\\)'\\$/\\1/p\" '{text}/stdin')\n\
+                 mv '{text}/stdin' \"{text}/stdin-$mode\"\nif [ \"$mode\" = probe ]; then cat '{text}/probe'; fi\necho 'end ok'"
+            ),
+        );
+        let scp = fake.join("scp");
+        script(
+            &scp,
+            &format!("mkdir -p '{text}/copied'\nfor arg in \"$@\"; do if [ -f \"$arg\" ]; then cp \"$arg\" '{text}/copied/'; fi; done"),
+        );
+        let tailscale = fake.join("tailscale");
+        script(&tailscale, &format!("cat '{text}/client.json'"));
+        let programs = dir.path().join("programs");
+        script(&programs.join("macos-arm64/pitwalld"), &format!("printf '%s\\n' '{BUILD}'"));
+        script(&programs.join("macos-arm64/pitwall"), "exit 0");
+        let args = InstallArgs {
+            machine: MachineArgs {
+                ssh_name: "mac-box".into(),
+                ..MachineArgs::default()
+            },
+            programs: Some(programs),
+            ..InstallArgs::default()
+        };
+
+        let (mut out, mut log) = (Vec::new(), Vec::new());
+        let passed = install_with(
+            &Programs { ssh, scp },
+            &[tailscale],
+            &dir.path().join("pitwall"),
+            &args,
+            &mut out,
+            &mut log,
+        )
+        .await;
+        assert!(passed, "{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&log));
+        let copied = |name: &str| std::fs::read_to_string(fake.join("copied").join(name)).ok();
+        let engine = copied("engine.plist").expect("engine.plist");
+        assert_eq!(
+            engine,
+            render(ENGINE_PLIST, "dev.pitwall.engine", "/opt/pitwall", PORT_STABLE, "/Users/marc", true)
+        );
+        assert!(engine.contains("<string>/Users/marc</string>"));
+        assert_eq!(
+            copied("keeper.plist"),
+            Some(render(
+                KEEPER_PLIST,
+                "dev.pitwall.keeper",
+                "/opt/pitwall",
+                PORT_STABLE,
+                "/Users/marc",
+                true
+            ))
+        );
+        assert_eq!(copied("engine.service"), None);
+        let root = std::fs::read_to_string(fake.join("stdin-root")).expect("the run of root");
+        let path = job_path(ENGINE_PLIST).expect("the PATH of the plist");
+        assert!(root.lines().any(|line| line == format!("PW_PATH='{path}'")), "{root:.600}");
+    }
 }
