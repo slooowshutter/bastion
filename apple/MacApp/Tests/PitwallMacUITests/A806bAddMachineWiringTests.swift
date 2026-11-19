@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import PitwallKit
 import Testing
+import os
 
 @testable import PitwallMacUI
 
@@ -112,11 +113,10 @@ private struct A806bTransport: Transport {
 }
 
 /// A token store in memory that keeps what it was given.
-private final class A806bTokens: TokenStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [String: String] = [:]
-    func token(forHost hostID: String) throws -> String? { lock.withLock { stored[hostID] } }
-    func setToken(_ token: String?, forHost hostID: String) throws { lock.withLock { stored[hostID] = token } }
+private final class A806bTokens: TokenStore, Sendable {
+    private let stored = OSAllocatedUnfairLock(initialState: [String: String]())
+    func token(forHost hostID: String) throws -> String? { stored.withLock { $0[hostID] } }
+    func setToken(_ token: String?, forHost hostID: String) throws { stored.withLock { $0[hostID] = token } }
 }
 
 @MainActor
@@ -383,5 +383,25 @@ private func a806bAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
             #expect(!text.contains(a806bToken))
         }
         #expect(!bench.toolLog.value.isEmpty, "the tool did log its starts and ends")
+    }
+}
+
+@MainActor @Test func a806b_noRunStartsAfterTheSheetClosedOrTheAppQuit() async throws {
+    let bench = try await A806bBench(script: A806bScript(hang: true))
+    try await withA806b(bench) { bench in
+        let command = MachineCommand.install(sshName: "newbox", update: false, deviceName: "Mac")
+        // No sheet: no process.
+        for try await _ in bench.app.startMachineRun(command) {}
+        #expect(!FileManager.default.fileExists(atPath: bench.pidFile.path))
+        // A closed sheet: no process.
+        bench.app.openAddMachine()
+        bench.sheet?.onAction?(.close)
+        for try await _ in bench.app.startMachineRun(command) {}
+        #expect(!FileManager.default.fileExists(atPath: bench.pidFile.path))
+        // After the quit: no process.
+        bench.app.openAddMachine()
+        await bench.app.stop()
+        for try await _ in bench.app.startMachineRun(command) {}
+        #expect(!FileManager.default.fileExists(atPath: bench.pidFile.path))
     }
 }

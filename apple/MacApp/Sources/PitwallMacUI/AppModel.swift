@@ -2930,7 +2930,9 @@ extension AppModel {
 
     /// One run of the tool, one at a time: the controller reads the lines
     /// from here. Cancelling `machineRunTask` ends the process and the stream.
-    fileprivate func startMachineRun(_ command: MachineCommand) -> AsyncThrowingStream<MachineLine, any Error> {
+    func startMachineRun(_ command: MachineCommand) -> AsyncThrowingStream<MachineLine, any Error> {
+        // A sheet that closed, or a quit, starts no new process.
+        guard !stopping, addMachine != nil else { return AsyncThrowingStream { $0.finish() } }
         endMachineRun()
         let source = machineTool.run(command)
         let (stream, continuation) = AsyncThrowingStream<MachineLine, any Error>.makeStream()
@@ -2956,6 +2958,8 @@ extension AppModel {
     /// connected again (its engine restarted, and it may have a new token).
     fileprivate func machineAdded(_ record: HostRecord) async {
         guard !stopping else { return }
+        // The record of the app, not the one read at Check time: its switches may be newer.
+        let current = hosts[record.id]?.record ?? record
         if let old = hosts[record.id] {
             hosts[record.id] = nil
             await old.connection.stop()
@@ -2965,7 +2969,7 @@ extension AppModel {
             old.deviceListener?.cancel()
         }
         do {
-            try await connect(record)
+            try await connect(current)
         } catch {
             notice("\(record.name) was added, but the app could not connect to it: \(error)")
         }
@@ -2981,7 +2985,11 @@ extension AppModel {
             while ContinuousClock.now < deadline {
                 guard let self, !self.stopping else { return }
                 if let host = self.hosts[record.id], host.connectionState == .ready, host.state.epoch != nil {
-                    _ = try? await self.newTerminal(onHost: record.id)
+                    do {
+                        _ = try await self.newTerminal(onHost: record.id)
+                    } catch {
+                        self.notice("No terminal was opened on \(record.name): \(error)")
+                    }
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(100))
