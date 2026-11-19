@@ -57,13 +57,18 @@ extension Pairing {
     /// endpoint URL has that host. `nil`: a new machine. The sheet runs an
     /// update for a machine that has one (5.5).
     public static func machineRecord(address: String, in records: [HostRecord]) -> HostRecord? {
-        notBuilt("A802")
+        guard !address.isEmpty else { return nil }
+        return records.first { record in
+            guard !record.isLocal, case .webSocket(let url) = record.endpoint else { return false }
+            return url.host == address
+        }
     }
 
     /// The short name of a machine: the first word of `name` (up to the
     /// first space), cut to 8 characters (5.5).
     public static func shortName(of name: String) -> String {
-        notBuilt("A802")
+        let word = name.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? name
+        return String(word.prefix(8))
     }
 
     /// Adds the host of an install from its credential (5.5), as `addHost`
@@ -86,6 +91,39 @@ extension Pairing {
     /// The token is never logged and never written anywhere else.
     @discardableResult
     public static func addMachine(_ credential: MachineCredential, hostsFile: URL, tokens: any TokenStore) throws -> HostRecord {
-        notBuilt("A802")
+        let url = credential.url
+        guard url.scheme == "ws", let address = url.host, url.port != nil, url.path == Limits.socketPath else {
+            throw PairingError.badURL(url.absoluteString)
+        }
+        guard PitwallID.isValid(credential.deviceID), !credential.token.isEmpty else { throw PairingError.badPair }
+
+        let file = HostRecordFile(url: hostsFile)
+        var records = try file.load()
+        let known = machineRecord(address: address, in: records)
+        let record: HostRecord
+        if var same = known {
+            same.endpoint = .webSocket(url: url)
+            same.deviceID = credential.deviceID
+            record = same
+        } else {
+            let taken = Set(records.filter { !$0.isLocal }.map(\.colorHex))
+            let remote = records.filter { !$0.isLocal }.count
+            record = HostRecord(
+                id: PitwallID.make(),
+                name: credential.name,
+                shortName: shortName(of: credential.name),
+                colorHex: colors.first { !taken.contains($0) } ?? colors[remote % colors.count],
+                endpoint: .webSocket(url: url),
+                deviceID: credential.deviceID)
+        }
+        // The token first: a record with no token only shows "pair it again".
+        try tokens.setToken(credential.token, forHost: record.id)
+        if let known, let index = records.firstIndex(where: { $0.id == known.id }) {
+            records[index] = record
+        } else {
+            records.append(record)
+        }
+        try file.save(records)
+        return record
     }
 }
