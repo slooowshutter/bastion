@@ -6,12 +6,15 @@
 #   deploy/deploy-host.sh [--dry-run] [--test] --remove (--local | <ssh host>)
 #   deploy/deploy-host.sh [--test] --token <device name> (--local | <ssh host>)
 #
+# An SSH host: the remote work is `pitwall machine install --update` (`machine remove`
+# for --remove) of the fresh build. --local keeps the steps below (CONTRACTS-8.md 5.4).
+#
 #   --test         the test engine: its own label, root and port, beside the stable one
 #   --remove       stops the engine and its Keeper and removes their LaunchAgent files. The root stays
 #   --restart-keeper  also starts the Keeper again, with the new program. EVERY terminal
 #                  of that engine ends. Without it a Keeper that runs is left alone,
 #                  so the terminals live through the deploy (CONTRACTS-2.md section 8.1)
-#   --now          does not wait for the turns of chats that run (see step 4b)
+#   --now          does not wait for the turns of chats that run (--local: step 4b; a host: the tool waits)
 #   --token NAME   makes a device token on the host and prints "device <id>" and
 #                  "token <token>": what a client needs to pair. Nothing is deployed
 #
@@ -195,6 +198,7 @@ fi
 
 # The job goes away. Its root, with the terminals and the devices, stays.
 if [ "$remove" = 1 ] && [ "$local_target" = 0 ]; then
+    [ "$dry" = 1 ] || [ -x "$tool" ] || { printf 'deploy-host.sh: %s is missing: build first\n' "$tool" >&2; exit 1; }
     run "$tool" machine remove "$host" ${tool_test_options[@]+"${tool_test_options[@]}"}
     exit 0
 fi
@@ -223,6 +227,8 @@ build_sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
 # are the two of the build above, in a folder under engine/target/.
 if [ "$local_target" = 0 ]; then
     programs="$repo/engine/target/deploy-programs"
+    # A new file each time: a copy over a program that ran is killed on Apple Silicon.
+    run rm -rf "$programs/macos-arm64"
     run mkdir -p "$programs/macos-arm64"
     run cp "$repo/engine/target/release/pitwalld" "$programs/macos-arm64/pitwalld"
     run cp "$repo/engine/target/release/pitwall" "$programs/macos-arm64/pitwall"
@@ -244,13 +250,8 @@ on_target mkdir -p "$root/state"
 on_target chmod 0700 "$root/state"
 
 # 3. The two programs as the new files.
-if [ "$local_target" = 1 ]; then
-    run cp "$repo/engine/target/release/pitwalld" "$root/bin/pitwalld.new"
-    run cp "$repo/engine/target/release/pitwall" "$root/bin/pitwall.new"
-else
-    run scp "$repo/engine/target/release/pitwalld" "$host:$root/bin/pitwalld.new"
-    run scp "$repo/engine/target/release/pitwall" "$host:$root/bin/pitwall.new"
-fi
+run cp "$repo/engine/target/release/pitwalld" "$root/bin/pitwalld.new"
+run cp "$repo/engine/target/release/pitwall" "$root/bin/pitwall.new"
 
 # 4. Sign each new file. The lead puts the real identity in later.
 on_target codesign --force --sign - "$root/bin/pitwalld.new"
@@ -264,11 +265,7 @@ on_target codesign --force --sign - "$root/bin/pitwall.new"
 # refused, and that would read as "no chat").
 if [ "$dry" = 0 ] && [ "$now" = 0 ]; then
     for _ in $(seq 120); do
-        if [ "$local_target" = 1 ]; then
-            list="$("$root/bin/pitwall" --root "$root" chat list 2>/dev/null || true)"
-        else
-            list="$(ssh "$host" "$root/bin/pitwall --root $root chat list" 2>/dev/null || true)"
-        fi
+        list="$("$root/bin/pitwall" --root "$root" chat list 2>/dev/null || true)"
         busy="$(printf '%s\n' "$list" | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)"
         [ "$busy" = 0 ] && break
         printf 'deploy-host.sh: %s chat(s) run a turn: the deploy waits for its end (--now does not wait)\n' "$busy" >&2
@@ -285,11 +282,7 @@ on_target mkdir -p "$home/Library/LaunchAgents"
 plist_tmp="$(mktemp)"
 trap 'rm -f "$plist_tmp"' EXIT
 render_plist > "$plist_tmp"
-if [ "$local_target" = 1 ]; then
-    run cp "$plist_tmp" "$plist"
-else
-    run scp "$plist_tmp" "$host:$plist"
-fi
+run cp "$plist_tmp" "$plist"
 
 # 7. Stop the old job. It fails when the job is not loaded: that is fine.
 # With `--restart-keeper` the Keeper goes first: see `stop_keeper`.
@@ -310,11 +303,7 @@ job_gone "$label"
 keeper_tmp="$(mktemp)"
 trap 'rm -f "$plist_tmp" "$keeper_tmp"' EXIT
 render_keeper_plist > "$keeper_tmp"
-if [ "$local_target" = 1 ]; then
-    run cp "$keeper_tmp" "$keeper_plist"
-else
-    run scp "$keeper_tmp" "$host:$keeper_plist"
-fi
+run cp "$keeper_tmp" "$keeper_plist"
 # (The word after `launchctl` is an argument, so that the dry run prints the
 # start of the engine job as its only line with "launchctl bootstrap": the
 # test of card E13a looks for that line.)
