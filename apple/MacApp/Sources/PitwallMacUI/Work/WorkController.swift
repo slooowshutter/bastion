@@ -88,6 +88,13 @@ public final class WorkController {
     var archivedAction: @MainActor (_ action: ArchivedListAction, _ hostID: String) -> Void = { _, _ in }
     /// "Try again" of an archive that stopped at a step.
     var retryArchive: @MainActor (_ workspaceID: String, _ hostID: String) -> Void = { _, _ in }
+    /// Card A806. The bar of a selected workspace in `MOVING`
+    /// (`MoveBarModel`), or `nil`; and what its buttons do.
+    var moveBar: @MainActor (WorkSelection) -> MoveBarModel? = { _ in nil }
+    var moveBarAction: @MainActor (_ button: MoveBarButton, _ selection: WorkSelection) -> Void = { _, _ in }
+    /// Card A806. The name of the record whose `Welcome.host_id` is this
+    /// one, for the line of a `MOVED` row.
+    var hostName: @MainActor (_ hostID: String) -> String? = { _ in nil }
 
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
@@ -104,6 +111,7 @@ public final class WorkController {
     private var sheetNumber = 0
 
     private var bar: WorkspaceBarView?
+    private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
     private var overlay: SheetOverlay?
 
@@ -117,7 +125,10 @@ public final class WorkController {
     /// selected, and until the host names a workspace that was just made.
     public var selected: WorkSelection? {
         guard let id = selectedWorkspaceID else { return nil }
-        for host in hosts() {
+        // After a move the workspace is on two hosts, `MOVED` on one of
+        // them: the host that the owner picked comes first.
+        let all = hosts()
+        for host in all.filter({ $0.chip.id == pickedHostID }) + all.filter({ $0.chip.id != pickedHostID }) {
             // An archived workspace has no folder: the window shows none.
             // It is in the group "Archived" of the list, and shows again
             // when it is restored.
@@ -143,7 +154,8 @@ public final class WorkController {
     /// The full list of the current host.
     public var sections: [OrganizationSection] {
         guard let state = work(of: currentHostID) else { return [] }
-        return WorkspaceList.sections(Self.active(state))
+        // A row that moves or moved says where it is (card A806).
+        return WorkspaceMoveRows.apply(WorkspaceList.sections(Self.active(state)), workspaces: state.workspaces) { self.hostName($0) }
     }
 
     /// True for a workspace of the group "Archived": archived, or being
@@ -184,6 +196,23 @@ public final class WorkController {
     }
 
     private func renderBar() {
+        // A workspace in `MOVING` has the bar of its move (card A806).
+        if let selected, let model = moveBar(selected) {
+            bar = nil
+            if let moveBarView {
+                if moveBarView.model != model { moveBarView.model = model }
+            } else {
+                let view = MoveBarView(model: model)
+                view.onAction = { [weak self] button in
+                    guard let self, let selected = self.selected else { return }
+                    self.moveBarAction(button, selected)
+                }
+                moveBarView = view
+            }
+            shell.setBar(moveBarView, height: WorkspaceBarView.height)
+            return
+        }
+        moveBarView = nil
         guard let selected, let model = WorkspaceBarModel.make(selected.workspace) ?? WorkspaceBarModel.archiving(selected.workspace) else {
             bar = nil
             shell.setBar(nil)
