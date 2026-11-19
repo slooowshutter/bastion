@@ -478,20 +478,43 @@ public enum WorkspaceMoveRows {
     /// else "On another host"; for `MOVING`, "Moving"; `nil` for any other
     /// state.
     public static func detail(_ workspace: PWWorkspace, hostName: (String) -> String?) -> String? {
-        notBuilt("A805")
+        switch workspace.state {
+        case .moved:
+            if let name = hostName(workspace.movedToHostID) { return "On \(name)" }
+            return "On another host"
+        case .moving: return "Moving"
+        default: return nil
+        }
     }
 
     /// True for a workspace in `MOVING` or `MOVED`: no chat, no terminal, no
     /// file change from the app (7.12). It is dim in the rail (the color of
     /// `other`).
     public static func isReadOnly(_ workspace: PWWorkspace) -> Bool {
-        notBuilt("A805")
+        workspace.state == .moving || workspace.state == .moved
     }
 
     /// `sections` with the line of each row of a workspace in `MOVING` or
     /// `MOVED` (`detail`). Nothing else changes.
     public static func apply(_ sections: [OrganizationSection], workspaces: [PWWorkspace], hostName: (String) -> String?) -> [OrganizationSection] {
-        notBuilt("A805")
+        var lines: [String: String] = [:]
+        for workspace in workspaces {
+            if let line = detail(workspace, hostName: hostName) { lines[workspace.workspaceID] = line }
+        }
+        guard !lines.isEmpty else { return sections }
+        return sections.map { section in
+            var section = section
+            section.projects = section.projects.map { project in
+                var project = project
+                project.rows = project.rows.map { row in
+                    var row = row
+                    if let line = lines[row.id] { row.detail = line }
+                    return row
+                }
+                return project
+            }
+            return section
+        }
     }
 
     /// The menu of a `MOVED` row: "Show on <name>" (`.showOn`, on when the
@@ -499,7 +522,12 @@ public enum WorkspaceMoveRows {
     /// on another host" and off when it is not known), and "Remove the old
     /// copy…" (`.removeOldCopy`, always on).
     public static func movedItems(_ workspace: PWWorkspace, hostName: String?, connected: Bool) -> [MovedRowItem] {
-        notBuilt("A805")
+        [
+            MovedRowItem(
+                kind: .showOn, title: hostName.map { "Show on \($0)" } ?? "Show on another host",
+                isOn: hostName != nil && connected),
+            MovedRowItem(kind: .removeOldCopy, title: "Remove the old copy…", isOn: true),
+        ]
     }
 }
 
