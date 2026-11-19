@@ -3,6 +3,5 @@
 # unless the card is named: scripts/gate.sh E1
 # The lead removes a line in the commit that merges the card.
 # Part 8 (S8b): the cards of CONTRACTS-8.md 15.2 whose tests S8b wrote.
-E803a
 E803b
 A802
