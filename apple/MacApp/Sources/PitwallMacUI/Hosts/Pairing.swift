@@ -84,17 +84,23 @@ extension Pairing {
     ///   device ID and token.
     /// - `credential.url` must be "ws://<host>:<port>/v1/socket", else
     ///   `PairingError.badURL` and nothing is written.
+    /// - With `expectedAddress` (the address of the probe), a URL whose host
+    ///   differs is `PairingError.badURL` and nothing is written.
     /// - The token goes into `tokens` first, then the record into the file:
     ///   a record with no token only shows "pair it again", a token with no
     ///   record is never read.
     ///
     /// The token is never logged and never written anywhere else.
     @discardableResult
-    public static func addMachine(_ credential: MachineCredential, hostsFile: URL, tokens: any TokenStore) throws -> HostRecord {
+    public static func addMachine(
+        _ credential: MachineCredential, expectedAddress: String? = nil, hostsFile: URL, tokens: any TokenStore
+    ) throws -> HostRecord {
         let url = credential.url
         guard url.scheme == "ws", let address = url.host, url.port != nil, url.path == Limits.socketPath else {
             throw PairingError.badURL(url.absoluteString)
         }
+        // The credential comes from the machine: it names the address that the probe saw, or nothing changes.
+        if let expectedAddress, address != expectedAddress { throw PairingError.badURL(url.absoluteString) }
         guard PitwallID.isValid(credential.deviceID), !credential.token.isEmpty else { throw PairingError.badPair }
 
         let file = HostRecordFile(url: hostsFile)

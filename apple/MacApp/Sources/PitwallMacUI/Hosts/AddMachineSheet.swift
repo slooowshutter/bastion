@@ -1,5 +1,6 @@
 import AppKit
 import PitwallKit
+import os
 
 // Card A802. The sheet "Add a machine…" of the host menu (CONTRACTS-8.md
 // 5.5): one field "SSH name", "Check" (the probe), the list of checks with
@@ -111,7 +112,7 @@ public struct AddMachineModel: Equatable, Sendable {
     /// "Check" is on: an SSH name that is not empty after trimming spaces,
     /// and no run of the tool (`checking`, `installing`).
     public var canCheck: Bool {
-        !trimmedName.isEmpty && phase != .checking && phase != .installing
+        !trimmedName.isEmpty && nameProblem.isEmpty && phase != .checking && phase != .installing
     }
 
     /// "Install" is on only after a probe whose `end` is `ready`, while
@@ -125,6 +126,39 @@ public struct AddMachineModel: Equatable, Sendable {
 
     /// The SSH name as the tool gets it.
     var trimmedName: String { sshName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The longest SSH name (CONTRACTS-8.md 4.1 rule 1, `SSH_NAME_MAX`).
+    private static let sshNameMax = 253
+
+    /// The rule of the tool for a name (4.1 rule 1), applied before "Check":
+    /// 1 to 253 characters of `[A-Za-z0-9._@-]`, not starting with `-`. The
+    /// text is the tool's own. Empty: the name is fine, or there is none yet.
+    public var nameProblem: String {
+        let name = trimmedName
+        if name.isEmpty { return "" }
+        let allowed = name.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._@-".unicodeScalars.contains(scalar))
+        }
+        if !allowed || name.hasPrefix("-") || name.count > Self.sshNameMax { return "pitwall: not an SSH name" }
+        return ""
+    }
+
+    /// The failing checks that the install needs, for the line above the
+    /// list. When `ssh` failed, the others were not checked: it is the one.
+    public var needsYou: [String] {
+        if let ssh = checks.first(where: { $0.name == "ssh" }), !ssh.ok { return ["ssh"] }
+        return checks.filter { !$0.ok && $0.required }.map(\.name)
+    }
+
+    /// "1 check needs you" or "<n> checks need you", with the names when
+    /// there are four or fewer. Empty when no required check fails, and
+    /// once an install began.
+    public var checkSummary: String {
+        let names = needsYou
+        guard !names.isEmpty, steps.isEmpty else { return "" }
+        let head = names.count == 1 ? "1 check needs you" : "\(names.count) checks need you"
+        return names.count <= 4 ? "\(head): \(names.joined(separator: ", "))" : head
+    }
 
     /// The command of "Install": `install --update` with no device name
     /// for a machine that has a record (`existing`), else `install
@@ -156,6 +190,8 @@ public enum AddMachineAction: Equatable, Sendable {
 }
 
 public enum AddMachineID {
+    public static let intro = "addMachine.intro"
+    public static let summary = "addMachine.summary"
     public static let heading = "addMachine.heading"
     public static let name = "addMachine.name"
     public static let check = "addMachine.check"
@@ -199,6 +235,8 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
     public var onAction: ((AddMachineAction) -> Void)?
 
     private let headingField = shellLabel("Add a machine", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
+    private let introField = AddMachineSheet.wrapping(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.body)
+    private let summaryField = AddMachineSheet.wrapping(font: Theme.Font.ui(Theme.Sheet.textSize, .semibold), color: Theme.Color.amber)
     private let nameLabel = shellLabel("SSH name", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
     private let fieldBox = FlippedView()
     private let nameField = NSTextField()
@@ -216,7 +254,11 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
     private var rowViews: [AddMachineListRow] = []
     private var separators: [NSView] = []
     private var shownList: [AddMachineListRow.Content] = []
-    private var listWidth: CGFloat = 0
+    private var contentBottom: CGFloat = 0
+
+    /// What the sheet is for, under the heading.
+    public static let intro =
+        "Pitwall installs its engine on a Mac or Linux machine that you reach with ssh <name> and a key, on your tailnet as your own user. Check changes nothing there."
 
     public init(model: AddMachineModel) {
         self.model = model
@@ -259,6 +301,12 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         nameField.cell?.isScrollable = true
         nameField.cell?.usesSingleLineMode = true
         nameField.delegate = self
+        nameField.placeholderAttributedString = NSAttributedString(
+            string: "build-box", attributes: [.font: Theme.Font.ui(Theme.Sheet.textSize), .foregroundColor: Theme.Color.mute])
+        nameField.setAccessibilityLabel("SSH name")
+        introField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.intro)
+        introField.stringValue = AddMachineSheet.intro
+        summaryField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.summary)
         fieldBox.addSubview(nameField)
 
         checkButton.identifier = NSUserInterfaceItemIdentifier(AddMachineID.check)
@@ -286,7 +334,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         listScroll.documentView = listDocument
         listBox.addSubview(listScroll)
 
-        for view in [headingField, nameLabel, fieldBox, checkButton, foundField, listBox, problemField, hintField, terminalButton, installButton, closeButton] {
+        for view in [headingField, introField, summaryField, nameLabel, fieldBox, checkButton, foundField, listBox, problemField, hintField, terminalButton, installButton, closeButton] {
             addSubview(view)
         }
     }
@@ -304,8 +352,12 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         installButton.show(title: model.phase == .installing ? "Installing…" : "Install", style: .main, enabled: model.canInstall)
         closeButton.show(title: "Close", style: installed ? .main : .normal, enabled: true)
 
-        foundField.stringValue = foundText()
+        let nameProblem = model.nameProblem
+        foundField.stringValue = nameProblem.isEmpty ? foundText() : nameProblem
+        foundField.textColor = nameProblem.isEmpty ? Theme.Color.mute : Theme.Color.del
         foundField.isHidden = foundField.stringValue.isEmpty
+        summaryField.stringValue = model.checkSummary
+        summaryField.isHidden = model.checkSummary.isEmpty
 
         problemField.stringValue = model.error
         problemField.isHidden = model.error.isEmpty
@@ -328,12 +380,16 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
     private func foundText() -> String {
         guard let end = model.end else { return "" }
         let system = [end.os, end.arch].filter { !$0.isEmpty }.joined(separator: " ")
-        return [end.hostName, system, end.address].filter { !$0.isEmpty }.joined(separator: " · ")
+        var parts = [end.hostName, system, end.address].filter { !$0.isEmpty }
+        if let existing = model.existing { parts.append("already in Pitwall as \(existing.name)") }
+        return parts.joined(separator: " · ")
     }
 
     private func listContent() -> [AddMachineListRow.Content] {
         if !model.steps.isEmpty { return model.steps.map { .step($0) } }
-        return model.rows.map { .check($0) }
+        // SSH failed: the other rows were not checked, not failed.
+        let sshFailed = model.checks.contains { $0.name == "ssh" && !$0.ok }
+        return model.rows.map { .check($0, skipped: sshFailed && $0.id != "ssh" && !$0.ok) }
     }
 
     private func rebuildRows() {
@@ -365,9 +421,14 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         headingField.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.titleHeight)
         y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
 
+        let introHeight = AddMachineSheet.height(of: introField, width: content)
+        introField.frame = NSRect(x: pad, y: y, width: content, height: introHeight)
+        y += introHeight + gap
+
         nameLabel.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.labelHeight)
         y += Theme.Sheet.labelHeight + Theme.Sheet.labelGap
-        let checkWidth = AddMachineButton.width(of: checkButton.title)
+        // One width for both titles, so the field does not move.
+        let checkWidth = max(AddMachineButton.width(of: "Check"), AddMachineButton.width(of: "Checking…"))
         checkButton.frame = NSRect(x: pad + content - checkWidth, y: y, width: checkWidth, height: Theme.Sheet.buttonHeight)
         fieldBox.frame = NSRect(x: pad, y: y, width: max(0, content - checkWidth - Theme.Sheet.buttonGap), height: Theme.Sheet.fieldHeight)
         let fieldHeight = fittedSize(nameField).height
@@ -382,6 +443,14 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
             y += Theme.Sheet.labelHeight
         } else {
             foundField.frame = .zero
+        }
+        if !summaryField.isHidden {
+            y += Theme.Sheet.labelGap * 2
+            let height = AddMachineSheet.height(of: summaryField, width: content)
+            summaryField.frame = NSRect(x: pad, y: y, width: content, height: height)
+            y += height
+        } else {
+            summaryField.frame = .zero
         }
         y += gap
 
@@ -431,11 +500,33 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
             terminalButton.frame = .zero
         }
 
-        let installWidth = AddMachineButton.width(of: installButton.title)
+        contentBottom = max(
+            listBox.isHidden ? y : listBox.frame.maxY, problemHeight > 0 ? problemField.frame.maxY : 0,
+            hintHeight > 0 ? terminalButton.frame.maxY : 0)
+
+        // The main button at the right edge, "Close" to its left; alone, "Close" is the main one.
+        let installWidth = max(AddMachineButton.width(of: "Install"), AddMachineButton.width(of: "Installing…"))
         let closeWidth = AddMachineButton.width(of: closeButton.title)
-        closeButton.frame = NSRect(x: bounds.width - pad - closeWidth, y: buttonsY, width: closeWidth, height: Theme.Sheet.buttonHeight)
-        let installRight = installButton.isHidden ? closeButton.frame.minX : closeButton.frame.minX - Theme.Sheet.buttonGap
-        installButton.frame = NSRect(x: installRight - installWidth, y: buttonsY, width: installWidth, height: Theme.Sheet.buttonHeight)
+        if installButton.isHidden {
+            closeButton.frame = NSRect(x: bounds.width - pad - closeWidth, y: buttonsY, width: closeWidth, height: Theme.Sheet.buttonHeight)
+            installButton.frame = .zero
+        } else {
+            installButton.frame = NSRect(x: bounds.width - pad - installWidth, y: buttonsY, width: installWidth, height: Theme.Sheet.buttonHeight)
+            closeButton.frame = NSRect(
+                x: installButton.frame.minX - Theme.Sheet.buttonGap - closeWidth, y: buttonsY, width: closeWidth, height: Theme.Sheet.buttonHeight)
+        }
+    }
+
+    /// The height that the sheet needs for what it shows now, at most
+    /// `size.height`: a sheet at the start is short, a long list fills it.
+    public func fittingHeight() -> CGFloat {
+        let saved = frame
+        frame = NSRect(origin: saved.origin, size: AddMachineSheet.size)
+        layout()
+        let fitting = min(AddMachineSheet.size.height, contentBottom + Theme.Sheet.gap + Theme.Sheet.buttonHeight + Theme.Sheet.padding)
+        frame = saved
+        needsLayout = true
+        return fitting
     }
 
     // MARK: The field
@@ -487,7 +578,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
 @MainActor
 private final class AddMachineListRow: FlippedView {
     enum Content: Equatable {
-        case check(AddMachineRow)
+        case check(AddMachineRow, skipped: Bool)
         case step(MachineStep)
     }
 
@@ -520,12 +611,12 @@ private final class AddMachineListRow: FlippedView {
         let commandID: String
         let ok: Bool
         switch content {
-        case .check(let row):
+        case .check(let row, let skipped):
             name = row.id
             text = row.text
             command = row.command
             ok = row.ok
-            state = row.ok ? .ok : (row.required ? .fail : .warn)
+            state = skipped ? .skipped : (row.ok ? .ok : (row.required ? .fail : .warn))
             identifier = AddMachineID.row(row.id)
             copyID = AddMachineID.copy(row.id)
             commandID = AddMachineID.command(row.id)
@@ -549,8 +640,9 @@ private final class AddMachineListRow: FlippedView {
         self.identifier = NSUserInterfaceItemIdentifier(identifier)
 
         let config = NSImage.SymbolConfiguration(pointSize: Metric.iconSize - 2, weight: .medium)
-        icon.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        icon.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.words)?.withSymbolConfiguration(config)
         icon.contentTintColor = state.color
+        icon.setAccessibilityLabel("\(name): \(state.words)")
         icon.imageScaling = .scaleProportionallyDown
         nameField.lineBreakMode = .byTruncatingTail
         commandField.identifier = NSUserInterfaceItemIdentifier(commandID)
@@ -563,6 +655,7 @@ private final class AddMachineListRow: FlippedView {
         if let copyButton {
             copyButton.identifier = NSUserInterfaceItemIdentifier(copyID)
             copyButton.small = true
+            copyButton.setAccessibilityLabel("Copy the command of \(name)")
             copyButton.show(title: "Copy", style: .normal, enabled: true)
             let value = command
             copyButton.onPress = { copy(value) }
@@ -576,7 +669,7 @@ private final class AddMachineListRow: FlippedView {
     }
 
     private enum IconState {
-        case ok, fail, warn, run
+        case ok, fail, warn, run, skipped
 
         var symbol: String {
             switch self {
@@ -584,6 +677,17 @@ private final class AddMachineListRow: FlippedView {
             case .fail: "xmark.circle.fill"
             case .warn: "exclamationmark.triangle.fill"
             case .run: "circle.dotted"
+            case .skipped: "minus.circle"
+            }
+        }
+
+        var words: String {
+            switch self {
+            case .ok: "Passed"
+            case .fail: "Failed"
+            case .warn: "Optional, not found"
+            case .run: "Running"
+            case .skipped: "Not checked"
             }
         }
 
@@ -593,6 +697,7 @@ private final class AddMachineListRow: FlippedView {
             case .fail: Theme.Color.del
             case .warn: Theme.Color.amber
             case .run: Theme.Color.blue
+            case .skipped: Theme.Color.mute
             }
         }
     }
@@ -645,8 +750,8 @@ private final class AddMachineListRow: FlippedView {
         }
         if let copyButton {
             let h = Theme.Sheet.agentRowButtonHeight
-            copyButton.frame = NSRect(
-                x: bounds.width - padX - Metric.copyWidth, y: pad + (line - h) / 2, width: Metric.copyWidth, height: h)
+            let centre = command.isEmpty ? pad + line / 2 : commandBox.frame.midY
+            copyButton.frame = NSRect(x: bounds.width - padX - Metric.copyWidth, y: centre - h / 2, width: Metric.copyWidth, height: h)
         }
     }
 
@@ -743,6 +848,8 @@ public final class AddMachineController {
     /// general pasteboard.
     public var copy: @MainActor (String) -> Void = { AddMachineController.copyToPasteboard($0) }
 
+    private static let log = Logger(subsystem: "pitwall", category: "add-machine")
+
     private let hostsFile: URL
     private let tokens: any TokenStore
     private let deviceName: String
@@ -798,21 +905,34 @@ public final class AddMachineController {
         model.error = ""
         changed()
 
-        if let failure = await probe(.probe(sshName: name, update: false)) { return fail(failure) }
+        var last = (failure: String?.none, status: Int32?.none)
+        let first = await probe(.probe(sshName: name, update: false))
+        if let failure = first.failure { return fail(failure) }
+        last = first
         if let address = model.end?.address {
             let records: [HostRecord]
             do {
                 records = try HostRecordFile(url: hostsFile).load()
             } catch {
-                return fail("The list of hosts could not be read: \(error).")
+                Self.log.error("the host list could not be read: \(String(describing: error), privacy: .public)")
+                // No Install on a guess: the machine may have a record.
+                model.end = nil
+                return fail("The list of hosts could not be read.")
             }
             if let known = Pairing.machineRecord(address: address, in: records) {
                 model.existing = known
                 model.checks = []
                 model.end = nil
                 changed()
-                if let failure = await probe(.probe(sshName: name, update: true)) { return fail(failure) }
+                let again = await probe(.probe(sshName: name, update: true))
+                if let failure = again.failure { return fail(failure) }
+                last = again
             }
+        }
+        // A probe with no `end` line did not run: a bad name for the tool, or a crash.
+        if model.end == nil, model.checks.isEmpty {
+            let status = last.status.map { " (status \($0))" } ?? ""
+            return fail("\(name) gave no answer to the check\(status).")
         }
         model.phase = .checked
         changed()
@@ -836,24 +956,37 @@ public final class AddMachineController {
         model.error = ""
         changed()
 
+        // The credential comes from the machine: it is only good for the
+        // address that the probe saw (and, for an update, its record's).
+        let address = model.end?.address ?? ""
         var made: HostRecord?
         var failure: String?
         do {
             for try await line in run(command) {
                 model.apply(line)
                 // An update keeps its record and its token as they are.
-                if case .credential(let credential) = line, !update {
-                    made = try Pairing.addMachine(credential, hostsFile: hostsFile, tokens: tokens)
+                if case .credential(let credential) = line {
+                    var known = address
+                    if let existing = model.existing, case .webSocket(let url) = existing.endpoint { known = url.host ?? "" }
+                    guard !address.isEmpty, credential.url.host == address, known == address else {
+                        Self.log.error("a credential named another address than the probe")
+                        failure = "The machine gave a credential for another address. Nothing was changed."
+                        break
+                    }
+                    if !update {
+                        made = try Pairing.addMachine(credential, expectedAddress: address, hostsFile: hostsFile, tokens: tokens)
+                    }
                 }
                 changed()
             }
         } catch let error as MachineToolError {
             failure = describe(error, step: model.steps.last { $0.state == .fail })
         } catch {
-            failure = "The install stopped: \(error)."
+            Self.log.error("the install stopped: \(String(describing: error), privacy: .public)")
+            failure = "The machine was installed, but Pitwall could not save its record. Install again to retry."
         }
         if failure == nil, let step = model.steps.first(where: { $0.state == .fail }) {
-            failure = "The install stopped at the step \(step.name)."
+            failure = "The install stopped at the step “\(step.name)”."
         }
         let record = update ? model.existing : made
         if failure == nil, record == nil { failure = "The tool gave no record of the machine." }
@@ -890,27 +1023,29 @@ public final class AddMachineController {
 
     /// Runs one probe into the model. Returns why the tool failed, or `nil`:
     /// a status that is not 0 is a probe that is not ready.
-    private func probe(_ command: MachineCommand) async -> String? {
+    private func probe(_ command: MachineCommand) async -> (failure: String?, status: Int32?) {
         do {
             for try await line in run(command) {
                 model.apply(line)
                 changed()
             }
         } catch let error as MachineToolError {
-            if case .exited = error { return nil }
-            return describe(error, step: nil)
+            if case .exited(let status) = error { return (nil, status) }
+            return (describe(error, step: nil), nil)
         } catch {
-            return "The check stopped: \(error)."
+            Self.log.error("the check stopped: \(String(describing: error), privacy: .public)")
+            return ("The check could not finish.", nil)
         }
-        return nil
+        return (nil, nil)
     }
 
     private func describe(_ error: MachineToolError, step: MachineStep?) -> String {
         switch error {
         case .cannotStart(let cause):
-            return "The tool did not start: \(cause)"
+            Self.log.error("the tool did not start: \(cause, privacy: .public)")
+            return "Pitwall could not start its install tool. Install the app again."
         case .exited(let status):
-            if let step { return "The install stopped at the step \(step.name)." }
+            if let step { return "The install stopped at the step “\(step.name)”." }
             return "The install ended with status \(status)."
         }
     }

@@ -105,7 +105,7 @@ private let probeCommand = MachineCommand.probe(sshName: "build-box", update: fa
     controller.setName("build-box")
     await controller.check()
     #expect(controller.model.phase == .failed)
-    #expect(controller.model.error.contains("no such file"), "the cause is kept")
+    #expect(controller.model.error == "Pitwall could not start its install tool. Install the app again.", "a fixed sentence, the cause goes to the log")
     #expect(!controller.model.canInstall && controller.model.canCheck, "the owner can try again")
 }
 
@@ -119,7 +119,7 @@ private let probeCommand = MachineCommand.probe(sshName: "build-box", update: fa
     controller.setName("build-box")
     await controller.check()
     await controller.install()
-    #expect(controller.model.phase == .failed && controller.model.error.contains("denied"))
+    #expect(controller.model.phase == .failed && controller.model.error.contains("could not start"))
     #expect(controller.model.canInstall, "a second install goes on (5.1)")
 }
 
@@ -181,8 +181,22 @@ private let probeCommand = MachineCommand.probe(sshName: "build-box", update: fa
     }
     #expect(colors == Pairing.colors, "the next free color, in order")
     let fifth = try Pairing.addMachine(try credential(address: "100.64.0.99", name: "m4"), hostsFile: hosts, tokens: tokens)
-    #expect(Pairing.colors.contains(fifth.colorHex), "every color taken: one of the list, as addHost picks")
+    #expect(fifth.colorHex == Pairing.colors[0], "every color taken: the list again from its first, as addHost picks")
     #expect(try HostRecordFile(url: hosts).load().count == Pairing.colors.count + 1)
+
+    // A color that was freed in the middle is the next one.
+    let folder2 = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder2) }
+    let hosts2 = folder2.appendingPathComponent("hosts.json")
+    let tokens2 = FileTokenStore(url: folder2.appendingPathComponent("tokens.json"))
+    for index in [0, 2] {
+        let url = try #require(URL(string: "ws://100.64.0.\(50 + index):7433/v1/socket"))
+        var records = try HostRecordFile(url: hosts2).load()
+        records.append(HostRecord(id: PitwallID.make(), name: "k\(index)", shortName: "k", colorHex: Pairing.colors[index], endpoint: .webSocket(url: url), deviceID: extraDevice))
+        try HostRecordFile(url: hosts2).save(records)
+    }
+    let middle = try Pairing.addMachine(try credential(address: "100.64.0.60", name: "mid"), hostsFile: hosts2, tokens: tokens2)
+    #expect(middle.colorHex == Pairing.colors[1])
 }
 
 @Test func a802_aKnownAddressKeepsItsRecord() throws {
@@ -281,10 +295,11 @@ private func textField(in root: NSView, showing text: String) -> NSTextField? {
 
 @MainActor private func picture(_ model: AddMachineModel, _ name: String) throws {
     let sheet = AddMachineSheet(model: model)
-    let window = host(sheet, size: AddMachineSheet.size)
+    let size = NSSize(width: AddMachineSheet.size.width, height: sheet.fittingHeight())
+    let window = host(sheet, size: size)
     defer { window.close() }
     sheet.layoutSubtreeIfNeeded()
-    let png = try shoot(sheet, size: AddMachineSheet.size, as: name)
+    let png = try shoot(sheet, size: size, as: name)
     #expect(png.count > 1000)
     #expect(cutLabels(sheet).isEmpty, "\(name): a cut label: \(cutLabels(sheet))")
     let shown = shownText(sheet)
@@ -387,7 +402,7 @@ private let allChecksOK: [MachineLine] = [
             "install", .fail, text: "A chat of build-box still runs a turn. Install again with --now to stop it.",
             command: "pitwall machine install build-box --now"),
     ] { model.apply(line) }
-    model.error = "The install stopped at the step install."
+    model.error = "The install stopped at the step “install”."
     try picture(model, "a802-failed-step.png")
 }
 
@@ -395,7 +410,7 @@ private let allChecksOK: [MachineLine] = [
     var model = AddMachineModel()
     model.sshName = "build-box"
     model.phase = .failed
-    model.error = "The tool did not start: the file pitwall is not there."
+    model.error = "Pitwall could not start its install tool. Install the app again."
     try picture(model, "a802-failed-start.png")
 }
 
@@ -415,4 +430,141 @@ private let allChecksOK: [MachineLine] = [
     let url = try #require(URL(string: "ws://100.64.0.7:7433/v1/socket"))
     model.existing = HostRecord(id: PitwallID.make(), name: "build-box", shortName: "build-bo", colorHex: "#f59e0b", endpoint: .webSocket(url: url), deviceID: extraDevice)
     try picture(model, "a802-update-ready.png")
+}
+
+// MARK: The checks of the lead (19 Nov)
+
+@MainActor @Test func a802_aHostileCredentialChangesNothing() async throws {
+    let folder = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let hosts = folder.appendingPathComponent("hosts.json")
+    let tokens = FileTokenStore(url: folder.appendingPathComponent("tokens.json"))
+    let tool = Tool()
+    let install = MachineCommand.install(sshName: "build-box", update: false, deviceName: "Marc's MacBook")
+    tool.answers[probeCommand] = ([end(ready: true)], nil)
+    // The machine names the address of another host.
+    tool.answers[install] = ([step("credential", .ok), .credential(try credential(address: "100.64.0.99"))], nil)
+    let controller = AddMachineController(hostsFile: hosts, tokens: tokens, deviceName: "Marc's MacBook", run: tool.run)
+    var added: [HostRecord] = []
+    controller.added = { added.append($0) }
+    controller.setName("build-box")
+    await controller.check()
+    await controller.install()
+    #expect(controller.model.phase == .failed && !controller.model.error.isEmpty)
+    let written = try HostRecordFile(url: hosts).load()
+    #expect(written.isEmpty && added.isEmpty && controller.model.record == nil)
+
+    // The function alone: a record of the probed address stays as it is.
+    let url = try #require(URL(string: "ws://100.64.0.7:7433/v1/socket"))
+    let known = HostRecord(id: PitwallID.make(), name: "Known", shortName: "Known", colorHex: "#f59e0b", endpoint: .webSocket(url: url), deviceID: extraDevice)
+    try HostRecordFile(url: hosts).save([known])
+    try tokens.setToken("old", forHost: known.id)
+    #expect(throws: Pairing.PairingError.self) {
+        try Pairing.addMachine(try credential(address: "100.64.0.99"), expectedAddress: "100.64.0.7", hostsFile: hosts, tokens: tokens)
+    }
+    let kept = try HostRecordFile(url: hosts).load()
+    let keptToken = try tokens.token(forHost: known.id)
+    #expect(kept == [known] && keptToken == "old")
+
+    // An update whose machine hands over a credential of another address.
+    tool.answers[probeCommand] = ([end(ready: true)], nil)
+    try HostRecordFile(url: hosts).save([known])
+    let update = MachineCommand.install(sshName: "build-box", update: true, deviceName: nil)
+    tool.answers[update] = ([.credential(try credential(address: "100.64.0.99"))], nil)
+    let second = AddMachineController(hostsFile: hosts, tokens: tokens, deviceName: "Marc's MacBook", run: tool.run)
+    second.setName("build-box")
+    await second.check()
+    await second.install()
+    let after = try tokens.token(forHost: known.id)
+    #expect(second.model.phase == .failed && after == "old")
+}
+
+@MainActor @Test func a802_aBadNameIsRefusedBeforeCheck() throws {
+    var model = AddMachineModel()
+    for bad in ["my host", "user@host:22", "-oProxyCommand=x", "a/b", "héllo", String(repeating: "a", count: 254)] {
+        model.sshName = bad
+        #expect(!model.canCheck && model.nameProblem == "pitwall: not an SSH name", "\(bad)")
+    }
+    for good in ["build-box", "user@build-box", "host.example_1", String(repeating: "a", count: 253)] {
+        model.sshName = good
+        #expect(model.canCheck && model.nameProblem.isEmpty, "\(good)")
+    }
+    model.sshName = "my host"
+    let sheet = AddMachineSheet(model: model)
+    let window = host(sheet, size: AddMachineSheet.size)
+    defer { window.close() }
+    #expect(!isOn(sheet, AddMachineID.check))
+    #expect(shownText(sheet).contains("pitwall: not an SSH name"))
+}
+
+@MainActor @Test func a802_aProbeWithNoLinesIsNotABlankSheet() async throws {
+    let folder = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let tool = Tool()
+    tool.answers[probeCommand] = ([], MachineToolError.exited(status: 2))
+    let controller = controller(tool, folder: folder)
+    controller.setName("build-box")
+    await controller.check()
+    #expect(controller.model.phase == .failed && controller.model.error.contains("status 2") && !controller.model.canInstall)
+}
+
+@MainActor @Test func a802_aFailedReadOfTheHostsTurnsInstallOff() async throws {
+    let folder = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try "not json".write(to: folder.appendingPathComponent("hosts.json"), atomically: true, encoding: .utf8)
+    let tool = Tool()
+    tool.answers[probeCommand] = ([check("ssh", ok: true), end(ready: true)], nil)
+    let controller = controller(tool, folder: folder)
+    controller.setName("build-box")
+    await controller.check()
+    #expect(controller.model.phase == .failed && !controller.model.canInstall)
+}
+
+@MainActor @Test func a802_theSummaryAndTheIcons() throws {
+    var model = AddMachineModel()
+    model.phase = .checked
+    model.apply(check("ssh", ok: true, value: "ok"))
+    #expect(model.checkSummary.isEmpty)
+    model.apply(check("root", ok: false, text: "x"))
+    model.apply(check("gh", ok: false, text: "y"))
+    model.apply(check("codex", ok: false, required: false, text: "z"))
+    #expect(model.checkSummary == "2 checks need you: root, gh")
+    var one = AddMachineModel()
+    one.apply(check("gh", ok: false, text: "y"))
+    #expect(one.checkSummary == "1 check needs you: gh")
+    let sheet = AddMachineSheet(model: model)
+    let window = host(sheet, size: AddMachineSheet.size)
+    defer { window.close() }
+    #expect(text(sheet, AddMachineID.summary) == "2 checks need you: root, gh" && isShown(sheet, AddMachineID.summary))
+    func icon(_ id: String) -> NSImageView? { find(sheet, id)?.subviews.compactMap { $0 as? NSImageView }.first }
+    #expect(icon(AddMachineID.row("ssh"))?.accessibilityLabel() == "ssh: Passed")
+    #expect(icon(AddMachineID.row("root"))?.accessibilityLabel() == "root: Failed")
+    #expect(icon(AddMachineID.row("codex"))?.accessibilityLabel() == "codex: Optional, not found")
+}
+
+@MainActor @Test func a802_theMainButtonIsAtTheRight() throws {
+    var model = probed(allChecksOK, ready: true)
+    model.sshName = "build-box"
+    let sheet = AddMachineSheet(model: model)
+    let window = host(sheet, size: AddMachineSheet.size)
+    defer { window.close() }
+    let install = try #require(find(sheet, AddMachineID.install))
+    let close = try #require(find(sheet, AddMachineID.close))
+    #expect(install.frame.maxX == sheet.bounds.width - Theme.Sheet.padding && close.frame.maxX < install.frame.minX)
+    #expect(sheet.fittingHeight() <= AddMachineSheet.size.height)
+    #expect(AddMachineSheet(model: AddMachineModel()).fittingHeight() < AddMachineSheet.size.height - 150, "a start is short")
+}
+
+@MainActor @Test func a802_theTokenIsInNoPicture() async throws {
+    let folder = try extraFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let tool = Tool()
+    tool.answers[probeCommand] = ([end(ready: true)], nil)
+    tool.answers[.install(sshName: "build-box", update: false, deviceName: "Marc's MacBook")] = ([step("credential", .ok), .credential(try credential())], nil)
+    let controller = controller(tool, folder: folder)
+    controller.setName("build-box")
+    await controller.check()
+    await controller.install()
+    #expect(controller.model.phase == .installed)
+    try picture(controller.model, "a802-installed-real.png")
 }
