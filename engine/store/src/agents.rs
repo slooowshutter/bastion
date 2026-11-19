@@ -160,6 +160,23 @@ fn is_variable_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The agent ID rule (3.1 rule 1): 1 to `AGENT_ID_MAX` characters of `a` to
+/// `z`, `0` to `9` and `-`, the first a letter.
+pub fn agent_id_ok(id: &str) -> bool {
+    (1..=AGENT_ID_MAX).contains(&id.chars().count())
+        && id
+            .chars()
+            .enumerate()
+            .all(|(at, c)| c.is_ascii_lowercase() || (at > 0 && (c.is_ascii_digit() || c == '-')))
+}
+
+/// The provider rule (17.1): 1 to `AGENT_ID_MAX` characters of letters,
+/// digits, `_`, `-` and `.`.
+pub fn provider_ok(provider: &str) -> bool {
+    (1..=AGENT_ID_MAX).contains(&provider.chars().count())
+        && provider.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 /// Every check of an entry that a client sent (3.1 and 17.1). `Ok` when the
 /// entry may be stored. `built_in` is not looked at: the engine sets it.
 ///
@@ -203,13 +220,7 @@ fn is_variable_name(name: &str) -> bool {
 /// Exactly a limit is allowed, for every limit of this list.
 pub fn check_entry(agent: &pb::Agent) -> Result<()> {
     // 1. agent_id
-    let id_len = agent.agent_id.chars().count();
-    let id_ok = (1..=AGENT_ID_MAX).contains(&id_len)
-        && agent.agent_id.chars().enumerate().all(|(at, c)| match (at, c) {
-            (0, c) => c.is_ascii_lowercase(),
-            (_, c) => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-',
-        });
-    if !id_ok {
+    if !agent_id_ok(&agent.agent_id) {
         return Err(StoreError::Invalid(
             "the agent_id must have 1 to AGENT_ID_MAX characters of a-z, 0-9 and -, the first a letter".into(),
         ));
@@ -307,13 +318,7 @@ pub fn check_entry(agent: &pb::Agent) -> Result<()> {
                 "a model provider is only for the kind CODEX, or ACP with the flavor opencode".into(),
             ));
         }
-        let provider_len = provider.provider.chars().count();
-        let provider_ok = (1..=AGENT_ID_MAX).contains(&provider_len)
-            && provider
-                .provider
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        if !provider_ok {
+        if !provider_ok(&provider.provider) {
             return Err(StoreError::Invalid(
                 "the provider is 1 to AGENT_ID_MAX characters of letters, digits, _ - and .".into(),
             ));

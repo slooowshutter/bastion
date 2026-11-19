@@ -733,6 +733,9 @@ The Rust names go into `engine/core/src/limits.rs` (shared change S8). "Client" 
 | `MOVE_PACK_PATH_MAX_BYTES` | 4,096 | A path, or a link target, in a pack | `e805_path_at_limit` |
 | `MOVE_MANIFEST_MAX_BYTES` | 65,536 | One encoded `MoveManifest` | `e808a_manifest_at_limit` |
 | `MOVE_ROWS_MAX_BYTES` | 67,108,864 | `rows.json`, read whole by the target | `e807b_rows_at_limit` |
+| `MOVE_ORIGIN_MAX_BYTES` | 2,048 | `origin_url` of a manifest (7.7 step 2) | `e808a_origin_at_its_limit` |
+| `NAME_MAX_CHARS` | 64 characters | A project, organization, account or GitHub login name (`check_name`, CONTRACTS-2.md 3.1; client too) | `e808a_account_that_check_name_refuses` |
+| `LABEL_SUFFIX_MAX` | 16 characters | The test label suffix of `pitwall machine` (4.1 rule 7) | none: the existing tests of the option do not reach 16 |
 | `SSH_NAME_MAX` | 253 characters | An SSH name | `e801a_ssh_name_at_limit` |
 | `MACHINE_CONNECT_TIMEOUT` | 15 seconds | `ConnectTimeout` of ssh and scp | `e801a_ssh_line` |
 | `MACHINE_PROBE_TIMEOUT` | 60 seconds | One run of the probe | `e801a_probe_timeout` |

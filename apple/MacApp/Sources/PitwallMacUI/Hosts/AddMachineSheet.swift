@@ -127,9 +127,6 @@ public struct AddMachineModel: Equatable, Sendable {
     /// The SSH name as the tool gets it.
     var trimmedName: String { sshName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// The longest SSH name (CONTRACTS-8.md 4.1 rule 1, `SSH_NAME_MAX`).
-    private static let sshNameMax = 253
-
     /// The rule of the tool for a name (4.1 rule 1), applied before "Check":
     /// 1 to 253 characters of `[A-Za-z0-9._@-]`, not starting with `-`. The
     /// text is the tool's own. Empty: the name is fine, or there is none yet.
@@ -139,7 +136,7 @@ public struct AddMachineModel: Equatable, Sendable {
         let allowed = name.unicodeScalars.allSatisfy { scalar in
             scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._@-".unicodeScalars.contains(scalar))
         }
-        if !allowed || name.hasPrefix("-") || name.count > Self.sshNameMax { return "pitwall: not an SSH name" }
+        if !allowed || name.hasPrefix("-") || name.count > Limits.sshNameMax { return "pitwall: not an SSH name" }
         return ""
     }
 

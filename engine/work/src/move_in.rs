@@ -13,16 +13,20 @@ use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    AGENT_ID_MAX, MOVE_DISK_SPARE_BYTES, MOVE_MANIFEST_MAX_BYTES, MOVE_PACKAGE_MAX_BYTES, NAME_SUFFIX_MAX, TOOL_TIMEOUT,
+    MOVE_DISK_SPARE_BYTES, MOVE_MANIFEST_MAX_BYTES, MOVE_ORIGIN_MAX_BYTES, MOVE_PACKAGE_MAX_BYTES, NAME_MAX_CHARS, NAME_SUFFIX_MAX,
+    TOOL_TIMEOUT,
 };
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{ErrorCode, MoveLackKind, MoveState, WorkspaceState};
+use pitwall_store::agents::{agent_id_ok, provider_ok};
 use pitwall_store::{MoveRow, MoveRowState, MoveSide, ProjectRow, StoreError};
 use prost::Message;
 
+use crate::add_clone::part_ok;
 use crate::chats::accounts::{account_folder, codex_folder, config_folder, kind_accounts};
-use crate::engine::{Engine, MOVE_IN, failed, now_ms};
+use crate::engine::{Engine, MOVE_IN, check_name, failed, now_ms};
+use crate::move_out::GB;
 use crate::move_package::{MANIFEST_VERSION, PACKAGE_FILES};
 use crate::project_file::check_branch_name;
 use crate::tools::run;
@@ -49,19 +53,9 @@ const NOT_GIT: &str = "the chosen project is not a git project of this host";
 /// so it goes to the log only.
 const WORKTREES_FAILED: &str = "git could not list the worktrees of the project. The log of the engine has the cause.";
 
-/// `origin_url` of a manifest, at most (7.7 step 2).
-const ORIGIN_MAX_BYTES: usize = 2_048;
-
-/// A project name and an account name (CONTRACTS-2.md 3.1, `check_name`), at
-/// most, in characters.
-const NAME_MAX_CHARS: usize = 64;
-
 /// The step of `move_in_finish` that writes the workspace row (7.8 step 5):
 /// from it on, a move cannot be cancelled here.
 const ROW_STEP: u32 = 5;
-
-/// The unit of the `DISK` text, as `move_out` counts it.
-const GB: u64 = 1_000_000_000;
 
 /// The kinds of the table of 7.7, in its order: the order of `lacks`.
 const TABLE: [MoveLackKind; 10] = [
@@ -269,10 +263,7 @@ fn files_ok(files: &[pb::MoveFile]) -> bool {
 /// name of a manifest is used as it came (a folder, a text), so a space or a
 /// control character at its ends is refused.
 fn name_ok(name: &str) -> bool {
-    name == name.trim()
-        && (1..=NAME_MAX_CHARS).contains(&name.chars().count())
-        && !name.contains('/')
-        && !name.chars().any(|c| c.is_control() || is_format(c))
+    name == name.trim() && check_name("name", name).is_ok() && !name.chars().any(is_format)
 }
 
 /// A Unicode format character that turns or hides text (bidi, zero-width):
@@ -328,27 +319,10 @@ fn origin_ok(origin: &str) -> bool {
     let scheme = ["https://", "http://", "ssh://", "git://"]
         .iter()
         .any(|scheme| origin.starts_with(scheme));
-    origin.len() <= ORIGIN_MAX_BYTES
+    origin.len() <= MOVE_ORIGIN_MAX_BYTES
         && origin.chars().all(|c| c.is_ascii_graphic())
         && !origin.starts_with('-')
         && (scheme || scp_like(origin).is_some())
-}
-
-/// The agent ID of CONTRACTS-5.md 3.1: 1 to `AGENT_ID_MAX` characters of
-/// `a` to `z`, `0` to `9` and `-`, the first a letter.
-fn agent_id_ok(id: &str) -> bool {
-    (1..=AGENT_ID_MAX).contains(&id.chars().count())
-        && id
-            .chars()
-            .enumerate()
-            .all(|(at, c)| c.is_ascii_lowercase() || (at > 0 && (c.is_ascii_digit() || c == '-')))
-}
-
-/// The provider of CONTRACTS-5.md 17.1: 1 to `AGENT_ID_MAX` characters of
-/// letters, digits, `_`, `-` and `.`.
-fn provider_ok(provider: &str) -> bool {
-    (1..=AGENT_ID_MAX).contains(&provider.chars().count())
-        && provider.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// An account of a need: `a`, `provider:<p>`, or a name of `check_name`
@@ -369,13 +343,6 @@ fn account_ok(account: &str) -> bool {
 fn github_name(origin: &str) -> Option<String> {
     let repo = crate::pulls::github_repo(origin)?;
     let (owner, name) = repo.split_once('/')?;
-    let part_ok = |part: &str| {
-        (1..=100).contains(&part.chars().count())
-            && part != "."
-            && part != ".."
-            && !part.starts_with('-')
-            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    };
     (part_ok(owner) && part_ok(name)).then(|| name.to_string())
 }
 
@@ -429,7 +396,7 @@ fn checked_out_elsewhere(porcelain: &str, branch: &str, own: &[PathBuf]) -> bool
 
 /// The name of this host for people, as `pitwalld` names it when it gets no
 /// `--name`: the name of the computer without the `.local` of macOS.
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
     let name = name.strip_suffix(".local").unwrap_or(&name);
     if name.is_empty() {
@@ -1033,6 +1000,8 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use pitwall_core::limits::AGENT_ID_MAX;
+
     use super::*;
 
     const ID: &str = "0b7c4a4e-7f3e-4c41-9d6b-2f0e7c1a9b10";
@@ -1082,7 +1051,7 @@ mod tests {
     fn e808a_origin_at_its_limit() {
         let mut manifest = good();
         let head = "https://github.com/";
-        manifest.origin_url = format!("{head}{}", "a".repeat(ORIGIN_MAX_BYTES - head.len()));
+        manifest.origin_url = format!("{head}{}", "a".repeat(MOVE_ORIGIN_MAX_BYTES - head.len()));
         assert_eq!(manifest.origin_url.len(), 2_048);
         assert_eq!(field_of(&manifest), None);
         manifest.origin_url.push('a');

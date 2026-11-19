@@ -16,8 +16,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use pitwall_core::limits::{
-    KEEPER_RETRY, MACHINE_CONNECT_TIMEOUT, MACHINE_ENGINE_WAIT, MACHINE_JOB_WAIT, MACHINE_OUTPUT_MAX_BYTES, MACHINE_TURN_STEP,
-    MACHINE_TURN_WAIT, PORT_STABLE, SSH_NAME_MAX,
+    KEEPER_RETRY, LABEL_SUFFIX_MAX, MACHINE_CONNECT_TIMEOUT, MACHINE_ENGINE_WAIT, MACHINE_JOB_WAIT, MACHINE_OUTPUT_MAX_BYTES,
+    MACHINE_TURN_STEP, MACHINE_TURN_WAIT, PORT_STABLE, SSH_NAME_MAX,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -38,9 +38,6 @@ pub const NOT_SSH_NAME: &str = "not an SSH name";
 
 /// The root of the stable engine on a machine (4.1 rule 7).
 const STABLE_ROOT: &str = "/opt/pitwall";
-
-/// The longest test label suffix (4.1 rule 7).
-const LABEL_SUFFIX_MAX: usize = 16;
 
 // The numbers of 4.2, computed from the limits when the tool is built.
 const TURN_TRIES: u64 = MACHINE_TURN_WAIT.as_secs() / MACHINE_TURN_STEP.as_secs();
