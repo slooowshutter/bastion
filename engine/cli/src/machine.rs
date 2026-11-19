@@ -10,12 +10,13 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
 use pitwall_core::limits::{DEVICE_NAME_MAX, DISK_LOW_BYTES, GIT_MIN_VERSION, MACHINE_DISK_MIN_BYTES, MACHINE_PROBE_TIMEOUT};
 use pitwall_net::pairing::forbidden;
+use pitwall_net::ws::is_tailnet_address;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
@@ -208,7 +209,17 @@ pub fn local_tailscale() -> Vec<PathBuf> {
 /// `missing writable`. Every value and every name of the machine in a text
 /// is `clean`ed.
 pub fn evaluate(target: &Target, run: &ScriptRun, client_status: Option<&serde_json::Value>, update: bool) -> Probed {
-    let said = Said::read(&run.lines);
+    evaluate_run(target, Some(run), client_status, update)
+}
+
+/// `evaluate`, with `None` for a run that did not end (its wait, or ssh
+/// did not start).
+fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<&Value>, update: bool) -> Probed {
+    // 4.4 "When SSH fails": no verdict from a probe that did not run.
+    let answered = run.is_some_and(|run| run.status != Some(SSH_OWN_FAILURE));
+    let no_run = ScriptRun::default();
+    let run = run.unwrap_or(&no_run);
+    let said = Said::read(if answered { &run.lines } else { &[] });
     let name = target.ssh_name.as_str();
     let user = match clean(said.user) {
         user if user.is_empty() => "the user".to_string(),
@@ -277,7 +288,7 @@ pub fn evaluate(target: &Target, run: &ScriptRun, client_status: Option<&serde_j
                 let ok = match said.root {
                     Some("mine") => true,
                     Some("missing") => sudo,
-                    Some("missing writable") => sudo || target.test,
+                    Some("missing writable") => target.test,
                     _ => false,
                 };
                 let root = &target.root;
@@ -289,6 +300,8 @@ pub fn evaluate(target: &Target, run: &ScriptRun, client_status: Option<&serde_j
                         format!("sudo mkdir -p {root} && sudo chown $USER {root}"),
                     )
                 };
+                // A test root is often under /tmp, where a link or another user's folder can be planted.
+                let command = if target.test { String::new() } else { command };
                 verdict(ok, said.root.unwrap_or_default().to_string(), text, command)
             }
             "disk" => {
@@ -298,11 +311,11 @@ pub fn evaluate(target: &Target, run: &ScriptRun, client_status: Option<&serde_j
                     Some(free) => format!("{} GB", gb(free)),
                     None => String::new(),
                 };
-                let text = format!(
-                    "{name} has {} GB free. Pitwall needs {} GB.",
-                    gb(free.unwrap_or(0)),
-                    gb(MACHINE_DISK_MIN_BYTES)
-                );
+                let need = gb(MACHINE_DISK_MIN_BYTES);
+                let text = match free {
+                    Some(free) => format!("{name} has {} GB free. Pitwall needs {need} GB.", gb(free)),
+                    None => format!("{name} did not say how much space is free. Pitwall needs {need} GB."),
+                };
                 verdict(free.is_some_and(|free| free >= MACHINE_DISK_MIN_BYTES), value, text, String::new())
             }
             "desktop" if mac => verdict(
@@ -391,6 +404,11 @@ pub fn evaluate(target: &Target, run: &ScriptRun, client_status: Option<&serde_j
             // A check of another OS.
             _ => continue,
         };
+        let (ok, value, text, command) = if answered || check == "ssh" {
+            (ok, value, text, command)
+        } else {
+            (false, String::new(), NOT_CHECKED.to_string(), String::new())
+        };
         let required = if update {
             UPDATE_REQUIRED.contains(&check)
         } else {
@@ -425,12 +443,11 @@ pub fn evaluate(target: &Target, run: &ScriptRun, client_status: Option<&serde_j
 /// The checks of 4.4 that are shown, never required.
 const SHOWN_ONLY: [&str; 5] = ["claude", "codex", "opencode", "curl", "engine"];
 
+/// The text of every check but `ssh` when the machine did not answer (4.4).
+const NOT_CHECKED: &str = "Not checked: the machine did not answer.";
+
 /// The exit status of ssh for its own errors (`man ssh`).
 const SSH_OWN_FAILURE: i32 = 255;
-
-/// The tailnet addresses of D1: `100.64.0.0/10` and `fd7a:115c:a1e0::/48`.
-const TAILNET_V4: (Ipv4Addr, u32) = (Ipv4Addr::new(100, 64, 0, 0), 10);
-const TAILNET_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0), 48);
 
 /// A tenth of a GB of 10^9 bytes: the texts give free space with one decimal.
 const GB_TENTH: u64 = 100_000_000;
@@ -474,9 +491,8 @@ impl<'a> Said<'a> {
                 "sudo" => said.sudo = yes_no(value),
                 "tailscale" => said.tailscale = Some(value),
                 "tool" => {
-                    if let Some((name, version)) = value.split_once(' ') {
-                        said.tools.insert(name, version);
-                    }
+                    let (name, version) = value.split_once(' ').unwrap_or((value, "-"));
+                    said.tools.insert(name, version);
                 }
                 "desktop" => said.desktop = yes_no(value),
                 "icloud" => said.icloud = value,
@@ -605,26 +621,13 @@ fn first_ipv4(list: &Value) -> Option<Ipv4Addr> {
         .iter()
         .map(|address| address.as_str()?.parse::<IpAddr>().ok())
         .collect::<Option<Vec<IpAddr>>>()?;
-    if !addresses.iter().all(on_tailnet) {
+    if !addresses.iter().all(|address| is_tailnet_address(*address)) {
         return None;
     }
     addresses.into_iter().find_map(|address| match address {
         IpAddr::V4(v4) => Some(v4),
         IpAddr::V6(_) => None,
     })
-}
-
-fn on_tailnet(address: &IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => {
-            let (net, bits) = TAILNET_V4;
-            u32::from(*v4) >> (32 - bits) == u32::from(net) >> (32 - bits)
-        }
-        IpAddr::V6(v6) => {
-            let (net, bits) = TAILNET_V6;
-            u128::from(*v6) >> (128 - bits) == u128::from(net) >> (128 - bits)
-        }
-    }
 }
 
 /// A list of addresses of a status holds `address`.
@@ -719,15 +722,9 @@ pub async fn probe(args: &MachineArgs, update: bool) -> ExitCode {
         Ok(probed) => probed,
         Err(error) => {
             log(&format!("pitwall: {error}")).await;
-            let refused = matches!(
-                error,
-                MachineError::NotSshName | MachineError::Options(_) | MachineError::LineEnd(_)
-            );
-            match target(args) {
-                // The run did not end (its wait, or ssh did not start): the
-                // check `ssh` fails, and the cause is in the log above.
-                Ok(target) if !refused => evaluate(&target, &ScriptRun::default(), None, update),
-                _ => return ExitCode::from(2),
+            match not_answered(args, &error, update) {
+                Some(probed) => probed,
+                None => return ExitCode::from(2),
             }
         }
     };
@@ -747,6 +744,19 @@ pub async fn probe(args: &MachineArgs, update: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if probed.end.ready { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The lines of a probe whose run did not end (its wait, or ssh did not
+/// start, 4.4 "When SSH fails"); the cause goes to the log. `None` for a
+/// refused argument (status 2).
+fn not_answered(args: &MachineArgs, error: &MachineError, update: bool) -> Option<Probed> {
+    if matches!(
+        error,
+        MachineError::NotSshName | MachineError::Options(_) | MachineError::LineEnd(_)
+    ) {
+        return None;
+    }
+    Some(evaluate_run(&target(args).ok()?, None, None, update))
 }
 
 /// One line on standard error, the log of the app.
@@ -972,6 +982,149 @@ mod tests {
         };
         let probed = evaluate(&stable(), &run, Some(&client_status()), false);
         assert!(!check(&probed, "ssh").text.contains("Connect once"));
+    }
+
+    /// 4.4 "When SSH fails": only `ssh` says why; every other line is "not
+    /// checked", with no value and no command to copy.
+    fn assert_not_checked(probed: &Probed) {
+        let names: Vec<&str> = probed.checks.iter().map(|line| line.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "ssh",
+                "system",
+                "tailscale",
+                "tailnet",
+                "root",
+                "disk",
+                "git",
+                "gh",
+                "claude",
+                "codex",
+                "opencode",
+                "engine"
+            ]
+        );
+        let ssh = check(probed, "ssh");
+        assert!(
+            !ssh.ok && ssh.text.starts_with("Pitwall cannot reach build-box with SSH."),
+            "{ssh:?}"
+        );
+        assert_eq!(ssh.command, "ssh build-box true");
+        for line in probed.checks.iter().filter(|line| line.name != "ssh") {
+            assert!(!line.ok, "{line:?}");
+            assert_eq!(line.text, NOT_CHECKED, "{line:?}");
+            assert_eq!((line.value.as_str(), line.command.as_str()), ("", ""), "{line:?}");
+        }
+        assert_eq!(
+            probed.end,
+            EndLine {
+                ready: false,
+                host_name: "machine".into(),
+                ..EndLine::default()
+            }
+        );
+    }
+
+    #[test]
+    fn e801b_status_255_not_checked() {
+        // What a dropped connection printed before it ended counts for nothing.
+        let run = ScriptRun {
+            status: Some(SSH_OWN_FAILURE),
+            lines: lines(&machine_status()),
+            cut: false,
+        };
+        let probed = evaluate(&stable(), &run, Some(&client_status()), false);
+        assert_not_checked(&probed);
+        let all: String = probed.checks.iter().map(|line| format!("{} {}", line.text, line.command)).collect();
+        assert!(
+            !all.contains("not installed") && !all.contains("0 GB") && !all.contains("sudo"),
+            "{all}"
+        );
+        assert_not_checked(&evaluate(
+            &stable(),
+            &ScriptRun {
+                status: Some(SSH_OWN_FAILURE),
+                ..ScriptRun::default()
+            },
+            None,
+            true,
+        ));
+    }
+
+    #[tokio::test]
+    async fn e801b_timeout_not_checked() {
+        let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir");
+        let ssh = dir.path().join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\ncat > /dev/null\nexec sleep 30\n").expect("write");
+        std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let programs = Programs {
+            ssh,
+            scp: dir.path().join("no-scp"),
+        };
+        let run = run_script(&programs, &stable(), b"PW_MODE='probe'\n", std::time::Duration::from_secs(1)).await;
+        let Err(error) = run else { panic!("the run ended: {run:?}") };
+        assert!(matches!(error, MachineError::Timeout(..)), "{error:?}");
+        let args = MachineArgs {
+            ssh_name: "build-box".into(),
+            ..MachineArgs::default()
+        };
+        let probed = not_answered(&args, &error, false).expect("lines, not a refusal");
+        assert_not_checked(&probed);
+        assert!(check(&probed, "ssh").text.ends_with("with no password."), "no host key sentence");
+
+        let no_ssh = MachineError::Io {
+            what: "start ssh",
+            source: io::Error::from(io::ErrorKind::NotFound),
+        };
+        assert_not_checked(&not_answered(&args, &no_ssh, false).expect("lines"));
+        assert!(not_answered(&args, &MachineError::NotSshName, false).is_none());
+    }
+
+    #[test]
+    fn e801b_missing_writable_needs_test_options() {
+        let missing = with(&lines(&machine_status()), "root ", "root missing writable");
+        let root = check(&evaluated(&missing, &client_status()), "root").clone();
+        assert!(!root.ok, "sudo yes does not pass it on the stable root: {root:?}");
+        let test = Target {
+            root: "/tmp/pw-p8".into(),
+            test: true,
+            ..stable()
+        };
+        let run = ScriptRun {
+            status: Some(0),
+            lines: with(&lines(&machine_status()), "root ", "root other"),
+            cut: false,
+        };
+        let probed = evaluate(&test, &run, Some(&client_status()), false);
+        let root = check(&probed, "root");
+        assert_eq!((root.ok, root.text.as_str()), (false, "/tmp/pw-p8 belongs to another user."));
+        assert_eq!(root.command, "", "no chown to copy for a root under /tmp");
+    }
+
+    #[test]
+    fn e801b_later_line_wins() {
+        let mut later = lines(&machine_status());
+        later.insert(0, "os other".into());
+        assert!(check(&evaluated(&later, &client_status()), "system").ok);
+        let mut later = lines(&machine_status());
+        later.insert(2, "os other".into());
+        assert!(!check(&evaluated(&later, &client_status()), "system").ok);
+        let mut later = lines(&machine_status());
+        later.insert(10, "tool gh".into());
+        assert!(
+            !check(&evaluated(&later, &client_status()), "gh").ok,
+            "a bad later tool line resets it"
+        );
+    }
+
+    #[test]
+    fn e801b_disk_unreadable_no_number() {
+        let probed = evaluated(&with(&lines(&machine_status()), "disk_kib ", "disk_kib x"), &client_status());
+        assert_eq!(
+            check(&probed, "disk").text,
+            "build-box did not say how much space is free. Pitwall needs 10 GB."
+        );
     }
 
     #[test]
