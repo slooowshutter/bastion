@@ -48,7 +48,7 @@ pub const CHECKPOINT_FAILED: &str = "the checkpoint failed: nothing moved";
 const LOOK_FAILED: &str = "git could not read the workspace. The log of the engine has the cause.";
 
 /// The unit of the `DISK` text.
-const GB: u64 = 1_000_000_000;
+pub(crate) const GB: u64 = 1_000_000_000;
 
 /// The ignored files of a worktree as `worktree.pack` reads them (7.4).
 const IGNORED_STATUS: [&str; 7] = [

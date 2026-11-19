@@ -444,7 +444,7 @@ fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<
 const SHOWN_ONLY: [&str; 5] = ["claude", "codex", "opencode", "curl", "engine"];
 
 /// The text of every check but `ssh` when the machine did not answer (4.4).
-const NOT_CHECKED: &str = "Not checked: the machine did not answer.";
+pub(crate) const NOT_CHECKED: &str = "Not checked: the machine did not answer.";
 
 /// The exit status of ssh for its own errors (`man ssh`).
 const SSH_OWN_FAILURE: i32 = 255;

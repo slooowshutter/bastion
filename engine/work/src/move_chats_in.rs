@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::chats::accounts::{account_folder, codex_folder, config_folder, encoded_folder};
 use crate::engine::{Engine, now_ms};
 use crate::move_chats_out::session_id_ok;
+use crate::move_in::host_name;
 use crate::move_pack::DAMAGED;
 use crate::move_package::{MoveChatRow, MoveRows};
 use crate::moves::{Conflict, MoveError, move_into};
@@ -372,19 +373,6 @@ fn account_home(chat: &MoveChatRow, folder: Option<PathBuf>, here: &Here) -> Res
         ));
     }
     Ok(folder)
-}
-
-/// The name of this host for people, as the lacks of 7.7 name it
-/// (`move_in.rs`, where it is private): the name of the computer without
-/// the `.local` of macOS.
-fn host_name() -> String {
-    let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
-    let name = name.strip_suffix(".local").unwrap_or(&name);
-    if name.is_empty() {
-        "Pitwall host".to_string()
-    } else {
-        name.to_string()
-    }
 }
 
 /// 8.3 rule 2 as the target reads it: under `claude/<chat_id>/` only the

@@ -837,6 +837,17 @@ pub const MOVE_MANIFEST_MAX_BYTES: usize = 65_536;
 /// `rows.json` of a package, which a target reads whole (CONTRACTS-8.md 7.4).
 pub const MOVE_ROWS_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// `origin_url` of a `MoveManifest`, in bytes (CONTRACTS-8.md 7.7 step 2).
+pub const MOVE_ORIGIN_MAX_BYTES: usize = 2_048;
+
+/// A project name, an organization name, an account name or a GitHub login
+/// (`check_name`, CONTRACTS-2.md 3.1), in characters.
+pub const NAME_MAX_CHARS: usize = 64;
+
+/// The longest suffix of a test label (CONTRACTS-8.md 4.1 rule 7), in
+/// characters.
+pub const LABEL_SUFFIX_MAX: usize = 16;
+
 /// Characters of an SSH name (CONTRACTS-8.md 4.1): the longest host name.
 pub const SSH_NAME_MAX: usize = 253;
 

@@ -98,10 +98,6 @@ public final class MachineTool: Sendable {
     }
 }
 
-/// The most that the runner holds of one line: the engine's
-/// TOOL_OUTPUT_MAX_BYTES. The lead moves it to Limits.swift.
-private let machineOutputMaxBytes = 65_536
-
 /// The bytes of one pipe that wait for their line end.
 private struct PendingLine {
     var data = Data()
@@ -230,12 +226,12 @@ private final class MachineRun: Sendable {
             let piece = chunk[position..<(newline ?? chunk.endIndex)]
             if keepLast {
                 pending.data.append(piece)
-                if pending.data.count > machineOutputMaxBytes { pending.data = pending.data.suffix(machineOutputMaxBytes) }
+                if pending.data.count > Limits.toolOutputMaxBytes { pending.data = pending.data.suffix(Limits.toolOutputMaxBytes) }
             } else if !pending.skipping {
-                if pending.data.count + piece.count > machineOutputMaxBytes {
+                if pending.data.count + piece.count > Limits.toolOutputMaxBytes {
                     pending.skipping = true
                     pending.data = Data()
-                    log("machine tool: a line over \(machineOutputMaxBytes) bytes is dropped")
+                    log("machine tool: a line over \(Limits.toolOutputMaxBytes) bytes is dropped")
                 } else {
                     pending.data.append(piece)
                 }
