@@ -63,3 +63,7 @@ Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8
 ## p8-6, 19 Nov 2026: delete merged card folders
 
 > From now on, when a card is merged, delete its whole folder under ~/pitwall-build/p8, not only its build output. Keep a folder only if it has uncommitted files or a commit that isn't on your branch.
+
+## p8-7, 19 Nov 2026: one gate for up to three cards
+
+> To save time: merge up to three checked cards into your branch, then run one full gate for the batch instead of one per card. If it fails, test the cards one at a time to find which one.
