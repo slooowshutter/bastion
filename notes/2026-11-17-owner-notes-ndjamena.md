@@ -82,3 +82,9 @@ The lead of the port moved to the workspace djibouti (the handoff is `.context` 
 With a screenshot of Conductor showing PR #64 "Ready to merge", and a second one of claude.ai's usage page: this week 56 percent used, after the reset.
 
 Answer: GitHub calls a pull request ready when it is not a draft, has no conflict and no failing check; PR #64's only check is GitGuardian, so nothing in it says the port is unfinished. PR #64 is now a draft; it goes back to ready when the owner wants to merge it. With the reset, the work goes on: card A920 started (Opus builder), then A921.
+
+## Note 92: defaults agreed; merge main and port part 8's screens; Settings next; the phone's bundle ID
+
+> Defaults agreed for 1 to 4. First merge main into your branch and port part 8's new screens (the move sheet, the Moving and Moved rows, "Add a machine") into the new design. Then go on with the Settings pages in your default order. Don't stop for questions; note what you assume. Also one small separate PR to main: the phone app's App ID at Apple is com.marclamy.bastion. Change the phone app's bundle identifier and the engine's push topic to it; nothing else is renamed.
+
+Answer: the four defaults of the lead's list of 18 Nov are settled: the status bar is the web's first look ("Classic") with its "Calm" items; Settings first moves the Mac's sheets (Projects, Agents, Machines, Account, Usage) into pages, then adds the new settings section by section; the onboarding's setup screens are drawn in the web first, for the owner's pick; workspaces stay grouped by project and all 21 themes stay until his pick. The order of the work: the separate PR to main for the bundle ID; the merge of main into PR #64; a card that ports part 8's screens to the dock window; then the Settings cards. Each assumption is written in the card or the review that makes it.
