@@ -167,6 +167,8 @@ on_path() { (PATH=$jobpath; command -v "$1") 2> /dev/null; }
 tool() { (PATH=$jobpath; "$PW_ROOT/bin/pitwall" --root "$PW_ROOT" "$@"); }
 gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
+# The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
+mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
 
 probe() {
     say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
@@ -174,8 +176,8 @@ probe() {
     [ -d "$volume" ] || volume=$(dirname "$PW_ROOT")
     [ -d "$volume" ] || volume=/
     say disk_kib "$(df -Pk "$volume" | awk 'NR == 2 { print $4 }')"
-    if [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; then say root mine
-    elif [ -e "$PW_ROOT" ]; then say root other
+    if mine; then say root mine
+    elif [ -e "$PW_ROOT" ] || [ -L "$PW_ROOT" ]; then say root other
     elif [ -w "$(dirname "$PW_ROOT")" ]; then say root "missing writable"
     else say root missing; fi
     if sudo -n true > /dev/null 2>&1; then say sudo yes; else say sudo no; fi
@@ -202,14 +204,15 @@ probe() {
         if systemctl --user show-environment > /dev/null 2>&1; then say systemd yes; else say systemd no; fi
         say linger "$(linger || echo unknown)"
     fi
-    if [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
+    # A root under /tmp can be another user's: run only a program of this user, in a root of this user.
+    if mine && [ -O "$PW_ROOT/bin/pitwalld" ] && [ -x "$PW_ROOT/bin/pitwalld" ]; then say engine "$("$PW_ROOT/bin/pitwalld" --build 2> /dev/null)"; else say engine none; fi
 }
 
 make_root() {
-    if [ ! -e "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
+    if [ ! -e "$PW_ROOT" ] && [ ! -L "$PW_ROOT" ] && ! mkdir -p "$PW_ROOT" 2> /dev/null; then
         { sudo -n mkdir -p "$PW_ROOT" && sudo -n chown "$user" "$PW_ROOT"; } > /dev/null 2>&1 || fail root_sudo
     fi
-    { [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; } || fail root_owner
+    mine || fail root_owner
     { mkdir -p "$PW_ROOT/bin" "$PW_ROOT/state" && chmod 0700 "$PW_ROOT/state"; } || fail folders
     if [ "$PW_TEST" = 1 ] && [ ! -e "$PW_ROOT/state/settings.json" ]; then
         { mkdir -p "$PW_ROOT/projects" \
@@ -265,6 +268,7 @@ install_linux() {
 }
 
 install() {
+    mine || fail root_owner
     install_programs
     if [ "$os" = macos ]; then install_macos; e=$engine; k=$keeper
     else install_linux; e=$unit_engine; k=$unit_keeper; fi
@@ -280,9 +284,10 @@ install() {
     say step started
 }
 
-token() { tool token new "$PW_NAME" || fail token; }
+token() { mine || fail root_owner; tool token new -- "$PW_NAME" || fail token; }
 
 remove() {
+    [ -L "$PW_ROOT" ] && fail root_owner
     if [ "$os" = macos ]; then
         launchctl bootout "gui/$uid/$keeper" > /dev/null 2>&1
         sleep "$PW_KEEPER_PAUSE"
@@ -299,6 +304,7 @@ remove() {
     say step removed
 }
 
+# The shell reads this script on its standard input: no program it runs may read the rest.
 case "$PW_MODE" in
     probe) probe ;;
     root) make_root ;;
@@ -306,7 +312,7 @@ case "$PW_MODE" in
     token) token ;;
     remove) remove ;;
     *) fail mode ;;
-esac
+esac < /dev/null
 say end ok
 ```
 
@@ -618,6 +624,8 @@ Nothing is lost: what a checkpoint keeps is in step 2, the rest in `old-copy/`, 
 Both refuse what `ARCHIVING` and `ARCHIVED` refuse (CONTRACTS-6.md section 2, "Commands of older parts in the new states"), with the texts `this workspace is moving` and `this workspace moved to another host`; `read_events`, `list_checkpoints` and the `session:` streams work. Also refused in both: `archive_workspace`, `restore_workspace`, `preview_move`.
 
 **"Remove the old copy"**: `delete_workspace` takes a `MOVED` workspace. First, before anything is removed, it compares the worktree tree now, made in the mode of an archive (`checkpoint::worktree_tree_all`: the flags cleared, as the `BEFORE_MOVE` checkpoint was made), with the tree of checkpoint `checkpoint_n` of the manifest of its finished move, and the lost entries now with `lost.json` (path, bytes, modification time). Any difference: `FAILED_PRECONDITION` `the old copy changed after the move: <n> files`, unless `even_if_changed` is true (the app's second typed confirmation, which names the count). Then the order of CONTRACTS-6.md 7.6, with `git worktree remove --force` of its folder first, and `state/moves/<move_id>/` of that move removed. Nothing on the target is touched.
+
+**After the check of E809d (lead, 18 Nov):** (a) a file of `.context/` whose modification time is after `moved_ms` counts as a change of the old copy (the tree and `lost.json` leave `.context/` out). (b) A delete intent left open by a failed delete goes on at an engine start only when no move of this workspace into this host finished after the intent opened; else the intent is closed and nothing is removed, so a later copy is never removed without a new typed name.
 
 ## 8. What a chat brings (D8)
 
