@@ -380,8 +380,13 @@ public enum WorkspaceMoveMenu {
                 submenu.addItem(menuItem(item, id: WorkspaceMoveMenuID.moveToHost(item.targetRecordID), pick: pick))
             }
             parent.submenu = submenu
-            parent.isEnabled = moveTo.contains { $0.isOn }
+            let gate = MoveMenuParentTarget(isOn: moveTo.contains { $0.isOn })
+            parent.target = gate
+            parent.action = #selector(MoveMenuParentTarget.open)
+            parent.representedObject = gate
+            parent.isEnabled = gate.isOn
             menu.addItem(parent)
+
         }
         for item in items where item.kind != .moveTo {
             let id = item.kind == .takeOffline ? WorkspaceMoveMenuID.takeOffline : WorkspaceMoveMenuID.sendBack
@@ -403,9 +408,23 @@ public enum WorkspaceMoveMenu {
     }
 }
 
+/// The target of "Move to": it only says whether the item is on, as AppKit asks.
+@MainActor
+private final class MoveMenuParentTarget: NSObject, NSMenuItemValidation {
+    let isOn: Bool
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { isOn }
+
+    @objc func open() {}
+}
+
 /// The target of one move item: a pick calls `pick` once with its item.
 @MainActor
-private final class MoveMenuTarget: NSObject {
+private final class MoveMenuTarget: NSObject, NSMenuItemValidation {
     let item: MoveMenuItem
     let pick: @MainActor (MoveMenuItem) -> Void
 
@@ -414,7 +433,14 @@ private final class MoveMenuTarget: NSObject {
         self.pick = pick
     }
 
+    // AppKit asks this when the menu opens and overrides `isEnabled` of an item
+    // that has a target; so a move that runs keeps the item off.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        item.isOn
+    }
+
     @objc func fire() {
+        guard item.isOn else { return }
         pick(item)
     }
 }
@@ -499,7 +525,7 @@ public final class MoveBarView: NSView {
     private var buttons: [NSButton] = []
 
     private static let barWidth: CGFloat = 160
-    private static let barHeight: CGFloat = 4
+    private static let barHeight: CGFloat = 6
 
     public init(model: MoveBarModel) {
         self.model = model
@@ -563,11 +589,15 @@ public final class MoveBarView: NSView {
 
         if model.fraction != nil {
             track.wantsLayer = true
-            track.layer?.backgroundColor = Theme.Color.raised.cgColor
+            track.layer?.backgroundColor = Theme.Color.lineStrong.cgColor
             track.layer?.cornerRadius = Self.barHeight / 2
             track.identifier = NSUserInterfaceItemIdentifier(MoveBarID.bar)
+            track.setAccessibilityElement(true)
+            track.setAccessibilityRole(.progressIndicator)
+            track.setAccessibilityLabel(model.text)
+            track.setAccessibilityValue("\(Int(((model.fraction ?? 0) * 100).rounded())) percent")
             fill.wantsLayer = true
-            fill.layer?.backgroundColor = (NSColor(hexString: RailBuilder.colorHex(.settingUp)) ?? Theme.Color.soft).cgColor
+            fill.layer?.backgroundColor = Theme.Color.blue.cgColor
             fill.layer?.cornerRadius = Self.barHeight / 2
             track.addSubview(fill)
             addSubview(track)

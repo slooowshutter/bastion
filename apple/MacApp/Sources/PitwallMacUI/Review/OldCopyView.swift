@@ -53,14 +53,21 @@ public struct OldCopyModel: Equatable, Sendable {
         }
     }
 
+    static func cut(_ name: String, limit: Int = 32) -> String {
+        guard name.count > limit else { return name }
+        let half = (limit - 1) / 2
+        return String(name.prefix(half)) + "…" + String(name.suffix(half))
+    }
+
     /// What the removal does (7.9, 7.12).
     var bodyText: String {
-        let place = hostName.isEmpty ? "the host" : hostName
+        // A long host name is cut in its middle so the text keeps its lines.
+        let place = hostName.isEmpty ? "the host" : OldCopyModel.cut(hostName)
         switch kind {
         case .oldCopy:
-            return "This removes the old copy of this workspace from \(place): its folder and its files. The workspace stays where it moved to. Its branch stays. This cannot be undone."
+            return "This removes the old copy of \(workspaceName) from \(place): its folder, and its chats and checkpoints there. The moved workspace is not touched. Its branch stays. This cannot be undone."
         case .halfMade:
-            return "This removes the half-made copy on \(place): its folder, its chats and its rows. The checkpoints and the branch stay. This cannot be undone."
+            return "This removes the half-made copy of \(workspaceName) from \(place): its folder and its chats there. The workspace on the other host is not touched. Its branch stays. This cannot be undone."
         }
     }
 
@@ -69,7 +76,7 @@ public struct OldCopyModel: Equatable, Sendable {
     public var secondText: String {
         guard let changedFiles else { return "" }
         let count = changedFiles == 1 ? "1 file" : "\(changedFiles) files"
-        return "The old copy changed after the move: \(count). Removing it loses those changes. Type the name again to remove it anyway."
+        return "\(count) of the old copy changed after the move. Removing it loses those changes. Type the name again to remove it anyway."
     }
 
     /// "Remove" is on: `typed` is the name exactly, and after a refusal of
@@ -184,15 +191,25 @@ private final class OldCopyButton: NSButton {
 @MainActor
 public final class OldCopyView: NSView {
     public static var size: NSSize {
-        NSSize(width: 440, height: 360)
+        NSSize(width: 440, height: 280)
+    }
+
+    /// The height that the content needs: the size of the delete sheet, more
+    /// when the second text and field show.
+    public var neededHeight: CGFloat {
+        guard model.changedFiles != nil else { return Self.size.height }
+        let content = Self.size.width - 2 * Theme.Sheet.padding
+        return Self.size.height + Theme.Sheet.gap + Self.height(of: model.secondText, width: content)
+            + Theme.Sheet.labelGap + Theme.Sheet.fieldHeight + (model.error.isEmpty ? 0 : Theme.Sheet.gap + Theme.Sheet.textLineHeight)
     }
 
     /// A new value never sends an action. A field follows the model only
     /// when that part of the model changed, so what the owner typed stays.
     public var model: OldCopyModel {
         didSet {
-            if model.typed != oldValue.typed { nameField.stringValue = model.typed }
-            if model.typedAgain != oldValue.typedAgain { againField.stringValue = model.typedAgain }
+            // Write a field only when it differs, so the caret of a typing owner stays.
+            if nameField.stringValue != model.typed { nameField.stringValue = model.typed }
+            if againField.stringValue != model.typedAgain { againField.stringValue = model.typedAgain }
             refresh()
             needsLayout = true
         }
@@ -231,6 +248,8 @@ public final class OldCopyView: NSView {
             label.maximumNumberOfLines = 0
             label.cell?.wraps = true
         }
+        nameField.setAccessibilityLabel(nameLabel.stringValue)
+        againField.setAccessibilityLabel("Type the name again to remove it anyway")
         nameField.placeholderString = model.workspaceName
         againField.placeholderString = model.workspaceName
         nameField.stringValue = model.typed
@@ -282,6 +301,7 @@ public final class OldCopyView: NSView {
         againBox.isHidden = !asksAgain
         problemLabel.stringValue = model.error
         problemLabel.isHidden = model.error.isEmpty
+        setFrameSize(NSSize(width: Self.size.width, height: neededHeight))
         removeButton.show(model.isRemoving ? "Removing…" : "Remove", enabled: model.canRemove)
         cancelButton.show("Cancel", enabled: !model.isRemoving)
     }
@@ -320,6 +340,10 @@ public final class OldCopyView: NSView {
             secondLabel.frame = NSRect(x: pad, y: y, width: content, height: height)
             y += height + Theme.Sheet.labelGap
             place(againBox, againField, y: y, width: content)
+            y += Theme.Sheet.fieldHeight
+        }
+        if !problemLabel.isHidden {
+            problemLabel.frame = NSRect(x: pad, y: y + Theme.Sheet.gap, width: content, height: Theme.Sheet.textLineHeight)
         }
 
         let buttonsY = bounds.height - pad - Theme.Sheet.buttonHeight
@@ -330,10 +354,6 @@ public final class OldCopyView: NSView {
         cancelButton.frame = NSRect(
             x: removeButton.frame.minX - Theme.Sheet.buttonGap - cancelWidth, y: buttonsY,
             width: cancelWidth, height: Theme.Sheet.buttonHeight)
-        if !problemLabel.isHidden {
-            problemLabel.frame = NSRect(
-                x: pad, y: buttonsY - Theme.Sheet.gap - Theme.Sheet.textLineHeight, width: content, height: Theme.Sheet.textLineHeight)
-        }
     }
 
     private func place(_ box: NSView, _ field: NSTextField, y: CGFloat, width: CGFloat) {
