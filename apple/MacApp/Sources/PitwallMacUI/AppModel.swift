@@ -858,6 +858,11 @@ public final class AppModel {
     }
 
     public func addTab() {
+        // A workspace that moves or moved is read-only (CONTRACTS-8.md 7.12).
+        if let selected = work.selected, WorkspaceMoveRows.isReadOnly(selected.workspace) {
+            NSSound.beep()
+            return
+        }
         if let selected = work.selected {
             Task { try? await self.newTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID) }
             return
@@ -1442,6 +1447,8 @@ public final class AppModel {
     /// The workspace whose move runs in this app now (`MoveRunner.running`).
     fileprivate(set) var moveRunning: String?
     fileprivate var moveRunWatched = false
+    /// The workspaces whose "Try again" (`move_in_finish`) is on its way.
+    fileprivate var finishing: Set<String> = []
     /// "Remove the old copy…" or "Remove the half-made copy…": its host and its model.
     fileprivate var oldCopy: (hostID: String, model: OldCopyModel)?
     /// The move sheet or the old copy sheet over the window, and its height.
@@ -2574,6 +2581,11 @@ extension AppModel {
         if before != after { render() }
     }
 
+    /// How often the app looks whether the move still runs: the runner tells
+    /// no end to a sheet that is closed, and a quarter second is a bar that
+    /// looks live without work for the main actor. Not a limit of the contract.
+    private static let moveRunLook = Duration.milliseconds(250)
+
     private static func percent(_ run: MoveRun) -> Int {
         run.total == 0 ? 0 : Int(min(1, Double(run.sent) / Double(run.total)) * 100)
     }
@@ -2597,20 +2609,25 @@ extension AppModel {
                     self.moveRunWatched = false
                     return
                 }
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: Self.moveRunLook)
             }
         }
     }
 
     /// The two ends of the move of `workspace` on `hostID`, when this app
-    /// knows them: a move that it ran, or a target row, which names its
-    /// source (`came_from_host_id`). A source row names no target: a move of
-    /// another app, or of this app before a restart, has none.
+    /// knows them: a move that it ran, a source row, which names its target
+    /// from the prepare on (`moved_to_host_id`, 7.3 step 1), or a target row,
+    /// which names its source (`came_from_host_id`).
     private func moveEnds(of workspace: PWWorkspace, on hostID: String) -> (source: MoveEnd, target: MoveEnd)? {
         if let run = moveRuns[workspace.workspaceID], run.source.recordID == hostID || run.target.recordID == hostID,
             run.moveID.isEmpty || workspace.moveID.isEmpty || run.moveID == workspace.moveID
         {
             return (run.source, run.target)
+        }
+        if workspace.step == .moveOut, let there = moveHosts.record(forHostID: workspace.movedToHostID), there.id != hostID,
+            let here = moveEnd(hostID), let to = moveEnd(there.id)
+        {
+            return (here, to)
         }
         guard workspace.step == .moveIn, let source = moveHosts.record(forHostID: workspace.cameFromHostID), source.id != hostID,
             let from = moveEnd(source.id), let here = moveEnd(hostID)
@@ -2629,7 +2646,9 @@ extension AppModel {
             running = MoveProgress(moveID: run?.moveID ?? "", phase: .carrying, sent: run?.sent ?? 0, total: run?.total ?? 0)
             targetName = run?.target.name ?? targetName
         }
+        // One move at a time (9): no button while another runs here, or while "Try again" is out.
         let both = ends.map { isReady($0.source.recordID) && isReady($0.target.recordID) } ?? false
+            && moveRunning == nil && !finishing.contains(workspace.workspaceID)
         return MoveBarModel.make(workspace, running: running, targetName: targetName, bothConnected: both)
     }
 
@@ -2705,11 +2724,18 @@ extension AppModel {
     /// again, a new command. Once the target is `READY`, "Go on" finishes the
     /// source when it is connected (`move_out_finish` only after `READY`).
     private func finishAgain(_ workspace: PWWorkspace, on hostID: String) {
+        guard !finishing.contains(workspace.workspaceID), moveRunning == nil else { return }
         guard let connection = hosts[hostID]?.connection, isReady(hostID) else {
             notice("The move of \(WorkspaceHeader.title(workspace)) was not tried again: no connection to this host")
             return
         }
+        finishing.insert(workspace.workspaceID)
+        render()
         Task {
+            defer {
+                self.finishing.remove(workspace.workspaceID)
+                self.render()
+            }
             do {
                 let finished = try await connection.moveInFinish(moveID: workspace.moveID)
                 if finished.state == .ready, let ends = self.moveEnds(of: workspace, on: hostID), self.isReady(ends.source.recordID) {

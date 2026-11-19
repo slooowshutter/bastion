@@ -101,6 +101,9 @@ public final class WorkController {
     public private(set) var selectedWorkspaceID: String?
     /// The host that the owner picked in the panel.
     private var pickedHostID: String?
+    /// The host of the last workspace picked: after a move the workspace is
+    /// on two hosts, `MOVED` on one of them (card A806).
+    private var selectedHostID: String?
     /// True while the panel with the full list is open.
     public private(set) var isListOpen = false
     public private(set) var sheet: Sheet?
@@ -125,10 +128,9 @@ public final class WorkController {
     /// selected, and until the host names a workspace that was just made.
     public var selected: WorkSelection? {
         guard let id = selectedWorkspaceID else { return nil }
-        // After a move the workspace is on two hosts, `MOVED` on one of
-        // them: the host that the owner picked comes first.
+        // After a move the workspace is on two hosts: the host where it was picked comes first.
         let all = hosts()
-        for host in all.filter({ $0.chip.id == pickedHostID }) + all.filter({ $0.chip.id != pickedHostID }) {
+        for host in all.filter({ $0.chip.id == selectedHostID }) + all.filter({ $0.chip.id != selectedHostID }) {
             // An archived workspace has no folder: the window shows none.
             // It is in the group "Archived" of the list, and shows again
             // when it is restored.
@@ -351,6 +353,7 @@ public final class WorkController {
         } else {
             selectedWorkspaceID = id
             pickedHostID = hostID
+            selectedHostID = hostID
         }
         changed()
     }
@@ -361,6 +364,7 @@ public final class WorkController {
         case .select(let workspaceID):
             selectedWorkspaceID = workspaceID
             pickedHostID = hostID
+            selectedHostID = hostID
             isListOpen = false
             changed()
         case .newWorkspace(let projectID):
@@ -388,6 +392,7 @@ public final class WorkController {
         guard work(of: hostID)?.workspaces.contains(where: { $0.workspaceID == workspaceID }) == true else { return }
         selectedWorkspaceID = workspaceID
         pickedHostID = hostID
+        selectedHostID = hostID
         isListOpen = false
         changed()
     }
@@ -419,6 +424,7 @@ public final class WorkController {
         case .success(.workspace(let workspace)):
             selectedWorkspaceID = workspace.workspaceID
             pickedHostID = hostID
+            selectedHostID = hostID
             changed()
             return workspace.workspaceID
         case .success:

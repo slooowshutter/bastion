@@ -421,7 +421,7 @@ private func a806Manifest() -> PWMoveManifest {
 }
 
 @MainActor @Test func a806_aSourceRowWhoseTargetIsNotKnownShowsMovingWithNoButton() async throws {
-    // A move of another app, or of this app before a restart (7.9).
+    // A row with no `moved_to_host_id`, and no run of this app: the target is not known (7.9).
     let bench = try await A806Bench(boxWorkspaces: [a806Workspace(.moving, step: .moveOut, moveID: "move-9")])
     try await withA806(bench) { bench in
         bench.app.work.show(workspaceID: a806W, onHost: "rec-box")
@@ -518,5 +518,66 @@ private func a806Manifest() -> PWMoveManifest {
         #expect(sent.count == 2)
         #expect(Set(sent.map(\.commandID)).count == 2, "each try is a new command")
         #expect(sent.allSatisfy { if case .moveInFinish(let finish) = $0.body { finish.moveID == "move-1" } else { false } })
+    }
+}
+
+/// The source row of a move that this app does not remember (it restarted
+/// during the move): the prepare named the target (7.3 step 1).
+private func a806SourceAfterRestart() -> PWWorkspace {
+    var source = a806Workspace(.moving, step: .moveOut, moveID: "move-1")
+    source.movedToHostID = "host-local"
+    return source
+}
+
+@MainActor @Test func a806_afterARestartTheSourceRowGoesOnToItsTarget() async throws {
+    let bench = try await A806Bench(boxWorkspaces: [a806SourceAfterRestart()])
+    try await withA806(bench) { bench in
+        await bench.box.set { command in
+            switch command.body {
+            case .moveOutPrepare: .moveManifest(a806Manifest())
+            case .moveOutFinish: .workspace(a806Workspace(.moved))
+            default: nil
+            }
+        }
+        await bench.local.set { command in
+            guard case .moveInBegin = command.body else { return nil }
+            var status = PWMoveInStatus()
+            status.moveID = "move-1"
+            status.state = .finished
+            return .moveInStatus(status)
+        }
+        bench.app.work.show(workspaceID: a806W, onHost: "rec-box")
+        try await a35Until("the bar offers both") {
+            find(bench.app.shell, MoveBarID.goOn) != nil && find(bench.app.shell, MoveBarID.cancelMove) != nil
+        }
+        #expect(a806Text(bench.app.shell, MoveBarID.text) == "Moving")
+        (find(bench.app.shell, MoveBarID.goOn) as? NSButton)?.performClick(nil)
+        try await a35Until("the source is finished") {
+            await bench.commands(bench.box).contains { if case .moveOutFinish = $0 { true } else { false } }
+        }
+        let prepares = await bench.commands(bench.box).compactMap { if case .moveOutPrepare(let prepare) = $0 { prepare } else { nil } }
+        #expect(prepares.map(\.targetHostID) == ["host-local"] && prepares.map(\.workspaceID) == [a806W])
+        let begins = await bench.commands(bench.local).compactMap { if case .moveInBegin(let begin) = $0 { begin } else { nil } }
+        #expect(begins.map(\.manifest.moveID) == ["move-1"] && begins.allSatisfy { !$0.checkOnly })
+    }
+}
+
+@MainActor @Test func a806_cancelTheMoveFromTheBarAsksTheTargetFirst() async throws {
+    let bench = try await A806Bench(boxWorkspaces: [a806SourceAfterRestart()])
+    try await withA806(bench) { bench in
+        let order = Shared<[String]>([])
+        await bench.box.set { command in
+            if case .moveCancel(let cancel) = command.body { order.change { $0.append("box \(cancel.moveID)") } }
+            return nil
+        }
+        await bench.local.set { command in
+            if case .moveCancel(let cancel) = command.body { order.change { $0.append("local \(cancel.moveID)") } }
+            return nil
+        }
+        bench.app.work.show(workspaceID: a806W, onHost: "rec-box")
+        try await a35Until("the bar offers Cancel") { find(bench.app.shell, MoveBarID.cancelMove) != nil }
+        (find(bench.app.shell, MoveBarID.cancelMove) as? NSButton)?.performClick(nil)
+        try await a35Until("both hosts cancelled") { order.value.count == 2 }
+        #expect(order.value == ["local move-1", "box move-1"], "the target first, the source only after its done (7.9)")
     }
 }
