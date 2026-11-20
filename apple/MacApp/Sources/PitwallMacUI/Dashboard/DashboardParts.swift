@@ -92,6 +92,8 @@ struct DashboardGlyph: View {
     var color: Color
     /// The line of an icon that is stroked, on its 16-point grid.
     var line: CGFloat = 1.3
+    /// The mark drawn on the fill of `.fail`: the theme's color for a mark on a status color (`onStatus`).
+    var mark: Color = .clear
 
     var body: some View {
         ZStack {
@@ -104,14 +106,14 @@ struct DashboardGlyph: View {
             case .spinner:
                 Circle().stroke(color.opacity(0.3), lineWidth: line * size / 16).frame(width: 11 * size / 16, height: 11 * size / 16)
             case .fail:
-                // The white mark of the web's icon, in the color of the sheet under it.
+                // The web's white mark, in the theme's color for a mark on a status color.
                 Path { path in
                     path.move(to: CGPoint(x: 8 * size / 16, y: 4.6 * size / 16))
                     path.addLine(to: CGPoint(x: 8 * size / 16, y: 8.6 * size / 16))
                     path.move(to: CGPoint(x: 8 * size / 16, y: 10.9 * size / 16))
                     path.addLine(to: CGPoint(x: 8 * size / 16, y: 11.2 * size / 16))
                 }
-                .stroke(Color.white.opacity(0.92), style: StrokeStyle(lineWidth: 1.8 * size / 16, lineCap: .round))
+                .stroke(mark, style: StrokeStyle(lineWidth: 1.8 * size / 16, lineCap: .round))
             default:
                 EmptyView()
             }

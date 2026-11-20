@@ -598,7 +598,7 @@ private struct InboxItem: View {
                         .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.body)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber)
+                        DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber, mark: look.onStatus)
                         if failed {
                             Text("Failed")
                         } else if let at = agent.changedMs {

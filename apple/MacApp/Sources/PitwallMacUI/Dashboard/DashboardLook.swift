@@ -16,10 +16,10 @@ struct DashboardLook: Equatable {
         self.tokens = tokens
     }
 
-    /// `color-mix(in srgb, a share%, b)`: `share` of `a` over `b`.
+    /// `color-mix(in srgb, a share%, b)`: `share` of `a` over `b`, two tokens mixed as the theme mixes its own
+    /// (`RGB.mix`, the web's `color-mix`).
     static func mix(_ a: RGB, _ share: Double, _ b: RGB) -> Color {
-        func channel(_ x: UInt8, _ y: UInt8) -> Double { (Double(x) * share + Double(y) * (1 - share)) / 255 }
-        return Color(.sRGB, red: channel(a.red, b.red), green: channel(a.green, b.green), blue: channel(a.blue, b.blue), opacity: 1)
+        Color(RGB.mix(a, b, share))
     }
 
     // The text, from the strongest to the faintest: the text at a share of its alpha.
@@ -60,6 +60,9 @@ struct DashboardLook: Equatable {
     var green: Color { Color(Self.green) }
     var amber: Color { Color(Self.amber) }
     var red: Color { Color(Self.red) }
+    /// A mark on a status color's fill (the failed icon's line): the window's color, as the status bar draws its
+    /// words on its colored bar (`StatusBarLook.ink`, the web's `--at-on-status`).
+    var onStatus: Color { Color(tokens.window) }
 
     /// The words and the washes of a state's badge.
     func tone(_ status: DashboardAgent.Status) -> (text: Color, wash: Color) {
