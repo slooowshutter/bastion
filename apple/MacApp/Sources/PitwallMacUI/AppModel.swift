@@ -1604,6 +1604,9 @@ public final class AppModel {
     public var openLoginPage: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Posts a notification of the device tool (14.4 rules 6 and 7). A test sets its own.
     public var postDeviceNotice: @MainActor (String) -> Void = { AppModel.postSystemNotice($0) }
+    /// Card A952. Puts a card of the device tool on the screen, above the
+    /// other windows. A test sets its own: no window comes on its screen.
+    var presentDeviceCard: @MainActor (DeviceCardPanel) -> Void = { $0.orderFrontRegardless() }
     /// The list of the chat on the screen, as its host gave it last.
     private var chatTools: (chatID: String, tools: PWChatTools)?
     /// The chat whose list was asked last for the Tools drawer.
@@ -2285,7 +2288,8 @@ extension AppModel {
 
     /// The requests of the device tool, with the allow list of this Mac
     /// beside the host file. With no allow list the device tool stays off.
-    private func startDeviceRequests() {
+    /// `start` calls it; a test with hosts in memory calls it itself.
+    func startDeviceRequests() {
         guard devices == nil else { return }
         let file = config.hostsFile.deletingLastPathComponent().appendingPathComponent("device-allow.json")
         do {
@@ -2347,6 +2351,8 @@ extension AppModel {
         let expected = host.record.firstHostID ?? ""
         Task { await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: expected) }
         perform(devices.setSwitches(switches, hostRecord: hostID), host: hostID)
+        // Card A952: the Approvals page shows the switches.
+        render()
     }
 
     /// What the `device` stream of a host told.
@@ -2412,6 +2418,8 @@ extension AppModel {
         panel.onDecision = { [weak self] decision in
             guard let self, let devices = self.devices else { return }
             self.perform(devices.answer(requestID: requestID, decision: decision), host: hostID)
+            // Card A952: "Always" adds to the list that the Approvals page shows.
+            if decision == .always { self.render() }
         }
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let frame = screen.visibleFrame
@@ -2419,7 +2427,7 @@ extension AppModel {
             let step = CGFloat(devicePanels.count) * Theme.Sheet.padding
             panel.setFrameTopLeftPoint(NSPoint(x: frame.maxX - panel.frame.width - Theme.Sheet.padding - step, y: frame.maxY - Theme.Sheet.padding - step))
         }
-        panel.orderFrontRegardless()
+        presentDeviceCard(panel)
         devicePanels[requestID] = panel
         if isNew { postDeviceNotice("\(card.hostShortName) asks to run a command on this Mac.") }
     }
@@ -3426,5 +3434,69 @@ extension AppModel {
                 failed: host.failure != nil, build: host.welcomeBuild, os: host.welcomeOS, workspaces: workspaces,
                 canApprove: !record.isLocal && ready && (pairing.protocolVersion(ofHost: id) ?? 0) > 1)
         }
+    }
+}
+
+// MARK: - Card A952: the Approvals page of the Settings window
+
+extension AppModel {
+    /// What the Approvals page shows of the device tool of one host
+    /// (CONTRACTS-4.md 14.2, 14.6): its two switches, and the commands that
+    /// "Always" allowed on this Mac. The list is this Mac's; the host never
+    /// sees it.
+    struct AlwaysAllowFacts: Equatable {
+        var hostID: String
+        var name: String
+        /// "Let agents on <host> run commands on this Mac".
+        var enabled: Bool
+        /// "Allow 'Always' for <host>": a card offers "Always", and the list
+        /// is used.
+        var allowAlways: Bool
+        /// The commands of the list for this host, in the order they were added.
+        var entries: [DeviceAllowList.Entry]
+        var isFull: Bool
+    }
+
+    /// The device tool of every host but the Local engine (whose own
+    /// commands need no card), in the host file's order. Nil while the allow
+    /// list was not read: the device tool is off then.
+    var alwaysAllow: [AlwaysAllowFacts]? {
+        guard let devices else { return nil }
+        let list = devices.allowList
+        return order.compactMap { id in
+            guard let host = hosts[id], !host.record.isLocal else { return nil }
+            let switches = deviceSwitches(of: host.record)
+            return AlwaysAllowFacts(
+                hostID: id, name: host.record.name, enabled: switches.enabled, allowAlways: switches.allowAlways, entries: list.entries(hostRecord: id),
+                isFull: list.isFull(hostRecord: id))
+        }
+    }
+
+    /// "Allow 'Always'" of a host, as its menu sets it: the cards of that
+    /// host that show change at once.
+    func setAllowAlways(_ on: Bool, ofHost hostID: String) {
+        guard let record = hosts[hostID]?.record, !record.isLocal else { return }
+        var switches = record.deviceTool ?? DeviceToolSwitches()
+        guard switches.allowAlways != on else { return }
+        switches.allowAlways = on
+        setDeviceSwitches(switches, ofHost: hostID)
+    }
+
+    /// "Remove" of a command of the list: the next time, that command asks
+    /// first. The reason when the file was not written, else nil.
+    func removeAllowed(_ entry: DeviceAllowList.Entry) -> String? {
+        guard let devices else { return "The device tool is off: its allow list was not read." }
+        do {
+            try devices.removeAllowed(hostRecord: entry.hostRecord, command: entry.command, cwd: entry.cwd)
+        } catch {
+            return "The command was not removed: \(AppModel.text(of: error))"
+        }
+        render()
+        return nil
+    }
+
+    /// The cards of the device tool of a host that show now.
+    func deviceCards(ofHost hostID: String) -> [DeviceCard] {
+        devices?.cards(hostRecord: hostID) ?? []
     }
 }
