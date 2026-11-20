@@ -674,26 +674,18 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
     }
 }
 
+/// Card A949: "Change account at a limit" is a row of the Account page, which sends the organization at once.
 @MainActor @Test func a35_theOrganizationSettingSendsAccountChange() async throws {
     try await withA35 { bench in
-        let root = bench.root
         bench.window.work.connection = { _ in bench.connection }
         bench.window.open(.organization)
-        bench.layout()
-        // "Change account at a limit" is in the sheet, on "Automatic".
-        let menu = try #require(find(root, AccountChangeSettingID.menu) as? NSPopUpButton)
-        #expect(menu.titleOfSelectedItem == "Automatic" && isShown(root, AccountChangeSettingID.label))
-        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-organization.png")
-        #expect(strays(try #require(find(root, WorkShellID.sheet))).isEmpty)
-        #expect(pickItem(menu.menu, "manual"))
-        bench.layout()
-        guard case .organizationSettings(let form, _) = bench.window.work.sheet else {
-            Issue.record("the sheet is gone")
-            return
-        }
-        #expect(form.organization.accountChange == "manual")
-        #expect((find(root, AccountChangeSettingID.menu) as? NSPopUpButton)?.titleOfSelectedItem == "Manual")
-        #expect(press(root, OrganizationSettingsID.save))
+        let page = try A949Window(source: AccountSource(work: bench.window.work, isConnected: { _ in true }))
+        defer { page.finish() }
+        let root = try page.root
+        // "Change account at a limit" is on the page, on "Automatic".
+        #expect(try a949Ticked(root, OrganizationSettingsID.accountChange)?.hasPrefix("Automatic") == true)
+        try page.shot("a35-organization-graphite.png", at: OrganizationSettingsID.accountChange)
+        #expect(try a949Choose(root, OrganizationSettingsID.accountChange, "Manual"))
         try await a35Until("the organization was sent") { await bench.commands { if case .updateOrganization(let update) = $0 { update } else { nil } }.count == 1 }
         let sent = await bench.commands { if case .updateOrganization(let update) = $0 { update } else { nil } }
         #expect(sent[0].organization.accountChange == "manual" && sent[0].organization.organizationID == "o2")

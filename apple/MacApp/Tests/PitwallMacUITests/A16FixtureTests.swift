@@ -86,6 +86,12 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
             #expect(window.work.settingsProject == ProjectSettingsRef(hostID: Fixture.workHostID, projectID: "p-fitfight"))
             continue
         }
+        // Card A949: an organization's settings are the Settings window's Account page, with no sheet over the window.
+        guard panel != .organization else {
+            #expect(find(window.root, WorkShellID.sheet) == nil)
+            #expect(window.work.settingsOrganization == OrganizationRef(hostID: Fixture.workHostID, organizationID: "o2"))
+            continue
+        }
         // A sheet: in the middle of the window, over a backdrop that covers all of it.
         let backdrop = try #require(find(window.root, WorkShellID.sheet), "\(panel): a sheet is open")
         #expect(topFrame(backdrop, in: window.root) == NSRect(origin: .zero, size: size))
@@ -95,8 +101,7 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
         #expect(abs(cardFrame.midX - size.width / 2) <= 1 && abs(cardFrame.midY - size.height / 2) <= 1, "\(panel): the sheet is in the middle")
         switch panel {
         case .add: #expect(card is AddProjectSheet && cardFrame.size == AddProjectSheet.size)
-        case .organization: #expect(card is OrganizationSettingsSheet && cardFrame.size == OrganizationSettingsSheet.size)
-        case .list, .project: break
+        case .list, .project, .organization: break
         }
         // The window under the backdrop is dimmed: the list is darker than with no sheet.
         let under = try #require(bare)
@@ -105,8 +110,8 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
 }
 
 @MainActor @Test func a16_thePanelAndTheSheetStayOverAModelChange() throws {
-    // Card A927: the organization's sheet, since a project's settings have no sheet.
-    let window = try FixtureDock.work(panel: .organization)
+    // Card A949: "Add a project", since a project's and an organization's settings have no sheet.
+    let window = try FixtureDock.work(panel: .add)
     let root = window.root
     let panel = try #require(find(root, WorkShellID.panel))
     let sheet = try #require(find(root, WorkShellID.sheet))
@@ -117,7 +122,7 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
     #expect(window.view.model.group(holding: "files")?.active == "files")
 
     // Cancel closes the sheet; the list stays.
-    #expect(press(root, OrganizationSettingsID.cancel))
+    #expect(press(root, AddProjectID.cancel))
     #expect(find(root, WorkShellID.sheet) == nil && find(root, WorkShellID.panel) != nil)
 
     // The chip of the other host: its list is empty.
@@ -128,29 +133,28 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
     #expect(findAll(root, prefix: "work.row.").count == 5)
 }
 
-@MainActor @Test func a16_anErrorOfTheHostShowsInTheOrganizationSheet() async throws {
+/// Card A949: the sheet is the Account page, where the host's error shows on the row that sent the command.
+@MainActor @Test func a16_anErrorOfTheHostShowsOnTheOrganizationsRow() async throws {
     // The fixture has no host: every command answers with an error.
     let window = try FixtureDock.work(panel: .organization)
-    let root = window.root
-    #expect(press(root, OrganizationSettingsID.save))
-    // The answer comes in a task of its own. Ten seconds are far more than it needs.
-    try? await waitUntil("the answer comes", seconds: 10, every: .milliseconds(10)) {
-        window.work.sheet != .organizationSettings(OrganizationForm(organization: Fixture.workState().organizations[1]), error: nil)
-    }
-    guard case .organizationSettings(_, let error?) = window.work.sheet else {
-        Issue.record("no error in the sheet: \(String(describing: window.work.sheet))")
-        return
-    }
-    let png = try shot(window, "organization-error")
-    #expect(text(root, WorkShellID.sheetError) == error)
-    // The error is inside the sheet, on the row of its buttons and left of them.
-    let label = topFrame(try #require(find(root, WorkShellID.sheetError)), in: root)
-    let cancel = topFrame(try #require(find(root, OrganizationSettingsID.cancel)), in: root)
-    let card = topFrame(try #require(find(root, WorkShellID.sheet)?.subviews.first), in: root)
-    #expect(card.contains(label) && label.maxX < cancel.minX && abs(label.midY - cancel.midY) <= 1)
-    #expect(inkShare(of: png, background: Theme.Color.bg) > 0.01)
+    let ref = try #require(window.work.settingsOrganization)
+    let page = try A949Window(source: AccountSource(work: window.work, isConnected: { _ in true }))
+    defer { page.finish() }
+    try a949Enter(page, OrganizationSettingsID.name, "Fitfight Ltd")
+    // The answer comes in a task of its own.
+    try await waitUntil("the answer comes", seconds: 30) { window.work.organizationNotes(of: ref)[OrganizationSettingsID.name] != nil }
+    let error = try #require(window.work.organizationNotes(of: ref)[OrganizationSettingsID.name])
+    #expect(error.hasSuffix("did not save it: no connection to this host."), "\(error)")
+    try page.shot("a16-organization-error-graphite.png", at: OrganizationSettingsID.name)
 
-    // A change of the form takes the error away.
-    #expect(type(root, OrganizationSettingsID.name, "Fitfight Ltd"))
-    #expect(find(root, WorkShellID.sheetError)?.isHidden == true)
+    // The row's next change takes the error's place: here a name that the form refuses.
+    page.layout()
+    try a949Enter(page, OrganizationSettingsID.name, "Fitfight/Ltd")
+    #expect(window.work.organizationNotes(of: ref)[OrganizationSettingsID.name] == OrganizationForm.Problem.name.message)
+    // The next visit of the page starts from the host's values, with no note.
+    page.finish()
+    let again = try A949Window(source: AccountSource(work: window.work, isConnected: { _ in true }))
+    defer { again.finish() }
+    let againRoot = try again.root
+    #expect(window.work.organizationNotes(of: ref).isEmpty && text(againRoot, OrganizationSettingsID.name) == "Fitfight")
 }

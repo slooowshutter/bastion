@@ -432,48 +432,50 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     await rig.stop()
 }
 
+/// Card A949: the organization's settings are the Settings window's Account page.
 @MainActor
-@Test func a16_aNewLoginOpensItsTerminalAndClosesTheSheet() async throws {
+@Test func a16_aNewLoginOpensItsTerminalInTheWindowFromTheAccountPage() async throws {
     let rig = try Rig()
     try await rig.start()
     let organization = try #require(rig.work.sections.first)
+    var brought = 0
+    rig.app.bringAppForward = { _ in brought += 1 }
 
+    // The heading's button: the Settings window at Account, with this organization, and no sheet.
     #expect(rig.work.isListOpen)
+    var opened: [SettingsPageID] = []
+    rig.work.openSettings = { opened.append($0) }
     #expect(press(rig.root, WorkID.organizationSettings(organization.id)))
-    guard case .organizationSettings(let form, nil) = rig.work.sheet else {
-        Issue.record("the organization sheet is not open")
-        return
-    }
-    #expect(form.organization.name == organization.name)
+    let ref = try #require(rig.work.settingsOrganization)
+    #expect(opened == [.account] && ref.organizationID == organization.id && rig.work.sheet == nil)
+    let page = try A949Window(source: nil, app: rig.app)
+    defer { page.finish() }
+    #expect(text(try page.root, OrganizationSettingsID.name) == organization.name)
 
-    // A new name: saved by the host, and the list shows it.
-    #expect(type(rig.root, OrganizationSettingsID.name, "Studio"))
-    #expect(press(rig.root, OrganizationSettingsID.save))
-    try await eventually("the organization has its new name") { rig.work.sheet == nil && rig.work.sections.first?.name == "Studio" }
+    // A new name: saved by the host when its edit ends, and the list shows it.
+    try a949Enter(page, OrganizationSettingsID.name, "Studio")
+    try await eventually("the organization has its new name") { rig.work.sections.first?.name == "Studio" }
 
-    // "New login": the host opens the terminal "GitHub login". Its tab is
-    // selected and in front, and nothing is over the terminal (the dock's
-    // list stays in its own tab).
-    #expect(press(rig.root, WorkID.organizationSettings(organization.id)))
-    rig.work.send(OrganizationSettingsAction.newLogin(name: "work"))
+    // "New login": the host opens the terminal "GitHub login". Its tab is selected and in front, the window comes
+    // in front of Settings, and nothing is over the terminal (the dock's list stays in its own tab).
+    page.layout()
+    #expect(type(try page.root, OrganizationSettingsID.newLoginName, "work"))
+    page.layout()
+    #expect(press(try page.root, OrganizationSettingsID.newLogin))
     try await eventually("the tab of the login is selected") {
-        rig.work.sheet == nil && rig.model.tabs.map(\.title) == ["GitHub login"] && rig.model.selectedTabID == rig.model.tabs[0].id
+        rig.model.tabs.map(\.title) == ["GitHub login"] && rig.model.selectedTabID == rig.model.tabs[0].id
     }
     let login = "term:\(rig.model.tabs[0].id)"
     #expect(rig.dock.dockView.model.group(holding: login)?.active == login)
-    #expect(find(rig.root, WorkShellID.sheet) == nil)
+    #expect(find(rig.root, WorkShellID.sheet) == nil && brought == 1)
+    #expect(rig.work.settingsOrganization == ref, "the page goes on showing the organization")
 
-    // The same name again: the error of the host shows in the sheet.
-    #expect(rig.work.isListOpen)
-    #expect(press(rig.root, WorkID.organizationSettings(organization.id)))
-    rig.work.send(OrganizationSettingsAction.newLogin(name: "work"))
-    try await eventually("the error of the host is in the sheet") {
-        if case .organizationSettings(_, let error?) = rig.work.sheet { return !error.isEmpty }
-        return false
-    }
-    rig.root.layoutSubtreeIfNeeded()
-    #expect(text(rig.root, WorkShellID.sheetError)?.isEmpty == false)
-    #expect(press(rig.root, OrganizationSettingsID.cancel))
+    // The same name again: the error of the host shows on the row of "New login".
+    page.layout()
+    #expect(type(try page.root, OrganizationSettingsID.newLoginName, "work"))
+    page.layout()
+    #expect(press(try page.root, OrganizationSettingsID.newLogin))
+    try await eventually("the error of the host is on its row") { rig.work.organizationNotes(of: ref)[OrganizationSettingsID.newLogin]?.isEmpty == false }
     #expect(rig.work.sheet == nil)
 
     await rig.stop()

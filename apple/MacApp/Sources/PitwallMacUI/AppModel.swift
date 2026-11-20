@@ -222,6 +222,8 @@ public final class AppModel {
             self?.render()
         }
         work.focusTerminal = { [weak self] in self?.focusContent() }
+        // Card A949: "New login" of the Account page opened its terminal in the window, which comes in front.
+        work.bringForward = { [weak self] in self?.bringAppForward(self?.host.window) }
         work.chatSheetIsOpen = { [weak self] in
             (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
                 || (self?.archive.hasSheet ?? false) || (self?.pairing.hasSheet ?? false)
@@ -299,8 +301,10 @@ public final class AppModel {
         }
         review.forwardProblem = { [weak self] hostID in self?.forwardProblem(hostID) }
         review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
+        // Card A949: the Settings window's Account page, with the organization of the workspace on the screen.
         review.openOrganizationSettings = { [weak self] organizationID in
-            self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
+            guard let self, let hostID = self.work.selected?.hostID ?? self.work.currentHostID else { return }
+            self.work.openOrganizationSettings(organizationID, onHost: hostID)
         }
         // The dock's list is always open: its tab comes forward.
         review.showWorkspaces = { [weak self] in self?.dock.showWorkspaces() }
@@ -1536,7 +1540,6 @@ public final class AppModel {
         usage.render()
         archive.render()
         renderMoveSheets()
-        renderOrganizationTabs()
         pairing.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
@@ -1617,11 +1620,8 @@ public final class AppModel {
     /// The rows that the owner changed since the Tools drawer opened, and
     /// the chat they were changed in: another chat never shows them.
     private var toolsChanged = ChangedToolKeys()
-    /// The organizations ("<host>/<organization>") whose "Tools" tab asked
-    /// for the list of one of their chats since the settings opened.
-    private var organizationToolsAsked: Set<String> = []
     /// The last list read for each organization ("<host>/<organization>"),
-    /// for the "Tools" tab of its settings (11.2).
+    /// for the tools of the Account page (11.2, card A949).
     private var organizationTools: [String: (chatID: String, tools: PWChatTools)] = [:]
     /// Card A948. The MCP servers of the Agents page: their host, the form
     /// that is open and the error of the last command.
@@ -1637,8 +1637,6 @@ public final class AppModel {
     /// never a newer one.
     private var serversFormNumber = 0
     private var subAgentsFormNumber = 0
-    /// The sub-agents tab of the organization settings that are open.
-    private var subAgents: SubAgentsModel?
     /// Card A948. The sub-agents of the Agents page: their host, the
     /// organization chosen, the form that is open and the last error.
     private var subAgentsPage: (hostID: String, model: SubAgentsModel)?
@@ -1929,12 +1927,11 @@ extension AppModel {
         {
             readChatTools()
         }
-        // The "Tools" tab of the organization settings that are open shows
-        // the list of the last chat of that organization: it is read again.
-        if let sheet = organizationSheet() {
-            let organizationID = sheet.form.organization.organizationID
-            let key = "\(hostID)/\(organizationID)"
-            if let last = organizationTools[key], change.asksForChat(organizationID: organizationID, workspaceID: ""),
+        // The tools of the Account page are the list of the last chat of its
+        // organization: it is read again (card A949).
+        if let page = work.settingsOrganization, page.hostID == hostID {
+            let key = "\(hostID)/\(page.organizationID)"
+            if let last = organizationTools[key], change.asksForChat(organizationID: page.organizationID, workspaceID: ""),
                 let chat = hosts[hostID]?.work.chats.first(where: { $0.chatID == last.chatID })
             {
                 readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
@@ -2117,42 +2114,31 @@ extension AppModel {
         }
     }
 
-    // MARK: The tabs of the organization settings (11.2, 11.7)
+    // MARK: The tools of an organization: the Account page (11.2, card A949)
 
-    /// The organization settings over the window, when they show.
-    private func organizationSheet() -> OrganizationSettingsSheet? {
-        (host.shownSheet as? SheetOverlay)?.content as? OrganizationSettingsSheet
+    /// The tools of an organization of a host, for the Account page: the list
+    /// of the last chat of the organization that was read, at the scope of the
+    /// organization (`organizationToolsModel`). Nil for a host the app does
+    /// not know.
+    func organizationTools(of ref: OrganizationRef) -> ToolsDrawerModel? {
+        guard let host = hosts[ref.hostID] else { return nil }
+        return Self.organizationToolsModel(listed: organizationTools["\(ref.hostID)/\(ref.organizationID)"]?.tools, servers: host.tools.servers)
     }
 
-    /// Gives the organization settings that show their "Tools" and
-    /// "Sub-agents" tabs.
-    private func renderOrganizationTabs() {
-        guard let sheet = organizationSheet() else {
-            subAgents = nil
-            organizationToolsAsked = []
-            return
-        }
-        let organizationID = sheet.form.organization.organizationID
-        guard let match = hosts.first(where: { $0.value.work.organizations.contains { $0.organizationID == organizationID } }) else { return }
-        let hostID = match.key
-        var model = subAgents.flatMap { $0.organizationID == organizationID ? $0 : nil } ?? SubAgentsModel(organizationID: organizationID)
-        model.subagents = match.value.tools.subagents
-        subAgents = model
-        if sheet.subAgentsModel != model { sheet.subAgentsModel = model }
-        let key = "\(hostID)/\(organizationID)"
-        let listed = organizationTools[key]?.tools
-        if listed == nil, organizationToolsAsked.insert(key).inserted,
-            let chat = match.value.work.chats.first(where: { self.organizationID(ofWorkspace: $0.workspaceID, onHost: hostID) == organizationID })
-        {
-            readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
-        }
-        let tools = Self.organizationToolsModel(listed: listed, servers: match.value.tools.servers)
-        if sheet.toolsModel != tools { sheet.toolsModel = tools }
-        sheet.onToolsAction = { [weak self] action in
-            guard case .set(let key, let state) = action else { return }
-            self?.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state, onHost: hostID)
-        }
-        sheet.onSubAgentsAction = { [weak self] action in self?.subAgentsAction(action, onHost: hostID) }
+    /// The Account page shows the tools of `ref`: the list of one of its
+    /// chats is read again (the first of the host's list that is in it). With
+    /// no chat, the page shows the servers alone.
+    func readOrganizationTools(of ref: OrganizationRef) {
+        guard let host = hosts[ref.hostID],
+            let chat = host.work.chats.first(where: { organizationID(ofWorkspace: $0.workspaceID, onHost: ref.hostID) == ref.organizationID })
+        else { return }
+        readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: ref.hostID)
+    }
+
+    /// A switch or a menu of the Account page's tools: for the organization,
+    /// with no workspace (11.2), as the sheet's "Tools" tab sent it.
+    func setOrganizationTool(_ key: String, to state: PWToolState, of ref: OrganizationRef) {
+        setToolState(organizationID: ref.organizationID, workspaceID: "", key: key, state: state, onHost: ref.hostID)
     }
 
     /// The "Tools" tab of an organization (11.2): the keys of the last chat
@@ -2194,70 +2180,56 @@ extension AppModel {
         return model
     }
 
-    /// Where a list of sub-agents shows: the tab of the organization
-    /// settings, or the Agents page of the Settings window (card A948).
-    private enum SubAgentsPlace {
-        case sheet, page
-    }
-
-    /// `expected`: the host and the organization that a command was sent
-    /// for (card A948b); its reply is dropped when the list shows another one
-    /// now, so a slow reply never lands on another organization's page.
-    private func setSubAgents(
-        _ place: SubAgentsPlace = .sheet, expected: (hostID: String?, organizationID: String, form: Int)? = nil, _ change: (inout SubAgentsModel) -> Void
-    ) {
-        switch place {
-        case .sheet:
-            guard var model = subAgents else { return }
-            if let expected, model.organizationID != expected.organizationID { return }
-            change(&model)
-            subAgents = model
-        case .page:
-            guard var page = subAgentsPage else { return }
-            if let expected,
-                page.hostID != expected.hostID || page.model.organizationID != expected.organizationID || chat.part5.agentsHost != expected.hostID
-                    || subAgentsFormNumber != expected.form
-            {
-                return
-            }
-            change(&page.model)
-            subAgentsPage = page
+    /// `expected`: the host, the organization and the form that a command was
+    /// sent for (cards A948b, A948c); its reply is dropped when the Agents
+    /// page shows another one now, so a slow reply never lands on another
+    /// organization's page or form. (Card A949: the organization's sheet,
+    /// which had a list of its own, is gone.)
+    private func setSubAgents(expected: (hostID: String, organizationID: String, form: Int)? = nil, _ change: (inout SubAgentsModel) -> Void) {
+        guard var page = subAgentsPage else { return }
+        if let expected,
+            page.hostID != expected.hostID || page.model.organizationID != expected.organizationID || chat.part5.agentsHost != expected.hostID
+                || subAgentsFormNumber != expected.form
+        {
+            return
         }
+        change(&page.model)
+        subAgentsPage = page
         render()
     }
 
-    private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String, in place: SubAgentsPlace = .sheet) {
+    private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String) {
         guard let connection = hosts[hostID]?.connection else { return }
         // Card A948c: an open form of the page is never replaced; it is saved or cancelled first.
-        let formIsOpen = place == .page && subAgentsPage?.hostID == hostID && subAgentsPage?.model.form != nil
+        let formIsOpen = subAgentsPage?.hostID == hostID && subAgentsPage?.model.form != nil
         switch action {
         case .add:
             guard !formIsOpen else { return }
-            if place == .page { subAgentsFormNumber += 1 }
-            setSubAgents(place) {
+            subAgentsFormNumber += 1
+            setSubAgents {
                 $0.form = SubAgentForm(organizationID: $0.organizationID)
                 $0.error = ""
             }
         case .cancel:
-            if place == .page { subAgentsFormNumber += 1 }
-            setSubAgents(place) {
+            subAgentsFormNumber += 1
+            setSubAgents {
                 $0.form = nil
                 $0.error = ""
             }
         case .read(let subagentID):
             guard !formIsOpen else { return }
-            if place == .page { subAgentsFormNumber += 1 }
-            subAgentsCommand("The sub-agent was not read", on: connection, in: place, onHost: hostID) { connection in
+            subAgentsFormNumber += 1
+            subAgentsCommand("The sub-agent was not read", on: connection, onHost: hostID) { connection in
                 let subagent = try await connection.readSubAgent(subagentID)
                 return { $0.form = SubAgentForm(subagent: subagent) }
             }
         case .upsert(let subagent):
-            subAgentsCommand("The sub-agent was not saved", on: connection, in: place, onHost: hostID) { connection in
+            subAgentsCommand("The sub-agent was not saved", on: connection, onHost: hostID) { connection in
                 _ = try await connection.upsertSubAgent(subagent)
                 return { $0.form = nil }
             }
         case .remove(let subagentID):
-            subAgentsCommand("The sub-agent was not removed", on: connection, in: place, onHost: hostID) { connection in
+            subAgentsCommand("The sub-agent was not removed", on: connection, onHost: hostID) { connection in
                 try await connection.removeSubAgent(subagentID)
                 return { $0.form = nil }
             }
@@ -2267,22 +2239,21 @@ extension AppModel {
     /// Runs a command of a list of sub-agents, then changes its model with
     /// what the command gave, or shows the error.
     private func subAgentsCommand(
-        _ what: String, on connection: Connection, in place: SubAgentsPlace, onHost hostID: String,
+        _ what: String, on connection: Connection, onHost hostID: String,
         _ run: @escaping @MainActor (Connection) async throws -> @MainActor (inout SubAgentsModel) -> Void
     ) {
         // The list the command is for: its reply goes there only.
-        let organizationID = place == .page ? subAgentsPage?.model.organizationID : subAgents?.organizationID
-        let expected = organizationID.map { (hostID: place == .page ? Optional(hostID) : nil, organizationID: $0, form: subAgentsFormNumber) }
+        let expected = subAgentsPage.map { (hostID: hostID, organizationID: $0.model.organizationID, form: subAgentsFormNumber) }
         Task { [weak self] in
             do {
                 let change = try await run(connection)
-                self?.setSubAgents(place, expected: expected) {
+                self?.setSubAgents(expected: expected) {
                     change(&$0)
                     $0.error = ""
                 }
             } catch {
                 let text = "\(what): \(AppModel.text(of: error))"
-                self?.setSubAgents(place, expected: expected) { $0.error = text }
+                self?.setSubAgents(expected: expected) { $0.error = text }
                 self?.notice(text)
             }
         }
@@ -2321,7 +2292,7 @@ extension AppModel {
         if subAgentsPage?.hostID != hostID || subAgentsPage?.model.organizationID != model.organizationID {
             subAgentsPage = (hostID, model)
         }
-        subAgentsAction(action, onHost: hostID, in: .page)
+        subAgentsAction(action, onHost: hostID)
     }
 
     // MARK: The device tool (14.2, 14.4)

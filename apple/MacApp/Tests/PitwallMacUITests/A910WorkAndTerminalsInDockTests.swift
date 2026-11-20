@@ -131,16 +131,16 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     defer { scene.finish() }
     let dock = try DockWork(scene)
     let panel = try dock.panel()
-    // Card A927: the organization's sheet, since a project's settings are the Settings window's Projects page.
-    #expect(press(panel, WorkID.organizationSettings("o2")))
+    // Card A949: "Add a project", since a project's and an organization's settings are pages of the Settings window.
+    #expect(press(panel, WorkID.addProject))
     scene.root.layoutSubtreeIfNeeded()
     let sheet = try #require(find(scene.root, WorkShellID.sheet))
     #expect(sheet.superview === scene.window.contentView)
     #expect(sheet.frame == scene.root.bounds)
     #expect(scene.root.subviews.last === sheet, "over the title bar and the dock")
     #expect(scene.window.firstResponder === sheet)
-    #expect(isShown(sheet, OrganizationSettingsID.save))
-    try scene.png().write(to: shotsDir.appendingPathComponent("a910-organization-sheet-graphite.png"))
+    #expect(isShown(sheet, AddProjectID.cancel))
+    try scene.png().write(to: shotsDir.appendingPathComponent("a910-add-project-sheet-graphite.png"))
     try A905Pointer(window: scene.window).escape()
     #expect(find(scene.root, WorkShellID.sheet) == nil)
     #expect(dock.work.sheet == nil)

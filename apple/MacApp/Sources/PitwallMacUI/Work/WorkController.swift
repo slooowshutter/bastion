@@ -16,8 +16,6 @@ public enum WorkShellID {
     public static func host(_ id: String) -> String { "work.host.\(id)" }
     /// The dimmed backdrop of a sheet. It exists only while a sheet is open.
     public static let sheet = "work.sheet"
-    /// The error of the host under the fields of the organization sheet.
-    public static let sheetError = "work.sheet.error"
     public static let discardText = "discard.text"
     public static let discardCancel = "discard.cancel"
     public static let discardConfirm = "discard.confirm"
@@ -65,14 +63,13 @@ public struct ProjectSettingsRef: Hashable, Sendable {
     }
 }
 
-/// Card A927. The Settings window's Projects page draws again at each change of the hosts (`render`) and of what
+/// Card A927. The Settings window's Projects page (card A949: and its Account page) draws again at each change of the hosts (`render`) and of what
 /// it shows of a project (`send(_: ProjectSettingsAction)`).
 @MainActor
 public final class WorkController: ObservableObject {
     /// The sheet over the window. One at a time.
     public enum Sheet: Equatable, Sendable {
         case addProject(AddProjectModel)
-        case organizationSettings(OrganizationForm, error: String?)
         /// The question before `discard_workspace`.
         case discard(workspaceID: String)
     }
@@ -150,6 +147,30 @@ public final class WorkController: ObservableObject {
     private var settingsSent: [ProjectSettingsRef: SentSettings] = [:]
     /// Counts the saves, so that each answer knows whether it is the last one's.
     private var saveNumber = 0
+
+    /// Card A949. The organization that the owner chose for the Account page (an opener, the page's picker), and
+    /// the workspace selected then.
+    private var organizationChoice: (organization: OrganizationRef, workspaceID: String?)?
+    /// A refused value or an error of the host, by organization, then by row.
+    private var organizationNotes: [OrganizationRef: [String: String]] = [:]
+    /// Counts the visits of the Account page: the answer of a command sent in one before shows nothing.
+    private var organizationVisit = 0
+    /// The last form sent for each organization, until the host has its values (as `settingsSent`).
+    private var organizationSent: [OrganizationRef: SentOrganization] = [:]
+    private var organizationSaves = 0
+    /// Card A949. Brings the app's window in front of the Settings window: "New login" opened its terminal there.
+    /// The app sets it; a test gives its own.
+    var bringForward: @MainActor () -> Void = {}
+
+    /// A form sent with `update_organization`, as the host has it once saved.
+    private struct SentOrganization {
+        var form: OrganizationForm
+        var number: Int
+        /// The organization as its host had it when the form went: once the host's is another one, the host has
+        /// sent its update.
+        var hostAtSend: PWOrganization
+        var inFlight = true
+    }
 
     /// A form sent with `update_project`, as the host has it once saved (`ProjectSettingsForm.asSaved`).
     private struct SentSettings {
@@ -322,19 +343,6 @@ public final class WorkController: ObservableObject {
                 view.onAction = { [weak self] action in self?.send(action) }
                 present(view, size: AddProjectSheet.size)
             }
-        case .organizationSettings(let form, let error):
-            if let view = overlay?.content as? OrganizationSettingsSheet {
-                if view.form != form { view.form = form }
-                if view.logins != state.gitLogins { view.logins = state.gitLogins }
-            } else {
-                let view = OrganizationSettingsSheet(form: form, logins: state.gitLogins)
-                view.onAction = { [weak self] action in self?.send(action) }
-                present(view, size: OrganizationSettingsSheet.size)
-                // This sheet has no place for an error of the host. It
-                // shows on the row of its buttons, left of "Cancel".
-                overlay?.errorAnchor = Self.view(in: view, withID: OrganizationSettingsID.cancel)
-            }
-            overlay?.error = error
         case .discard:
             if !(overlay?.content is DiscardSheet) {
                 let view = DiscardSheet()
@@ -343,15 +351,6 @@ public final class WorkController: ObservableObject {
                 present(view, size: WorkMetric.discardSize)
             }
         }
-    }
-
-    /// The first view under `root` with this identifier.
-    private static func view(in root: NSView, withID id: String) -> NSView? {
-        if root.identifier?.rawValue == id { return root }
-        for child in root.subviews {
-            if let hit = view(in: child, withID: id) { return hit }
-        }
-        return nil
     }
 
     private func present(_ content: NSView, size: NSSize) {
@@ -417,9 +416,7 @@ public final class WorkController: ObservableObject {
             send(ProjectSettingsAction.choose(hostID: hostID, projectID: projectID))
             openSettings(.projects)
         case .organizationSettings(let organizationID):
-            // The section "No organization" has no organization to change.
-            guard let organization = work(of: hostID)?.organizations.first(where: { $0.organizationID == organizationID }) else { return }
-            open(.organizationSettings(OrganizationForm(organization: organization), error: nil), onHost: hostID)
+            openOrganizationSettings(organizationID, onHost: hostID)
         }
     }
 
@@ -861,68 +858,203 @@ public final class WorkController: ObservableObject {
         settingsNumber += 1
     }
 
-    // MARK: - The settings of an organization
+    // MARK: - The settings of an organization (card A949: the Settings window's Account page)
+
+    /// Opens the Settings window at Account with this organization of `hostID`: the heading's button in the list,
+    /// the review's "Organization settings". The section "No organization" has no organization to change.
+    public func openOrganizationSettings(_ organizationID: String, onHost hostID: String) {
+        let ref = OrganizationRef(hostID: hostID, organizationID: organizationID)
+        guard organizationHost(of: ref) != nil else { return }
+        send(OrganizationSettingsAction.choose(ref))
+        openSettings(.account)
+    }
+
+    /// The organization of the selected workspace's project. Nil when no workspace is selected, or its project
+    /// has none.
+    public var selectedOrganization: OrganizationRef? {
+        guard let selected, let organizationID = selected.project?.organizationID, !organizationID.isEmpty else { return nil }
+        let ref = OrganizationRef(hostID: selected.hostID, organizationID: organizationID)
+        return organizationHost(of: ref) == nil ? nil : ref
+    }
+
+    /// Every organization of every host, the selected workspace's first, then each host's in the order it lists
+    /// them: what the Account page's picker lists.
+    public var settingsOrganizations: [OrganizationRef] {
+        let all = hosts().flatMap { host in host.work.organizations.map { OrganizationRef(hostID: host.chip.id, organizationID: $0.organizationID) } }
+        guard let own = selectedOrganization else { return all }
+        return [own] + all.filter { $0 != own }
+    }
+
+    /// The organization that the Account page shows: the one chosen last while the workspace selected then is
+    /// still the selected one (as the Projects page), else the selected workspace's, else the first. Nil when no
+    /// host has one.
+    public var settingsOrganization: OrganizationRef? {
+        let all = settingsOrganizations
+        if let choice = organizationChoice, choice.workspaceID == selectedWorkspaceID, all.contains(choice.organization) { return choice.organization }
+        return all.first
+    }
+
+    /// An organization as its host has it now, with the host's name and its GitHub logins.
+    public func organizationHost(of ref: OrganizationRef) -> (organization: PWOrganization, hostName: String, logins: [PWGitLogin])? {
+        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+            let organization = host.work.organizations.first(where: { $0.organizationID == ref.organizationID })
+        else { return nil }
+        return (organization, host.chip.name, host.work.gitLogins)
+    }
+
+    /// What the rows of `ref` show beside its values, by row (`OrganizationSettingsID`): a value that the form
+    /// refused, or the host's error of the row's last command, in this visit of the page.
+    public func organizationNotes(of ref: OrganizationRef) -> [String: String] {
+        organizationNotes[ref] ?? [:]
+    }
+
+    /// The form that a row's change starts from: the last one sent while it is on its way, or answered before the
+    /// host's update came; else the organization as its host has it. Once the host's organization changed after
+    /// the send, the host's wins. (`update_organization` replaces every field: a second change made before the
+    /// host's update never sends the first one's row back as it was.)
+    public func organizationForm(of ref: OrganizationRef) -> OrganizationForm? {
+        guard let organization = organizationHost(of: ref)?.organization else { return nil }
+        guard let sent = organizationSent[ref] else { return OrganizationForm(organization: organization) }
+        if sent.inFlight { return sent.form }
+        guard organization == sent.hostAtSend else {
+            organizationSent[ref] = nil
+            return OrganizationForm(organization: organization)
+        }
+        return sent.form
+    }
 
     public func send(_ action: OrganizationSettingsAction) {
-        guard case .organizationSettings = sheet else { return }
-        let number = sheetNumber
-        let hostID = sheetHostID
         switch action {
-        case .change(let next):
-            sheet = .organizationSettings(next, error: nil)
-            changed()
-        case .save(let update):
-            Task {
-                switch await self.run(.updateOrganization(update), onHost: hostID) {
-                case .success(.organization):
-                    if number == self.sheetNumber { self.closeSheet() }
-                case .success:
-                    self.failOrganizationSettings(sheet: number, "The host sent no organization.")
-                case .failure(let failure):
-                    self.failOrganizationSettings(sheet: number, failure.message)
-                }
-            }
-        case .newLogin(let name):
-            var create = PWCreateGitLogin()
-            create.name = name
-            Task {
-                switch await self.run(.createGitLogin(create), onHost: hostID) {
-                case .success(.gitLogin(let login)):
-                    guard number == self.sheetNumber else { return }
-                    // The host opened the terminal "GitHub login". It belongs
-                    // to no workspace, so the window shows that group of
-                    // tabs, with nothing over it: the owner types
-                    // `gh auth login` there.
-                    self.selectedWorkspaceID = nil
-                    self.isListOpen = false
-                    self.showTerminal(login.terminalID)
-                    self.closeSheet()
-                case .success:
-                    self.failOrganizationSettings(sheet: number, "The host sent no login.")
-                case .failure(let failure):
-                    self.failOrganizationSettings(sheet: number, failure.message)
-                }
-            }
-        case .checkLogin(let gitLoginID):
+        case .choose(let ref):
+            if ref != settingsOrganization { forgetOrganizationNotes() }
+            organizationChoice = (ref, selectedWorkspaceID)
+            objectWillChange.send()
+        case .change(let form, let row, let ref, let quiet):
+            changeOrganization(form, row: row, of: ref, quiet: quiet)
+        case .newLogin(let name, let ref):
+            newLogin(name, for: ref)
+        case .checkLogin(let gitLoginID, let ref):
             guard !gitLoginID.isEmpty else { return }
+            noteOrganization(OrganizationSettingsID.login, nil, of: ref)
             var check = PWCheckGitLogin()
             check.gitLoginID = gitLoginID
+            let visit = organizationVisit
             Task {
-                // The answer itself comes as an event of the host: the menu
-                // of the sheet shows the new state of the login.
-                if case .failure(let failure) = await self.run(.checkGitLogin(check), onHost: hostID) {
-                    self.failOrganizationSettings(sheet: number, failure.message)
+                // The answer itself comes as an event of the host: the row shows the new state of the login.
+                if case .failure(let failure) = await self.run(.checkGitLogin(check), onHost: ref.hostID) {
+                    self.failOrganization(OrganizationSettingsID.login, "did not check the login", failure.message, of: ref, visit: visit)
                 }
             }
         case .cancel:
-            closeSheet()
+            forgetOrganizationNotes()
+            objectWillChange.send()
         }
     }
 
-    private func failOrganizationSettings(sheet number: Int, _ message: String) {
-        guard number == sheetNumber, case .organizationSettings(let form, _) = sheet else { return }
-        sheet = .organizationSettings(form, error: message)
-        changed()
+    /// A row's change of `ref`: checked as the sheet checked it, then saved when it changes anything. `quiet`: a
+    /// field that left the page, whose refusal or error shows nowhere.
+    private func changeOrganization(_ form: OrganizationForm, row: String, of ref: OrganizationRef, quiet: Bool) {
+        guard let base = organizationForm(of: ref), form.organization.organizationID == ref.organizationID else { return }
+        switch form.update() {
+        case .failure(let problem):
+            // Refused as the sheet refused it: nothing goes to the host.
+            if !quiet { noteOrganization(row, problem.message, of: ref) }
+        case .success(let update):
+            // The same values written another way change nothing.
+            if case .success(let before) = base.update(), before == update {
+                if !quiet { noteOrganization(row, nil, of: ref) }
+                return
+            }
+            saveOrganization(update, row: row, of: ref, quiet: quiet)
+        }
+    }
+
+    /// Sends `update_organization` to the organization's host. The row's note goes; its error shows on the row
+    /// (not at all when `quiet`, nor once the page's visit is over).
+    private func saveOrganization(_ update: PWUpdateOrganization, row: String, of ref: OrganizationRef, quiet: Bool) {
+        if !quiet { noteOrganization(row, nil, of: ref) }
+        organizationSaves += 1
+        let save = organizationSaves
+        if let organization = organizationHost(of: ref)?.organization {
+            organizationSent[ref] = SentOrganization(form: OrganizationForm(organization: update.organization), number: save, hostAtSend: organization)
+        }
+        objectWillChange.send()
+        let visit = organizationVisit
+        Task {
+            let message: String
+            let result = await self.run(.updateOrganization(update), onHost: ref.hostID)
+            let last = self.organizationSent[ref]?.number == save
+            switch result {
+            case .success(.organization):
+                // Saved. The host publishes its update before it answers: once it is here, the host's organization is
+                // the one to start from, and this form goes (`organizationForm`).
+                if last {
+                    self.organizationSent[ref]?.inFlight = false
+                    _ = self.organizationForm(of: ref)
+                }
+                self.objectWillChange.send()
+                return
+            case .success: message = "it sent no organization."
+            case .failure(let failure): message = failure.message
+            }
+            // Not saved: the next change starts from the host's values again.
+            if last { self.organizationSent[ref] = nil }
+            guard !quiet else {
+                self.objectWillChange.send()
+                return
+            }
+            self.failOrganization(row, "did not save it", message, of: ref, visit: visit)
+        }
+    }
+
+    /// "New login": the host makes it and opens its terminal "GitHub login", which belongs to no workspace. The
+    /// window shows that group of tabs with nothing over it, in front of the Settings window: the owner types
+    /// `gh auth login` there. The page goes on showing the organization.
+    private func newLogin(_ name: String, for ref: OrganizationRef) {
+        noteOrganization(OrganizationSettingsID.newLogin, nil, of: ref)
+        var create = PWCreateGitLogin()
+        create.name = name
+        let visit = organizationVisit
+        Task {
+            switch await self.run(.createGitLogin(create), onHost: ref.hostID) {
+            case .success(.gitLogin(let login)):
+                // An answer of a visit that is over shows nothing.
+                guard visit == self.organizationVisit else { return }
+                // With no workspace selected, the page would start again at the first organization: it keeps this one.
+                if self.settingsOrganization == ref { self.organizationChoice = (ref, nil) }
+                self.selectedWorkspaceID = nil
+                self.isListOpen = false
+                self.showTerminal(login.terminalID)
+                self.changed()
+                self.bringForward()
+            case .success:
+                self.failOrganization(OrganizationSettingsID.newLogin, "did not make the login", "it sent no login.", of: ref, visit: visit)
+            case .failure(let failure):
+                self.failOrganization(OrganizationSettingsID.newLogin, "did not make the login", failure.message, of: ref, visit: visit)
+            }
+        }
+    }
+
+    /// Sets the note of a row of `ref`, or clears it.
+    private func noteOrganization(_ row: String, _ text: String?, of ref: OrganizationRef) {
+        organizationNotes[ref, default: [:]][row] = text
+        objectWillChange.send()
+    }
+
+    /// A host's error on a row of `ref`: "Home Mac did not save it: …". `visit`: the visit of the page that the
+    /// command was sent in; once it is over, the answer shows nothing.
+    private func failOrganization(_ row: String, _ what: String, _ message: String, of ref: OrganizationRef, visit: Int) {
+        guard visit == organizationVisit else {
+            objectWillChange.send()
+            return
+        }
+        let end = message.last.map { ".!?".contains($0) } == true ? message : "\(message)."
+        noteOrganization(row, "\(name(of: ref.hostID)) \(what): \(end)", of: ref)
+    }
+
+    private func forgetOrganizationNotes() {
+        organizationNotes = [:]
+        organizationVisit += 1
     }
 
     // MARK: - Sheets and commands
@@ -1268,25 +1400,8 @@ private final class HostChipButton: ShellButton {
 final class SheetOverlay: FlippedView {
     let content: NSView
     private let size: NSSize
-    private let errorField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.del)
     /// Escape closes the sheet.
     var onCancel: (@MainActor () -> Void)?
-
-    /// The button of the sheet that the error stands beside: on its row,
-    /// from the left edge of the sheet up to the button.
-    var errorAnchor: NSView? {
-        didSet { needsLayout = true }
-    }
-
-    /// An error of the host for a sheet that has no place of its own for
-    /// one. It shows only with an `errorAnchor`.
-    var error: String? {
-        didSet {
-            errorField.stringValue = error ?? ""
-            errorField.isHidden = error == nil
-            needsLayout = true
-        }
-    }
 
     /// Card A926. A dialog in the web's look (`Theme.Dialog`): its corners,
     /// its ring and its shadow; as high as it says (`DialogSizing`), up to
@@ -1323,10 +1438,6 @@ final class SheetOverlay: FlippedView {
         content.layer?.borderWidth = 1
         content.layer?.borderColor = ring.cgColor
         addSubview(content)
-
-        errorField.identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheetError)
-        errorField.isHidden = true
-        addSubview(errorField)
     }
 
     /// The shadow under a dialog, drawn on the scrim (a picture of the
@@ -1381,17 +1492,6 @@ final class SheetOverlay: FlippedView {
             content.frame = frame
             needsDisplay = true
         }
-        guard let errorAnchor else {
-            errorField.frame = .zero
-            return
-        }
-        content.layoutSubtreeIfNeeded()
-        let anchor = errorAnchor.convert(errorAnchor.bounds, to: self)
-        let errorSize = fittedSize(errorField)
-        let left = content.frame.minX + 24
-        errorField.frame = NSRect(
-            x: left, y: (anchor.midY - errorSize.height / 2).rounded(),
-            width: max(0, min(errorSize.width, anchor.minX - 12 - left)), height: errorSize.height)
     }
 }
 

@@ -7,13 +7,14 @@ import SwiftUI
 // usage sheet (`UsageLedger`), in the page's look. It reads the app's usage (`model.app?.usage`,
 // `UsageController`), which it asks when it shows; with no app, the usage of `UsageFixture`.
 //
-// The rows of the web's `section: "usage"` ("Switch accounts at the limit", "Warn me at") are not here: they write
-// the organization's settings, which the Account page's card (A949) builds.
+// Card A949: the web's "Limits" (`section: "usage"`): "Switch accounts at the limit", for the organization of the
+// selected workspace, which writes what the Account page's "Change account at a limit" writes (`AccountLimitRows`,
+// in `AccountPage.swift`). "Warn me at" is left out: the app has no warning at a share of a window.
 
 extension SettingsPage {
     static let usage = SettingsPage(
         id: .usage, label: "Usage", glyph: .gauge, category: "Usage",
-        rows: { _ in UsagePageRows.all },
+        rows: { model in UsagePageRows.all + (model.app == nil ? [] : [AccountLimitRows.searchRow]) },
         view: { model in AnyView(UsagePageView(model: model)) },
         results: { model, found in AnyView(UsagePageView(model: model, found: Set(found.map(\.id)))) })
 }
@@ -240,6 +241,7 @@ private struct UsagePageBody: View {
                             .settingsRow(meterRow ?? "", model: model, identifies: index == 0 && meterRow != nil)
                     }
                 }
+                AccountLimitRows(model: model)
                 shares(tokens)
                 VStack(alignment: .leading, spacing: 0) {
                     SettingsHeading(title: "History", tokens: tokens) { EmptyView() }
@@ -290,6 +292,9 @@ private struct UsagePageBody: View {
     /// list; a view of the ledger its words.
     @ViewBuilder private func results(_ found: Set<String>, sections: [UsageAccountSection], tokens: StyleTokens) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            if found.contains(AccountLimitRows.searchRow.id) {
+                AccountLimitRows(model: model, heading: false)
+            }
             ForEach(UsagePageRows.all.filter { found.contains($0.id) }, id: \.id) { row in
                 switch row.id {
                 case UsagePageRows.fiveHour, UsagePageRows.week, UsagePageRows.fable:
