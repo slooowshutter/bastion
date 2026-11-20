@@ -416,6 +416,15 @@ func a933_picturesOfTheMenusAndOfThePage(_ theme: String) throws {
     #expect(bar.openContextMenu(at: CGPoint(x: 1080, y: 12), animated: false))
     try scene.png().write(to: a933Shots.appending(path: "menu-right-click-\(theme).png"))
 
+    // The Settings window at the page, with its sidebar: the page is built.
+    let style = StyleModel(defaults: suite.settings.defaults)
+    style.select(theme)
+    let window = SettingsWindowController(style: style, drawsLights: true)
+    window.model.page = .statusBar
+    #expect(window.model.current.id == .statusBar)
+    #expect(window.model.sidebar.joined().map(\.id).contains(.statusBar))
+    try window.picture().write(to: a933Shots.appending(path: "settings-window-\(theme).png"))
+
     // The page, with the bar shown (whole, then as the window shows it), then hidden with a set of its own.
     try a933PagePicture(theme, settings: suite.settings, name: "page-all-\(theme).png", height: 1900)
     try a933PagePicture(theme, settings: suite.settings, name: "page-\(theme).png")
