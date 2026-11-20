@@ -1062,26 +1062,28 @@ public final class AppModel {
     public static let keychainService = "dev.pitwall.hosts"
 
     /// For a try by a script: waits until the host of that name is ready (at
-    /// most 15 seconds) and opens a terminal there.
+    /// most 60 seconds: the lead, train 4: 15 ran out under the whole test
+    /// suite) and opens a terminal there.
     @discardableResult
     public func openTerminal(onHostNamed name: String) async throws -> String {
-        let deadline = ContinuousClock.now + .seconds(15)
+        let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
             if let host = hosts.values.first(where: { $0.record.name == name }), host.connectionState == .ready, host.state.epoch != nil {
                 return try await newTerminal(onHost: host.record.id)
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        throw AppError.host("\(name) was not ready in 15 seconds")
+        throw AppError.host("\(name) was not ready in 60 seconds")
     }
 
     /// For a try by a script: adds the folder at `path` as a project of the
     /// Local engine. With `newWorkspace` it also makes one workspace there,
     /// waits until it is ready (at most 60 seconds) and opens a terminal in it.
     public func openProject(atPath path: String, newWorkspace: Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
+        // The lead, train 4: 15 seconds ran out under the whole test suite.
+        let deadline = ContinuousClock.now + .seconds(60)
         while !hosts.values.contains(where: { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil }) {
-            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 15 seconds") }
+            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 60 seconds") }
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let hostID = hosts.values.first(where: { $0.record.isLocal })?.record.id else { return }
