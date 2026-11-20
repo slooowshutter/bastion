@@ -80,34 +80,45 @@ private var project: PWProject {
     #expect(ProjectSettingsForm.sourceText(.unspecified, error: "x") == "")
 }
 
-@MainActor @Test func a14_theSheetShowsTheFormAndSendsActions() throws {
-    let form = ProjectSettingsForm(project: project)
-    let sheet = ProjectSettingsSheet(form: form, organizations: [makeOrganization("o1", "Personal"), makeOrganization("o2", "Work")], sourceText: "From pitwall.json.")
-    _ = host(sheet, size: ProjectSettingsSheet.size)
-    var actions: [ProjectSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
-    #expect(text(sheet, ProjectSettingsID.source) == "From pitwall.json.")
-    #expect(text(sheet, ProjectSettingsID.name) == "ide" && text(sheet, ProjectSettingsID.baseBranch) == "main")
-    #expect(text(sheet, ProjectSettingsID.copyList) == ".env*\nconfig/local.json" && text(sheet, ProjectSettingsID.setupCommand) == "npm install")
+// Card A927: the sheet became the Settings window's Projects page. The page
+// shows the same form, a row at a time, and sends a row's change when its
+// edit ends: the host gets the command that the sheet's "Save" sent.
+@MainActor @Test func a14_thePageShowsTheFormAndSendsActions() async throws {
+    var shown = project
+    shown.settingsSource = .file
+    let rig = A927Rig(project: shown)
+    let host = try await rig.connect()
+    let form = ProjectSettingsForm(project: shown)
+    let window = try A927Window(source: rig.source)
+    defer { window.finish() }
+    let page = try window.root
+    // The sheet's "From pitwall.json." is the page's line about the file, which needs no more.
+    #expect(rig.content.sourceNote == nil && rig.content.project?.settingsSource == .file)
+    #expect(text(page, ProjectSettingsID.name) == "ide" && text(page, ProjectSettingsID.baseBranch) == "main")
+    #expect(text(page, ProjectSettingsID.copyList) == ".env*, config/local.json" && text(page, ProjectSettingsID.setupCommand) == "npm install")
 
-    #expect(type(sheet, ProjectSettingsID.baseBranch, "develop"))
+    #expect(type(page, ProjectSettingsID.baseBranch, "develop"))
     var typed = form
     typed.baseBranch = "develop"
-    #expect(actions == [.change(typed)])
-    #expect(sheet.form == form, "the sheet never changes its own form")
+    #expect(rig.actions == [.change(typed, row: ProjectSettingsID.baseBranch)])
+    #expect(rig.content.value(of: .baseBranch) == "main", "the page never changes its own form: it shows what the host has")
 
-    actions = []
-    #expect(press(sheet, ProjectSettingsID.save) && press(sheet, ProjectSettingsID.cancel))
-    #expect(actions == [.save(try form.update().get()), .cancel])
+    // The sheet's "Save": the host gets the form's command.
+    try await waitUntil("the host got the command", seconds: 30) { await host.updates.count == 1 }
+    #expect(await host.updates == [try typed.update().get()])
 
     // A form with a problem: the problem is named, and nothing can be saved.
+    rig.actions = []
+    #expect(type(page, ProjectSettingsID.copyList, "/abs"))
     var broken = form
     broken.copyList = "/abs"
-    sheet.form = broken
-    sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, ProjectSettingsID.problem)?.contains("/abs") == true)
-    #expect(!press(sheet, ProjectSettingsID.save))
-    let png = try Snapshotter.png(of: sheet, size: ProjectSettingsSheet.size)
+    #expect(rig.actions == [.change(broken, row: ProjectSettingsID.copyList)])
+    #expect(rig.content.note(of: .copyList)?.contains("/abs") == true)
+    window.layout()
+    let png = try window.shot("a14-settings.png")
     try png.write(to: shotsDir.appendingPathComponent("a14-settings.png"))
-    #expect(inkShare(of: png, background: Theme.Color.surface) > 0.005)
+    #expect(inkShare(of: png, background: window.style.tokens.sheet.color()) > 0.005)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(await host.updates.count == 1)
+    await rig.stop()
 }

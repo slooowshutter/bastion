@@ -104,6 +104,7 @@ private final class Rig {
     }
 
     func stop() async {
+        settings?.finish()
         await app.stop()
         try? FileManager.default.removeItem(at: scratch)
     }
@@ -170,23 +171,31 @@ private final class Rig {
         return try #require(rows.first { !before.contains($0.id) })
     }
 
-    /// Opens the settings of a project with its button in the list.
+    /// Card A927. The Settings window at Projects, never on the screen, on this app.
+    private var settings: A927Window?
+
+    /// Opens the settings of a project with its button in the list: the Settings window's Projects page, with
+    /// that project (card A927).
     func openSettings(of project: ProjectSection) throws {
         #expect(work.isListOpen)
+        var opened: [SettingsPageID] = []
+        work.openSettings = { opened.append($0) }
         #expect(press(root, WorkID.projectSettings(project.id)))
-        guard case .projectSettings = work.sheet else {
-            Issue.record("the settings sheet is not open: \(String(describing: work.sheet))")
+        guard opened == [.projects], work.settingsProject?.projectID == project.id, work.sheet == nil else {
+            Issue.record("the Projects page is not open on \(project.name): \(opened), \(String(describing: work.settingsProject))")
             throw CancellationError()
         }
-        root.layoutSubtreeIfNeeded()
+        if settings == nil { settings = try A927Window(source: nil, app: app) }
+        settings?.layout()
     }
 
-    /// Types into a text view of the open sheet.
-    func typeLines(_ id: String, _ value: String) throws {
-        let view = try #require(find(root, id) as? NSTextView)
-        view.string = value
-        view.didChangeText()
+    /// The Projects page of the Settings window, where the project's settings are.
+    var page: NSView {
+        get throws { try #require(settings).root }
     }
+
+    /// What the Projects page shows.
+    var shown: ProjectsPageContent { ProjectsPageContent(ProjectsSource.of(app)) }
 
     func screen(_ terminalID: String) -> String {
         app.surface(of: terminalID)?.screenLines().joined(separator: "\n") ?? ""
@@ -269,36 +278,30 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     let project = try await rig.addProject()
     let file = rig.repo.appendingPathComponent("pitwall.json")
 
-    // A new name alone: the host does not write the file.
+    // A new name alone: the host does not write the file. Card A927: on the Settings window's Projects page,
+    // where a row saves when its edit ends (Return).
     try rig.openSettings(of: project)
-    #expect(text(rig.root, ProjectSettingsID.source) == "No pitwall.json yet. Saving makes it.")
-    #expect(find(rig.root, ProjectSettingsID.approveSetup)?.isHidden == true, "no setup command, no tick")
-    #expect(type(rig.root, ProjectSettingsID.name, "renamed"))
-    #expect(press(rig.root, ProjectSettingsID.save))
-    try await eventually("the sheet closed and the list has the new name") { rig.work.sheet == nil && rig.projects.first?.name == "renamed" }
+    #expect(rig.shown.sourceNote == "No pitwall.json yet. Saving makes it.")
+    #expect(!rig.shown.isEnabled(.approveSetup), "no setup command, no tick")
+    #expect(type(try rig.page, ProjectSettingsID.name, "renamed"))
+    try await eventually("the list has the new name") { rig.work.sheet == nil && rig.projects.first?.name == "renamed" }
     #expect(!FileManager.default.fileExists(atPath: file.path), "a rename alone writes no pitwall.json")
 
     // A new copy list: the file holds it.
     try rig.openSettings(of: try #require(rig.projects.first))
-    try rig.typeLines(ProjectSettingsID.copyList, ".env*\nconfig/local.json\n")
-    #expect(press(rig.root, ProjectSettingsID.save))
-    try await eventually("the sheet closed") { rig.work.sheet == nil }
+    #expect(type(try rig.page, ProjectSettingsID.copyList, ".env*, config/local.json"))
+    try await eventually("the host took it") { rig.shown.value(of: .copyList) == ".env*, config/local.json" }
     let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
     #expect(json["copyList"] as? [String] == [".env*", "config/local.json"])
     #expect(json["baseBranch"] as? String == "main")
 
-    // A value that the host refuses: its error shows in the sheet, which stays open.
+    // A value that the host refuses: its error shows on its row, and the page keeps the host's value.
     try rig.openSettings(of: try #require(rig.projects.first))
-    #expect(type(rig.root, ProjectSettingsID.baseBranch, "a..b"))
-    #expect(press(rig.root, ProjectSettingsID.save))
-    try await eventually("the error of the host is in the sheet") {
-        if case .projectSettings(_, let error?) = rig.work.sheet { return !error.isEmpty }
-        return false
-    }
-    rig.root.layoutSubtreeIfNeeded()
-    #expect(text(rig.root, ProjectSettingsID.problem)?.isEmpty == false)
-    #expect(press(rig.root, ProjectSettingsID.cancel))
-    #expect(rig.work.sheet == nil && find(rig.root, WorkShellID.sheet) == nil)
+    #expect(type(try rig.page, ProjectSettingsID.baseBranch, "a..b"))
+    try await eventually("the error of the host is on its row") { rig.shown.note(of: .baseBranch)?.isEmpty == false }
+    #expect(rig.shown.value(of: .baseBranch) == "main")
+    rig.work.send(ProjectSettingsAction.cancel)
+    #expect(rig.work.sheet == nil && find(rig.root, WorkShellID.sheet) == nil && rig.shown.notes.isEmpty)
 
     await rig.stop()
 }
@@ -324,15 +327,12 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await Task.sleep(for: .milliseconds(500))
     #expect(try FileManager.default.contentsOfDirectory(atPath: marks.path).isEmpty, "the command waits for the Return of the owner")
 
-    // The owner ticks "Run this command by itself in new workspaces" and saves.
+    // The owner turns "Run it by itself" on: it saves at once (card A927, the Projects page).
     try rig.openSettings(of: project)
-    #expect(text(rig.root, ProjectSettingsID.setupCommand) == command)
-    let tick = try #require(find(rig.root, ProjectSettingsID.approveSetup) as? NSButton)
-    #expect(!tick.isHidden && tick.state == .off, "a command that nobody approved has no tick")
-    #expect(press(rig.root, ProjectSettingsID.approveSetup))
-    #expect(tick.state == .on)
-    #expect(press(rig.root, ProjectSettingsID.save))
-    try await eventually("the sheet closed") { rig.work.sheet == nil }
+    #expect(text(try rig.page, ProjectSettingsID.setupCommand) == command)
+    #expect(rig.shown.isEnabled(.approveSetup) && rig.shown.value(of: .approveSetup) == "false", "a command that nobody approved has no tick")
+    #expect(ProjectsSource.of(rig.app).set(.approveSetup, to: "true"))
+    try await eventually("the host approved it") { rig.shown.value(of: .approveSetup) == "true" }
 
     // The next workspace runs it.
     let second = try await rig.newWorkspace(in: project)
@@ -343,8 +343,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // The settings show the tick now.
     try rig.openSettings(of: project)
-    #expect((find(rig.root, ProjectSettingsID.approveSetup) as? NSButton)?.state == .on)
-    #expect(press(rig.root, ProjectSettingsID.cancel))
+    #expect(rig.shown.value(of: .approveSetup) == "true")
 
     await rig.stop()
 }
@@ -391,9 +390,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // A shared folder that git tracks: the step SHARED fails.
     try rig.openSettings(of: project)
-    try rig.typeLines(ProjectSettingsID.sharedFolders, "README.md")
-    #expect(press(rig.root, ProjectSettingsID.save))
-    try await eventually("the sheet closed") { rig.work.sheet == nil }
+    #expect(type(try rig.page, ProjectSettingsID.sharedFolders, "README.md"))
+    try await eventually("the host took it") { rig.shown.value(of: .sharedFolders) == "README.md" }
     let row = try await rig.newWorkspace(in: project, ends: .failed)
     #expect(row.detail.hasPrefix("Linking shared folders"), "the row says \(row.detail)")
     #expect(rig.rows.first?.status == .failed)

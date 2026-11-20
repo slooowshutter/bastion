@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PitwallKit
 
 // Card A16 (lead). The views of part 2 joined to the hosts: which workspace
@@ -53,12 +54,24 @@ struct CommandFailure: Error, Equatable {
     var message: String
 }
 
+/// Card A927. A project of a host, as the Settings window's Projects page names it.
+public struct ProjectSettingsRef: Hashable, Sendable {
+    public var hostID: String
+    public var projectID: String
+
+    public init(hostID: String, projectID: String) {
+        self.hostID = hostID
+        self.projectID = projectID
+    }
+}
+
+/// Card A927. The Settings window's Projects page draws again at each change of the hosts (`render`) and of what
+/// it shows of a project (`send(_: ProjectSettingsAction)`).
 @MainActor
-public final class WorkController {
+public final class WorkController: ObservableObject {
     /// The sheet over the window. One at a time.
     public enum Sheet: Equatable, Sendable {
         case addProject(AddProjectModel)
-        case projectSettings(ProjectSettingsForm, error: String?)
         case organizationSettings(OrganizationForm, error: String?)
         /// The question before `discard_workspace`.
         case discard(workspaceID: String)
@@ -119,6 +132,18 @@ public final class WorkController {
     private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
     private var overlay: SheetOverlay?
+
+    /// Card A927. Opens the Settings window at a page. A test gives its own, so that no window comes on the screen.
+    var openSettings: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
+    /// The project that the owner chose for the Projects page (the heading's button, the page's picker), and the
+    /// workspace selected then.
+    private var settingsChoice: (project: ProjectSettingsRef, workspaceID: String?)?
+    /// The project of `notes`.
+    private var notesProject: ProjectSettingsRef?
+    /// A refused value or an error of the host, by row, for `notesProject` alone.
+    private var notes: [String: String] = [:]
+    /// Counts the visits of the page, so that the answer of a save made in one before changes nothing.
+    private var settingsNumber = 0
 
     public init(shell: any WorkShell) {
         self.shell = shell
@@ -188,6 +213,8 @@ public final class WorkController {
     /// Puts the bar, the panel and the sheet into the shell, as the state
     /// says now. A view that is there already is kept and gets the new data.
     public func render() {
+        // Card A927. The Settings window's Projects page reads the hosts again.
+        objectWillChange.send()
         renderBar()
         renderPanel()
         renderSheet()
@@ -279,19 +306,6 @@ public final class WorkController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 present(view, size: AddProjectSheet.size)
             }
-        case .projectSettings(let form, let error):
-            if let view = overlay?.content as? ProjectSettingsSheet {
-                if view.form != form { view.form = form }
-                if view.hostError != error { view.hostError = error }
-            } else {
-                let project = state.projects.first { $0.projectID == form.projectID }
-                let view = ProjectSettingsSheet(
-                    form: form, organizations: state.organizations,
-                    sourceText: ProjectSettingsForm.sourceText(project?.settingsSource ?? .unspecified, error: project?.settingsError ?? ""))
-                view.hostError = error
-                view.onAction = { [weak self] action in self?.send(action) }
-                present(view, size: ProjectSettingsSheet.size)
-            }
         case .organizationSettings(let form, let error):
             if let view = overlay?.content as? OrganizationSettingsSheet {
                 if view.form != form { view.form = form }
@@ -382,8 +396,10 @@ public final class WorkController {
         case .discard(let workspaceID):
             open(.discard(workspaceID: workspaceID), onHost: hostID)
         case .projectSettings(let projectID):
-            guard let project = work(of: hostID)?.projects.first(where: { $0.projectID == projectID }) else { return }
-            open(.projectSettings(ProjectSettingsForm(project: project), error: nil), onHost: hostID)
+            // Card A927. The Settings window at Projects, with this project.
+            guard work(of: hostID)?.projects.contains(where: { $0.projectID == projectID }) == true else { return }
+            send(ProjectSettingsAction.choose(hostID: hostID, projectID: projectID))
+            openSettings(.projects)
         case .organizationSettings(let organizationID):
             // The section "No organization" has no organization to change.
             guard let organization = work(of: hostID)?.organizations.first(where: { $0.organizationID == organizationID }) else { return }
@@ -673,37 +689,106 @@ public final class WorkController {
         }
     }
 
-    // MARK: - The settings of a project
+    // MARK: - The settings of a project (card A927: the Settings window's Projects page)
+
+    /// Every project of every host, the selected workspace's first, then each host's in the order it lists
+    /// them: what the page's picker lists.
+    public var settingsProjects: [ProjectSettingsRef] {
+        let all = hosts().flatMap { host in host.work.projects.map { ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID) } }
+        guard let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) else {
+            return all
+        }
+        return [own] + all.filter { $0 != own }
+    }
+
+    /// The project that the page shows: the one chosen last while the workspace selected then is still the
+    /// selected one (as the web's page starts again at the workspace's project), else the selected workspace's,
+    /// else the first. Nil when no host has a project.
+    public var settingsProject: ProjectSettingsRef? {
+        let all = settingsProjects
+        if let choice = settingsChoice, choice.workspaceID == selectedWorkspaceID, all.contains(choice.project) { return choice.project }
+        return all.first
+    }
+
+    /// A project as its host has it now, with the host's name and organizations.
+    public func settingsHost(of ref: ProjectSettingsRef) -> (project: PWProject, hostName: String, organizations: [PWOrganization])? {
+        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+            let project = host.work.projects.first(where: { $0.projectID == ref.projectID })
+        else { return nil }
+        return (project, host.chip.name, host.work.organizations)
+    }
+
+    /// What the Projects page shows beside the host's values, by its row (`ProjectSettingsID`), or
+    /// `ProjectSettingsID.problem` for the line under its title: a value that the form refused, or the host's
+    /// error of the last save. Those of the project shown only.
+    public var settingsNotes: [String: String] {
+        notesProject != nil && notesProject == settingsProject ? notes : [:]
+    }
+
+    /// Sets the note of a row of `ref`; a note of another project forgets those of the one before.
+    private func note(_ row: String, _ text: String?, of ref: ProjectSettingsRef) {
+        if notesProject != ref {
+            notesProject = ref
+            notes = [:]
+        }
+        notes[row] = text
+        objectWillChange.send()
+    }
 
     public func send(_ action: ProjectSettingsAction) {
-        guard case .projectSettings = sheet else { return }
         switch action {
-        case .change(let next):
-            sheet = .projectSettings(next, error: nil)
-            changed()
-        case .save(let update):
-            let number = sheetNumber
-            let hostID = sheetHostID
-            Task {
-                switch await self.run(.updateProject(update), onHost: hostID) {
-                case .success(.project):
-                    if number == self.sheetNumber { self.closeSheet() }
-                case .success:
-                    self.failProjectSettings(sheet: number, "The host sent no project.")
-                case .failure(let failure):
-                    self.failProjectSettings(sheet: number, failure.message)
+        case .choose(let hostID, let projectID):
+            let ref = ProjectSettingsRef(hostID: hostID, projectID: projectID)
+            if ref != settingsProject { forgetSettingsNotes() }
+            settingsChoice = (ref, selectedWorkspaceID)
+            objectWillChange.send()
+        case .change(let form, let row):
+            guard let ref = settingsProject, ref.projectID == form.projectID, let project = settingsHost(of: ref)?.project else { return }
+            switch form.update() {
+            case .failure(let problem):
+                // Refused as the sheet refused it: nothing goes to the host.
+                note(problem.row, problem.message, of: ref)
+            case .success(let update):
+                // The same values written another way ("a,b" for "a, b") change nothing.
+                if (try? ProjectSettingsForm(project: project).update().get()) == update {
+                    note(row, nil, of: ref)
+                } else {
+                    save(update, ofRow: row, to: ref)
                 }
             }
+        case .save(let update):
+            guard let ref = settingsProject, ref.projectID == update.projectID, let project = settingsHost(of: ref)?.project else { return }
+            save(update, ofRow: ProjectSettingsForm.row(changedBy: update, from: project) ?? ProjectSettingsID.problem, to: ref)
         case .cancel:
-            closeSheet()
+            forgetSettingsNotes()
+            objectWillChange.send()
         }
     }
 
-    private func failProjectSettings(sheet number: Int, _ message: String) {
-        // The form of now: the owner may have typed on while the host worked.
-        guard number == sheetNumber, case .projectSettings(let form, _) = sheet else { return }
-        sheet = .projectSettings(form, error: message)
-        changed()
+    /// Sends `update_project` to the project's host. Its error shows on `row` (a `ProjectSettingsID`).
+    private func save(_ update: PWUpdateProject, ofRow row: String, to ref: ProjectSettingsRef) {
+        note(ProjectSettingsID.problem, nil, of: ref)
+        note(row, nil, of: ref)
+        let number = settingsNumber
+        Task {
+            let message: String
+            switch await self.run(.updateProject(update), onHost: ref.hostID) {
+            case .success(.project): return
+            case .success: message = "The host sent no project."
+            case .failure(let failure): message = failure.message
+            }
+            // The answer of a save made in a visit of the page that is over changes nothing.
+            guard number == self.settingsNumber else { return }
+            let said = message.last.map { ".!?".contains($0) } == true ? message : "\(message)."
+            self.note(row, "\(self.name(of: ref.hostID)) did not save it: \(said)", of: ref)
+            self.objectWillChange.send()
+        }
+    }
+
+    private func forgetSettingsNotes() {
+        notes = [:]
+        notesProject = nil
+        settingsNumber += 1
     }
 
     // MARK: - The settings of an organization

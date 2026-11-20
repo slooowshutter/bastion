@@ -80,6 +80,12 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
             bare = Snapshotter.color(in: png, at: NSPoint(x: frame.maxX - 20, y: frame.maxY - 20))
             continue
         }
+        // Card A927: a project's settings are the Settings window's Projects page, with no sheet over the window.
+        guard panel != .project else {
+            #expect(find(window.root, WorkShellID.sheet) == nil)
+            #expect(window.work.settingsProject == ProjectSettingsRef(hostID: Fixture.workHostID, projectID: "p-fitfight"))
+            continue
+        }
         // A sheet: in the middle of the window, over a backdrop that covers all of it.
         let backdrop = try #require(find(window.root, WorkShellID.sheet), "\(panel): a sheet is open")
         #expect(topFrame(backdrop, in: window.root) == NSRect(origin: .zero, size: size))
@@ -89,9 +95,8 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
         #expect(abs(cardFrame.midX - size.width / 2) <= 1 && abs(cardFrame.midY - size.height / 2) <= 1, "\(panel): the sheet is in the middle")
         switch panel {
         case .add: #expect(card is AddProjectSheet && cardFrame.size == AddProjectSheet.size)
-        case .project: #expect(card is ProjectSettingsSheet && cardFrame.size == ProjectSettingsSheet.size)
         case .organization: #expect(card is OrganizationSettingsSheet && cardFrame.size == OrganizationSettingsSheet.size)
-        case .list: break
+        case .list, .project: break
         }
         // The window under the backdrop is dimmed: the list is darker than with no sheet.
         let under = try #require(bare)
@@ -100,7 +105,8 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
 }
 
 @MainActor @Test func a16_thePanelAndTheSheetStayOverAModelChange() throws {
-    let window = try FixtureDock.work(panel: .project)
+    // Card A927: the organization's sheet, since a project's settings have no sheet.
+    let window = try FixtureDock.work(panel: .organization)
     let root = window.root
     let panel = try #require(find(root, WorkShellID.panel))
     let sheet = try #require(find(root, WorkShellID.sheet))
@@ -111,7 +117,7 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
     #expect(window.view.model.group(holding: "files")?.active == "files")
 
     // Cancel closes the sheet; the list stays.
-    #expect(press(root, ProjectSettingsID.cancel))
+    #expect(press(root, OrganizationSettingsID.cancel))
     #expect(find(root, WorkShellID.sheet) == nil && find(root, WorkShellID.panel) != nil)
 
     // The chip of the other host: its list is empty.
