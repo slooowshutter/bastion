@@ -120,7 +120,8 @@ struct UsagePageView: View {
     }
 }
 
-/// The app's usage: asked when the page shows, drawn again when it comes.
+/// The app's usage: asked when the page shows and each time its window becomes key again (card A928b), drawn
+/// again when it comes. The rows of a search ask nothing.
 private struct UsageLivePage: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var usage: UsageController
@@ -130,9 +131,55 @@ private struct UsageLivePage: View {
         let data = UsagePageData(
             ledger: usage.model ?? UsageSheetModel(), summary: usage.summary, accounts: UsagePageData.accounts(of: model.app), now: usage.now(),
             timeZone: usage.timeZone)
-        UsagePageBody(model: model, data: data, found: found) { usage.send($0) }
-            .onAppear { usage.show() }
+        if found == nil {
+            UsagePageBody(model: model, data: data, found: nil) { usage.send($0) }
+                .background(UsageKeyWatcher { usage.show() })
+                .onAppear { usage.show() }
+        } else {
+            UsagePageBody(model: model, data: data, found: found) { usage.send($0) }
+        }
     }
+}
+
+/// Calls `onKey` each time the window it is in becomes key: the Settings window brought back in front, at the
+/// page (by the status bar, ⇧⌘U, or a click). Its own window only.
+private struct UsageKeyWatcher: NSViewRepresentable {
+    let onKey: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> UsageKeyWatcherView {
+        UsageKeyWatcherView(onKey: onKey)
+    }
+
+    func updateNSView(_ view: UsageKeyWatcherView, context: Context) {
+        view.onKey = onKey
+    }
+}
+
+final class UsageKeyWatcherView: NSView {
+    var onKey: @MainActor () -> Void
+
+    init(onKey: @escaping @MainActor () -> Void) {
+        self.onKey = onKey
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // An observer by selector goes with this view; one window at a time.
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(becameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    @objc private func becameKey(_ note: Notification) {
+        onKey()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// The fixture's usage. Its tabs and pickers change what the ledger shows, with nothing to ask.
@@ -203,7 +250,7 @@ private struct UsagePageBody: View {
         let shares = data.summary.workspaceShares
         if !shares.isEmpty {
             SettingsHeading(title: "This week by workspace", tokens: tokens) { EmptyView() }
-            ForEach(shares, id: \.title) { share in
+            ForEach(shares, id: \.workspaceID) { share in
                 UsageShareRow(title: share.title, share: share.share, tokens: tokens)
             }
         }
@@ -224,7 +271,7 @@ private struct UsagePageBody: View {
                     }
                 case UsagePageRows.workspaces:
                     UsageResultLabel(text: row.label, tokens: tokens)
-                    ForEach(data.summary.workspaceShares, id: \.title) { share in
+                    ForEach(data.summary.workspaceShares, id: \.workspaceID) { share in
                         UsageShareRow(title: share.title, share: share.share, tokens: tokens)
                     }
                 default:

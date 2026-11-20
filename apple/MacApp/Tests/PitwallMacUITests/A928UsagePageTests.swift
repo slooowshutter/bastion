@@ -28,6 +28,9 @@ private final class A928Style {
     }
 }
 
+/// The windows of `a928UsagePage`, kept for the run: a view holds its window weakly.
+@MainActor private var a928Windows: [NSWindow] = []
+
 /// The page as the Settings window draws it right of its sidebar, `height` high, in a window that is never on the
 /// screen: with `usage`, the app's usage, else the fixture's; `found`: the rows of a search.
 @MainActor
@@ -43,6 +46,7 @@ func a928UsagePage(
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: .darkAqua)
     window.contentView = hosting
+    a928Windows.append(window)
     hosting.frame = NSRect(origin: .zero, size: size)
     hosting.layoutSubtreeIfNeeded()
     return hosting
@@ -157,7 +161,18 @@ private func a928Bars(_ png: Data, track: RGB, above bottom: CGFloat) throws -> 
     #expect(summary.weekLine(accounts: [], now: now, timeZone: zone) == "Account d is ahead of its week: at this pace it reaches its limit before tomorrow’s reset.")
     summary.points[1].usedPercent = 100
     #expect(summary.weekLine(accounts: [], now: now, timeZone: zone) == "Account d is at its weekly limit until tomorrow’s reset.")
-    #expect(UsageSummary().weekLine(accounts: [], now: now, timeZone: zone) == "No limit is known yet: the limits come with the next turn of a Claude chat.")
+    // A 5-hour reading with no weekly one: no weekly limit is known yet.
+    #expect(UsageSummary(points: [summary.points[2], summary.points[3]]).weekLine(accounts: [], now: now, timeZone: zone)
+        == "No weekly limit is known yet: it comes with the next turn of a Claude chat.")
+    // The workspaces by their ID: an empty ID or the engine's "unknown" is not a deleted workspace.
+    let rows = ["w1", "", "unknown", "gone"].map { id -> UsageRowValue in
+        var row = UsageRowValue(keys: [id])
+        row.output = 250
+        return row
+    }
+    let shares = UsageSummary(workspaces: rows, names: ["w1": "Tie-break"]).workspaceShares
+    #expect(shares.map(\.workspaceID) == ["w1", "", "unknown", "gone"])
+    #expect(shares.map(\.title) == ["Tie-break", "Unknown workspace", "Unknown workspace", "Deleted workspace"])
     #expect(UsageSummary.resetText(at + 9 * 24 * hour, window: "weekly_all", now: now, timeZone: zone) == "Resets 27 Nov 1:00 AM")
 }
 
@@ -188,17 +203,10 @@ private func a928Bars(_ png: Data, track: RGB, above bottom: CGFloat) throws -> 
 
 // MARK: - The controller and the window
 
-@MainActor @Test func a928_usageOpensTheSettingsWindowAtUsageAndThePageAsksOnce() async throws {
-    let scene = try A928Style()
-    defer { scene.finish() }
-    // "Usage" (⇧⌘U, the command bar, the status bar): the Settings window at its Usage page, never a sheet.
-    let window = SettingsWindowController.shared(style: scene.style)
-    let shown = try #require(window.window)
-    // On the screen, but seen by no one and never in the way of the person.
-    shown.alphaValue = 0
-    shown.ignoresMouseEvents = true
-    defer { shown.orderOut(nil) }
-    try await withA35(answer: { command in
+/// What a scripted host answers: a row of tokens for each query (in the workspace "w1"), and one sample of
+/// account a's 5-hour window. A refusal of `limit_history` when `refuseLimits`.
+private func a928Answer(refuseLimits: Bool = false) -> @Sendable (PWCommand) -> PWCommandResult.OneOf_Result? {
+    { command in
         switch command.body {
         case .usageQuery(let query):
             var report = PWUsageReport()
@@ -209,6 +217,7 @@ private func a928Bars(_ png: Data, track: RGB, above bottom: CGFloat) throws -> 
             report.rows = [row]
             return .usageReport(report)
         case .limitHistory:
+            if refuseLimits { return a35Error(.internal, "the store is busy") }
             var samples = PWLimitSamples()
             var sample = PWLimitSample()
             sample.tsMs = 1_794_493_000_000
@@ -221,46 +230,153 @@ private func a928Bars(_ png: Data, track: RGB, above bottom: CGFloat) throws -> 
             return .limitSamples(samples)
         default: return nil
         }
-    }) { bench in
-        let usage = UsageController(shell: bench.window.dock)
-        usage.openPage = { SettingsWindowController.open(page: $0, style: scene.style) }
-        usage.now = { Date(timeIntervalSince1970: 1_794_493_380) }
-        usage.host = { ("home", bench.connection) }
-        usage.names = { _ in ["w1": "Standings tie-break"] }
-        usage.open()
-        #expect(shown.isVisible && window.model.page == .usage && window.model.current.id == .usage)
-        #expect(!usage.hasSheet && find(bench.root, WorkShellID.sheet) == nil)
-        #expect(usage.model == nil, "the page asks when it shows")
+    }
+}
 
-        @MainActor func asked() async -> (queries: Int, histories: Int) {
-            (await bench.commands { if case .usageQuery(let query) = $0 { query } else { nil } }.count,
-             await bench.commands { if case .limitHistory(let history) = $0 { history } else { nil } }.count)
+/// The usage of the bench's host, at a fixed time, with the names of its workspaces.
+@MainActor
+private func a928Usage(_ bench: A35Bench) -> UsageController {
+    let usage = UsageController(shell: bench.window.dock)
+    usage.now = { Date(timeIntervalSince1970: 1_794_493_380) }
+    usage.host = { ("home", bench.connection) }
+    usage.names = { _ in ["w1": "Standings tie-break"] }
+    usage.bringForward = { _ in Issue.record("no window comes in front in this test") }
+    // Never the app's Settings window: a test that opens a page gives its own.
+    usage.openPage = { _ in }
+    return usage
+}
+
+/// How many `usage_query` and `limit_history` the bench's host got, in that order.
+@MainActor
+private func a928Asked(_ bench: A35Bench) async -> [Int] {
+    [await bench.commands { if case .usageQuery(let query) = $0 { query } else { nil } }.count,
+     await bench.commands { if case .limitHistory(let history) = $0 { history } else { nil } }.count]
+}
+
+@MainActor @Test func a928_usageOpensSettingsAtUsageOnAWindowOfItsOwnAndAsks() async throws {
+    let scene = try A928Style()
+    defer { scene.finish() }
+    try await withA35(answer: a928Answer()) { bench in
+        // A Settings window of the test's own, never on the screen: "Usage" puts it at the Usage page.
+        let window = SettingsWindowController(style: scene.style, drawsLights: true)
+        let usage = a928Usage(bench)
+        var opened: [SettingsPageID] = []
+        usage.openPage = { page in
+            opened.append(page)
+            window.model.page = page
         }
-        // The page shows: one ask, the ledger's tokens and the summary (the week's limits, by workspace).
-        let page = try a928UsagePage(usage, style: scene.style)
-        try await a35Until("the page is filled") {
-            let counts = await asked()
-            return usage.model?.isLoading == false && !usage.summary.points.isEmpty && !usage.summary.workspaces.isEmpty && counts == (2, 1)
+        usage.open()
+        #expect(opened == [.usage] && window.model.current.id == .usage && window.window?.isVisible == false)
+        // Never a sheet over the app's window; and the usage is asked at once.
+        #expect(!usage.hasSheet && find(bench.root, WorkShellID.sheet) == nil)
+        #expect(usage.model?.isLoading == true)
+        try await a35Until("the usage is in") {
+            let asked = await a928Asked(bench)
+            return usage.model?.isLoading == false && !usage.summary.points.isEmpty && asked == [2, 1]
         }
         let queries = await bench.commands { if case .usageQuery(let query) = $0 { query } else { nil } }
         #expect(Set(queries.map(\.groupBy)) == [[.day], [.workspace]])
+        let sections = usage.summary.sections(accounts: [], now: usage.now(), timeZone: usage.timeZone)
+        #expect(sections.map(\.title) == ["Claude account a"] && sections[0].meters[0].percent == 44)
+        #expect(usage.summary.workspaceShares == [UsageWorkspaceShare(workspaceID: "w1", title: "Standings tie-break", share: 100)])
+        // Opened again, it asks again: the numbers of now.
+        usage.open()
+        try await a35Until("asked again") { await a928Asked(bench) == [4, 2] && usage.model?.isLoading == false }
+        #expect(opened == [.usage, .usage])
+    }
+}
+
+@MainActor @Test func a928_thePageAsksOnceWhenItShowsAndAgainWhenItsWindowBecomesKey() async throws {
+    let scene = try A928Style()
+    defer { scene.finish() }
+    try await withA35(answer: a928Answer()) { bench in
+        let usage = a928Usage(bench)
+        // The page shows: one ask, the ledger's tokens and the summary (the week's limits, by workspace).
+        let page = try a928UsagePage(usage, style: scene.style)
+        #expect(usage.model?.isLoading == true)
+        try await a35Until("the page is filled") {
+            let asked = await a928Asked(bench)
+            return usage.model?.isLoading == false && !usage.summary.workspaces.isEmpty && asked == [2, 1]
+        }
+        #expect(usage.model?.isLoading == false)
         // Drawn again, and again: nothing more is asked.
         for _ in 0..<3 {
             page.needsLayout = true
             try a928Shot(page, "page-live-graphite.png")
         }
-        #expect(await asked() == (2, 1))
-        let sections = usage.summary.sections(accounts: [], now: usage.now(), timeZone: usage.timeZone)
-        #expect(sections.map(\.title) == ["Claude account a"] && sections[0].meters[0].percent == 44)
-        #expect(usage.summary.workspaceShares == [UsageWorkspaceShare(title: "Standings tie-break", share: 100)])
+        #expect(await a928Asked(bench) == [2, 1])
+        // Another window that becomes key asks nothing; the page's own window, brought back in front, asks again.
+        let other = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: true)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        let still = await a928Asked(bench)
+        #expect(still == [2, 1] && usage.model?.isLoading == false)
+        let window = try #require(page.window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        #expect(usage.model?.isLoading == true)
+        try await a35Until("asked again") { await a928Asked(bench) == [4, 2] && usage.model?.isLoading == false }
+        #expect(window.isVisible == false)
         // A tab of the ledger on the page asks for its view.
         #expect(press(page, UsageSheetID.tab(.tools)))
-        try await a35Until("the tools are asked") { await asked().queries == 3 }
+        try await a35Until("the tools are asked") { await a928Asked(bench) == [5, 2] }
         #expect(usage.model?.view == .tools)
     }
 }
 
-@MainActor @Test func a928_theSearchFindsThisWeekAndTheCommandBarNamesItUsage() throws {
+@MainActor @Test func a928_aSearchOfTheUsageRowsAsksNothing() async throws {
+    let scene = try A928Style()
+    defer { scene.finish() }
+    try await withA35(answer: a928Answer()) { bench in
+        let usage = a928Usage(bench)
+        let found = try a928UsagePage(usage, style: scene.style, found: [UsagePageRows.week, UsagePageRows.workspaces], height: 600)
+        for _ in 0..<3 {
+            found.needsLayout = true
+            try a928Shot(found, "search-rows-graphite.png")
+        }
+        let asked = await a928Asked(bench)
+        #expect(usage.model == nil && asked == [0, 0])
+    }
+}
+
+@MainActor @Test func a928_aTurnsChatComesInFrontOfSettings() async throws {
+    try await withA35(answer: a928Answer()) { bench in
+        let usage = a928Usage(bench)
+        var chats: [String] = []
+        var fronted: [NSWindow] = []
+        usage.openChat = { chats.append($0) }
+        // In place of `makeKeyAndOrderFront`: the test's window never comes on the screen.
+        usage.bringForward = { fronted.append($0) }
+        let app = try #require(bench.window.dock.window)
+        usage.show()
+        usage.send(.openChat("c1"))
+        #expect(chats == ["c1"])
+        #expect(fronted.count == 1 && fronted.first === app, "the app's window, in front of Settings")
+        #expect(app.isVisible == false)
+    }
+}
+
+@MainActor @Test func a928_noHostAndARefusalAreSaidInTheLine() async throws {
+    // No host: nothing of the host before stays, and the line says so.
+    try await withA35(answer: a928Answer()) { bench in
+        let usage = a928Usage(bench)
+        usage.show()
+        try await a35Until("the summary of the host") { !usage.summary.points.isEmpty }
+        usage.host = { nil }
+        usage.open()
+        #expect(usage.summary == UsageSummary(error: "No host is connected.") && usage.model?.error == "No host is connected.")
+        #expect(usage.summary.weekLine(accounts: [], now: usage.now(), timeZone: usage.timeZone) == "No host is connected.")
+        #expect(usage.summary.sections(accounts: [], now: usage.now(), timeZone: usage.timeZone).isEmpty)
+    }
+    // A host that refuses the limits: the line says what it refused.
+    try await withA35(answer: a928Answer(refuseLimits: true)) { bench in
+        let usage = a928Usage(bench)
+        usage.show()
+        try await a35Until("the refusal") { !usage.summary.error.isEmpty }
+        #expect(usage.summary.weekLine(accounts: [], now: usage.now(), timeZone: usage.timeZone) == "The limits could not be read: the store is busy.")
+        #expect(usage.summary.points.isEmpty)
+    }
+}
+
+@MainActor @Test func a928_theSearchFindsThisWeekAndEachRowIsOfTheCategoryUsage() throws {
     let scene = try A928Style()
     defer { scene.finish() }
     let window = SettingsWindowController(style: scene.style, drawsLights: true)
@@ -270,14 +386,16 @@ private func a928Bars(_ png: Data, track: RGB, above bottom: CGFloat) throws -> 
     model.query = "This week"
     let found = try #require(model.results?.first { $0.page.id == .usage })
     #expect(found.rows.map(\.label) == ["This week", "Fable this week", "This week by workspace"])
-    // The command bar's words: "Usage: This week".
-    #expect(model.pageRows.filter { $0.page.id == .usage }.map { "\($0.page.category): \($0.row.label)" }.contains("Usage: This week"))
-    // The rows of the page: the accounts' rows, the week by workspace, the ledger's views.
-    #expect(SettingsPage.usage.rows(model).map(\.label) == [
+    // The rows of the page, each of the page's category ("Usage"), which the command bar puts before a row's
+    // label once it lists every page's rows (card A956; today it lists the Theme page's).
+    let rows = model.pageRows.filter { $0.page.id == .usage }
+    #expect(rows.allSatisfy { $0.page.category == "Usage" })
+    #expect(rows.map(\.row.label) == [
         "5-hour window", "This week", "Fable this week", "This week by workspace", "Tokens", "Limit history", "Hours of the week", "Turns", "Tools",
     ])
-    #expect(!SettingsPage.usage.rows(model).contains { $0.label == "Switch accounts at the limit" || $0.label == "Warn me at" }, "card A949's")
+    #expect(!rows.contains { $0.row.label == "Switch accounts at the limit" || $0.row.label == "Warn me at" }, "card A949's")
     try window.picture().write(to: a928Shots.appending(path: "search-this-week-graphite.png"))
+    #expect(window.window?.isVisible == false)
 }
 
 // MARK: - Pictures

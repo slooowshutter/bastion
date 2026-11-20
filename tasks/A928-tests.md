@@ -41,9 +41,9 @@ All of these run on `LedgerBench`; `ExtraBench` is its other name.
 
 `a35_theUsageSheetAsksForWhatItsViewNeeds`: only its last part, the part that opened the sheet, is changed. What `UsageController.load` asks for each view is unchanged.
 
-- **The menu item now opens the page.** "Usage" opens the Settings window at its Usage page (`openPage(.usage)`), and nothing goes over the window.
-- **The page asks when it shows.** `a928UsagePage` stands for the page appearing. It asks for the ledger's tokens and the summary's week by workspace, and fills with the host's three rows.
-- **The rest runs on the page.** The page draws the chart, and a tab of the page asks for that view's keys.
+- **The menu item now opens the page and asks.** "Usage" opens the Settings window at its Usage page (`openPage(.usage)`), and nothing goes over the window. It asks at once: the model is loading as soon as it opens. Card A928b put back the sheet's check of that, in this form.
+- **What it fills.** The answer brings the ledger's tokens and the summary's week by workspace.
+- **The page asks again when it shows.** `a928UsagePage` stands for the page appearing; it draws the chart, and a tab of the page asks for that view's keys.
 - **Retired**: the sheet's title and its "Done" button.
 
 ## A42WiringTests.swift
@@ -56,8 +56,12 @@ All of these run on `LedgerBench`; `ExtraBench` is its other name.
 ## New: A928UsagePageTests.swift (`a928_`)
 
 - `a928_eachAccountHasItsHeadingAndItsThreeRowsFromTheReport`
-- `a928_theRowsOfAccountsWithNoReadingAnotherWindowAndAnotherKind`
+- `a928_theRowsOfAccountsWithNoReadingAnotherWindowAndAnotherKind` (card A928b: also the weekly wording, and the workspaces by their ID)
 - `a928_thePageDrawsEachBarAtItsShareAndTheLedgerUnderIt`
-- `a928_usageOpensTheSettingsWindowAtUsageAndThePageAsksOnce`
-- `a928_theSearchFindsThisWeekAndTheCommandBarNamesItUsage`
+- `a928_usageOpensSettingsAtUsageOnAWindowOfItsOwnAndAsks` (card A928b; it was the first half of `a928_usageOpensTheSettingsWindowAtUsageAndThePageAsksOnce`, which used the app's shared window). It runs on a private Settings window that is never on the screen; opening again asks again.
+- `a928_thePageAsksOnceWhenItShowsAndAgainWhenItsWindowBecomesKey` (card A928b; the second half of the same test)
+- `a928_aSearchOfTheUsageRowsAsksNothing` (card A928b)
+- `a928_aTurnsChatComesInFrontOfSettings` (card A928b)
+- `a928_noHostAndARefusalAreSaidInTheLine` (card A928b)
+- `a928_theSearchFindsThisWeekAndEachRowIsOfTheCategoryUsage` (card A928b: it was `…AndTheCommandBarNamesItUsage`, which built the command bar's words itself; the command bar lists only the Theme page's rows until card A956)
 - `a928_picturesOfThePage` (graphite, cursor, clay; in `/tmp/a928-shots/`)

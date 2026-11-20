@@ -21,7 +21,13 @@ public final class UsageController: ObservableObject {
     /// Card A42: the chats and the registry of agents of a host, for the
     /// limit lines (`showsLimits`).
     var chatsAndAgents: @MainActor (_ hostID: String) -> (chats: [PWChat], agents: [PWAgent]) = { _ in ([], []) }
+    /// The app draws itself again. Card A928b: the page draws from this controller's own published values, so
+    /// this is called only when the ledger's limit samples change: the status bar reads them at each render
+    /// of the app (`AppStatusSource`, the usage item's fallback).
     var changed: @MainActor () -> Void = {}
+    /// Card A928b: brings the app's window in front, over the Settings window, after a click on a turn. A test
+    /// gives its own, which shows nothing.
+    var bringForward: @MainActor (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }
     /// Card A928: opens the Settings window at a page, the app's window (registered at launch). A test gives
     /// its own.
     var openPage: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
@@ -35,17 +41,23 @@ public final class UsageController: ObservableObject {
     /// Grows with each ask: an older answer changes nothing.
     private var asked = 0
     private var summaryAsked = 0
+    /// The window of the app: a turn's chat shows there (card A928b).
+    private let shell: any AppHost
 
-    /// `shell`: the window of the app, which held the usage sheet before card A928; nothing goes on it now.
-    public init(shell: any AppHost) {}
+    public init(shell: any AppHost) {
+        self.shell = shell
+    }
 
     /// Card A928: the usage has no sheet: the window's work never waits for one.
     public var hasSheet: Bool { false }
 
-    /// "Usage": the Settings window at its Usage page, which asks the host when it shows (`show`).
+    /// "Usage": the Settings window at its Usage page, and the usage asked again (card A928b: a window that
+    /// stayed open at the page shows the numbers of now). The page asks too when it shows and when its window
+    /// becomes key; an ask on its way keeps that to one.
     public func open() {
         guard AppModel.usageIsBuilt else { return }
         openPage(.usage)
+        show()
     }
 
     /// The page shows: it asks the host for its view (the ledger) and for the summary (the newest limits and
@@ -55,7 +67,6 @@ public final class UsageController: ObservableObject {
         if model == nil { model = UsageSheetModel() }
         load()
         loadSummary()
-        changed()
     }
 
     public func send(_ action: UsageSheetAction) {
@@ -68,15 +79,15 @@ public final class UsageController: ObservableObject {
         case .selectGridSource(let source):
             // The same answers, counted another way: nothing is asked.
             model?.gridSource = source
-            changed()
             return
         case .openChat(let chatID):
+            // The chat shows in the app's window, which comes in front of the Settings window.
             openChat(chatID)
+            if let window = shell.window { bringForward(window) }
             return
         }
         model = next
         load()
-        changed()
     }
 
     /// Asks the host for what the view of the model needs.
@@ -103,17 +114,21 @@ public final class UsageController: ObservableObject {
             // What the owner picked while the host worked stays.
             var next = answer
             next.gridSource = self.model?.gridSource ?? answer.gridSource
+            let samples = next.points != self.model?.points
             self.model = next
-            self.changed()
+            if samples { self.changed() }
         }
     }
 
     /// Card A928. The summary of the page: the limit samples of the last 7 days (with the rule of
-    /// `showsLimits`) and the tokens of those days by workspace. A host that refuses leaves it as it was: the
-    /// ledger says why.
+    /// `showsLimits`) and the tokens of those days by workspace. Card A928b: with no host, nothing of another
+    /// host stays; a refusal of the host is the summary's `error`, which the page's line says.
     private func loadSummary() {
-        guard let host = host() else { return }
         summaryAsked += 1
+        guard let host = host() else {
+            summary = UsageSummary(error: "No host is connected.")
+            return
+        }
         let mine = summaryAsked
         let names = names(host.id)
         let toMs = UInt64(max(0, now().timeIntervalSince1970 * 1000))
@@ -124,15 +139,21 @@ public final class UsageController: ObservableObject {
         let connection = host.connection
         Task {
             var summary = UsageSummary(names: names)
-            if let samples = try? await connection.limitHistory(fromMs: fromMs, toMs: toMs) {
+            do {
+                let samples = try await connection.limitHistory(fromMs: fromMs, toMs: toMs)
                 summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
+            } catch {
+                summary.error = "The limits could not be read: \(AppModel.text(of: error))."
             }
-            if let report = try? await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset) {
+            do {
+                let report = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
                 summary.workspaces = report.rows.map(UsageRowValue.init)
+            } catch {
+                // With both refused, the line says the limits' error.
+                if summary.error.isEmpty { summary.error = "The week by workspace could not be read: \(AppModel.text(of: error))." }
             }
             guard mine == self.summaryAsked else { return }
             self.summary = summary
-            self.changed()
         }
     }
 

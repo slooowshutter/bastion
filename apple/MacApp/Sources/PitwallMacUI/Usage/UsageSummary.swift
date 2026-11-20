@@ -40,8 +40,9 @@ struct UsageAccountSection: Equatable, Sendable {
     var meters: [UsageMeter]
 }
 
-/// A workspace's share of the week's tokens.
+/// A workspace's share of the week's tokens, by its ID.
 struct UsageWorkspaceShare: Equatable, Sendable {
+    var workspaceID: String
     var title: String
     var share: Int
 }
@@ -52,11 +53,15 @@ public struct UsageSummary: Equatable, Sendable {
     public var points: [LimitPoint] = []
     public var workspaces: [UsageRowValue] = []
     public var names: [String: String] = [:]
+    /// Card A928b. Why the summary has nothing: "No host is connected.", or what the host refused. The line of
+    /// the week says it in place of the week.
+    public var error = ""
 
-    public init(points: [LimitPoint] = [], workspaces: [UsageRowValue] = [], names: [String: String] = [:]) {
+    public init(points: [LimitPoint] = [], workspaces: [UsageRowValue] = [], names: [String: String] = [:], error: String = "") {
         self.points = points
         self.workspaces = workspaces
         self.names = names
+        self.error = error
     }
 
     /// The span that the summary asks for: the week, as the weekly window.
@@ -116,8 +121,10 @@ public struct UsageSummary: Equatable, Sendable {
     }
 
     /// The line over the accounts: how the week goes. The account that would pass its weekly limit before
-    /// its reset at the pace of the week so far, else the busiest account, which is on track.
+    /// its reset at the pace of the week so far, else the busiest account, which is on track. An `error` is
+    /// said in its place.
     func weekLine(accounts known: [UsageAccount], now: Date, timeZone: TimeZone) -> String {
+        guard error.isEmpty else { return error }
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
         let weeks = accounts(known).compactMap { account -> (name: String, used: Double, pace: Double, reset: UInt64)? in
             guard let sample = newest(account.name, Self.week), let used = sample.usedPercent, sample.resetsAtMs > nowMs else { return nil }
@@ -127,7 +134,7 @@ public struct UsageSummary: Equatable, Sendable {
             return (account.name, used, used / gone, sample.resetsAtMs)
         }
         guard let busiest = weeks.max(by: { $0.used < $1.used }), let fastest = weeks.max(by: { $0.pace < $1.pace }) else {
-            return "No limit is known yet: the limits come with the next turn of a Claude chat."
+            return "No weekly limit is known yet: it comes with the next turn of a Claude chat."
         }
         if busiest.used >= 100 {
             let day = Self.dayText(busiest.reset, now: now, timeZone: timeZone)
@@ -142,7 +149,9 @@ public struct UsageSummary: Equatable, Sendable {
     }
 
     /// The workspaces of the week, the most tokens first, each with its share of the tokens in whole
-    /// percents; at most five. A workspace the app no longer knows is "Deleted workspace".
+    /// percents; at most five. A workspace the app no longer knows is "Deleted workspace". The engine gives
+    /// each turn its chat's workspace (a chat is in one), and "unknown" for a row whose chat is gone: no ID,
+    /// or that one, is "Unknown workspace".
     var workspaceShares: [UsageWorkspaceShare] {
         let tokens = workspaces.compactMap { row -> (id: String, tokens: UInt64)? in
             guard let id = row.keys.first, let count = row.tokens, count > 0 else { return nil }
@@ -151,7 +160,8 @@ public struct UsageSummary: Equatable, Sendable {
         let total = Double(tokens.reduce(0) { $0 + $1.tokens })
         guard total > 0 else { return [] }
         return tokens.sorted { $0.tokens > $1.tokens }.prefix(5).map {
-            UsageWorkspaceShare(title: names[$0.id] ?? "Deleted workspace", share: Int((Double($0.tokens) / total * 100).rounded()))
+            let title = $0.id.isEmpty || $0.id == "unknown" ? "Unknown workspace" : names[$0.id] ?? "Deleted workspace"
+            return UsageWorkspaceShare(workspaceID: $0.id, title: title, share: Int((Double($0.tokens) / total * 100).rounded()))
         }
     }
 

@@ -857,14 +857,19 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         usage.now = { now }
         usage.timeZone = zone
         usage.host = { ("home", bench.connection) }
-        usage.open()
-        #expect(opened == [.usage] && !usage.hasSheet && find(bench.root, WorkShellID.sheet) == nil)
-        // The page shows and asks: the ledger's tokens, and the summary's week by workspace.
+        // "Usage" asks at once (card A928b): the ledger's tokens, and the summary's week by workspace.
         let start = await queries().count
+        usage.open()
+        #expect(opened == [.usage] && !usage.hasSheet && usage.model?.isLoading == true && find(bench.root, WorkShellID.sheet) == nil)
+        try await a35Until("the usage has the rows of the host") {
+            let count = await queries().count
+            return usage.model?.rows.count == 3 && usage.model?.isLoading == false && count == start + 2
+        }
+        // The page shows and asks again, and draws the host's rows.
         let page = try a928UsagePage(usage)
         try await a35Until("the page has the rows of the host") {
             let count = await queries().count
-            return usage.model?.rows.count == 3 && usage.model?.isLoading == false && count == start + 2
+            return usage.model?.rows.count == 3 && usage.model?.isLoading == false && count == start + 4
         }
         page.layoutSubtreeIfNeeded()
         #expect(find(page, UsageSheetID.chart) != nil)
