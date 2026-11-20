@@ -229,7 +229,8 @@ extension PaletteController {
 
     private func commandItems(_ query: String) -> [PaletteItem] {
         var all: [(item: PaletteItem, score: Double, order: Int)] = []
-        for command in commands() {
+        let commands = commands()
+        for command in commands {
             guard let match = PaletteMatch.fuzzy(query, command.title) else { continue }
             let item = PaletteItem(
                 key: command.id, label: command.title, hits: match.hits, keys: command.keys,
@@ -252,6 +253,18 @@ extension PaletteController {
                 key: "set:\(row.id)", label: title, hits: match.hits, aside: Self.aside(of: row, value: values.value(of: row.field)),
                 gear: { [weak self] in self?.openInSettings(row) }, run: { [weak self] in self?.choose(row) })
             all.append((item, match.score, all.count))
+        }
+        // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
+        // shows once, as the command.
+        let titles = Set(commands.map { Self.sameTitle($0.title) })
+        for (page, row) in pageRows where page.id != .theme {
+            let title = "\(page.category): \(row.label)"
+            guard !titles.contains(Self.sameTitle(title)) else { continue }
+            let more = "\(row.keywords) \(row.description ?? "") \(page.label)"
+            guard let match = PaletteMatch.fuzzy(query, title) ?? (!query.isEmpty && PaletteMatch.fuzzy(query, more) != nil ? .init(score: 1, hits: []) : nil)
+            else { continue }
+            let open: @MainActor () -> Void = { [weak self] in self?.openInSettings(page.id, row: row.id) }
+            all.append((PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, gear: open, run: open), match.score, all.count))
         }
         if !query.isEmpty {
             return all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
@@ -465,6 +478,33 @@ extension PaletteController {
     }
 
     /// The gear of a row: the Settings window, searching for this row.
+    /// Card A956. The rows of the built pages (`SettingsModel.pageRows`), read now: the one source of the window's
+    /// search and of the bar. A page that shows the app (projects, machines, agents) reads the registered one.
+    var pageRows: [(page: SettingsPage, row: SettingsPage.Row)] {
+        let model = pageModel ?? SettingsModel(style: style, groups: settingsGroups)
+        pageModel = model
+        if model.app == nil { model.app = SettingsWindowController.app }
+        return model.pageRows
+    }
+
+    /// Card A956. A title as a command and a row are compared: no case, and no "…" at its end.
+    static func sameTitle(_ title: String) -> String {
+        var title = title.lowercased()
+        while title.hasSuffix("…") || title.hasSuffix(".") { title.removeLast() }
+        return title.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Card A956. Opens the Settings window at the row's page, and closes the bar. The window cannot bring a row
+    /// into view or flash it yet: the page opens at its top.
+    func openInSettings(_ page: SettingsPageID, row: String) {
+        close()
+        if let openSettingsPage {
+            openSettingsPage(page, row)
+        } else {
+            SettingsWindowController.open(page: page, style: style)
+        }
+    }
+
     private func openInSettings(_ row: ThemeRow) {
         close()
         SettingsWindowController.show(style: style)
