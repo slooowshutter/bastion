@@ -22,7 +22,7 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
     }
     let palette = scene.controller.palette
     let root = scene.controller.root
-    let holder = PaletteMenu.make()
+    let holder = PaletteMenu.make(window: { [weak controller = scene.controller] in controller })
     let item = try #require(holder.submenu?.items.first { $0.title == "Go to Line…" })
     let validator = try #require(item.target as? NSMenuItemValidation)
 

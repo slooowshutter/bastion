@@ -5,8 +5,9 @@ import AppKit
 @MainActor
 public enum PaletteMenu {
     /// The menu "Go" as an item of the main menu, with the four items. The item keeps the object that they call.
-    public static func make() -> NSMenuItem {
-        let opener = Opener()
+    /// `window` names the dock window that the items act on; without it, the one in front.
+    public static func make(window: (@MainActor () -> DockWindowController?)? = nil) -> NSMenuItem {
+        let opener = Opener(window: window)
         let menu = NSMenu(title: "Go")
         let file = NSMenuItem(title: "Go to File…", action: #selector(Opener.goToFile(_:)), keyEquivalent: "p")
         file.keyEquivalentModifierMask = .command
@@ -28,9 +29,17 @@ public enum PaletteMenu {
 
     @MainActor
     private final class Opener: NSObject, NSMenuItemValidation {
-        /// The dock window in front, else the first one open.
+        private let named: (@MainActor () -> DockWindowController?)?
+
+        init(window: (@MainActor () -> DockWindowController?)?) {
+            named = window
+            super.init()
+        }
+
+        /// The window that the items act on: the one given, else the dock window in front, else the first one open.
         private var dockWindow: DockWindowController? {
-            NSApp.keyWindow?.windowController as? DockWindowController
+            if let named { return named() }
+            return NSApp.keyWindow?.windowController as? DockWindowController
                 ?? NSApp.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first
         }
 
