@@ -117,11 +117,21 @@ private final class A963QuitBench {
         app.work.show(workspaceID: Fixture.chatWorkspaceID, onHost: Fixture.workHostID)
     }
 
-    /// The workspace of the chat ready, or moving or moved to Studio, in what every controller reads.
-    func put(_ state: PWWorkspaceState?) {
+    /// The workspace of the chat ready, or moving or moved to Studio, in what every controller reads. Card A963b:
+    /// `strava`, the state of the workspace "Strava TOS workaround" too; `comingIn`, the chat's moves in from Studio.
+    func put(_ state: PWWorkspaceState?, strava: PWWorkspaceState? = nil, comingIn: Bool = false) {
         var work = Fixture.chatWorkState()
         if let state, let index = work.workspaces.firstIndex(where: { $0.workspaceID == Fixture.chatWorkspaceID }) {
             work.workspaces[index].state = state
+            if comingIn {
+                work.workspaces[index].step = .moveIn
+                work.workspaces[index].cameFromHostID = a963Studio
+            } else {
+                work.workspaces[index].movedToHostID = a963Studio
+            }
+        }
+        if let strava, let index = work.workspaces.firstIndex(where: { $0.workspaceID == a963Strava }) {
+            work.workspaces[index].state = strava
             work.workspaces[index].movedToHostID = a963Studio
         }
         let hosts = [WorkHost(chip: HostChip(id: Fixture.workHostID, name: "Home Mac", shortName: "Home", colorHex: "#4ade80"), work: work)]
@@ -189,8 +199,12 @@ private func withA963(_ test: @MainActor (A963QuitBench) async throws -> Void) a
 // MARK: - A moved editor at quit
 
 @MainActor @Test func a963_anEditorOfAMovedWorkspaceCannotBeSavedHereAtAQuit() async throws {
-    #expect(AppModel.cannotBeSaved("notes.txt", reason: "Moved to Studio") == "notes.txt cannot be saved here: the workspace moved to Studio. Copy its text first.")
-    #expect(AppModel.cannotBeSaved("/a/b/notes.txt", reason: "Moving to Studio") == "notes.txt cannot be saved here: the workspace is moving to Studio. Copy its text first.")
+    #expect(
+        AppModel.cannotBeSaved("notes.txt", workspace: "Standings tie-break", reason: "Moved to Studio")
+            == "notes.txt in Standings tie-break cannot be saved here: the workspace moved to Studio. Copy its text first.")
+    #expect(
+        AppModel.cannotBeSaved("/a/b/notes.txt", workspace: "Standings tie-break", reason: "Moving to Studio")
+            == "notes.txt in Standings tie-break cannot be saved here: the workspace is moving to Studio. Copy its text first.")
     try await withA963 { bench in
         try await bench.edit("notes.txt", in: Fixture.chatWorkspaceID, typing: "mine\n")
         bench.put(.moved)
@@ -201,7 +215,7 @@ private func withA963(_ test: @MainActor (A963QuitBench) async throws -> Void) a
             return .save
         }
         // "Keep editing": the app stays, that editor shows with its text, nothing is written; no loop, no save.
-        bench.app.confirmQuitMoved = { files in
+        bench.app.confirmQuitMoved = { files, _ in
             movedAsked.values.append(files)
             return .keepEditing
         }
@@ -216,7 +230,7 @@ private func withA963(_ test: @MainActor (A963QuitBench) async throws -> Void) a
         #expect(bench.editor?.text == "one\nmine\n" && bench.editor?.isDirty == true)
 
         // "Quit without saving": the app may quit, and nothing is written.
-        bench.app.confirmQuitMoved = { files in
+        bench.app.confirmQuitMoved = { files, _ in
             movedAsked.values.append(files)
             return .discard
         }
@@ -235,7 +249,7 @@ private func withA963(_ test: @MainActor (A963QuitBench) async throws -> Void) a
         bench.put(.moving)
         let movedAsked = A963Kept<[(path: String, workspace: String, reason: String)]>()
         let asked = A963Kept<[(path: String, workspace: String)]>()
-        bench.app.confirmQuitMoved = { files in
+        bench.app.confirmQuitMoved = { files, _ in
             movedAsked.values.append(files)
             return .discard
         }
@@ -282,5 +296,115 @@ extension PWWorkspace {
         workspace.state = state
         workspace.movedToHostID = movedTo
         return workspace
+    }
+}
+
+// MARK: - Card A963b: what A963's review found
+
+@MainActor @Test func a963b_theQuitAlertsNameTheWorkspaceAndMarkWhatLosesTheText() throws {
+    let file = (path: "notes.txt", workspace: "Standings tie-break", reason: "Moved to Studio")
+    // Alone: the answer quits.
+    let last = AppModel.quitMovedAlert([file], more: false)
+    #expect(last.messageText == "Quit without saving notes.txt?")
+    #expect(last.informativeText == "notes.txt in Standings tie-break cannot be saved here: the workspace moved to Studio. Copy its text first.")
+    #expect(last.buttons.map(\.title) == ["Keep editing", "Quit without saving"] && last.buttons.map(\.hasDestructiveAction) == [false, true])
+    // With other editors not saved: the answer does not quit, the next question comes.
+    let first = AppModel.quitMovedAlert([file, (path: "a/README.md", workspace: "Strava TOS workaround", reason: "Moving to Studio")], more: true)
+    #expect(first.messageText == "Go on without saving 2 files?")
+    #expect(
+        first.informativeText == """
+            notes.txt in Standings tie-break cannot be saved here: the workspace moved to Studio. Copy its text first.
+            README.md in Strava TOS workaround cannot be saved here: the workspace is moving to Studio. Copy its text first.
+            The other files that are not saved are asked about next.
+            """)
+    #expect(first.buttons.map(\.title) == ["Keep editing", "Go on without saving"] && first.buttons.map(\.hasDestructiveAction) == [false, true])
+    #expect(!first.buttons.contains { $0.title.contains("Quit") }, "it does not quit")
+    // The question of the editors that can be saved: its last button loses the text.
+    let save = AppModel.quitAlert([(path: "README.md", workspace: "Strava TOS workaround")])
+    #expect(save.buttons.map(\.title) == ["Keep editing", "Save and quit", "Quit without saving"])
+    #expect(save.buttons.map(\.hasDestructiveAction) == [false, false, true])
+    // A workspace that moves in.
+    #expect(
+        AppModel.cannotBeSaved("notes.txt", workspace: "Standings tie-break", reason: "Moving here from Studio")
+            == "notes.txt in Standings tie-break cannot be saved here: the workspace is moving here from Studio. Copy its text first.")
+}
+
+@MainActor @Test func a963b_aWorkspaceThatMovesInIsAskedAboutInTheMovesWords() async throws {
+    try await withA963 { bench in
+        try await bench.edit("notes.txt", in: Fixture.chatWorkspaceID, typing: "mine\n")
+        bench.put(.moving, comingIn: true)
+        let movedAsked = A963Kept<[(path: String, workspace: String, reason: String)]>()
+        bench.app.confirmQuitMoved = { files, more in
+            movedAsked.values.append(files)
+            #expect(!more)
+            return .discard
+        }
+        bench.app.confirmQuit = { _ in
+            Issue.record("no other editor to ask about")
+            return .keepEditing
+        }
+        let quits = bench.app.mayQuit(then: {})
+        #expect(quits)
+        #expect(movedAsked.values.first?.map(\.reason) == ["Moving here from Studio"])
+        #expect(movedAsked.values.first?.map(\.workspace) == ["Standings tie-break"])
+        #expect(await bench.writes().isEmpty)
+    }
+}
+
+@MainActor @Test func a963b_movedAndNotSavedThenKeepEditingOrQuitWithoutSavingOnTheSecondQuestion() async throws {
+    try await withA963 { bench in
+        try await bench.edit("notes.txt", in: Fixture.chatWorkspaceID, typing: "mine\n")
+        try await bench.edit("README.md", in: a963Strava, typing: "more\n")
+        bench.put(.moved)
+        let movedAsked = A963Kept<Bool>()
+        let asked = A963Kept<[(path: String, workspace: String)]>()
+        let answer = A963Kept<AppModel.QuitChoice>()
+        bench.app.confirmQuitMoved = { _, more in
+            movedAsked.values.append(more)
+            return .discard
+        }
+        bench.app.confirmQuit = { files in
+            asked.values.append(files)
+            return answer.values.last ?? .keepEditing
+        }
+        let quits = A963Kept<Int>()
+        // "Keep editing" on the second question: the app stays, nothing is written; the next quit asks both again.
+        answer.values = [.keepEditing]
+        let stays = bench.app.mayQuit(then: { quits.values.append(1) })
+        #expect(!stays)
+        #expect(movedAsked.values == [true], "the first question says that another one follows")
+        #expect(asked.values.first?.map(\.path) == ["README.md"])
+        #expect(bench.editor?.isDirty == true)
+        // "Quit without saving" on the second question: the app may quit, and nothing is written.
+        answer.values = [.discard]
+        let leaves = bench.app.mayQuit(then: { quits.values.append(1) })
+        #expect(leaves)
+        #expect(movedAsked.values == [true, true] && asked.values.count == 2)
+        #expect(await bench.writes().isEmpty && quits.values.isEmpty)
+        #expect(bench.disk.value["notes.txt"]?.text == "one\n" && bench.disk.value["README.md"]?.text == "readme\n")
+    }
+}
+
+@MainActor @Test func a963b_anEditorWhoseWorkspaceStartsToMoveWhileTheFirstQuestionIsUpIsStillAskedAbout() async throws {
+    try await withA963 { bench in
+        try await bench.edit("notes.txt", in: Fixture.chatWorkspaceID, typing: "mine\n")
+        try await bench.edit("README.md", in: a963Strava, typing: "more\n")
+        bench.put(.moved)
+        let asked = A963Kept<[(path: String, workspace: String)]>()
+        // While the question about notes.txt is up, the app goes on: README.md's workspace starts to move.
+        bench.app.confirmQuitMoved = { files, more in
+            #expect(files.map(\.path) == ["notes.txt"] && more)
+            bench.put(.moved, strava: .moving)
+            return .discard
+        }
+        bench.app.confirmQuit = { files in
+            asked.values.append(files)
+            return .keepEditing
+        }
+        // README.md was not saved and not moving when the quit began: it is asked about, never dropped unasked.
+        let stays = bench.app.mayQuit(then: {})
+        #expect(!stays)
+        #expect(asked.values.first?.map(\.path) == ["README.md"])
+        #expect(await bench.writes().isEmpty)
     }
 }

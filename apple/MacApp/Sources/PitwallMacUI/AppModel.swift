@@ -553,6 +553,16 @@ public final class AppModel {
     /// Asks the owner about the files whose text is not saved, when the app
     /// quits: each with the name of its workspace. A test sets its own.
     public var confirmQuit: @MainActor (_ files: [(path: String, workspace: String)]) -> QuitChoice = { files in
+        switch AppModel.quitAlert(files).runModal() {
+        case .alertSecondButtonReturn: return .save
+        case .alertThirdButtonReturn: return .discard
+        default: return .keepEditing
+        }
+    }
+
+    /// The question of `confirmQuit`: "Keep editing", "Save and quit", and "Quit without saving", which loses the
+    /// text (card A963b: marked so).
+    static func quitAlert(_ files: [(path: String, workspace: String)]) -> NSAlert {
         let names = files.map { ($0.path as NSString).lastPathComponent }
         let alert = NSAlert()
         if files.count == 1 {
@@ -565,36 +575,44 @@ public final class AppModel {
         }
         alert.addButton(withTitle: "Keep editing")
         alert.addButton(withTitle: "Save and quit")
-        alert.addButton(withTitle: "Quit without saving")
-        switch alert.runModal() {
-        case .alertSecondButtonReturn: return .save
-        case .alertThirdButtonReturn: return .discard
-        default: return .keepEditing
-        }
+        alert.addButton(withTitle: "Quit without saving").hasDestructiveAction = true
+        return alert
     }
 
     /// Card A963. Asks the owner about the editors whose text cannot be
     /// saved here, when the app quits: their workspace moves or moved, so a
     /// save is refused (card A945c). Two answers: "Keep editing" (that
-    /// editor shows, read-only, with its text to copy) or "Quit without
-    /// saving" (`.discard`). A test sets its own.
-    public var confirmQuitMoved: @MainActor (_ files: [(path: String, workspace: String, reason: String)]) -> QuitChoice = { files in
+    /// editor shows, read-only, with its text to copy) or going on without
+    /// them (`.discard`). Card A963b: `more` is true when other editors are
+    /// asked about next, so this answer does not quit yet. A test sets its own.
+    public var confirmQuitMoved: @MainActor (_ files: [(path: String, workspace: String, reason: String)], _ more: Bool) -> QuitChoice = {
+        files, more in
+        AppModel.quitMovedAlert(files, more: more).runModal() == .alertSecondButtonReturn ? .discard : .keepEditing
+    }
+
+    /// The question of `confirmQuitMoved`: each file with its workspace and why it cannot be saved here; "Keep
+    /// editing", and "Quit without saving" (or "Go on without saving" when `more` questions follow), which loses
+    /// the text and is marked so.
+    static func quitMovedAlert(_ files: [(path: String, workspace: String, reason: String)], more: Bool) -> NSAlert {
         let names = files.map { ($0.path as NSString).lastPathComponent }
+        let what = files.count == 1 ? names[0] : "\(files.count) files"
         let alert = NSAlert()
-        alert.messageText = files.count == 1 ? "Quit without saving \(names[0])?" : "Quit without saving \(files.count) files?"
-        alert.informativeText = files.map { AppModel.cannotBeSaved($0.path, reason: $0.reason) }.joined(separator: "\n")
+        alert.messageText = more ? "Go on without saving \(what)?" : "Quit without saving \(what)?"
+        let lines = files.map { AppModel.cannotBeSaved($0.path, workspace: $0.workspace, reason: $0.reason) }
+        alert.informativeText = (lines + (more ? ["The other files that are not saved are asked about next."] : [])).joined(separator: "\n")
         alert.addButton(withTitle: "Keep editing")
-        alert.addButton(withTitle: "Quit without saving")
-        return alert.runModal() == .alertSecondButtonReturn ? .discard : .keepEditing
+        alert.addButton(withTitle: more ? "Go on without saving" : "Quit without saving").hasDestructiveAction = true
+        return alert
     }
 
     /// Card A963. Why the text of an editor cannot be saved at a quit, in the
-    /// move's words: "notes.txt cannot be saved here: the workspace moved to
-    /// Studio. Copy its text first."
-    static func cannotBeSaved(_ path: String, reason: String) -> String {
+    /// move's words, with its workspace (card A963b): "notes.txt in Standings
+    /// tie-break cannot be saved here: the workspace moved to Studio. Copy its
+    /// text first."
+    static func cannotBeSaved(_ path: String, workspace: String, reason: String) -> String {
         let lower = reason.prefix(1).lowercased() + reason.dropFirst()
         let move = reason.hasPrefix("Moving") ? "is \(lower)" : lower
-        return "\((path as NSString).lastPathComponent) cannot be saved here: the workspace \(move). Copy its text first."
+        return "\((path as NSString).lastPathComponent) in \(workspace) cannot be saved here: the workspace \(move). Copy its text first."
     }
 
     /// Card A963. The editors of a moving or moved workspace that the owner
@@ -626,18 +644,22 @@ public final class AppModel {
         }
         func identity(_ item: (key: ReviewController.Key, path: String)) -> String { "\(item.key.hostID)/\(item.key.workspaceID)/\(item.path)" }
         // Card A963: the text of an editor of a workspace that moves or moved cannot be saved here (A945c). The
-        // owner keeps editing (that editor shows, read-only, to copy its text), or quits without it.
-        let moved = unsaved.compactMap { item in review.movedReason(item.key).map { (item: item, reason: $0) } }
+        // owner keeps editing (that editor shows, read-only, to copy its text), or goes on without it. Card A963b:
+        // moved and not moved are told apart once, before any question: the app goes on while a question is up, and
+        // an editor whose workspace starts to move then is still asked about, never left out of both.
+        let reasons = unsaved.map { review.movedReason($0.key) }
+        let moved = zip(unsaved, reasons).compactMap { item, reason in reason.map { (item: item, reason: $0) } }
+        let rest = zip(unsaved, reasons).compactMap { item, reason in reason == nil ? item : nil }
         let asked = moved.filter { !quitLeaves.contains(identity($0.item)) }
         if !asked.isEmpty {
-            guard confirmQuitMoved(asked.map { (path: $0.item.path, workspace: title($0.item.key), reason: $0.reason) }) == .discard else {
+            let files = asked.map { (path: $0.item.path, workspace: title($0.item.key), reason: $0.reason) }
+            guard confirmQuitMoved(files, !rest.isEmpty) == .discard else {
                 quitLeaves = []
                 work.show(workspaceID: asked[0].item.key.workspaceID, onHost: asked[0].item.key.hostID)
                 return false
             }
             quitLeaves.formUnion(asked.map { identity($0.item) })
         }
-        let rest = unsaved.filter { review.movedReason($0.key) == nil }
         guard !rest.isEmpty else { return true }
         switch confirmQuit(rest.map { (path: $0.path, workspace: title($0.key)) }) {
         case .keepEditing:
