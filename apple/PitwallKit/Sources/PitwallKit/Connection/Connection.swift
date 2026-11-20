@@ -437,6 +437,10 @@ public actor Connection {
         await old?.value
     }
 
+    /// The commands that wait for their result, sent or not yet: a command
+    /// made while the host refuses waits here for the next connection.
+    public var waitingCommands: Int { commands.count }
+
     /// Card A977. "Connect again" of a host that is down: the run loop ends
     /// its wait and tries at once. The commands that wait stay, and nothing
     /// else changes. With no wait on its way it does nothing.

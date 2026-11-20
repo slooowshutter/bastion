@@ -101,8 +101,15 @@ public final class TokenQueue: Sendable {
 
     /// Runs `work` on the queue and waits for it there: the caller's thread
     /// is free in that time. Its error comes back as it was thrown.
-    public func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+    ///
+    /// Card A976c. On the caller's actor (`isolation`) up to `queue.async`:
+    /// the work begins with no thread of Swift's pool, which other work can
+    /// hold for long. The answer comes back to that actor; Swift's runtime
+    /// passes it through its pool on the way, as for every continuation.
+    public func run<T: Sendable>(
+        isolation: isolated (any Actor)? = #isolation, _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation(isolation: isolation) { continuation in
             queue.async { continuation.resume(with: Result { try work() }) }
         }
     }
@@ -114,14 +121,16 @@ extension TokenStore {
     /// store.
     public var tokenQueue: TokenQueue { TokenQueue() }
 
-    /// `token(forHost:)` on the `tokenQueue`: the app calls this one.
-    public func readToken(forHost hostID: String) async throws -> String? {
-        try await tokenQueue.run { try self.token(forHost: hostID) }
+    /// `token(forHost:)` on the `tokenQueue`: the app calls this one. On
+    /// the caller's actor up to the queue (card A976c).
+    public func readToken(forHost hostID: String, isolation: isolated (any Actor)? = #isolation) async throws -> String? {
+        try await tokenQueue.run(isolation: isolation) { try self.token(forHost: hostID) }
     }
 
     /// `setToken(_:forHost:)` on the `tokenQueue`: the app calls this one.
-    public func writeToken(_ token: String?, forHost hostID: String) async throws {
-        try await tokenQueue.run { try self.setToken(token, forHost: hostID) }
+    /// On the caller's actor up to the queue (card A976c).
+    public func writeToken(_ token: String?, forHost hostID: String, isolation: isolated (any Actor)? = #isolation) async throws {
+        try await tokenQueue.run(isolation: isolation) { try self.setToken(token, forHost: hostID) }
     }
 }
 

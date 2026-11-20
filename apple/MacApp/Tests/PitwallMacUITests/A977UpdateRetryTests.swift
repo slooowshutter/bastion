@@ -129,16 +129,22 @@ private struct A977Transport: Transport {
     func close() async { await host.cut(link) }
 }
 
-/// The token of every host, and how many times it was read.
+/// The token of every host, and how many times it was read. `pairAgain()`:
+/// a new token, as a pairing gives.
 private final class A977Tokens: TokenStore, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+    private var current = a977Token
 
     var reads: Int { lock.withLock { count } }
 
+    func pairAgain() { lock.withLock { current += "-paired-again" } }
+
     func token(forHost hostID: String) throws -> String? {
-        lock.withLock { count += 1 }
-        return a977Token
+        lock.withLock {
+            count += 1
+            return current
+        }
     }
 
     func setToken(_ token: String?, forHost hostID: String) throws {}
@@ -346,8 +352,10 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
         }
         #expect(await work.dials == 1, "an unknown device is not tried again")
         #expect(bench.state("rec-work") == .rejected(.unknownDevice))
-        // The owner paired it again and tries it by hand: the token is read again, as at launch.
+        // The host's device list was fixed, and the owner tries it by hand: the token is read again, as at
+        // launch. The same token: the same connection starts again.
         let reads = bench.tokens.reads
+        let before = try #require(bench.app.work.connection("rec-work"))
         await work.answer(.welcome)
         let item = try bench.connectAgainItem("rec-work")
         #expect(item.menu.items[item.index].isEnabled)
@@ -358,7 +366,50 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
         }
         #expect(bench.tokens.reads == reads + 1)
         #expect(await work.dials == 2)
+        #expect(bench.app.work.connection("rec-work") === before)
         #expect(bench.app.tabInputs().filter { $0.chip.id == "rec-work" }.count == 1)
+    }
+}
+
+@MainActor
+@Test func a977_connectAgainAfterANewPairingTakesTheNewToken() async throws {
+    let work = A977Host(hostID: "host-work", answer: .reject(.unknownDevice))
+    try await withA977(["rec-work": work]) { bench in
+        try await bench.add("rec-work", "Work Mac")
+        try await waitUntil("Work Mac refused this Mac", seconds: 60) { bench.state("rec-work") == .rejected(.unknownDevice) }
+        let before = try #require(bench.app.work.connection("rec-work"))
+
+        // The owner paired this Mac again: a new token. "Connect again" connects with it, on a new connection.
+        bench.tokens.pairAgain()
+        await work.answer(.welcome)
+        let item = try bench.connectAgainItem("rec-work")
+        item.menu.performActionForItem(at: item.index)
+        try await waitUntil("Work Mac connected", seconds: 60) {
+            guard bench.state("rec-work") == .ready else { return false }
+            return await work.openLinks == 1
+        }
+        #expect(bench.app.work.connection("rec-work") !== before)
+        #expect(bench.app.tabInputs().filter { $0.chip.id == "rec-work" }.count == 1)
+    }
+}
+
+@MainActor
+@Test func a977_connectAgainThenTheMachineAddedAgainLeavesOneConnection() async throws {
+    let work = A977Host(hostID: "host-work", answer: .reject(.updateRequired))
+    try await withA977(["rec-work": work]) { bench in
+        try await bench.add("rec-work", "Work Mac")
+        try await waitUntil("Work Mac refused this app", seconds: 60) { bench.state("rec-work") == .rejected(.updateRequired) && bench.clock.pending == 1 }
+
+        // "Connect again", and the same machine added again before it ran: the old connection ends, the new one stays.
+        await work.answer(.welcome)
+        bench.app.connectAgain("rec-work")
+        try await bench.add("rec-work", "Work Mac")
+        try await waitUntil("Work Mac is ready on one connection", seconds: 60) {
+            guard bench.state("rec-work") == .ready else { return false }
+            return await work.openLinks == 1
+        }
+        #expect(bench.app.tabInputs().filter { $0.chip.id == "rec-work" }.count == 1)
+        #expect(bench.clock.pending == 0)
     }
 }
 
@@ -371,10 +422,9 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
 
         // A command (a chat prompt goes the same way) sent while the host refuses: it waits in the connection.
         let connection = try #require(bench.app.work.connection("rec-work"))
+        let before = await connection.waitingCommands
         let sent = Task { try await connection.run(.listTerminals(PWListTerminals())) }
-        // The command's call reaches the connection, then one more call, which the connection takes after it.
-        await Task.yield()
-        _ = await connection.lastReject
+        try await waitUntil("the command waits in the connection", seconds: 30) { await connection.waitingCommands == before + 1 }
         #expect(await work.listed == 0)
 
         // The host is updated, and the owner picks "Connect again": the command is delivered, not failed.

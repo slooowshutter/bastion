@@ -513,6 +513,8 @@ public final class AppModel {
         var records = try file.load()
         startDeviceRequests()
         let local = try await startLocalEngine(records.first { $0.isLocal })
+        // Card A976c: that start may wait for a Keychain prompt while the app quits.
+        guard !stopping else { return }
         if let index = records.firstIndex(where: { $0.id == local.id }) {
             records[index] = local
         } else {
@@ -746,6 +748,14 @@ public final class AppModel {
     /// Connects to a host. A test calls it with `makeConnection` set: a host in memory, no engine.
     func connect(_ record: HostRecord) async throws {
         if !order.contains(record.id) { order.append(record.id) }
+        guard let token = try await tokenToConnect(record) else { return }
+        await attach(record, token: token)
+    }
+
+    /// The token of `record` for a connection, or `nil` after the notice
+    /// "… Pair it again." The read may wait for a Keychain prompt: `nil`
+    /// too when the app quits in that time (card A976b).
+    private func tokenToConnect(_ record: HostRecord) async throws -> String? {
         let read: String?
         do {
             read = try await readToken(of: record)
@@ -757,10 +767,14 @@ public final class AppModel {
         }
         guard let token = read else {
             notice("\(record.name) has no token on this Mac. Pair it again.")
-            return
+            return nil
         }
-        // Card A976b: the read may have waited for a prompt while the app quit.
-        guard !stopping else { return }
+        return stopping ? nil : token
+    }
+
+    /// The connection of `record` with `token`, its listeners, and its place
+    /// in `hosts`, in place of any host of that ID.
+    private func attach(_ record: HostRecord, token: String) async {
         let dialer = dialer(record)
         // A host takes only a client of its own build. The Local engine is
         // the one of this app. A remote host gets the same programs from the
@@ -814,6 +828,11 @@ public final class AppModel {
         }
         hosts[id] = host
         await connection.start()
+        // Card A976c: another connect of this ID came while this one started.
+        if hosts[id]?.connection !== connection {
+            await connection.stop()
+            return
+        }
         if !record.isLocal {
             warnWhenUnreachable(id)
         }
@@ -899,8 +918,10 @@ public final class AppModel {
     /// - refused with `UPDATE_REQUIRED`, or its key missing: the run loop
     ///   ended at the refusal, so a new one starts, as the timer does;
     /// - refused otherwise (an unknown device, a revoked one): the owner may
-    ///   have paired it again, so it connects as at launch, its token read again;
-    /// - down: its run loop ends its wait and tries now.
+    ///   have paired it again, so its token is read again, as at launch. The
+    ///   same token starts the same connection again; a new one replaces it;
+    /// - down: a run loop that ended starts again, and one that waits tries now.
+    /// Nothing happens when the host was replaced or connected in the meantime.
     func connectAgain(_ hostID: String) {
         guard var host = hosts[hostID], Self.canConnectAgain(host.connectionState) else { return }
         host.updateRetry?.cancel()
@@ -908,19 +929,32 @@ public final class AppModel {
         hosts[hostID] = host
         let (connection, state) = (host.connection, host.connectionState)
         Task { [weak self] in
-            guard let self, !self.stopping else { return }
+            // Card A976c: the same host, on the same connection, still not connected.
+            guard let self, !self.stopping, let current = self.hosts[hostID], current.connection === connection,
+                Self.canConnectAgain(current.connectionState)
+            else { return }
             switch state {
             case .rejected(.updateRequired), .keyMissing:
                 await connection.start()
             case .rejected:
-                guard let record = self.hosts[hostID]?.record else { return }
+                let token: String?
                 do {
-                    try await self.connect(record)
+                    token = try await self.tokenToConnect(current.record)
                 } catch {
-                    self.notice("\(record.name): the app could not connect to it again: \(error)")
+                    self.notice("\(current.record.name): the app could not connect to it again: \(error)")
+                    return
+                }
+                // The read may have waited for a prompt: the host must still be the same.
+                guard let token, let now = self.hosts[hostID], now.connection === connection, Self.canConnectAgain(now.connectionState)
+                else { return }
+                if token == now.token {
+                    await connection.start()
+                } else {
+                    await self.attach(now.record, token: token)
                 }
                 self.render()
             default:
+                await connection.start()
                 await connection.dialNow()
             }
         }

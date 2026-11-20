@@ -67,6 +67,11 @@ public actor LocalEngine {
     /// Card A976. Told when a token read begins (`true`) and ends
     /// (`false`), with the record whose token it reads (`onTokenRead`).
     private var tokenRead: @Sendable (HostRecord, Bool) -> Void = { _, _ in }
+    /// Card A976c. The actor runs on a queue of its own, never on a thread
+    /// of Swift's pool: its start runs programs and waits for them, and reads
+    /// a token that may wait for a Keychain prompt.
+    private let executorQueue = DispatchSerialQueue(label: "dev.pitwall.local-engine")
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { executorQueue.asUnownedSerialExecutor() }
 
     public init(config: LocalEngineConfig, tokens: any TokenStore) {
         self.config = config
