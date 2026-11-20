@@ -306,8 +306,18 @@ private func terminalSurface(in view: NSView?) -> SwiftTermSurface? {
     let surface = try #require(terminalSurface(in: window.dock.panelView("term:t-tests")))
     #expect(surface.window === window.dock.window)
     // The end of its text (design 15's tall drawer showed more of it).
+    // Card A942: as the surface's grid wraps it. Its cells are as wide as the
+    // pixels of the window's screen make them: the tab's 390 points hold 52
+    // columns on a Retina screen, where the prompt's 51 fit on one row, and
+    // 48 on a 1x one, where the prompt takes two.
     let sample = trimmed((Fixture.terminalLines["t-tests"] ?? "").replacing(/\u{1B}\[[0-9;]*m/, with: "").components(separatedBy: "\r\n"))
-    #expect(!sample.isEmpty && trimmed(surface.screenLines()).last == sample.last, "the terminal shows its text")
+    #expect(surface.cols == A942Cells.columns(in: surface.frame.width, scale: A942Cells.scale(of: surface)))
+    let wrapped = trimmed(A942Cells.rows(of: sample, columns: surface.cols))
+    let screen = trimmed(surface.screenLines())
+    #expect(
+        !sample.isEmpty && screen.count > 4 && screen == Array(wrapped.suffix(screen.count)),
+        "the terminal shows its text: \(surface.cols) columns in \(surface.frame.width) points, \(screen)")
+    #expect(screen.last == wrapped.last)
     let png = try Snapshotter.png(of: root, size: Theme.Metric.referenceSize)
     try png.write(to: shotsDir.appendingPathComponent("a23-drawer-terminal.png"))
     let ink = try #require(inkBounds(of: try Snapshotter.png(of: surface, size: surface.frame.size)))

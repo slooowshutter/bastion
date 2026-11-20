@@ -270,14 +270,20 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     #expect(surface.frame.width == tests.bounds.width - 2 * Theme.Metric.terminalPaddingX)
     #expect(surface.cols < cols)
     #expect(surface.rows == rows)
+    // Card A942: the columns are the surface's own cells, as wide as the
+    // pixels of the window's screen make them: 41 here on a Retina screen,
+    // 38 on a 1x one.
+    #expect(surface.cols == A942Cells.columns(in: surface.frame.width, scale: A942Cells.scale(of: surface)))
     // The lines wrap at the new width. The line of the cursor is the
     // program's to draw again (a shell does after a resize; the sample has
     // no program): SwiftTerm cuts it at the new width.
-    // Card A921: where it wraps follows the columns (the web's sides of 20
-    // leave 41 here, design 15's 16 left 42).
+    // Card A921: where it wraps follows the columns (the web's sides of 20,
+    // design 15's 16 left one more).
     let screen = trimmed(surface.screenLines())
     let synced = "  ✔ synced today uses the member time zone (1.92ms)"
-    #expect(screen.contains(String(synced.prefix(surface.cols))))
+    // Card A942: the screen keeps no space at a line's end, so neither does
+    // the part of the line that the grid holds (at 38 columns it ends on one).
+    #expect(screen.contains(trimmed([String(synced.prefix(surface.cols))]).first ?? ""))
     #expect(screen.contains(String(synced.dropFirst(surface.cols))))
     let last = try #require(sampleLines("t-tests").last)
     #expect(last.count > surface.cols)
@@ -291,14 +297,20 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     let dock = try DockWork(scene)
     let panel = try dock.panel()
     let surface = try dock.terminal("t-tests").surface
-    // Under the last button of the list, and right of the terminal's lines
-    // (the longest of the sample is 52 columns).
+    // Under the last button of the list, and right of the terminal's lines:
+    // card A942, in the middle of the first column after the longest line on
+    // the screen and its cursor (52 columns), its cells as wide as the
+    // window's screen makes them (57 columns here on a Retina screen, 53 on a
+    // 1x one).
+    let longest = try #require(trimmed(surface.screenLines()).map(\.count).max()) + 1
+    let cell = A942Cells.width(scale: A942Cells.scale(of: surface))
     func grounds(_ png: Data) throws -> (list: NSColor, terminal: NSColor) {
-        #expect(surface.cols > 56)
+        #expect(surface.cols == A942Cells.columns(in: surface.frame.width, scale: A942Cells.scale(of: surface)))
+        #expect(surface.cols > longest, "a column is free right of the longest line")
         let list = panel.list
         return (
             try dock.color(in: png, of: list, at: CGPoint(x: list.bounds.midX, y: list.bounds.maxY - 6)),
-            try dock.color(in: png, of: surface, at: CGPoint(x: surface.bounds.maxX - 24, y: surface.bounds.midY))
+            try dock.color(in: png, of: surface, at: CGPoint(x: (CGFloat(longest) + 0.5) * cell, y: surface.bounds.midY))
         )
     }
     let graphite = StyleTokens.of("graphite")

@@ -277,13 +277,18 @@ import AppKit
 /// The sample bytes reach the picture: it has the green of the prompt inside
 /// the terminal, under the tab row, and the terminal is not empty (a builder
 /// once sent an empty terminal picture). The dots of the tab row have the same
-/// green, so the band starts under it.
+/// green, so the band starts under it. Card A942: the green at nine tenths of
+/// its strength or more over the terminal's black: the picture takes the
+/// terminal at the scale of the Mac's screen, and from a 1x screen the
+/// stretch to 3 pixels a point blends the edges of its glyphs into the
+/// ground, so few pixels keep the exact green (97 there, more on a Retina
+/// screen), but they keep its hue.
 @MainActor @Test func a701_theTerminalPictureHasTheGreenOfThePrompt() throws {
     let bitmap = try #require(NSBitmapImageRep(data: try PhoneSnapshot.png(of: .terminal)))
     let scale = Int(PhoneSnapshot.scale)
     let top = Int(PhoneSnapshot.safeTop + PhoneTheme.Head.height + PhoneTheme.Terminal.tabsHeight) * scale
     let bottom = Int(PhoneSnapshot.points.height - PhoneSnapshot.safeBottom - PhoneTheme.Terminal.keyBarHeight) * scale
-    let green = a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: top..<bottom) { a701_near($0, (0x4a, 0xde, 0x80), 8) }
+    let green = a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: top..<bottom) { a701_onBlack($0, (0x4a, 0xde, 0x80), share: 0.9, 8) }
     let lit = a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: top..<bottom) { $0.0 + $0.1 + $0.2 > 150 }
     #expect(green > 100, "the terminal has \(green) pixels of the green of the prompt")
     #expect(lit > 2_000, "the terminal has \(lit) lit pixels")
@@ -352,6 +357,17 @@ private func a701_pixel(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) -> (Int,
 
 private func a701_near(_ pixel: (Int, Int, Int), _ color: (Int, Int, Int), _ spread: Int = 3) -> Bool {
     abs(pixel.0 - color.0) <= spread && abs(pixel.1 - color.1) <= spread && abs(pixel.2 - color.2) <= spread
+}
+
+/// Card A942. Whether `pixel` is `color` over black (the terminal's ground,
+/// `PhoneTheme.Color.bg`) at `share` of its strength or more, each channel
+/// within `spread`: the color as the edge of a glyph blends it into the ground.
+private func a701_onBlack(_ pixel: (Int, Int, Int), _ color: (Int, Int, Int), share: Double, _ spread: Int) -> Bool {
+    let strongest = max(color.0, color.1, color.2)
+    let amount = Double(max(pixel.0, pixel.1, pixel.2)) / Double(strongest)
+    guard amount >= share else { return false }
+    func close(_ value: Int, _ full: Int) -> Bool { abs(Double(value) - amount * Double(full)) <= Double(spread) }
+    return close(pixel.0, color.0) && close(pixel.1, color.1) && close(pixel.2, color.2)
 }
 
 private func a701_count(
