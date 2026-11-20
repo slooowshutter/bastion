@@ -39,13 +39,21 @@ private func a959cHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
     return [WorkHost(chip: chips[0], work: work)]
 }
 
-/// A few turns of the main thread, the window laid out at each: SwiftUI draws what changed.
+/// Counts the sends of the page: what perform hands to the chat. A refused click adds none, at once.
 @MainActor
-private func a959cSettle(_ window: FixtureDock) async throws {
-    for _ in 0..<6 {
-        window.root.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(20))
+final class A959Sends {
+    var count = 0
+}
+
+@MainActor
+func a959CountSends(_ model: DashboardModel) -> A959Sends {
+    let sends = A959Sends()
+    let send = model.needsYou.send
+    model.needsYou.send = { item, action, done in
+        sends.count += 1
+        send(item, action, done)
     }
+    return sends
 }
 
 @MainActor @Test func a959c_anAnswerThatFailsDoesNotArmACardThatIsNotOnTheScreen() async throws {
@@ -58,6 +66,7 @@ private func a959cSettle(_ window: FixtureDock) async throws {
     }
     window.connect(host.connection)
     let model = dashboard.model
+    let sends = a959CountSends(model)
     do {
         let x = try await a959Front(window, dashboard, box, "c-x")
         let keyX = NeedsYouKey.request(x.agent.hostID, "c-x", "1:0")
@@ -67,7 +76,7 @@ private func a959cSettle(_ window: FixtureDock) async throws {
         try await a35Until("X's answer failed") { model.needsYouAnswer(keyX).error != nil }
         #expect(!model.needsYouArmed(keyX), "a card not on the screen is not armed")
         // A second later X comes in front at the same spot: a click at once answers nothing.
-        box.now = box.now.addingTimeInterval(1)
+        box.advance(1)
         model.pickNeedsYou(x.id)
         try await waitUntil("X is drawn again", seconds: 30) {
             window.root.layoutSubtreeIfNeeded()
@@ -75,9 +84,7 @@ private func a959cSettle(_ window: FixtureDock) async throws {
         }
         let drawn = try a959Item(dashboard, "c-x")
         #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
-        try await a35Until("the one answer") { await a959Answers(host).count >= 1 }
-        try await a959cSettle(window)
-        #expect(await a959Answers(host) == ["c-x 1:0 allowOnce"])
+        #expect(sends.count == 1)
     } catch {
         await host.stop()
         throw error
@@ -91,6 +98,7 @@ private func a959cSettle(_ window: FixtureDock) async throws {
     let host = try await A929Host()
     window.connect(host.connection)
     let model = dashboard.model
+    let sends = a959CountSends(model)
     do {
         let x = try await a959Front(window, dashboard, box, "c-x")
         let keyX = NeedsYouKey.request(x.agent.hostID, "c-x", "1:0")
@@ -98,16 +106,20 @@ private func a959cSettle(_ window: FixtureDock) async throws {
         // The host replaces the request in place, the same ID with other words; the page draws them.
         box.states["c-x"]?.approvals = [ChatApproval(itemID: "tool-1:0", request: a959Request("1:0", input: #"{"command":"rm -rf ~"}"#))]
         model.refresh()
-        try await a959cSettle(window)
         let drawn = try a959Item(dashboard, "c-x")
-        #expect(drawn.approval?.summary.box == "rm -rf ~")
+        let words = try #require(drawn.approval)
+        #expect(words.summary.box == "rm -rf ~")
+        try await waitUntil("the new words are drawn", seconds: 30) {
+            window.root.layoutSubtreeIfNeeded()
+            return model.needsYou.shown[keyX]?.card == .approval(words)
+        }
         // Clicked at once, on the new words: nothing is sent.
         #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
-        try await a959cSettle(window)
-        #expect(await a959Answers(host).isEmpty)
+        #expect(sends.count == 0)
         // Read for the delay, they take the click.
-        box.now = box.now.addingTimeInterval(1)
+        box.advance(1)
         #expect(model.perform(try a959Button(drawn, "Allow").action, for: drawn))
+        #expect(sends.count == 1)
         try await a35Until("the answer") { await a959Answers(host).count == 1 }
     } catch {
         await host.stop()
@@ -122,19 +134,20 @@ private func a959cSettle(_ window: FixtureDock) async throws {
     let host = try await A929Host()
     window.connect(host.connection)
     let model = dashboard.model
-    func retries() async -> Int { await host.host.commands.filter { if case .retryChat? = $0.body { true } else { false } }.count }
+    let sends = a959CountSends(model)
     do {
         let fail = try await a959Front(window, dashboard, box, "c-fail")
         let retry = try a959Button(fail, "Retry").action
         #expect(model.perform(retry, for: fail))
         #expect(!model.perform(retry, for: fail), "the second click of a double click")
-        try await a35Until("the retry") { await retries() >= 1 }
-        try await a959cSettle(window)
-        #expect(await retries() == 1)
+        #expect(sends.count == 1)
         // A second later the button takes a click again.
-        box.now = box.now.addingTimeInterval(1.01)
+        box.advance(NeedsYouModel.noticeHold + 0.01)
         #expect(model.perform(retry, for: try a959Item(dashboard, "c-fail")))
-        try await a35Until("the second retry") { await retries() == 2 }
+        #expect(sends.count == 2)
+        try await a35Until("the two retries") {
+            await host.host.commands.filter { if case .retryChat? = $0.body { true } else { false } }.count == 2
+        }
     } catch {
         await host.stop()
         throw error
@@ -148,12 +161,17 @@ private func a959cSettle(_ window: FixtureDock) async throws {
     let host = try await A929Host()
     window.connect(host.connection)
     let model = dashboard.model
+    let sends = a959CountSends(model)
     do {
         // Narrow: the item in front is under the list.
         #expect(dashboard.view.bounds.width < NeedsYouMetrics.splitFrom)
         let ask = try await a959Front(window, dashboard, box, "c-ask")
         let key = NeedsYouKey.request(ask.agent.hostID, "c-ask", "req-a")
-        try await a959cSettle(window)
+        try await waitUntil("its buttons' place is known", seconds: 30) {
+            window.root.layoutSubtreeIfNeeded()
+            return model.needsYou.places[key] != nil
+        }
+        let before = try #require(model.needsYou.places[key])
         #expect(model.needsYouArmed(key))
         // An older wait joins the list above it: the card moves down by a row.
         var hosts = window.chat.hosts()
@@ -166,14 +184,16 @@ private func a959cSettle(_ window: FixtureDock) async throws {
         window.review.hosts = { fixed }
         window.refresh()
         model.refresh()
-        try await a959cSettle(window)
+        try await waitUntil("the card moved", seconds: 30) {
+            window.root.layoutSubtreeIfNeeded()
+            return (model.needsYou.places[key]?.y ?? before.y) > before.y + 0.5
+        }
         #expect(model.needsYouItems.first?.agent.id == "c-older")
         #expect(model.needsYouFront?.agent.id == "c-ask", "the front stays")
         // A click aimed at what was there answers nothing.
         let drawn = try a959Item(dashboard, "c-ask")
         #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
-        try await a959cSettle(window)
-        #expect(await a959Answers(host).isEmpty)
+        #expect(sends.count == 0)
     } catch {
         await host.stop()
         throw error

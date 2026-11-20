@@ -23,6 +23,12 @@ import PitwallKit
 // that joins or leaves the list above it); a failed answer starts it again only
 // for a card on the screen. A notice's button takes no second click for a
 // second. Each send is tagged, so a late reply never lands on the next one.
+//
+// Card A959d. Each card drawn has its own token: a new one (a card drawn anew,
+// as when the tab crosses 820 wide) starts the delay, and a card that goes
+// clears only its own entry. A card's place is its buttons' top left in the
+// scrolled content, so the owner's own scroll moves nothing and a sideways move
+// counts. The delays and holds read a monotonic clock (`uptime`).
 
 /// What "Done today" lists: a request answered from this page, by the owner, since the app started.
 struct NeedsYouDone: Equatable, Identifiable, Sendable {
@@ -45,10 +51,10 @@ final class NeedsYouModel {
     static let sendingHold: TimeInterval = 30
 
     enum Answer: Equatable {
-        /// On its way to the host since then.
-        case sending(Date)
-        /// The host took it at that time; its request is still there.
-        case sent(Date)
+        /// On its way to the host since then (`uptime`).
+        case sending(TimeInterval)
+        /// The host took the send of that time; its request is still there.
+        case sent(TimeInterval)
         /// The host did not take it: the error, in the chat's words.
         case failed(String)
     }
@@ -66,11 +72,15 @@ final class NeedsYouModel {
     /// Card A959c. A notice's buttons take no other click for this long after one.
     static let noticeHold: TimeInterval = 1
 
-    /// A card drawn in front: what it shows, and since when it shows it there.
+    /// A card drawn in front: what it shows, the token of the card drawn, and since when (`uptime`) it shows it there.
     struct Shown: Equatable {
         var card: NeedsYouCard
-        var since: Date
+        var token: UUID
+        var since: TimeInterval
     }
+
+    /// The monotonic clock of the delays and holds: a change of the Mac's time moves nothing. A test gives its own.
+    var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     /// The item in front: the one the owner picked, or the one drawn in front first.
     var picked: String?
@@ -78,10 +88,11 @@ final class NeedsYouModel {
     var later: [String] = []
     /// Each card (a request or a notice) in front: what it shows, since when.
     var shown: [String: Shown] = [:]
-    /// Since when each card is in front.
-    var shownSince: [String: Date] { shown.mapValues(\.since) }
-    /// Where each card in front is on the screen (the top of its frame): a card that moves waits its delay again.
-    var places: [String: CGFloat] = [:]
+    /// Since when (`uptime`) each card is in front.
+    var shownSince: [String: TimeInterval] { shown.mapValues(\.since) }
+    /// Where each card's buttons are in the scrolled content (their top left): a card that moves waits its delay
+    /// again; the owner's own scroll moves nothing.
+    var places: [String: CGPoint] = [:]
     /// The tag of the next send.
     var nextTag = 0
     /// The answers sent from here, by host, chat and request.
@@ -92,8 +103,8 @@ final class NeedsYouModel {
     /// once the host took it. The controller sets it.
     var send: @MainActor (NeedsYouItem, NeedsYouAction, @escaping @MainActor (String?) -> Void) -> Void = { _, _, done in done(nil) }
     /// The moments the page draws again by itself (the end of a card's delay, the end of an answer's hold), on the
-    /// model's clock, and when they fall on the Mac's clock.
-    var deadlines: [(at: Date, fire: Date)] = []
+    /// monotonic clock, and when they fall on the Mac's clock.
+    var deadlines: [(at: TimeInterval, fire: Date)] = []
     var redraw: Task<Void, Never>?
 
     deinit {
@@ -155,7 +166,7 @@ extension DashboardModel {
     func needsYouAnswer(_ key: String) -> (sending: Bool, error: String?) {
         guard let answered = needsYou.answers[key] else { return (false, nil) }
         switch answered.state {
-        case .sending(let at), .sent(let at): return (clock().timeIntervalSince(at) < answered.hold, nil)
+        case .sending(let at), .sent(let at): return (needsYou.uptime() - at < answered.hold, nil)
         case .failed(let text): return (false, text)
         }
     }
@@ -166,7 +177,7 @@ extension DashboardModel {
         guard let shown = needsYou.shown[key], card == nil || card == shown.card else { return false }
         if needsYouAnswer(key).sending { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
-        return clock().timeIntervalSince(shown.since) + 1e-6 >= NeedsYouModel.armDelay
+        return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
     }
 
     func pickNeedsYou(_ id: String) {
@@ -180,29 +191,37 @@ extension DashboardModel {
         if needsYou.picked != id { needsYou.picked = id }
     }
 
-    /// The card `key` is drawn in front showing `card`: its buttons take a click after the delay, when the page draws
-    /// again. Other words under the same key start the delay again.
-    func noteNeedsYouShown(_ key: String, card: NeedsYouCard) {
-        guard needsYou.shown[key]?.card != card else { return }
-        restartNeedsYouDelay(key, card: card)
+    /// The card `key`, drawn in front with `token`, shows `card`: its buttons take a click after the delay, when the
+    /// page draws again. A card drawn anew (another token: the tab crossed 820 wide, a group was maximized) or other
+    /// words under the same key start the delay again.
+    func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID) {
+        if let shown = needsYou.shown[key], shown.card == card, shown.token == token { return }
+        if needsYou.shown[key]?.token != token { needsYou.places[key] = nil }
+        restartNeedsYouDelay(key, card: card, token: token)
     }
 
-    /// The card `key` is at `top` on the screen: one that moved (an item joined or left the list above it) waits its
-    /// delay again, so a click aimed at what was there answers nothing.
-    func noteNeedsYouPlace(_ key: String, top: CGFloat) {
-        defer { needsYou.places[key] = top }
-        guard let before = needsYou.places[key], abs(before - top) > 0.5, let shown = needsYou.shown[key] else { return }
-        restartNeedsYouDelay(key, card: shown.card)
+    /// The buttons of the card `key` (drawn with `token`) are at `place` in the scrolled content: a card that moved
+    /// (an item joined or left the list above it, the column moved sideways) waits its delay again, so a click aimed
+    /// at what was there answers nothing.
+    func noteNeedsYouPlace(_ key: String, place: CGPoint, token: UUID) {
+        guard let shown = needsYou.shown[key], shown.token == token else { return }
+        defer { needsYou.places[key] = place }
+        guard let before = needsYou.places[key], abs(before.x - place.x) > 0.5 || abs(before.y - place.y) > 0.5 else { return }
+        restartNeedsYouDelay(key, card: shown.card, token: token)
     }
 
-    private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard) {
-        let now = clock()
-        needsYou.shown[key] = NeedsYouModel.Shown(card: card, since: now)
-        scheduleNeedsYouRedraw(at: now.addingTimeInterval(NeedsYouModel.armDelay))
+    private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard, token: UUID) {
+        let now = needsYou.uptime()
+        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: now)
+        scheduleNeedsYouRedraw(after: NeedsYouModel.armDelay)
+        // The buttons look off at once: the page draws again on the next turn (this comes from a view's update).
+        Task { [weak self] in self?.objectWillChange.send() }
     }
 
-    /// The card `key` left the front: drawn again, it waits its delay again.
-    func forgetNeedsYouShown(_ key: String) {
+    /// The card `key` drawn with `token` left the front: drawn again, it waits its delay again. A card drawn since
+    /// with another token keeps its entry.
+    func forgetNeedsYouShown(_ key: String, token: UUID) {
+        guard needsYou.shown[key]?.token == token else { return }
         needsYou.shown[key] = nil
         needsYou.places[key] = nil
     }
@@ -247,12 +266,13 @@ extension DashboardModel {
         objectWillChange.send()
         needsYou.refusal = nil
         let time = clock()
+        let mono = needsYou.uptime()
         needsYou.nextTag += 1
         let tag = needsYou.nextTag
         guard case .approval(let requestID, let answer) = action else {
             // A notice's button: no other click for a second, then its card is as the chat has it.
-            needsYou.answers[key] = NeedsYouModel.Answered(done: nil, state: .sending(time), hold: NeedsYouModel.noticeHold, tag: tag)
-            scheduleNeedsYouRedraw(at: time.addingTimeInterval(NeedsYouModel.noticeHold))
+            needsYou.answers[key] = NeedsYouModel.Answered(done: nil, state: .sending(mono), hold: NeedsYouModel.noticeHold, tag: tag)
+            scheduleNeedsYouRedraw(after: NeedsYouModel.noticeHold)
             needsYou.send(live, action) { [weak self] error in self?.needsYouAnswered(key, tag: tag, error: error) }
             return true
         }
@@ -261,8 +281,8 @@ extension DashboardModel {
         pruneNeedsYou(now: time)
         needsYou.answers[key] = NeedsYouModel.Answered(
             done: NeedsYouDone(id: key, title: row.map(NeedsYouItem.words(of:)) ?? live.title, how: Self.how(answer, title: title), at: time),
-            state: .sending(time), hold: NeedsYouModel.sendingHold, tag: tag)
-        scheduleNeedsYouRedraw(at: time.addingTimeInterval(NeedsYouModel.sendingHold))
+            state: .sending(mono), hold: NeedsYouModel.sendingHold, tag: tag)
+        scheduleNeedsYouRedraw(after: NeedsYouModel.sendingHold)
         needsYou.send(live, action) { [weak self] error in self?.needsYouAnswered(key, tag: tag, error: error) }
         return true
     }
@@ -275,7 +295,7 @@ extension DashboardModel {
         objectWillChange.send()
         if let error {
             needsYou.answers[key]?.state = .failed(error)
-            if let shown = needsYou.shown[key] { restartNeedsYouDelay(key, card: shown.card) }
+            if let shown = needsYou.shown[key] { restartNeedsYouDelay(key, card: shown.card, token: shown.token) }
         } else {
             needsYou.answers[key]?.state = .sent(at)
         }
@@ -301,11 +321,11 @@ extension DashboardModel {
         needsYou.places = needsYou.places.filter { keys.contains($0.key) }
     }
 
-    /// One redraw at `deadline` (the end of a delay or of a hold), each once, in their order: it falls 50 ms after
+    /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order: it falls 50 ms after
     /// it on the Mac's clock, so the page is drawn past it.
-    private func scheduleNeedsYouRedraw(at deadline: Date) {
-        let fire = Date().addingTimeInterval(max(0, deadline.timeIntervalSince(clock())) + 0.05)
-        needsYou.deadlines.append((deadline, fire))
+    private func scheduleNeedsYouRedraw(after: TimeInterval) {
+        let fire = Date().addingTimeInterval(max(0, after) + 0.05)
+        needsYou.deadlines.append((needsYou.uptime() + after, fire))
         needsYou.deadlines.sort { $0.fire < $1.fire }
         restartNeedsYouTimer()
     }

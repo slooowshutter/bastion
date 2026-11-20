@@ -114,6 +114,13 @@ func a959Resolve(_ box: A959States, _ chatID: String) {
 final class A959States {
     var states: [String: ChatState] = [:]
     var now = a959Now
+    /// The monotonic clock of the delays (card A959d), moved with `now`.
+    var uptime: TimeInterval = 1_000
+
+    func advance(_ seconds: TimeInterval) {
+        now = now.addingTimeInterval(seconds)
+        uptime += seconds
+    }
 }
 
 /// Two machines. On the first: "Alpha" (one that asks to run the tests, one whose chat the app does not hold),
@@ -175,6 +182,7 @@ func a959Window(_ box: A959States, hosts make: (([HostChip], A959States) -> [Wor
     window.refresh()
     let dashboard = try #require(window.dock.controller.dashboard)
     dashboard.model.clock = { box.now }
+    dashboard.model.needsYou.uptime = { box.uptime }
     dashboard.model.timeZone = TimeZone(identifier: "UTC") ?? .gmt
     window.dock.controller.openDashboard(page: .needsYou)
     dashboard.model.refresh()
@@ -204,7 +212,7 @@ func a959Front(_ window: FixtureDock, _ dashboard: DashboardController, _ box: A
         window.root.layoutSubtreeIfNeeded()
         return dashboard.model.needsYou.shownSince[key] != nil
     }
-    box.now = box.now.addingTimeInterval(1)
+    box.advance(1)
     return try a959Item(dashboard, chatID)
 }
 
@@ -446,6 +454,7 @@ private func a959Session(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
         let dashboard = try #require(window.dock.controller.dashboard)
         let box = A959States()
         dashboard.model.clock = { box.now }
+        dashboard.model.needsYou.uptime = { box.uptime }
         // As the app joins it (AppWindow.open): each change of the app reads the tab again.
         let changed = bench.chat.changed
         bench.chat.changed = { [weak dashboard] in
@@ -491,7 +500,7 @@ private func a959Session(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
             bench.layout()
             return model.needsYou.shownSince[key] != nil
         }
-        box.now = box.now.addingTimeInterval(1)
+        box.advance(1)
 
         // "Allow" here: the card shows "Sending…" at once; the host gets the chat's own answer.
         let item = try a959Item(dashboard, live.chatID)

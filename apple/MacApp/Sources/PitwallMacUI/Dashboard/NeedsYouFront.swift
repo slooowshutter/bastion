@@ -30,13 +30,11 @@ struct NeedsYouFront: View {
                 .padding(.bottom, 12)
                 let key = NeedsYouKey.request(item.agent.hostID, item.agent.id, approval.requestID)
                 // Inside the identity of the request: a new request in the same place is a card drawn anew.
-                PermissionCard(model: model, item: item, approval: approval, key: key)
-                    // Card A959c: the delay is of these very words, at this place.
-                    .onAppear { model.noteNeedsYouShown(key, card: .approval(approval)) }
-                    .onChange(of: approval) { _, row in model.noteNeedsYouShown(key, card: .approval(row)) }
-                    .onDisappear { model.forgetNeedsYouShown(key) }
-                    .background(NeedsYouPlace(model: model, key: key))
-                    .id(key)
+                // Card A959c, A959d: the delay is of these very words, of this card drawn (its token), at this place.
+                NeedsYouDrawn(model: model, key: key, card: .approval(approval)) { token in
+                    PermissionCard(model: model, item: item, approval: approval, key: key, token: token)
+                }
+                .id(key)
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     DashboardAgentMark(id: item.agent.id, look: look, size: 32).padding(.top, 2)
@@ -49,12 +47,10 @@ struct NeedsYouFront: View {
                     GhostButton(title: "Later", look: look) { model.setAside(item) }
                 }
                 WaitLine(model: model, item: item).padding(.top, 14).padding(.bottom, 16)
-                StoppedCard(model: model, item: item)
-                    .onAppear { if let key = item.frontKey, let card = item.frontCard { model.noteNeedsYouShown(key, card: card) } }
-                    .onChange(of: item.frontCard) { _, card in if let key = item.frontKey, let card { model.noteNeedsYouShown(key, card: card) } }
-                    .onDisappear { if let key = item.frontKey { model.forgetNeedsYouShown(key) } }
-                    .background(NeedsYouPlace(model: model, key: item.frontKey))
-                    .id(item.frontKey ?? item.id)
+                NeedsYouDrawn(model: model, key: item.frontKey, card: item.frontCard) { token in
+                    StoppedCard(model: model, item: item, token: token)
+                }
+                .id(item.frontKey ?? item.id)
             }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
@@ -63,18 +59,72 @@ struct NeedsYouFront: View {
     }
 }
 
-/// Card A959c. Tells the model where a card is on the screen: one that moves waits its delay again.
-private struct NeedsYouPlace: View {
+/// Card A959d. A card drawn in front, with a token of its own: a card drawn anew (the tab crossed 820 wide, a group
+/// was maximized: a new view, a new token) starts the delay, and one that goes clears only its own entry, whatever
+/// the order of the new one's appearing and the old one's going.
+private struct NeedsYouDrawn<Content: View>: View {
     let model: DashboardModel
     let key: String?
+    let card: NeedsYouCard?
+    @ViewBuilder let content: (UUID) -> Content
+    @State private var token = UUID()
+
+    var body: some View {
+        content(token)
+            .onAppear { if let key, let card { model.noteNeedsYouShown(key, card: card, token: token) } }
+            .onChange(of: card) { _, card in if let key, let card { model.noteNeedsYouShown(key, card: card, token: token) } }
+            .onDisappear { if let key { model.forgetNeedsYouShown(key, token: token) } }
+    }
+}
+
+/// Card A959c, A959d. Tells the model where a card's buttons are (their top left): their place in the scrolled
+/// content, plus where the scroll view is in the window. A card that moves, down or sideways (an item joins the
+/// list above it, the centred column moves as the tab widens), waits its delay again; the owner's own scroll moves
+/// nothing.
+private struct NeedsYouPlace: View {
+    /// The space of the page's scrolled content.
+    static let space = "needs-you-content"
+
+    let model: DashboardModel
+    let key: String
+    let token: UUID
+    @Environment(\.needsYouScroll) private var scroll
 
     var body: some View {
         GeometryReader { proxy in
-            let top = proxy.frame(in: .global).minY
+            let local = proxy.frame(in: .named(Self.space)).origin
+            let place = CGPoint(x: scroll.x + local.x, y: scroll.y + local.y)
             Color.clear
-                .onAppear { if let key { model.noteNeedsYouPlace(key, top: top) } }
-                .onChange(of: top) { _, top in if let key { model.noteNeedsYouPlace(key, top: top) } }
+                .onAppear { model.noteNeedsYouPlace(key, place: place, token: token) }
+                .onChange(of: place) { _, place in model.noteNeedsYouPlace(key, place: place, token: token) }
         }
+    }
+}
+
+extension EnvironmentValues {
+    /// Card A959d. Where the page's scroll view is in the window: a card's place counts it, not the scroll.
+    @Entry var needsYouScroll: CGPoint = .zero
+}
+
+/// Card A959d. A scroll view of the page whose content is the space a card's place is read in, and which tells its
+/// content where it is in the window.
+struct NeedsYouScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var origin: CGPoint = .zero
+
+    var body: some View {
+        ScrollView(.vertical) {
+            content
+                .coordinateSpace(.named(NeedsYouPlace.space))
+                .environment(\.needsYouScroll, origin)
+        }
+        .background(
+            GeometryReader { proxy in
+                let at = proxy.frame(in: .global).origin
+                Color.clear
+                    .onAppear { origin = at }
+                    .onChange(of: at) { _, at in origin = at }
+            })
     }
 }
 
@@ -151,6 +201,8 @@ private struct PermissionCard: View {
     let approval: ApprovalRow
     /// Host, chat and request.
     let key: String
+    /// The token of the card drawn.
+    let token: UUID
 
     var body: some View {
         let look = model.look
@@ -164,7 +216,7 @@ private struct PermissionCard: View {
                     (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
                         + Text(" wants to ").foregroundColor(look.muted)
                         + Text(Self.action(summary)).fontWeight(.medium).foregroundColor(look.strong)
-                        + Text(approval.engineQuestion.map { $0.server.isEmpty ? "" : " · \($0.server)" } ?? "").foregroundColor(look.muted))
+                        + Text(approval.engineQuestion.map { $0.server.isEmpty ? "" : " · \(NeedsYouItem.marked($0.server))" } ?? "").foregroundColor(look.muted))
                         .font(look.ui(14))
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -231,7 +283,7 @@ private struct PermissionCard: View {
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             .padding(.top, 16)
             VStack(alignment: .trailing, spacing: 8) {
-                ForEach(Self.notes(approval), id: \.self) { note in
+                ForEach(NeedsYouItem.notes(of: approval), id: \.self) { note in
                     Text(note).font(look.ui(12)).foregroundStyle(look.amber).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let off = item.offReason {
@@ -239,6 +291,7 @@ private struct PermissionCard: View {
                 }
                 NeedsYouStatus(model: model, key: key)
                 NeedsYouButtons(model: model, item: item, key: key, buttons: NeedsYouItem.buttons(of: approval, offReason: item.offReason), trailing: true)
+                    .background(NeedsYouPlace(model: model, key: key, token: token))
                 if let note = approval.denyNote {
                     Text(note).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -280,18 +333,6 @@ private struct PermissionCard: View {
         return rows
     }
 
-    /// The chat card's notes on what it shows, and the page's own when it does not draw the input whole.
-    static func notes(_ approval: ApprovalRow) -> [String] {
-        let summary = approval.summary
-        var notes: [String] = []
-        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
-        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
-        if !NeedsYouItem.drawsWhole(approval) { notes.append(Self.tooLong) }
-        return notes
-    }
-
-    /// Card A959b. Why an input's "allow" is off on this page.
-    static let tooLong = "Too long to show here whole. Answer it in the chat."
 }
 
 // MARK: - An agent that failed, or whose question the app does not hold
@@ -299,6 +340,8 @@ private struct PermissionCard: View {
 private struct StoppedCard: View {
     @ObservedObject var model: DashboardModel
     let item: NeedsYouItem
+    /// The token of the card drawn.
+    let token: UUID
 
     var body: some View {
         let look = model.look
@@ -324,7 +367,9 @@ private struct StoppedCard: View {
                 }
                 if let key = item.frontKey {
                     NeedsYouStatus(model: model, key: key).padding(.top, 8)
-                    NeedsYouButtons(model: model, item: item, key: key, buttons: item.buttons, trailing: false).padding(.top, 12)
+                    NeedsYouButtons(model: model, item: item, key: key, buttons: item.buttons, trailing: false)
+                        .background(NeedsYouPlace(model: model, key: key, token: token))
+                        .padding(.top, 12)
                 }
             }
             HStack {

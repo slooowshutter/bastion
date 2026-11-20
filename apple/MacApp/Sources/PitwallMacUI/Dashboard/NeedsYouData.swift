@@ -213,8 +213,9 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
                 let allow = button.style == .allow
                 let look: NeedsYouButton.Look = allow ? (allowSeen ? .soft : .solid) : .plain
                 if allow { allowSeen = true }
+                // Card A959d: a choice's label is the agent's words: its hidden characters show, as on the chat's card.
                 return NeedsYouButton(
-                    id: "\(id).\(button.id)", title: button.title, look: look, isOn: on && (!allow || !cut), action: .approval(requestID: id, button.answer))
+                    id: "\(id).\(button.id)", title: marked(button.title), look: look, isOn: on && (!allow || !cut), action: .approval(requestID: id, button.answer))
             }
         }
         return [
@@ -240,6 +241,43 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
 
     /// True when the page draws the input of `row` whole and as it is.
     @MainActor static func drawsWhole(_ row: ApprovalRow) -> Bool { whole(row) != nil }
+
+    /// Card A959d. A text of the host or the agent with its hidden characters shown as "⟨U+XXXX⟩", by the rule of
+    /// the chat's card (`ChatRows.mark`, private in this tree).
+    /// ponytail: a copy of `ChatRows.mark`; call it once A969 makes it public.
+    static func marked(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            let hidden: Bool
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: hidden = scalar != "\n" && scalar != "\t"
+            default: hidden = false
+            }
+            if hidden {
+                var digits = String(scalar.value, radix: 16, uppercase: true)
+                while digits.count < 4 { digits = "0" + digits }
+                out += "⟨U+\(digits)⟩"
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    /// The chat card's notes on what it shows, and the page's own when it does not draw the input whole.
+    @MainActor static func notes(of approval: ApprovalRow) -> [String] {
+        // Card A959d: of the words as the chat's card shows them.
+        let summary = ChatBlockViews.shownSummary(approval.summary)
+        var notes: [String] = []
+        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
+        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
+        if !NeedsYouItem.drawsWhole(approval) { notes.append(Self.tooLong) }
+        return notes
+    }
+
+
+    /// Card A959b. Why an input's "allow" is off on this page.
+    static let tooLong = "Too long to show here whole. Answer it in the chat."
 
     /// The first sentence of a text, with its mark; `nil` for an empty text.
     static func firstSentence(_ text: String) -> String? {

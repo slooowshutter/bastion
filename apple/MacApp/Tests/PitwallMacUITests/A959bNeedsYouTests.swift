@@ -71,7 +71,7 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         try await a35Until("the one answer") { await a959Answers(host).count == 1 }
         #expect(await a959Answers(host) == ["c-two req-1 allowOnce"])
         // Read for the delay, it takes its click.
-        box.now = box.now.addingTimeInterval(NeedsYouModel.armDelay)
+        box.advance(NeedsYouModel.armDelay)
         #expect(model.needsYouArmed(key2))
         #expect(model.perform(try a959Button(next, "Deny").action, for: next))
         try await a35Until("the second answer") { await a959Answers(host).count == 2 }
@@ -166,7 +166,7 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         // The card is back, as it was, and waits its delay again; nothing is done.
         #expect(try a959Item(dashboard, "c-x").approval?.requestID == "1:0")
         #expect(!model.needsYouArmed(key))
-        box.now = box.now.addingTimeInterval(NeedsYouModel.armDelay)
+        box.advance(NeedsYouModel.armDelay)
         #expect(model.needsYouArmed(key))
         #expect(model.needsYouDone.isEmpty)
         // The chat says it too, as for an answer of its own card (A959c: checked, not only when it says something).
@@ -194,10 +194,10 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         }
         // A redraw waits for the end of the hold.
         #expect(model.needsYou.redraw != nil)
-        #expect(model.needsYou.deadlines.contains { $0.at >= box.now.addingTimeInterval(NeedsYouModel.sendingHold - 1) })
+        #expect(model.needsYou.deadlines.contains { $0.at >= box.uptime + NeedsYouModel.sendingHold - 1 })
         #expect(model.needsYouAnswer(key).sending)
         // The host never closed the request: past the hold, the card is back and takes a click.
-        box.now = box.now.addingTimeInterval(NeedsYouModel.sendingHold + 1)
+        box.advance(NeedsYouModel.sendingHold + 1)
         #expect(!model.needsYouAnswer(key).sending)
         #expect(model.needsYouArmed(key))
         #expect(model.needsYouDone.isEmpty)
