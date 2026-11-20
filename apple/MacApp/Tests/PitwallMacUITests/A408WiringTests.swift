@@ -127,8 +127,10 @@ private func followRedirect(of page: URL, code: String, state: String) {
     let opened = Opened()
     // The lead (18 Nov, and 20 Nov: 30 ran out in train 2): 5 seconds ran out now and then under the whole
     // suite, which runs to its end since A920; the browser's redirect is
-    // local and quick alone.
-    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: 120) { url in
+    // local and quick alone. Card A971b: the catcher's wait counts from the page's opening, but the page must
+    // open within the wait from the bind, and under the whole suite this test's turns of the main actor came
+    // minutes late (522 s in train 6): the app's own wait, 600 s.
+    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: Limits.oauthLoginWait) { url in
         opened.urls.append(url)
         followRedirect(of: url, code: "code-1", state: "st-1")
     }
