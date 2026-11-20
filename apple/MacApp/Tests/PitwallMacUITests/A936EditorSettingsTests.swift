@@ -293,3 +293,56 @@ private final class A936Scene {
         try Snapshotter.png(of: editor, size: editor.bounds.size).write(to: a936Shots.appendingPathComponent("\(theme)-editor-14-wrap.png"))
     }
 }
+
+@MainActor @Test func a936_theHalvesOfAConflictCountTheirOwnLinesAtTheSettingsSize() throws {
+    let (settings, suite) = try a936Settings()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    settings.set(.size, to: "13")
+    let (editor, window) = a936Editor(settings)
+    defer { window.close() }
+    var model = editor.model
+    model.conflict = EditorModel.Conflict(theirs: "one\ntwo\nthree\nfour", revision: "r2")
+    editor.model = model
+    editor.layoutSubtreeIfNeeded()
+    // The halves get their text set straight: their lines are read again, at the size of the settings.
+    let theirs = try #require(find(editor, EditorID.theirs) as? CodeView)
+    let mine = try #require(find(editor, EditorID.mine) as? CodeView)
+    #expect(theirs.lineCount == 4 && mine.lineCount == a936Code.components(separatedBy: "\n").count)
+    #expect(theirs.codeFont.pointSize == 13 && mine.lineHeight == 21)
+}
+
+/// The time that the search for declarations takes on `text`, through a ⌘-click's question on its first name.
+@MainActor
+private func a936DefinitionTime(_ text: String) -> Duration {
+    let code = CodeView()
+    code.text = text
+    let clock = ContinuousClock()
+    let start = clock.now
+    _ = code.definitionLine(ofNameAt: 0)
+    return clock.now - start
+}
+
+@MainActor @Test func a936_aCraftedFileNeverHoldsTheSearchForDeclarations() throws {
+    // The security review of A936: an agent's file must not make the pattern backtrack for long.
+    // 5,000 attributes with no closing and no keyword, on one line (longer than a declaration is read).
+    let attributes = "a\n" + String(repeating: "@a( ", count: 5_000) + "\n" + "let b = 1\n"
+    #expect(a936DefinitionTime(attributes) < .milliseconds(250))
+    // Lines just short enough to be read, each the worst case of the pattern, up to the size the editor opens.
+    let worst = String(repeating: "@a( ", count: (CodeLook.declarationLineMax - 4) / 4) + "x"
+    let lines = Array(repeating: worst, count: (Limits.fileReadMaxBytes - 4_096) / (worst.utf8.count + 1))
+    let many = "a\n" + lines.joined(separator: "\n")
+    #expect(many.utf8.count <= Limits.fileReadMaxBytes)
+    #expect(a936DefinitionTime(many) < .seconds(1))
+    let words = String(repeating: "static private public ", count: (CodeLook.declarationLineMax - 4) / 22)
+    let modifiers = "a\n" + Array(repeating: words, count: (Limits.fileReadMaxBytes - 4_096) / (words.utf8.count + 1)).joined(separator: "\n")
+    #expect(a936DefinitionTime(modifiers) < .seconds(1))
+    // A 1 MB line, and short lines up to the size: no wait either.
+    #expect(a936DefinitionTime("a\n" + String(repeating: "x", count: 1_048_576)) < .milliseconds(250))
+    #expect(a936DefinitionTime("a\n" + Array(repeating: "x y", count: 120_000).joined(separator: "\n")) < .seconds(1))
+    // The pattern still finds a declaration among them, and leaves a name in a long line alone.
+    let code = CodeView()
+    code.text = "let first = 1\n" + String(repeating: "@a( ", count: 400) + "\nprivate(set) var second = first\nfunc " + String(repeating: "z", count: 2_000)
+    let ns = code.text as NSString
+    #expect(code.definitionLine(ofNameAt: ns.range(of: "= first").location + 2) == 1)
+    #expect(code.definitionLine(ofNameAt: ns.range(of: "zzz").location) == nil, "a line longer than a declaration is not read")
+}

@@ -286,7 +286,7 @@ public final class CodeView: NSView {
     }
 
     /// The text changed: its lines and its names are read again when asked.
-    private func forgetLines() {
+    fileprivate func forgetLines() {
         storedStarts = nil
         storedDefinitions = nil
     }
@@ -464,6 +464,9 @@ public final class CodeView: NSView {
 
         textView.identifier = NSUserInterfaceItemIdentifier(CodeViewID.text)
         textView.code = self
+        // Card A936: a change of the characters by any way (a key, or the text set straight, as a half of a
+        // conflict is) makes the lines and the names be read again.
+        textView.textStorage?.delegate = self
 
         gutter.identifier = NSUserInterfaceItemIdentifier(CodeViewID.gutter)
         gutter.code = self
@@ -887,6 +890,15 @@ public final class CodeView: NSView {
 
 // MARK: - Card A936: the guides and the definitions
 
+extension CodeView: NSTextStorageDelegate {
+    public nonisolated func textStorage(
+        _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int
+    ) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        MainActor.assumeIsolated { forgetLines() }
+    }
+}
+
 extension CodeView {
     /// The indent guides of the lines in `rect` (of the text view): a line
     /// of `CodeLook.guideWidth` at each step of `look.tabSize` columns of a
@@ -988,27 +1000,58 @@ extension CodeView {
         return NSRange(location: start, length: end - start)
     }
 
-    /// A line that declares a name: the keyword of a declaration (Swift,
-    /// TypeScript and JavaScript, Rust, Python, Go and the like), after any
-    /// attributes and modifiers, then the name.
+    /// A line that declares a name, for ⌘-click (the web's `definitionOf`,
+    /// shared/code.ts): the keyword of a declaration (Swift, TypeScript and
+    /// JavaScript, Rust, Python, Go and the like), after attributes (`@x`,
+    /// `@x(…)`) and the modifiers named here (`private(set)`, `pub(crate)`),
+    /// then the name, in group 1. Bounded (security review of A936, the text
+    /// is an agent's): it is anchored at a line's start and nothing in it
+    /// crosses a line's end (`[ \t]`, never `\s`; `[^)\n]`), so it reads one
+    /// line at a time; the text in parentheses is at most 200 characters;
+    /// the two repeated groups are a list of words that cannot be read in
+    /// two ways, with no group that repeats inside another.
     private static let declaration: NSRegularExpression? = try? NSRegularExpression(
         pattern:
-            #"^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:[A-Za-z_]\w*(?:\([^)]*\))?\s+)*?(?:func|function|class|struct|enum|protocol|extension|actor|interface|type|typealias|const|let|var|def|fn|trait|mod)\s+([A-Za-z_$][\w$]*)"#,
+            #"^[ \t]*(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)\n]{0,200}\))?[ \t]+)*(?:(?:export|default|public|private|fileprivate|internal|open|static|final|async|override|mutating|nonmutating|nonisolated|indirect|lazy|weak|unowned|convenience|required|dynamic|class|pub|abstract|declare|unsafe|extern|readonly)(?:\([^)\n]{0,200}\))?[ \t]+)*(?:func|function|class|struct|enum|protocol|extension|actor|interface|type|typealias|const|let|var|def|fn|trait|mod)[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)"#,
         options: [.anchorsMatchLines])
 
     /// Every name that the file declares, with the line of its first
     /// declaration: the web's `definitionOf` for one file. Read once for
-    /// each text.
+    /// each text, a line at a time: a line longer than
+    /// `CodeLook.declarationLineMax` is no declaration and is not read, and
+    /// a text above `Limits.fileReadMaxBytes` (more than the editor opens)
+    /// is not read at all.
     private func definitions() -> [String: Int] {
         if let storedDefinitions { return storedDefinitions }
         var found: [String: Int] = [:]
-        let ns = text as NSString
-        Self.declaration?.enumerateMatches(in: text, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
-            guard let match, match.numberOfRanges > 1 else { return }
-            let range = match.range(at: 1)
-            guard range.location != NSNotFound else { return }
-            let name = ns.substring(with: range)
-            if found[name] == nil { found[name] = line(at: range.location) }
+        let text = self.text
+        if let declaration = Self.declaration, text.utf8.count <= Limits.fileReadMaxBytes {
+            let ns = text as NSString
+            // Each run of lines that are short enough is read in one go (the pattern stays in its line); a
+            // longer line ends a run and is not read.
+            func read(_ range: NSRange) {
+                guard range.length > 0 else { return }
+                declaration.enumerateMatches(in: text, range: range) { match, _, _ in
+                    guard let match, match.numberOfRanges > 1 else { return }
+                    let name = match.range(at: 1)
+                    guard name.location != NSNotFound else { return }
+                    let word = ns.substring(with: name)
+                    if found[word] == nil { found[word] = self.line(at: name.location) }
+                }
+            }
+            var runStart: Int?
+            var runEnd = 0
+            for number in 1...lineCount {
+                let range = characterRange(ofLine: number)
+                if range.length > CodeLook.declarationLineMax {
+                    if let start = runStart { read(NSRange(location: start, length: runEnd - start)) }
+                    runStart = nil
+                } else {
+                    if runStart == nil { runStart = range.location }
+                    runEnd = NSMaxRange(range)
+                }
+            }
+            if let start = runStart { read(NSRange(location: start, length: runEnd - start)) }
         }
         storedDefinitions = found
         return found
@@ -1110,11 +1153,15 @@ private final class CodeTextView: NSTextView {
 
     /// The name that ⌘ arms under the pointer, underlined, with its line.
     private var armed: (range: NSRange, line: Int)?
+    /// The area that tells the pointer's moves (the text view keeps its own).
+    private var pointerArea: NSTrackingArea?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for area in trackingAreas where area.owner === self && area.options.contains(.mouseMoved) { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+        if let pointerArea { removeTrackingArea(pointerArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerArea = area
     }
 
     override func mouseMoved(with event: NSEvent) {

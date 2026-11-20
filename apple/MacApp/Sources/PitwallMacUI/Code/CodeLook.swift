@@ -31,4 +31,8 @@ enum CodeLook {
     /// A name that ⌘ arms (the pointer over it, ⌘ held): underlined, in
     /// `text` (`chrome.link`), `textUnderlineOffset: 3`.
     static let linkUnderline = NSUnderlineStyle.single
+    /// The longest line that the search for declarations reads (ours, not a
+    /// limit of the contract): a declaration is a short line, and a longer
+    /// one, which an agent may write, is never handed to the pattern.
+    static let declarationLineMax = 1_000
 }
