@@ -519,7 +519,10 @@ public final class AppModel {
             records.insert(local, at: 0)
             try file.save(records)
         }
-        order = records.map(\.id)
+        // Card A976b: the reads of the start may wait for a Keychain prompt; a
+        // host added in that time keeps its place, after those of the file.
+        let ids = records.map(\.id)
+        order = ids + order.filter { !ids.contains($0) }
         presence.start()
         for record in records {
             try await connect(record)
@@ -756,6 +759,8 @@ public final class AppModel {
             notice("\(record.name) has no token on this Mac. Pair it again.")
             return
         }
+        // Card A976b: the read may have waited for a prompt while the app quit.
+        guard !stopping else { return }
         let dialer = dialer(record)
         // A host takes only a client of its own build. The Local engine is
         // the one of this app. A remote host gets the same programs from the
@@ -797,12 +802,33 @@ public final class AppModel {
                 }
             }
         }
-        hosts[id]?.updateRetry?.cancel()
+        // Card A976b: one live connection for an ID. A host of that ID (a
+        // second connect while the read waited, "Connect again", a machine
+        // added again) ends first; no wait between the last look and the insert.
+        while let old = hosts.removeValue(forKey: id) {
+            await end(old)
+        }
+        guard !stopping else {
+            await end(host)
+            return
+        }
         hosts[id] = host
         await connection.start()
         if !record.isLocal {
             warnWhenUnreachable(id)
         }
+    }
+
+    /// Card A976b. A host that leaves the app: its timer and its listeners
+    /// first, so that the end of its connection reaches no other host of its
+    /// ID, then its connection.
+    private func end(_ host: Host) async {
+        host.updateRetry?.cancel()
+        host.listener.cancel()
+        host.chatListener.cancel()
+        host.gitListener.cancel()
+        host.deviceListener?.cancel()
+        await host.connection.stop()
     }
 
     // MARK: - The Keychain (card A976)
@@ -868,17 +894,35 @@ public final class AppModel {
         }
     }
 
-    /// "Connect again" of a host's menu: a new run loop of its connection at
-    /// once, as at launch, in place of the next timer or wait.
+    /// "Connect again" of a host's menu, at once, in place of the next timer
+    /// or wait, and with no command lost:
+    /// - refused with `UPDATE_REQUIRED`, or its key missing: the run loop
+    ///   ended at the refusal, so a new one starts, as the timer does;
+    /// - refused otherwise (an unknown device, a revoked one): the owner may
+    ///   have paired it again, so it connects as at launch, its token read again;
+    /// - down: its run loop ends its wait and tries now.
     func connectAgain(_ hostID: String) {
         guard var host = hosts[hostID], Self.canConnectAgain(host.connectionState) else { return }
         host.updateRetry?.cancel()
         host.updateRetry = nil
         hosts[hostID] = host
-        let connection = host.connection
-        Task {
-            await connection.stop()
-            await connection.start()
+        let (connection, state) = (host.connection, host.connectionState)
+        Task { [weak self] in
+            guard let self, !self.stopping else { return }
+            switch state {
+            case .rejected(.updateRequired), .keyMissing:
+                await connection.start()
+            case .rejected:
+                guard let record = self.hosts[hostID]?.record else { return }
+                do {
+                    try await self.connect(record)
+                } catch {
+                    self.notice("\(record.name): the app could not connect to it again: \(error)")
+                }
+                self.render()
+            default:
+                await connection.dialNow()
+            }
         }
     }
 

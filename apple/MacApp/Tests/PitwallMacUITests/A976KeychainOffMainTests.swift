@@ -83,6 +83,14 @@ private actor A976Host {
 
     private var links: [Int: Link] = [:]
     private var newest = 0
+    private let hostID: String
+
+    init(hostID: String = "host-work") {
+        self.hostID = hostID
+    }
+
+    /// The connections that are open now.
+    var openLinks: Int { links.values.filter(\.open).count }
 
     func accept() -> Int {
         newest += 1
@@ -118,7 +126,7 @@ private actor A976Host {
         switch message.body {
         case .hello:
             reply.welcome.protocol = 2
-            reply.welcome.hostID = "host-work"
+            reply.welcome.hostID = hostID
             reply.welcome.build = "test"
             reply.welcome.os = "macos"
             reply.welcome.features = ["terminals", "workspaces"]
@@ -299,6 +307,69 @@ private func a976MainActorWorks(_ dock: DockAppHost) async {
         #expect(tokens.count == 1, "the token that `pitwall token new` made is in the store")
         #expect(a976MachineItem(app, dock)?.tooltip == "Running here, on this Mac")
         #expect(!tokens.calledOnMain)
+    } catch {
+        await app.stop()
+        throw error
+    }
+    await app.stop()
+}
+
+// Card A976b. The reads of the launch may wait for a Keychain prompt as long
+// as the owner leaves it open. A host added in that time keeps its place, and
+// a host connected twice (added, then read from the host file by the start)
+// shows once, with one live connection.
+@MainActor
+@Test func a976_aHostAddedWhileTheLaunchReadWaitsShowsOnceWithOneConnection() async throws {
+    let bin = repoRoot.appendingPathComponent("engine/target/debug")
+    for name in ["pitwalld", "pitwall"] {
+        let path = bin.appendingPathComponent(name).path
+        try #require(FileManager.default.isExecutableFile(atPath: path), "\(path) is missing. Run `cargo build` in engine/ first")
+    }
+    let root = URL(fileURLWithPath: "/private/tmp/pw-a976b-\(UUID().uuidString.prefix(8).lowercased())")
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("state"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    setenv("SHELL", "/bin/sh", 1)
+    let work = try a976WorkMac()
+    let lab = HostRecord(
+        id: "rec-lab", name: "Lab Mac", shortName: "Lab", colorHex: "#c084fc",
+        endpoint: .webSocket(url: try #require(URL(string: "ws://100.64.0.9:7433/v1/socket"))), deviceID: "device-a976")
+    // The host file of the launch holds Work Mac; Lab Mac comes while the launch waits.
+    try HostRecordFile(url: root.appendingPathComponent("hosts.json")).save([work])
+    let tokens = A976GateTokens([work.id: a976Token, lab.id: a976Token])
+    let (app, _) = try a976App(tokens, root: root, engineBin: bin)
+    defer { tokens.open() }
+    let hosts = [work.id: A976Host(hostID: "host-work"), lab.id: A976Host(hostID: "host-lab")]
+    let local = A976Host(hostID: "host-local")
+    app.makeConnection = { record in
+        Connection(
+            dialer: A976Dialer(host: hosts[record.id] ?? local), credentials: Credentials(deviceID: record.deviceID, token: a976Token, build: "test"),
+            timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0.2, 0.5, 1, 2]))
+    }
+
+    let starting = Task { try await app.start() }
+    try await waitUntil("the Local engine's token read waits", seconds: 60) { tokens.waits.count == 1 }
+    // While it waits, Work Mac (also in the host file) and Lab Mac are added.
+    let addingWork = Task { try await app.addHost(work) }
+    let addingLab = Task { try await app.addHost(lab) }
+    try await waitUntil("their reads wait too", seconds: 60) { tokens.waits.count == 3 }
+
+    tokens.open()
+    do {
+        try await addingWork.value
+        try await addingLab.value
+        try await starting.value
+        try await waitUntil("the three machines are ready", seconds: 60) {
+            let inputs = app.tabInputs()
+            return inputs.count == 3 && inputs.allSatisfy { $0.connection == .ready }
+        }
+        let ids = app.tabInputs().map(\.chip.id)
+        #expect(ids.count == Set(ids).count, "each machine once: \(ids)")
+        #expect(ids.dropFirst() == [work.id, lab.id], "the host file's order, then the host added during the wait: \(ids)")
+        #expect(app.tabInputs().first?.isLocal == true)
+        #expect(await hosts[work.id]?.openLinks == 1, "one live connection to Work Mac")
+        #expect(await hosts[lab.id]?.openLinks == 1)
+        #expect(await local.openLinks == 1)
+        #expect(app.host.model.hosts.map(\.id) == ids)
     } catch {
         await app.stop()
         throw error

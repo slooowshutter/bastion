@@ -37,6 +37,10 @@ private actor A977Host {
     private let hostID: String
     /// The connection attempts that reached the host.
     private(set) var dials = 0
+    /// The `list_terminals` commands it answered (the app sends others of its own).
+    private(set) var listed = 0
+    /// The connections that are open now.
+    var openLinks: Int { links.values.filter(\.open).count }
 
     init(hostID: String, answer: A977Answer) {
         self.hostID = hostID
@@ -102,6 +106,7 @@ private actor A977Host {
             reply.resumeReset.host.seq = 0
             reply.resumeReset.host.snapshot = PWHostSnapshot()
         case .command(let command):
+            if case .listTerminals? = command.body { listed += 1 }
             reply.commandResult.commandID = command.commandID
             reply.commandResult.result = .done(PWDone())
         default:
@@ -124,8 +129,18 @@ private struct A977Transport: Transport {
     func close() async { await host.cut(link) }
 }
 
-private struct A977Tokens: TokenStore {
-    func token(forHost hostID: String) throws -> String? { a977Token }
+/// The token of every host, and how many times it was read.
+private final class A977Tokens: TokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var reads: Int { lock.withLock { count } }
+
+    func token(forHost hostID: String) throws -> String? {
+        lock.withLock { count += 1 }
+        return a977Token
+    }
+
     func setToken(_ token: String?, forHost hostID: String) throws {}
 }
 
@@ -147,6 +162,8 @@ private final class A977Clock {
 
     /// The timers that wait now.
     var pending: Int { sleepers.count }
+    /// The waits that ended with no tick: their timer was cancelled.
+    private(set) var cancelled = 0
 
     func sleep(_ duration: Duration) async throws {
         asked.append(duration)
@@ -167,7 +184,9 @@ private final class A977Clock {
     }
 
     private func cancel(_ id: Int) {
-        sleepers.removeValue(forKey: id)?.resume(throwing: CancellationError())
+        guard let sleeper = sleepers.removeValue(forKey: id) else { return }
+        cancelled += 1
+        sleeper.resume(throwing: CancellationError())
     }
 }
 
@@ -177,6 +196,7 @@ private final class A977Clock {
 private final class A977Bench {
     let app: AppModel
     let clock = A977Clock()
+    let tokens = A977Tokens()
     private let root = URL(fileURLWithPath: "/tmp/pw-a977-\(UUID().uuidString.prefix(8))")
     private let suite = "pitwall.test.a977.\(UUID().uuidString)"
 
@@ -185,7 +205,7 @@ private final class A977Bench {
             config: AppConfig(
                 enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"),
                 hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-            tokens: A977Tokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dockHost())
+            tokens: tokens, defaults: try #require(UserDefaults(suiteName: suite)), dock: dockHost())
         app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A977QuietPoster() })
         app.appIsActive = { false }
         let clock = clock
@@ -199,10 +219,13 @@ private final class A977Bench {
     }
 
     func add(_ id: String, _ name: String) async throws {
-        try await app.addHost(
-            HostRecord(
-                id: id, name: name, shortName: String(name.prefix(4)), colorHex: "#f59e0b",
-                endpoint: .webSocket(url: try #require(URL(string: "ws://100.64.0.8:7433/v1/socket"))), deviceID: "device-a977"))
+        try await app.addHost(record(id, name))
+    }
+
+    func record(_ id: String, _ name: String) throws -> HostRecord {
+        HostRecord(
+            id: id, name: name, shortName: String(name.prefix(4)), colorHex: "#f59e0b",
+            endpoint: .webSocket(url: try #require(URL(string: "ws://100.64.0.8:7433/v1/socket"))), deviceID: "device-a977")
     }
 
     func state(_ id: String) -> ConnectionState? {
@@ -287,11 +310,15 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
         #expect(bench.clock.asked.count == 1, "the timer was not needed")
         #expect(await work.dials == 2)
 
-        // Connected: the item is there, and off; a pick does nothing.
+        // Connected: the item is there, and off; a pick changes nothing.
         let ready = try bench.connectAgainItem("rec-work")
         #expect(!ready.menu.items[ready.index].isEnabled)
         bench.app.connectAgain("rec-work")
-        #expect(bench.state("rec-work") == .ready)
+        try await waitUntil("Work Mac is still ready, on its one connection", seconds: 60) {
+            guard bench.state("rec-work") == .ready else { return false }
+            return await work.openLinks == 1
+        }
+        #expect(await work.dials == 2)
         #expect(!AppModel.canConnectAgain(.connecting) && !AppModel.canConnectAgain(.handshaking) && !AppModel.canConnectAgain(.ready))
         #expect(AppModel.canConnectAgain(.disconnected) && AppModel.canConnectAgain(.rejected(.revoked)))
     }
@@ -319,9 +346,69 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
         }
         #expect(await work.dials == 1, "an unknown device is not tried again")
         #expect(bench.state("rec-work") == .rejected(.unknownDevice))
-        // The owner can still try it by hand.
+        // The owner paired it again and tries it by hand: the token is read again, as at launch.
+        let reads = bench.tokens.reads
+        await work.answer(.welcome)
         let item = try bench.connectAgainItem("rec-work")
         #expect(item.menu.items[item.index].isEnabled)
+        item.menu.performActionForItem(at: item.index)
+        try await waitUntil("Work Mac connected", seconds: 60) {
+            guard bench.state("rec-work") == .ready else { return false }
+            return await work.openLinks == 1
+        }
+        #expect(bench.tokens.reads == reads + 1)
+        #expect(await work.dials == 2)
+        #expect(bench.app.tabInputs().filter { $0.chip.id == "rec-work" }.count == 1)
+    }
+}
+
+@MainActor
+@Test func a977_aCommandSentWhileRefusedIsDeliveredAfterConnectAgain() async throws {
+    let work = A977Host(hostID: "host-work", answer: .reject(.updateRequired))
+    try await withA977(["rec-work": work]) { bench in
+        try await bench.add("rec-work", "Work Mac")
+        try await waitUntil("Work Mac refused this app", seconds: 60) { bench.state("rec-work") == .rejected(.updateRequired) && bench.clock.pending == 1 }
+
+        // A command (a chat prompt goes the same way) sent while the host refuses: it waits in the connection.
+        let connection = try #require(bench.app.work.connection("rec-work"))
+        let sent = Task { try await connection.run(.listTerminals(PWListTerminals())) }
+        // The command's call reaches the connection, then one more call, which the connection takes after it.
+        await Task.yield()
+        _ = await connection.lastReject
+        #expect(await work.listed == 0)
+
+        // The host is updated, and the owner picks "Connect again": the command is delivered, not failed.
+        await work.answer(.welcome)
+        let item = try bench.connectAgainItem("rec-work")
+        item.menu.performActionForItem(at: item.index)
+        let result = try await sent.value
+        #expect(result.result == .done(PWDone()))
+        #expect(await work.listed == 1)
+        try await waitUntil("Work Mac is ready", seconds: 60) { bench.state("rec-work") == .ready }
+    }
+}
+
+@MainActor
+@Test func a977_aHostConnectedAgainReplacesTheOldOneAndItsTimer() async throws {
+    let work = A977Host(hostID: "host-work", answer: .reject(.updateRequired))
+    try await withA977(["rec-work": work]) { bench in
+        try await bench.add("rec-work", "Work Mac")
+        try await waitUntil("Work Mac refused this app", seconds: 60) { bench.state("rec-work") == .rejected(.updateRequired) && bench.clock.pending == 1 }
+
+        // The same host is connected again (a machine added again, a second connect): the old one ends with its timer.
+        try await bench.add("rec-work", "Work Mac")
+        try await waitUntil("the new connection was refused, with a timer of its own", seconds: 60) {
+            await work.dials == 2 && bench.state("rec-work") == .rejected(.updateRequired) && bench.clock.pending == 1 && bench.clock.cancelled == 1
+        }
+        #expect(bench.clock.asked.count == 2)
+        #expect(bench.app.tabInputs().filter { $0.chip.id == "rec-work" }.count == 1)
+
+        // One tick: one try, of the new connection only.
+        await work.answer(.welcome)
+        bench.clock.tick()
+        try await waitUntil("Work Mac connected", seconds: 60) { bench.state("rec-work") == .ready }
+        #expect(await work.dials == 3)
+        #expect(await work.openLinks == 1)
     }
 }
 
