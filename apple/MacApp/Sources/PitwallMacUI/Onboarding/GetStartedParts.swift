@@ -677,6 +677,11 @@ final class GSRow: FlippedView, GSSized {
     override func mouseEntered(with event: NSEvent) { hovered = onPress != nil }
     override func mouseExited(with event: NSEvent) { hovered = false }
 
+    /// A row that is a button keeps the click, so its `mouseUp` comes here.
+    override func mouseDown(with event: NSEvent) {
+        if onPress == nil { super.mouseDown(with: event) }
+    }
+
     override func mouseUp(with event: NSEvent) {
         guard let onPress, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onPress()

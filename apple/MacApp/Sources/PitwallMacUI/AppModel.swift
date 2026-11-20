@@ -17,6 +17,11 @@ public struct AppConfig: Sendable {
     /// The root of the Local engine. The path of its socket is at most 103
     /// bytes long, so this folder cannot be deep.
     public var localRoot: URL
+    /// Card A940. The first start with no workspace opens the tab "Get
+    /// started". On for the app (`standard`); a test that starts an app
+    /// turns it on when it looks at that tab, so the others see the dock
+    /// of their card.
+    public var opensGetStarted = false
 
     public init(enginePath: URL, toolPath: URL, hostsFile: URL, localRoot: URL) {
         self.enginePath = enginePath
@@ -30,11 +35,13 @@ public struct AppConfig: Sendable {
     public static func standard(bin: URL) -> AppConfig {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Pitwall")
-        return AppConfig(
+        var config = AppConfig(
             enginePath: bin.appendingPathComponent("pitwalld"),
             toolPath: bin.appendingPathComponent("pitwall"),
             hostsFile: support.appendingPathComponent("hosts.json"),
             localRoot: support.appendingPathComponent("local"))
+        config.opensGetStarted = true
+        return config
     }
 }
 
@@ -3238,6 +3245,7 @@ extension AppModel {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
+        getStarted.opensAtFirstStart = config.opensGetStarted
         getStarted.source = source
         getStarted.dock = dock
     }

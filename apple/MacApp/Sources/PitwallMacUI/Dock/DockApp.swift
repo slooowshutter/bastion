@@ -82,9 +82,12 @@ public final class DockAppHost: AppHost {
     private var selectedTab: String?
     private var drawer: DrawerKind?
     private var sheet: NSView?
-    /// Card A940. The tab "Get started" while it is open: it is kept in the
-    /// chats' group of every workspace's layout until the person closes it.
+    /// Card A940. The tab "Get started" while it is open, and the layout it
+    /// was opened in (the first start's has no workspace: ""). It stays in
+    /// that layout, in the chats' group, until the person closes it; the
+    /// layout of a workspace keeps its own tabs.
     private var getStarted: DockPanel?
+    private var getStartedKey: String?
     /// Card A940. The person closed the tab "Get started".
     public var onGetStartedClosed: (@MainActor () -> Void)?
     /// Card A940. The group that the first start gave the whole window.
@@ -269,11 +272,14 @@ public final class DockAppHost: AppHost {
         for id in removed { dock.forget(id) }
         for panel in added { dock.register(panel) }
         // A saved layout whose tabs are all gone shows nothing: the standard one then.
+        // Card A940: the tab "Get started" is a panel of its own layout only,
+        // so the "+" of a workspace does not list it as a closed tab.
+        layoutKey = key
+        if let panel = getStarted {
+            if key == getStartedKey { dock.register(panel) } else { dock.forget(panel.id) }
+        }
         let saved = store?.load(workspace: key).flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
         dock.use(saved ?? fronted(standardLayout()))
-        // Card A940. The tab "Get started" stays open in every workspace.
-        if let panel = getStarted, dock.model.group(holding: panel.id) == nil { addBehind(panel.id, to: workHome) }
-        layoutKey = key
         guard let store else { return }
         dock.onChange = { layout in
             do {
@@ -372,8 +378,8 @@ public final class DockAppHost: AppHost {
         let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
         let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
-        // Card A940. The tab "Get started" is the first of the chats' group.
-        let work = (getStarted.map { [$0.id] } ?? []) + chats + files
+        // Card A940. The tab "Get started" is the first of the chats' group, in its own layout.
+        let work = (hasGetStarted ? [GetStartedController.panelID] : []) + chats + files
         return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms)
     }
 
@@ -424,8 +430,9 @@ public final class DockAppHost: AppHost {
         openTerminals = open
         guard !applying else { return }
         // Card A940. The person closed the tab "Get started": Help brings it back.
-        if let panel = getStarted, dock.model.group(holding: panel.id) == nil {
+        if let panel = getStarted, hasGetStarted, dock.model.group(holding: panel.id) == nil {
             getStarted = nil
+            getStartedKey = nil
             dock.forget(panel.id)
             dock.standard = standardLayout()
             restoreAfterGetStarted()
@@ -446,6 +453,7 @@ public final class DockAppHost: AppHost {
     public func openGetStarted(_ panel: DockPanel, alone: Bool) {
         let wasStandard = isStandard
         getStarted = panel
+        getStartedKey = layoutKey ?? ""
         applying = true
         defer { applying = false }
         dock.register(panel)
@@ -479,11 +487,17 @@ public final class DockAppHost: AppHost {
     public func closeGetStarted() {
         guard let panel = getStarted else { return }
         getStarted = nil
+        getStartedKey = nil
         applying = true
         defer { applying = false }
         dock.remove(panel.id)
         dock.standard = standardLayout()
         restoreAfterGetStarted()
+    }
+
+    /// The tab is open, and the layout on the screen is the one it lives in.
+    private var hasGetStarted: Bool {
+        getStarted != nil && (layoutKey ?? "") == getStartedKey
     }
 
     /// The tab is open in the dock.

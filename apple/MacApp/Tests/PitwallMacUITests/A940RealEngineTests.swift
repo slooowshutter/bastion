@@ -66,9 +66,10 @@ struct A940RealEngineTests {
         setenv("SHELL", "/bin/sh", 1)
 
         let dock = dockHost()
-        let app = AppModel(
-            config: AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-            tokens: A940EngineTokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
+        var config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
+        // As the app has it (`AppConfig.standard`).
+        config.opensGetStarted = true
+        let app = AppModel(config: config, tokens: A940EngineTokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
         Theme.style = Theme.defaultStyle
         app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A940EnginePoster() })
         app.appIsActive = { false }

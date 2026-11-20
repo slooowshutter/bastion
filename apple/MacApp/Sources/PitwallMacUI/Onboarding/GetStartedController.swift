@@ -86,6 +86,8 @@ public final class GetStartedController {
     private let defaults: UserDefaults?
     /// The first start was looked at: the tab opened, or was not wanted.
     public private(set) var decided = false
+    /// A first start with no workspace opens the tab (`AppConfig.opensGetStarted`).
+    public var opensAtFirstStart = true
     /// The answers of `check_agent`, by Mac and tool.
     private var statuses: [String: [GetStartedToolID: PWAgentStatus]] = [:]
     /// Why a check failed, by Mac and tool.
@@ -164,7 +166,7 @@ public final class GetStartedController {
         model.update(facts)
         if !decided, facts.loaded {
             decided = true
-            if defaults?.bool(forKey: Self.doneKey) != true, facts.workspaceCount == 0 { dock?.openGetStarted(panel, alone: true) }
+            if opensAtFirstStart, defaults?.bool(forKey: Self.doneKey) != true, facts.workspaceCount == 0 { dock?.openGetStarted(panel, alone: true) }
         }
         if view.model != model { view.show(model) }
     }
@@ -184,9 +186,8 @@ public final class GetStartedController {
             if let login = logins.first(where: { $0.state == .loggedIn }) {
                 return .ready(detail: login.account.isEmpty ? "Logged in" : "Logged in, \(login.account)")
             }
-            if let made = githubLogin[hostID], logins.contains(where: { $0.gitLoginID == made.loginID && $0.terminalID == made.terminalID && !made.terminalID.isEmpty }) {
-                return .inTerminal
-            }
+            // From "Log in" until the terminal of the login ends.
+            if waiting[hostID]?.contains(.gh) == true { return .inTerminal }
             if githubMissing.contains(hostID) { return .missing(install: tool.install) }
             return machine.isReady ? .signedOut : .checking
         }

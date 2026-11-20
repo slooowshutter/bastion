@@ -494,6 +494,10 @@ final class GSStepRow: FlippedView, GSSized {
     override func mouseEntered(with event: NSEvent) { hovered = onPress != nil }
     override func mouseExited(with event: NSEvent) { hovered = false }
 
+    override func mouseDown(with event: NSEvent) {
+        if onPress == nil { super.mouseDown(with: event) }
+    }
+
     override func mouseUp(with event: NSEvent) {
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onPress?()
