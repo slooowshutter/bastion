@@ -491,17 +491,36 @@ extension PaletteController {
         let model = pageModel ?? SettingsModel(style: style, groups: settingsGroups)
         pageModel = model
         if model.app == nil { model.app = SettingsWindowController.app }
-        let key = ObjectIdentifier(self)
-        let opening = card.map(ObjectIdentifier.init)
-        if let opening, let known = Self.openedRows[key], known.card == opening, known.model == ObjectIdentifier(model) { return known.rows }
+        // Card A955d: an opening's rows are known by its card itself, held weakly: an address freed and given to a
+        // new card is not the same card, and an opening whose card went is dropped.
+        Self.openedRows.removeAll { $0.card == nil || $0.controller == nil }
+        if let card, let known = Self.openedRows.first(where: { $0.controller === self }), known.card === card, known.model === model {
+            return known.rows
+        }
         let rows = model.pageRows
         Self.pageRowsMade += 1
-        if let opening { Self.openedRows[key] = (opening, ObjectIdentifier(model), rows) }
+        Self.openedRows.removeAll { $0.controller === self }
+        if let card { Self.openedRows.append(OpenedRows(controller: self, card: card, model: model, rows: rows)) }
         return rows
     }
 
-    /// Card A955c. The pages' rows of each bar's opening: its card, the model they came from, the rows.
-    private static var openedRows: [ObjectIdentifier: (card: ObjectIdentifier, model: ObjectIdentifier, rows: [(page: SettingsPage, row: SettingsPage.Row)])] = [:]
+    /// Card A955c, A955d. The pages' rows of a bar's opening: the bar, its card, the model they came from (each held
+    /// weakly), the rows.
+    final class OpenedRows {
+        weak var controller: PaletteController?
+        weak var card: PaletteCardView?
+        weak var model: SettingsModel?
+        let rows: [(page: SettingsPage, row: SettingsPage.Row)]
+
+        init(controller: PaletteController, card: PaletteCardView, model: SettingsModel, rows: [(page: SettingsPage, row: SettingsPage.Row)]) {
+            self.controller = controller
+            self.card = card
+            self.model = model
+            self.rows = rows
+        }
+    }
+
+    static var openedRows: [OpenedRows] = []
     /// How many times the pages' rows were made: a test reads it.
     static var pageRowsMade = 0
 

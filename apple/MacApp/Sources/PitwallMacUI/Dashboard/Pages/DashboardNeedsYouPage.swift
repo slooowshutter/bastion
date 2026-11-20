@@ -115,9 +115,12 @@ enum NeedsYouWords {
     }
 
     /// The top of the list: how many agents are stopped, and what else waits.
-    static func head(stopped: Int) -> (String, String) {
-        if stopped == 0 { return ("Nothing waits on you.", "What comes up shows here.") }
-        return ("\(word(stopped)) \(stopped == 1 ? "agent is" : "agents are") stopped on you.", "Nothing else waits.")
+    /// Card A955d. One rule with the page list, the pill and the status bar: the head counts the agents that need
+    /// you, and names the failed ones apart, as the Overview does.
+    static func head(waiting: Int, failed: Int) -> (String, String) {
+        let rest = failed == 0 ? "Nothing else waits." : "\(word(failed)) \(failed == 1 ? "agent" : "agents") failed."
+        if waiting == 0 { return (failed == 0 ? "Nothing waits on you." : "No agent needs you.", failed == 0 ? "What comes up shows here." : rest) }
+        return ("\(word(waiting)) \(waiting == 1 ? "agent needs" : "agents need") you.", rest)
     }
 
     /// The empty state's line: what keeps working.
@@ -144,7 +147,10 @@ private struct NeedsYouList: View {
         let look = model.look
         let items = model.needsYouItems
         let front = model.needsYouFront
-        let (head, rest) = NeedsYouWords.head(stopped: items.count)
+        // Card A955d: those that need you, then those that failed, each under its own head.
+        let waiting = items.filter(\.waits)
+        let failed = items.filter { !$0.waits }
+        let (head, rest) = NeedsYouWords.head(waiting: waiting.count, failed: failed.count)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(head).font(look.ui(13, .medium)).foregroundStyle(look.strong)
@@ -156,9 +162,15 @@ private struct NeedsYouList: View {
             .padding(.top, 16)
             .padding(.bottom, 12)
             VStack(alignment: .leading, spacing: 0) {
-                if !items.isEmpty {
-                    GroupHead(title: "Stops an agent", count: items.count, look: look).padding(.top, 6)
-                    ForEach(items) { item in
+                if !waiting.isEmpty {
+                    GroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, 6)
+                    ForEach(waiting) { item in
+                        NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
+                    }
+                }
+                if !failed.isEmpty {
+                    GroupHead(title: "Failed", count: failed.count, look: look).padding(.top, waiting.isEmpty ? 6 : 12)
+                    ForEach(failed) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
                     }
                 }

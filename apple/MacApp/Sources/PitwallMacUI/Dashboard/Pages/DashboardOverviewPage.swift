@@ -16,6 +16,9 @@ extension DashboardPage {
 
 /// The ids that the tests and the pictures find the blocks by (the web's `data-demo`).
 enum DashboardOverviewID {
+    /// Card A955d. The state of a card: its word, or its dot in a card too narrow for the name and the word.
+    static let badgeWord = "dashboard.badge.word"
+    static let badgeDot = "dashboard.badge.dot"
     static let mission = "overview-mission"
     static let timeline = "overview-timeline"
     static let spend = "overview-spend"
@@ -429,27 +432,24 @@ private struct Links: View {
 }
 
 /// The head of a card: the agent's mark, its name and model, its state; under it what it works on.
-private struct AgentBody: View {
+struct DashboardAgentBody: View {
     let agent: DashboardAgent
     let look: DashboardLook
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 9) {
-                DashboardAgentMark(id: agent.id, look: look)
-                // Card A955c. The name keeps its room; in a narrow card the badge gives way to a dot of its color.
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
-                    Text(agent.model).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted).lineLimit(1)
-                }
-                .layoutPriority(1)
-                Spacer(minLength: 0)
-                ViewThatFits(in: .horizontal) {
-                    DashboardBadge(status: agent.status, look: look)
+            // Card A955c, A955d. The state shows in words whenever the card holds them beside the name, the name then
+            // truncating down to `nameRoom`; only a card too narrow for that shows a dot of the state's color, with
+            // the word as its tooltip and its label.
+            ViewThatFits(in: .horizontal) {
+                head(room: Self.nameRoom) { DashboardBadge(status: agent.status, look: look).accessibilityIdentifier(DashboardOverviewID.badgeWord) }
+                head(room: 0) {
                     Circle().fill(look.tone(agent.status).text).frame(width: 7, height: 7).padding(.horizontal, 4)
-                        .help(agent.status.word).accessibilityLabel(agent.status.word)
+                        .help(agent.status.word)
+                        .accessibilityElement()
+                        .accessibilityLabel(agent.status.word)
+                        .accessibilityIdentifier(DashboardOverviewID.badgeDot)
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
             }
             .fixedSize(horizontal: false, vertical: true)
             Text(agent.task)
@@ -461,6 +461,25 @@ private struct AgentBody: View {
         .padding(.top, 10)
         .padding(.horizontal, 10)
         .padding(.bottom, 2)
+    }
+
+    /// The least room of the name beside the state's word: a card narrower than its mark, this and the word shows
+    /// a dot.
+    static let nameRoom: CGFloat = 120
+
+    /// The mark, the name and model (at least `room` wide, truncating past it, taking the room left), and the state
+    /// at the right.
+    private func head(room: CGFloat, @ViewBuilder state: () -> some View) -> some View {
+        HStack(alignment: .center, spacing: 9) {
+            DashboardAgentMark(id: agent.id, look: look)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
+                Text(agent.model).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted).lineLimit(1)
+            }
+            .frame(minWidth: room, idealWidth: room, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            state().fixedSize().frame(maxHeight: .infinity, alignment: .top)
+        }
     }
 }
 
@@ -476,7 +495,7 @@ private struct LeadCard: View {
         let look = model.look
         let kids = agent.children
         VStack(alignment: .leading, spacing: 0) {
-            AgentBody(agent: agent, look: look)
+            DashboardAgentBody(agent: agent, look: look)
             HStack(spacing: 8) {
                 note(kids, look)
                 Spacer(minLength: 0)
@@ -534,7 +553,7 @@ private struct SubCard: View {
     var body: some View {
         let look = model.look
         VStack(alignment: .leading, spacing: 0) {
-            AgentBody(agent: agent, look: look)
+            DashboardAgentBody(agent: agent, look: look)
             HStack(spacing: 8) {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)

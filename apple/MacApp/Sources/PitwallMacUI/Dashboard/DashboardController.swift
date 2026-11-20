@@ -30,7 +30,13 @@ final class DashboardController {
     /// The clock of the open tab: it reads the app again each half minute.
     private var ticker: Task<Void, Never>?
 
+    /// Card A955d. Where "closed" is kept: a tab the person closed stays closed in every workspace, and at the next
+    /// start, until it is opened again.
+    static let closedKey = "pitwall.dashboard.closed"
+    private let defaults: UserDefaults
+
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
+        self.defaults = defaults
         model = DashboardModel(style: style, defaults: defaults)
         view = NSHostingView(rootView: DashboardView(model: model))
         view.sizingOptions = []
@@ -132,6 +138,7 @@ final class DashboardController {
     func open(page: DashboardPageID? = nil, in group: String? = nil) {
         if let page { model.page = page }
         guard let dock = owner?.dock else { return }
+        defaults.set(false, forKey: Self.closedKey)
         model.refresh()
         if dock.model.group(holding: Self.panelID) != nil {
             dock.change { $0.activate(Self.panelID) }
@@ -232,9 +239,13 @@ final class DashboardController {
         startTicking()
     }
 
-    /// A saved layout holds the tab: its panel is kept again before that layout shows.
+    /// A saved layout holds the tab: its panel is kept again before that layout shows. Card A955d: not once the person
+    /// closed it (closed anywhere is closed everywhere, until it is opened again): the dock leaves out a tab whose
+    /// panel it does not hold.
+    var isClosed: Bool { defaults.bool(forKey: Self.closedKey) }
+
     func keep(for layout: DockLayout?) {
-        guard let dock = owner?.dock, layout?.panels.contains(Self.panelID) == true else { return }
+        guard !isClosed, let dock = owner?.dock, layout?.panels.contains(Self.panelID) == true else { return }
         dock.register(panel)
         model.refresh()
         startTicking()
@@ -243,6 +254,7 @@ final class DashboardController {
     /// After each placing of the groups: a tab that the person closed is forgotten (the "+" has its own item).
     private func placed() {
         guard let dock = owner?.dock, dock.panel(Self.panelID) != nil, dock.model.group(holding: Self.panelID) == nil else { return }
+        defaults.set(true, forKey: Self.closedKey)
         dock.forget(Self.panelID)
         ticker?.cancel()
         ticker = nil
