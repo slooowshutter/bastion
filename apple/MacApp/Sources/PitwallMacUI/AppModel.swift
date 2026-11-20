@@ -1637,6 +1637,9 @@ public final class AppModel {
     /// Card A948. The sub-agents of the Agents page: their host, the
     /// organization chosen, the form that is open and the last error.
     private var subAgentsPage: (hostID: String, model: SubAgentsModel)?
+    /// Card A948b. Grows at each "MCP servers…" of a host's menu: the
+    /// Agents page scrolls to the servers.
+    private(set) var serversFocus = 0
     /// The device requests of every host. `nil` when the allow list was not read.
     private var devices: DeviceRequests?
     /// The card of each request that shows. `DeviceRequests` refuses a
@@ -1961,9 +1964,10 @@ extension AppModel {
     // MARK: The MCP servers of a host (11.4): the Agents page (card A948)
 
     /// "MCP servers…" of a host's menu: the Settings window's Agents page,
-    /// with this host.
+    /// with this host, scrolled to its servers.
     public func openServersSheet(onHost hostID: String) {
         guard hosts[hostID] != nil else { return }
+        serversFocus += 1
         chat.openAgentsSheet(onHost: hostID)
     }
 
@@ -1987,6 +1991,14 @@ extension AppModel {
         change(&model)
         serversPage = (hostID, model)
         render()
+    }
+
+    /// Card A948b. What a command of the servers gave, once it came back:
+    /// dropped when the Agents page shows another host now, so a slow reply
+    /// never lands on another machine's page.
+    private func serversReply(onHost hostID: String, _ change: (inout McpServersModel) -> Void) {
+        guard chat.part5.agentsHost == hostID else { return }
+        setServersModel(onHost: hostID, change)
     }
 
     /// What the owner did to the MCP servers of a host in the Agents page.
@@ -2051,7 +2063,7 @@ extension AppModel {
                 try await run(connection)
                 if save {
                     self.lastSaveFailed = false
-                    self.setServersModel(onHost: hostID) {
+                    self.serversReply(onHost: hostID) {
                         $0.form = nil
                         $0.error = ""
                     }
@@ -2059,7 +2071,7 @@ extension AppModel {
             } catch {
                 if save { self.lastSaveFailed = true }
                 let text = "\(what): \(Self.text(of: error))"
-                self.setServersModel(onHost: hostID) { $0.error = text }
+                self.serversReply(onHost: hostID) { $0.error = text }
                 self.notice(text)
             }
         }
@@ -2082,10 +2094,10 @@ extension AppModel {
         Task { [weak self] in
             do {
                 _ = try await McpLoginFlow.run(serverID: serverID, serverURL: serverURL, on: connection, wait: Limits.oauthLoginWait, open: open)
-                self?.setServersModel(onHost: hostID) { $0.error = "" }
+                self?.serversReply(onHost: hostID) { $0.error = "" }
             } catch {
                 let text = AppModel.text(of: error)
-                self?.setServersModel(onHost: hostID) { $0.error = text }
+                self?.serversReply(onHost: hostID) { $0.error = text }
                 self?.notice("The login of \(server.name) did not finish: \(text)")
             }
             self?.loginRunning = false
@@ -2175,14 +2187,25 @@ extension AppModel {
         case sheet, page
     }
 
-    private func setSubAgents(_ place: SubAgentsPlace = .sheet, _ change: (inout SubAgentsModel) -> Void) {
+    /// `expected`: the host and the organization that a command was sent
+    /// for (card A948b); its reply is dropped when the list shows another one
+    /// now, so a slow reply never lands on another organization's page.
+    private func setSubAgents(
+        _ place: SubAgentsPlace = .sheet, expected: (hostID: String?, organizationID: String)? = nil, _ change: (inout SubAgentsModel) -> Void
+    ) {
         switch place {
         case .sheet:
             guard var model = subAgents else { return }
+            if let expected, model.organizationID != expected.organizationID { return }
             change(&model)
             subAgents = model
         case .page:
             guard var page = subAgentsPage else { return }
+            if let expected,
+                page.hostID != expected.hostID || page.model.organizationID != expected.organizationID || chat.part5.agentsHost != expected.hostID
+            {
+                return
+            }
             change(&page.model)
             subAgentsPage = page
         }
@@ -2203,17 +2226,17 @@ extension AppModel {
                 $0.error = ""
             }
         case .read(let subagentID):
-            subAgentsCommand("The sub-agent was not read", on: connection, in: place) { connection in
+            subAgentsCommand("The sub-agent was not read", on: connection, in: place, onHost: hostID) { connection in
                 let subagent = try await connection.readSubAgent(subagentID)
                 return { $0.form = SubAgentForm(subagent: subagent) }
             }
         case .upsert(let subagent):
-            subAgentsCommand("The sub-agent was not saved", on: connection, in: place) { connection in
+            subAgentsCommand("The sub-agent was not saved", on: connection, in: place, onHost: hostID) { connection in
                 _ = try await connection.upsertSubAgent(subagent)
                 return { $0.form = nil }
             }
         case .remove(let subagentID):
-            subAgentsCommand("The sub-agent was not removed", on: connection, in: place) { connection in
+            subAgentsCommand("The sub-agent was not removed", on: connection, in: place, onHost: hostID) { connection in
                 try await connection.removeSubAgent(subagentID)
                 return { $0.form = nil }
             }
@@ -2223,19 +2246,22 @@ extension AppModel {
     /// Runs a command of a list of sub-agents, then changes its model with
     /// what the command gave, or shows the error.
     private func subAgentsCommand(
-        _ what: String, on connection: Connection, in place: SubAgentsPlace,
+        _ what: String, on connection: Connection, in place: SubAgentsPlace, onHost hostID: String,
         _ run: @escaping @MainActor (Connection) async throws -> @MainActor (inout SubAgentsModel) -> Void
     ) {
+        // The list the command is for: its reply goes there only.
+        let organizationID = place == .page ? subAgentsPage?.model.organizationID : subAgents?.organizationID
+        let expected = organizationID.map { (hostID: place == .page ? Optional(hostID) : nil, organizationID: $0) }
         Task { [weak self] in
             do {
                 let change = try await run(connection)
-                self?.setSubAgents(place) {
+                self?.setSubAgents(place, expected: expected) {
                     change(&$0)
                     $0.error = ""
                 }
             } catch {
                 let text = "\(what): \(AppModel.text(of: error))"
-                self?.setSubAgents(place) { $0.error = text }
+                self?.setSubAgents(place, expected: expected) { $0.error = text }
                 self?.notice(text)
             }
         }

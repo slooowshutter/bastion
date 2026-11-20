@@ -40,8 +40,9 @@ public enum AgentsSheetAction: Equatable, Sendable {
     case remove(agentID: String)
     /// The command of a row that is not built in, typed in its field: the
     /// same `upsert_agent` as "Save" of its form, with only the command
-    /// changed, when the draft has no problem.
-    case setCommand(agentID: String, command: String)
+    /// changed, when the draft has no problem. `hostID` is the host of the
+    /// row: when the page shows another host now, nothing is sent (card A948b).
+    case setCommand(hostID: String, agentID: String, command: String)
     /// A button of 18.1 under a blocked status.
     case line(agentID: String, AgentLineAction)
 }

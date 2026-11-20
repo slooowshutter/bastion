@@ -93,6 +93,25 @@ struct AgentEntryShown: Equatable, Identifiable {
 final class AgentsFeed: ObservableObject {
     @Published private(set) var facts: AgentsPageFacts
     private(set) weak var app: AppModel?
+    /// The MCP servers and the sub-agents as the page draws them: the lists, the confirmation, the form that
+    /// is open with what was typed. One for the page, so its window's close reaches them (card A948b).
+    let servers: McpServersState
+    let subAgents: SubAgentsState
+    /// Grows at each "MCP servers…" of a host's menu: the page scrolls to the servers.
+    @Published private(set) var serversFocus = 0
+    /// The last `serversFocus` that the page scrolled for.
+    private var servedFocus = 0
+
+    /// Card A948b. A command typed in a row and not saved yet: its host, its agent, the text, and the command
+    /// it was. A key is "<host>/<agent>", so the same agent on two machines has two.
+    struct TypedCommand: Equatable {
+        let hostID: String
+        let agentID: String
+        let text: String
+        let original: String
+    }
+
+    private(set) var typedCommands: [String: TypedCommand] = [:]
 
     private static var feeds: [ObjectIdentifier: AgentsFeed] = [:]
 
@@ -107,7 +126,13 @@ final class AgentsFeed: ObservableObject {
 
     private init(app: AppModel) {
         self.app = app
-        facts = Self.read(app)
+        let facts = Self.read(app)
+        self.facts = facts
+        // An "MCP servers…" before the page was made scrolls when it first shows.
+        serversFocus = app.serversFocus
+        // The states send through the feed, once it is made (below).
+        servers = McpServersState(model: facts.servers) { _ in }
+        subAgents = SubAgentsState(model: facts.subAgents ?? SubAgentsModel(organizationID: "")) { _ in }
         // After the app's other followers, as they chain theirs.
         let previous = app.onChange
         app.onChange = { [weak self] in
@@ -119,13 +144,23 @@ final class AgentsFeed: ObservableObject {
             before?()
             self?.refresh()
         }
+        servers.sender = { [weak self] in self?.send($0) }
+        subAgents.sender = { [weak self] in self?.send($0) }
     }
 
     /// Reads the app again; the page draws again only when what it shows changed.
     func refresh() {
         guard let app else { return }
         let now = Self.read(app)
+        if now.hostID != facts.hostID {
+            // Another machine now (an opener, the picker): what was typed in a row of the one before is dropped,
+            // with nothing sent; the picker saved it first.
+            typedCommands = typedCommands.filter { $0.value.hostID == now.hostID }
+        }
         if now != facts { facts = now }
+        servers.take(now.servers)
+        subAgents.take(now.subAgents ?? SubAgentsModel(organizationID: ""))
+        if app.serversFocus != serversFocus { serversFocus = app.serversFocus }
     }
 
     /// The page's facts: the host chosen (or the window's), its agents, the sub-agents of an organization, its servers.
@@ -147,8 +182,11 @@ final class AgentsFeed: ObservableObject {
 
     // What the page asks.
 
-    /// The page shows the agents of another host: `check_agent` for each.
+    /// The picker: what was typed in a row of this machine is saved on it first, then the page shows the agents
+    /// of the other machine, with a `check_agent` for each.
     func chooseHost(_ hostID: String) {
+        guard hostID != facts.hostID else { return }
+        commitTypedCommands()
         app?.chat.showAgents(onHost: hostID)
     }
 
@@ -158,10 +196,17 @@ final class AgentsFeed: ObservableObject {
         app.chat.showAgents(onHost: hostID)
     }
 
-    func send(_ action: AgentsSheetAction) {
-        guard let app, let hostID = facts.hostID else { return }
+    /// The host the page shows is the chat's: an action of the page goes there.
+    private func follow() -> AppModel? {
+        guard let app, let hostID = facts.hostID else { return nil }
         if app.chat.part5.agentsHost != hostID { app.chat.showAgents(onHost: hostID) }
-        app.chat.send(action)
+        return app
+    }
+
+    func send(_ action: AgentsSheetAction) {
+        // "Edit…" saves what was typed in the row first: the form opens with it (card A948b).
+        if case .edit(let agentID) = action { commitTypedCommands(agentID: agentID) }
+        follow()?.chat.send(action)
     }
 
     func send(_ action: AgentEditAction) {
@@ -170,16 +215,98 @@ final class AgentsFeed: ObservableObject {
 
     func send(_ action: McpServersAction) {
         guard let hostID = facts.hostID else { return }
-        app?.serversAction(action, onHost: hostID)
+        follow()?.serversAction(action, onHost: hostID)
     }
 
     func send(_ action: SubAgentsAction) {
         guard let hostID = facts.hostID else { return }
-        app?.subAgentsPageAction(action, onHost: hostID)
+        follow()?.subAgentsPageAction(action, onHost: hostID)
     }
 
     func chooseOrganization(_ organizationID: String) {
         guard let hostID = facts.hostID else { return }
-        app?.chooseSubAgentsOrganization(organizationID, onHost: hostID)
+        follow()?.chooseSubAgentsOrganization(organizationID, onHost: hostID)
+    }
+
+    // The command of a row (card A948b).
+
+    private static func key(_ hostID: String, _ agentID: String) -> String { "\(hostID)/\(agentID)" }
+
+    /// The text of a row's command field changed.
+    func typeCommand(_ text: String, original: String, agentID: String, hostID: String) {
+        let key = Self.key(hostID, agentID)
+        typedCommands[key] = text == original ? nil : TypedCommand(hostID: hostID, agentID: agentID, text: text, original: original)
+    }
+
+    /// Editing of a row's command ended: what was typed is saved on the row's host, never another (the app
+    /// refuses a row of a host that the page no longer shows). The command put back as it was clears the row's
+    /// error. Nothing typed since the last save: nothing is sent again.
+    func commitCommand(_ text: String, original: String, agentID: String, hostID: String) {
+        let key = Self.key(hostID, agentID)
+        guard typedCommands.removeValue(forKey: key) != nil || text == original else { return }
+        app?.chat.send(AgentsSheetAction.setCommand(hostID: hostID, agentID: agentID, command: text))
+    }
+
+    /// Saves what was typed in the rows of the machine the page shows (of one agent, with `agentID`).
+    func commitTypedCommands(agentID: String? = nil) {
+        guard let hostID = facts.hostID else { return }
+        for typed in typedCommands.values where typed.hostID == hostID && (agentID == nil || typed.agentID == agentID) {
+            commitCommand(typed.text, original: typed.original, agentID: typed.agentID, hostID: hostID)
+        }
+    }
+
+    /// The top of the servers' section in the page.
+    let serversAnchor = AgentsAnchor()
+    /// A scroll to the servers waits for the section to be laid out in its window.
+    private var scrollPending = false
+
+    /// Scrolls to the servers now, or once the section is laid out in its window.
+    func scrollToServersWhenReady() {
+        scrollPending = true
+        serversAnchor.ready = { [weak self] in self?.scrollIfPending() }
+        DispatchQueue.main.async { [weak self] in self?.scrollIfPending() }
+    }
+
+    private func scrollIfPending() {
+        guard scrollPending, scrollToServers() else { return }
+        scrollPending = false
+    }
+
+    /// Scrolls the page so that its servers' section is at the top (as far as the page goes). False while the
+    /// section is not in a laid out window yet.
+    @discardableResult
+    func scrollToServers() -> Bool {
+        guard let view = serversAnchor.view, view.window != nil, let scroll = view.enclosingScrollView, let document = scroll.documentView,
+            document.bounds.height > scroll.contentView.bounds.height
+        else { return false }
+        document.layoutSubtreeIfNeeded()
+        let frame = view.convert(view.bounds, to: document)
+        let visible = scroll.contentView.bounds.height
+        let top = document.isFlipped ? frame.minY : document.bounds.height - frame.maxY
+        let most = max(0, document.bounds.height - visible)
+        let y = min(most, max(0, top - SettingsMetrics.pageTop))
+        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: document.isFlipped ? y : most - y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        return true
+    }
+
+    /// True once for each "MCP servers…" of a host's menu that the page did not scroll for yet.
+    func takeServersFocus() -> Bool {
+        guard serversFocus != servedFocus else { return false }
+        servedFocus = serversFocus
+        return true
+    }
+
+    // The window.
+
+    /// The Settings window closes (card A948b): every form of the page closes, and no typed secret stays.
+    /// What was typed in a row's command is saved, as when it loses the keyboard.
+    func windowWillClose() {
+        commitTypedCommands()
+        servers.discard()
+        if facts.servers.form != nil { send(McpServersAction.cancel) }
+        if facts.subAgents?.form != nil { send(SubAgentsAction.cancel) }
+        if facts.installed.form != nil { send(AgentEditAction.cancel) }
+        refresh()
     }
 }

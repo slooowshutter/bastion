@@ -40,6 +40,10 @@ struct AgentWiring {
     /// Why the host refused the last command of a row of the Agents page,
     /// by host, then by `agent_id`.
     var agentErrors: [String: [String: String]] = [:]
+    /// Card A948b. A command typed in a row and sent, by host, then by
+    /// `agent_id`, until the registry shows it: the form of the entry opens
+    /// with it, not with the command of before.
+    var sentCommands: [String: [String: String]] = [:]
     /// Opens the Settings window at Agents. The app sets it; with none, the
     /// page shows the host the next time it is opened.
     var openAgentsPage: (@MainActor (_ hostID: String) -> Void)?
@@ -312,10 +316,20 @@ extension ChatController {
             guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }), !agent.builtIn else { return }
             var model = AgentEditModel()
             model.draft = AgentDraft(agent: agent)
+            // A command typed in the row that the registry does not show yet (card A948b).
+            if let sent = part5.sentCommands[hostID]?[agentID] {
+                if Self.parts(sent) == agent.command {
+                    part5.sentCommands[hostID]?[agentID] = nil
+                } else {
+                    model.draft.command = sent
+                }
+            }
             part5.agentForm = (hostID, model)
         case .remove(let agentID):
             removeAgent(agentID, onHost: hostID)
-        case .setCommand(let agentID, let command):
+        case .setCommand(let rowHost, let agentID, let command):
+            // A row of a host that the page no longer shows: its text is dropped, nothing is sent (card A948b).
+            guard rowHost == hostID else { return }
             setCommand(command, ofAgent: agentID, onHost: hostID)
         case .line(let agentID, let line):
             part5.agentErrors[hostID]?[agentID] = nil
@@ -349,8 +363,10 @@ extension ChatController {
     private func setCommand(_ command: String, ofAgent agentID: String, onHost hostID: String) {
         guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }), !agent.builtIn else { return }
         var draft = AgentDraft(agent: agent)
-        guard command.split(whereSeparator: \.isWhitespace) != draft.command.split(whereSeparator: \.isWhitespace) else {
+        // The text put back as it is: nothing to send, and the row's error goes.
+        guard Self.parts(command) != agent.command else {
             part5.agentErrors[hostID]?[agentID] = nil
+            part5.sentCommands[hostID]?[agentID] = nil
             return
         }
         draft.command = command
@@ -363,6 +379,7 @@ extension ChatController {
             part5.agentErrors[hostID, default: [:]][agentID] = "no connection to this host"
             return
         }
+        part5.sentCommands[hostID, default: [:]][agentID] = command
         let entry = draft.agent(existing: agents(onHost: hostID))
         let upsert = enqueue(on: connection, ofHost: hostID) { _ = try await $0.upsertAgent(entry) }
         Task {
@@ -370,9 +387,16 @@ extension ChatController {
                 try await upsert.value
                 self.setRowError(nil, agentID: agentID, onHost: hostID)
             } catch {
+                // Not saved: its form opens with the command of the registry again.
+                self.part5.sentCommands[hostID]?[agentID] = nil
                 self.setRowError(Self.text(of: error), agentID: agentID, onHost: hostID)
             }
         }
+    }
+
+    /// The parts of a command, split by white space, as `AgentDraft` splits them.
+    private static func parts(_ command: String) -> [String] {
+        command.split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     /// A change of the form of an entry in the Agents page.

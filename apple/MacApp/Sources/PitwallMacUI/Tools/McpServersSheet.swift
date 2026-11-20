@@ -6,7 +6,8 @@ import PitwallKit
 // write-only secret fields and the organization where a new server is on
 // (6.1). The wiring (card A408) sends the commands. Card A948: the sheet
 // that showed them is gone; the Settings window's Agents page shows them
-// (`Settings/Pages/AgentsServers.swift`) from the models and actions below.
+// (`Settings/Pages/AgentsPage.swift`, its form and its state in
+// `AgentsForms.swift`) from the models and actions below.
 //
 // A secret is typed into a secure field, goes into one `.setSecret` action
 // at "Save", and is then cleared: neither the model nor the page keeps it,

@@ -153,11 +153,16 @@ final class McpServersState: ObservableObject {
     @Published private(set) var replacing: Set<String> = []
     /// The server whose "Remove" asks for its confirmation.
     @Published private(set) var confirming: String?
-    private let send: @MainActor (McpServersAction) -> Void
+    /// Where its actions go. The page's feed sets its own once it is made.
+    var sender: @MainActor (McpServersAction) -> Void
+
+    private func send(_ action: McpServersAction) {
+        sender(action)
+    }
 
     init(model: McpServersModel, send: @escaping @MainActor (McpServersAction) -> Void) {
         self.model = model
-        self.send = send
+        sender = send
         take(model)
     }
 
@@ -214,9 +219,13 @@ final class McpServersState: ObservableObject {
     /// "On in", only for a new server.
     var showsOnIn: Bool { form?.isNew == true }
 
+    /// A change of the form. A secret whose slot went (its environment name, the header) goes with it: it is
+    /// never sent (card A948b).
     func change(_ edit: (inout McpServerForm) -> Void) {
         guard var next = form else { return }
         edit(&next)
+        let slots = Set(Self.slots(of: next).map(\.slot))
+        next.typedSecrets = next.typedSecrets.filter { slots.contains($0.key) }
         form = next
     }
 
@@ -232,7 +241,10 @@ final class McpServersState: ObservableObject {
 
     /// The secrets of the form: one for each environment name of STDIO, the header's for HTTP with `HEADER`.
     var secretSlots: [(slot: String, title: String, mono: Bool)] {
-        guard let form else { return [] }
+        form.map(Self.slots(of:)) ?? []
+    }
+
+    static func slots(of form: McpServerForm) -> [(slot: String, title: String, mono: Bool)] {
         switch form.transport {
         case .stdio: return form.envNames.map { ("env:\($0)", $0, true) }
         case .http: return form.auth == .header ? [("header", "Header value", false)] : []
@@ -265,12 +277,22 @@ final class McpServersState: ObservableObject {
                 send(.setToolState(organizationID: organization.organizationID, key: "server:\(form.name)", state: .off))
             }
         }
-        for slot in form.typedSecrets.keys.sorted() {
+        // Only the slots of the form now (card A948b).
+        for slot in Self.slots(of: form).map(\.slot).sorted() {
             guard let value = form.typedSecrets[slot], !value.isEmpty else { continue }
             send(.setSecret(serverID: form.serverID, slot: slot, value: value))
         }
         self.form?.typedSecrets = [:]
         replacing = []
+    }
+
+    /// The Settings window closes (card A948b): the copy of the form and every typed secret go now, before the
+    /// form's cancel comes back from the app.
+    func discard() {
+        form = nil
+        envText = ""
+        replacing = []
+        confirming = nil
     }
 
     func cancel() { send(.cancel) }
@@ -383,11 +405,16 @@ private struct McpSecretRow: View {
 final class SubAgentsState: ObservableObject {
     @Published private(set) var model: SubAgentsModel
     @Published private(set) var form: SubAgentForm?
-    private let send: @MainActor (SubAgentsAction) -> Void
+    /// Where its actions go. The page's feed sets its own once it is made.
+    var sender: @MainActor (SubAgentsAction) -> Void
+
+    private func send(_ action: SubAgentsAction) {
+        sender(action)
+    }
 
     init(model: SubAgentsModel, send: @escaping @MainActor (SubAgentsAction) -> Void) {
         self.model = model
-        self.send = send
+        sender = send
         take(model)
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PitwallKit
 import SwiftUI
 
@@ -63,7 +64,95 @@ private struct AgentsPageView: View {
         SettingsPane(model: model, title: "Agents") {
             AgentsContent(tokens: model.tokens, feed: feed, found: nil)
         }
-        .onAppear { feed?.appeared() }
+        .onAppear {
+            feed?.appeared()
+            scroll()
+        }
+        // "MCP servers…" of a host's menu scrolls to the servers (card A948b).
+        .onReceive(feed?.$serversFocus.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in scroll() }
+        // Card A948b: the window's close closes the page's forms and drops every typed secret.
+        .background(AgentsWindowWatcher { [weak feed] in feed?.windowWillClose() })
+    }
+}
+
+extension AgentsPageView {
+    /// To the servers, once for each "MCP servers…", after the page took its place.
+    private func scroll() {
+        guard let feed, feed.takeServersFocus() else { return }
+        feed.scrollToServersWhenReady()
+    }
+}
+
+/// The view at the top of the servers' section, which the page scrolls to; it says when it is laid out in its window.
+@MainActor
+final class AgentsAnchor {
+    weak var view: NSView?
+    var ready: (@MainActor () -> Void)?
+}
+
+private struct AgentsAnchorView: NSViewRepresentable {
+    let anchor: AgentsAnchor
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.anchor = anchor
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.anchor = anchor
+        anchor.view = view
+    }
+
+    final class AnchorView: NSView {
+        weak var anchor: AgentsAnchor?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            anchor?.ready?()
+        }
+
+        override func layout() {
+            super.layout()
+            anchor?.ready?()
+        }
+    }
+}
+
+/// Calls `closing` when the window of this view closes.
+private struct AgentsWindowWatcher: NSViewRepresentable {
+    let closing: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> WatcherView {
+        let view = WatcherView()
+        view.closing = closing
+        return view
+    }
+
+    func updateNSView(_ view: WatcherView, context: Context) {
+        view.closing = closing
+    }
+
+    final class WatcherView: NSView {
+        var closing: (@MainActor () -> Void)?
+        private weak var watched: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window !== watched else { return }
+            if let watched { NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: watched) }
+            watched = window
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(willClose(_:)), name: NSWindow.willCloseNotification, object: window)
+            }
+        }
+
+        @objc private func willClose(_ note: Notification) {
+            closing?()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
@@ -88,19 +177,6 @@ private struct AgentsSections: View {
     let tokens: StyleTokens
     @ObservedObject var feed: AgentsFeed
     let found: Set<String>?
-    @StateObject private var servers: McpServersState
-    @StateObject private var subAgents: SubAgentsState
-
-    init(tokens: StyleTokens, feed: AgentsFeed, found: Set<String>?) {
-        self.tokens = tokens
-        self.feed = feed
-        self.found = found
-        _servers = StateObject(wrappedValue: McpServersState(model: feed.facts.servers) { [weak feed] in feed?.send($0) })
-        _subAgents = StateObject(
-            wrappedValue: SubAgentsState(model: feed.facts.subAgents ?? SubAgentsModel(organizationID: "")) { [weak feed] in feed?.send($0) })
-    }
-
-    private func shows(_ id: String) -> Bool { found?.contains(id) ?? true }
 
     var body: some View {
         let facts = feed.facts
@@ -112,14 +188,17 @@ private struct AgentsSections: View {
                     }
                 }
             }
+            // One identity for each machine: a row's field and what was typed in it never pass to another (A948b).
             InstalledSection(tokens: tokens, feed: feed, found: found, first: found != nil || facts.hosts.count <= 1)
+                .id(facts.hostID ?? "")
             if facts.subAgents != nil {
-                SubAgentsSection(tokens: tokens, feed: feed, state: subAgents, found: found)
+                SubAgentsSection(tokens: tokens, feed: feed, state: feed.subAgents, found: found)
             }
-            ServersSection(tokens: tokens, facts: facts, state: servers, found: found)
+            ServersSection(tokens: tokens, facts: facts, state: feed.servers, found: found)
+                .background(alignment: .top) {
+                    if found == nil { AgentsAnchorView(anchor: feed.serversAnchor).frame(height: 1) }
+                }
         }
-        .onChange(of: facts.servers) { _, now in servers.take(now) }
-        .onChange(of: facts.subAgents) { _, now in subAgents.take(now ?? SubAgentsModel(organizationID: "")) }
     }
 }
 
@@ -159,13 +238,14 @@ private struct InstalledSection: View {
                     if let form, !form.isNew, form.draft.agentID == entry.id {
                         AgentFormHolder(model: form, feed: feed, tokens: tokens).id("edit-\(entry.id)")
                     } else {
-                        AgentRowView(entry: entry, feed: feed, tokens: tokens)
+                        AgentRowView(entry: entry, hostID: feed.facts.hostID ?? "", feed: feed, tokens: tokens)
                     }
                 }
                 if let form, form.isNew {
                     AgentFormHolder(model: form, feed: feed, tokens: tokens).id("new")
                 }
-                if addShown, form?.isNew != true {
+                // While a form is open, no click can replace it (card A948b).
+                if addShown, form == nil {
                     AgentsButton(title: "Add an agent", tokens: tokens) { feed.send(AgentsSheetAction.add) }
                         .padding(.top, AgentsMetrics.listButtonsTop)
                 }
@@ -195,6 +275,8 @@ private struct AgentFormHolder: View {
 /// One agent: its name and version, what its status says, its command, and its actions.
 private struct AgentRowView: View {
     let entry: AgentEntryShown
+    /// The machine of the row: what is typed in its command is for it only.
+    let hostID: String
     let feed: AgentsFeed
     let tokens: StyleTokens
 
@@ -229,7 +311,7 @@ private struct AgentRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Group {
                 if entry.commandIsEditable {
-                    AgentCommandField(entry: entry, feed: feed, tokens: tokens)
+                    AgentCommandField(entry: entry, hostID: hostID, feed: feed, tokens: tokens)
                 } else {
                     Text(entry.command)
                         .font(tokens.mono(AgentsMetrics.monoFont))
@@ -275,15 +357,17 @@ private struct AgentNote: View {
     }
 }
 
-/// The command of an entry that is not built in: saved when editing ends.
+/// The command of an entry that is not built in: saved on its own machine when editing ends.
 private struct AgentCommandField: View {
     let entry: AgentEntryShown
+    let hostID: String
     let feed: AgentsFeed
     let tokens: StyleTokens
     @State private var draft: String
 
-    init(entry: AgentEntryShown, feed: AgentsFeed, tokens: StyleTokens) {
+    init(entry: AgentEntryShown, hostID: String, feed: AgentsFeed, tokens: StyleTokens) {
         self.entry = entry
+        self.hostID = hostID
         self.feed = feed
         self.tokens = tokens
         _draft = State(initialValue: entry.command)
@@ -291,9 +375,9 @@ private struct AgentCommandField: View {
 
     var body: some View {
         AgentsTextField(text: $draft, label: "\(entry.name) program", mono: true, tokens: tokens) { text in
-            guard text != entry.command else { return }
-            feed.send(AgentsSheetAction.setCommand(agentID: entry.id, command: text))
+            feed.commitCommand(text, original: entry.command, agentID: entry.id, hostID: hostID)
         }
+        .onChange(of: draft) { _, now in feed.typeCommand(now, original: entry.command, agentID: entry.id, hostID: hostID) }
         .onChange(of: entry.command) { _, now in draft = now }
     }
 }
@@ -341,7 +425,7 @@ private struct SubAgentsSection: View {
                 if state.form == nil, !state.model.error.isEmpty {
                     AgentsErrorLine(text: state.model.error, tokens: tokens)
                 }
-                if addShown, state.form?.isNew != true {
+                if addShown, state.form == nil {
                     AgentsButton(title: "Add a sub-agent", tokens: tokens) { state.add() }
                         .padding(.top, AgentsMetrics.listButtonsTop)
                 }
@@ -419,7 +503,7 @@ private struct ServersSection: View {
                 if !state.model.error.isEmpty {
                     AgentsErrorLine(text: state.model.error, tokens: tokens)
                 }
-                if addShown, state.form?.isNew != true {
+                if addShown, state.form == nil {
                     AgentsButton(title: "Add an MCP server", tokens: tokens) { state.add() }
                         .padding(.top, AgentsMetrics.listButtonsTop)
                 }

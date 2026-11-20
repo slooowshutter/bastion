@@ -41,8 +41,10 @@ private var reference: AgentsSheetModel {
     #expect(try entry("codex").name == "Codex" && entry("opencode").note.hasPrefix("ACP (OpenCode)"))
     #expect(try entry("gemini").command == "gemini --experimental-acp")
     // The status: the version after the name, the rest under it, in amber when it is a problem.
-    #expect(try entry("codex").version == "0.153.4" && entry("codex").note == "Codex · built in · tested · not logged in" && entry("codex").noteIsProblem)
-    #expect(try !entry("claude").noteIsProblem)
+    #expect(try entry("codex").version == "0.153.4" && entry("codex").note == "Codex · built in · tested · not logged in")
+    // Card A948b: the part the page writes in amber, as it reads it.
+    #expect(try entry("codex").noteParts.filter(\.isProblem).map(\.text) == ["not logged in"])
+    #expect(try entry("claude").noteParts.allSatisfy { !$0.isProblem })
     #expect(try entry("gemini").version == "Not installed" && entry("gemini").isMissing)
 
     // Built in: no edit and no remove, and its command does not change.
