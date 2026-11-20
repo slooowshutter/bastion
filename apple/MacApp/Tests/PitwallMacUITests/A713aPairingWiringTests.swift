@@ -1117,8 +1117,10 @@ private final class A713aTokens: TokenStore, @unchecked Sendable {
         try #require(app.pairing.sheetView.flatMap { find($0, PairSheetID.close) as? NSButton }).performClick(nil)
         #expect(app.pairing.hasSheet == false)
         #expect(app.chat.otherSheetIsOpen() == false)
-        // Another sheet of the window: the pairing sheet that opens by itself waits for it.
-        app.openServersSheet(onHost: localID)
+        // Another sheet of the window: the pairing sheet that opens by itself waits for it. Card A948: the
+        // servers sheet is gone (the Settings window's Agents page); "Add a machine" is a sheet of the window.
+        app.openAddMachine()
+        #expect(app.addMachineSheetIsOpen)
         #expect(app.pairing.otherSheetIsOpen())
         #expect(window.isVisible == false)
     } catch {
