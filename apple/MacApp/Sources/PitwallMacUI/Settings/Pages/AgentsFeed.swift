@@ -232,8 +232,11 @@ final class AgentsFeed: ObservableObject {
 
     private static func key(_ hostID: String, _ agentID: String) -> String { "\(hostID)/\(agentID)" }
 
-    /// The text of a row's command field changed.
+    /// The text of a row's command field changed. Card A948c: a key of a row of a machine that the page no longer
+    /// shows (it came in the same update as the change of machine) is dropped: the row's machine is its own, never
+    /// the page's of now.
     func typeCommand(_ text: String, original: String, agentID: String, hostID: String) {
+        guard hostID == facts.hostID else { return }
         let key = Self.key(hostID, agentID)
         typedCommands[key] = text == original ? nil : TypedCommand(hostID: hostID, agentID: agentID, text: text, original: original)
     }
@@ -245,6 +248,19 @@ final class AgentsFeed: ObservableObject {
         let key = Self.key(hostID, agentID)
         guard typedCommands.removeValue(forKey: key) != nil || text == original else { return }
         app?.chat.send(AgentsSheetAction.setCommand(hostID: hostID, agentID: agentID, command: text))
+    }
+
+    /// Card A948c. A row's field left the page (another page, the search, the window's close) while it held text
+    /// that was not saved: that text is saved then, as when the keyboard leaves the field, on the row's machine
+    /// while the page still shows it. A field of another machine has nothing left to save: its text went with the
+    /// change of machine.
+    func leaveCommand(agentID: String, hostID: String) {
+        guard let typed = typedCommands[Self.key(hostID, agentID)] else { return }
+        guard hostID == facts.hostID else {
+            typedCommands[Self.key(hostID, agentID)] = nil
+            return
+        }
+        commitCommand(typed.text, original: typed.original, agentID: agentID, hostID: hostID)
     }
 
     /// Saves what was typed in the rows of the machine the page shows (of one agent, with `agentID`).
@@ -267,19 +283,26 @@ final class AgentsFeed: ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.scrollIfPending() }
     }
 
+    /// True while a scroll to the servers waits for the section to be laid out.
+    var isScrollPending: Bool { scrollPending }
+
     private func scrollIfPending() {
         guard scrollPending, scrollToServers() else { return }
+        // Card A948c: done, also for a page that fits; a later visit does not jump.
         scrollPending = false
+        serversAnchor.ready = nil
     }
 
     /// Scrolls the page so that its servers' section is at the top (as far as the page goes). False while the
-    /// section is not in a laid out window yet.
+    /// section is not in a laid out window yet; true once it is, also when the whole page fits and nothing moves.
     @discardableResult
     func scrollToServers() -> Bool {
-        guard let view = serversAnchor.view, view.window != nil, let scroll = view.enclosingScrollView, let document = scroll.documentView,
-            document.bounds.height > scroll.contentView.bounds.height
-        else { return false }
+        guard let view = serversAnchor.view, view.window != nil, let scroll = view.enclosingScrollView, let document = scroll.documentView else {
+            return false
+        }
         document.layoutSubtreeIfNeeded()
+        guard document.bounds.height > 0 else { return false }
+        guard document.bounds.height > scroll.contentView.bounds.height else { return true }
         let frame = view.convert(view.bounds, to: document)
         let visible = scroll.contentView.bounds.height
         let top = document.isFlipped ? frame.minY : document.bounds.height - frame.maxY
@@ -290,14 +313,47 @@ final class AgentsFeed: ObservableObject {
         return true
     }
 
-    /// True once for each "MCP servers…" of a host's menu that the page did not scroll for yet.
-    func takeServersFocus() -> Bool {
-        guard serversFocus != servedFocus else { return false }
-        servedFocus = serversFocus
+    /// True once for each "MCP servers…" of a host's menu that the page did not scroll for yet. `value`: the one
+    /// that the feed is publishing (card A948c: its publisher sends it before the feed stores it).
+    func takeServersFocus(_ value: Int? = nil) -> Bool {
+        let focus = value ?? serversFocus
+        guard focus != servedFocus else { return false }
+        servedFocus = focus
         return true
     }
 
     // The window.
+
+    /// Card A948c. The Settings windows that showed the page, each watched until it closes: the page's forms live
+    /// here, so a window that closes while it shows another page closes them too.
+    private final class Watched {
+        weak var window: NSWindow?
+        var observer: NSObjectProtocol?
+
+        init(_ window: NSWindow) {
+            self.window = window
+        }
+    }
+
+    private var watched: [ObjectIdentifier: Watched] = [:]
+
+    /// Watches `window`, which shows the page now, until it closes.
+    func watch(_ window: NSWindow?) {
+        watched = watched.filter { $0.value.window != nil }
+        guard let window, watched[ObjectIdentifier(window)] == nil else { return }
+        let key = ObjectIdentifier(window)
+        let entry = Watched(window)
+        entry.observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let gone = self.watched.removeValue(forKey: key), let observer = gone.observer {
+                    NotificationCenter.default.removeObserver(observer)
+                }
+                self.windowWillClose()
+            }
+        }
+        watched[key] = entry
+    }
 
     /// The Settings window closes (card A948b): every form of the page closes, and no typed secret stays.
     /// What was typed in a row's command is saved, as when it loses the keyboard.

@@ -356,6 +356,12 @@ private final class A948Window {
         UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 
+    /// Lets SwiftUI take in the model's changes, and lays the window out.
+    func layout() throws {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try #require(controller.window?.contentView).layoutSubtreeIfNeeded()
+    }
+
     /// The window as a PNG once SwiftUI took in the changes, also kept in `/tmp/a948-shots/` as `name`.
     @discardableResult
     func shot(_ name: String, size: NSSize? = nil) throws -> Data {
@@ -736,15 +742,18 @@ private final class A948Window {
 
 // MARK: - Card A948b: what A948's check found
 
-/// Lets the main run loop turn for a moment, from a test's sync code: SwiftUI takes in a change.
+/// Card A948c. Proves that nothing more came from or went to a host, with no clock: one more command on the same
+/// link (`check_git_login`, which no test here sends), and its answer. What the app sent before it is with the host
+/// by then, and a reply that the host let go before it has been taken in by the app.
 @MainActor
-private func a948bSpin(_ seconds: TimeInterval) {
-    RunLoop.main.run(until: Date().addingTimeInterval(seconds))
-}
-
-/// Waits a moment for what must not come: a reply or a command that the app must drop.
-private func a948bSettle() async throws {
-    try await Task.sleep(for: .milliseconds(300))
+private func a948cDrain(_ bench: A948Bench, _ hostID: String = "rec-home") async throws {
+    let connection = try #require(bench.app.work.connection(hostID))
+    // The app's tasks of now run first: they send before the probe does.
+    await Task.yield()
+    var probe = PWCheckGitLogin()
+    probe.gitLoginID = "a948c-probe"
+    _ = try await connection.run(.checkGitLogin(probe))
+    await Task.yield()
 }
 
 @MainActor @Test func a948b_aCommandTypedOnOneMachineIsNeverSentToAnother() async throws {
@@ -772,7 +781,8 @@ private func a948bSettle() async throws {
         feed.commitCommand("gemini --other", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-local")
         // Even sent by hand, a row of a machine that the page left is refused.
         bench.app.chat.send(AgentsSheetAction.setCommand(hostID: "rec-local", agentID: "gemini", command: "gemini --other"))
-        try await a948bSettle()
+        try await a948cDrain(bench)
+        try await a948cDrain(bench, "rec-local")
         #expect(await upserts(bench.local).isEmpty, "nothing on This Mac")
         #expect(await upserts(bench.home).count == 1, "nothing more on Home Mac")
     }
@@ -796,7 +806,7 @@ private func a948bSettle() async throws {
         feed.typeCommand("gemini --experimental-acp", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
         feed.commitCommand("gemini --experimental-acp", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
         #expect(bench.entry("gemini")?.error == nil)
-        try await a948bSettle()
+        try await a948cDrain(bench)
         #expect(await bench.count { if case .upsertAgent = $0 { true } else { false } } == 1)
     }
 }
@@ -816,7 +826,7 @@ private func a948bSettle() async throws {
         #expect(state.secretSlots.map(\.slot) == ["env:OTHER_TOKEN"] && state.form?.typedSecrets.isEmpty == true)
         state.save()
         try await waitUntil("the server is saved", seconds: 30) { state.form == nil }
-        try await a948bSettle()
+        try await a948cDrain(bench)
         #expect(await bench.count { if case .setMcpSecret = $0 { true } else { false } } == 0)
 
         // HTTP: a header's secret typed, then the login is no header: it goes too.
@@ -829,7 +839,7 @@ private func a948bSettle() async throws {
         #expect(state.secretSlots.isEmpty && state.form?.typedSecrets.isEmpty == true)
         state.save()
         try await waitUntil("the server is saved", seconds: 30) { state.form == nil }
-        try await a948bSettle()
+        try await a948cDrain(bench)
         #expect(await bench.count { if case .setMcpSecret = $0 { true } else { false } } == 0)
     }
 }
@@ -858,7 +868,7 @@ private func a948bSettle() async throws {
         #expect(feed.servers.form == nil && feed.facts.servers.form == nil)
         #expect(feed.facts.installed.form == nil && feed.subAgents.form == nil && feed.facts.subAgents?.form == nil)
         #expect(!String(describing: feed.servers.form).contains(a948Secret) && !String(describing: feed.facts).contains(a948Secret))
-        try await a948bSettle()
+        try await a948cDrain(bench)
         #expect(await bench.count { if case .setMcpSecret = $0 { true } else { false } } == 0)
 
         // Opened again: the page with no form.
@@ -881,7 +891,7 @@ private func a948bSettle() async throws {
         feed.chooseOrganization("o2")
         try await waitUntil("the sub-agents of Fitfight", seconds: 30) { feed.subAgents.model.organizationID == "o2" }
         await bench.home.release()
-        try await a948bSettle()
+        try await a948cDrain(bench)
         #expect(feed.subAgents.form == nil, "the reply of Personal is dropped")
         #expect(feed.subAgents.entries.map(\.name) == ["planner"])
 
@@ -905,7 +915,7 @@ private func a948bSettle() async throws {
         feed.servers.add()
         try await waitUntil("a new form on This Mac", seconds: 30) { feed.facts.hostID == "rec-local" && feed.servers.form?.isNew == true }
         await bench.home.release()
-        try await a948bSettle()
+        try await a948cDrain(bench)
         #expect(feed.servers.form?.isNew == true && feed.facts.servers.form != nil, "This Mac's form stays")
         #expect(feed.facts.servers.error.isEmpty, "Home Mac's refusal does not show on This Mac")
     }
@@ -922,13 +932,224 @@ private func a948bSettle() async throws {
         let window = try A948Window(theme: "graphite", app: bench.app)
         defer { window.finish() }
         try window.shot("a948b-mcp-servers-from-menu-first-graphite.png")
-        a948bSpin(0.5)
+        // The page's scroll view moves down to the servers.
+        let page = try a948cPageScroll(window)
+        try await waitUntil("the page scrolls to the servers", seconds: 30) { page.contentView.bounds.origin.y > 0 }
         try window.shot("a948b-mcp-servers-from-menu-graphite.png")
         #expect(!feed.takeServersFocus(), "the page scrolled for it")
-        // The page's scroll view moved down to the servers.
-        func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
-        let content = try #require(window.controller.window?.contentView)
-        let page = try #require(scrolls(content).first)
-        #expect(page.contentView.bounds.origin.y > 0, "\(page.contentView.bounds)")
+    }
+}
+
+// MARK: - Card A948c: what A948b's check found
+
+/// The scroll view of the page that the window shows.
+@MainActor
+private func a948cPageScroll(_ window: A948Window) throws -> NSScrollView {
+    func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+    let content = try #require(window.controller.window?.contentView)
+    return try #require(scrolls(content).first)
+}
+
+/// The `upsert_agent` commands that a host got.
+private func a948cUpserts(_ host: A948Host) async -> Int {
+    await host.commands.filter { if case .upsertAgent? = $0.body { true } else { false } }.count
+}
+
+@MainActor @Test func a948c_aKeyOfARowDrawnForTheMachineBeforeIsDroppedAlsoWithNoRedraw() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let feed = bench.feed
+        // The machine changes, and in the same update (no redraw between them) a key of a row drawn for Home Mac
+        // comes: it is not kept for This Mac.
+        feed.chooseHost("rec-local")
+        feed.typeCommand("gemini --late", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
+        #expect(feed.facts.hostID == "rec-local" && feed.typedCommands.isEmpty)
+        // The next change of the picker has nothing to save, on either machine.
+        feed.chooseHost("rec-home")
+        try await a948cDrain(bench)
+        try await a948cDrain(bench, "rec-local")
+        let (home, local) = (await a948cUpserts(bench.home), await a948cUpserts(bench.local))
+        #expect(home == 0 && local == 0)
+    }
+}
+
+@MainActor @Test func a948c_aSecretTypedThenThePageLeftGoesWhenTheWindowCloses() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let feed = bench.feed
+        let window = try A948Window(theme: "graphite", app: bench.app)
+        defer { window.finish() }
+        try window.layout()
+        let files = try #require(feed.servers.rows.first { $0.name == "files" })
+        feed.servers.edit(files.serverID)
+        try await waitUntil("the form of files", seconds: 30) { feed.servers.form?.serverID == files.serverID }
+        feed.servers.replace("env:FILES_TOKEN")
+        feed.servers.typeSecret("env:FILES_TOKEN", a948Secret)
+        // The owner goes to another page, then closes the window.
+        window.model.page = .appearance
+        try window.layout()
+        try #require(window.controller.window).close()
+        #expect(feed.servers.form == nil && feed.facts.servers.form == nil)
+        #expect(!String(describing: feed.servers.form).contains(a948Secret) && !String(describing: feed.facts).contains(a948Secret))
+
+        // Opened again: no form, so no Save can send the secret.
+        let again = try A948Window(theme: "graphite", app: bench.app)
+        defer { again.finish() }
+        try again.layout()
+        feed.servers.save()
+        try await a948cDrain(bench)
+        #expect(feed.servers.form == nil)
+        #expect(await bench.count { if case .setMcpSecret = $0 { true } else { false } } == 0)
+        #expect(await bench.count { if case .upsertMcpServer = $0 { true } else { false } } == 0)
+    }
+}
+
+@MainActor @Test func a948c_aCommandTypedThenThePageLeftIsSavedThenAndNeverLater() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let feed = bench.feed
+        let window = try A948Window(theme: "graphite", app: bench.app)
+        defer { window.finish() }
+        try window.layout()
+        feed.typeCommand("gemini --acp", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
+        // The page leaves: its field saves what it held, as when the keyboard leaves it.
+        window.model.page = .appearance
+        try window.layout()
+        try await waitUntil("upsert_agent on Home Mac", seconds: 30) { await a948cUpserts(bench.home) == 1 }
+        #expect(feed.typedCommands.isEmpty)
+        // Back, then a change of the picker: nothing is sent again, on either machine.
+        window.model.page = .agents
+        try window.layout()
+        feed.chooseHost("rec-local")
+        try await a948cDrain(bench)
+        try await a948cDrain(bench, "rec-local")
+        let (home, local) = (await a948cUpserts(bench.home), await a948cUpserts(bench.local))
+        #expect(home == 1 && local == 0)
+    }
+}
+
+@MainActor @Test func a948c_mcpServersScrollsAPageAlreadyOpenAndAPageThatFitsDoesNotJumpLater() async throws {
+    try await withA948 { bench in
+        let feed = bench.feed
+        try await bench.openAtHome()
+        let window = try A948Window(theme: "graphite", app: bench.app)
+        defer { window.finish() }
+        try window.layout()
+        let page = try a948cPageScroll(window)
+        #expect(page.contentView.bounds.origin.y == 0)
+        let menu = { () throws -> NSMenu in try #require(bench.app.fullHostChipMenu(forHost: "rec-home")) }
+        let item = { (menu: NSMenu) throws -> Int in try #require(menu.items.firstIndex { $0.identifier?.rawValue == HostChipMenuID.mcpServers }) }
+
+        // The page is open already: "MCP servers…" scrolls it.
+        let first = try menu()
+        first.performActionForItem(at: try item(first))
+        try await waitUntil("the open page scrolls to the servers", seconds: 30) { page.contentView.bounds.origin.y > 0 }
+
+        // A window tall enough for the whole page: the ask is done with nothing to move.
+        page.contentView.scroll(to: .zero)
+        page.reflectScrolledClipView(page.contentView)
+        let nsWindow = try #require(window.controller.window)
+        let usual = nsWindow.frame.size
+        nsWindow.setContentSize(NSSize(width: usual.width, height: 5000))
+        try window.layout()
+        let tall = try a948cPageScroll(window)
+        try #require((tall.documentView?.bounds.height ?? .infinity) <= tall.contentView.bounds.height, "the page fits")
+        let second = try menu()
+        second.performActionForItem(at: try item(second))
+        try await waitUntil("the ask is done", seconds: 30) { !feed.isScrollPending }
+        #expect(tall.contentView.bounds.origin.y == 0)
+
+        // A later visit, in a window of the usual size: the page does not jump.
+        nsWindow.setContentSize(usual)
+        window.model.page = .appearance
+        try window.layout()
+        window.model.page = .agents
+        try window.layout()
+        #expect(!feed.isScrollPending && feed.serversAnchor.ready == nil)
+        #expect(try a948cPageScroll(window).contentView.bounds.origin.y == 0)
+    }
+}
+
+@MainActor @Test func a948c_aSlowSaveClosesItsOwnFormNeverANewerOne() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let feed = bench.feed
+        await bench.home.hold { if case .upsertMcpServer? = $0.body { true } else { false } }
+        feed.servers.add()
+        try await waitUntil("a new form", seconds: 30) { feed.servers.form?.isNew == true }
+        feed.servers.change {
+            $0.name = "web"
+            $0.commandLine = "npx -y web-mcp"
+        }
+        feed.servers.save()
+        try await waitUntil("upsert_mcp_server", seconds: 30) { await bench.count { if case .upsertMcpServer = $0 { true } else { false } } == 1 }
+        // The owner closes that form and opens another; then the first one's save comes back.
+        feed.servers.cancel()
+        feed.servers.add()
+        try await waitUntil("a newer form", seconds: 30) { feed.servers.form?.isNew == true && feed.servers.form?.name.isEmpty == true }
+        await bench.home.release()
+        try await a948cDrain(bench)
+        #expect(feed.servers.form?.isNew == true && feed.facts.servers.form != nil, "the newer form stays open")
+    }
+}
+
+@MainActor @Test func a948c_editOpensWithARefusedRowCommandAndNeverReplacesAnOpenForm() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let feed = bench.feed
+        // Refused by its checks: "Edit…" opens with what the row shows.
+        feed.typeCommand("/opt/bin/gemini", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
+        feed.commitCommand("/opt/bin/gemini", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
+        #expect(bench.entry("gemini")?.error != nil)
+        feed.send(AgentsSheetAction.edit(agentID: "gemini"))
+        #expect(feed.facts.installed.form?.draft.command == "/opt/bin/gemini")
+        feed.send(AgentEditAction.cancel)
+
+        // Refused by the host: the same.
+        bench.script.change { script in
+            script.first = { command in
+                guard case .upsertAgent? = command.body else { return nil }
+                return a948Error("The agent is refused.")
+            }
+        }
+        feed.typeCommand("gemini --acp", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
+        feed.commitCommand("gemini --acp", original: "gemini --experimental-acp", agentID: "gemini", hostID: "rec-home")
+        try await waitUntil("the host's refusal on the row", seconds: 30) { bench.entry("gemini")?.error == "The agent is refused." }
+        feed.send(AgentsSheetAction.edit(agentID: "gemini"))
+        #expect(feed.facts.installed.form?.draft.command == "gemini --acp")
+
+        // While that form is open, "Edit…" of another entry and "Add an agent" change nothing.
+        feed.send(AgentsSheetAction.edit(agentID: "codex-local"))
+        feed.send(AgentsSheetAction.add)
+        #expect(feed.facts.installed.form?.draft.agentID == "gemini")
+        feed.send(AgentEditAction.cancel)
+
+        // A server's form, and a sub-agent's: the same.
+        let files = try #require(feed.servers.rows.first { $0.name == "files" })
+        let search = try #require(feed.servers.rows.first { $0.name == "search" })
+        feed.servers.edit(files.serverID)
+        try await waitUntil("the form of files", seconds: 30) { feed.servers.form?.serverID == files.serverID }
+        feed.servers.edit(search.serverID)
+        feed.servers.add()
+        #expect(feed.servers.form?.serverID == files.serverID)
+        feed.subAgents.add()
+        try await waitUntil("a new sub-agent's form", seconds: 30) { feed.subAgents.form?.isNew == true }
+        let reviewer = try #require(feed.subAgents.entries.first { $0.name == "reviewer" })
+        feed.subAgents.open(reviewer.id)
+        try await a948cDrain(bench)
+        #expect(feed.subAgents.form?.isNew == true)
+        #expect(await bench.count { if case .readSubagent = $0 { true } else { false } } == 0)
+    }
+}
+
+@MainActor @Test func a948c_aRowCommandIsForgottenOnceTheRegistryShowsIt() async throws {
+    try await withA948 { bench in
+        try await bench.openAtHome()
+        let chat = bench.app.chat
+        let registry = try #require(chat.agents(onHost: "rec-home").first { $0.agentID == "gemini" }).command.joined(separator: "  ")
+        chat.part5.sentCommands["rec-home", default: [:]]["gemini"] = registry
+        chat.part5.sentCommands["rec-home", default: [:]]["codex-local"] = "codex --not-yet"
+        _ = chat.agentsSection(onHost: "rec-home")
+        #expect(chat.part5.sentCommands["rec-home"] == ["codex-local": "codex --not-yet"])
     }
 }

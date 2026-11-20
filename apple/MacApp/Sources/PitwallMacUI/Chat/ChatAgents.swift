@@ -42,8 +42,13 @@ struct AgentWiring {
     var agentErrors: [String: [String: String]] = [:]
     /// Card A948b. A command typed in a row and sent, by host, then by
     /// `agent_id`, until the registry shows it: the form of the entry opens
-    /// with it, not with the command of before.
+    /// with it, not with the command of before. Card A948c: a command that
+    /// was refused (by its checks or by the host) stays too, until its text
+    /// is put back: "Edit…" opens with what the row shows.
     var sentCommands: [String: [String: String]] = [:]
+    /// Card A948c. Grows each time the form of an entry opens or closes: the
+    /// answer of a save closes its own form, never a newer one.
+    var agentFormNumber = 0
     /// Opens the Settings window at Agents. The app sets it; with none, the
     /// page shows the host the next time it is opened.
     var openAgentsPage: (@MainActor (_ hostID: String) -> Void)?
@@ -272,7 +277,10 @@ extension ChatController {
     /// with the account that a new chat in the selected workspace would get.
     /// A form of another host closes.
     func showAgents(onHost hostID: String) {
-        if part5.agentForm?.hostID != hostID { part5.agentForm = nil }
+        if part5.agentForm.map({ $0.hostID != hostID }) == true {
+            part5.agentForm = nil
+            part5.agentFormNumber += 1
+        }
         part5.agentsHost = hostID
         checkAgents(onHost: hostID, workspaceID: selectedWorkspace(onHost: hostID))
         agentsPageChanged()
@@ -288,7 +296,17 @@ extension ChatController {
         model.versions = (part5.statuses[hostID] ?? [:]).compactMapValues { $0.found ? $0.version : nil }
         model.rowErrors = part5.agentErrors[hostID] ?? [:]
         if let form = part5.agentForm, form.hostID == hostID { model.form = form.model }
+        forgetShownCommands(onHost: hostID)
         return model
+    }
+
+    /// Card A948c. A command of a row that the registry shows now is no longer kept for its form.
+    private func forgetShownCommands(onHost hostID: String) {
+        guard let sent = part5.sentCommands[hostID], !sent.isEmpty else { return }
+        let agents = agents(onHost: hostID)
+        for (agentID, command) in sent where agents.first(where: { $0.agentID == agentID })?.command == Self.parts(command) {
+            part5.sentCommands[hostID]?[agentID] = nil
+        }
     }
 
     /// The workspace of the window, when it is on this host.
@@ -311,8 +329,12 @@ extension ChatController {
         guard let hostID = part5.agentsHost else { return }
         switch action {
         case .add:
+            // Card A948c: an open form is never replaced; it is saved or cancelled first.
+            guard part5.agentForm?.hostID != hostID else { return }
             part5.agentForm = (hostID, AgentEditModel())
+            part5.agentFormNumber += 1
         case .edit(let agentID):
+            guard part5.agentForm?.hostID != hostID else { return }
             guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }), !agent.builtIn else { return }
             var model = AgentEditModel()
             model.draft = AgentDraft(agent: agent)
@@ -325,6 +347,7 @@ extension ChatController {
                 }
             }
             part5.agentForm = (hostID, model)
+            part5.agentFormNumber += 1
         case .remove(let agentID):
             removeAgent(agentID, onHost: hostID)
         case .setCommand(let rowHost, let agentID, let command):
@@ -369,6 +392,8 @@ extension ChatController {
             part5.sentCommands[hostID]?[agentID] = nil
             return
         }
+        // Card A948c: kept for the entry's form, refused or not.
+        part5.sentCommands[hostID, default: [:]][agentID] = command
         draft.command = command
         if let problem = draft.problems.first {
             part5.agentErrors[hostID, default: [:]][agentID] = problem
@@ -379,7 +404,6 @@ extension ChatController {
             part5.agentErrors[hostID, default: [:]][agentID] = "no connection to this host"
             return
         }
-        part5.sentCommands[hostID, default: [:]][agentID] = command
         let entry = draft.agent(existing: agents(onHost: hostID))
         let upsert = enqueue(on: connection, ofHost: hostID) { _ = try await $0.upsertAgent(entry) }
         Task {
@@ -387,8 +411,7 @@ extension ChatController {
                 try await upsert.value
                 self.setRowError(nil, agentID: agentID, onHost: hostID)
             } catch {
-                // Not saved: its form opens with the command of the registry again.
-                self.part5.sentCommands[hostID]?[agentID] = nil
+                // Not saved: its form opens with the row's text, which the row still shows (card A948c).
                 self.setRowError(Self.text(of: error), agentID: agentID, onHost: hostID)
             }
         }
@@ -421,13 +444,16 @@ extension ChatController {
             part5.agentForm = (hostID, model)
             let entry = draft.agent(existing: agents(onHost: hostID))
             let upsert = enqueue(on: connection, ofHost: hostID) { _ = try await $0.upsertAgent(entry) }
+            // Card A948c: the answer is for this form only.
+            let number = part5.agentFormNumber
             Task {
                 do {
                     try await upsert.value
-                    guard self.part5.agentForm?.hostID == hostID else { return }
+                    guard self.part5.agentForm?.hostID == hostID, self.part5.agentFormNumber == number else { return }
                     self.part5.agentForm = nil
+                    self.part5.agentFormNumber += 1
                 } catch {
-                    guard var current = self.part5.agentForm, current.hostID == hostID else { return }
+                    guard var current = self.part5.agentForm, current.hostID == hostID, self.part5.agentFormNumber == number else { return }
                     current.model.isSaving = false
                     current.model.error = Self.text(of: error)
                     self.part5.agentForm = current
@@ -443,6 +469,7 @@ extension ChatController {
         case .cancel:
             guard !model.isSaving else { return }
             part5.agentForm = nil
+            part5.agentFormNumber += 1
         }
         agentsPageChanged()
     }

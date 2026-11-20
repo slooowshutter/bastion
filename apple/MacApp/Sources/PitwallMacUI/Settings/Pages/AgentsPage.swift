@@ -68,17 +68,19 @@ private struct AgentsPageView: View {
             feed?.appeared()
             scroll()
         }
-        // "MCP servers…" of a host's menu scrolls to the servers (card A948b).
-        .onReceive(feed?.$serversFocus.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in scroll() }
-        // Card A948b: the window's close closes the page's forms and drops every typed secret.
-        .background(AgentsWindowWatcher { [weak feed] in feed?.windowWillClose() })
+        // "MCP servers…" of a host's menu scrolls to the servers (card A948b), also on a page already open: the
+        // value sent, since the publisher sends it before the feed stores it (card A948c).
+        .onReceive(feed?.$serversFocus.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { scroll($0) }
+        // Card A948b: the window's close closes the page's forms and drops every typed secret. Card A948c: the feed
+        // watches the window, also once the owner has left the page.
+        .background(AgentsWindowWatcher { [weak feed] in feed?.watch($0) })
     }
 }
 
 extension AgentsPageView {
     /// To the servers, once for each "MCP servers…", after the page took its place.
-    private func scroll() {
-        guard let feed, feed.takeServersFocus() else { return }
+    private func scroll(_ focus: Int? = nil) {
+        guard let feed, feed.takeServersFocus(focus) else { return }
         feed.scrollToServersWhenReady()
     }
 }
@@ -120,36 +122,26 @@ private struct AgentsAnchorView: NSViewRepresentable {
     }
 }
 
-/// Calls `closing` when the window of this view closes.
+/// Tells `shown` each window that the page shows in (card A948c: the feed watches it until it closes).
 private struct AgentsWindowWatcher: NSViewRepresentable {
-    let closing: @MainActor () -> Void
+    let shown: @MainActor (NSWindow) -> Void
 
     func makeNSView(context: Context) -> WatcherView {
         let view = WatcherView()
-        view.closing = closing
+        view.shown = shown
         return view
     }
 
     func updateNSView(_ view: WatcherView, context: Context) {
-        view.closing = closing
+        view.shown = shown
     }
 
     final class WatcherView: NSView {
-        var closing: (@MainActor () -> Void)?
-        private weak var watched: NSWindow?
+        var shown: (@MainActor (NSWindow) -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window !== watched else { return }
-            if let watched { NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: watched) }
-            watched = window
-            if let window {
-                NotificationCenter.default.addObserver(self, selector: #selector(willClose(_:)), name: NSWindow.willCloseNotification, object: window)
-            }
-        }
-
-        @objc private func willClose(_ note: Notification) {
-            closing?()
+            if let window { shown?(window) }
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -188,8 +180,9 @@ private struct AgentsSections: View {
                     }
                 }
             }
-            // One identity for each machine: a row's field and what was typed in it never pass to another (A948b).
-            InstalledSection(tokens: tokens, feed: feed, found: found, first: found != nil || facts.hosts.count <= 1)
+            // One identity for each machine: a row's field and what was typed in it never pass to another (A948b). Card
+            // A948c: the section and its rows hold the machine they were drawn for, never the page's of now.
+            InstalledSection(tokens: tokens, feed: feed, hostID: facts.hostID ?? "", found: found, first: found != nil || facts.hosts.count <= 1)
                 .id(facts.hostID ?? "")
             if facts.subAgents != nil {
                 SubAgentsSection(tokens: tokens, feed: feed, state: feed.subAgents, found: found)
@@ -221,6 +214,8 @@ private struct AgentsHeading: View {
 private struct InstalledSection: View {
     let tokens: StyleTokens
     @ObservedObject var feed: AgentsFeed
+    /// The machine that the section was drawn for.
+    let hostID: String
     let found: Set<String>?
     let first: Bool
 
@@ -238,7 +233,7 @@ private struct InstalledSection: View {
                     if let form, !form.isNew, form.draft.agentID == entry.id {
                         AgentFormHolder(model: form, feed: feed, tokens: tokens).id("edit-\(entry.id)")
                     } else {
-                        AgentRowView(entry: entry, hostID: feed.facts.hostID ?? "", feed: feed, tokens: tokens)
+                        AgentRowView(entry: entry, hostID: hostID, formIsOpen: form != nil, feed: feed, tokens: tokens)
                     }
                 }
                 if let form, form.isNew {
@@ -277,6 +272,8 @@ private struct AgentRowView: View {
     let entry: AgentEntryShown
     /// The machine of the row: what is typed in its command is for it only.
     let hostID: String
+    /// Card A948c. A form is open on the machine: "Edit…" waits, so that it never replaces that form.
+    let formIsOpen: Bool
     let feed: AgentsFeed
     let tokens: StyleTokens
 
@@ -327,7 +324,7 @@ private struct AgentRowView: View {
             Group {
                 if entry.canEdit {
                     AgentsMoreMenu(label: "Actions for \(entry.name)", tokens: tokens) {
-                        Button("Edit…") { feed.send(AgentsSheetAction.edit(agentID: entry.id)) }
+                        Button("Edit…") { feed.send(AgentsSheetAction.edit(agentID: entry.id)) }.disabled(formIsOpen)
                         Button(entry.removeTitle) { feed.send(AgentsSheetAction.remove(agentID: entry.id)) }.disabled(!entry.canRemove)
                     }
                 } else {
@@ -379,6 +376,8 @@ private struct AgentCommandField: View {
         }
         .onChange(of: draft) { _, now in feed.typeCommand(now, original: entry.command, agentID: entry.id, hostID: hostID) }
         .onChange(of: entry.command) { _, now in draft = now }
+        // Card A948c: a field that leaves the page saves what it held then, never later.
+        .onDisappear { feed.leaveCommand(agentID: entry.id, hostID: hostID) }
     }
 }
 
@@ -417,6 +416,8 @@ private struct SubAgentsSection: View {
                         SubAgentFormView(state: state, tokens: tokens)
                     } else {
                         SubAgentRow(entry: entry, tokens: tokens) { state.open(entry.id) }
+                            // Card A948c: while a form is open, a click on another sub-agent never replaces it.
+                            .disabled(state.form != nil)
                     }
                 }
                 if let form = state.form, form.isNew {
@@ -562,7 +563,7 @@ private struct ServerRow: View {
                         .padding(.top, AgentsMetrics.centered(AgentsMetrics.smallButtonHeight))
                 }
                 AgentsMoreMenu(label: "Actions for \(row.name)", tokens: tokens) {
-                    Button("Edit…") { state.edit(row.serverID) }
+                    Button("Edit…") { state.edit(row.serverID) }.disabled(state.form != nil)
                     Button("Reconnect") { state.reconnect(row.serverID) }
                     if row.canLogIn {
                         Button("Log in") { state.logIn(row.serverID) }

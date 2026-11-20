@@ -1632,6 +1632,11 @@ public final class AppModel {
     private var loginRunning = false
     /// The last "Save" of a server failed: its secrets are not sent.
     private var lastSaveFailed = false
+    /// Card A948c. Grow each time a form of the Agents page's servers or
+    /// sub-agents opens or closes: an answer closes or fills its own form,
+    /// never a newer one.
+    private var serversFormNumber = 0
+    private var subAgentsFormNumber = 0
     /// The sub-agents tab of the organization settings that are open.
     private var subAgents: SubAgentsModel?
     /// Card A948. The sub-agents of the Agents page: their host, the
@@ -2006,6 +2011,9 @@ extension AppModel {
         guard let host = hosts[hostID] else { return }
         switch action {
         case .add:
+            // Card A948c: an open form is never replaced; it is saved or cancelled first.
+            guard serversModel(onHost: hostID).form == nil else { return }
+            serversFormNumber += 1
             // "On in": by default the organization of the open chat (6.1).
             let organizations = host.work.organizations.map(\.organizationID)
             let ofChat = chat.shown.flatMap { organizationID(ofWorkspace: $0.workspaceID, onHost: $0.hostID) }
@@ -2015,18 +2023,20 @@ extension AppModel {
                 $0.error = ""
             }
         case .edit(let serverID):
-            guard let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
+            guard serversModel(onHost: hostID).form == nil, let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
+            serversFormNumber += 1
             setServersModel(onHost: hostID) {
                 $0.form = McpServerForm(server: server)
                 $0.error = ""
             }
         case .cancel:
+            serversFormNumber += 1
             setServersModel(onHost: hostID) {
                 $0.form = nil
                 $0.error = ""
             }
         case .upsert(let server):
-            serversCommand("The server was not saved", onHost: hostID, save: true) { _ = try await $0.upsertMcpServer(server) }
+            serversCommand("The server was not saved", onHost: hostID, save: serversFormNumber) { _ = try await $0.upsertMcpServer(server) }
         case .setSecret(let serverID, let slot, let value):
             // The value lives in this closure only, until the command is sent (11.4).
             serversCommand("The secret \(slot) was not saved", onHost: hostID, afterSave: true) {
@@ -2046,11 +2056,11 @@ extension AppModel {
     }
 
     /// One command of the servers, after the ones before it. `save`: the
-    /// upsert of "Save", which closes the form when it worked. `afterSave`:
-    /// a secret or a setting that follows it, sent only when that upsert
-    /// worked.
+    /// upsert of "Save" of the form of that number, which closes it when it
+    /// worked (card A948c: that form only). `afterSave`: a secret or a
+    /// setting that follows it, sent only when that upsert worked.
     private func serversCommand(
-        _ what: String, onHost hostID: String, save: Bool = false, afterSave: Bool = false,
+        _ what: String, onHost hostID: String, save: Int? = nil, afterSave: Bool = false,
         _ run: @escaping @MainActor (Connection) async throws -> Void
     ) {
         guard let connection = hosts[hostID]?.connection else { return }
@@ -2061,17 +2071,20 @@ extension AppModel {
             if afterSave, self.lastSaveFailed { return }
             do {
                 try await run(connection)
-                if save {
+                if let save {
                     self.lastSaveFailed = false
+                    guard save == self.serversFormNumber else { return }
+                    self.serversFormNumber += 1
                     self.serversReply(onHost: hostID) {
                         $0.form = nil
                         $0.error = ""
                     }
                 }
             } catch {
-                if save { self.lastSaveFailed = true }
+                if save != nil { self.lastSaveFailed = true }
                 let text = "\(what): \(Self.text(of: error))"
-                self.serversReply(onHost: hostID) { $0.error = text }
+                // The refusal of a form that the owner closed shows in the notice alone.
+                if save == nil || save == self.serversFormNumber { self.serversReply(onHost: hostID) { $0.error = text } }
                 self.notice(text)
             }
         }
@@ -2191,7 +2204,7 @@ extension AppModel {
     /// for (card A948b); its reply is dropped when the list shows another one
     /// now, so a slow reply never lands on another organization's page.
     private func setSubAgents(
-        _ place: SubAgentsPlace = .sheet, expected: (hostID: String?, organizationID: String)? = nil, _ change: (inout SubAgentsModel) -> Void
+        _ place: SubAgentsPlace = .sheet, expected: (hostID: String?, organizationID: String, form: Int)? = nil, _ change: (inout SubAgentsModel) -> Void
     ) {
         switch place {
         case .sheet:
@@ -2203,6 +2216,7 @@ extension AppModel {
             guard var page = subAgentsPage else { return }
             if let expected,
                 page.hostID != expected.hostID || page.model.organizationID != expected.organizationID || chat.part5.agentsHost != expected.hostID
+                    || subAgentsFormNumber != expected.form
             {
                 return
             }
@@ -2214,18 +2228,25 @@ extension AppModel {
 
     private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String, in place: SubAgentsPlace = .sheet) {
         guard let connection = hosts[hostID]?.connection else { return }
+        // Card A948c: an open form of the page is never replaced; it is saved or cancelled first.
+        let formIsOpen = place == .page && subAgentsPage?.hostID == hostID && subAgentsPage?.model.form != nil
         switch action {
         case .add:
+            guard !formIsOpen else { return }
+            if place == .page { subAgentsFormNumber += 1 }
             setSubAgents(place) {
                 $0.form = SubAgentForm(organizationID: $0.organizationID)
                 $0.error = ""
             }
         case .cancel:
+            if place == .page { subAgentsFormNumber += 1 }
             setSubAgents(place) {
                 $0.form = nil
                 $0.error = ""
             }
         case .read(let subagentID):
+            guard !formIsOpen else { return }
+            if place == .page { subAgentsFormNumber += 1 }
             subAgentsCommand("The sub-agent was not read", on: connection, in: place, onHost: hostID) { connection in
                 let subagent = try await connection.readSubAgent(subagentID)
                 return { $0.form = SubAgentForm(subagent: subagent) }
@@ -2251,7 +2272,7 @@ extension AppModel {
     ) {
         // The list the command is for: its reply goes there only.
         let organizationID = place == .page ? subAgentsPage?.model.organizationID : subAgents?.organizationID
-        let expected = organizationID.map { (hostID: place == .page ? Optional(hostID) : nil, organizationID: $0) }
+        let expected = organizationID.map { (hostID: place == .page ? Optional(hostID) : nil, organizationID: $0, form: subAgentsFormNumber) }
         Task { [weak self] in
             do {
                 let change = try await run(connection)
@@ -2289,6 +2310,7 @@ extension AppModel {
     func chooseSubAgentsOrganization(_ organizationID: String, onHost hostID: String) {
         guard hosts[hostID]?.work.organizations.contains(where: { $0.organizationID == organizationID }) == true else { return }
         subAgentsPage = (hostID, SubAgentsModel(organizationID: organizationID))
+        subAgentsFormNumber += 1
         render()
     }
 
