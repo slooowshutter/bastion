@@ -13,14 +13,29 @@ import SwiftUI
 // CONTRACTS.md, with the host's own ring behind them.
 
 extension SettingsPage {
-    static let terminal = SettingsPage(
-        id: .terminal, label: "Terminal", glyph: .squareTerminal, category: "Terminal",
-        rows: { _ in TerminalSettings.rows.map(\.page) },
-        view: { model in AnyView(TerminalPageView(model: model, settings: .shared)) },
-        results: { model, found in
-            let ids = Set(found.map(\.id))
-            return AnyView(TerminalRowList(model: model, settings: .shared, rows: TerminalSettings.rows.filter { ids.contains($0.page.id) }))
-        })
+    static let terminal = terminalPage(settings: nil)
+
+    /// Card A944. The Terminal page on `settings`; nil: the app's (`TerminalSettings.shared`). A test gives its own.
+    static func terminalPage(settings: TerminalSettings?) -> SettingsPage {
+        SettingsPage(
+            id: .terminal, label: "Terminal", glyph: .squareTerminal, category: "Terminal",
+            rows: { _ in TerminalSettings.rows.map(\.page) },
+            view: { model in AnyView(TerminalPageView(model: model, settings: settings ?? .shared)) },
+            results: { model, found in
+                let ids = Set(found.map(\.id))
+                return AnyView(TerminalRowList(model: model, settings: settings ?? .shared, rows: TerminalSettings.rows.filter { ids.contains($0.page.id) }))
+            },
+            store: { _ in settings ?? .shared })
+    }
+}
+
+/// Card A944. "Restore the defaults" puts the web's values back; every terminal follows at once (`didChange`).
+extension TerminalSettings: SettingsStore {
+    var isChanged: Bool { Self.rows.contains { value($0) != $0.initial } }
+
+    func restore() {
+        for row in Self.rows { set(row, to: row.initial) }
+    }
 }
 
 /// The settings of the Terminal page, kept in `UserDefaults` under
@@ -28,8 +43,8 @@ extension SettingsPage {
 /// A change posts `didChange` at once, for the terminals that follow them.
 @MainActor
 final class TerminalSettings: ObservableObject {
-    /// The settings of the app.
-    static let shared = TerminalSettings(defaults: .standard)
+    /// The settings of the app: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
+    static let shared = TerminalSettings(defaults: SettingsDefaults.app())
     /// Posted, with the settings as object, after each change.
     static let didChange = Notification.Name("pitwall.settings.terminal.didChange")
 

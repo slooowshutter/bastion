@@ -20,7 +20,8 @@ extension SettingsPage {
             results: { model, found in
                 let ids = Set(found.map(\.id))
                 return AnyView(AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) }))
-            })
+            },
+            store: { _ in settings ?? .current })
     }
 }
 
@@ -28,9 +29,9 @@ extension SettingsPage {
 /// while none is saved. Each read goes to the defaults, so what reads a value sees a change at once.
 @MainActor
 final class AppearanceSettings: ObservableObject {
-    /// The values the app reads, in the standard defaults. A test puts its own in front, and these back, with no
-    /// wait in between.
-    static var current = AppearanceSettings(defaults: .standard)
+    /// The values the app reads: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
+    /// A test puts its own in front, and these back, with no wait in between.
+    static var current = AppearanceSettings(defaults: SettingsDefaults.app())
 
     /// A value of the page, by the web's id after "appearance.".
     enum Key: String, CaseIterable, Sendable {
@@ -73,6 +74,16 @@ final class AppearanceSettings: ObservableObject {
             return
         }
         view.subviews.forEach(layOutDocks)
+    }
+}
+
+/// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
+extension AppearanceSettings: SettingsStore {
+    var isChanged: Bool { !tabCounts || motion != .system }
+
+    func restore() {
+        if !tabCounts { tabCounts = true }
+        if motion != .system { motion = .system }
     }
 }
 

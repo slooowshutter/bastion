@@ -193,6 +193,8 @@ private let webRows = [
     let scene = try A906Scene(theme: "graphite")
     defer { scene.finish() }
     let model = scene.model
+    // Card A944: ⌘, opens at Appearance, the web's first page; the cards are the Theme page's.
+    model.page = .theme
     // The cards: four across, in the order of the themes, each with the theme's name.
     let grid = try #require(ThemeRow.all.first { $0.control == .themes })
     #expect(grid.choices.map(\.label) == Themes.all.map(\.name))
@@ -291,6 +293,8 @@ private let webRows = [
 @MainActor @Test func a906_theWindowIsInTheThemeInFrontAndFollowsAChangeAtOnce() throws {
     let scene = try A906Scene(theme: "graphite")
     defer { scene.finish() }
+    // Card A944: ⌘, opens at Appearance, the web's first page; the preview and its rows are the Theme page's.
+    scene.model.page = .theme
     let graphite = StyleTokens.of("graphite")
     var png = try scene.shot("a906-graphite.png")
     #expect(close(pixel(png, SettingsMetrics.side / 2, 400), graphite.sheet.color()))

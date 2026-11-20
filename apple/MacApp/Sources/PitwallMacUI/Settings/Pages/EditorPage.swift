@@ -23,7 +23,8 @@ extension SettingsPage {
         results: { model, found in
             let ids = Set(found.map(\.id))
             return AnyView(EditorRowList(model: model, settings: model.editorSettings, rows: EditorSetting.allCases.filter { ids.contains($0.id) }))
-        })
+        },
+        store: { model in model.editorSettings })
 }
 
 /// One setting of the Editor page: the web's `Setting` of the section `editor`.
@@ -103,8 +104,8 @@ enum EditorSetting: String, CaseIterable, Sendable {
 /// page), and every open editor takes it.
 @MainActor
 final class EditorSettings: ObservableObject {
-    /// The app's own, in the app's defaults.
-    static let shared = EditorSettings(defaults: .standard)
+    /// The app's own: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
+    static let shared = EditorSettings(defaults: SettingsDefaults.app())
     /// Posted after each change, with the store as its object.
     static let didChange = Notification.Name("pitwall.editorSettings.didChange")
     let defaults: UserDefaults
@@ -150,6 +151,15 @@ final class EditorSettings: ObservableObject {
     var hint: Bool { value(of: .hint) == "true" }
 }
 
+/// Card A944. "Restore the defaults" puts the web's values back; every open editor follows at once (`didChange`).
+extension EditorSettings: SettingsStore {
+    var isChanged: Bool { EditorSetting.allCases.contains { value(of: $0) != $0.initial } }
+
+    func restore() {
+        for setting in EditorSetting.allCases where value(of: setting) != setting.initial { set(setting, to: nil) }
+    }
+}
+
 /// What a code view takes from the store, as plain values.
 struct EditorLook: Equatable, Sendable {
     var size: CGFloat
@@ -179,6 +189,7 @@ extension SettingsModel {
         set {
             objc_setAssociatedObject(self, Unmanaged.passUnretained(editorSettingsKey).toOpaque(), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             objectWillChange.send()
+            watchStores()
         }
     }
 }

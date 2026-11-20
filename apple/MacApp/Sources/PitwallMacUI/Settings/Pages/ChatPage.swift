@@ -30,7 +30,8 @@ extension SettingsPage {
                 let ids = Set(found.map(\.id))
                 let rows = ChatSetting.all.filter { ids.contains($0.id) }
                 return AnyView(ChatRowList(model: model, settings: settings ?? .shared, rows: rows, headings: false))
-            })
+            },
+            store: { _ in settings ?? .shared })
     }
 }
 
@@ -97,17 +98,10 @@ private let chatSettingsLogger = Logger(subsystem: "pitwall", category: "setting
 final class ChatSettings: ObservableObject {
     static let didChange = Notification.Name("pitwall.chatSettings.didChange")
 
-    /// The app's: the person's defaults in the app bundle; anywhere else (a test, a run of the fixture from the
-    /// build folder) a store of its own, so nothing is read from or left in the person's defaults.
-    static let shared = ChatSettings(defaults: appDefaults())
-
-    private static func appDefaults() -> UserDefaults {
-        if Bundle.main.bundlePath.hasSuffix(".app") { return .standard }
-        let suite = "pitwall.chat.\(UUID().uuidString)"
-        let fresh = UserDefaults(suiteName: suite) ?? .standard
-        fresh.removePersistentDomain(forName: suite)
-        return fresh
-    }
+    /// The app's: the person's defaults in the app bundle; anywhere else (a test, `swift run`, `--fixture`,
+    /// `--root`) in memory only (card A944: `SettingsDefaults`), so nothing is read from or left in the person's
+    /// defaults, and no file is left behind.
+    static let shared = ChatSettings(defaults: SettingsDefaults.app())
 
     private let defaults: UserDefaults
     private var values: [String: String] = [:]
@@ -161,6 +155,16 @@ final class ChatSettings: ObservableObject {
     var opensTools: Bool { value(of: .toolsOpen) == "true" }
     /// The time under a message and the line of the model, time and duration under an answer.
     var showsTimes: Bool { value(of: .times) == "true" }
+}
+
+/// Card A944. "Restore the defaults" puts the web's values back; an open chat and its composer follow at once
+/// (`didChange`).
+extension ChatSettings: SettingsStore {
+    var isChanged: Bool { ChatSetting.all.contains { value(of: $0) != $0.initial } }
+
+    func restore() {
+        for setting in ChatSetting.all { set(setting, to: setting.initial) }
+    }
 }
 
 /// The page: its title, then its rows under their headings (the web's `Rows` with `top`: no space above the first).

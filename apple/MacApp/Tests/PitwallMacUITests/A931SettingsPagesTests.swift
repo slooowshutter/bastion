@@ -46,6 +46,8 @@ private final class A931Scene {
 @MainActor
 private func appMenu() -> NSMenu {
     let style = StyleModel(defaults: UserDefaults(suiteName: "a931-menu") ?? .standard)
+    // Card A944: the suite goes when the menus are made (the style only reads it); nothing is left on disk.
+    defer { UserDefaults.standard.removePersistentDomain(forName: "a931-menu") }
     func item(_ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: key)
         item.keyEquivalentModifierMask = modifiers
@@ -91,12 +93,12 @@ private func appMenu() -> NSMenu {
     return main
 }
 
-/// The pages with these ones built too, as their cards will build them.
+/// The pages with these ones as stubs, as before their cards built them (card A944), and these ones built.
 @MainActor
-private func groups(building ids: Set<SettingsPageID>) -> [[SettingsPage]] {
+private func groups(stubbing stubs: Set<SettingsPageID> = [], building ids: Set<SettingsPageID>) -> [[SettingsPage]] {
     SettingsPage.groups.map { group in
         group.map { page in
-            var page = page
+            var page = stubs.contains(page.id) ? SettingsPage(id: page.id, label: page.label, glyph: page.glyph, category: page.category) : page
             if ids.contains(page.id) { page.isBuilt = true }
             return page
         }
@@ -106,6 +108,30 @@ private func groups(building ids: Set<SettingsPageID>) -> [[SettingsPage]] {
 @MainActor
 private func sidebar(_ model: SettingsModel) -> [[SettingsPageID]] {
     model.sidebar.map { $0.map(\.id) }
+}
+
+/// Card A944. The built pages of `groups` as the sidebar must list them: in the web's groups and order, with no
+/// empty group.
+private func builtPages(of groups: [[SettingsPage]]) -> [[SettingsPageID]] {
+    groups.map { $0.filter(\.isBuilt).map(\.id) }.filter { !$0.isEmpty }
+}
+
+/// The top of the sidebar's first section, under the search.
+private let sectionsTop = SettingsMetrics.header + SettingsMetrics.sidePadding + SettingsMetrics.searchHeight + SettingsMetrics.searchBottom
+
+/// Card A944. The middle of the section `id` in the sidebar, in points from the top of the window: the sections
+/// above it, and a line with its room between two groups.
+@MainActor
+private func middle(of id: SettingsPageID, in model: SettingsModel) -> CGFloat? {
+    var y = sectionsTop
+    for (index, group) in model.sidebar.enumerated() {
+        if index > 0 { y += SettingsMetrics.line + 2 * SettingsMetrics.groupLineSpacing }
+        for page in group {
+            if page.id == id { return y + SettingsMetrics.sectionHeight / 2 }
+            y += SettingsMetrics.sectionHeight
+        }
+    }
+    return nil
 }
 
 @MainActor
@@ -142,36 +168,47 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
         "Account", "Usage", "Appearance", "Theme", "Status bar", "Chat", "Editor", "Terminal", "Notifications", "Approvals", "Project", "Agents",
         "Machines", "Preferences",
     ])
-    #expect(all.filter(\.isBuilt).map(\.id) == [.theme, .shortcuts])
     #expect(SettingsPageID.statusBar.rawValue == "statusbar")
+    // Card A944: the pages that their cards built, Theme and Shortcuts among them; the others are stubs, with no row.
+    let built = all.filter(\.isBuilt).map(\.id)
+    #expect(built.contains(.theme) && built.contains(.shortcuts))
 
     let scene = try A931Scene()
     defer { scene.finish() }
-    #expect(sidebar(scene.model) == [[.theme], [.shortcuts]])
+    // The sidebar: the built pages, in the web's groups and order, and no group with none.
+    let listed = builtPages(of: SettingsPage.groups)
+    #expect(sidebar(scene.model) == listed)
+    #expect(Array(listed.joined()) == SettingsPageID.allCases.filter { built.contains($0) })
+    #expect(listed.last == [.shortcuts])
+    #expect(scene.model.pageRows.allSatisfy { $0.page.isBuilt })
     let png = try scene.shot("a931-sidebar.png")
-    // The line between the two groups: under Theme, where the web's `my-2` puts it.
+    // The line between the first two groups: under the first group's last page, where the web's `my-2` puts it.
     let tokens = scene.style.tokens
-    let line = SettingsMetrics.header + SettingsMetrics.sidePadding + SettingsMetrics.searchHeight + SettingsMetrics.searchBottom
-        + SettingsMetrics.sectionHeight + SettingsMetrics.groupLineSpacing + SettingsMetrics.line / 2
+    let line = sectionsTop + SettingsMetrics.sectionHeight * CGFloat(listed[0].count) + SettingsMetrics.groupLineSpacing + SettingsMetrics.line / 2
     #expect(close(pixel(png, SettingsMetrics.side / 2, line), RGB.mix(tokens.line, tokens.sheet, tokens.lineAlpha).color()))
     #expect(close(pixel(png, SettingsMetrics.side / 2, line - 2), tokens.sheet.color()))
 
     // A page not built yet is out of the sidebar, and asking for it shows the Theme page.
-    scene.model.page = .chat
-    #expect(scene.model.current.id == .theme)
-    scene.model.page = .shortcuts
-    #expect(scene.model.current.id == .shortcuts)
+    let stubbed = try A931Scene(groups: groups(stubbing: [.chat], building: []))
+    defer { stubbed.finish() }
+    #expect(!sidebar(stubbed.model).joined().contains(.chat))
+    #expect(sidebar(stubbed.model) == builtPages(of: stubbed.model.groups))
+    stubbed.model.page = .chat
+    #expect(stubbed.model.current.id == .theme)
+    stubbed.model.page = .shortcuts
+    #expect(stubbed.model.current.id == .shortcuts)
 
-    // Built by its card: it shows in its place, with a line between groups only where a group has a built page.
-    let built = try A931Scene(groups: groups(building: [.chat, .agents]))
-    defer { built.finish() }
-    #expect(sidebar(built.model) == [[.theme, .chat], [.agents], [.shortcuts]])
-    built.model.page = .chat
-    #expect(built.model.current.id == .chat)
-    let shown = try built.shot("a931-sidebar-chat-built.png")
-    // Chat is lit, just under Theme: the row in front has the pressed wash.
-    let chat = SettingsMetrics.header + SettingsMetrics.sidePadding + SettingsMetrics.searchHeight + SettingsMetrics.searchBottom
-        + SettingsMetrics.sectionHeight * 1.5
+    // Built by its card: a stub flipped to built shows in its place, with a line between groups only where a group
+    // has a built page. Agents opens a group of its own unless a page beside it is built.
+    let flipped = try A931Scene(groups: groups(stubbing: [.chat, .agents], building: [.chat, .agents]))
+    defer { flipped.finish() }
+    #expect(sidebar(flipped.model) == builtPages(of: groups(building: [.agents])))
+    #expect(sidebar(flipped.model).contains { $0.contains(.agents) && Set($0).isSubset(of: [.projects, .agents, .machines]) })
+    flipped.model.page = .chat
+    #expect(flipped.model.current.id == .chat)
+    let shown = try flipped.shot("a931-sidebar-chat-built.png")
+    // Chat is lit, in its place: the row in front has the pressed wash, the one above it has none.
+    let chat = try #require(middle(of: .chat, in: flipped.model))
     let lit = RGB.mix(tokens.text, tokens.sheet, tokens.pressAlpha).color()
     #expect(close(pixel(shown, SettingsMetrics.side - SettingsMetrics.sidePadding - 6, chat), lit))
     #expect(close(pixel(shown, SettingsMetrics.side - SettingsMetrics.sidePadding - 6, chat - SettingsMetrics.sectionHeight), tokens.sheet.color()))
@@ -187,11 +224,16 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     let shortcuts = Shortcut.all(in: scene.model.appMenu())
     let keys = Dictionary(uniqueKeysWithValues: shortcuts.map { ($0.title, $0.keys) })
     // The web's rows first, in its order and words, with the keys that the menus have.
-    #expect(shortcuts.prefix(5).map(\.title) == ["Go to file", "Show all commands", "Open settings", "Find in files", "Show or hide the workspaces"])
+    #expect(shortcuts.prefix(7).map(\.title) == [
+        "Go to file", "Show all commands", "Open settings", "Find in files", "Go to line", "Go to symbol in file", "Show or hide the workspaces",
+    ])
     #expect(keys["Go to file"] == ["⌘", "P"])
     #expect(keys["Show all commands"] == ["⇧", "⌘", "P"])
     #expect(keys["Open settings"] == ["⌘", ","])
     #expect(keys["Find in files"] == ["⇧", "⌘", "F"])
+    // Card A944: the command bar's keys of card A934, with the web's words.
+    #expect(keys["Go to line"] == ["⌃", "G"])
+    #expect(keys["Go to symbol in file"] == ["⇧", "⌘", "O"])
     #expect(keys["Show or hide the workspaces"] == ["⇧", "⌘", "L"])
     #expect(keys["New chat"] == ["⌘", "N"])
     #expect(keys["New terminal"] == ["⌘", "T"])
@@ -207,8 +249,22 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     #expect(keys["Give a panel the whole window"] == ["Double-click its tab"])
     // No row for an item with no key, a hidden one, or a key the menus do not have.
     #expect(keys["Agents"] == nil && keys["Agents…"] == nil && keys["Archive Workspace"] == nil && keys["Secret"] == nil)
-    #expect(keys["Go back"] == nil && keys["Go to line"] == nil)
-    #expect(shortcuts.count == 24)
+    #expect(keys["Go back"] == nil && keys["Close a tab"] == nil)
+    // Card A944: one row for each item of the menus with a key (each title once), and the three keys outside them.
+    var keyed = Set<String>()
+    func walk(_ menu: NSMenu) {
+        for item in menu.items where !item.isHidden {
+            if let submenu = item.submenu {
+                walk(submenu)
+            } else if !item.keyEquivalent.isEmpty {
+                keyed.insert(item.title)
+            }
+        }
+    }
+    walk(try #require(scene.model.appMenu()))
+    #expect(Set(shortcuts.compactMap(\.menuTitle)) == keyed)
+    #expect(shortcuts.count == Set(shortcuts.map(\.title)).count)
+    #expect(shortcuts.filter { $0.menuTitle == nil }.map(\.title) == ["Give a panel the whole window", "Send a message", "A new line in a message"])
     #expect(Shortcut.all(in: NSMenu()).map(\.title) == ["Give a panel the whole window", "Send a message", "A new line in a message"])
     #expect(Shortcut.all(in: nil).count == 3)
     // An item that the page has no words for keeps its own, and its key in upper case holds Shift, as AppKit reads it.
@@ -251,19 +307,22 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     #expect(model.results == nil)
     model.query = "Go to file"
     var results = try #require(model.results)
+    // Card A944: "Go to file" first; "Go to symbol in file" (card A934's) holds the three words too.
     #expect(results.map(\.page.id) == [.shortcuts])
-    #expect(results.first?.rows.map(\.label) == ["Go to file"])
-    #expect(model.resultsNote == "1 for “Go to file”")
+    #expect(results.first?.rows.map(\.label) == ["Go to file", "Go to symbol in file"])
+    #expect(model.resultsNote == "2 for “Go to file”")
     #expect(try #require(model.found).isEmpty)
     _ = try scene.shot("a931-search-go-to-file.png")
 
-    // A word of both pages: each page's rows under its name, in the sidebar's order.
+    // A word of several pages: each page's rows under its name, in the sidebar's order.
     model.query = "file"
     results = try #require(model.results)
-    #expect(results.map(\.page.id) == [.theme, .shortcuts])
-    #expect(results[0].rows.map(\.label) == ["Depth", "Panels"])
-    #expect(results[1].rows.map(\.label) == ["Go to file", "Find in files"])
-    #expect(model.resultsNote == "4 for “file”")
+    let pages = results.map(\.page.id)
+    #expect(pages == model.sidebar.joined().map(\.id).filter { pages.contains($0) })
+    #expect(results.first { $0.page.id == .theme }?.rows.map(\.label) == ["Depth", "Panels"])
+    #expect(results.first { $0.page.id == .shortcuts }?.rows.map(\.label) == ["Go to file", "Find in files", "Go to symbol in file"])
+    #expect(results.allSatisfy { found in found.rows.allSatisfy { "\($0.label) \($0.description ?? "") \($0.keywords) \(found.page.label)".lowercased().contains("file") } })
+    #expect(model.resultsNote == "\(results.reduce(0) { $0 + $1.rows.count }) for “file”")
     _ = try scene.shot("a931-search-file.png")
     // By the menu's own words, and by the page's name.
     model.query = "command bar"
@@ -291,6 +350,8 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     #expect(sidebar(before.model) == [[.theme]])
     let now = try A931Scene()
     defer { now.finish() }
+    // Card A944: the window opens at Appearance, the web's first page, once it is built; this test is the Theme page's.
+    for scene in [before, now] { scene.model.page = .theme }
     for theme in ["graphite", "clay", "cursor"] {
         before.style.select(theme)
         now.style.select(theme)

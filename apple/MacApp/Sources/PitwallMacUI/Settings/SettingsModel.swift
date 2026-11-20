@@ -23,6 +23,8 @@ final class SettingsModel: NSObject, ObservableObject {
     var appMenu: @MainActor () -> NSMenu? = { NSApp?.mainMenu }
     /// The row that the color panel sets while it is open for one.
     private(set) var picking: ThemeField?
+    /// Card A944. The changes of the built pages' stores, which this model tells as its own.
+    private var storeWatches: [AnyCancellable] = []
 
     /// The page the window opens at, as the web's `openSettings()`.
     static let firstPage = SettingsPageID.appearance
@@ -32,6 +34,7 @@ final class SettingsModel: NSObject, ObservableObject {
         self.groups = groups
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        watchStores()
     }
 
     @objc private func styleChanged(_ note: Notification) {
@@ -77,8 +80,21 @@ final class SettingsModel: NSObject, ObservableObject {
     /// What the header says after "Theme": the theme's name, and "as made" or "changed".
     var headerNote: String { "\(theme.name), \(isChanged ? "changed" : "as made")" }
 
-    /// True when the owner changed any theme: "Restore the defaults" has something to do.
-    var hasChanges: Bool { !style.settings.customs.isEmpty }
+    /// True when the owner changed any theme, or a value of a built page differs from its default: "Restore the
+    /// defaults" has something to do.
+    var hasChanges: Bool { !style.settings.customs.isEmpty || stores.contains { $0.isChanged } }
+
+    /// Card A944. The stores of the built pages, each once.
+    private var stores: [any SettingsStore] {
+        var seen = Set<ObjectIdentifier>()
+        return sidebar.joined().compactMap { $0.store(self) }.filter { seen.insert(ObjectIdentifier($0)).inserted }
+    }
+
+    /// Card A944. A change in a built page's store is a change of this model: the side draws "Restore the
+    /// defaults" again. Called again when a page's store is another (`editorSettings`).
+    func watchStores() {
+        storeWatches = stores.map { store in store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
+    }
 
     /// True when the owner changed this theme.
     func isChanged(theme id: String) -> Bool { style.settings.customs[id] != nil }
@@ -240,11 +256,13 @@ final class SettingsModel: NSObject, ObservableObject {
         style.setCustom(ThemeCustom(), for: theme.id)
     }
 
-    /// "Restore the defaults", once confirmed: every theme as it was made. The theme in front stays in front.
+    /// "Restore the defaults", once confirmed: every theme as it was made, and every value of every built page
+    /// back to its default, as the web's. The theme in front stays in front.
     func restoreDefaults() {
         for id in style.settings.customs.keys.sorted() {
             style.setCustom(ThemeCustom(), for: id)
         }
+        for store in stores { store.restore() }
         confirmingRestore = false
     }
 

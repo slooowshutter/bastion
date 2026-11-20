@@ -7,16 +7,25 @@ import SwiftUI
 // one row each, what it does and its keys in caps. The keys are read from the
 // app's menus, so the page never lists a key the app does not have; the few
 // that live outside the menus are named below with the code that handles them.
+// Card A944: the keys of a message follow the Chat page's "Send with".
 
 extension SettingsPage {
     static let shortcuts = SettingsPage(
         id: .shortcuts, label: "Keyboard shortcuts", glyph: .keyboard, category: "Preferences",
-        rows: { model in Shortcut.all(in: model.appMenu()).map(\.row) },
+        rows: { model in Shortcut.all(in: model.appMenu(), chat: model.chatSettings).map(\.row) },
         view: { model in AnyView(ShortcutsPageView(model: model)) },
         results: { model, found in
             let ids = Set(found.map(\.id))
-            return AnyView(ShortcutList(model: model, shortcuts: Shortcut.all(in: model.appMenu()).filter { ids.contains($0.row.id) }))
+            return AnyView(ShortcutList(model: model, shortcuts: Shortcut.all(in: model.appMenu(), chat: model.chatSettings).filter { ids.contains($0.row.id) }))
         })
+}
+
+extension SettingsModel {
+    /// Card A944. The values of this window's Chat page, whose "Send with" the keys of a message follow: the app's
+    /// (`ChatSettings.shared`), or the store a test gives that page.
+    var chatSettings: ChatSettings {
+        groups.joined().first { $0.id == .chat }?.store(self) as? ChatSettings ?? .shared
+    }
 }
 
 /// A key of the app: what it does, and its keys as caps (the web's `{ title, keys }`).
@@ -38,41 +47,47 @@ struct Shortcut: Hashable, Sendable {
         case outside(String, [String])
     }
 
-    private static let entries: [Entry] = [
-        .menu("Go to File…", as: "Go to file"),
-        .menu("Command Bar…", as: "Show all commands"),
-        .menu("Settings…", as: "Open settings"),
-        .menu("Find in Files", as: "Find in files"),
-        .menu("Workspaces", as: "Show or hide the workspaces"),
-        .menu("New Chat", as: "New chat"),
-        .menu("Next Unread", as: "Next unread chat"),
-        .menu("New Terminal", as: "New terminal"),
-        .menu("Next Terminal", as: "Next terminal"),
-        .menu("Previous Terminal", as: "Previous terminal"),
-        .menu("Close Terminal", as: "Close the terminal"),
-        .menu("Usage", as: "Show the usage"),
-        // `DockGroupView.mouseDown`: a double click on a tab maximizes its group, or restores it.
-        .outside("Give a panel the whole window", ["Double-click its tab"]),
-        // `ComposerView.handleKey`: Return sends; with Shift, the text view adds a line.
-        .outside("Send a message", ["Return"]),
-        .outside("A new line in a message", ["⇧", "Return"]),
-        .menu("Undo", as: "Undo"),
-        .menu("Redo", as: "Redo"),
-        .menu("Cut", as: "Cut"),
-        .menu("Copy", as: "Copy"),
-        .menu("Paste", as: "Paste"),
-        .menu("Select All", as: "Select all"),
-        .menu("Minimize", as: "Minimize the window"),
-        .menu("Hide Pitwall", as: "Hide Pitwall"),
-        .menu("Quit Pitwall", as: "Quit Pitwall"),
-        .menu("Next Theme", as: "Next theme"),
-        .menu("Previous Theme", as: "Previous theme"),
-    ]
+    private static func entries(sendsWithCommand: Bool) -> [Entry] {
+        [
+            .menu("Go to File…", as: "Go to file"),
+            .menu("Command Bar…", as: "Show all commands"),
+            .menu("Settings…", as: "Open settings"),
+            .menu("Find in Files", as: "Find in files"),
+            .menu("Go to Line…", as: "Go to line"),
+            .menu("Go to Symbol in File…", as: "Go to symbol in file"),
+            .menu("Workspaces", as: "Show or hide the workspaces"),
+            .menu("New Chat", as: "New chat"),
+            .menu("Next Unread", as: "Next unread chat"),
+            .menu("New Terminal", as: "New terminal"),
+            .menu("Next Terminal", as: "Next terminal"),
+            .menu("Previous Terminal", as: "Previous terminal"),
+            .menu("Close Terminal", as: "Close the terminal"),
+            .menu("Usage", as: "Show the usage"),
+            // `DockGroupView.mouseDown`: a double click on a tab maximizes its group, or restores it.
+            .outside("Give a panel the whole window", ["Double-click its tab"]),
+            // `ComposerView.handleKey`: the key of "Send with" (Chat page) sends; the text view adds a line with the
+            // other, Return when ⌘ Return sends, else ⇧ Return.
+            .outside("Send a message", sendsWithCommand ? ["⌘", "Return"] : ["Return"]),
+            .outside("A new line in a message", sendsWithCommand ? ["Return"] : ["⇧", "Return"]),
+            .menu("Undo", as: "Undo"),
+            .menu("Redo", as: "Redo"),
+            .menu("Cut", as: "Cut"),
+            .menu("Copy", as: "Copy"),
+            .menu("Paste", as: "Paste"),
+            .menu("Select All", as: "Select all"),
+            .menu("Minimize", as: "Minimize the window"),
+            .menu("Hide Pitwall", as: "Hide Pitwall"),
+            .menu("Quit Pitwall", as: "Quit Pitwall"),
+            .menu("Next Theme", as: "Next theme"),
+            .menu("Previous Theme", as: "Previous theme"),
+        ]
+    }
 
     /// Every key of the app: the items of `menu` that have one (not hidden), in the page's order, then
-    /// those it has no words for, by their own title in the menus' order; and the keys outside the menus.
+    /// those it has no words for, by their own title in the menus' order; and the keys outside the menus, those
+    /// of a message as `chat` sends.
     @MainActor
-    static func all(in menu: NSMenu?) -> [Shortcut] {
+    static func all(in menu: NSMenu?, chat: ChatSettings = .shared) -> [Shortcut] {
         var items: [NSMenuItem] = []
         func walk(_ menu: NSMenu) {
             for item in menu.items where !item.isHidden {
@@ -85,7 +100,7 @@ struct Shortcut: Hashable, Sendable {
         }
         if let menu { walk(menu) }
         var list: [Shortcut] = []
-        for entry in entries {
+        for entry in entries(sendsWithCommand: chat.sendsWithCommand) {
             switch entry {
             case .menu(let name, let title):
                 guard let index = items.firstIndex(where: { $0.title == name }) else { continue }
@@ -137,7 +152,7 @@ private struct ShortcutsPageView: View {
 
     var body: some View {
         SettingsPane(model: model, title: SettingsPage.shortcuts.label) {
-            ShortcutList(model: model, shortcuts: Shortcut.all(in: model.appMenu()))
+            ShortcutList(model: model, shortcuts: Shortcut.all(in: model.appMenu(), chat: model.chatSettings))
         }
     }
 }

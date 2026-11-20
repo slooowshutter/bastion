@@ -321,7 +321,7 @@ private final class WorkBarMark: NSView {
         }
         head.strokeEnd = 0.25
         head.lineCap = .round
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard Motion.moves else { return }
         let turn = CABasicAnimation(keyPath: "transform.rotation.z")
         turn.fromValue = 0
         turn.toValue = -2 * CGFloat.pi

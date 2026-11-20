@@ -1,3 +1,4 @@
+import Combine
 import PitwallKit
 import SwiftUI
 
@@ -5,6 +6,18 @@ import SwiftUI
 // (testing-ui/app/variants/v11-settings.ts, `sectionGroups`), each described
 // once in its own file under `Pages/`, which the card that builds it owns.
 // The window takes the sidebar, the search and the page in front from here.
+
+/// Card A944. The values of a page, which "Restore the defaults" puts back, as the web's button resets every
+/// setting. Each page's store (`AppearanceSettings`, `ChatSettings`, …) gives these in its page's file.
+@MainActor
+protocol SettingsStore: AnyObject {
+    /// True when a value differs from its default: "Restore the defaults" is on.
+    var isChanged: Bool { get }
+    /// Every value back to its default, each change told as a change on the page is.
+    func restore()
+    /// Fires before each change, as an `ObservableObject`'s: the window draws "Restore the defaults" again.
+    var objectWillChange: ObservableObjectPublisher { get }
+}
 
 /// A section of the Settings window, as the web names it (`SectionId`).
 public enum SettingsPageID: String, CaseIterable, Sendable {
@@ -43,13 +56,17 @@ struct SettingsPage: Identifiable, Sendable {
     let view: @MainActor @Sendable (SettingsModel) -> AnyView
     /// Some of its rows, as the results of a search show them under the page's name.
     let results: @MainActor @Sendable (SettingsModel, [Row]) -> AnyView
+    /// Card A944. The values the page shows, for "Restore the defaults"; nil for a page that keeps none (the
+    /// Theme page's are the window's own `StyleModel`).
+    let store: @MainActor @Sendable (SettingsModel) -> (any SettingsStore)?
 
     /// A built page.
     init(
         id: SettingsPageID, label: String, glyph: SettingsGlyph, category: String,
         rows: @escaping @MainActor @Sendable (SettingsModel) -> [Row],
         view: @escaping @MainActor @Sendable (SettingsModel) -> AnyView,
-        results: @escaping @MainActor @Sendable (SettingsModel, [Row]) -> AnyView
+        results: @escaping @MainActor @Sendable (SettingsModel, [Row]) -> AnyView,
+        store: @escaping @MainActor @Sendable (SettingsModel) -> (any SettingsStore)? = { _ in nil }
     ) {
         self.id = id
         self.label = label
@@ -59,6 +76,7 @@ struct SettingsPage: Identifiable, Sendable {
         self.rows = rows
         self.view = view
         self.results = results
+        self.store = store
     }
 
     /// A page not built yet: no rows, and a page with its title alone.

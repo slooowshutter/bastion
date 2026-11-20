@@ -139,7 +139,7 @@ private struct SettingsSide: View {
             .buttonStyle(.plain)
             .disabled(!model.hasChanges)
             .opacity(model.hasChanges ? 1 : SettingsMetrics.offAlpha)
-            .help(model.hasChanges ? "Every theme as it was made" : "No theme is changed")
+            .help(model.hasChanges ? "Every setting back to its default" : "Nothing is changed")
         }
         .padding(SettingsMetrics.sidePadding)
         .frame(width: SettingsMetrics.side)
@@ -241,7 +241,7 @@ struct RestoreQuestion: View {
             Text("Restore the defaults?")
                 .font(tokens.ui(SettingsMetrics.titleFont, .medium))
                 .foregroundStyle(Color(tokens.text))
-            Text("Every theme goes back to how it was made, and all your changes to them go.")
+            Text("Every setting goes back to its default, and every theme to how it was made.")
                 .font(tokens.ui(SettingsMetrics.confirmTextFont))
                 .foregroundStyle(Color(tokens.soft))
                 .fixedSize(horizontal: false, vertical: true)

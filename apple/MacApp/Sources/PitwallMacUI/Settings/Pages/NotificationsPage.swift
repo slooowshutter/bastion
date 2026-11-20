@@ -20,7 +20,8 @@ extension SettingsPage {
                 let ids = Set(found.map(\.id))
                 return AnyView(
                     NotificationRowList(model: model, settings: settings ?? .shared, rows: NotificationRow.all.filter { ids.contains($0.id) }, headings: false))
-            })
+            },
+            store: { _ in settings ?? .shared })
     }
 }
 
@@ -29,8 +30,8 @@ extension SettingsPage {
 /// once; each change is posted as `didChange`.
 @MainActor
 final class NotificationSettings: ObservableObject {
-    /// The app's, in the standard defaults.
-    static let shared = NotificationSettings(defaults: .standard)
+    /// The app's: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
+    static let shared = NotificationSettings(defaults: SettingsDefaults.app())
     /// Posted, with the store as object, after each change.
     static let didChange = Notification.Name("pitwall.settings.notifications.didChange")
 
@@ -56,8 +57,14 @@ final class NotificationSettings: ObservableObject {
     /// The value of a switch: the saved one, else the web's (on, but for "Only while Pitwall is in the background").
     /// "When a check fails" is a chat's turn that ends in an error, the Mac's notification "… failed".
     func isOn(_ key: Key) -> Bool {
-        defaults.object(forKey: key.defaultsKey) as? Bool ?? (key != .background)
+        defaults.object(forKey: key.defaultsKey) as? Bool ?? Self.initial(key)
     }
+
+    /// The web's value of a switch: on, but for "Only while Pitwall is in the background".
+    private static func initial(_ key: Key) -> Bool { key != .background }
+
+    /// The switches of the page (every key but "Sound").
+    private static let switches = Key.allCases.filter { $0 != .sound }
 
     func set(_ key: Key, to on: Bool) {
         write(on, key)
@@ -78,6 +85,16 @@ final class NotificationSettings: ObservableObject {
         objectWillChange.send()
         defaults.set(value, forKey: key.defaultsKey)
         NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+}
+
+/// Card A944. "Restore the defaults" puts the web's values back; the Dock icon follows at once (`didChange`).
+extension NotificationSettings: SettingsStore {
+    var isChanged: Bool { sound != .glass || Self.switches.contains { isOn($0) != Self.initial($0) } }
+
+    func restore() {
+        for key in Self.switches where isOn(key) != Self.initial(key) { set(key, to: Self.initial(key)) }
+        if sound != .glass { sound = .glass }
     }
 }
 
