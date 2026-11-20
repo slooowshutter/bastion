@@ -83,7 +83,7 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
     /// Card A951. The model of a new chat: the choices of the composer's model menu for Claude Code
     /// (`AgentModels.models`, its "Default" being the first choice here).
     static let model = ChatSetting(
-        id: "chat.model", group: "New messages", label: "Model", keywords: "claude opus sonnet fable haiku opencode", control: .menu,
+        id: "chat.model", group: "New messages", label: "Model", keywords: "claude opus sonnet fable haiku", control: .menu,
         choices: [agentsDefault] + AgentModels.models.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) },
         initial: "")
     /// Card A951. The effort of a new chat: the choices of the composer's effort menu (`AgentModels.efforts`).

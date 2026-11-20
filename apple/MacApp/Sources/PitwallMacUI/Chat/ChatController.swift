@@ -822,34 +822,37 @@ public final class ChatController {
     /// Card A951. The model and the effort of the Chat page for a new chat
     /// of `agentID` on `hostID`, each only when the agent's list holds it as
     /// the composer's menus know it: Claude Code's own (`AgentModels`), or
-    /// the list that this host gave for a chat of that agent. Else empty:
+    /// the lists that this host gave for chats of that agent. Else empty:
     /// nothing is sent, and the agent starts with its default, as before.
+    /// Card A951b: a list's efforts are of the model its chat had when it was
+    /// asked (CONTRACTS-5.md 11), so the effort is taken only from a list of
+    /// the model the new chat starts with ("" for the default): an effort of
+    /// another model could fail the first prompt (7.2).
     func newChatChoices(agent agentID: String, onHost hostID: String) -> (model: String, effort: String) {
         let model = chatSettings.newChatModel
         let effort = chatSettings.newChatEffort
         guard !model.isEmpty || !effort.isEmpty else { return ("", "") }
-        let models: [String]
-        let efforts: [String]
         if agentEntry(agentID, onHost: hostID).kind == .claude {
-            models = AgentModels.models.map(\.id)
-            efforts = AgentModels.efforts.map(\.id)
-        } else if let list = knownModelList(of: agentID, onHost: hostID) {
-            models = list.models.map(\.id)
-            efforts = list.efforts
-        } else {
-            return ("", "")
+            return (
+                AgentModels.models.contains { $0.id == model } ? model : "",
+                AgentModels.efforts.contains { $0.id == effort } ? effort : "")
         }
-        return (models.contains(model) ? model : "", efforts.contains(effort) ? effort : "")
+        let lists = knownModelLists(of: agentID, onHost: hostID)
+        guard let any = lists.first else { return ("", "") }
+        let start = any.list.models.contains { $0.id == model } ? model : ""
+        let efforts = lists.first { $0.model == start }?.list.efforts ?? []
+        return (start, efforts.contains(effort) ? effort : "")
     }
 
-    /// The list of models that a host gave for a chat of an agent, as the
-    /// composer's model menu shows it. `nil`: none came yet.
-    private func knownModelList(of agentID: String, onHost hostID: String) -> PWModelList? {
+    /// The lists of models that a host gave for the chats of an agent, as the
+    /// composer's model menu shows them, each with the model its chat had
+    /// when it was asked. Empty: none came yet.
+    private func knownModelLists(of agentID: String, onHost hostID: String) -> [(list: PWModelList, model: String)] {
         let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
-        for chat in chats where chat.agent == agentID {
-            if case .loaded(let list)? = part5.modelLists[chat.chatID]?.state { return list }
+        return chats.filter { $0.agent == agentID }.compactMap { chat in
+            guard let known = part5.modelLists[chat.chatID], case .loaded(let list) = known.state else { return nil }
+            return (list, known.model)
         }
-        return nil
     }
 
     /// The new title of a chat, from the field of design 15's header or of

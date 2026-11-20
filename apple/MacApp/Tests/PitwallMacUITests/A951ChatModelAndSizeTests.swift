@@ -77,9 +77,22 @@ private final class A951Stores {
         #expect(stores.chat.set(.model, to: "opus") && stores.chat.set(.effort, to: "high"))
         try await make("claude")
         // Codex's list (the host's, for its chat) has the effort and not the model; OpenCode's is not known yet.
+        // Card A951b: Codex's list is of its chat's model, gpt-5.6-sol, and the new chat starts with the
+        // default: that list's efforts are not the default's, so none is sent.
         try await make("codex")
         try await make("opencode")
-        #expect(await created() == ["claude - -", "claude opus high", "codex - high", "opencode - -"])
+        #expect(await created() == ["claude - -", "claude opus high", "codex - -", "opencode - -"])
+        // Card A951b: OpenCode's list of its chat's model has "high"; the new chat starts with the default,
+        // which may not have it ("high is not an effort of this model" at the first prompt): none is sent.
+        var list = AgentSamples.models
+        list.efforts = ["low", "medium", "high"]
+        let openCode = AgentSamples.openCodeChat
+        chat.setModelList(list, ofChat: openCode.chatID, model: openCode.model)
+        try await make("opencode")
+        // A list of the default model (a chat that had it when it was asked) holds the default's efforts: taken.
+        chat.setModelList(list, ofChat: openCode.chatID, model: "")
+        try await make("opencode")
+        #expect(await created().suffix(2) == ["opencode - -", "opencode - high"])
         // A value that the menus do not offer is not taken.
         #expect(!stores.chat.set(.model, to: "gpt-6-astra") && stores.chat.newChatModel == "opus")
     } catch {
