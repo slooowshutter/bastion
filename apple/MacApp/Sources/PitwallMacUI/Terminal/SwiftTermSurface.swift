@@ -69,6 +69,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         terminalView.changeScrollback(Limits.clientScrollbackLines)
         addSubview(terminalView)
         terminalView.onOwnerUsed = { [weak self] in self?.onOwnerUsed?() }
+        terminalView.onMouseUp = { [weak self] in self?.selectionMade() }
         banner.onClick = { [weak self] in self?.onOwnerUsed?() }
         addSubview(banner)
         knownGrid = TerminalSizeRule.Size(cols: cols, rows: rows)
@@ -122,13 +123,21 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     /// when it makes a terminal's tab, before it places the tab, and the
     /// grid of a frame that nobody placed is a stand-in (A918's rule). The
     /// tab's place tells the real grid.
+    ///
+    /// Card A937: the Terminal page changes the font of a terminal that is
+    /// placed. The font and the rows change together, so the grid that they
+    /// give is told once, at the end, and only when it is new. A terminal
+    /// at the size of another device keeps that grid in the new font, and
+    /// tells nothing. The same look again changes nothing.
     public func setLook(font: NSFont, lineHeight: CGFloat, fade: CGFloat) {
         let natural = font.ascender - font.descender + font.leading
         guard natural > 0, lineHeight > 0 else { return }
+        if let look, look.lineHeight == lineHeight, look.fade == fade, terminalView.font == font { return }
         look = (lineHeight, fade)
         metrics = nil
         let placed = window != nil
-        if !placed { applyingOwnGrid = true }
+        let hostGrid = showsHostGrid ? TerminalSizeRule.Size(cols: cols, rows: rows) : nil
+        applyingOwnGrid = true
         terminalView.autoresizingMask = []
         terminalView.font = font
         // SwiftTerm rounds a row's height up: a hair under it gives exactly `lineHeight`.
@@ -140,10 +149,17 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
             fadeView = view
         }
         placeRows()
-        if !placed {
-            applyingOwnGrid = false
+        if let hostGrid, let metrics = measure() { showHostGrid(hostGrid, metrics: metrics) }
+        applyingOwnGrid = false
+        let grid = TerminalSizeRule.Size(cols: cols, rows: rows)
+        if placed, hostGrid == nil {
+            if knownGrid != grid {
+                gridFitsFrame = true
+                reportGrid(cols: grid.cols, rows: grid.rows)
+            }
+        } else {
             // Known, so that SwiftTerm's late repeat of it is no news either.
-            knownGrid = TerminalSizeRule.Size(cols: cols, rows: rows)
+            knownGrid = grid
         }
         layoutBanner()
         refreshTerminalSnapshot()
@@ -276,11 +292,16 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         guard let metrics = measure() else { return }
         applyingOwnGrid = true
         defer { endOwnGrid() }
+        showHostGrid(TerminalSizeRule.Size(cols: cols, rows: rows), metrics: metrics)
+    }
+
+    /// The terminal view gets exactly the host's grid, in cells of `metrics`.
+    private func showHostGrid(_ grid: TerminalSizeRule.Size, metrics: CellMetrics) {
         showsHostGrid = true
         terminalView.autoresizingMask = []
         // A little over the exact size, so rounding down never loses a cell.
-        let width = metrics.cell.width * (CGFloat(cols) + 0.01) + metrics.scroller
-        let height = metrics.cell.height * (CGFloat(rows) + 0.01)
+        let width = metrics.cell.width * (CGFloat(grid.cols) + 0.01) + metrics.scroller
+        let height = metrics.cell.height * (CGFloat(grid.rows) + 0.01)
         terminalView.frame = NSRect(x: 0, y: bounds.height - height, width: width, height: height)
         placeHostGrid()
     }
@@ -451,6 +472,44 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         return true
     }
 
+    /// Card A937. Copy on select: a selection made with the mouse goes to
+    /// `selectionPasteboard` as the button comes up.
+    var copiesOnSelect = false
+    /// Where Copy on select puts the text. A test gives its own.
+    var selectionPasteboard: NSPasteboard = .general
+
+    /// The mouse button came up over the terminal: with Copy on select, the
+    /// selection that it made, if any, is copied.
+    private func selectionMade() {
+        guard copiesOnSelect else { return }
+        copySelection(to: selectionPasteboard)
+    }
+
+    /// Card A937. The cursor of the Terminal page: its shape, and whether it
+    /// blinks. A program may ask for another one (DECSCUSR) until the page
+    /// sets it again.
+    func setCursor(_ shape: TerminalCursorShape, blinks: Bool) {
+        let style: CursorStyle
+        switch shape {
+        case .block: style = blinks ? .blinkBlock : .steadyBlock
+        case .bar: style = blinks ? .blinkBar : .steadyBar
+        case .underline: style = blinks ? .blinkUnderline : .steadyUnderline
+        }
+        terminalView.setCursorStyle(style)
+    }
+
+    /// The cursor that the terminal has now.
+    var cursor: (shape: TerminalCursorShape, blinks: Bool) {
+        switch terminalView.terminalStateSnapshot().cursorStyle {
+        case .blinkBlock: (.block, true)
+        case .steadyBlock: (.block, false)
+        case .blinkBar: (.bar, true)
+        case .steadyBar: (.bar, false)
+        case .blinkUnderline: (.underline, true)
+        case .steadyUnderline: (.underline, false)
+        }
+    }
+
     /// Sends `text` as input, as a paste: inside the bracketed paste marks
     /// when the program asked for them, plain when not.
     public func paste(_ text: String) {
@@ -584,8 +643,21 @@ private final class SurfaceTerminalView: TerminalView {
         super.mouseDown(with: event)
     }
 
+    /// Card A937. The button came up, after the terminal took it: a drag has made its selection.
+    var onMouseUp: (@MainActor () -> Void)?
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        onMouseUp?()
+    }
+
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
         // A terminal query is answered by the host. The surface never sends
         // these bytes back, so drop them here, before they reach the owner.
     }
+}
+
+/// Card A937. The shapes of a terminal's cursor, as the Terminal page names them (`terminal.cursor`).
+enum TerminalCursorShape: String, CaseIterable, Sendable {
+    case block, bar, underline
 }

@@ -4,13 +4,17 @@ import PitwallKit
 // Card A910. A terminal as a tab of the dock: a real `SwiftTermSurface`, in
 // the colors of the theme in front. Card A916: in the web's look
 // (`SwiftTermSurface.setLook`, `Theme.Code`), with no room above the
-// text, whose top dissolves into the ground.
+// text, whose top dissolves into the ground. Card A937: at the font size,
+// with the cursor and the Copy on select of the Terminal page
+// (`TerminalSettings`), which every terminal of the dock follows at once.
 
 extension SwiftTermSurface {
-    /// Card A916. The web's text of a terminal (`TerminalPanel`, 1190).
-    func useTheWebsLook() {
-        let look = Theme.Code.self
-        setLook(font: Theme.Font.mono(look.terminalSize), lineHeight: look.terminalLineHeight, fade: look.terminalFade)
+    /// Card A916. The web's text of a terminal (`TerminalPanel`, 1190), in
+    /// the font size, the cursor and the Copy on select of `settings`.
+    func useTheWebsLook(_ settings: TerminalSettings = .shared) {
+        setLook(font: Theme.Font.mono(settings.fontSize), lineHeight: settings.lineHeight, fade: Theme.Code.terminalFade)
+        setCursor(settings.cursor, blinks: settings.blinks)
+        copiesOnSelect = settings.copiesOnSelect
     }
 }
 
@@ -27,13 +31,21 @@ final class DockTerminalView: NSView {
     private let style: StyleModel
     /// What the terminal shows, until it has its size.
     private var waiting: Data?
+    /// Card A937. The settings of the Terminal page that the surface follows. A test gives its own.
+    var settings = TerminalSettings.shared {
+        didSet {
+            guard settings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: TerminalSettings.didChange, object: oldValue)
+            follow(settings)
+        }
+    }
 
     init(feed bytes: Data, style: StyleModel) {
         self.style = style
         waiting = bytes
         super.init(frame: .zero)
         addSubview(surface)
-        surface.useTheWebsLook()
+        follow(settings)
         applyColors()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -45,6 +57,16 @@ final class DockTerminalView: NSView {
 
     @objc private func styleChanged(_ note: Notification) {
         applyColors()
+    }
+
+    /// Takes the look of `settings` now, and each change of them at once.
+    private func follow(_ settings: TerminalSettings) {
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: TerminalSettings.didChange, object: settings)
+        surface.useTheWebsLook(settings)
+    }
+
+    @objc private func settingsChanged(_ note: Notification) {
+        surface.useTheWebsLook(settings)
     }
 
     /// The theme's `frame` behind the text, `text` for the text that has no
@@ -99,12 +121,31 @@ final class DockSurfaceView: NSView {
     /// The view of the terminal in this tab, once the app gave it.
     private(set) var content: NSView?
     private let style: StyleModel
+    /// Card A937. The settings of the Terminal page that the surface follows. A test gives its own.
+    var settings = TerminalSettings.shared {
+        didSet {
+            guard settings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: TerminalSettings.didChange, object: oldValue)
+            follow(settings)
+        }
+    }
 
     init(terminalID: String, style: StyleModel) {
         self.terminalID = terminalID
         self.style = style
         super.init(frame: .zero)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        follow(settings)
+    }
+
+    /// Takes the look of `settings` now, and each change of them at once.
+    private func follow(_ settings: TerminalSettings) {
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: TerminalSettings.didChange, object: settings)
+        surface?.useTheWebsLook(settings)
+    }
+
+    @objc private func settingsChanged(_ note: Notification) {
+        surface?.useTheWebsLook(settings)
     }
 
     @available(*, unavailable)
@@ -124,7 +165,7 @@ final class DockSurfaceView: NSView {
         content = view
         guard let view else { return }
         addSubview(view)
-        surface?.useTheWebsLook()
+        surface?.useTheWebsLook(settings)
         applyColors()
         place()
     }
