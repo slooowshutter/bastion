@@ -76,6 +76,9 @@ public enum PrivateFile {
 /// for a password at each new build.
 public struct FileTokenStore: TokenStore {
     private let url: URL
+    /// Card A976b. One queue for this store and its copies: two changes of
+    /// the file never cross.
+    public let tokenQueue = TokenQueue()
 
     public init(url: URL) {
         self.url = url
