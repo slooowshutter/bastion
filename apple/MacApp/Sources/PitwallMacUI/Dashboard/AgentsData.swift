@@ -84,9 +84,23 @@ struct AgentsRequest: Equatable, Sendable {
 
     /// How many lines the input and what is under it hold, as written.
     var lineCount: Int {
-        let text = summary.box + (summary.body.map { "\n\n" + $0 } ?? "")
-        // Over its scalars: "\r\n" is one character, with its line end in it.
-        return text.unicodeScalars.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+        Self.lineCount(of: summary.box + (summary.body.map { "\n\n" + $0 } ?? ""))
+    }
+
+    /// The lines of `text`: one more for each line end, over its scalars ("\r\n" is one character, and one line
+    /// end), a lone "\r", U+2028, U+2029 and U+0085 too.
+    static func lineCount(of text: String) -> Int {
+        var count = 1
+        var afterReturn = false
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0A: if !afterReturn { count += 1 }
+            case 0x0D, 0x2028, 0x2029, 0x85: count += 1
+            default: break
+            }
+            afterReturn = scalar.value == 0x0D
+        }
+        return count
     }
 
     /// The buttons of the chat's card for `row` (ChatBlockViews: "Allow" and "Deny" for a question of the agent,
@@ -191,6 +205,11 @@ struct AgentsTool: Equatable, Sendable, Identifiable {
     let calls: Int
     let lastMs: UInt64?
     var id: String { kind.name }
+}
+
+/// A part of the block that must be in view for its buttons to answer.
+enum AgentsPart: Hashable, Sendable {
+    case request, buttons
 }
 
 /// The agent in front, as far as the app knows it.
@@ -315,6 +334,12 @@ final class AgentsLink: ObservableObject {
     private(set) var pinned: String?
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false
+    /// Since when the owner's pinned agent has been gone; after `ownerAbsence`, what shows is pinned instead.
+    private var ownerGoneSince: TimeInterval?
+    /// How long the owner's choice waits for its agent to come back (a reconnect lists the chats again).
+    var ownerAbsence: TimeInterval = 5
+    /// Where the request's box and its buttons are, in the page's scroll view: they must be in view together.
+    private var parts: [AgentsPart: CGRect] = [:]
     /// The request drawn in front, as drawn.
     private var front: (key: String, request: AgentsRequest)?
     /// A click on the request in front that was refused, and why.
@@ -361,8 +386,20 @@ final class AgentsLink: ObservableObject {
     /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on. One the owner
     /// pinned stays pinned while its chat is gone for a moment (a reconnect): it comes back in front with it.
     func front(in state: DashboardState) -> DashboardAgent? {
-        if let agent = AgentsData.agent(pinned, in: state) { return agent }
+        if let agent = AgentsData.agent(pinned, in: state) {
+            ownerGoneSince = nil
+            return agent
+        }
         let first = AgentsData.agent(AgentsData.firstSelected(state), in: state)
+        // The owner's choice gone for good: what shows is pinned, so the front never jumps when it comes back.
+        if pinnedByOwner {
+            let since = ownerGoneSince ?? clock()
+            ownerGoneSince = since
+            if clock() - since >= ownerAbsence {
+                pinnedByOwner = false
+                ownerGoneSince = nil
+            }
+        }
         // Drawn now: no other drawing to ask for.
         if !pinnedByOwner { pinned = first?.id }
         return first
@@ -373,6 +410,7 @@ final class AgentsLink: ObservableObject {
     func pin(_ id: String) {
         pinned = id
         pinnedByOwner = true
+        ownerGoneSince = nil
         arming.restart()
         objectWillChange.send()
     }
@@ -382,11 +420,31 @@ final class AgentsLink: ObservableObject {
     /// The block of the agent in front, and the visible part of the page's scroll view, in its space.
     func saw(_ frame: CGRect, in visible: CGRect) { arming.saw(frame, in: visible) }
 
+    /// A part of the block: the request's box or its buttons. What must be in view and still is from the top of the
+    /// box to the foot of the buttons (the calls between them too, as they lie between); the head and the rest may
+    /// be out of view.
+    func saw(_ part: AgentsPart, _ frame: CGRect, in visible: CGRect) {
+        parts[part] = frame
+        let watched = parts.values.dropFirst().reduce(parts.values.first ?? frame) { $0.union($1) }
+        arming.saw(watched, in: visible)
+    }
+
     /// The page scrolled itself: the block's delay starts again.
     func scrolled() { arming.restart() }
 
+    /// The page moved on the screen (its window moved or changed its size, its group was laid out again): the
+    /// block moved under the pointer, so its delay starts again.
+    func pageMoved() { arming.restart() }
+
     /// The page came on the screen.
     func appeared() { arming.appeared() }
+
+    /// Its window shows again (no more hidden behind others, or in the Dock): the block draws again, its request in
+    /// front again, and waits its delay.
+    func cameBack() {
+        arming.appeared()
+        objectWillChange.send()
+    }
 
     /// The page left the screen: nothing is in front until it comes back, and its request waits its delay again.
     func disappeared() {

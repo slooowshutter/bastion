@@ -105,7 +105,9 @@ struct DashboardAgentsPage: View {
                     // In a window again (a tab put back): on the screen.
                     link.appeared()
                 },
-                left: { [link] in link.disappeared() })
+                left: { [link] in link.disappeared() },
+                moved: { [link] in link.pageMoved() },
+                shows: { [link] shows in if shows { link.cameBack() } else { link.disappeared() } })
         )
         .onAppear { link.appeared() }
         .onDisappear { link.disappeared() }
@@ -130,65 +132,91 @@ struct DashboardAgentsPage: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    /// The block in view and still: where the page's scroll view shows it, each time it moves.
-    private struct Place: Equatable {
-        let frame: CGRect
-        let visible: CGRect
-    }
-
     @ViewBuilder
     private func side(_ front: DashboardAgent?, visible: CGRect) -> some View {
         if let front {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                AgentsMonitor(model: model, link: link, detail: detail)
-                    .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] place in
-                        link.saw(place.frame, in: place.visible)
-                    }
+                AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
                 AgentsTools(model: model, link: link, front: front, detail: detail) { choose($0) }
             }
         }
     }
 }
 
-/// Finds the window's chats: the dock window's controller the page is in.
+/// Finds the window's chats (the dock window's controller the page is in), and tells when the page leaves its
+/// window, moves on the screen (its window moves or changes its size, a view that holds it is laid out again: a
+/// group maximized, a panel added beside it), or its window stops or starts showing (hidden behind others, in the
+/// Dock, the app hidden).
 private struct AgentsWindowReader: NSViewRepresentable {
     let found: @MainActor (ChatController?) -> Void
     /// The page left its window: it is off the screen.
     let left: @MainActor () -> Void
+    let moved: @MainActor () -> Void
+    let shows: @MainActor (Bool) -> Void
 
     func makeNSView(context: Context) -> AgentsWindowView {
-        AgentsWindowView(found: found, left: left)
+        let view = AgentsWindowView()
+        update(view)
+        return view
     }
 
     func updateNSView(_ view: AgentsWindowView, context: Context) {
+        update(view)
+        view.tell()
+    }
+
+    private func update(_ view: AgentsWindowView) {
         view.found = found
         view.left = left
-        view.tell()
+        view.moved = moved
+        view.shows = shows
     }
 }
 
 final class AgentsWindowView: NSView {
-    var found: @MainActor (ChatController?) -> Void
-    var left: @MainActor () -> Void
+    var found: @MainActor (ChatController?) -> Void = { _ in }
+    var left: @MainActor () -> Void = {}
+    var moved: @MainActor () -> Void = {}
+    var shows: @MainActor (Bool) -> Void = { _ in }
+    /// Where the page was on the screen when last looked at.
+    private var place: CGRect?
+    private var watching: [NSObjectProtocol] = []
 
-    init(found: @escaping @MainActor (ChatController?) -> Void, left: @escaping @MainActor () -> Void) {
-        self.found = found
-        self.left = left
+    init() {
         super.init(frame: .zero)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    isolated deinit {
+        for token in watching { NotificationCenter.default.removeObserver(token) }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window == nil else { return tell() }
+        watch()
+        guard window == nil else {
+            look()
+            return tell()
+        }
+        place = nil
         // After this pass of the views, unless it came back meanwhile.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window == nil else { return }
             self.left()
         }
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        look()
+    }
+
+    override func layout() {
+        super.layout()
+        look()
     }
 
     func tell() {
@@ -199,6 +227,46 @@ final class AgentsWindowView: NSView {
             guard let self, self.window != nil else { return }
             self.found(chat)
         }
+    }
+
+    /// Watches its window's moves, sizes and showing, and every view that holds it changing its frame.
+    private func watch() {
+        for token in watching { NotificationCenter.default.removeObserver(token) }
+        watching = []
+        guard let window else { return }
+        let center = NotificationCenter.default
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification] {
+            watching.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.look() }
+            })
+        }
+        watching.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window else { return }
+                self.shows(window.occlusionState.contains(.visible))
+            }
+        })
+        // A view that holds the page laid out again (the dock's groups, its splits).
+        watching.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let sender = (note.object as AnyObject?).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, let sender else { return }
+                var view: NSView? = self
+                while let current = view {
+                    if ObjectIdentifier(current) == sender { return self.look() }
+                    view = current.superview
+                }
+            }
+        })
+    }
+
+    /// Where the page is on the screen: a change moves its block under the pointer.
+    private func look() {
+        guard let window else { return }
+        let now = window.convertToScreen(convert(bounds, to: nil))
+        defer { place = now }
+        guard let place, place != now else { return }
+        moved()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

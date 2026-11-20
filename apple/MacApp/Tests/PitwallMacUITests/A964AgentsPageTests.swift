@@ -221,9 +221,12 @@ private final class A964Clock {
     var now: TimeInterval = 1_000
     private var due: [(at: TimeInterval, work: @MainActor () -> Void)] = []
 
-    init(_ link: AgentsLink) {
-        link.clock = { [unowned self] in now }
-        link.after = { [unowned self] delay, work in due.append((now + delay, work)) }
+    /// `place`: the test puts the block in view itself; else the page tells where it is.
+    init(_ link: AgentsLink, place: Bool = true) {
+        // Held by the link: a page's link outlives its test.
+        link.clock = { [self] in now }
+        link.after = { [self] delay, work in due.append((now + delay, work)) }
+        guard place else { return }
         link.appeared()
         link.saw(a964InView, in: a964Visible)
     }
@@ -896,4 +899,148 @@ private func a964dLink(_ scene: A964Scene) throws -> (AgentsLink, A964Clock, Age
     state.approvals = [a964Ask("r-crlf", #"echo one\r\necho two"#)]
     let request = try await a964bRequest(state)
     #expect(request.lineCount == 2)
+}
+
+// MARK: - Card A964e: the page moving on the screen, a short tab, the owner's choice
+
+@MainActor @Test func a964e_aChangeOfTheVisiblePartIsAMove() {
+    let link = AgentsLink()
+    let clock = A964Clock(link, place: false)
+    let arming = link.arming
+    arming.appeared()
+    arming.saw(a964InView, in: a964Visible)
+    clock.pass(0.9)
+    #expect(arming.isArmed)
+    // The block keeps its place in the scroll view, but the scroll view's visible part changes (the page grows
+    // or shrinks under it): a move.
+    arming.saw(a964InView, in: CGRect(x: 0, y: 0, width: 1512, height: 700))
+    #expect(!arming.isArmed)
+    clock.pass(0.9)
+    #expect(arming.isArmed)
+}
+
+/// The scene's page in a window `width` by `height`, its block where the page lays it, on the test's clock.
+@MainActor
+private func a964ePage(_ scene: A964Scene, width: CGFloat = 1600, height: CGFloat = 1000) async throws -> (AgentsLink, A964Clock, NSWindow) {
+    let page = AgentsLink.of(scene.model)
+    let clock = A964Clock(page, place: false)
+    page.armDelay = 0.8
+    let window = try #require(scene.controller.window)
+    window.setContentSize(NSSize(width: width, height: height))
+    try await a964eSettle(scene, page) { page.chat != nil && page.arming.inView }
+    clock.pass(0.9)
+    return (page, clock, window)
+}
+
+/// A picture of the scene's page as its window lays it out, in /tmp/a964-shots/.
+@MainActor
+private func a964eShot(_ scene: A964Scene, _ name: String) throws {
+    let view = scene.dashboard.view
+    view.needsLayout = true
+    view.layoutSubtreeIfNeeded()
+    let png = try Snapshotter.png(of: view, size: view.bounds.size)
+    try FileManager.default.createDirectory(at: a964Shots, withIntermediateDirectories: true)
+    try png.write(to: a964Shots.appending(path: name))
+}
+
+/// Lays the scene out until `done`.
+@MainActor
+private func a964eSettle(_ scene: A964Scene, _ page: AgentsLink, _ done: @MainActor () -> Bool) async throws {
+    try await waitUntil("the page is laid out", seconds: 10) {
+        scene.dashboard.view.needsLayout = true
+        scene.scene.root.layoutSubtreeIfNeeded()
+        return done()
+    }
+}
+
+@MainActor @Test func a964e_thePageMovingOnTheScreenRestartsTheDelay() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (page, clock, window) = try await a964ePage(scene)
+    #expect(page.arming.isArmed)
+
+    // Its window moves (dragged by its top edge): the block moved under the pointer.
+    window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY - 300))
+    try await a964eSettle(scene, page) { !page.arming.isArmed }
+    // The block draws again, saying its buttons are not ready yet.
+    try await a964eSettle(scene, page) { true }
+    try a964eShot(scene, "agents-graphite-a964e-moved.png")
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+
+    // Its window changes its size.
+    window.setContentSize(NSSize(width: 1700, height: 1050))
+    try await a964eSettle(scene, page) { !page.arming.isArmed }
+    clock.pass(0.9)
+    try await a964eSettle(scene, page) { page.arming.inView }
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+
+    // A view that holds the page is laid out again (the group maximized, a panel added beside it): the page moves
+    // in its window.
+    let holder = try #require(scene.dashboard.view.superview)
+    holder.setFrameOrigin(NSPoint(x: holder.frame.minX + 40, y: holder.frame.minY))
+    try await a964eSettle(scene, page) { !page.arming.isArmed }
+    clock.pass(0.9)
+    #expect(page.arming.isArmed || !page.arming.inView)
+    #expect(window.isVisible == false)
+}
+
+@MainActor @Test func a964e_aTabTooShortForTheRequestAndItsButtonsSaysSo() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (page, clock, window) = try await a964ePage(scene)
+    #expect(page.arming.isArmed && !page.arming.tooTall)
+    // A short tab: the request's box and its buttons cannot show together; never armed, and the block says so,
+    // with the way to its chat.
+    window.setContentSize(NSSize(width: 1600, height: 300))
+    try await a964eSettle(scene, page) { page.arming.tooTall }
+    clock.pass(5)
+    #expect(!page.arming.isArmed)
+    try a964eShot(scene, "agents-graphite-a964e-short.png")
+    // Tall again: armed after its delay.
+    window.setContentSize(NSSize(width: 1600, height: 1000))
+    try await a964eSettle(scene, page) { !page.arming.tooTall && page.arming.inView }
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+}
+
+@MainActor @Test func a964e_theOwnersChoiceWaitsAFewSecondsThenWhatShowsIsPinned() {
+    func lead(_ id: String, _ status: DashboardAgent.Status) -> DashboardAgent {
+        DashboardAgent(id: id, hostID: "h", workspaceID: "w", name: id, model: "Opus 5.5", task: id, status: status)
+    }
+    let link = AgentsLink()
+    let clock = A964Clock(link, place: false)
+    _ = link.front(in: DashboardState(leads: [lead("a", .running), lead("c", .needsYou)]))
+    link.pin("a")
+    // Gone for a moment (a reconnect): the owner's choice waits for it.
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "a")
+    clock.pass(2)
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "a")
+    #expect(link.front(in: DashboardState(leads: [lead("a", .running), lead("c", .needsYou)]))?.id == "a")
+    // Gone for good: what shows is pinned, and the front does not jump when it comes back.
+    _ = link.front(in: DashboardState(leads: [lead("c", .needsYou)]))
+    clock.pass(5)
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "c")
+    #expect(link.front(in: DashboardState(leads: [lead("a", .running), lead("c", .needsYou)]))?.id == "c")
+}
+
+@MainActor @Test func a964e_aHiddenWindowLeavesTheScreen() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (page, _, window) = try await a964ePage(scene)
+    #expect(page.arming.onScreen && page.arming.isArmed)
+    // Hidden behind others, in the Dock, the app hidden: the window's showing changes, and it does not show.
+    #expect(!window.occlusionState.contains(.visible))
+    NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+    try await a964eSettle(scene, page) { !page.arming.onScreen }
+    #expect(!page.arming.isArmed)
+}
+
+@Test func a964e_everyLineEndCounts() {
+    #expect(AgentsRequest.lineCount(of: "a\nb") == 2)
+    #expect(AgentsRequest.lineCount(of: "a\r\nb") == 2)
+    #expect(AgentsRequest.lineCount(of: "a\rb") == 2)
+    #expect(AgentsRequest.lineCount(of: "a\u{2028}b\u{2029}c\u{85}d") == 4)
+    #expect(AgentsRequest.lineCount(of: "a\r\rb\n") == 4)
 }

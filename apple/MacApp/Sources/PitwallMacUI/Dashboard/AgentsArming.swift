@@ -4,8 +4,10 @@ import Foundation
 // the visible part of its scroll view, at the same place, with its page on the screen, for `delay`. A block drawn
 // under the fold, one that a scroll or a fold of the tree shifts, one that comes back on the screen, starts again;
 // so a click meant for something else (the second click of a double click that brought it into view) never lands
-// on it. Needs you can use it as it is: report the block's frame (`saw`), the page's showing (`appeared`,
-// `disappeared`), and ask `isArmed`.
+// on it. Card A964e: the scroll view's visible part changing counts as a move, and so does the page moving on the
+// screen (`restart()`, from its window: a move, a resize, a group laid out again). Needs you can use it as it is:
+// report the block's frame (`saw`), the page's showing (`appeared`, `disappeared`), its moves (`restart`), and ask
+// `isArmed`.
 
 /// Armed while still and in view.
 @MainActor
@@ -29,8 +31,11 @@ final class ArmedWhileStill {
     private(set) var onScreen = false
     /// The block is wholly in the visible part of its scroll view.
     private(set) var inView = false
-    /// Where the block was last seen, in its scroll view's space.
+    /// The block is taller than the visible part of its scroll view: it can never be wholly in view.
+    private(set) var tooTall = false
+    /// Where the block was last seen, in its scroll view's space, and that space's visible part then.
     private var place: CGRect?
+    private var visible: CGRect?
     /// Since when it has been in view, still, on the screen; nil: it is not.
     private var since: TimeInterval?
     /// Each start; a wait that an older start began arms nothing.
@@ -47,10 +52,13 @@ final class ArmedWhileStill {
     func saw(_ frame: CGRect, in visible: CGRect) {
         let was = isArmed
         defer { tellIfDisarmed(was) }
-        let moved = frame != place
+        // The scroll view's visible part changing (its size, the page's place) moves the block on the screen too.
+        let moved = frame != place || visible != self.visible
         place = frame
+        self.visible = visible
         // Half a point of room: a frame laid out on the edge is in view.
         inView = !frame.isEmpty && visible.insetBy(dx: -0.5, dy: -0.5).contains(frame)
+        tooTall = frame.height > visible.height + 0.5
         if moved || !inView { since = nil }
         startIfReady()
     }

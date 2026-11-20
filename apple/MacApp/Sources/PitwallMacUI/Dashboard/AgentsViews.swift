@@ -198,6 +198,14 @@ struct AgentsMonitor: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var link: AgentsLink
     let detail: AgentsDetail
+    /// The visible part of the page's scroll view, in its space: the request and its buttons must be in it.
+    var visible: CGRect = .zero
+
+    /// Where a part is, in the page's scroll view, and what of it shows.
+    private struct Place: Equatable {
+        let frame: CGRect
+        let visible: CGRect
+    }
 
     var body: some View {
         let look = model.look
@@ -214,6 +222,9 @@ struct AgentsMonitor: View {
             }
             if let request = detail.request {
                 AgentsRequestBox(model: model, request: request)
+                    .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
+                        link.saw(.request, $0.frame, in: $0.visible)
+                    }
             } else if agent.status.needsOwner {
                 Text(agent.ask)
                     .font(look.ui(DashboardMetrics.bodyFont))
@@ -221,6 +232,31 @@ struct AgentsMonitor: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             steps(look)
+            footer(look, agent)
+                .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
+                    link.saw(.buttons, $0.frame, in: $0.visible)
+                }
+            if let note = waitNote() {
+                // Under the buttons, quiet: why they do not take a click yet.
+                Text(note).font(look.ui(12)).foregroundStyle(look.muted).padding(.top, -8)
+                    .accessibilityIdentifier("\(AgentsID.monitor).wait")
+            }
+        }
+        .padding(14)
+        .dashboardCard(look)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AgentsID.monitor)
+    }
+
+    /// Why the request's buttons take no click yet, while they show; nil when they do, or do not show.
+    private func waitNote() -> String? {
+        guard let request = detail.request, !request.readOnly, request.why == nil, !request.buttons.isEmpty else { return nil }
+        guard !link.isSending(request.requestID, of: detail.agent), !link.arming.tooTall, !link.isArmed(request, of: detail.agent) else { return nil }
+        return link.arming.inView ? "Ready in a moment." : "Scroll so all of the request shows."
+    }
+
+    /// The buttons of the request (or "Sending…", or the way to its chat), what happened to the last click, and "Log".
+    private func footer(_ look: DashboardLook, _ agent: DashboardAgent) -> some View {
             HStack(spacing: 8) {
                 if let request = detail.request {
                     if link.isSending(request.requestID, of: agent) {
@@ -229,6 +265,13 @@ struct AgentsMonitor: View {
                     } else if request.readOnly {
                         DashboardSmallButton(title: "Answer it in the chat", look: look, primary: true) { model.openChat(agent) }
                             .accessibilityIdentifier("\(AgentsID.monitor).answerInChat")
+                    } else if link.arming.tooTall, request.why == nil {
+                        // The tab is too short to show the request with its buttons: they could never be seen together.
+                        DashboardSmallButton(title: "Answer it in the chat", look: look, primary: true) { model.openChat(agent) }
+                            .accessibilityIdentifier("\(AgentsID.monitor).answerInChat")
+                        Text("This tab is too short to show the request with its buttons.")
+                            .font(look.ui(12.5)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("\(AgentsID.monitor).tooShort")
                     } else {
                         let armed = link.isArmed(request, of: agent)
                         ForEach(request.buttons) { button in
@@ -265,11 +308,6 @@ struct AgentsMonitor: View {
                 .help("Open its chat")
                 .accessibilityIdentifier("\(AgentsID.monitor).log")
             }
-        }
-        .padding(14)
-        .dashboardCard(look)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AgentsID.monitor)
     }
 
     /// "Opus 5.5 on Home Mac", as the web's role line.
