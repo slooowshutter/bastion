@@ -516,17 +516,18 @@ private func frame(_ build: (inout PWHostMessage) -> Void) throws -> Data {
 @Test func a704_extraTimeoutStartsAtTheHello() async throws {
     let host = Host()
     let started = ContinuousClock.now
-    // Each frame comes 600 ms late: the challenge at 600 ms, then silence.
-    // A timer that started at the challenge would end at 1,600 ms. (The
-    // lead, 18 Nov: 400 and 250 ms before, whose 650 ms came within the
-    // jitter of a loaded gate, 0.74 s seen; the same proof, wider apart.)
+    // Each frame comes 1,200 ms late: the challenge at 1,200 ms, then
+    // silence. The timeout of 2 s ends at 2,000 ms; a timer that started at
+    // the challenge would end at 3,200 ms. (The lead, 18 Nov: 400 and 250 ms
+    // before, 0.74 s seen; 21 Nov: 1.0 and 0.6 s, 1.44 s seen on a loaded
+    // gate. The same proof, wider apart again.)
     let (failure, script) = try await run(
-        host, timeout: 1.0, receiveDelay: .milliseconds(600), onHello: { [try host.challenge(for: $0)] }, onProof: { _, _ in [] })
+        host, timeout: 2.0, receiveDelay: .milliseconds(1_200), onHello: { [try host.challenge(for: $0)] }, onProof: { _, _ in [] })
     let elapsed = ContinuousClock.now - started
     #expect(failure?.row == .unreachable)
     #expect(await script.received.count == 2, "the proof went out before the end")
-    #expect(elapsed >= .milliseconds(980))
-    #expect(elapsed < .milliseconds(1_400), "the time counts from the hello: \(elapsed)")
+    #expect(elapsed >= .milliseconds(1_980))
+    #expect(elapsed < .milliseconds(2_800), "the time counts from the hello: \(elapsed)")
 }
 
 @Test func a704_extraCancelSignsAndSendsNothingMore() async throws {
