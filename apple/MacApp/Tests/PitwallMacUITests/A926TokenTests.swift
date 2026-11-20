@@ -277,34 +277,56 @@ private final class A935Tokens: TokenStore, Sendable {
 /// for in a detached task: the main actor answers meanwhile (A935 read the
 /// store inside a wait on the main actor, 1.5 seconds alone, over 6 under
 /// load).
+///
+/// Card A945b: the stream ends by itself after 5 minutes (a test process
+/// that is killed leaves none behind); at its end the pipe's handler lets
+/// go (at the end of a file it is called again and again with no data: one
+/// core per tap); a stream that ended or could not run fails at once with
+/// what it wrote; a stream that dropped lines fails.
 private final class A935LogTap: Sendable {
     private let process = Process()
+    private let out = Pipe()
+    private let err = Pipe()
     private let output = OSAllocatedUnfairLock(initialState: "")
     private let onMain = OSAllocatedUnfairLock(initialState: false)
+    private let calls = OSAllocatedUnfairLock(initialState: 0)
 
     init() throws {
         let pid = ProcessInfo.processInfo.processIdentifier
         process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
         process.arguments = [
-            "stream", "--level", "debug", "--style", "ndjson", "--predicate", "processIdentifier == \(pid) AND subsystem == \"pitwall\"",
+            "stream", "--timeout", "5m", "--level", "debug", "--style", "ndjson", "--predicate",
+            "processIdentifier == \(pid) AND subsystem == \"pitwall\"",
         ]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        pipe.fileHandleForReading.readabilityHandler = { [output, onMain] handle in
+        process.standardOutput = out
+        process.standardError = err
+        out.fileHandleForReading.readabilityHandler = { [output, onMain, calls] handle in
+            calls.withLock { $0 += 1 }
             if Thread.isMainThread { onMain.withLock { $0 = true } }
             let data = handle.availableData
+            // The end of the stream: no more calls.
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
             output.withLock { $0 += String(decoding: data, as: UTF8.self) }
         }
         try process.run()
     }
 
     deinit {
+        out.fileHandleForReading.readabilityHandler = nil
         if process.isRunning { process.terminate() }
+        try? out.fileHandleForReading.close()
+        try? err.fileHandleForReading.close()
     }
 
     /// True when a part of the read ran on the main thread.
     var readOnMain: Bool { onMain.withLock { $0 } }
+    /// How many times the pipe's handler was called.
+    var handlerCalls: Int { calls.withLock { $0 } }
+    /// The `log stream` of the tap still runs.
+    var isRunning: Bool { process.isRunning }
 
     /// Returns once the stream runs: a line of the test's own came through.
     func start() async throws {
@@ -312,12 +334,19 @@ private final class A935LogTap: Sendable {
     }
 
     /// The messages of the run. A line of the test's own comes last: once
-    /// the stream has it, it has every line before it.
+    /// the stream has it, it has every line before it. The stream is ended,
+    /// waited for, and its pipes let go.
     func finish() async throws -> [String] {
         try await Task.detached {
             try await self.waitFor("a935 end of the run \(UUID().uuidString)")
             self.process.terminate()
-            return self.messages()
+            let deadline = ContinuousClock.now + .seconds(30)
+            while self.process.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            self.out.fileHandleForReading.readabilityHandler = nil
+            try? self.out.fileHandleForReading.close()
+            try? self.err.fileHandleForReading.close()
+            #expect(!self.process.isRunning, "the log stream ended")
+            return try self.messages()
         }.value
     }
 
@@ -327,6 +356,11 @@ private final class A935LogTap: Sendable {
         while true {
             if pthread_main_np() != 0 { onMain.withLock { $0 = true } }
             if output.withLock({ $0.contains(marker) }) { return }
+            guard process.isRunning else {
+                let said = String(decoding: (try? err.fileHandleForReading.readToEnd()) ?? Data(), as: UTF8.self)
+                Issue.record("the log stream ended (status \(process.terminationStatus)) before \(marker): \(said)")
+                throw CancellationError()
+            }
             guard ContinuousClock.now < deadline else {
                 Issue.record("the log stream did not show \(marker) in 120 seconds")
                 throw CancellationError()
@@ -338,13 +372,16 @@ private final class A935LogTap: Sendable {
     }
 
     /// The `eventMessage` of each line of the stream; a line that is not
-    /// one, as it is.
-    private func messages() -> [String] {
-        output.withLock { $0 }.split(separator: "\n").map { line in
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                let message = object["eventMessage"] as? String
-            else { return String(line) }
-            return message
+    /// one, as it is. A line that says that the stream dropped lines fails:
+    /// a dropped line could be the one that holds the token.
+    private func messages() throws -> [String] {
+        try output.withLock { $0 }.split(separator: "\n").map { line in
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return String(line) }
+            if object["eventType"] as? String == "lossEvent" {
+                Issue.record("the log stream dropped lines: \(line.prefix(200))")
+                throw CancellationError()
+            }
+            return object["eventMessage"] as? String ?? String(line)
         }
     }
 }
@@ -456,14 +493,29 @@ private func a935ExpectNoToken(in held: [String]) {
             try? await Task.sleep(for: .milliseconds(5))
         }
     }
+    defer { ticker.cancel() }
     try await tap.start()
     let before = ticks.value
     // A `.debug` line with a `.public` value: the store of the process has no such line; the stream has it.
     let secret = "a945-debug-\(UUID().uuidString)"
     Logger(subsystem: "pitwall", category: "add-machine").debug("leak \(secret, privacy: .public)")
     let log = try await tap.finish()
-    ticker.cancel()
     #expect(log.contains("leak \(secret)"), "a .debug .public line is caught")
     #expect(!tap.readOnMain, "no part of the read ran on the main thread")
     #expect(ticks.value > before, "the main actor answered while the log was read")
+}
+
+// MARK: - Card A945b: a tap that finished costs nothing
+
+@MainActor @Test func a945b_aFinishedTapCallsNothingAndLeavesNoStream() async throws {
+    let tap = try A935LogTap()
+    try await tap.start()
+    _ = try await tap.finish()
+    #expect(!tap.isRunning, "no log stream is left")
+    // The pipe's handler is not called again: before card A945b it was
+    // called with no data without end, about one core for each tap.
+    try await Task.sleep(for: .milliseconds(100))
+    let after = tap.handlerCalls
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(tap.handlerCalls == after, "\(tap.handlerCalls - after) calls after the end")
 }
