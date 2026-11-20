@@ -423,7 +423,7 @@ Each HTTP request of this section: within `MCP_CONNECT_WAIT`, a body of at most 
 1. The app binds a TCP listener on `127.0.0.1` with a port that the system chooses, then sends `begin_mcp_login` with that port.
 2. It reads `state` from the query of `authorize_url`, checks that the URL is `https` (or loopback `http` when the server URL is loopback `http`, as 8.1), and opens it in the default browser. Any other scheme: no open, and the sheet shows "The server gave a login page that Pitwall does not open.".
 3. It answers each request: `GET /callback` with the `state` of the flow: a short page "You can close this tab and go back to Pitwall.", then it closes the listener and sends `finish_mcp_login` with `code`, `state` and `error` of the query. Another `state`: `400` and it keeps waiting. Another path or method: `404`. A request above `OAUTH_CATCHER_REQUEST_MAX_BYTES`: the connection is closed.
-4. It closes by itself after its wait (`OAuthCatcher(wait:)`; the app passes `OAUTH_LOGIN_WAIT`, a test a short one). One catcher at a time.
+4. It closes by itself after its wait (`OAuthCatcher(wait:)`; the app passes `OAUTH_LOGIN_WAIT`, a test a short one). The wait counts from when the flow waits for the redirect (after the login page opens); a catcher whose port is not ready, or that no flow waits on, one wait after its port opens, closes then: its port is never open more than twice the wait. It holds at most 8 connections and 8 early redirects, and closes a connection that has not sent its request in 5 seconds (card A971, 20 Nov). One catcher at a time.
 5. This is a loopback TCP port of the **app**, open only during one login. The rule "no loopback TCP port" (CONTRACTS.md 11.3) is a rule of the engine, and stays.
 
 ## 9. The engine asks before an outside tool and `run_agent` (card E411, lead)
@@ -694,7 +694,7 @@ The host never reaches the Local engine of the device: the app holds both connec
 - The output of a device command goes to the agent, so to the model vendor: the card says "The output goes to the agent." under the command.
 - **One session of an outside server is shared** by the chats of every organization that has it on (W6): a stateful server sees the calls of all of them in one session, and its own login is one login. A server that must not mix organizations is added once for each, under two names.
 - `McpServer.url`, `command` and `env_names` are data of the owner: never in the log of the engine (it names a server by its `name`).
-- The catcher (8.5) is the only listener of part 4 that is not the engine's, on `127.0.0.1` only, for at most `OAUTH_LOGIN_WAIT`.
+- The catcher (8.5) is the only listener of part 4 that is not the engine's, on `127.0.0.1` only, for at most twice `OAUTH_LOGIN_WAIT` (8.5 rule 4).
 - A secret goes into `tracing` never: `Secret` has no `Display`, and its `Debug` hides the value.
 - **Accepted in part 4:** a server added with "On in" one organization is `ON` in an organization made later (6.1); the engine still asks before each call that is not "Always". A stdio server that only `~/.zshrc` puts on the `PATH` is not found (6.2 rule 8).
 
