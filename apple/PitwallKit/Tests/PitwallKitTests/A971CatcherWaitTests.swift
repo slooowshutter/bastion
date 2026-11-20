@@ -96,14 +96,17 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
 }
 
 @Test func a971_aLateTurnBeforeThePageOpensDoesNotUseUpTheWait() async throws {
-    let catcher = OAuthCatcher(wait: 1.0)
+    // Card A971d: lengths with room for the load of the whole target, run in parallel. The page opens 2 s after the
+    // bind (4 s before the wait from the bind ends), the owner logs in 4.5 s after the page (1.5 s before the wait
+    // from the page ends): 6.5 s after the bind, past its wait.
+    let catcher = OAuthCatcher(wait: 6)
     let port = try await catcher.start()
     // The app's turn to open the page comes late, though within the wait.
-    try await Task.sleep(for: .seconds(0.6))
-    // The page opens and the flow waits; the owner logs in 0.6 s later: past the wait from the bind, within the
-    // wait from the page.
+    try await Task.sleep(for: .seconds(2))
+    // The page opens and the flow waits; the owner logs in later: past the wait from the bind, within the wait
+    // from the page.
     let browser = Task {
-        try? await Task.sleep(for: .seconds(0.6))
+        try? await Task.sleep(for: .seconds(4.5))
         return await follow(port, code: "code-1", state: "st-1")
     }
     let redirect = try await catcher.redirect(forState: "st-1")
@@ -113,14 +116,15 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
 }
 
 @Test func a971_theWaitFromThePageEndsWhenNoRedirectComes() async throws {
-    let catcher = OAuthCatcher(wait: 0.5)
+    // Card A971d: the page opens 0.5 s after the bind, well within its wait of 3 s even under load.
+    let catcher = OAuthCatcher(wait: 3)
     let port = try await catcher.start()
-    try await Task.sleep(for: .seconds(0.2))
+    try await Task.sleep(for: .seconds(0.5))
     // Counted from here: no redirect, so it ends after its wait, and the listener is closed.
     let started = ContinuousClock.now
     await #expect(throws: OAuthCatcherError.expired) { try await catcher.redirect(forState: "s") }
     let waited = ContinuousClock.now - started
-    #expect(waited >= .milliseconds(450) && waited < .seconds(5), "\(waited)")
+    #expect(waited >= .milliseconds(2_950) && waited < .seconds(15), "\(waited)")
     #expect(await follow(port, code: "x", state: "s") == nil, "the listener is closed")
     catcher.stop()
 }
@@ -128,14 +132,16 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
 @Test func a971b_aReadyCatcherThatNoRedirectWaitsOnClosesAfterItsWait() async throws {
     // The flow stops before it asks for the redirect (its host never answers `begin_mcp_login`), and nobody stops
     // the catcher: the port closes by itself.
-    let catcher = OAuthCatcher(wait: 0.3)
+    // Card A971d: a wait of 3 s, so that "open while it runs" cannot race the load of the whole target (with
+    // 0.3 s, more than the wait passed between `start` and the check in train 8c's gate).
+    let catcher = OAuthCatcher(wait: 3)
     let port = try await catcher.start()
     let early = try #require(A971Client(port))
     #expect(await early.isClosed(within: 0.1) == false, "open while the wait runs")
-    #expect(await early.isClosed(within: 3), "its connection closed with the catcher")
+    #expect(await early.isClosed(within: 15), "its connection closed with the catcher")
     #expect(await follow(port, code: "x", state: "s") == nil, "closed after the wait")
     let late = try #require(A971Client(port))
-    #expect(await late.isClosed(within: 2), "a new connection is refused")
+    #expect(await late.isClosed(within: 5), "a new connection is refused")
     early.cancel()
     late.cancel()
     await #expect(throws: OAuthCatcherError.expired) { try await catcher.redirect(forState: "s") }
@@ -147,30 +153,31 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
     let started = ContinuousClock.now
     await #expect(throws: OAuthCatcherError.expired) { _ = try await catcher.start() }
     let waited = ContinuousClock.now - started
-    #expect(waited >= .milliseconds(250) && waited < .seconds(5), "\(waited)")
+    #expect(waited >= .milliseconds(250) && waited < .seconds(15), "\(waited)")
     catcher.stop()
 }
 
 @Test func a971b_aSilentConnectionIsClosedAfterTheIdleTimeFromItsOpening() async throws {
     // A connection that sends nothing is closed after the idle time.
-    let catcher = OAuthCatcher(wait: 30, idle: 0.3) { $0.start(queue: $1) }
+    let catcher = OAuthCatcher(wait: 60, idle: 0.3) { $0.start(queue: $1) }
     let port = try await catcher.start()
     let silent = try #require(A971Client(port))
-    #expect(await silent.isClosed(within: 3), "closed for its silence")
+    #expect(await silent.isClosed(within: 15), "closed for its silence")
     silent.cancel()
 
     // Card A971c. Counted from its opening, not from its last byte: one that drips a byte at a time, never ending
-    // its head, is closed all the same.
+    // its head, is closed all the same. Card A971d: the drip lasts 10 s at least (200 bytes, one each 50 ms, longer
+    // under load), so a close before 10 s is a close while it drips, however loaded the run.
     let opened = ContinuousClock.now
     let drip = try #require(A971Client(port, request: "G"))
     let dripping = Task {
-        for byte in "ET /callback?code=c&state=s HTTP/1.1".map(String.init) where !drip.isClosedNow {
+        for byte in ("ET /callback?code=c&state=" + String(repeating: "s", count: 174)).map(String.init) where !drip.isClosedNow {
             try? await Task.sleep(for: .milliseconds(50))
             drip.send(byte)
         }
     }
-    #expect(await drip.isClosed(within: 3), "closed while it drips")
-    #expect(ContinuousClock.now - opened < .seconds(1.5))
+    #expect(await drip.isClosed(within: 9), "closed while it drips")
+    #expect(ContinuousClock.now - opened < .seconds(10))
     #expect(drip.status == nil, "with no answer")
     dripping.cancel()
     drip.cancel()
@@ -184,13 +191,13 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
     // One more silent connection than the places: exactly one of them is closed.
     var silent: [A971Client] = []
     for _ in 0...max { silent.append(try #require(A971Client(port))) }
-    #expect(await a971Until(3) { silent.filter(\.isClosedNow).count >= 1 })
+    #expect(await a971Until(15) { silent.filter(\.isClosedNow).count >= 1 })
     #expect(silent.filter(\.isClosedNow).count == 1, "exactly one of \(max + 1) closed")
     // The browser's redirect gets in though every place is held: the oldest silent one makes room again.
     let waiting = Task { try await catcher.redirect(forState: "st") }
     #expect(await follow(port, code: "c", state: "st") == 200)
     #expect(try await waiting.value.code == "c")
-    #expect(await a971Until(3) { silent.filter(\.isClosedNow).count >= 2 }, "a second silent one made room")
+    #expect(await a971Until(15) { silent.filter(\.isClosedNow).count >= 2 }, "a second silent one made room")
     for connection in silent { connection.cancel() }
     catcher.stop()
 }
@@ -205,11 +212,11 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
     for _ in 0...max {
         early.append(try #require(A971Client(port, request: "GET /callback?code=x&state=other HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")))
     }
-    #expect(await a971Until(3) { early.filter(\.isClosedNow).count >= 1 })
+    #expect(await a971Until(15) { early.filter(\.isClosedNow).count >= 1 })
     #expect(early.filter(\.isClosedNow).count == 1 && early.allSatisfy { $0.status == nil })
     // The state is known: each one that waited is answered (another state: 400); the one closed got nothing.
     let waiting = Task { try await catcher.redirect(forState: "st") }
-    #expect(await a971Until(3) { early.filter { $0.status == 400 }.count == max })
+    #expect(await a971Until(15) { early.filter { $0.status == 400 }.count == max })
     #expect(early.filter { $0.status == nil }.count == 1)
     #expect(await follow(port, code: "c", state: "st") == 200)
     #expect(try await waiting.value.code == "c")
@@ -241,7 +248,7 @@ private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool
     let held = try #require(A971Client(droppedPort))
     #expect(await held.isClosed(within: 0.2) == false, "open while it is kept")
     dropped = nil
-    #expect(await held.isClosed(within: 3), "closed when it is dropped")
+    #expect(await held.isClosed(within: 15), "closed when it is dropped")
     #expect(await follow(droppedPort, code: "c", state: "st") == nil)
     held.cancel()
 }
