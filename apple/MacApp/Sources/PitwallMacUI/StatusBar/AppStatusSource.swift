@@ -3,7 +3,9 @@ import PitwallKit
 
 // Card A933. The status bar on the app's own state: each item of "Calm" for
 // the selected workspace, with the web's words (statusbar/items.tsx), and
-// the web's clicks. What the bar reads is one value (`AppStatusState`), so a
+// the web's clicks; and the items of the catalog that the app knows too
+// (the changes, the terminals, the agents at work, the file's language and
+// line ends, the next reset). What the bar reads is one value (`AppStatusState`), so a
 // test can give it by hand; the app's is read at each render of the app and
 // at each move of the editor's cursor, and the bar changes only when it does.
 
@@ -56,6 +58,17 @@ struct AppStatusState: Equatable {
         var effort: String
     }
 
+    struct Diff: Equatable {
+        var added: UInt64
+        var removed: UInt64
+        var files: Int
+    }
+
+    struct Terminal: Equatable {
+        var id: String
+        var title: String
+    }
+
     struct Usage: Equatable {
         /// The alias of the account ("a"); empty: the organization's first.
         var account: String
@@ -74,9 +87,18 @@ struct AppStatusState: Equatable {
     /// `nil`: no pull request, or one with no check.
     var checks: Checks?
     var ports: [Port] = []
+    /// `nil` until the review read the diff of the workspace.
+    var diff: Diff?
+    /// The terminals of the workspace that did not end.
+    var terminals: [Terminal] = []
     var waiting: [Waiting] = []
+    /// The chats whose turn runs now, in every workspace.
+    var working: [Waiting] = []
     var frontChatID: String?
     var cursor: Cursor?
+    /// The language and the line ends of the file in front: "Swift", "LF".
+    var language: String?
+    var lineEnds: String?
     var model: Model?
     var usage: Usage?
     var unread = 0
@@ -88,6 +110,7 @@ struct AppStatusActions {
     var showDrawer: @MainActor (DrawerKind) -> Void
     var openPort: @MainActor (UInt16) -> Void
     var showChat: @MainActor (_ chatID: String, _ workspaceID: String) -> Void
+    var showTerminal: @MainActor (String) -> Void
     /// The composer's model menu of the chat in front.
     var openModelMenu: @MainActor () -> Void
     var openUsage: @MainActor () -> Void
@@ -98,7 +121,7 @@ struct AppStatusActions {
 
     /// Actions that do nothing, for a bar that only shows.
     static let none = AppStatusActions(
-        showDrawer: { _ in }, openPort: { _ in }, showChat: { _, _ in }, openModelMenu: {}, openUsage: {}, nextUnread: {}, goToLine: {},
+        showDrawer: { _ in }, openPort: { _ in }, showChat: { _, _ in }, showTerminal: { _ in }, openModelMenu: {}, openUsage: {}, nextUnread: {}, goToLine: {},
         openMachines: nil)
 }
 
@@ -106,8 +129,9 @@ struct AppStatusActions {
 @MainActor
 enum AppStatusWords {
     static func items(_ state: AppStatusState, actions: AppStatusActions) -> [StatusBarItem] {
-        [host(state, actions), branch(state, actions), checks(state, actions), servers(state, actions), needsYou(state, actions),
-            cursor(state, actions), model(state, actions), usage(state, actions), notifications(state, actions)]
+        [host(state, actions), branch(state, actions), changes(state, actions), checks(state, actions), servers(state, actions),
+            terminals(state, actions), needsYou(state, actions), working(state, actions), cursor(state, actions), encoding(state),
+            language(state), model(state, actions), usage(state, actions), reset(state), notifications(state, actions)]
             .compactMap { $0 }
     }
 
@@ -153,6 +177,73 @@ enum AppStatusWords {
         default: pushed = "\(state.unpushed) commits not pushed yet"
         }
         return StatusBarItem(.branch, text: branch, tooltip: "On \(branch), \(pushed)", click: { _ in actions.showDrawer(.changes) })
+    }
+
+    static func changes(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
+        guard let diff = state.diff else { return nil }
+        let files = diff.files == 1 ? "1 file" : "\(diff.files) files"
+        return StatusBarItem(
+            .changes, text: "+\(diff.added) \u{2212}\(diff.removed)", tooltip: "\(diff.added) lines added and \(diff.removed) removed, in \(files)",
+            click: { _ in actions.showDrawer(.changes) })
+    }
+
+    static func terminals(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
+        guard let first = state.terminals.first else { return nil }
+        let count = state.terminals.count
+        let text = count == 1 ? "1 terminal" : "\(count) terminals"
+        return StatusBarItem(
+            .terminals, text: text, tooltip: "\(text) in this workspace: \(list(state.terminals.map(\.title)))",
+            click: { _ in actions.showTerminal(first.id) })
+    }
+
+    static func working(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem {
+        let working = state.working
+        let rows =
+            working.isEmpty
+            ? [StatusBarMenu.Row(id: "none", text: "No agent works now")]
+            : working.map { chat in
+                StatusBarMenu.Row(
+                    id: chat.chatID, text: chat.chat, detail: chat.workspace, tone: .busy, selected: chat.chatID == state.frontChatID,
+                    run: { actions.showChat(chat.chatID, chat.workspaceID) })
+            }
+        let menu = StatusBarMenu(title: "At work", rows: rows)
+        guard !working.isEmpty else {
+            return StatusBarItem(.working, text: "0 working", tooltip: "No agent works now", menu: menu)
+        }
+        return StatusBarItem(.working, text: "\(working.count) working", tooltip: "Working: \(list(working.map(\.chat)))", tone: .busy, menu: menu)
+    }
+
+    static func encoding(_ state: AppStatusState) -> StatusBarItem? {
+        guard let ends = state.lineEnds else { return nil }
+        return StatusBarItem(.encoding, text: "UTF-8", tooltip: "UTF-8, lines end with \(ends)")
+    }
+
+    static func language(_ state: AppStatusState) -> StatusBarItem? {
+        guard let language = state.language else { return nil }
+        return StatusBarItem(.language, text: language, tooltip: language)
+    }
+
+    static func reset(_ state: AppStatusState) -> StatusBarItem? {
+        guard let usage = state.usage, usage.resetsAtMs > 0 else { return nil }
+        let time = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000).formatted(date: .omitted, time: .shortened)
+        let account = usage.account.isEmpty ? "this account" : "account \(usage.account)"
+        return StatusBarItem(.reset, text: time, tooltip: "The 5-hour window of \(account) starts again at \(time)")
+    }
+
+    /// The language of a file by its extension, with the web's names.
+    static func language(ofFile name: String) -> String {
+        let languages = [
+            "ts": "TypeScript", "tsx": "TypeScript JSX", "js": "JavaScript", "json": "JSON", "md": "Markdown", "swift": "Swift", "sql": "SQL",
+            "rs": "Rust", "py": "Python", "css": "CSS", "toml": "TOML", "yml": "YAML", "yaml": "YAML",
+        ]
+        return languages[(name as NSString).pathExtension.lowercased()] ?? "Plain text"
+    }
+
+    /// How the lines of a text end: "CRLF", "CR", else "LF".
+    static func lineEnds(of text: NSString) -> String {
+        if text.range(of: "\r\n").location != NSNotFound { return "CRLF" }
+        if text.range(of: "\r").location != NSNotFound { return "CR" }
+        return "LF"
     }
 
     static func checks(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
@@ -294,6 +385,8 @@ final class AppStatusReader {
     /// The last cursor read, with the text view and the place it came from:
     /// a render with the same caret counts no line again.
     private var lastCursor: (view: ObjectIdentifier, location: Int, length: Int, cursor: AppStatusState.Cursor)?
+    /// The line ends of the file in front, with its path and its length.
+    private var lastFile: (path: String, length: Int, ends: String)?
 
     init(app: AppModel, dock: DockAppHost) {
         self.app = app
@@ -331,9 +424,23 @@ final class AppStatusReader {
             state.ports = (app.review.ports(selection.hostID).byWorkspace[workspaceID] ?? []).compactMap { port in
                 UInt16(exactly: port.port).map { AppStatusState.Port(port: $0, command: port.command) }
             }
+            if app.review.key == key, let diff = app.review.diff {
+                state.diff = AppStatusState.Diff(added: diff.added, removed: diff.removed, files: diff.files.count)
+            }
+            state.terminals = app.tabInputs().first { $0.chip.id == selection.hostID }?.state.terminals
+                .filter { terminal in
+                    if case .exited = terminal.state { return false }
+                    return terminal.workspaceID == workspaceID
+                }
+                .map { AppStatusState.Terminal(id: $0.id, title: $0.name.isEmpty ? $0.title : $0.name) } ?? []
         }
         let dots = app.chat.railDots()
         state.waiting = dots.filter { $0.dot == .needsYou }.map { dot in
+            AppStatusState.Waiting(
+                chatID: dot.id, workspaceID: dot.workspaceID, chat: dot.chatTitle.isEmpty ? "New chat" : dot.chatTitle,
+                workspace: dot.workspaceName.isEmpty ? "New workspace" : dot.workspaceName)
+        }
+        state.working = dots.filter { $0.dot == .working }.map { dot in
             AppStatusState.Waiting(
                 chatID: dot.id, workspaceID: dot.workspaceID, chat: dot.chatTitle.isEmpty ? "New chat" : dot.chatTitle,
                 workspace: dot.workspaceName.isEmpty ? "New workspace" : dot.workspaceName)
@@ -348,6 +455,15 @@ final class AppStatusReader {
             state.usage = usage(of: app, in: slot.chat, account: composer.account)
         }
         state.cursor = cursor(of: app)
+        if let file = app.review.fileInFront {
+            let text = file.text as NSString
+            // Read again only for another file, or a text of another length.
+            if lastFile?.path != file.path || lastFile?.length != text.length {
+                lastFile = (file.path, text.length, AppStatusWords.lineEnds(of: text))
+            }
+            state.language = AppStatusWords.language(ofFile: file.path)
+            state.lineEnds = lastFile?.ends
+        }
         return state
     }
 
@@ -421,6 +537,9 @@ final class AppStatusReader {
         let showChat: @MainActor (String, String) -> Void = { [weak self] chatID, workspaceID in
             self?.app?.showChat(chatID, inWorkspace: workspaceID)
         }
+        let showTerminal: @MainActor (String) -> Void = { [weak self] terminalID in
+            self?.dock?.controller.dock.change { $0.add(DockAppHost.terminalPanelID(terminalID)) }
+        }
         let openUsage: @MainActor () -> Void = { [weak self] in
             if SettingsPage.usage.isBuilt {
                 SettingsWindowController.open(page: .usage, style: style)
@@ -433,7 +552,7 @@ final class AppStatusReader {
             openMachines = { SettingsWindowController.open(page: .machines, style: style) }
         }
         return AppStatusActions(
-            showDrawer: showDrawer, openPort: openPort, showChat: showChat, openModelMenu: { [weak self] in self?.openModelMenu() },
+            showDrawer: showDrawer, openPort: openPort, showChat: showChat, showTerminal: showTerminal, openModelMenu: { [weak self] in self?.openModelMenu() },
             openUsage: openUsage, nextUnread: { [weak self] in self?.app?.showNextUnread() },
             goToLine: { [weak self] in self?.dock?.controller.openPalette(":") }, openMachines: openMachines)
     }

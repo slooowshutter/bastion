@@ -33,6 +33,7 @@ private final class A933Clicks {
     var drawers: [DrawerKind] = []
     var ports: [UInt16] = []
     var chats: [String] = []
+    var terminals: [String] = []
     var modelMenus = 0
     var usage = 0
     var nextUnread = 0
@@ -45,8 +46,9 @@ private final class A933Clicks {
         let showDrawer: @MainActor (DrawerKind) -> Void = { self.drawers.append($0) }
         let openPort: @MainActor (UInt16) -> Void = { self.ports.append($0) }
         let showChat: @MainActor (String, String) -> Void = { chat, _ in self.chats.append(chat) }
+        let showTerminal: @MainActor (String) -> Void = { self.terminals.append($0) }
         return AppStatusActions(
-            showDrawer: showDrawer, openPort: openPort, showChat: showChat, openModelMenu: { self.modelMenus += 1 }, openUsage: { self.usage += 1 },
+            showDrawer: showDrawer, openPort: openPort, showChat: showChat, showTerminal: showTerminal, openModelMenu: { self.modelMenus += 1 }, openUsage: { self.usage += 1 },
             nextUnread: { self.nextUnread += 1 }, goToLine: { self.goToLine += 1 }, openMachines: openMachines)
     }
 }
@@ -98,7 +100,8 @@ private func a933Rows(_ bar: StatusBarView) -> [StatusBarMenuRow] {
 @MainActor @Test func a933_onAScriptedStateEachItemSaysWhatTheWebSays() throws {
     var state = a933FixtureState()
     var items = a933Items(state)
-    #expect(AppStatusWords.items(state, actions: .none).map(\.id) == [.host, .branch, .checks, .servers, .needsYou, .cursor, .model, .usage, .notifications])
+    #expect(
+        AppStatusWords.items(state, actions: .none).map(\.id) == [.host, .branch, .checks, .servers, .needsYou, .working, .cursor, .model, .usage, .notifications])
     func check(_ id: StatusBarItem.ID, _ text: String, _ tone: StatusBarItem.Tone, _ tooltip: String) {
         #expect(items[id]?.text == text, "\(id)")
         #expect(items[id]?.tone == tone, "\(id)")
@@ -142,8 +145,28 @@ private func a933Rows(_ bar: StatusBarView) -> [StatusBarMenuRow] {
 
     // Nothing to say: no item, but "No one waits".
     let empty = a933Items(AppStatusState(machines: state.machines, hostID: "home"))
-    #expect(Set(empty.keys) == [.host, .needsYou])
+    #expect(Set(empty.keys) == [.host, .needsYou, .working])
+    #expect(empty[.working]?.text == "0 working" && empty[.working]?.tooltip == "No agent works now")
     #expect(empty[.needsYou]?.text == "No one waits" && empty[.needsYou]?.tone == .plain && empty[.needsYou]?.tooltip == "No agent waits for you")
+
+    // The other items the app knows, off in "Calm".
+    state = a933FixtureState()
+    state.diff = .init(added: 26, removed: 2, files: 3)
+    state.terminals = [.init(id: "t-tests", title: "tests"), .init(id: "t-zsh", title: "zsh")]
+    state.working = [.init(chatID: "chat-ide", workspaceID: "ws-ide", chat: "Writing variants", workspace: "Conductor IDE rebuild")]
+    state.language = AppStatusWords.language(ofFile: "web/lib/scoring/score-fight.ts")
+    state.lineEnds = AppStatusWords.lineEnds(of: "a\nb\n")
+    state.usage?.resetsAtMs = 1_794_493_380_000
+    items = a933Items(state)
+    check(.changes, "+26 \u{2212}2", .plain, "26 lines added and 2 removed, in 3 files")
+    check(.terminals, "2 terminals", .plain, "2 terminals in this workspace: tests and zsh")
+    check(.working, "1 working", .busy, "Working: Writing variants")
+    check(.language, "TypeScript", .plain, "TypeScript")
+    check(.encoding, "UTF-8", .plain, "UTF-8, lines end with LF")
+    #expect(items[.reset]?.tooltip.hasPrefix("The 5-hour window of account a starts again at ") == true)
+    #expect(items[.usage]?.tooltip.hasPrefix("Account a: 21% of the 5-hour window, 38% of the week. Resets at ") == true)
+    #expect(AppStatusWords.language(ofFile: "a/Package.swift") == "Swift" && AppStatusWords.language(ofFile: "notes") == "Plain text")
+    #expect(AppStatusWords.lineEnds(of: "a\r\nb") == "CRLF" && AppStatusWords.lineEnds(of: "a\rb") == "CR")
 
     // The line and the column of a caret, with every kind of line end.
     let text = "one\ntwo\r\nthree\rfour" as NSString
@@ -200,20 +223,30 @@ private func a933Rows(_ bar: StatusBarView) -> [StatusBarMenuRow] {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let clicks = A933Clicks()
-    let source = AppStatusSource(settings: suite.settings, actions: clicks.actions()) { a933FixtureState() }
+    var state = a933FixtureState()
+    state.diff = .init(added: 26, removed: 2, files: 3)
+    state.terminals = [.init(id: "t-tests", title: "tests")]
+    let source = AppStatusSource(settings: suite.settings, actions: clicks.actions()) { state }
     scene.controller.statusBar = source
     scene.root.layoutSubtreeIfNeeded()
     let bar = try #require(scene.controller.root.statusBar)
     func view(_ id: StatusBarItem.ID) throws -> StatusBarItemView { try #require(bar.shown.first { $0.item.id == id }) }
 
-    // A tab in front, a model menu, the usage, the next unread, a line to go to.
+    // A tab in front, a model menu, the usage, the next unread, a line to go to; a terminal, with every item on.
+    suite.settings.apply(StatusBarCatalog.presets[4])
+    scene.root.layoutSubtreeIfNeeded()
     #expect(try view(.branch).accessibilityPerformPress())
     #expect(try view(.checks).accessibilityPerformPress())
     #expect(try view(.model).accessibilityPerformPress())
     #expect(try view(.usage).accessibilityPerformPress())
     #expect(try view(.notifications).accessibilityPerformPress())
     #expect(try view(.cursor).accessibilityPerformPress())
-    #expect(clicks.drawers == [.changes, .checks] && clicks.modelMenus == 1 && clicks.usage == 1 && clicks.nextUnread == 1 && clicks.goToLine == 1)
+    #expect(try view(.changes).accessibilityPerformPress())
+    #expect(try view(.terminals).accessibilityPerformPress())
+    #expect(clicks.drawers == [.changes, .checks, .changes] && clicks.modelMenus == 1 && clicks.usage == 1 && clicks.nextUnread == 1 && clicks.goToLine == 1)
+    #expect(clicks.terminals == ["t-tests"])
+    // The items the bar draws with every item on: the state has no update, no stage, no retry.
+    #expect(bar.shown.map(\.item.id) == [.host, .branch, .changes, .checks, .servers, .terminals, .needsYou, .working, .cursor, .model, .usage, .notifications])
     #expect(bar.shownMenu == nil)
 
     // The machine lists every Mac with its state; the one of the workspace has the check.
@@ -362,7 +395,7 @@ private func a933Rows(_ bar: StatusBarView) -> [StatusBarMenuRow] {
     #expect(settings.preset?.id == "calm" && bar.shown.contains { $0.item.id == .model })
     // A set from the page.
     settings.apply(StatusBarCatalog.presets[1])
-    #expect(bar.shown.map(\.item.id) == [.host, .servers, .needsYou, .model, .usage, .notifications])
+    #expect(bar.shown.map(\.item.id) == [.host, .servers, .needsYou, .working, .model, .usage, .notifications])
     // Kept in the defaults with the web's keys, the defaults left out.
     #expect(settings.defaults.object(forKey: "statusBar.item.branch") as? Bool == false)
     #expect(settings.defaults.object(forKey: "statusBar.item.host") == nil)
