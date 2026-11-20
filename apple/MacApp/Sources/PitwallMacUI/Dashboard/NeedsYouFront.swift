@@ -109,6 +109,8 @@ extension EnvironmentValues {
 /// Card A959d. A scroll view of the page whose content is the space a card's place is read in, and which tells its
 /// content where it is in the window.
 struct NeedsYouScroll<Content: View>: View {
+    /// Card A959e. Its frame in the window changed (not at its first drawing): the page moved as a whole.
+    var onMove: () -> Void = {}
     @ViewBuilder let content: Content
     @State private var origin: CGPoint = .zero
 
@@ -120,10 +122,13 @@ struct NeedsYouScroll<Content: View>: View {
         }
         .background(
             GeometryReader { proxy in
-                let at = proxy.frame(in: .global).origin
+                let frame = proxy.frame(in: .global)
                 Color.clear
-                    .onAppear { origin = at }
-                    .onChange(of: at) { _, at in origin = at }
+                    .onAppear { origin = frame.origin }
+                    .onChange(of: frame) { _, frame in
+                        origin = frame.origin
+                        onMove()
+                    }
             })
     }
 }

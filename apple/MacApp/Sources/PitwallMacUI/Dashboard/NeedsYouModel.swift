@@ -93,6 +93,9 @@ final class NeedsYouModel {
     /// Where each card's buttons are in the scrolled content (their top left): a card that moves waits its delay
     /// again; the owner's own scroll moves nothing.
     var places: [String: CGPoint] = [:]
+    /// Card A959e. The window is not visible (occluded, minimized, the app hidden): its cards count as off the screen,
+    /// and take no click; visible again, each waits its delay anew.
+    var windowHidden = false
     /// The tag of the next send.
     var nextTag = 0
     /// The answers sent from here, by host, chat and request.
@@ -174,7 +177,7 @@ extension DashboardModel {
     /// True once the card `key` has been in front for the delay, showing `card` (the one drawn now, when nil), and
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
-        guard let shown = needsYou.shown[key], card == nil || card == shown.card else { return false }
+        guard !needsYou.windowHidden, let shown = needsYou.shown[key], card == nil || card == shown.card else { return false }
         if needsYouAnswer(key).sending { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
         return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
@@ -216,6 +219,24 @@ extension DashboardModel {
         scheduleNeedsYouRedraw(after: NeedsYouModel.armDelay)
         // The buttons look off at once: the page draws again on the next turn (this comes from a view's update).
         Task { [weak self] in self?.objectWillChange.send() }
+    }
+
+    /// Card A959e. The page moved on the screen as a whole (the window moved or was resized, the scroll view's frame
+    /// in the window changed, a group was maximized or restored): each card in front waits its delay again, so a
+    /// click aimed at what was under the pointer answers nothing.
+    func restartNeedsYouDelays() {
+        for (key, shown) in needsYou.shown { restartNeedsYouDelay(key, card: shown.card, token: shown.token) }
+    }
+
+    /// Card A959e. The window became visible or not: not visible, its cards take no click; visible again, each waits
+    /// its delay anew.
+    func noteNeedsYouWindow(visible: Bool) {
+        let hidden = !visible
+        if needsYou.windowHidden != hidden {
+            needsYou.windowHidden = hidden
+            objectWillChange.send()
+        }
+        if visible { restartNeedsYouDelays() }
     }
 
     /// The card `key` drawn with `token` left the front: drawn again, it waits its delay again. A card drawn since

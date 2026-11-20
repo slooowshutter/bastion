@@ -49,6 +49,7 @@ final class DashboardController {
     /// and the "+" of each group offers the tab.
     func join(_ owner: DockWindowController) {
         self.owner = owner
+        watchWindow(owner.window)
         model.read = { [weak owner, reader] in Self.read(work: owner?.work, chat: owner?.chat, reader: reader) }
         model.openChat = { [weak owner] agent in Self.openChat(agent, in: owner) }
         model.needsYou.send = { [weak owner] item, action, done in Self.send(action, for: item, chat: owner?.chat, done: done) }
@@ -56,6 +57,34 @@ final class DashboardController {
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
             if panel == Self.panelID { self?.refresh() }
+        }
+    }
+
+    /// Card A959e. The window's moves, sizes and visibility: a page that moves on the screen as a whole, or a window
+    /// not visible, gives each card of "Needs you" its delay anew.
+    private var windowWatches: [NSObjectProtocol] = []
+
+    private func watchWindow(_ window: NSWindow?) {
+        guard let window else { return }
+        let center = NotificationCenter.default
+        let moves: [Notification.Name] = [NSWindow.didMoveNotification, NSWindow.didResizeNotification]
+        for name in moves {
+            windowWatches.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.model.restartNeedsYouDelays() }
+            })
+        }
+        windowWatches.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self, weak window] _ in
+            MainActor.assumeIsolated { self?.model.noteNeedsYouWindow(visible: window?.occlusionState.contains(.visible) ?? false) }
+        })
+        for (name, visible) in [(NSWindow.didMiniaturizeNotification, false), (NSWindow.didDeminiaturizeNotification, true)] {
+            windowWatches.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.model.noteNeedsYouWindow(visible: visible) }
+            })
+        }
+        for (name, visible) in [(NSApplication.didHideNotification, false), (NSApplication.didUnhideNotification, true)] {
+            windowWatches.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.model.noteNeedsYouWindow(visible: visible) }
+            })
         }
     }
 
