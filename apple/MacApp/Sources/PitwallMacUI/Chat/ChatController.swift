@@ -45,6 +45,9 @@ public final class ChatController {
     /// `hostID`: where a workspace moves or moved (`moved_to_host_id`).
     /// `nil`: no record has it.
     var nameOfHostID: @MainActor (_ hostID: String) -> String? = { _ in nil }
+    /// Card A951. The values of the Settings' Chat page that a new chat
+    /// starts with ("Model", "Effort"). A test gives a store of its own.
+    var chatSettings: ChatSettings = .shared
 
     /// True while the owner looks at the window. A test sets its own.
     public var windowIsKey: @MainActor () -> Bool = { false }
@@ -797,7 +800,10 @@ public final class ChatController {
             return nil
         }
         let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent)
-        let create = enqueue(on: connection, ofHost: hostID) { try await $0.createChat(workspaceID: workspaceID, agent: agentID) }
+        let (model, effort) = newChatChoices(agent: agentID, onHost: hostID)
+        let create = enqueue(on: connection, ofHost: hostID) {
+            try await $0.createChat(workspaceID: workspaceID, model: model, effort: effort, agent: agentID)
+        }
         do {
             let chat = try await create.value
             // The agent of the menu is the one that "+" takes from now on.
@@ -811,6 +817,39 @@ public final class ChatController {
             fail("No chat was made", error)
             return nil
         }
+    }
+
+    /// Card A951. The model and the effort of the Chat page for a new chat
+    /// of `agentID` on `hostID`, each only when the agent's list holds it as
+    /// the composer's menus know it: Claude Code's own (`AgentModels`), or
+    /// the list that this host gave for a chat of that agent. Else empty:
+    /// nothing is sent, and the agent starts with its default, as before.
+    func newChatChoices(agent agentID: String, onHost hostID: String) -> (model: String, effort: String) {
+        let model = chatSettings.newChatModel
+        let effort = chatSettings.newChatEffort
+        guard !model.isEmpty || !effort.isEmpty else { return ("", "") }
+        let models: [String]
+        let efforts: [String]
+        if agentEntry(agentID, onHost: hostID).kind == .claude {
+            models = AgentModels.models.map(\.id)
+            efforts = AgentModels.efforts.map(\.id)
+        } else if let list = knownModelList(of: agentID, onHost: hostID) {
+            models = list.models.map(\.id)
+            efforts = list.efforts
+        } else {
+            return ("", "")
+        }
+        return (models.contains(model) ? model : "", efforts.contains(effort) ? effort : "")
+    }
+
+    /// The list of models that a host gave for a chat of an agent, as the
+    /// composer's model menu shows it. `nil`: none came yet.
+    private func knownModelList(of agentID: String, onHost hostID: String) -> PWModelList? {
+        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        for chat in chats where chat.agent == agentID {
+            if case .loaded(let list)? = part5.modelLists[chat.chatID]?.state { return list }
+        }
+        return nil
     }
 
     /// The new title of a chat, from the field of design 15's header or of

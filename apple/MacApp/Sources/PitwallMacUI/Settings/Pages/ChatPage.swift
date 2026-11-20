@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import OSLog
+import PitwallKit
 import SwiftUI
 
 // Card A939. The Chat page of the Settings window: the web's rows of the
@@ -10,12 +11,13 @@ import SwiftUI
 // the thought line, the tool groups open or closed, and the times
 // (`ChatListView`).
 //
+// Card A951: "Model" and "Effort", the model and the effort that a new chat
+// starts with (`ChatController.newChat` passes them to `create_chat`), with
+// the choices of the composer's menus and "The agent's default" first.
+//
 // Left out, as the card says for a setting whose behavior the app does not
-// have and this card cannot add in its files: "Model" and "Effort" (a new
-// chat is made by `ChatController.newChat`, the file of card A935, which
-// passes no model and no effort to `create_chat`), and "Credit the agent in
-// commits" (neither the app nor the engine adds or removes that line: Claude
-// Code itself does).
+// have: "Credit the agent in commits" (neither the app nor the engine adds or
+// removes that line: Claude Code itself does).
 
 extension SettingsPage {
     static let chat = chatPage(settings: nil)
@@ -42,6 +44,8 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
         case segmented
         /// On or off (the web's `Switch`): the value is "true" or "false".
         case toggle
+        /// One of many in a menu (the web's `Select`, `MenuField`).
+        case menu
     }
 
     /// The web's id, as `chat.times`.
@@ -68,10 +72,25 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
     /// True for a value the row can hold.
     func takes(_ value: String) -> Bool {
         switch control {
-        case .segmented: return choices.contains { $0.value == value }
+        case .segmented, .menu: return choices.contains { $0.value == value }
         case .toggle: return value == "true" || value == "false"
         }
     }
+
+    /// Card A951. The first choice of "Model" and "Effort": nothing is sent, the agent uses its own.
+    static let agentsDefault = ThemeChoice(value: "", label: "The agent's default")
+
+    /// Card A951. The model of a new chat: the choices of the composer's model menu for Claude Code
+    /// (`AgentModels.models`, its "Default" being the first choice here).
+    static let model = ChatSetting(
+        id: "chat.model", group: "New messages", label: "Model", keywords: "claude opus sonnet fable haiku opencode", control: .menu,
+        choices: [agentsDefault] + AgentModels.models.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) },
+        initial: "")
+    /// Card A951. The effort of a new chat: the choices of the composer's effort menu (`AgentModels.efforts`).
+    static let effort = ChatSetting(
+        id: "chat.effort", group: "New messages", label: "Effort", description: "More effort thinks longer before it acts.",
+        keywords: "thinking reasoning", control: .menu,
+        choices: [agentsDefault] + AgentModels.efforts.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name) }, initial: "")
 
     static let send = ChatSetting(
         id: "chat.send", group: "New messages", label: "Send with", keywords: "enter return keyboard", control: .segmented,
@@ -86,7 +105,7 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
     static let times = ChatSetting(id: "chat.times", group: "What a chat shows", label: "Times and durations", control: .toggle, initial: "true")
 
     /// Every row, in the web's order.
-    static let all = [send, thinking, toolsOpen, times]
+    static let all = [model, effort, send, thinking, toolsOpen, times]
 }
 
 private let chatSettingsLogger = Logger(subsystem: "pitwall", category: "settings.chat")
@@ -119,7 +138,7 @@ final class ChatSettings: ObservableObject {
         let value: String? =
             switch setting.control {
             case .toggle: (object as? Bool).map { $0 ? "true" : "false" }
-            case .segmented: (object as? String).flatMap { setting.takes($0) ? $0 : nil }
+            case .segmented, .menu: (object as? String).flatMap { setting.takes($0) ? $0 : nil }
             }
         if value == nil {
             chatSettingsLogger.error("\(setting.key, privacy: .public) holds \(String(describing: object), privacy: .public): the initial value is used")
@@ -141,11 +160,16 @@ final class ChatSettings: ObservableObject {
         values[setting.id] = value
         switch setting.control {
         case .toggle: defaults.set(value == "true", forKey: setting.key)
-        case .segmented: defaults.set(value, forKey: setting.key)
+        case .segmented, .menu: defaults.set(value, forKey: setting.key)
         }
         NotificationCenter.default.post(name: Self.didChange, object: self)
         return true
     }
+
+    /// Card A951. The model a new chat starts with; empty: the agent's default.
+    var newChatModel: String { value(of: .model) }
+    /// Card A951. The effort a new chat starts with; empty: the agent's default.
+    var newChatEffort: String { value(of: .effort) }
 
     /// ⌘ Return sends a message, and Return adds a line.
     var sendsWithCommand: Bool { value(of: .send) == "cmd" }
@@ -249,6 +273,8 @@ private struct ChatRowView: View {
             SegmentedControl(choices: row.choices, value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
         case .toggle:
             SettingsSwitch(on: value == "true", label: row.label) { settings.set(row, to: $0 ? "true" : "false") }
+        case .menu:
+            MenuField(choices: row.choices, value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
         }
     }
 }
