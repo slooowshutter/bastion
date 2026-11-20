@@ -169,7 +169,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 **Every device, the phone too (note 48).** The list has every device signed in to Pitwall, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
 
 A macOS guest for computer use, or a remote sandbox, is a later idea (3.6). It is not a device row yet. Idea only, not started.
-A Linux computer is a later idea (3.6): the persistent VM that Grok Bot keeps. Idea only, not started.
+A Linux computer is a later idea (3.7): the persistent VM that Grok Bot keeps. Idea only, not started.
 A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 40). The devices page stays the list of Macs and phones. Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
@@ -309,7 +309,7 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 
 **What Pitwall does today, so this is not confused with it.** The builders run in `sandbox-exec` (note 22): kernel rules, no VM, almost no cost. Note 42 records that Pitwall runs no VM, and that the 14-inch runs hot from the builds. A full macOS guest is a different thing. Its cost is not known.
 
-**The Grok Bot VM.** A separate idea, written on the branch of PR #19 and not in this file, is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
+**The Grok Bot VM.** A separate idea (3.7) is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
 
 **PLAN.md section 6.** A vendor login is not copied into the guest, and it is not reused there. A login the guest needs is one the owner makes himself, on that guest, as in 3.3.
 
@@ -319,10 +319,11 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 2. What is the "remote Sandbox" the 13 Nov post names, where does it run, and what does it cost? The posts do not say.
 3. In Pitwall, is the guest a machine or a session? A machine is a row on the devices page (3.1), with the engine on it, like any Mac. A session is a sandbox the 14-inch starts, which the other devices only stream and resume. Not decided.
 4. The cost on the 14-inch: CPU, memory and disk of a full macOS guest, on a machine that already runs hot (note 42). Not known.
-5. How this relates to the Grok Bot VM-as-machine idea (PR #19, not merged here) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
+5. How this relates to the Grok Bot VM (3.7) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
 6. The security boundary. The 31 Oct post says the agent only sees the inside of the guest, and the person keeps working on the host. What can still cross (a shared folder, the clipboard, the host Keychain, the network, Screen Sharing of the guest) is not in the posts. A vendor login is not copied in (PLAN.md section 6, and 3.3).
 7. How the 16-inch and the phone stream the guest and resume it after the 14-inch sleeps. Not designed. The phone cannot wake a sleeping Mac (3.5).
-### 3.6 Grok Bot's VM as one more machine (14 Nov)
+
+### 3.7 Grok Bot's VM as one more machine (14 Nov)
 
 Asked by the owner on 14 Nov. Idea only, no build. Not started.
 
@@ -506,6 +507,8 @@ The owner did not answer, so the defaults stand:
 Asked by the owner on 11 Nov, note 31. Idea only, no build. Written in full so the owner can think about it later.
 
 **The idea.** You talk to Chief out loud, on the Mac, the phone or AirPods, and it talks back. Chief keeps being the one agent that knows everything (5.2). And you can have several conversations with Chief at the same time, for example one about FitFight and one about Pitwall.
+
+A general chat with Chief on the user dashboard is a later idea (section 42). Idea only, not started.
 
 #### 5.8.1 What others do (checked on 11 Nov, mostly blogs, not vendor docs)
 
@@ -1564,7 +1567,7 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 13. The three habits you asked for (15.2) and the five suggestions (15.3): which ones, and in what order? Proposed: the three of 15.2 first, errors before database and security.
 14. The notes of 13 Nov (15.10, 15.11, 15.12) are not proposals in this list. They stay idea only, not started, until you say otherwise.
 15. Whether an hourly or daily check of logs and the database, set by an agent after a release (34.3, 15 Nov), is a habit or a separate clock. Idea only, not started. This does not change point 2: the check still runs on the home Mac, not in a vendor's cloud.
-15. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.6) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
+16. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.7) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
 
 ### 15.10 A clock on one workspace (13 Nov)
 
@@ -2499,6 +2502,8 @@ Asked by the owner on 12 Nov (note 55), in the owner's words:
 > I'd also said to do the todo.md that we need to have a breakdown at the end of the request of every tool and what type of tool it was. You can do a value count. For example, if you can see if it sends message thought a lot write code edit files, you know, whatever. think a bit more about the idea barainstomr with me about that after writing it down
 
 **What it is.** At the end of each turn, one short line under the answer counts what the agent did, by kind: "Read 12 files · Searched 6 · Edited 4 files +120 −31 · Ran 5 commands · Thought 5 times · 3 messages · 4 min 10 s". A click opens a table with one row for each kind, and each row opens the calls of that kind. The same counts exist for the whole chat and, in the usage dashboard, for any day, agent or project.
+
+Cost, tokens and a list of conversations on the user dashboard, filtered across branches and workspaces, is a later idea (section 41). Idea only, not started.
 
 **The data is already there.** The decoder gives every tool call a kind: `tool_kind` in CONTRACTS-3.md, with the values `READ`, `EDIT`, `SEARCH`, `EXECUTE`, `FETCH`, `AGENT`, `QUESTION`, `PLAN_EXIT`, `MCP` and `OTHER`. The usage ledger keeps one `tool_call` row for each call, with its tool, its source, its time and its status (ARCHITECTURE.md section 21). The text blocks and the reasoning blocks are items of the turn too. So the line is a count over the items of one turn: no new event and no new table. Only the split of shell commands (25.3) is new code.
 
@@ -3570,9 +3575,10 @@ Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, n
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
-- Ideas added 15 Nov, all idea only and not started: 3.6, 34, 35 and 36. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34. Section 35 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 36.
-- Ideas added 14 Nov, all idea only and not started: 3.6 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 15, points at 3.6. It is not a new section.
+- Ideas added 15 Nov, all idea only and not started: 3.6, 34, 35 and 36. They are not in PLAN.md. Pointers only, not new sections: 3.1 points at 3.6 and at 3.7. Sections 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34. Section 35 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 36.
+- Ideas added 14 Nov, all idea only and not started: 3.7 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 16, points at 3.7. It is not a new section. On 20 Nov the Grok Bot VM subsection moved from 3.6 to 3.7, because the 15 Nov guest idea was also numbered 3.6. The second item 15 in 15.9 moved to 16 for the same reason.
 - Ideas added 17 Nov, all idea only and not started, in the three sections below: 38, 39 and 40. They are not in PLAN.md. Section 38 is Franprix images on a grocery suggestion. Section 39 is feedback as a tool of the agent. Section 40 is one user dashboard, on the Mac and the iPhone, for that feedback and those suggestions. 40 points at 3, 5, 30 and 36. One sentence in 3.1, in section 5, in section 30, in 32 and in 36.4 points at them.
+- Ideas added 20 Nov, all idea only and not started: 41 and 42. They are not in PLAN.md. Section 41 is usage and conversations on the dashboard of section 40. Section 42 is a general chat with Chief on that dashboard. 41 points at 25 and at part 6. 42 points at 5 and at 5.8. One sentence in section 25 points at 41. One sentence in 5.8 points at 42. Section 40 points at both.
 
 ## 38. Franprix images on grocery suggestions (17 Nov)
 
@@ -3634,6 +3640,8 @@ The owner wants sections 38 and 39 in one place, in the Pitwall app, on the Mac 
 
 **Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 36) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 36.4 points here.
 
+**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 41. A general chat with Chief on this dashboard is section 42. Both are idea only, not started. What the page shows first stays open (40.1).
+
 ### 40.1 Open questions
 
 None of these is decided.
@@ -3645,4 +3653,53 @@ None of these is decided.
 ### 40.2 Status
 
 Idea only. Not started. Not in PLAN.md. No screen on the Mac, and none on the iPhone.
+
+## 41. Usage and conversations on the user dashboard (20 Nov)
+
+Asked by the owner on 20 Nov (note 70). Idea only, no build. Not started. Not in PLAN.md.
+
+This extends the user dashboard of section 40. The per-turn tool count of section 25 stays what it is. The usage dashboard of part 6 (notes 10 and 11) stays what it is. Whether section 41 is the same screen as either of those is open below.
+
+**What he asked.** On the dashboard the owner sees his consumption. He can filter across all branches and all workspaces. The filter shows the cost in dev, in money, the number of tokens, and the number of conversations.
+
+Each conversation is an accordion row. The row opens onto the list of messages of that conversation. From the row he can jump straight to the conversation.
+
+Archived conversations are in the list. Each one is marked archived, and each one has an Unarchive action.
+
+### 41.1 Open questions
+
+None of these is decided.
+
+1. Whether this block is the usage dashboard of part 6, the counts of section 25, a part of the dashboard of section 40, or some of those together.
+2. What "all branches and workspaces" includes: one organization or both, which dates, and whether a workspace that is itself archived is in the filter.
+3. Cost in money when the agent reports no dollar amount. Note 10 left this open (decision 17: tokens only, or a price table). This section does not choose.
+4. What "jump straight to the conversation" opens, and on which device.
+5. What Unarchive changes: the conversation, the workspace, or both, and where an archived conversation is kept.
+
+### 41.2 Status
+
+Idea only. Not started. Not in PLAN.md. No filter, no conversation row, and no unarchive.
+
+## 42. A general chat with Chief on the dashboard (20 Nov)
+
+Asked by the owner on 20 Nov (note 71). Idea only, no build. Not started. Not in PLAN.md.
+
+Section 41 is consumption on the dashboard. This section is a chat on that same dashboard (section 40).
+
+**What he asked.** A general chat, on the dashboard, where the owner talks to Chief and tells Chief things. Chief is the main agent of section 5, the coordinator.
+
+Voice for Chief, and several conversations with Chief at once, are a separate idea (5.8). This section does not choose whether the dashboard chat is one of those threads.
+
+### 42.1 Open questions
+
+None of these is decided.
+
+1. Mapping workspaces to elements mentioned in the conversation. The owner suggested that a workspace named in the chat could be linked or attached. Not decided. When a mention counts as a workspace, and what "link" and "attach" each do, are not said.
+2. Whether this general chat is one of the Chief threads of 5.8, or a chat that exists on the dashboard beside those threads.
+3. Where what the owner tells Chief in this chat is kept, besides the chat itself. The memory of section 32 is one place it might go. Not chosen.
+
+### 42.2 Status
+
+Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link from a message to a workspace.
+
 
