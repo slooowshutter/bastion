@@ -4,8 +4,8 @@ import SwiftUI
 
 // Card A906. The Settings window of Graphite Dock (v11), as the web's
 // (v11-palette.tsx, `SettingsDialog`): the header, the search and the
-// sections down the side, the page on the right. Only the Theme section is
-// built: the others come with their features.
+// sections down the side, the page on the right. Card A931: the sections are
+// the built pages of `SettingsPage`, each drawn by its own file in `Pages/`.
 
 /// The content of the Settings window, in the theme in front.
 struct SettingsView: View {
@@ -21,10 +21,10 @@ struct SettingsView: View {
             HStack(spacing: 0) {
                 SettingsSide(model: model)
                 Group {
-                    if let found = model.found {
-                        ScrollView { SettingsResults(model: model, found: found).page() }
+                    if let results = model.results {
+                        ScrollView { SettingsResults(model: model, results: results).page() }
                     } else {
-                        ThemePage(model: model)
+                        model.current.view(model)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -107,23 +107,19 @@ private struct SettingsSide: View {
             .innerRing(searching ? Color(SettingsMetrics.white, alpha: SettingsMetrics.searchFocusAlpha) : .clear, radius: SettingsMetrics.searchRadius)
             .padding(.bottom, SettingsMetrics.searchBottom)
 
-            // The one section built so far. It is the page in front unless a search shows its results.
-            let on = model.found == nil
-            Button {
-                model.query = ""
-            } label: {
-                HStack(spacing: SettingsMetrics.sectionSpacing) {
-                    SettingsGlyph.swatchBook.view(size: SettingsMetrics.sectionGlyph, color: Color(on ? tokens.text : tokens.soft))
-                    Text("Theme").font(tokens.ui(SettingsMetrics.sectionFont)).foregroundStyle(Color(tokens.text))
-                    Spacer(minLength: 0)
+            // The built pages, a line between two groups. The page in front is lit unless a search shows its results.
+            let front = model.query.isEmpty ? model.current.id : nil
+            ForEach(Array(model.sidebar.enumerated()), id: \.offset) { index, group in
+                if index > 0 {
+                    Rectangle().fill(tokens.lineShade)
+                        .frame(height: SettingsMetrics.line)
+                        .padding(.horizontal, SettingsMetrics.groupLineInset)
+                        .padding(.vertical, SettingsMetrics.groupLineSpacing)
                 }
-                .padding(.horizontal, SettingsMetrics.sectionPadding)
-                .frame(height: SettingsMetrics.sectionHeight)
-                .background(RoundedRectangle(cornerRadius: SettingsMetrics.sectionRadius).fill(on ? tokens.pressShade : .clear))
-                .contentShape(Rectangle())
+                ForEach(group) { page in
+                    SectionButton(model: model, page: page, on: page.id == front)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(on ? .isSelected : [])
 
             Spacer(minLength: 0)
 
@@ -154,90 +150,61 @@ private struct SettingsSide: View {
     }
 }
 
-/// The Theme page: the header and the window in small stay at the top while the rows scroll under them.
-private struct ThemePage: View {
+/// A section of the side: its glyph and its name. A click shows its page.
+private struct SectionButton: View {
     @ObservedObject var model: SettingsModel
+    let page: SettingsPage
+    let on: Bool
 
     var body: some View {
         let tokens = model.tokens
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: SettingsMetrics.titleSpacing) {
-                    Text("Theme").font(tokens.ui(SettingsMetrics.pageTitleFont, .medium)).foregroundStyle(Color(tokens.text))
-                    Text(model.headerNote).font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
-                    Spacer(minLength: 0)
-                    ResetButton(model: model)
-                }
-                .frame(height: SettingsMetrics.titleRow)
-                .padding(.bottom, SettingsMetrics.titleBottom)
-                ThemePreview(tokens: tokens)
-            }
-            .padding(.top, SettingsMetrics.pageTop)
-            .padding(.bottom, SettingsMetrics.previewBottom)
-            .page()
-            .zIndex(1)
-            ScrollView {
-                SettingsRows(model: model, rows: model.rows, headings: true)
-                    .padding(.bottom, SettingsMetrics.pageBottom)
-                    .page()
-            }
-        }
-    }
-}
-
-/// "Reset to defaults": the theme in front as it was made. Off while it has no change.
-private struct ResetButton: View {
-    @ObservedObject var model: SettingsModel
-
-    var body: some View {
-        let tokens = model.tokens
-        let on = model.isChanged
         Button {
-            model.resetTheme()
+            model.page = page.id
+            model.query = ""
         } label: {
-            HStack(spacing: SettingsMetrics.buttonSpacing) {
-                SettingsGlyph.rotateCcw.view(size: SettingsMetrics.resetGlyph, color: Color(tokens.soft))
-                Text("Reset to defaults").font(tokens.ui(SettingsMetrics.buttonFont)).foregroundStyle(Color(tokens.text))
+            HStack(spacing: SettingsMetrics.sectionSpacing) {
+                page.glyph.view(size: SettingsMetrics.sectionGlyph, color: Color(on ? tokens.text : tokens.soft))
+                Text(page.label).font(tokens.ui(SettingsMetrics.sectionFont)).foregroundStyle(Color(tokens.text))
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, SettingsMetrics.buttonPadding)
-            .frame(height: SettingsMetrics.buttonHeight)
-            .background(RoundedRectangle(cornerRadius: SettingsMetrics.buttonRadius).fill(tokens.tintShade))
-            .innerRing(tokens.lineShade, radius: SettingsMetrics.buttonRadius)
+            .padding(.horizontal, SettingsMetrics.sectionPadding)
+            .frame(height: SettingsMetrics.sectionHeight)
+            .background(RoundedRectangle(cornerRadius: SettingsMetrics.sectionRadius).fill(on ? tokens.pressShade : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!on)
-        .opacity(on ? 1 : SettingsMetrics.offAlpha)
-        .help(on ? "\(model.theme.name) as it was made" : "Nothing is changed on this page")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
-/// The results of a search: how many rows hold the words, then those rows under their section.
+/// The results of a search: how many rows hold the words, then those rows under their page, each page's
+/// rows drawn as its page draws them.
 private struct SettingsResults: View {
     @ObservedObject var model: SettingsModel
-    let found: [ThemeRow]
+    let results: [(page: SettingsPage, rows: [SettingsPage.Row])]
 
     var body: some View {
         let tokens = model.tokens
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: SettingsMetrics.titleSpacing) {
-                Text("Results").foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.pageTitleFont, .medium)
-                Text(model.resultsNote).foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.noteFont)
-            }
-            .padding(.bottom, SettingsMetrics.titleBottom)
-            if found.isEmpty {
+            SettingsTitle(title: "Results", note: model.resultsNote, tokens: tokens)
+            if results.isEmpty {
                 Text(SettingsModel.emptyHint)
                     .foregroundStyle(Color(tokens.soft))
                     .text(tokens, SettingsMetrics.emptyFont)
                     .padding(.top, SettingsMetrics.emptyTop)
             } else {
-                SettingsHeading(title: "Theme", tokens: tokens, first: true) {
-                    Button("Open Theme") { model.query = "" }
+                ForEach(Array(results.enumerated()), id: \.element.page.id) { index, found in
+                    SettingsHeading(title: found.page.label, tokens: tokens, first: index == 0) {
+                        Button("Open \(found.page.label)") {
+                            model.page = found.page.id
+                            model.query = ""
+                        }
                         .buttonStyle(.plain)
                         .foregroundStyle(Color(tokens.soft))
                         .text(tokens, SettingsMetrics.noteFont)
+                    }
+                    found.page.results(model, found.rows)
                 }
-                SettingsRows(model: model, rows: found, headings: false)
             }
         }
         .padding(.top, SettingsMetrics.pageTop)
@@ -246,7 +213,7 @@ private struct SettingsResults: View {
 }
 
 /// A heading inside a page, with something on its right.
-private struct SettingsHeading<Aside: View>: View {
+struct SettingsHeading<Aside: View>: View {
     let title: String
     let tokens: StyleTokens
     var first = false
@@ -261,173 +228,6 @@ private struct SettingsHeading<Aside: View>: View {
         .padding(.top, first ? 0 : SettingsMetrics.headingTop)
         .padding(.bottom, SettingsMetrics.headingBottom)
         .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// Rows under the headings of their groups.
-private struct SettingsRows: View {
-    @ObservedObject var model: SettingsModel
-    let rows: [ThemeRow]
-    let headings: Bool
-
-    /// The rows in runs of one group, in order.
-    private var groups: [(name: String?, rows: [ThemeRow])] {
-        var groups: [(name: String?, rows: [ThemeRow])] = []
-        for row in rows {
-            if let last = groups.indices.last, groups[last].name == row.group {
-                groups[last].rows.append(row)
-            } else {
-                groups.append((row.group, [row]))
-            }
-        }
-        return groups
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                if headings, let name = group.name {
-                    SettingsHeading(title: name, tokens: model.tokens) { EmptyView() }
-                }
-                ForEach(group.rows) { row in
-                    SettingsRow(model: model, row: row)
-                }
-            }
-        }
-    }
-}
-
-/// One row: its name and what it does on the left, the way back to the theme's own value, its control on the right.
-private struct SettingsRow: View {
-    @ObservedObject var model: SettingsModel
-    let row: ThemeRow
-
-    var body: some View {
-        let tokens = model.tokens
-        if row.control == .themes {
-            ThemeGrid(model: model)
-                .padding(.vertical, SettingsMetrics.rowPadding)
-        } else {
-            HStack(spacing: SettingsMetrics.rowSpacing) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(row.label)
-                        .foregroundStyle(Color(tokens.text))
-                        .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                    if let description = row.description {
-                        Text(description)
-                            .foregroundStyle(Color(tokens.soft))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .text(tokens, SettingsMetrics.descriptionFont)
-                            .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                            .padding(.top, SettingsMetrics.descriptionGap)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                ZStack {
-                    if model.isChanged(row.field) {
-                        Button {
-                            model.set(row.field, to: nil)
-                        } label: {
-                            SettingsGlyph.rotateCcw.view(size: SettingsMetrics.resetGlyph, color: Color(tokens.soft))
-                                .frame(width: SettingsMetrics.resetSlot, height: SettingsMetrics.resetSlot)
-                                .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.resetRadius))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Back to the theme's own")
-                        .accessibilityLabel("Reset \(row.label)")
-                    }
-                }
-                .frame(width: SettingsMetrics.resetSlot)
-                .padding(.trailing, -SettingsMetrics.resetSlotTuck)
-                control
-            }
-            .padding(.vertical, SettingsMetrics.rowPadding)
-        }
-    }
-
-    @ViewBuilder private var control: some View {
-        let tokens = model.tokens
-        let value = model.value(of: row.field)
-        switch row.control {
-        case .segmented:
-            SegmentedControl(choices: row.choices, value: value, label: row.label, tokens: tokens) { model.set(row.field, to: $0) }
-        case .slider:
-            StepSlider(choices: row.choices, value: value, label: row.label, valueLabel: row.label(of: value), tokens: tokens) { model.set(row.field, to: $0) }
-        case .menu:
-            MenuField(choices: row.choices, value: value, label: row.label, tokens: tokens) { model.set(row.field, to: $0) }
-        case .toggle:
-            SettingsSwitch(on: value == "true", label: row.label) { model.set(row.field, to: $0 ? "true" : "false") }
-        case .color:
-            ColorField(value: value, label: row.label, tokens: tokens, onPick: { model.pickColor(for: row.field) }, onCommit: { model.set(row.field, to: $0) })
-        case .themes:
-            EmptyView()
-        }
-    }
-}
-
-/// Every theme as a card, four across: its drawing, its name under it. The theme in front is outlined in
-/// its accent; a click puts a theme in front.
-private struct ThemeGrid: View {
-    @ObservedObject var model: SettingsModel
-
-    var body: some View {
-        let tokens = model.tokens
-        let columns = SettingsMetrics.gridColumns
-        let themes = Themes.all
-        let rows = stride(from: 0, to: themes.count, by: columns).map { Array(themes[$0..<min($0 + columns, themes.count)]) }
-        VStack(alignment: .leading, spacing: SettingsMetrics.gridSpacingY) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: SettingsMetrics.gridSpacingX) {
-                    ForEach(row) { theme in
-                        ThemeCard(model: model, theme: theme, tokens: tokens)
-                    }
-                    ForEach(row.count..<columns, id: \.self) { _ in
-                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
-                    }
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Theme")
-    }
-}
-
-private struct ThemeCard: View {
-    @ObservedObject var model: SettingsModel
-    let theme: ThemeDef
-    let tokens: StyleTokens
-
-    var body: some View {
-        let on = theme.id == model.theme.id
-        let changed = model.isChanged(theme: theme.id)
-        Button {
-            model.set(.preset, to: theme.id)
-        } label: {
-            VStack(alignment: .leading, spacing: SettingsMetrics.cardNameTop) {
-                ThemeSwatch(look: ThemeLook(theme, custom: model.style.settings.customs[theme.id] ?? ThemeCustom()))
-                    .padding(SettingsMetrics.cardPadding)
-                    .ring(
-                        on ? Color(tokens.accent) : tokens.lineShade, width: on ? SettingsMetrics.cardOutlineOn : SettingsMetrics.cardOutline,
-                        radius: SettingsMetrics.cardRadius)
-                HStack(spacing: SettingsMetrics.cardNameSpacing) {
-                    Text(theme.name)
-                        .foregroundStyle(Color(on ? tokens.text : tokens.soft))
-                        .lineLimit(1)
-                        .text(tokens, SettingsMetrics.cardNameFont)
-                    if changed {
-                        Text("Changed").foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.cardChangedFont)
-                    }
-                }
-                .padding(.horizontal, SettingsMetrics.cardNameInset)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .help(theme.note)
-        .accessibilityLabel(theme.name)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

@@ -5,19 +5,31 @@ import PitwallKit
 // Card A906. What the Settings window shows and does: the rows of the Theme
 // page, read from and written to the theme in front through `StyleModel`, as
 // the web's `themeSetting` and `setThemeSetting` (theme-explorer.tsx).
+// Card A931: the pages of the sidebar, the page in front, and the search over
+// the rows of every built page.
 
 @MainActor
 final class SettingsModel: NSObject, ObservableObject {
     let style: StyleModel
-    /// The words of the search. Empty: the Theme page.
+    /// Every page, in the web's groups and order; the window shows the built ones.
+    let groups: [[SettingsPage]]
+    /// The page asked for. One not built yet shows the Theme page.
+    @Published var page = SettingsModel.firstPage
+    /// The words of the search. Empty: the page in front.
     @Published var query = ""
     /// True while the window asks before "Restore the defaults".
     @Published var confirmingRestore = false
+    /// The menus of the app, which the Shortcuts page reads. A test gives its own.
+    var appMenu: @MainActor () -> NSMenu? = { NSApp?.mainMenu }
     /// The row that the color panel sets while it is open for one.
     private(set) var picking: ThemeField?
 
-    init(style: StyleModel) {
+    /// The page the window opens at, as the web's `openSettings()`.
+    static let firstPage = SettingsPageID.appearance
+
+    init(style: StyleModel, groups: [[SettingsPage]] = SettingsPage.groups) {
         self.style = style
+        self.groups = groups
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -32,7 +44,26 @@ final class SettingsModel: NSObject, ObservableObject {
     /// The owner's changes of the theme in front.
     var custom: ThemeCustom { style.settings.customs[theme.id] ?? ThemeCustom() }
 
-    // The page.
+    // The pages.
+
+    /// The built pages, in their groups and order, with no empty group: what the sidebar lists.
+    var sidebar: [[SettingsPage]] {
+        groups.map { $0.filter(\.isBuilt) }.filter { !$0.isEmpty }
+    }
+
+    /// The page in front: the one asked for once it is built, else the Theme page.
+    var current: SettingsPage {
+        let built = sidebar.joined()
+        return built.first { $0.id == page } ?? built.first { $0.id == .theme } ?? .theme
+    }
+
+    /// The rows of the built pages, in the sidebar's order, each with its page: what the window's search reads,
+    /// and what the command bar lists as "Category: Label".
+    var pageRows: [(page: SettingsPage, row: SettingsPage.Row)] {
+        sidebar.joined().flatMap { page in page.rows(self).map { (page, $0) } }
+    }
+
+    // The Theme page.
 
     /// The rows of the Theme page, in the web's order, but for Gap and Corners while the panels are flush.
     var rows: [ThemeRow] {
@@ -54,10 +85,33 @@ final class SettingsModel: NSObject, ObservableObject {
 
     // The search.
 
-    /// The rows that hold every word of the search in their label, description, keywords or section, or nil
-    /// when the search is empty. A row that its split hides is found too, as on the web.
+    /// The words of the search, in lower case.
+    private var words: [Substring] {
+        query.lowercased().split(whereSeparator: \.isWhitespace)
+    }
+
+    /// The rows of the built pages that hold every word of the search in their label, description, keywords
+    /// or page's name, under their page in the sidebar's order; nil when the search is empty.
+    var results: [(page: SettingsPage, rows: [SettingsPage.Row])]? {
+        let words = self.words
+        guard !words.isEmpty else { return nil }
+        var results: [(page: SettingsPage, rows: [SettingsPage.Row])] = []
+        for (page, row) in pageRows {
+            let text = "\(row.label) \(row.description ?? "") \(row.keywords) \(page.label)".lowercased()
+            guard words.allSatisfy({ text.contains($0) }) else { continue }
+            if results.last?.page.id == page.id {
+                results[results.count - 1].rows.append(row)
+            } else {
+                results.append((page, [row]))
+            }
+        }
+        return results
+    }
+
+    /// The rows of the Theme page that hold every word of the search, or nil when the search is empty. A row
+    /// that its split hides is found too, as on the web.
     var found: [ThemeRow]? {
-        let words = query.lowercased().split(whereSeparator: \.isWhitespace)
+        let words = self.words
         guard !words.isEmpty else { return nil }
         return ThemeRow.all.filter { row in
             let text = row.searchText
@@ -68,12 +122,12 @@ final class SettingsModel: NSObject, ObservableObject {
     /// What the header of the results says: how many rows hold the words, or that none does.
     var resultsNote: String {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let count = found?.count ?? 0
+        let count = results?.reduce(0) { $0 + $1.rows.count } ?? 0
         return count == 0 ? "nothing for “\(words)”" : "\(count) for “\(words)”"
     }
 
     /// Under the results when none was found. The web names words of sections that come later; these find rows.
-    static let emptyHint = "Try another word, like gap, corners, tabs or accent."
+    static let emptyHint = "Try another word, like gap, accent, file or terminal."
 
     // The values.
 

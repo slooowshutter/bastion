@@ -325,6 +325,8 @@ struct ColorField: View {
 /// from their paths.
 enum SettingsGlyph {
     case search, swatchBook, rotateCcw, chevronsUpDown
+    /// The glyphs of the other sections (card A931), drawn in `SettingsGlyphs.swift`.
+    case user, gauge, palette, panelBottom, messageSquare, code, squareTerminal, bell, shieldCheck, folderGit, bot, laptop, keyboard
 
     /// The glyph in a square of `size`, stroked in `color`.
     func view(size: CGFloat, color: Color) -> some View {
@@ -361,6 +363,11 @@ enum SettingsGlyph {
                 path.move(to: at(3, 3))
                 path.addLine(to: at(3, 8))
                 path.addLine(to: at(8, 8))
+            case .user, .gauge, .palette, .panelBottom, .messageSquare, .code, .squareTerminal, .bell, .shieldCheck, .folderGit, .bot,
+                .laptop, .keyboard:
+                var pen = SettingsPen(rect: rect)
+                glyph.drawSection(&pen)
+                path = pen.path
             case .swatchBook:
                 // The tall swatch, round at its foot, with its dot.
                 path.move(to: at(11, 17))

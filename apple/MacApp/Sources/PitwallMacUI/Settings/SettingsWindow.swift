@@ -3,7 +3,8 @@ import PitwallKit
 import SwiftUI
 
 // Card A906. The Settings window: SwiftUI in an `NSWindow`, opened by ⌘,
-// ("Settings…" in the Pitwall menu), one window only.
+// ("Settings…" in the Pitwall menu), one window only. Card A931: opened at a
+// page with `open(page:style:)`.
 
 /// The hosting controller of the window, which places the window's buttons after each layout.
 private final class SettingsHostingController: NSHostingController<SettingsView> {
@@ -22,9 +23,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     /// The one window, made at the first `shared(style:)`.
     private static var current: SettingsWindowController?
 
-    /// A picture of the window has no buttons of its own: `drawsLights` draws the web's three lights.
-    init(style: StyleModel, drawsLights: Bool = false) {
-        model = SettingsModel(style: style)
+    /// A picture of the window has no buttons of its own: `drawsLights` draws the web's three lights. A test
+    /// may give its own pages.
+    init(style: StyleModel, drawsLights: Bool = false, groups: [[SettingsPage]] = SettingsPage.groups) {
+        model = SettingsModel(style: style, groups: groups)
         let size = Self.size(on: drawsLights ? nil : NSScreen.main)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
@@ -67,10 +69,22 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         return made
     }
 
-    /// Opens the Settings window on the Theme page, or brings the open one forward as it is.
+    /// Opens the Settings window at its first page, or brings the open one forward as it is.
     public static func show(style: StyleModel) {
         let controller = shared(style: style)
-        if controller.window?.isVisible != true { controller.model.query = "" }
+        if controller.window?.isVisible != true {
+            controller.model.query = ""
+            controller.model.page = SettingsModel.firstPage
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Opens the Settings window at `page`, in front, with no search. A page not built yet shows the Theme page.
+    public static func open(page: SettingsPageID, style: StyleModel) {
+        let controller = shared(style: style)
+        controller.model.query = ""
+        controller.model.page = page
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
     }

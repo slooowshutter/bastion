@@ -40,6 +40,9 @@ enum SettingsMetrics {
     static let sectionFont: CGFloat = 13.5
     static let restoreFont: CGFloat = 12.5
     static let resetGlyph: CGFloat = 13
+    /// The line between two groups of sections (`mx-2.5 my-2 h-px`).
+    static let groupLineInset: CGFloat = 10
+    static let groupLineSpacing: CGFloat = 8
 
     // The page: `max-w-[720px] px-6 pb-10 pt-[18px]`.
 
@@ -139,6 +142,12 @@ enum SettingsMetrics {
     /// The shadows under a thumb and a knob: y 1.
     static let shadowY: CGFloat = 1
     static let knobShadowBlur: CGFloat = 2
+
+    // The Shortcuts page (`ShortcutsSection`): a row `h-10 gap-4` with a line under it, its title as a label,
+    // its keys as the command bar's (`Theme.Bar`).
+
+    static let shortcutHeight: CGFloat = 40
+    static let shortcutSpacing: CGFloat = 16
 
     // The grid of themes: four across (`grid-cols-4 gap-x-3 gap-y-3.5`).
 
