@@ -117,6 +117,9 @@ public final class ReviewController {
     final class EditorSession {
         var path: String
         var model = EditorModel()
+        /// Card A945c. The reason the editor is held (its workspace moves or moved) as it was last drawn: `nil`
+        /// when it is not.
+        var heldBy: String?
         /// The text of the view is not the text that was read or saved.
         var isDirty: Bool { view.isDirty }
         let view: EditorView
@@ -504,7 +507,8 @@ public final class ReviewController {
                 // Card A945c: its host reads nothing of it (CONTRACTS-8.md
                 // 7.12); the drawer says why, in the words of its chats.
                 let when = selection.workspace.state == .moving ? "during the move" : "here"
-                hint("\(reason). Its \(drawer.title.lowercased()) are not read \(when).", button: nil, action: nil)
+                // Given apart: a host's name can hold ". " or ": ", where `quietParts` would cut.
+                hintView(drawer).show(title: "\(reason).", detail: "Its \(drawer.title.lowercased()) are not read \(when).", button: nil, action: nil)
             } else {
                 hint("This workspace is being set up. Its \(drawer.title.lowercased()) show when that is done.", button: nil, action: nil)
             }
@@ -660,10 +664,15 @@ public final class ReviewController {
 
     /// The drawer `drawer` has nothing to show: it says why, in a hint of its own.
     private func hint(_ drawer: DrawerKind, _ text: String, button: String?, action: (@MainActor () -> Void)?) {
+        hintView(drawer).show(text: text, button: button, action: action)
+    }
+
+    /// The hint of `drawer`, made the first time, in the drawer.
+    private func hintView(_ drawer: DrawerKind) -> DrawerHintView {
         let view = hintViews[drawer] ?? DrawerHintView()
         hintViews[drawer] = view
-        view.show(text: text, button: button, action: action)
         shell.setDrawerBody(view, of: drawer)
+        return view
     }
 
     private func filesModel() -> FilesDrawerModel {
@@ -785,6 +794,8 @@ public final class ReviewController {
     /// the owner is asked first; when he keeps it, that file comes forward
     /// and the line goes nowhere.
     public func openFile(_ path: String, line: Int?) {
+        // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
+        guard key != nil else { return }
         let content = sample?.files[path].map { text in
             var content = PWFileContent()
             content.path = path
@@ -802,7 +813,15 @@ public final class ReviewController {
 
     // MARK: - The editor
 
-    private var shownEditor: EditorSession? { key.flatMap { editors[$0] } }
+    private var shownEditor: EditorSession? { editorKey.flatMap { editors[$0] } }
+
+    /// Card A945c. The workspace whose editor shows: the one on the screen (`key`), and the selected one while
+    /// it moves or moved, so text that was not saved stays in sight to be copied.
+    private var editorKey: Key? {
+        if let key { return key }
+        guard let selection = selection(), WorkspaceMoveRows.isReadOnly(selection.workspace) else { return nil }
+        return Key(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
+    }
 
     /// Card A922. The file in front, for the command bar's `:` and `@`: the
     /// path and the text of the editor of the workspace on the screen, with
@@ -858,8 +877,34 @@ public final class ReviewController {
         EditorDocument.open(path: path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary, isText: content.text)
     }
 
+    /// Draws the model of `session` in its view. Card A945c: while its workspace moves or moved, the reason is
+    /// worked out here and drawn in the notice line (never kept in the model, so it goes with the move), the
+    /// text cannot change but can be selected and copied, and each button that would send is off.
     private func show(_ session: EditorSession) {
-        if session.view.model != session.model { session.view.model = session.model }
+        let key = editors.first { $0.value === session }?.key
+        let reason = key.flatMap(movedReason)
+        var shown = session.model
+        if let reason { shown.error = "\(reason). This copy is read-only: nothing is saved here, and your text stays to copy." }
+        let released = session.heldBy != nil && reason == nil
+        session.heldBy = reason
+        // Released: drawn again in full, so the editor shows its own buttons again.
+        if released || session.view.model != shown { session.view.model = shown }
+        hold(session, reason: reason)
+    }
+
+    /// Card A945c. The editor of a workspace that moves or moved: Save, Save as new, Reload, Keep mine and
+    /// Take theirs are hidden (each would ask the host, which refuses), and the code takes no typing. Released
+    /// (`reason` nil), the code is editable again as its document allows.
+    private func hold(_ session: EditorSession, reason: String?) {
+        let view = session.view
+        if reason != nil {
+            for id in [EditorID.save, EditorID.saveAsNew, EditorID.reload, EditorID.keepMine, EditorID.takeTheirs] {
+                Self.view(in: view, withID: id)?.isHidden = true
+            }
+        }
+        guard let code = Self.view(in: view, withID: EditorID.code) as? CodeView else { return }
+        let document = session.model.document
+        code.isEditable = reason == nil && document != nil && document?.readOnly == nil
     }
 
     /// Reads the file of the editor again. `asked`: the owner asked for it
@@ -915,8 +960,7 @@ public final class ReviewController {
         guard let document = session.model.document, !session.model.isSaving else { return }
         // Card A945c: no file change in a workspace that moves or moved
         // (CONTRACTS-8.md 7.12). The text stays, and the editor says why.
-        if let reason = movedReason(key) {
-            session.model.error = "Not saved: \(reason)"
+        if movedReason(key) != nil {
             show(session)
             return
         }
@@ -1007,6 +1051,11 @@ public final class ReviewController {
             guard let conflict = session.model.conflict else { return }
             write(text, baseRevision: conflict.revision, in: session, of: key)
         case .takeTheirs, .reload:
+            // Card A945c: the host reads nothing of a workspace that moves or moved.
+            guard movedReason(key) == nil else {
+                show(session)
+                return
+            }
             session.model.error = ""
             readForEditor(session, of: key, asked: true)
         case .dirtyChanged:
@@ -1020,6 +1069,8 @@ public final class ReviewController {
     }
 
     private func renderEditor() {
+        // Card A945c: the hold of a move comes and goes with the state of the workspace.
+        if let shownEditor { show(shownEditor) }
         shell.setCover(shownEditor?.view, path: shownEditor?.path)
     }
 
@@ -1681,9 +1732,15 @@ final class DrawerHintView: FlippedView {
 
     func show(text: String, button title: String?, action: (@MainActor () -> Void)?) {
         let parts = Self.quietParts(text)
-        self.text.stringValue = parts.title
-        detail.attributedStringValue = quietDetailText(parts.detail)
-        detail.isHidden = parts.detail.isEmpty
+        show(title: parts.title, detail: parts.detail, button: title, action: action)
+    }
+
+    /// Card A945c. A hint whose title and line under it are given apart: a title that holds ". " or ": " (a
+    /// host's name) is not cut.
+    func show(title text: String, detail line: String, button title: String?, action: (@MainActor () -> Void)?) {
+        self.text.stringValue = text
+        detail.attributedStringValue = quietDetailText(line)
+        detail.isHidden = line.isEmpty
         self.action = action
         button.isHidden = title == nil
         if let title { button.show(title) }

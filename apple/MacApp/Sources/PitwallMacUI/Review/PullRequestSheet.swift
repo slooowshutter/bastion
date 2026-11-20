@@ -328,7 +328,7 @@ private func pullRequestBox() -> NSView {
 ///
 /// **Create** is enabled when the draft of the fields has no problem
 /// (`PullRequestDraft.problem`), `isCreating` is false and `offReason` is
-/// `nil` (else that reason is its tooltip). A click sends
+/// `nil` (else that reason is its tooltip and the problem's line). A click sends
 /// `.create` with the cleaned draft. "Cancel" sends `.cancel`, also while
 /// `isCreating`. The fields cannot be edited while `isCreating`.
 ///
@@ -490,7 +490,11 @@ public final class PullRequestSheet: NSView {
         uncommittedLabel.stringValue = note
         uncommittedLabel.isHidden = note.isEmpty
 
-        if !storedModel.error.isEmpty {
+        if let off = storedModel.offReason {
+            // Card A945c: why "Create" is off, in the line of the problem.
+            problemLabel.stringValue = off
+            problemLabel.isHidden = false
+        } else if !storedModel.error.isEmpty {
             problemLabel.stringValue = storedModel.error
             problemLabel.isHidden = false
         } else if let problem = draft.problem {

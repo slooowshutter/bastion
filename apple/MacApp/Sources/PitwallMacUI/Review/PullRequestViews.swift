@@ -444,7 +444,8 @@ public enum ForcePushID {
 ///    that destroys, `del` behind and its title in `bg`) and, `buttonGap`
 ///    to its left, "Cancel" (`ForcePushID.cancel`). While `isPushing` the
 ///    first one reads "Pushing…" and is not enabled; with an `offReason`
-///    it is not enabled either, and that reason is its tooltip. "Cancel" is always
+///    it is not enabled either, is drawn `raised` with its title in `mute`,
+///    and that reason is its tooltip and the problem's line. "Cancel" is always
 ///    enabled. They send `.forcePush` and `.cancel`.
 @MainActor
 public final class ForcePushSheet: NSView {
@@ -559,13 +560,17 @@ public final class ForcePushSheet: NSView {
     /// Writes the model into the views. Sends no action.
     private func applyModel() {
         branchField.stringValue = storedModel.branch
-        problemField.stringValue = storedModel.error
-        problemField.isHidden = storedModel.error.isEmpty
+        // Card A945c: the reason of a workspace that moves or moved shows in the line, as an error does.
+        let problem = storedModel.offReason ?? storedModel.error
+        problemField.stringValue = problem
+        problemField.isHidden = problem.isEmpty
 
+        // Off for a move, it looks off: `raised` behind and its title in `mute`, as the archive's button.
+        let off = storedModel.offReason != nil
         pushButton.configure(
             title: storedModel.isPushing ? "Pushing…" : "Push with force",
-            background: Theme.Color.del, titleColor: Theme.Color.bg)
-        pushButton.isEnabled = !storedModel.isPushing && storedModel.offReason == nil
+            background: off ? Theme.Color.raised : Theme.Color.del, titleColor: off ? Theme.Color.mute : Theme.Color.bg)
+        pushButton.isEnabled = !storedModel.isPushing && !off
         pushButton.toolTip = storedModel.offReason
         cancelButton.configure(title: "Cancel", background: Theme.Color.raised, titleColor: Theme.Color.text)
         cancelButton.isEnabled = true

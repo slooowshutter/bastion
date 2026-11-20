@@ -146,7 +146,7 @@ public enum ArchiveSheetID {
 ///    is above 0 it is a button that destroys (`del` behind) and reads
 ///    "Archive and delete <n>". It is enabled with a plan and while
 ///    `isArchiving` is false and `offReason` is `nil` (else that reason is
-///    its tooltip); while `isArchiving` it reads "Archiving…".
+///    its tooltip and the problem's line); while `isArchiving` it reads "Archiving…".
 ///    It sends `.archive(plan.choices)`. "Cancel" sends `.cancel` and is
 ///    not enabled while `isArchiving` (an archive that began goes on).
 @MainActor
@@ -265,8 +265,10 @@ public final class ArchiveSheet: NSView {
         stopsField.isHidden = storedModel.stopsText.isEmpty
 
         warningField.isHidden = false
-        problemField.stringValue = storedModel.error
-        problemField.isHidden = storedModel.error.isEmpty
+        // Card A945c: why "Archive" is off, in the line of the problem.
+        let problem = storedModel.offReason ?? storedModel.error
+        problemField.stringValue = problem
+        problemField.isHidden = problem.isEmpty
 
         let plan = storedModel.plan
         let entries = plan?.entries ?? []

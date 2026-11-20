@@ -70,6 +70,16 @@ private func a945cIsOff(_ root: NSView, _ id: String, _ reason: String) -> Bool 
     return !control.isEnabled && control.toolTip == reason
 }
 
+/// The text view inside a `CodeView`: where the owner selects and copies.
+@MainActor
+private func a945cTextView(in view: NSView) -> NSTextView? {
+    if let text = view as? NSTextView { return text }
+    for child in view.subviews {
+        if let text = a945cTextView(in: child) { return text }
+    }
+    return nil
+}
+
 private func a945cGit(unpushed: UInt32 = 0, behind: UInt32 = 0) -> PWGitState {
     var git = PWGitState()
     git.branch = "bern/standings-tie-break"
@@ -142,6 +152,16 @@ private func a945cPrompt(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
             #expect(bench.opened.isEmpty, "no forward, no page: \(state)")
         }
 
+        // A host whose name holds ". " and ": " is named whole, in the hint's title.
+        bench.review.nameOfHostID = { $0 == studio ? "Dr. Lee: Studio" : nil }
+        bench.window.refresh()
+        bench.window.show(.files)
+        bench.layout()
+        let files = try #require(bench.window.dock.panelView(DrawerKind.files.rawValue))
+        #expect(text(files, ReviewID.hintText) == "Moved to Dr. Lee: Studio.")
+        #expect(text(files, DrawerHintView.detailID) == "Its files are not read here.")
+        bench.review.nameOfHostID = a945cNames
+
         // Ready again: the header and its buttons, and they send as before.
         a945cPut(bench, ready, nil)
         try await a35Until("Behind shows again") { isOn(root, BehindID.rebase) }
@@ -189,6 +209,7 @@ private func a945cPrompt(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
             a945cPut(bench, ready, state)
             #expect(bench.review.hasSheet, "the sheet stays")
             #expect(a945cIsOff(root, PullRequestSheetID.create, a945cReason(state)), "\(state)")
+            #expect(isShown(root, PullRequestSheetID.problem) && text(root, PullRequestSheetID.problem) == a945cReason(state), "the reason in sight")
             #expect(!press(root, PullRequestSheetID.create))
             bench.review.send(PullRequestSheetAction.create(PullRequestDraft(title: "Ties share a rank", body: "", isDraft: false)))
             #expect((find(root, PullRequestSheetID.title) as? NSTextField)?.stringValue == "Ties share a rank", "what the owner wrote stays")
@@ -208,12 +229,19 @@ private func a945cPrompt(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
         for state in [PWWorkspaceState.moving, .moved] {
             a945cPut(bench, ready, state)
             #expect(a945cIsOff(root, ForcePushID.push, a945cReason(state)), "\(state)")
+            #expect(isShown(root, ForcePushID.problem) && text(root, ForcePushID.problem) == a945cReason(state), "the reason in sight")
+            // Off, it looks off: `raised` behind and its title in `mute`.
+            let push = try #require(find(root, ForcePushID.push) as? NSButton)
+            #expect(close(push.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.mute))
+            #expect(push.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)).map { close($0, Theme.Color.raised) } == true)
             #expect(!press(root, ForcePushID.push))
             bench.review.send(ForcePushAction.forcePush)
             #expect(isOn(root, ForcePushID.cancel))
         }
         a945cPut(bench, ready, nil)
-        #expect(isOn(root, ForcePushID.push))
+        #expect(isOn(root, ForcePushID.push) && !isShown(root, ForcePushID.problem))
+        let push = try #require(find(root, ForcePushID.push) as? NSButton)
+        #expect(close(push.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.bg))
         #expect(press(root, ForcePushID.push))
         try await a35Until("the push with force is done") { !bench.review.hasSheet }
         #expect(await a945cSends(bench) == ["create_pull_request", "push_branch", "push_branch force"])
@@ -239,17 +267,27 @@ private func a945cPrompt(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
         try a35Type(editor, "one\ntwo\n")
         #expect(bench.review.editorIsDirty)
 
-        // The owner quits while the workspace moves, then after it moved: nothing is written, the text stays, the editor says why.
+        // The workspace moves, then moved: the editor stays in the window with the owner's text, which can be
+        // selected but not changed; Save and Reload are off, the notice says why, and a quit writes nothing.
         for state in [PWWorkspaceState.moving, .moved] {
             a945cPut(bench, ready, state)
+            let shown = try #require(find(root, ReviewID.editor) as? EditorView, "the editor stays in the window: \(state)")
+            #expect(shown === editor && shown.text == "one\ntwo\n")
+            let code = try #require(find(shown, EditorID.code) as? CodeView)
+            #expect(!code.isEditable, "\(state)")
+            #expect(a945cTextView(in: code)?.isSelectable == true, "the text can be selected, and copied")
+            for id in [EditorID.save, EditorID.reload, EditorID.saveAsNew] { #expect(!isOn(shown, id), "\(id) \(state)") }
+            let notice = try #require(text(shown, EditorID.notice))
+            #expect(notice.hasPrefix("\(a945cReason(state)). This copy is read-only"), "\(notice)")
             let left = await bench.review.saveUnsavedEditors()
             #expect(left?.path == "notes.txt", "\(state)")
-            #expect(editor.model.error == "Not saved: \(a945cReason(state))")
-            #expect(editor.text == "one\ntwo\n")
+            #expect(shown.text == "one\ntwo\n" && shown.isDirty)
         }
 
-        // Ready again: the save writes, as before.
+        // Ready again (a move that was cancelled): the reason goes, the code takes typing, and the save writes, as before.
         a945cPut(bench, ready, nil)
+        #expect(editor.model.error.isEmpty && (find(editor, EditorID.code) as? CodeView)?.isEditable == true)
+        #expect(text(editor, EditorID.notice)?.contains("read-only") != true)
         #expect(await bench.review.saveUnsavedEditors() == nil)
         #expect(await a945cSends(bench) == ["write_file"])
         let writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
@@ -318,6 +356,9 @@ private func a945cPrompt(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
             a945cPut(bench, ready, state)
             #expect(archive.hasSheet)
             #expect(a945cIsOff(root, ArchiveSheetID.archive, a945cReason(state)), "\(state)")
+            #expect(isShown(root, ArchiveSheetID.problem) && text(root, ArchiveSheetID.problem) == a945cReason(state), "the reason in sight")
+            // The menu item "Archive Workspace…" is off, its tooltip the reason of the move.
+            #expect(archive.blocked == a945cReason(state))
             #expect(!press(root, ArchiveSheetID.archive))
             archive.send(ArchiveSheetAction.archive([]))
             #expect(archive.sheet?.isArchiving == false)

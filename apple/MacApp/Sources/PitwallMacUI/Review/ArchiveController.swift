@@ -82,6 +82,8 @@ public final class ArchiveController {
         switch selection.workspace.state {
         case .ready: return nil
         case .archiving: return selection.workspace.error.message.isEmpty ? "This workspace is being archived." : nil
+        // Card A945c: the reason of the move, as its other buttons give it.
+        case .moving, .moved: return WorkspaceHeader.movedReason(selection.workspace, nameOfHostID: nameOfHostID)
         default: return "This workspace is not ready."
         }
     }
