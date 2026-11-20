@@ -16,12 +16,12 @@ import Testing
 // the item here and in the chat. Never on the screen.
 
 /// The moment of the scripted hosts: 2:23 PM, 12 November 2026, UTC.
-private let a959Now = Date(timeIntervalSince1970: 1_794_493_380)
-private let a959NowMs: UInt64 = 1_794_493_380_000
+let a959Now = Date(timeIntervalSince1970: 1_794_493_380)
+let a959NowMs: UInt64 = 1_794_493_380_000
 /// The `Welcome.host_id` of the second machine, where the moving workspace goes.
-private let a959WorkHostID = "host-id-work"
+let a959WorkHostID = "host-id-work"
 
-private func a959Chat(_ id: String, _ workspace: String, state: PWSessionState = .requiresAction, minutesAgo: UInt64, approvals: UInt32 = 1) -> PWChat {
+func a959Chat(_ id: String, _ workspace: String, state: PWSessionState = .requiresAction, minutesAgo: UInt64, approvals: UInt32 = 1) -> PWChat {
     var chat = PWChat()
     chat.chatID = id
     chat.workspaceID = workspace
@@ -35,7 +35,7 @@ private func a959Chat(_ id: String, _ workspace: String, state: PWSessionState =
     return chat
 }
 
-private func a959Workspace(_ id: String, _ name: String, state: PWWorkspaceState = .ready) -> PWWorkspace {
+func a959Workspace(_ id: String, _ name: String, state: PWWorkspaceState = .ready) -> PWWorkspace {
     var workspace = PWWorkspace()
     workspace.workspaceID = id
     workspace.projectID = "p-app"
@@ -46,15 +46,16 @@ private func a959Workspace(_ id: String, _ name: String, state: PWWorkspaceState
     return workspace
 }
 
-private func a959Request(
+func a959Request(
     _ id: String, tool: String = "Bash", input: String = #"{"command":"swift test","description":"the tests"}"#, server: String = "",
-    options: [PWApprovalOption] = [], choices: [(String, String, PWApprovalOption)] = []
+    options: [PWApprovalOption] = [], choices: [(String, String, PWApprovalOption)] = [], cut: Bool = false
 ) -> PWApprovalRequested {
     var request = PWApprovalRequested()
     request.requestID = id
     request.toolName = tool
     request.title = tool
     request.inputJson = input
+    request.inputCut = cut
     request.server = server
     request.options = options
     request.choices = choices.map { id, label, kind in
@@ -68,7 +69,7 @@ private func a959Request(
 }
 
 /// A chat that asks: its words, then its approvals.
-private func a959Asking(_ chat: PWChat, said: String, _ requests: [PWApprovalRequested]) -> ChatState {
+func a959Asking(_ chat: PWChat, said: String, _ requests: [PWApprovalRequested]) -> ChatState {
     var state = ChatState()
     state.chat = chat
     var text = PWItem()
@@ -80,8 +81,8 @@ private func a959Asking(_ chat: PWChat, said: String, _ requests: [PWApprovalReq
     return state
 }
 
-/// A chat whose last turn failed, then a notice of the engine that offers "Retry".
-private func a959Failed(_ chat: PWChat) -> ChatState {
+/// A chat whose last turn failed, then a notice of the engine for that turn that offers "Retry".
+func a959Failed(_ chat: PWChat) -> ChatState {
     var state = ChatState()
     state.chat = chat
     var turn = ChatTurn()
@@ -100,17 +101,26 @@ private func a959Failed(_ chat: PWChat) -> ChatState {
     return state
 }
 
-/// The sample states, which a test can change.
+/// The host took the answers of a chat: its approvals leave its state, and it works again.
 @MainActor
-private final class A959States {
+func a959Resolve(_ box: A959States, _ chatID: String) {
+    box.states[chatID]?.approvals = []
+    box.states[chatID]?.chat.state = .running
+    box.states[chatID]?.chat.pendingApprovals = 0
+}
+
+/// The sample states and the clock, which a test can change.
+@MainActor
+final class A959States {
     var states: [String: ChatState] = [:]
+    var now = a959Now
 }
 
 /// Two machines. On the first: "Alpha" (one that asks to run the tests, one whose chat the app does not hold),
-/// "Beta" (a question of the engine, a request of part 5, one that runs), "Moving" (one that asks, its workspace
-/// moving to Work Mac) and "Gone" (moved away). On the second: "Gamma" (one whose last turn failed).
+/// "Beta" (a question of the engine, a request of part 5, one that runs), "Moving" (one that asks, one that failed,
+/// its workspace moving to Work Mac) and "Gone" (moved away). On the second: "Gamma" (one whose last turn failed).
 @MainActor
-private func a959Hosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
+func a959Hosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
     var home = WorkState()
     var project = PWProject()
     project.projectID = "p-app"
@@ -127,8 +137,9 @@ private func a959Hosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
     let engine = a959Chat("c-engine", "w-beta", minutesAgo: 10)
     let five = a959Chat("c-five", "w-beta", minutesAgo: 3)
     let move = a959Chat("c-move", "w-move", minutesAgo: 1)
+    let moveFail = a959Chat("c-mfail", "w-move", state: .idle, minutesAgo: 50)
     home.chats = [
-        ask, a959Chat("c-wait", "w-alpha", minutesAgo: 5), engine, five, a959Chat("c-run", "w-beta", state: .running, minutesAgo: 1), move,
+        ask, a959Chat("c-wait", "w-alpha", minutesAgo: 5), engine, five, a959Chat("c-run", "w-beta", state: .running, minutesAgo: 1), move, moveFail,
         a959Chat("c-gone", "w-gone", minutesAgo: 9),
     ]
     var other = WorkState()
@@ -144,17 +155,18 @@ private func a959Hosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
             five, said: "",
             [a959Request("req-5", tool: "edit", input: #"{"path":"README.md"}"#, choices: [("c1", "Allow once", .allowOnce), ("c2", "Always allow", .allowSession), ("c3", "Reject", .deny)])]),
         "c-move": a959Asking(move, said: "I will push the branch.", [a959Request("req-m", input: #"{"command":"git push"}"#)]),
+        "c-mfail": a959Failed(moveFail),
         "c-fail": a959Failed(fail),
     ]
     return [WorkHost(chip: chips[0], work: home), WorkHost(chip: chips[1], work: other)]
 }
 
-/// Design 15's fixture window on the scripted hosts, never shown, its Dashboard on "Needs you" at their moment.
+/// Design 15's fixture window on `hosts`, never shown, its Dashboard on "Needs you" at the box's moment.
 @MainActor
-private func a959Window(_ box: A959States) throws -> (window: FixtureDock, dashboard: DashboardController) {
+func a959Window(_ box: A959States, hosts make: (([HostChip], A959States) -> [WorkHost])? = nil) throws -> (window: FixtureDock, dashboard: DashboardController) {
     let model = try Fixture.shellModel()
     let window = FixtureDock(model: model, state: WorkState())
-    let hosts = a959Hosts(model.hosts, box)
+    let hosts = (make ?? a959Hosts)(model.hosts, box)
     window.work.hosts = { hosts }
     window.chat.hosts = { hosts }
     window.review.hosts = { hosts }
@@ -162,7 +174,7 @@ private func a959Window(_ box: A959States) throws -> (window: FixtureDock, dashb
     window.chat.nameOfHostID = { $0 == a959WorkHostID ? "Work Mac" : nil }
     window.refresh()
     let dashboard = try #require(window.dock.controller.dashboard)
-    dashboard.model.clock = { a959Now }
+    dashboard.model.clock = { box.now }
     dashboard.model.timeZone = TimeZone(identifier: "UTC") ?? .gmt
     window.dock.controller.openDashboard(page: .needsYou)
     dashboard.model.refresh()
@@ -170,18 +182,34 @@ private func a959Window(_ box: A959States) throws -> (window: FixtureDock, dashb
     return (window, dashboard)
 }
 
+/// The item of a chat, as the page lists it now.
 @MainActor
-private func a959Item(_ dashboard: DashboardController, _ id: String) throws -> NeedsYouItem {
-    try #require(dashboard.model.needsYouItems.first { $0.id == id })
+func a959Item(_ dashboard: DashboardController, _ chatID: String) throws -> NeedsYouItem {
+    try #require(dashboard.model.needsYouItems.first { $0.agent.id == chatID })
 }
 
 @MainActor
-private func a959Button(_ item: NeedsYouItem, _ title: String) throws -> NeedsYouButton {
+func a959Button(_ item: NeedsYouItem, _ title: String) throws -> NeedsYouButton {
     try #require(item.buttons.first { $0.title == title })
 }
 
-/// The `answer_approval`s the host got: request, decision, choice.
-private func a959Answers(_ host: A929Host) async -> [String] {
+/// The item of a chat brought in front, drawn there, and in front past its delay (the clock moved by a second):
+/// as the owner sees it before a click.
+@MainActor
+func a959Front(_ window: FixtureDock, _ dashboard: DashboardController, _ box: A959States, _ chatID: String) async throws -> NeedsYouItem {
+    let item = try a959Item(dashboard, chatID)
+    dashboard.model.pickNeedsYou(item.id)
+    let key = try #require(item.frontKey)
+    try await waitUntil("\(chatID) is drawn in front", seconds: 30) {
+        window.root.layoutSubtreeIfNeeded()
+        return dashboard.model.needsYou.shownSince[key] != nil
+    }
+    box.now = box.now.addingTimeInterval(1)
+    return try a959Item(dashboard, chatID)
+}
+
+/// The `answer_approval`s the host got: chat, request, decision, choice.
+func a959Answers(_ host: A929Host) async -> [String] {
     await host.host.commands.compactMap { command -> String? in
         guard case .answerApproval(let answer)? = command.body else { return nil }
         return "\(answer.chatID) \(answer.requestID) \(answer.decision)\(answer.choiceID.isEmpty ? "" : " \(answer.choiceID)")"
@@ -191,7 +219,7 @@ private func a959Answers(_ host: A929Host) async -> [String] {
 /// The tab's view alone, drawn as the window shows it, into `/tmp/a959-shots/test-<name>.png`; the share of its
 /// pixels that are not its ground.
 @MainActor
-private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -> Double {
+func a959Draw(_ dashboard: DashboardController, _ name: String) throws -> Double {
     let size = dashboard.view.bounds.size
     let png = try Snapshotter.png(of: dashboard.view, size: size)
     let folder = URL(fileURLWithPath: "/tmp/a959-shots", isDirectory: true)
@@ -202,15 +230,16 @@ private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -
 
 // MARK: - The list
 
-@MainActor @Test func a959_theListHoldsWhatStopsAnAgentTheOnesThatAskFirstThenTheFailedEachLongestWaitFirst() throws {
+@MainActor @Test func a959_theListHoldsWhatStopsAnAgentTheOnesThatAskFirstThenTheFailedEachLongestWaitFirst() async throws {
     let box = A959States()
-    let (_, dashboard) = try a959Window(box)
+    let (window, dashboard) = try a959Window(box)
     let model = dashboard.model
     #expect(DashboardPage.needsYou.isBuilt)
-    let items = model.needsYouItems
-    // The ones that ask, the longest wait first, then the one that failed; not the one that runs, nor the moved one.
-    #expect(items.map(\.id) == ["c-engine", "c-wait", "c-five", "c-ask", "c-move", "c-fail"])
-    #expect(model.needsYouCount == 6)
+    // The ones that ask, the longest wait first, then the ones that failed; not the one that runs, nor the moved one.
+    #expect(model.needsYouItems.map(\.agent.id) == ["c-engine", "c-wait", "c-five", "c-ask", "c-move", "c-mfail", "c-fail"])
+    // An item is a chat of a host.
+    #expect(try a959Item(dashboard, "c-fail").id == NeedsYouKey.item(try a959Item(dashboard, "c-fail").agent.hostID, "c-fail"))
+    #expect(model.needsYouCount == 7)
     // Each in plain words: the agent's own first sentence, the chat card's title, what its record says, the turn.
     #expect(try a959Item(dashboard, "c-ask").title == "I will run the tests on this Mac.")
     #expect(try a959Item(dashboard, "c-engine").title == "Use search")
@@ -227,17 +256,19 @@ private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -
     // One whose chat the app does not hold has no button of an answer: only the way to its chat.
     #expect(try a959Item(dashboard, "c-wait").buttons.isEmpty)
     if case .waits = try a959Item(dashboard, "c-wait").kind {} else { Issue.record("c-wait is not one that waits") }
-    // The first is in front; a click on another brings it.
-    #expect(model.needsYouFront?.id == "c-engine")
-    model.pickNeedsYou("c-fail")
-    #expect(model.needsYouFront?.id == "c-fail")
+    // The first is in front, and pinned there once drawn; a click on another brings it.
+    #expect(model.needsYouFront?.agent.id == "c-engine")
+    let fail = try a959Item(dashboard, "c-fail")
+    model.pickNeedsYou(fail.id)
+    #expect(model.needsYouFront?.agent.id == "c-fail")
     // "Later": it goes to the end, the next one comes in front.
-    model.setAside(try a959Item(dashboard, "c-fail"))
-    model.pickNeedsYou("c-ask")
+    model.setAside(fail)
+    model.pickNeedsYou(try a959Item(dashboard, "c-ask").id)
     model.setAside(try a959Item(dashboard, "c-ask"))
-    #expect(model.needsYouItems.map(\.id) == ["c-engine", "c-wait", "c-five", "c-move", "c-fail", "c-ask"])
-    #expect(model.needsYouFront?.id == "c-move")
+    #expect(model.needsYouItems.map(\.agent.id) == ["c-engine", "c-wait", "c-five", "c-move", "c-mfail", "c-fail", "c-ask"])
+    #expect(model.needsYouFront?.agent.id == "c-move")
     // Drawn: the list and the item in front.
+    window.root.layoutSubtreeIfNeeded()
     let ink = try a959Draw(dashboard, "list")
     #expect(ink > 0.02 && ink < 0.5, "\(ink)")
 }
@@ -248,17 +279,16 @@ private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -
     let host = try await A929Host()
     window.connect(host.connection)
     do {
-        let item = try a959Item(dashboard, "c-move")
+        let item = try await a959Front(window, dashboard, box, "c-move")
         #expect(item.offReason == "Moving to Work Mac")
         #expect(item.buttons.map(\.title) == ["Allow", "Deny"])
         #expect(item.buttons.allSatisfy { !$0.isOn })
         #expect(!dashboard.model.perform(try a959Button(item, "Allow").action, for: item))
         // The chat's own way is off too: what the chat says above its composer.
         #expect(window.chat.movedReason(ofWorkspace: "w-move", onHost: item.agent.hostID) == "Moving to Work Mac")
-        dashboard.model.pickNeedsYou("c-move")
         _ = try a959Draw(dashboard, "moving")
         // A button that sends is answered by nothing: the host got none.
-        let ask = try a959Item(dashboard, "c-ask")
+        let ask = try await a959Front(window, dashboard, box, "c-ask")
         #expect(dashboard.model.perform(try a959Button(ask, "Deny").action, for: ask))
         try await a35Until("the deny of c-ask") { await a959Answers(host).count == 1 }
         #expect(await a959Answers(host) == ["c-ask req-a deny"])
@@ -279,17 +309,17 @@ private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -
     let model = dashboard.model
     do {
         // "Allow" of a request of Claude Code: allow once, as the chat's "Allow" (`.answer(allow: true)`).
-        let ask = try a959Item(dashboard, "c-ask")
+        let ask = try await a959Front(window, dashboard, box, "c-ask")
         #expect(model.perform(try a959Button(ask, "Allow").action, for: ask))
         // "Always" of a question of the engine: allow always, as its card's "Always".
-        let engine = try a959Item(dashboard, "c-engine")
+        let engine = try await a959Front(window, dashboard, box, "c-engine")
         #expect(model.perform(try a959Button(engine, "Always").action, for: engine))
         // A choice of part 5: its kind with its id, as the card's button of that choice.
-        let five = try a959Item(dashboard, "c-five")
+        let five = try await a959Front(window, dashboard, box, "c-five")
         #expect(model.perform(try a959Button(five, "Always allow").action, for: five))
         try await a35Until("the three answers") { await a959Answers(host).count == 3 }
         #expect(await a959Answers(host) == ["c-ask req-a allowOnce", "c-engine req-e allowAlways", "c-five req-5 allowSession c2"])
-        // The same answers through the chat's own card actions send the same commands.
+        // The same answers through the chat's own answer send the same commands.
         let chat = window.chat
         chat.answer("req-a", with: .decision(.allowOnce), in: ShownChat(hostID: ask.agent.hostID, workspaceID: "w-alpha", chatID: "c-ask"))
         chat.answer("req-e", decision: .allowAlways, in: ShownChat(hostID: engine.agent.hostID, workspaceID: "w-beta", chatID: "c-engine"))
@@ -297,19 +327,27 @@ private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -
         try await a35Until("the chat's three answers") { await a959Answers(host).count == 6 }
         let answers = await a959Answers(host)
         #expect(Array(answers.prefix(3)) == Array(answers.suffix(3)))
-        // "Retry" under the notice of the failed chat: `retry_chat`, as the chat's notice button.
-        let fail = try a959Item(dashboard, "c-fail")
+        // "Retry" under the notice of the failed turn: `retry_chat`, as the chat's notice button.
+        let fail = try await a959Front(window, dashboard, box, "c-fail")
         #expect(model.perform(try a959Button(fail, "Retry").action, for: fail))
         try await a35Until("the retry") {
             await host.host.commands.contains { if case .retryChat(let retry)? = $0.body { retry.chatID == "c-fail" } else { false } }
         }
-        // Each answered approval left the list at once, and went to "Done today".
-        #expect(model.needsYouItems.map(\.id) == ["c-wait", "c-move", "c-fail"])
-        #expect(model.needsYou.done.map(\.how) == ["Always allow", "Always allowed", "Allowed once"])
-        #expect(model.doneWords(try #require(model.needsYou.done.last)) == "Allowed once, by you at \(model.clock(of: a959Now))")
-        #expect(model.clock(of: a959Now).hasPrefix("2:23"))
-        #expect(model.needsYouCount == 3)
-        model.pickNeedsYou("c-fail")
+        // Each answered card shows "Sending…" while its request is still in the chat; nothing is done yet.
+        for item in [ask, engine, five] {
+            #expect(model.needsYouAnswer(try #require(item.frontKey)).sending, "\(item.agent.id)")
+        }
+        #expect(model.needsYouDone.isEmpty)
+        // The host takes them: they leave the list, and go to "Done today", saying what was allowed.
+        for chatID in ["c-ask", "c-engine", "c-five"] { a959Resolve(box, chatID) }
+        model.refresh()
+        #expect(!model.needsYouItems.contains { ["c-ask", "c-engine", "c-five"].contains($0.agent.id) })
+        #expect(model.needsYouDone.map(\.how).sorted() == ["Allowed once", "Always allow", "Always allowed"])
+        let done = try #require(model.needsYouDone.first { $0.how == "Allowed once" })
+        #expect(done.title == "Run a command: swift test")
+        #expect(model.doneWords(done) == "Allowed once, by you at \(model.clock(of: done.at))")
+        #expect(model.clock(of: done.at).hasPrefix("2:23"))
+        model.pickNeedsYou(fail.id)
         _ = try a959Draw(dashboard, "failed")
     } catch {
         await host.stop()
@@ -328,24 +366,26 @@ private func a959Draw(_ dashboard: DashboardController, _ name: String) throws -
     let model = dashboard.model
     do {
         // The item in front, and its "Allow", as they were drawn.
-        let shown = try a959Item(dashboard, "c-ask")
+        let shown = try await a959Front(window, dashboard, box, "c-ask")
         let allow = try a959Button(shown, "Allow").action
         // Under the click, its approval was answered in the chat and another came in its place, in the same chat.
         var state = try #require(box.states["c-ask"])
         state.approvals = [ChatApproval(itemID: "tool-req-b", request: a959Request("req-b", input: #"{"command":"rm -rf build"}"#))]
         box.states["c-ask"] = state
-        // The click sends nothing: not the allow of req-a, which is gone, and never one of req-b.
+        // The click sends nothing, says why, and the page reads the app again: not the allow of req-a, which is
+        // gone, and never one of req-b.
         #expect(!model.perform(allow, for: shown))
-        // An item of the list that left (its chat answered elsewhere) answers nothing either.
-        let engine = try a959Item(dashboard, "c-engine")
-        let always = try a959Button(engine, "Always").action
-        box.states["c-engine"]?.approvals = []
-        #expect(!model.perform(always, for: engine))
+        #expect(model.needsYou.refusal?.text == "Not sent: it changed, or was answered elsewhere. Read it again.")
+        #expect(try a959Item(dashboard, "c-ask").approval?.requestID == "req-b")
+        // The same request with other words (its input changed under the click) answers nothing either.
+        let engine = try await a959Front(window, dashboard, box, "c-engine")
+        box.states["c-engine"]?.approvals = [ChatApproval(itemID: "tool-req-e", request: a959Request("req-e", tool: "search", input: #"{"query":"drop table"}"#, server: "notion", options: [.allowOnce, .allowAlways, .deny]))]
+        #expect(!model.perform(try a959Button(engine, "Always").action, for: engine))
         // A stale action of one chat never reaches another chat that offers the same words.
-        let five = try a959Item(dashboard, "c-five")
+        let five = try await a959Front(window, dashboard, box, "c-five")
         #expect(!model.perform(.approval(requestID: "req-a", .decision(.allowOnce)), for: five))
         // The one that still waits is answered.
-        let fail = try a959Item(dashboard, "c-fail")
+        let fail = try await a959Front(window, dashboard, box, "c-fail")
         #expect(model.perform(try a959Button(fail, "Retry").action, for: fail))
         try await a35Until("the retry") {
             await host.host.commands.contains { if case .retryChat? = $0.body { true } else { false } }
@@ -398,78 +438,94 @@ private func a959Session(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
     return .sessionState(changed)
 }
 
-@MainActor @Test func a959_anAnswerHereClearsTheItemAtOnceAndTheChatsCardAndOneAnsweredInTheChatLeavesTheList() async throws {
+@MainActor @Test func a959_anAnswerHereShowsSendingThenClearsTheItemAndTheChatsCardAndTheCardsOwnButtonSendsTheSame() async throws {
     try await withA35 { bench in
         let live = a959LiveChat()
         a35ChangeWork(bench) { $0.chats.append(live) }
         let window = bench.window
         let dashboard = try #require(window.dock.controller.dashboard)
-        dashboard.model.clock = { a959Now }
+        let box = A959States()
+        dashboard.model.clock = { box.now }
         // As the app joins it (AppWindow.open): each change of the app reads the tab again.
         let changed = bench.chat.changed
         bench.chat.changed = { [weak dashboard] in
             changed()
             dashboard?.refresh()
         }
-        // The Dashboard in a group of its own at the right, the live chat in front of the chats' group: the app
-        // holds the state of a chat in front of a group.
-        bench.chat.send(ChatTabsAction.select(live.chatID))
-        bench.layout()
+        // The Dashboard in a group of its own at the right, then the live chat in front of the chats' group: the
+        // app holds the state of a chat in front of a group. In this order the live chat is watched once.
         let view = window.view
-        let chats = try #require(view.model.groups.first { $0.tabs.contains(DockChatHost.panelID(live.chatID)) }).id
+        let chats = try #require(view.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }).id
         window.dock.controller.openDashboard(page: .needsYou)
         let tab = DashboardController.panelID
         view.change(using: tab) { $0.move(tab, to: chats, edge: .right) }
+        bench.layout()
         bench.chat.send(ChatTabsAction.select(live.chatID))
         bench.layout()
         #expect(view.model.group(holding: tab)?.id != view.model.group(holding: DockChatHost.panelID(live.chatID))?.id)
         try await a35Until("the live chat is watched") { await bench.host.subscribed.contains("session:\(live.chatID)") }
-        await bench.host.resetSession(live)
-        await bench.host.sendSession(a959Event(1, .approvalRequested(a959Request("req-l1", input: #"{"command":"make deploy"}"#))), of: live.chatID)
+        // The chat's stream starts with its record and the request. The dock can let the chat go and watch it again
+        // while it places its groups: each new watch gets the start again, as a host gives it.
+        var started = 0
         do {
             try await a35Until("the chat's card and the item") {
                 bench.layout()
+                let watches = await bench.host.subscribed.filter { $0 == "session:\(live.chatID)" }.count
+                if watches > started {
+                    started = watches
+                    await bench.host.resetSession(live)
+                    await bench.host.sendSession(a959Event(1, .approvalRequested(a959Request("req-l1", input: #"{"command":"make deploy"}"#))), of: live.chatID)
+                }
                 dashboard.refresh()
-                return dashboard.model.needsYouItems.first { $0.id == live.chatID }?.approval?.requestID == "req-l1"
+                return dashboard.model.needsYouItems.first { $0.agent.id == live.chatID }?.approval?.requestID == "req-l1"
             }
         } catch {
             Issue.record(Comment(rawValue: "open=\(dashboard.isOpen) items=\(dashboard.model.needsYouItems.map { "\($0.id) \($0.kind)" }) state=\(bench.chat.state(in: ShownChat(hostID: Fixture.workHostID, workspaceID: live.workspaceID, chatID: live.chatID)).approvals.map(\.id)) shown=\(String(describing: bench.chat.shown)) card=\(find(bench.root, ChatBlockID.allow("req-l1")) != nil) subscribed=\(await bench.host.subscribed)"))
             throw error
         }
         #expect(find(bench.root, ChatBlockID.allow("req-l1")) != nil, "the chat's own card")
+        let key = NeedsYouKey.request(Fixture.workHostID, live.chatID, "req-l1")
+        let model = dashboard.model
+        model.pickNeedsYou(NeedsYouKey.item(Fixture.workHostID, live.chatID))
+        try await a35Until("the card is drawn in front") {
+            bench.layout()
+            return model.needsYou.shownSince[key] != nil
+        }
+        box.now = box.now.addingTimeInterval(1)
 
-        // "Allow" here: the item leaves at once, before the host answers; the host gets the chat's own answer.
+        // "Allow" here: the card shows "Sending…" at once; the host gets the chat's own answer.
         let item = try a959Item(dashboard, live.chatID)
-        #expect(dashboard.model.perform(try a959Button(item, "Allow").action, for: item))
-        #expect(!dashboard.model.needsYouItems.contains { $0.id == live.chatID })
+        #expect(model.perform(try a959Button(item, "Allow").action, for: item))
+        #expect(model.needsYouAnswer(key).sending)
         try await a35Until("the host got the allow") {
             await bench.commands { body -> String? in if case .answerApproval(let answer) = body { "\(answer.requestID) \(answer.decision)" } else { nil } } == ["req-l1 allowOnce"]
         }
-        // The host takes it: the chat's card goes too, and the item stays gone.
+        // The host takes it: the chat's card goes, and the item leaves the list for "Done today".
         await bench.host.sendSession(a959Event(2, a959Resolved("req-l1")), of: live.chatID)
         await bench.host.sendSession(a959Event(3, a959Session(.running)), of: live.chatID)
-        try await a35Until("the chat's card is gone") {
+        try await a35Until("the chat's card and the item are gone") {
             bench.layout()
-            return find(bench.root, ChatBlockID.allow("req-l1")) == nil
+            return find(bench.root, ChatBlockID.allow("req-l1")) == nil && !model.needsYouItems.contains { $0.agent.id == live.chatID }
         }
-        #expect(!dashboard.model.needsYouItems.contains { $0.id == live.chatID })
+        #expect(model.needsYouDone.map(\.title) == ["Run a command: make deploy"])
 
-        // Another approval, answered in the chat with its own "Deny": the item leaves the list once the host takes it.
+        // Another approval, answered with the chat card's own "Allow": the host gets the same answer, and the item
+        // leaves the list once the host takes it.
         await bench.host.sendSession(a959Event(4, .approvalRequested(a959Request("req-l2", input: #"{"command":"make clean"}"#))), of: live.chatID)
         await bench.host.sendSession(a959Event(5, a959Session(.requiresAction)), of: live.chatID)
         try await a35Until("the second item") {
             bench.layout()
-            return dashboard.model.needsYouItems.first { $0.id == live.chatID }?.approval?.requestID == "req-l2"
+            return model.needsYouItems.first { $0.agent.id == live.chatID }?.approval?.requestID == "req-l2"
         }
-        #expect(press(bench.root, ChatBlockID.deny("req-l2")))
-        try await a35Until("the host got the deny") {
-            await bench.commands { body -> String? in if case .answerApproval(let answer) = body { "\(answer.requestID) \(answer.decision)" } else { nil } }.last == "req-l2 deny"
+        #expect(press(bench.root, ChatBlockID.allow("req-l2")))
+        try await a35Until("the host got the card's allow") {
+            await bench.commands { body -> String? in if case .answerApproval(let answer) = body { "\(answer.requestID) \(answer.decision)" } else { nil } } == ["req-l1 allowOnce", "req-l2 allowOnce"]
         }
         await bench.host.sendSession(a959Event(6, a959Resolved("req-l2")), of: live.chatID)
         await bench.host.sendSession(a959Event(7, a959Session(.running)), of: live.chatID)
         try await a35Until("the item left the list") {
             bench.layout()
-            return !dashboard.model.needsYouItems.contains { $0.id == live.chatID }
+            return !model.needsYouItems.contains { $0.agent.id == live.chatID }
         }
     }
 }

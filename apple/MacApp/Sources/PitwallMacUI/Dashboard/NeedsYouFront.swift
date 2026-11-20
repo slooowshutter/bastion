@@ -28,7 +28,12 @@ struct NeedsYouFront: View {
                     GhostButton(title: "Later", look: look) { model.setAside(item) }
                 }
                 .padding(.bottom, 12)
-                PermissionCard(model: model, item: item, approval: approval)
+                let key = NeedsYouKey.request(item.agent.hostID, item.agent.id, approval.requestID)
+                // Inside the identity of the request: a new request in the same place is a card drawn anew.
+                PermissionCard(model: model, item: item, approval: approval, key: key)
+                    .onAppear { model.noteNeedsYouShown(key) }
+                    .onDisappear { model.forgetNeedsYouShown(key) }
+                    .id(key)
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     DashboardAgentMark(id: item.agent.id, look: look, size: 32).padding(.top, 2)
@@ -42,6 +47,9 @@ struct NeedsYouFront: View {
                 }
                 WaitLine(model: model, item: item).padding(.top, 14).padding(.bottom, 16)
                 StoppedCard(model: model, item: item)
+                    .onAppear { if let key = item.frontKey { model.noteNeedsYouShown(key) } }
+                    .onDisappear { if let key = item.frontKey { model.forgetNeedsYouShown(key) } }
+                    .id(item.frontKey ?? item.id)
             }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
@@ -110,7 +118,7 @@ private struct GhostButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityIdentifier(NeedsYouID.button(title == "Later" ? "later" : "openChat"))
+        .accessibilityIdentifier(NeedsYouID.button(title == "Later" ? "header.later" : "header.openChat"))
     }
 }
 
@@ -121,12 +129,14 @@ private struct PermissionCard: View {
     @ObservedObject var model: DashboardModel
     let item: NeedsYouItem
     let approval: ApprovalRow
+    /// Host, chat and request.
+    let key: String
 
     var body: some View {
         let look = model.look
-        let summary = approval.summary
-        let reason = item.said.isEmpty ? (summary.detail ?? "") : item.said
-        let preview = Self.preview(summary)
+        // The chat card's words: a Codex command shows as "$ script", with its folder on the detail line.
+        let summary = ChatBlockViews.shownSummary(approval.summary)
+        let preview = Self.preview(approval)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: item.agent.id, look: look, size: 32)
@@ -149,16 +159,22 @@ private struct PermissionCard: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
-            if !reason.isEmpty {
-                Text(reason)
-                    .font(look.ui(13)).foregroundStyle(look.body)
-                    .lineSpacing(6)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 12)
-                    .overlay(alignment: .leading) { Rectangle().fill(look.line).frame(width: 1) }
-                    .padding(.top, 12)
-                    .padding(.leading, 58)
-                    .padding(.trailing, 16)
+            if !item.said.isEmpty || summary.detail != nil {
+                // The agent's own words, and beside them the chat card's detail line.
+                VStack(alignment: .leading, spacing: 4) {
+                    if !item.said.isEmpty {
+                        Text(item.said).font(look.ui(13)).foregroundStyle(look.body).lineSpacing(6)
+                    }
+                    if let detail = summary.detail {
+                        Text(detail).font(look.ui(12.5)).foregroundStyle(look.muted).lineSpacing(4)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Rectangle().fill(look.line).frame(width: 1) }
+                .padding(.top, 12)
+                .padding(.leading, 58)
+                .padding(.trailing, 16)
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
@@ -195,13 +211,14 @@ private struct PermissionCard: View {
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             .padding(.top, 16)
             VStack(alignment: .trailing, spacing: 8) {
-                ForEach(Self.notes(summary), id: \.self) { note in
+                ForEach(Self.notes(approval), id: \.self) { note in
                     Text(note).font(look.ui(12)).foregroundStyle(look.amber).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let off = item.offReason {
                     Text(off).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                NeedsYouButtons(model: model, item: item, buttons: NeedsYouItem.buttons(of: approval, offReason: item.offReason), trailing: true)
+                NeedsYouStatus(model: model, key: key)
+                NeedsYouButtons(model: model, item: item, key: key, buttons: NeedsYouItem.buttons(of: approval, offReason: item.offReason), trailing: true)
                 if let note = approval.denyNote {
                     Text(note).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -228,21 +245,33 @@ private struct PermissionCard: View {
     }
 
     /// What will happen, whole: nothing of what the owner allows is cut. A command, with where it runs; a file and
-    /// what goes into it; else the input as the host gave it.
-    static func preview(_ summary: ApprovalSummary) -> [(label: String, code: Bool, meta: String)] {
-        if summary.boxIsCommand { return [(summary.box, true, "Terminal")] }
-        var rows: [(label: String, code: Bool, meta: String)] = [(summary.box, true, summary.body == nil ? "" : "File")]
-        if let body = summary.body, !body.isEmpty { rows.append((body, true, "")) }
+    /// what goes into it; else the input as the host gave it. An input past what the page draws whole shows its
+    /// start, and its "allow" is off: it is answered in the chat.
+    static func preview(_ approval: ApprovalRow) -> [(label: String, code: Bool, meta: String)] {
+        let summary = ChatBlockViews.shownSummary(approval.summary)
+        guard let parts = NeedsYouItem.whole(approval) else {
+            let lines = summary.box.split(separator: "\n", omittingEmptySubsequences: false)
+            let start = lines.prefix(NeedsYouItem.wholeLines / 10).joined(separator: "\n")
+            return [(String(start.prefix(NeedsYouItem.wholeCharacters / 10)), true, summary.boxIsCommand ? "Terminal" : ""), ("…", false, "")]
+        }
+        if summary.boxIsCommand { return [(parts[0], true, "Terminal")] }
+        var rows: [(label: String, code: Bool, meta: String)] = [(parts[0], true, parts.count > 1 ? "File" : "")]
+        if parts.count > 1, !parts[1].isEmpty { rows.append((parts[1], true, "")) }
         return rows
     }
 
-    /// The chat card's notes on what it shows.
-    static func notes(_ summary: ApprovalSummary) -> [String] {
+    /// The chat card's notes on what it shows, and the page's own when it does not draw the input whole.
+    static func notes(_ approval: ApprovalRow) -> [String] {
+        let summary = approval.summary
         var notes: [String] = []
         if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
         if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
+        if !NeedsYouItem.drawsWhole(approval) { notes.append(Self.tooLong) }
         return notes
     }
+
+    /// Card A959b. Why an input's "allow" is off on this page.
+    static let tooLong = "Too long to show here whole. Answer it in the chat."
 }
 
 // MARK: - An agent that failed, or whose question the app does not hold
@@ -273,12 +302,15 @@ private struct StoppedCard: View {
                 if let off = item.offReason {
                     Text(off).font(look.ui(12)).foregroundStyle(look.muted).padding(.top, 8)
                 }
-                NeedsYouButtons(model: model, item: item, buttons: item.buttons, trailing: false).padding(.top, 12)
+                if let key = item.frontKey {
+                    NeedsYouStatus(model: model, key: key).padding(.top, 8)
+                    NeedsYouButtons(model: model, item: item, key: key, buttons: item.buttons, trailing: false).padding(.top, 12)
+                }
             }
             HStack {
                 NeedsYouButtonView(
                     title: "Open the chat", look: look, style: item.buttons.isEmpty ? .solid : .soft, isOn: true, help: nil,
-                    id: NeedsYouID.button("openChat")
+                    id: NeedsYouID.button("card.openChat")
                 ) { model.openChat(item.agent) }
                 Spacer(minLength: 0)
             }
@@ -304,7 +336,7 @@ private struct StoppedCard: View {
     static func words(_ item: NeedsYouItem) -> String {
         switch item.kind {
         case .failed(let message, _, _):
-            guard let message else { return "Its last turn failed, and it did not say why. Its chat holds the turn." }
+            guard let message else { return "Its last turn failed, and the app does not know why. Its chat holds the turn." }
             return "Its last turn failed: \(message)"
         case .limit:
             return "It waits for a usage limit to reset. Its chat offers to go on with another account, or to wait."
@@ -321,6 +353,8 @@ private struct StoppedCard: View {
 private struct NeedsYouButtons: View {
     @ObservedObject var model: DashboardModel
     let item: NeedsYouItem
+    /// The card's key: its buttons wait its delay, and are off while its answer is on its way.
+    let key: String
     let buttons: [NeedsYouButton]
     /// At the right, a "deny" first (the web's Permission Request); else at the left, in the chat's order.
     let trailing: Bool
@@ -328,11 +362,12 @@ private struct NeedsYouButtons: View {
     var body: some View {
         let look = model.look
         let shown = trailing ? buttons.filter { $0.look == .plain } + buttons.filter { $0.look == .soft } + buttons.filter { $0.look == .solid } : buttons
+        let ready = model.needsYouArmed(key)
         HStack(spacing: 8) {
             if trailing { Spacer(minLength: 0) }
             ForEach(shown) { button in
                 NeedsYouButtonView(
-                    title: button.title, look: look, style: button.look, isOn: button.isOn, help: button.isOn ? nil : item.offReason,
+                    title: button.title, look: look, style: button.look, isOn: button.isOn && ready, help: button.isOn ? nil : item.offReason,
                     id: NeedsYouID.button(button.id)
                 ) { [item] in model.perform(button.action, for: item) }
             }
@@ -378,5 +413,33 @@ private struct NeedsYouButtonView: View {
         .onHover { hovering = $0 }
         .help(help ?? "")
         .accessibilityIdentifier(id)
+    }
+}
+
+/// Under a card: "Sending…" while its answer is on its way, the error of one that failed, or why a click sent
+/// nothing.
+private struct NeedsYouStatus: View {
+    @ObservedObject var model: DashboardModel
+    let key: String
+
+    var body: some View {
+        let look = model.look
+        let answer = model.needsYouAnswer(key)
+        VStack(alignment: .leading, spacing: 4) {
+            if answer.sending {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Sending…").font(look.ui(12)).foregroundStyle(look.muted)
+                }
+                .accessibilityIdentifier(NeedsYouID.button("sending"))
+            }
+            if let error = answer.error {
+                Text("The answer was not sent: \(error)").font(look.ui(12)).foregroundStyle(look.red).fixedSize(horizontal: false, vertical: true)
+            }
+            if let refusal = model.needsYou.refusal, refusal.key == key {
+                Text(refusal.text).font(look.ui(12)).foregroundStyle(look.amber).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -25,6 +25,8 @@ final class DashboardController {
     let view: NSHostingView<DashboardView>
     private(set) var panel: DockPanel
     private weak var owner: DockWindowController?
+    /// Card A959b. The rows of the chats that wait, made again only when a chat changed.
+    private let reader = NeedsYouReader()
     /// The clock of the open tab: it reads the app again each half minute.
     private var ticker: Task<Void, Never>?
 
@@ -41,9 +43,9 @@ final class DashboardController {
     /// and the "+" of each group offers the tab.
     func join(_ owner: DockWindowController) {
         self.owner = owner
-        model.read = { [weak owner] in Self.read(work: owner?.work, chat: owner?.chat) }
+        model.read = { [weak owner, reader] in Self.read(work: owner?.work, chat: owner?.chat, reader: reader) }
         model.openChat = { [weak owner] agent in Self.openChat(agent, in: owner) }
-        model.needsYou.send = { [weak owner] item, action in Self.send(action, for: item, chat: owner?.chat) }
+        model.needsYou.send = { [weak owner] item, action, done in Self.send(action, for: item, chat: owner?.chat, done: done) }
         owner.dock.openDashboard = { [weak self] group in self?.open(in: group) }
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
@@ -52,26 +54,48 @@ final class DashboardController {
     }
 
     /// What the tab shows of the app now: every chat of `chat`'s hosts with its rail dot.
-    static func read(work: WorkController?, chat: ChatController?) -> DashboardState {
+    static func read(work: WorkController?, chat: ChatController?, reader: NeedsYouReader = NeedsYouReader()) -> DashboardState {
         guard let chat else { return DashboardState() }
         let hosts = work?.hosts() ?? chat.hosts()
         var state = DashboardState.make(hosts: hosts, dots: chat.railDots())
-        state.asks = NeedsYouItem.items(of: state, chat: chat, hosts: hosts)
+        state.asks = NeedsYouItem.items(of: state, chat: chat, hosts: hosts, reader: reader)
         return state
     }
 
-    /// Card A959. A button of "Needs you", sent as the chat's own card sends it: an approval through the chat's
-    /// answer, with the chat's guard of a workspace that moves or moved (its `send` checks it before it answers);
-    /// a notice's button through the chat's `run`, which checks it itself.
-    static func send(_ action: NeedsYouAction, for item: NeedsYouItem, chat: ChatController?) {
-        guard let chat else { return }
+    /// Card A959. A button of "Needs you", sent as the chat's own card sends it: an approval as the chat's answer
+    /// does (`ChatController.answer`: the same call, in the same queue of its host, a failure said in the chat as
+    /// "The answer was not sent"), with the chat's guard of a workspace that moves or moved; a notice's button
+    /// through the chat's `run`, which checks it itself. Card A959b: `done` gets the error in the chat's words, or
+    /// nil once the host took it.
+    static func send(_ action: NeedsYouAction, for item: NeedsYouItem, chat: ChatController?, done: @escaping @MainActor (String?) -> Void) {
+        guard let chat else { return done("no chat") }
         let shown = ShownChat(hostID: item.agent.hostID, workspaceID: item.agent.workspaceID, chatID: item.agent.id)
         switch action {
         case .approval(let requestID, let answer):
-            guard chat.movedReason(of: shown) == nil else { return }
-            chat.answer(requestID, with: answer, in: shown)
+            if let moved = chat.movedReason(of: shown) { return done(moved) }
+            guard let connection = chat.connection(shown.hostID) else {
+                chat.fail("The answer was not sent", "no connection to this host", in: shown)
+                return done("no connection to this host")
+            }
+            let chatID = shown.chatID
+            let call = chat.enqueue(on: connection, ofHost: shown.hostID) { connection in
+                switch answer {
+                case .decision(let decision): try await connection.answerApproval(requestID, in: chatID, decision: decision)
+                case .choice(let id, let kind): try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
+                }
+            }
+            Task {
+                do {
+                    try await call.value
+                    done(nil)
+                } catch {
+                    chat.fail("The answer was not sent", error, in: shown)
+                    done(ChatController.text(of: error))
+                }
+            }
         case .notice(let rowID, let notice):
             chat.run(notice, rowID: rowID, in: shown)
+            done(nil)
         }
     }
 

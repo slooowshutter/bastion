@@ -11,6 +11,18 @@ import PitwallKit
 // card; for another, what its record says, and "Open the chat". The web's
 // groups the app has no data for (work to test, tasks for the owner, the
 // defaults that stand) are left out.
+//
+// Card A959b. Everything is keyed by host, chat and request: a request ID of
+// Codex ("<process>:<rpc id>") repeats across chats. A chat's rows are made
+// again only when its state changed (`NeedsYouReader`), not at each change of
+// the app. The card's words are the chat card's (`ChatBlockViews.shownSummary`).
+
+/// The keys of the page: an item is a chat of a host, an action a request (or a notice) of that chat.
+enum NeedsYouKey {
+    static func item(_ hostID: String, _ chatID: String) -> String { "\(hostID)|\(chatID)" }
+    static func request(_ hostID: String, _ chatID: String, _ requestID: String) -> String { "\(hostID)|\(chatID)|\(requestID)" }
+    static func notice(_ hostID: String, _ chatID: String, _ rowID: String) -> String { "\(hostID)|\(chatID)|\(rowID)" }
+}
 
 /// What a button of an item sends: exactly what the button of the chat's own card sends.
 enum NeedsYouAction: Equatable, Sendable {
@@ -51,13 +63,11 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         case waits
         /// It waits for a usage limit to reset (`LIMIT_WAIT`): the chat's line has its buttons.
         case limit
-        /// Its last turn failed: the turn's words (`nil`: the app does not know them), and the newest notice of the
-        /// chat that has buttons, with them.
+        /// Its last turn failed: the turn's words (`nil`: the app does not know them), and the notice of that turn
+        /// that has buttons, with them.
         case failed(message: String?, notice: NoticeRow?, buttons: [NoticeButton])
     }
 
-    /// The chat.
-    var id: String { agent.id }
     let agent: DashboardAgent
     let kind: Kind
     let hostName: String
@@ -68,6 +78,8 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     /// Why its card is off: its workspace moves or moved, in the chat's words (A945b). `nil`: on.
     let offReason: String?
 
+    /// Host and chat: a chat ID is unique on its host only.
+    var id: String { NeedsYouKey.item(agent.hostID, agent.id) }
     var waits: Bool { agent.status == .needsYou }
 
     /// The approval the item shows: its first.
@@ -76,13 +88,30 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         return nil
     }
 
+    /// The key of an action of this item: its request, or its notice.
+    func key(of action: NeedsYouAction) -> String {
+        switch action {
+        case .approval(let requestID, _): NeedsYouKey.request(agent.hostID, agent.id, requestID)
+        case .notice(let rowID, _): NeedsYouKey.notice(agent.hostID, agent.id, rowID)
+        }
+    }
+
+    /// The key of what the card in front shows: its approval, or its notice; `nil` for a card with no button.
+    var frontKey: String? {
+        switch kind {
+        case .asks(let rows): rows.first.map { NeedsYouKey.request(agent.hostID, agent.id, $0.requestID) }
+        case .failed(_, let notice?, let buttons) where !buttons.isEmpty: NeedsYouKey.notice(agent.hostID, agent.id, notice.id)
+        default: nil
+        }
+    }
+
     /// What the list says of it, in plain words.
-    var title: String {
+    @MainActor var title: String {
         switch kind {
         case .asks(let rows):
             if let sentence = Self.firstSentence(said) { return sentence }
-            guard let summary = rows.first?.summary else { return agent.ask }
-            return summary.boxIsCommand ? "\(summary.title): \(Self.firstLine(summary.box))" : summary.title
+            guard let row = rows.first else { return agent.ask }
+            return Self.words(of: row)
         case .waits, .limit:
             return agent.ask
         case .failed(let message, _, _):
@@ -91,8 +120,14 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         }
     }
 
+    /// What a request asks, as the chat card shows it: "Run a command: npm test", "Use search".
+    @MainActor static func words(of row: ApprovalRow) -> String {
+        let summary = ChatBlockViews.shownSummary(row.summary)
+        return summary.boxIsCommand ? "\(summary.title): \(firstLine(summary.box))" : summary.title
+    }
+
     /// The buttons of its card, those of the chat's own card in their order.
-    var buttons: [NeedsYouButton] {
+    @MainActor var buttons: [NeedsYouButton] {
         switch kind {
         case .asks(let rows):
             guard let row = rows.first else { return [] }
@@ -109,14 +144,18 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// True while the item offers this very action, on: a click of a button shown for it may send it.
-    func offers(_ action: NeedsYouAction) -> Bool {
-        switch kind {
-        case .asks(let rows):
-            return rows.contains { row in Self.buttons(of: row, offReason: offReason).contains { $0.action == action && $0.isOn } }
-        case .failed:
+    /// True while this item, read now, shows the very card that `drawn` showed (the same request with the same
+    /// words, or the same notice), and offers `action` on it, on: a click of a button drawn for `drawn` may send it.
+    @MainActor func offers(_ action: NeedsYouAction, as drawn: NeedsYouItem) -> Bool {
+        guard id == drawn.id else { return false }
+        switch (kind, drawn.kind, action) {
+        case (.asks(let rows), .asks(let shown), .approval(let requestID, _)):
+            guard let live = rows.first, live.requestID == requestID, live == shown.first else { return false }
+            return Self.buttons(of: live, offReason: offReason).contains { $0.action == action && $0.isOn }
+        case (.failed(_, let notice?, _), .failed(_, let shown?, _), .notice(let rowID, _)):
+            guard notice.id == rowID, notice == shown else { return false }
             return buttons.contains { $0.action == action && $0.isOn }
-        case .waits, .limit:
+        default:
             return false
         }
     }
@@ -125,10 +164,11 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     /// - a question of the engine: "Allow once", "Always" and "Deny", each where the request offers it;
     /// - a request of part 5: its own buttons (`ApprovalChoices.make`);
     /// - a request of part 3: "Allow" and "Deny".
-    /// An "allow" of an input the host cut is off; every button is off while the workspace moves or moved.
-    static func buttons(of row: ApprovalRow, offReason: String?) -> [NeedsYouButton] {
+    /// An "allow" of an input the host cut is off, and of one this page does not draw whole (A959b: it is
+    /// answered in the chat); every button is off while the workspace moves or moved.
+    @MainActor static func buttons(of row: ApprovalRow, offReason: String?) -> [NeedsYouButton] {
         let id = row.requestID
-        let cut = row.summary.inputCut
+        let cut = row.summary.inputCut || !drawsWhole(row)
         let on = offReason == nil
         if let question = row.engineQuestion {
             let engine = !question.server.isEmpty
@@ -159,6 +199,24 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         ]
     }
 
+    /// Card A959b. The most of an input that the page draws: past it, the input is not drawn whole, and its
+    /// "allow" is off (the chat's card scrolls through all of it).
+    static let wholeLines = 300
+    static let wholeCharacters = 30_000
+
+    /// The input as the chat's card shows it, whole: its box (a command, a path, the input as the host gave it)
+    /// and its body (what goes into a file), never cut. `nil` past `wholeLines` or `wholeCharacters`.
+    @MainActor static func whole(_ row: ApprovalRow) -> [String]? {
+        let summary = ChatBlockViews.shownSummary(row.summary)
+        let parts = [summary.box] + (summary.body.map { [$0] } ?? [])
+        let characters = parts.reduce(0) { $0 + $1.count }
+        let lines = parts.reduce(0) { $0 + $1.split(separator: "\n", omittingEmptySubsequences: false).count }
+        return characters <= wholeCharacters && lines <= wholeLines ? parts : nil
+    }
+
+    /// True when the page draws the input of `row` whole and as it is.
+    @MainActor static func drawsWhole(_ row: ApprovalRow) -> Bool { whole(row) != nil }
+
     /// The first sentence of a text, with its mark; `nil` for an empty text.
     static func firstSentence(_ text: String) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,12 +230,62 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     }
 }
 
+/// Card A959b. The rows of each chat whose state the app holds, made again only when that state changed: the
+/// list is read at each change of the app, and a chat's markdown is not parsed again for nothing.
+@MainActor
+final class NeedsYouReader {
+    /// What tells that a chat's state changed: its newest event, its rows, its approvals.
+    struct Signature: Equatable {
+        let lastSeq: UInt64
+        let entries: Int
+        let last: String?
+        let streaming: Bool
+        let approvals: [ChatApproval]
+        let turnFailed: Bool
+
+        init(_ state: ChatState) {
+            lastSeq = state.lastSeq
+            entries = state.entries.count
+            last = state.entries.last?.id
+            streaming = state.entries.last?.isStreaming ?? false
+            approvals = state.approvals
+            turnFailed = state.entries.last.map { if case .turn(let turn) = $0.body { turn.status == .failed } else { false } } ?? false
+        }
+    }
+
+    /// The rows of a chat, and the turn of each of its notices.
+    struct Read {
+        let rows: [ChatRow]
+        let turnOf: [String: String]
+    }
+
+    private var known: [String: (signature: Signature, read: Read)] = [:]
+    /// How many times rows were made: a test reads it.
+    private(set) var made = 0
+
+    func read(_ state: ChatState, key: String, timeZone: TimeZone, locale: Locale) -> Read {
+        let signature = Signature(state)
+        if let cached = known[key], cached.signature == signature { return cached.read }
+        made += 1
+        let rows = ChatRows.make(state, timeZone: timeZone, locale: locale)
+        let read = Read(rows: rows, turnOf: Dictionary(state.entries.map { ($0.id, $0.turnID) }, uniquingKeysWith: { first, _ in first }))
+        known[key] = (signature, read)
+        return read
+    }
+
+    /// Forgets the chats that do not wait any more.
+    func keep(_ keys: Set<String>) {
+        known = known.filter { keys.contains($0.key) }
+    }
+}
+
 extension NeedsYouItem {
     /// Each agent of `state` that is stopped on the owner, in the web's order: the ones that ask first, then the
     /// ones that failed, each the longest wait first. `chat` gives the chat's state where it holds it.
     @MainActor
-    static func items(of state: DashboardState, chat: ChatController?, hosts: [WorkHost]) -> [NeedsYouItem] {
-        let items = state.needsYou.map { agent in item(agent, chat: chat, host: hosts.first { $0.chip.id == agent.hostID }) }
+    static func items(of state: DashboardState, chat: ChatController?, hosts: [WorkHost], reader: NeedsYouReader = NeedsYouReader()) -> [NeedsYouItem] {
+        let items = state.needsYou.map { agent in item(agent, chat: chat, host: hosts.first { $0.chip.id == agent.hostID }, reader: reader) }
+        reader.keep(Set(items.map(\.id)))
         return items.enumerated().sorted { a, b in
             if a.element.waits != b.element.waits { return a.element.waits }
             switch (a.element.agent.changedMs, b.element.agent.changedMs) {
@@ -190,34 +298,46 @@ extension NeedsYouItem {
         .map(\.element)
     }
 
+    /// The state of a chat that the app holds for this host: a sample of the fixture, or the chat's pane, when that
+    /// pane is of this very chat of this host (`ChatController.state(in:)` finds a chat by its ID alone).
     @MainActor
-    private static func item(_ agent: DashboardAgent, chat: ChatController?, host: WorkHost?) -> NeedsYouItem {
+    static func heldState(_ shown: ShownChat, in chat: ChatController) -> ChatState? {
+        if let sample = chat.sampleState(shown.chatID), !sample.chat.chatID.isEmpty { return sample }
+        guard let slot = chat.slots[shown.chatID], slot.chat == shown, let state = slot.model?.state, !state.chat.chatID.isEmpty else { return nil }
+        return state
+    }
+
+    @MainActor
+    private static func item(_ agent: DashboardAgent, chat: ChatController?, host: WorkHost?, reader: NeedsYouReader) -> NeedsYouItem {
         let shown = ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id)
         let workspace = host?.work.workspaces.first { $0.workspaceID == agent.workspaceID }
         let project = host?.work.projects.first { $0.projectID == workspace?.projectID }?.name ?? ""
         let hostName = host?.chip.name ?? ""
         let offReason = chat?.movedReason(of: shown)
         let record = chat?.record(of: shown)
-        // The chat's state, where the app holds it: of a chat with a pane, or a sample.
-        let held = chat.map { $0.state(in: shown) }.flatMap { $0.chat.chatID.isEmpty ? nil : $0 }
-        let rows = held.map { ChatRows.make($0, timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) } ?? []
+        let held = chat.flatMap { heldState(shown, in: $0) }
+        let read = held.map { reader.read($0, key: NeedsYouKey.item(agent.hostID, agent.id), timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) }
+        let rows = read?.rows ?? []
         func make(_ kind: Kind, said: String = "") -> NeedsYouItem {
             NeedsYouItem(agent: agent, kind: kind, hostName: hostName, project: project, said: said, offReason: offReason)
         }
         if agent.status == .failed {
-            let message = rows.reversed().lazy.compactMap { row -> String? in
-                guard case .turnEnd(let end) = row, end.isError else { return nil }
-                let words = end.status ?? ""
-                return words.hasPrefix("Failed: ") ? String(words.dropFirst("Failed: ".count)) : ""
+            // The last turn that failed, and its words.
+            let failed = rows.reversed().lazy.compactMap { row -> TurnEndRow? in
+                if case .turnEnd(let end) = row, end.isError { end } else { nil }
             }.first
-            // The newest notice of the chat that shows buttons, with the chat's own: what it offers to do next.
+            let words = failed?.status ?? ""
+            let message = words.hasPrefix("Failed: ") ? String(words.dropFirst("Failed: ".count)) : nil
+            let turnID = failed.map { String($0.id.dropFirst("turn-".count)) }
+            // The newest notice of that turn that shows buttons, with the chat's own: what it offers to do next.
             var notice: NoticeRow?
             var buttons: [NoticeButton] = []
-            if let chat, let held, let record {
+            if let chat, let held, let record, let read, let turnID {
                 let context = chat.noticeContext(of: shown, record: record, state: held)
                 let kept = chat.keptNotices(of: agent.id)
                 for row in rows.reversed() {
-                    guard case .notice(let candidate) = row, candidate.nestedRun == nil, !kept.contains(candidate.id) else { continue }
+                    guard case .notice(let candidate) = row, candidate.nestedRun == nil, !kept.contains(candidate.id), read.turnOf[candidate.id] == turnID
+                    else { continue }
                     let offered = NoticeActions.buttons(action: candidate.action, subject: candidate.subject, text: candidate.text, context: context)
                     if !offered.isEmpty {
                         notice = candidate

@@ -162,10 +162,11 @@ private struct NeedsYouList: View {
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
                     }
                 }
-                if !model.needsYou.done.isEmpty {
-                    GroupHead(title: "Done today", count: model.needsYou.done.count, look: look).padding(.top, 12)
+                let done = model.needsYouDone
+                if !done.isEmpty {
+                    GroupHead(title: "Done today", count: done.count, look: look).padding(.top, 12)
                     VStack(spacing: 0) {
-                        ForEach(model.needsYou.done) { done in DoneRow(model: model, done: done) }
+                        ForEach(done) { done in DoneRow(model: model, done: done) }
                     }
                     .accessibilityIdentifier(NeedsYouID.done)
                 }
@@ -271,11 +272,14 @@ private struct NeedsYouPane: View {
 
     var body: some View {
         if let item = model.needsYouFront {
+            // Card A959b: the item drawn in front is pinned there; a wait that arrives later takes nothing from it.
             NeedsYouFront(model: model, item: item)
                 .id(item.id)
                 .frame(maxWidth: NeedsYouMetrics.front)
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier(NeedsYouID.front)
+                .onAppear { model.pinNeedsYou(item.id) }
+                .onChange(of: item.id) { _, id in model.pinNeedsYou(id) }
         } else {
             NeedsYouEmpty(model: model)
                 .accessibilityIdentifier(NeedsYouID.empty)

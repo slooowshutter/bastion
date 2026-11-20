@@ -159,7 +159,8 @@ private struct AtWorkPill: View {
                 menu.addItem(item)
             }
         }
-        section("Needs you", model.state.needsYou)
+        // Card A959b: the same list as its count.
+        section("Needs you", model.needsYouItems.map(\.agent))
         section("Running", model.state.running)
         if menu.items.isEmpty {
             let none = NSMenuItem(title: "No agent works right now.", action: nil, keyEquivalent: "")
