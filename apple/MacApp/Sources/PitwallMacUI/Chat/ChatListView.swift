@@ -287,6 +287,8 @@ public final class ChatListView: NSView {
             guard newValue != currentHost else { return }
             currentHost = newValue
             hostDirty = true
+            // Card A945d: on the screen, only a frame applies it.
+            scheduleFrame()
         }
     }
 
@@ -295,14 +297,15 @@ public final class ChatListView: NSView {
     /// would send to the host are off, with this reason as their tooltip:
     /// those of the approval cards (`ChatBlockViews.makeView`), those under
     /// a notice that send (`NoticeButtonAction.sendsForTheWorkspace`), and
-    /// "Restore to here". A new value reloads those rows at the next
-    /// `applyPending`.
+    /// "Restore to here". A new value draws those rows again at the next
+    /// frame (card A945d), with the heights they had: they are the same.
     public var offReason: String? {
         get { currentOffReason }
         set {
             guard newValue != currentOffReason else { return }
             currentOffReason = newValue
             offDirty = true
+            scheduleFrame()
         }
     }
 
@@ -315,6 +318,7 @@ public final class ChatListView: NSView {
             guard newValue != currentNoticeContext else { return }
             currentNoticeContext = newValue
             noticeDirty = true
+            scheduleFrame()
         }
     }
 
@@ -327,6 +331,7 @@ public final class ChatListView: NSView {
             guard newValue != currentKept else { return }
             keptDirty.formUnion(newValue.symmetricDifference(currentKept))
             currentKept = newValue
+            scheduleFrame()
         }
     }
 
@@ -363,6 +368,7 @@ public final class ChatListView: NSView {
             guard newValue != currentExpanded else { return }
             expandDirty.formUnion(newValue.symmetricDifference(currentExpanded))
             currentExpanded = newValue
+            scheduleFrame()
         }
     }
 
@@ -551,7 +557,9 @@ public final class ChatListView: NSView {
     public func setRows(_ rows: [ChatRow], hasOlder: Bool) {
         pendingRows = rows
         pendingHasOlder = hasOlder
-        if shown(rows).map(\.id) != tableRows.map(\.id) {
+        // Card A945d: also a row that keeps its ID and changes (a streamed
+        // answer, a tool that ends): on the screen, only a frame applies it.
+        if shown(rows) != tableRows {
             scheduleFrame()
         }
     }
@@ -619,12 +627,15 @@ public final class ChatListView: NSView {
             if hostDirty {
                 for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
             }
+            // Card A945d: the off state changes the buttons, not the heights:
+            // those rows are drawn again with the heights they had.
+            var drawIDs = Set<String>()
             if offDirty {
                 for row in newRows {
                     switch row {
-                    case .approval: reloadIDs.insert(row.id)
-                    case .notice(let notice) where !notice.action.isEmpty: reloadIDs.insert(row.id)
-                    case .user(let user) where user.restorePoint != nil: reloadIDs.insert(row.id)
+                    case .approval: drawIDs.insert(row.id)
+                    case .notice(let notice) where !notice.action.isEmpty: drawIDs.insert(row.id)
+                    case .user(let user) where user.restorePoint != nil: drawIDs.insert(row.id)
                     default: break
                     }
                 }
@@ -645,9 +656,13 @@ public final class ChatListView: NSView {
                     table.noteHeightOfRows(withIndexesChanged: reload)
                 }
             }
+            drawIDs.subtract(reloadIDs)
+            var draw = IndexSet()
+            for (i, row) in newRows.enumerated() where drawIDs.contains(row.id) && oldIndex[row.id] != nil { draw.insert(i) }
+            if !draw.isEmpty { table.reloadData(forRowIndexes: draw, columnIndexes: IndexSet(integer: 0)) }
             change.inserted = inserted.map { newRows[$0].id }
             change.removed = removed.map { oldRows[$0].id }
-            change.reloaded = newRows.filter { reloadIDs.contains($0.id) && oldIndex[$0.id] != nil }.map(\.id)
+            change.reloaded = newRows.filter { (reloadIDs.contains($0.id) || drawIDs.contains($0.id)) && oldIndex[$0.id] != nil }.map(\.id)
         }
 
         expandDirty.removeAll()
@@ -721,6 +736,10 @@ public final class ChatListView: NSView {
     }
 
     // MARK: - The table
+
+    /// Card A945d. True while a display frame is asked for: on the screen,
+    /// that frame applies what changed (`applyPending`). A test reads it.
+    var isFrameScheduled: Bool { displayLink != nil }
 
     private func scheduleFrame() {
         guard displayLink == nil else { return }

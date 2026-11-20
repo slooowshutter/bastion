@@ -84,6 +84,11 @@ private func a945bSends(_ host: A929Host) async -> [String] {
         case .sendPrompt?: "send_prompt"
         case .checkAgent?: "check_agent"
         case .createChat?: "create_chat"
+        // Card A945d: the other notices' buttons that send.
+        case .openTerminal?: "open_terminal"
+        case .removeNestedRepo?: "remove_nested_repo"
+        case .readProjectConfig?: "read_project_config"
+        case .openAgentLogin?: "open_agent_login"
         default: nil
         }
     }
@@ -97,6 +102,10 @@ private func a945bSends(_ host: A929Host) async -> [String] {
     window.connect(host.connection)
     chat.nameOfHostID = { $0 == "host-studio" ? "Studio" : nil }
     var confirmations = 0
+    var menus = 0
+    var workspaceTerminals = 0
+    chat.popUpMenu = { _, _ in menus += 1 }
+    chat.openTerminalThere = { _, _ in workspaceTerminals += 1 }
     chat.confirmNewSession = { done in
         confirmations += 1
         done(true)
@@ -142,11 +151,17 @@ private func a945bSends(_ host: A929Host) async -> [String] {
         #expect(!press(root, ChatListID.noticeButton("notice-1", 0)))
         // Sent anyway, each sends nothing.
         let shown = try #require(chat.shown)
-        for action in [NoticeButtonAction.retry, .stopThenRetry, .startNewSession, .checkAgain] {
+        let sending: [NoticeButtonAction] = [
+            .retry, .stopThenRetry, .startNewSession, .checkAgain, .logIn, .chooseModel, .openTerminalThere, .startAnyway,
+            .removeNestedRepo("vendor/lib/"),
+        ]
+        #expect(sending.allSatisfy { $0.sendsForTheWorkspace })
+        for action in sending {
             chat.run(action, rowID: "notice-1", in: shown)
         }
         chat.retry(codexID, onHost: Fixture.workHostID)
         #expect(confirmations == 0, "no confirmation of a new session")
+        #expect(menus == 0 && workspaceTerminals == 0 && !chat.hasSheet, "no model picker, no terminal there, no question of the project's files")
 
         // The Rebase button's prompt is not sent.
         #expect(await chat.sendPrompt("Rebase onto main.", inWorkspace: Fixture.chatWorkspaceID, onHost: Fixture.workHostID) == false)

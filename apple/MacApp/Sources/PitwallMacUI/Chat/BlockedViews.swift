@@ -808,10 +808,11 @@ private final class BlockedSheetButton: NSButton {
 extension NoticeButtonAction {
     /// True for a button under a notice that sends to the host for its chat
     /// or its workspace, which a workspace that moves or moved refuses
-    /// (CONTRACTS-8.md 7.12): it is off there, and sends nothing. "Copy the
-    /// install command", the login terminal of the agent, the agents sheet,
-    /// the editor, the Files drawer and "Keep it" stay on: they send nothing
-    /// for the workspace.
+    /// (CONTRACTS-8.md 7.12): it is off there, and sends nothing. "Log in…"
+    /// is off: it ends with `retry_chat`. "Copy the install command", "Open a
+    /// terminal on <host>" (the agent's own terminal, not the workspace's),
+    /// "Manage agents…", "Open the file", "Show the folder" and "Keep it"
+    /// stay on: they send nothing for the workspace.
     var sendsForTheWorkspace: Bool {
         switch self {
         case .checkAgain, .logIn, .startNewSession, .chooseModel, .openTerminalThere, .startAnyway, .removeNestedRepo, .retry, .stopThenRetry:
