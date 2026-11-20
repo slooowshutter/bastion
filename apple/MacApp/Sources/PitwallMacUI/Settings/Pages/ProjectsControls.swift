@@ -504,15 +504,18 @@ struct ProjectMenuField: View {
             .frame(minWidth: SettingsMetrics.menuWidth, minHeight: SettingsMetrics.menuHeight, maxHeight: SettingsMetrics.menuHeight)
             .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.menuAlpha)))
             .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius))
-            .background(MenuAnchorView(box: anchor, id: id, choices: choices, value: value, onChoose: onChoose))
+            .background(MenuAnchorView(box: anchor, id: id, choices: choices, value: value, tokens: tokens, onChoose: onChoose))
         }
         .buttonStyle(.plain)
         .fixedSize()
         .accessibilityLabel("\(label): \(shown)")
     }
 
-    /// The menu of `choices`: each name, its note at the right, the one chosen ticked. An item calls `onChoose`.
-    static func menu(choices: [ProjectsMenuChoice], value: String?, onChoose: @escaping @MainActor (String) -> Void) -> NSMenu {
+    /// The menu of `choices`: each name, its note at the right in the theme's muted text (`soft`, as the pages'
+    /// descriptions), the one chosen ticked. An item calls `onChoose`.
+    static func menu(
+        choices: [ProjectsMenuChoice], value: String?, tokens: StyleTokens, onChoose: @escaping @MainActor (String) -> Void
+    ) -> NSMenu {
         let font = NSFont.menuFont(ofSize: 0)
         let width = { (text: String) in (text as NSString).size(withAttributes: [.font: font]).width }
         // One tab stop for every note: right-aligned, past the longest name and the longest note.
@@ -529,7 +532,7 @@ struct ProjectMenuField: View {
             if let note = choice.note {
                 title.append(
                     NSAttributedString(
-                        string: "\t\(note)", attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: NSColor.secondaryLabelColor]))
+                        string: "\t\(note)", attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: tokens.soft.color()]))
             }
             item.attributedTitle = title
             item.state = choice.value == value ? .on : .off
@@ -582,6 +585,7 @@ private struct MenuAnchorView: NSViewRepresentable {
     let id: String
     let choices: [ProjectsMenuChoice]
     let value: String?
+    let tokens: StyleTokens
     let onChoose: @MainActor (String) -> Void
 
     func makeNSView(context: Context) -> ProjectsMenuAnchor {
@@ -594,7 +598,7 @@ private struct MenuAnchorView: NSViewRepresentable {
     func updateNSView(_ anchor: ProjectsMenuAnchor, context: Context) {
         box.view = anchor
         let onChoose = onChoose
-        anchor.popUpMenu = ProjectMenuField.menu(choices: choices, value: value) { [weak anchor] value in
+        anchor.popUpMenu = ProjectMenuField.menu(choices: choices, value: value, tokens: tokens) { [weak anchor] value in
             // The edit of a field ends first: its text goes to the project that it was typed for.
             anchor?.window?.makeFirstResponder(nil)
             onChoose(value)

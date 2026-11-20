@@ -1314,7 +1314,8 @@ final class SheetOverlay: FlippedView {
     private func build(radius: CGFloat, ring: NSColor) {
         identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheet)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        // Card A970: the theme's scrim (A958), as the pairing sheet's.
+        layer?.backgroundColor = Theme.Dialog.scrim.cgColor
 
         content.wantsLayer = true
         content.layer?.cornerRadius = radius

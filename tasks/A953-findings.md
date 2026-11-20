@@ -20,11 +20,7 @@ Each finding below is in a named list of the test, with its reason. A new one fa
 
 ## To fix, by the card that holds the file
 
-### A926, A927 (the work shell)
-
-| File | Line | Color | Screen |
-|---|---|---|---|
-| Work/WorkController.swift | 1162 | the scrim of `SheetOverlay`, `NSColor.black` at 60 percent; `Theme.Dialog.scrim` now holds it (A958) | every sheet of the dock window (source) |
+None.
 
 ## Fixed by A958 (each from the theme now)
 
@@ -40,6 +36,12 @@ Each finding below is in a named list of the test, with its reason. A new one fa
 | Pairing/PairingController.swift | a sheet's scrim, `NSColor.black` at 60 percent | `Theme.Dialog.scrim`: the web's dark (`Theme.Dialog.dark`) at 60 percent |
 | Chat/ComposerView.swift | the shadow of the composer's menu, `NSColor.black` | the deepest layer of the theme's `panelShadow` (its color and alpha) |
 
+## Fixed by A970
+
+| File | Was | Now |
+|---|---|---|
+| Work/WorkController.swift | the scrim of `SheetOverlay` under every sheet of the dock window, `NSColor.black` at 60 percent | `Theme.Dialog.scrim`: the web's dark (`Theme.Dialog.dark`) at 60 percent, as the pairing sheet's |
+
 ## Allowed in the source list (`a953SourcesKnown`)
 
 - Work/WorkspaceListView.swift 405: the alpha mask that fades the end of a long name (black at 0 to 1). Its colors are never seen.
@@ -47,4 +49,4 @@ Each finding below is in a named list of the test, with its reason. A new one fa
 ## Counts
 
 - On the screens: none to fix (A958 drew Get started's small window from the theme).
-- In the sources: 3 matches on 2 lines in 2 files: 1 to fix (WorkController's scrim, A926/A927), 2 allowed (WorkspaceListView's mask).
+- In the sources: 2 matches on 1 line in 1 file: none to fix, 2 allowed (WorkspaceListView's mask). WorkController's scrim is the theme's since A970.

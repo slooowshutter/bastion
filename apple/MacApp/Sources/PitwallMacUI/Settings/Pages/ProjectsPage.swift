@@ -389,7 +389,7 @@ private struct ProjectsBody: View {
                 ProjectsEmpty(tokens: tokens)
             } else {
                 ProjectsPicker(content: content, source: source, tokens: tokens)
-                ProjectsRowList(content: content, source: source, tokens: tokens, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
+                ProjectsRowList(model: model, content: content, source: source, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
             }
         }
         // A refused value and an error of the host are of a visit: a new one starts from the host's values. (Not
@@ -416,7 +416,7 @@ private struct ProjectsResults: View {
                     .foregroundStyle(Color(tokens.soft))
                     .text(tokens, SettingsMetrics.noteFont)
             }
-            ProjectsRowList(content: content, source: source, tokens: tokens, rows: rows, headings: false, dirty: $dirty)
+            ProjectsRowList(model: model, content: content, source: source, rows: rows, headings: false, dirty: $dirty)
         }
     }
 }
@@ -499,11 +499,13 @@ private struct ProjectsPicker: View {
     static func value(_ ref: ProjectSettingsRef) -> String { "\(ref.hostID)\n\(ref.projectID)" }
 }
 
-/// Rows, under the headings of their groups when `headings` (the web's `Rows`).
+/// Rows, under the headings of their groups when `headings` (the web's `Rows`). Card A970: each row carries its id
+/// and the window's wash (`settingsRow`, card A960), so that the command bar's choice of a row brings it into view
+/// and flashes it.
 private struct ProjectsRowList: View {
+    @ObservedObject var model: SettingsModel
     let content: ProjectsPageContent
     let source: ProjectsSource
-    let tokens: StyleTokens
     let rows: [ProjectsRow]
     let headings: Bool
     @Binding var dirty: Set<String>
@@ -522,6 +524,7 @@ private struct ProjectsRowList: View {
     }
 
     var body: some View {
+        let tokens = model.tokens
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 if headings, let name = group.name {
@@ -535,7 +538,7 @@ private struct ProjectsRowList: View {
                     }
                 }
                 ForEach(group.rows) { row in
-                    ProjectsRowView(content: content, source: source, tokens: tokens, row: row, dirty: $dirty)
+                    ProjectsRowView(content: content, source: source, tokens: tokens, row: row, dirty: $dirty).settingsRow(row.id, model: model)
                 }
             }
         }

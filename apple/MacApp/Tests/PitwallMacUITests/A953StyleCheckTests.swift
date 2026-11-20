@@ -369,9 +369,6 @@ let a953SourcesKnown: [A953SourceKnown] = [
     A953SourceKnown(
         file: "Work/WorkspaceListView.swift", match: "NSColor.black", count: 2,
         reason: "allowed: the alpha mask that fades the end of a long name (black at 0 to 1): its colors are never seen"),
-    A953SourceKnown(
-        file: "Work/WorkController.swift", match: "NSColor.black", count: 1,
-        reason: "to fix (A926, A927): the scrim of SheetOverlay, black at 60 percent, where Theme.Dialog.scrim is the theme's (A958)"),
 ]
 
 // MARK: - The checks
