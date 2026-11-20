@@ -900,7 +900,7 @@ public enum ChatBlockViews {
         for ((button, place), look) in zip(zip(approval.buttons, places), looks) {
             let isAllow = button.style == .allow
             let view = approvalButton(
-                button.title, id: ChatBlockID.choice(requestID, button.id), font: look.font, color: look.color, fill: look.fill, paddingX: look.paddingX
+                ChatRows.mark(button.title), id: ChatBlockID.choice(requestID, button.id), font: look.font, color: look.color, fill: look.fill, paddingX: look.paddingX
             ) { onAction(.choose(requestID: requestID, answer: button.answer)) }
             if isAllow, approval.summary.inputCut {
                 view.isEnabled = false
@@ -943,7 +943,7 @@ public enum ChatBlockViews {
         var row = 0
         var x: CGFloat = 0
         for (button, look) in zip(buttons, partFiveLooks(buttons)) {
-            let width = ceil((button.title as NSString).size(withAttributes: [.font: look.font]).width) + 2 * look.paddingX
+            let width = ceil((ChatRows.mark(button.title) as NSString).size(withAttributes: [.font: look.font]).width) + 2 * look.paddingX
             if x > 0, x + width > inner {
                 row += 1
                 x = 0
@@ -1054,6 +1054,11 @@ public enum ChatBlockViews {
     /// the workspace's folder). The row has no tool name, so the shape is the
     /// test: exactly these two keys, both text, under a title of a tool
     /// ("Use …"). Anything else, an extra key included, shows as it is, whole.
+    ///
+    /// Card A969. The parse gives back what the JSON escaped (ESC, a
+    /// carriage return, a tab): the command and the folder are marked as
+    /// `ChatRows` marks an input (`⟨U+001B⟩`), and the note of long runs of
+    /// white space is for the text shown, not for the JSON.
     static func shownSummary(_ summary: ApprovalSummary) -> ApprovalSummary {
         guard !summary.boxIsCommand, summary.title.hasPrefix("Use "), let data = summary.box.data(using: .utf8),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1061,9 +1066,11 @@ public enum ChatBlockViews {
             let command = object["command"] as? String, let cwd = object["cwd"] as? String
         else { return summary }
         var shown = summary
-        shown.box = shellScript(of: command) ?? command
+        let script = shellScript(of: command) ?? command
+        shown.box = ChatRows.mark(script)
         shown.boxIsCommand = true
-        let folder = cwd.isEmpty ? nil : "in \(cwd)"
+        shown.hasHiddenSpace = ChatRows.hiddenRuns(script) || ChatRows.hiddenRuns(cwd)
+        let folder = cwd.isEmpty ? nil : "in \(ChatRows.mark(cwd))"
         shown.detail = [folder, summary.detail].compactMap { $0 }.joined(separator: " · ")
         if shown.detail?.isEmpty == true { shown.detail = nil }
         return shown
