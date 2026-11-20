@@ -1177,11 +1177,16 @@ private struct A42AppTransport: Transport {
         #expect(app.host.model.tabs.map(\.id).contains("term-codex"))
         #expect(await !sent().contains("check_agent"), "the tab is open: nothing is checked yet")
 
-        // The tab closes: `check_agent`, then `retry_chat` of the blocked chat.
+        // The tab closes: `check_agent`, then `retry_chat` of the blocked chat. Card A961: the agent's commands
+        // sent from here on, in their order; the review's own reads (its poll of the diff while Changes shows,
+        // CONTRACTS-6.md 4.3) can come between or after them, and are no part of this rule.
+        let start = await server.commands.count
         var removed = PWTerminalRemoved()
         removed.terminalID = "term-codex"
         await server.sendHost(.terminalRemoved(removed))
-        try await a35Until("check_agent then retry_chat") { await Array(sent().suffix(2)) == ["check_agent", "retry_chat"] }
+        func agentCommands() async -> [String] { await Array(sent().dropFirst(start)).filter { $0 != "other" } }
+        try await a35Until("check_agent then retry_chat") { await agentCommands().count >= 2 }
+        #expect(await Array(agentCommands().prefix(2)) == ["check_agent", "retry_chat"], "the check first, then the retry")
         let checks = await server.commands.compactMap { if case .checkAgent(let check)? = $0.body { check } else { nil } }
         #expect(checks.map(\.agentID) == ["codex"] && checks.map(\.account) == ["a"])
         let retries = await server.commands.compactMap { if case .retryChat(let retry)? = $0.body { retry.chatID } else { nil } }

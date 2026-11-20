@@ -315,6 +315,11 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         }
     }) { bench in
         let root = bench.root
+        // Card A961: while the Changes drawer shows, the review reads the diff again every `listPollInterval`
+        // (CONTRACTS-6.md 4.3, proved by the tests of A917 and A918). Under the whole suite the steps below
+        // took longer than that, and the poll's diff counted as the turn's: here it never comes, so each diff
+        // counted is one that this test asks for.
+        bench.review.listPollInterval = .infinity
         // The counts are read when the workspace shows, with no drawer open.
         try await a35Until("the counts of the header") { text(reviewHeader(root), ChangesID.added) == "+1.2k" }
         #expect(text(reviewHeader(root), ChangesID.removed) == "-2" && bench.window.dock.changesCount == 2)
@@ -375,6 +380,7 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         #expect(await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }.count == before, "not at each call, and not for a turn that only read")
         await bench.host.sendSession(event(4, turn: "t2", .turnCompleted(PWTurnCompleted())), of: chat.chatID)
         try await a35Until("the diff is read again") { text(reviewHeader(root), ChangesID.added) == "+7" }
+        #expect(await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }.count == before + 1, "once, for the turn that edited")
         #expect(bench.window.dock.changesCount == 1 && bench.window.view.panel("changes")?.aside == "1", "1 file")
     }
 }
