@@ -1286,9 +1286,8 @@ public enum Theme {
         public static let tileGlyph: CGFloat = 17
         public static let tileGap: CGFloat = 14
         public static let modelGap: CGFloat = 8
-        /// A state's dot (`size-[7px]`, 1566) and its words `gap-2`.
+        /// A state's dot (`size-[7px]`, 1566).
         public static let dot: CGFloat = 7
-        public static let dotGap: CGFloat = 8
         /// Ours: the mark of a check or a step, a line glyph of 15 in a slot
         /// of 16, 10 before its name; the name's column 92 wide.
         public static let mark: CGFloat = 15
