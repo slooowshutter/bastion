@@ -54,7 +54,7 @@ export const steps: Step[] = [
         id: "layout",
         chapter: "dock",
         title: "This window is yours now.",
-        body: "Every panel is a tab: drag it anywhere, or double-click it to give it the whole window. Reset the layout brings this one back.",
+        body: "Every panel is a tab: drag it anywhere, or double-click it to give it the whole window. “Reset the layout” brings this one back.",
     },
 ];
 

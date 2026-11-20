@@ -34,6 +34,8 @@ const SIZES = { workspaces: 272, tools: 470, terminal: 250 };
 const TRAVEL = 520;
 /** How long a finished step stays before the tour goes on by itself. */
 const READ = 3600;
+/** The room the chat makes above its message box for the card: as tall as the tallest card, so it never changes under it. */
+const ROOM = 180;
 
 type Dock = { api: DockviewApi; reset: () => void };
 const dockHandle = () => (window as unknown as { __dock?: Dock }).__dock;
@@ -53,7 +55,7 @@ type Scene = {
     /** "idle": a prompt; "typing": the command as typed so far (--tour-typed); "running": the first `lines` lines. */
     term: "plain" | "idle" | "typing" | "running";
     lines: number;
-    /** The chat makes room above its message box for the card (--tour-room tall), so the card covers none of its words. */
+    /** The chat makes room above its message box for the card (ROOM tall), so the card covers none of its words. */
     room: boolean;
     /** The end card stands in the message box's place: the box steps aside and the chat makes room above it. */
     end: boolean;
@@ -87,12 +89,15 @@ function sceneCss(scene: Scene, model: string) {
         rules.push(`${termBox} > div:last-child > span:nth-child(2)::after { content: var(--tour-typed, ""); color: var(--theme-text); }`, `${termBox} > div:last-child > span:last-child { animation: none !important; opacity: 1 !important; }`);
     if (scene.term === "running")
         rules.push(`${termBox} > div:nth-child(n + ${scene.lines + 1}):not(:last-child) { display: none !important; }`, `${termBox} > div:last-child { margin-top: 0 !important; }`, `${termBox} > div:last-child > span:not(:last-child) { display: none !important; }`);
-    if (scene.end) rules.push(`${chatPanel} textarea, ${chatPanel} .relative:has(> textarea) { visibility: hidden; }`, `${chatPanel} .overflow-y-auto > div { padding-bottom: 104px !important; }`);
-    else if (scene.room) rules.push(`${chatPanel} .overflow-y-auto > div { padding-bottom: calc(var(--tour-room, 176px) + 36px) !important; }`);
+    // The room under the chat's last turn grows by --tour-align, so its top edge falls where a block starts (chatToEnd).
+    if (scene.end) rules.push(`${chatPanel} textarea, ${chatPanel} .relative:has(> textarea) { visibility: hidden; }`, `${chatPanel} .overflow-y-auto > div { padding-bottom: calc(104px + var(--tour-align, 0px)) !important; }`);
+    else if (scene.room) rules.push(`${chatPanel} .overflow-y-auto > div { padding-bottom: calc(${ROOM + 36}px + var(--tour-align, 0px)) !important; }`);
     return rules.join("\n");
 }
 
 const tourCss = `
+/* A first run has no pull request, no update waiting and no data found yet: the sample's own are left out of the window. */
+#v11-root header button:has(> .lucide-git-pull-request), #v11-root header button[aria-label^='Data,'], #v11-root [data-status-item='update'] { display: none !important; }
 ::highlight(tour-unsaid) { color: transparent; }
 ::highlight(tour-arriving) { color: var(--theme-mute); }
 @keyframes tour-spin { to { transform: rotate(360deg); } }
@@ -163,6 +168,8 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
     const warm = useRef(-1);
     const firstRun = useRef(true);
     const handedOff = useRef(false);
+    /** True while the command bar in front is the one the tour opened (step 5), not one the person opened. */
+    const tourPalette = useRef(false);
     const [veil, setVeil] = useState(true);
 
     // Where the card goes, and what the soft light falls on. The light is on the panel of the step (Figma's coach marks
@@ -175,7 +182,6 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
         if (!center) return;
         const box = boxOf(center);
         const height = card.current?.offsetHeight || 176;
-        document.documentElement.style.setProperty("--tour-room", `${height}px`);
         const composer = document.querySelector(`${chatPanel} textarea`)?.closest(".relative");
         const slot = composer && composer.getBoundingClientRect().height > 0 ? boxOf(composer) : null;
         const column = groupOf("term:tests") ?? groupOf("changes");
@@ -195,11 +201,43 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
         setSpot((now) => (now === spot || (now && spot && same(now, spot)) ? now : spot));
     }, [at]);
 
+    // The card follows what it sits beside: it is placed again, once a frame at most, when a group, the message box or the
+    // card itself changes size, when the window's content changes (a panel, the command bar), and when anything scrolls.
     useEffect(() => {
         if (!cardShown) return;
+        let frame = 0;
+        const watched = new Set<Element>();
+        const sizes = new ResizeObserver(() => schedule());
+        const watch = () => {
+            const things = [card.current, document.querySelector(".dv-graphite"), document.querySelector(`${chatPanel} textarea`)?.closest(".relative"), ...document.querySelectorAll(".dv-graphite .dv-groupview")];
+            for (const thing of things) {
+                if (thing && !watched.has(thing)) {
+                    watched.add(thing);
+                    sizes.observe(thing);
+                }
+            }
+        };
+        const schedule = () => {
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                place();
+                watch();
+            });
+        };
+        const changes = new MutationObserver(schedule);
+        changes.observe(document.getElementById("v11-root") ?? document.body, { childList: true, subtree: true });
+        window.addEventListener("resize", schedule);
+        document.addEventListener("scroll", schedule, true);
         place();
-        const every = window.setInterval(place, 160);
-        return () => window.clearInterval(every);
+        watch();
+        return () => {
+            cancelAnimationFrame(frame);
+            sizes.disconnect();
+            changes.disconnect();
+            window.removeEventListener("resize", schedule);
+            document.removeEventListener("scroll", schedule, true);
+        };
     }, [cardShown, place, at, status]);
 
     // The run of the step in front. A jump starts a new run; the old one stops at its next wait.
@@ -269,14 +307,15 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
             if (shown) {
                 place();
                 // The last turn moves up above the room the chat made for the card.
-                requestAnimationFrame(() => scrollDown(chatScroller(), reduce ? "instant" : "smooth"));
+                requestAnimationFrame(() => chatToEnd(reduce ? "instant" : "smooth"));
             }
             setCardShown(shown);
             if (!shown) setSpot(null);
         };
         const unveil = () => setVeil(false);
+        tourPalette.current = false;
         // The Get started tab closes into the chat once, the first time the tour plays; a replay starts from the chat.
-        const stage: Stage = { ctx, rig, hold, setScene, setStatus, setCardShown: showCard, setHandOff, setGround, setKeys, unveil, handOff: !handedOff.current && !fast };
+        const stage: Stage = { ctx, rig, hold, setScene, setStatus, setCardShown: showCard, setHandOff, setGround, setKeys, unveil, ownPalette: () => void (tourPalette.current = true), handOff: !handedOff.current && !fast };
         (async () => {
             try {
                 delete document.documentElement.dataset.tourShot;
@@ -337,28 +376,46 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
         go(steps.length - 1);
     }, [go]);
 
-    // ← and → move between steps, Esc skips to the end. Typing in the window, once the person clicked into it, wins.
+    // ← and → move between steps, Esc skips to the end. They are the dock's while one of its own windows is open that the
+    // tour did not open (the command bar, Settings, a menu), or while the person types in a field: Esc then closes what
+    // is open and nothing else, and an arrow moves the caret. On the last step Esc does nothing.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
-            if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || dismissed) return;
+            if (event.metaKey || event.ctrlKey || event.altKey || dismissed) return;
+            if (!["ArrowRight", "ArrowLeft", "Escape"].includes(event.key)) return;
             const target = event.target as HTMLElement | null;
-            if (touched.current && target?.closest("input, textarea, [contenteditable='true']")) return;
+            if (target?.closest("[data-tour-picker]")) return;
+            const palette = document.querySelector("[role='dialog'][aria-label='Command palette']");
+            const theirs = (palette && !tourPalette.current) || document.querySelector("dialog.v11-dialog[open], #v11-root [role='menu']");
+            const field = target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog']:not([data-tour-card])");
+            const ours = !!palette && tourPalette.current && !touched.current && !!field && palette.contains(field);
+            if (theirs || (field && !ours)) return;
+            if (event.key === "Escape" && at === steps.length - 1) return;
             if (event.key === "ArrowRight") next();
             else if (event.key === "ArrowLeft") back();
-            else if (event.key === "Escape") skip();
-            else return;
+            else skip();
             event.preventDefault();
+            event.stopPropagation();
         };
         const onPress = (event: PointerEvent) => {
             if (event.isTrusted && !(event.target as HTMLElement | null)?.closest("[data-tour-card], [data-tour-picker]")) touched.current = true;
         };
-        window.addEventListener("keydown", onKey);
+        // Capture: the tour hears a key before the dock's own handlers close what is open, so it knows what was open.
+        window.addEventListener("keydown", onKey, { capture: true });
         window.addEventListener("pointerdown", onPress, { capture: true });
         return () => {
-            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onKey, { capture: true });
             window.removeEventListener("pointerdown", onPress, { capture: true });
         };
-    }, [next, back, skip, dismissed]);
+    }, [next, back, skip, dismissed, at]);
+
+    // A reply that lands scrolls the chat to its end by itself: the edge is set between two blocks again.
+    const turns = ide.chats.find((chat) => chat.id === CHAT.slice(5))?.messages.length ?? 0;
+    useEffect(() => {
+        if (!scene.room && !scene.end) return;
+        let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => chatToEnd(reduce ? "instant" : "smooth"))));
+        return () => cancelAnimationFrame(frame);
+    }, [turns, scene.room, scene.end, reduce]);
 
     const step = steps[at];
     const css = useMemo(() => sceneCss(scene, ide.chats.find((chat) => chat.id === CHAT.slice(5))?.model ?? ide.model.name), [scene, ide.chats, ide.model.name]);
@@ -427,6 +484,8 @@ type Stage = {
     unveil: () => void;
     /** This run plays the hand-off from the Get started tab. */
     handOff: boolean;
+    /** The command bar about to open is the tour's: the arrows and Esc stay the tour's while it is open. */
+    ownPalette: () => void;
 };
 
 /** The window as the steps before `index` leave it, at once: the chat alone, then each panel in its place. */
@@ -464,7 +523,7 @@ async function prepare({ ctx, rig, setScene, setCardShown, setHandOff, setKeys }
         await ctx.find(`[data-demo='tab-file:${ROUTE}']`);
     }
     await ctx.frames(2);
-    scrollDown(chatScroller(), "instant");
+    chatToEnd("instant");
 }
 
 /** The workspaces at the left. The space they take comes from the chat, so every group keeps the default layout's size. */
@@ -475,8 +534,37 @@ function addWorkspaces(api: DockviewApi) {
 }
 
 const chatScroller = () => document.querySelector<HTMLElement>(`${chatPanel} .overflow-y-auto`);
-function scrollDown(element: HTMLElement | null, behavior: ScrollBehavior) {
-    if (element) element.scrollTo({ top: element.scrollHeight, behavior });
+
+/**
+ * The chat shows its newest turn, and its top edge falls in a gap between two blocks of it (messages, paragraphs, list
+ * items, tool lines, the approval), never across a line. The nearest gap under the edge is chosen and the room under the
+ * last turn grows by the few pixels that takes (--tour-align); a gap just above the edge is taken instead when the room
+ * has that much to spare.
+ */
+function chatToEnd(behavior: ScrollBehavior) {
+    const scroller = chatScroller();
+    const style = document.documentElement.style;
+    style.setProperty("--tour-align", "0px");
+    if (!scroller) return;
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    if (end <= 0) return;
+    const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
+    const all = [...scroller.querySelectorAll(".space-y-6 > *, .space-y-6 > * > *, .space-y-6 p, .space-y-6 li")];
+    // Only the innermost blocks hold lines: a message spans the gaps between its own paragraphs.
+    const blocks = all.filter((block) => !all.some((other) => other !== block && block.contains(other))).map((block) => {
+        const box = block.getBoundingClientRect();
+        return { top: box.top - origin, bottom: box.bottom - origin };
+    });
+    const cuts = blocks.map((block) => block.bottom + 2).filter((cut) => blocks.every((block) => block.bottom <= cut || block.top >= cut));
+    const under = Math.min(...cuts.filter((cut) => cut >= end));
+    const over = Math.max(...cuts.filter((cut) => cut < end && end - cut <= 16));
+    let top = end;
+    if (Number.isFinite(over)) top = over;
+    else if (Number.isFinite(under)) {
+        style.setProperty("--tour-align", `${Math.ceil(under - end)}px`);
+        top = under;
+    }
+    scroller.scrollTo({ top: Math.round(top), behavior });
 }
 
 /**
@@ -657,17 +745,17 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
             }
             unveil();
         }
-        scrollDown(chatScroller(), "instant");
+        chatToEnd("instant");
         setCardShown(true);
         await ctx.wait(650);
         setScene((now) => ({ ...now, chat: "stream" }));
         await ctx.frames(2);
-        scrollDown(chatScroller(), ctx.reduce ? "instant" : "smooth");
+        chatToEnd(ctx.reduce ? "instant" : "smooth");
         const words = await ctx.find(`${asking} > :first-child`);
         await streamWords(stage, words);
         setScene((now) => ({ ...now, chat: "ask" }));
         await ctx.frames(2);
-        scrollDown(chatScroller(), ctx.reduce ? "instant" : "smooth");
+        chatToEnd(ctx.reduce ? "instant" : "smooth");
         await ctx.wait(800);
         // Raycast's lesson: the person may do it first. A real click on Allow, Always allow or Deny is taken as it is.
         if (ctx.ide().approval === "pending") {
@@ -684,7 +772,7 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
         }
         setStatus("run");
         await ctx.frames(2);
-        scrollDown(chatScroller(), ctx.reduce ? "instant" : "smooth");
+        chatToEnd(ctx.reduce ? "instant" : "smooth");
         await ctx.wait(500);
     },
     // 2. Changes. The tab joins at the right of the chat, as the default layout has it, and a click opens the diff.
@@ -695,7 +783,7 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
         const api = await ctx.dock();
         await travel(stage, () => void api.addPanel({ ...tool("changes", "Changes"), position: { referencePanel: CHAT, direction: "right" }, initialWidth: SIZES.tools }), { panel: "changes", from: "right" });
         setCardShown(true);
-        scrollDown(chatScroller(), ctx.reduce ? "instant" : "smooth");
+        chatToEnd(ctx.reduce ? "instant" : "smooth");
         await ctx.wait(700);
         const row = await ctx.find(`${changesPanel} button[title='${FIX}']`);
         await click(stage, row, [0.28, 0.55]);
@@ -770,6 +858,7 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
             setKeys({ keys: ["⌘", "P"], at: { x: window.innerWidth / 2, y: Math.round(window.innerHeight * 0.6) } });
             await ctx.wait(620);
         }
+        stage.ownPalette();
         openPalette("");
         await ctx.wait(240);
         setKeys(null);
@@ -802,7 +891,7 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
         await ctx.wait(240);
         setScene((now) => ({ ...now, room: false, end: true }));
         await ctx.frames(2);
-        scrollDown(chatScroller(), ctx.reduce || ctx.fast ? "instant" : "smooth");
+        chatToEnd(ctx.reduce || ctx.fast ? "instant" : "smooth");
         setStatus("done");
         setCardShown(true);
         await ctx.wait(500);

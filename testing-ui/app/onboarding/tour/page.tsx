@@ -7,13 +7,13 @@
 //   &paused                     each step plays, then waits for Next    &bare         hides the pickers
 //   &shot / &shot=handoff       stops at the step's picture moment, for shot.mjs
 
-import "./isolate";
-import "./clock";
 import { useEffect, useMemo, useState } from "react";
 import { IdeProvider } from "../../shared/ide-state";
 import GraphiteDock from "../../variants/v11-graphite-dock";
 import { STORAGE_KEY, ThemeExplorer, setTheme, themes } from "../../variants/theme-explorer";
+import { sampleClock } from "./clock";
 import { steps } from "./content";
+import { isolate } from "./isolate";
 import Stage from "./stage";
 
 type Params = { start: number; mark: string | null; paused: boolean; bare: boolean };
@@ -22,6 +22,8 @@ export default function Page() {
     const [params, setParams] = useState<Params | null>(null);
 
     useEffect(() => {
+        // Before the dock first reads its storage or the clock: the tour's own keys, and the sample's afternoon.
+        const undo = [isolate(), sampleClock()];
         const query = new URLSearchParams(window.location.search);
         const asked = Number(query.get("s") ?? "1");
         // A theme in the address is for one look only. With no theme saved, the tour opens in Graphite, the dock's own.
@@ -33,6 +35,7 @@ export default function Page() {
             paused: query.has("paused"),
             bare: query.has("bare"),
         });
+        return () => undo.forEach((release) => release());
     }, []);
 
     if (!params) return null;
