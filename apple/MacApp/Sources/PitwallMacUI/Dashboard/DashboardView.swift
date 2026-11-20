@@ -38,7 +38,7 @@ private struct DashboardHeader: View {
                 HStack(spacing: 2) {
                     ForEach(DashboardPage.all) { page in
                         PageWord(
-                            title: page.title, count: page.id == .needsYou ? model.state.needsYou.count : 0, isOn: page.id == model.page, look: look
+                            title: page.title, count: page.id == .needsYou ? model.needsYouCount : 0, isOn: page.id == model.page, look: look
                         ) { model.page = page.id }
                     }
                 }
@@ -103,7 +103,8 @@ private struct AtWorkPill: View {
     var body: some View {
         let look = model.look
         let running = model.state.running.count
-        let waiting = model.state.needsYou.count
+        // Card A959: an answer from "Needs you" lowers it at once.
+        let waiting = model.needsYouCount
         Button {
             menu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         } label: {

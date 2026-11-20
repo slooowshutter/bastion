@@ -43,6 +43,7 @@ final class DashboardController {
         self.owner = owner
         model.read = { [weak owner] in Self.read(work: owner?.work, chat: owner?.chat) }
         model.openChat = { [weak owner] agent in Self.openChat(agent, in: owner) }
+        model.needsYou.send = { [weak owner] item, action in Self.send(action, for: item, chat: owner?.chat) }
         owner.dock.openDashboard = { [weak self] group in self?.open(in: group) }
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
@@ -53,7 +54,25 @@ final class DashboardController {
     /// What the tab shows of the app now: every chat of `chat`'s hosts with its rail dot.
     static func read(work: WorkController?, chat: ChatController?) -> DashboardState {
         guard let chat else { return DashboardState() }
-        return DashboardState.make(hosts: work?.hosts() ?? chat.hosts(), dots: chat.railDots())
+        let hosts = work?.hosts() ?? chat.hosts()
+        var state = DashboardState.make(hosts: hosts, dots: chat.railDots())
+        state.asks = NeedsYouItem.items(of: state, chat: chat, hosts: hosts)
+        return state
+    }
+
+    /// Card A959. A button of "Needs you", sent as the chat's own card sends it: an approval through the chat's
+    /// answer, with the chat's guard of a workspace that moves or moved (its `send` checks it before it answers);
+    /// a notice's button through the chat's `run`, which checks it itself.
+    static func send(_ action: NeedsYouAction, for item: NeedsYouItem, chat: ChatController?) {
+        guard let chat else { return }
+        let shown = ShownChat(hostID: item.agent.hostID, workspaceID: item.agent.workspaceID, chatID: item.agent.id)
+        switch action {
+        case .approval(let requestID, let answer):
+            guard chat.movedReason(of: shown) == nil else { return }
+            chat.answer(requestID, with: answer, in: shown)
+        case .notice(let rowID, let notice):
+            chat.run(notice, rowID: rowID, in: shown)
+        }
     }
 
     /// Shows a chat, as a click on it in the workspaces list does: its workspace selected, its tab in front, the

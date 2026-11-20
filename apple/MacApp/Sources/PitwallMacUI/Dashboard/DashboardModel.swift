@@ -68,6 +68,8 @@ final class DashboardModel: ObservableObject {
     var openChat: @MainActor (DashboardAgent) -> Void = { _ in }
     /// Opens the usage of the app (`PaletteActions.usage`); `nil` where the app has none.
     var openUsage: (@MainActor () -> Void)?
+    /// Card A959. What the "Needs you" page keeps of its own (NeedsYouModel.swift).
+    let needsYou = NeedsYouModel()
 
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style

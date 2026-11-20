@@ -1,0 +1,382 @@
+import PitwallKit
+import SwiftUI
+
+// Card A959. The item in front of "Needs you", in the web's block for its kind
+// (needs-you.tsx `Front`): for an approval, affectUI's Permission Request (who
+// asks, to do what, where, in the agent's own words, exactly what will run,
+// then the buttons); for an agent that failed or whose question the app does
+// not hold, a card with what the app knows and the way to its chat. The
+// buttons are those of the chat's own card, with its words and in its order
+// (a "deny" first, as the web places them), each bound to its item. Left out,
+// as the chat's card has none: the web's "1 hour" scope and its keys, its
+// "Try again" and "Set it aside" of a failure, and its "say it in your own
+// words".
+
+struct NeedsYouFront: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+
+    var body: some View {
+        let look = model.look
+        VStack(alignment: .leading, spacing: 0) {
+            if let approval = item.approval {
+                // An agent that asks is named by its card: the top line is the wait alone.
+                HStack(spacing: 8) {
+                    WaitLine(model: model, item: item)
+                    Spacer(minLength: 8)
+                    GhostButton(title: "Open the chat", look: look) { model.openChat(item.agent) }
+                    GhostButton(title: "Later", look: look) { model.setAside(item) }
+                }
+                .padding(.bottom, 12)
+                PermissionCard(model: model, item: item, approval: approval)
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    DashboardAgentMark(id: item.agent.id, look: look, size: 32).padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 1) {
+                        WorkspaceLink(model: model, item: item)
+                        Text(item.project.isEmpty ? "On \(item.hostName)" : "\(item.project), on \(item.hostName)")
+                            .font(look.ui(12.5)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
+                    }
+                    Spacer(minLength: 8)
+                    GhostButton(title: "Later", look: look) { model.setAside(item) }
+                }
+                WaitLine(model: model, item: item).padding(.top, 14).padding(.bottom, 16)
+                StoppedCard(model: model, item: item)
+            }
+        }
+        .padding(.horizontal, NeedsYouMetrics.frontInset)
+        .padding(.top, 20)
+        .padding(.bottom, 32)
+    }
+}
+
+/// "● The agent is stopped on this, for 38 min".
+private struct WaitLine: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+
+    var body: some View {
+        let look = model.look
+        HStack(alignment: .center, spacing: 8) {
+            Circle().fill(look.amber).frame(width: 6, height: 6)
+            (Text("The agent is stopped on this").foregroundColor(look.strong)
+                + Text(model.waited(item).map { ", for \($0)" } ?? "").foregroundColor(look.soft))
+                .font(look.ui(12.5))
+                .lineLimit(1)
+        }
+    }
+}
+
+/// The workspace of the chat, as a link: a click opens the chat, as the workspaces list does.
+private struct WorkspaceLink: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+    @State private var hovering = false
+
+    var body: some View {
+        let look = model.look
+        Button {
+            model.openChat(item.agent)
+        } label: {
+            HStack(spacing: 4) {
+                Text(item.agent.name).font(look.ui(14, .medium)).foregroundStyle(look.strong).underline(hovering, color: Color(look.tokens.text, alpha: 0.4))
+                    .lineLimit(1).truncationMode(.tail)
+                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(look.soft).opacity(hovering ? 1 : 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Open the chat")
+        .accessibilityIdentifier(NeedsYouID.button("open"))
+    }
+}
+
+/// A quiet button of the page: its word, a wash under the pointer (the web's `Button variant="ghost" size="sm"`).
+private struct GhostButton: View {
+    let title: String
+    let look: DashboardLook
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(look.ui(12.5)).foregroundStyle(look.strong)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? look.tint : Color.clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier(NeedsYouID.button(title == "Later" ? "later" : "openChat"))
+    }
+}
+
+// MARK: - A command to allow
+
+/// The web's Permission Request, with the chat card's words and buttons.
+private struct PermissionCard: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+    let approval: ApprovalRow
+
+    var body: some View {
+        let look = model.look
+        let summary = approval.summary
+        let reason = item.said.isEmpty ? (summary.detail ?? "") : item.said
+        let preview = Self.preview(summary)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                DashboardAgentMark(id: item.agent.id, look: look, size: 32)
+                VStack(alignment: .leading, spacing: 0) {
+                    (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
+                        + Text(" wants to ").foregroundColor(look.muted)
+                        + Text(Self.action(summary)).fontWeight(.medium).foregroundColor(look.strong)
+                        + Text(approval.engineQuestion.map { $0.server.isEmpty ? "" : " · \($0.server)" } ?? "").foregroundColor(look.muted))
+                        .font(look.ui(14))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        Image(systemName: summary.boxIsCommand ? "apple.terminal" : "wrench.adjustable").font(.system(size: 11)).foregroundStyle(look.strong)
+                        Text(item.project.isEmpty ? "On \(item.hostName)" : "\(item.project), on \(item.hostName)").lineLimit(1).truncationMode(.tail)
+                    }
+                    .font(look.ui(13))
+                    .foregroundStyle(look.muted)
+                    .frame(height: 18)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            if !reason.isEmpty {
+                Text(reason)
+                    .font(look.ui(13)).foregroundStyle(look.body)
+                    .lineSpacing(6)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) { Rectangle().fill(look.line).frame(width: 1) }
+                    .padding(.top, 12)
+                    .padding(.leading, 58)
+                    .padding(.trailing, 16)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("What will happen").font(look.ui(13)).foregroundStyle(look.muted)
+                    Text("\(preview.count)")
+                        .font(look.ui(11, .medium)).monospacedDigit().foregroundStyle(look.ink)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(preview.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .top, spacing: 12) {
+                            // The bullet in the middle of the first line.
+                            Circle().fill(look.muted).frame(width: 3.5, height: 3.5).frame(width: 16, height: row.code ? 16 : 18)
+                            Text(row.label)
+                                .font(row.code ? look.mono(12.5) : look.ui(14))
+                                .foregroundStyle(look.strong)
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 8)
+                            if !row.meta.isEmpty { Text(row.meta).font(look.ui(13)).foregroundStyle(look.muted).lineLimit(1).frame(height: row.code ? 16 : 18) }
+                        }
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 32)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+            .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
+            .padding(.top, 16)
+            VStack(alignment: .trailing, spacing: 8) {
+                ForEach(Self.notes(summary), id: \.self) { note in
+                    Text(note).font(look.ui(12)).foregroundStyle(look.amber).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let off = item.offReason {
+                    Text(off).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                NeedsYouButtons(model: model, item: item, buttons: NeedsYouItem.buttons(of: approval, offReason: item.offReason), trailing: true)
+                if let note = approval.denyNote {
+                    Text(note).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if case .asks(let rows) = item.kind, rows.count > 1 {
+                    Text(rows.count == 2 ? "Then one more question of this chat." : "Then \(NeedsYouWords.word(rows.count - 1).lowercased()) more questions of this chat.")
+                        .font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+            .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.card))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+        .shadow(color: look.shade(0.4), radius: 1, y: 1)
+    }
+
+    /// "run a command", "write a file", "use search": the chat card's title, as the web's verb.
+    static func action(_ summary: ApprovalSummary) -> String {
+        guard let first = summary.title.first else { return "" }
+        return first.lowercased() + summary.title.dropFirst()
+    }
+
+    /// What will happen, whole: nothing of what the owner allows is cut. A command, with where it runs; a file and
+    /// what goes into it; else the input as the host gave it.
+    static func preview(_ summary: ApprovalSummary) -> [(label: String, code: Bool, meta: String)] {
+        if summary.boxIsCommand { return [(summary.box, true, "Terminal")] }
+        var rows: [(label: String, code: Bool, meta: String)] = [(summary.box, true, summary.body == nil ? "" : "File")]
+        if let body = summary.body, !body.isEmpty { rows.append((body, true, "")) }
+        return rows
+    }
+
+    /// The chat card's notes on what it shows.
+    static func notes(_ summary: ApprovalSummary) -> [String] {
+        var notes: [String] = []
+        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
+        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
+        return notes
+    }
+}
+
+// MARK: - An agent that failed, or whose question the app does not hold
+
+private struct StoppedCard: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+
+    var body: some View {
+        let look = model.look
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                DashboardBadge(status: item.agent.status, look: look)
+                Text(Self.kind(item)).font(look.ui(13)).foregroundStyle(look.muted).lineLimit(1)
+            }
+            Text(Self.words(item))
+                .font(look.ui(14)).foregroundStyle(look.strong)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.top, 10)
+            if case .failed(_, let notice?, _) = item.kind {
+                Text(notice.text)
+                    .font(look.ui(13)).foregroundStyle(look.body)
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 10)
+                if let off = item.offReason {
+                    Text(off).font(look.ui(12)).foregroundStyle(look.muted).padding(.top, 8)
+                }
+                NeedsYouButtons(model: model, item: item, buttons: item.buttons, trailing: false).padding(.top, 12)
+            }
+            HStack {
+                NeedsYouButtonView(
+                    title: "Open the chat", look: look, style: item.buttons.isEmpty ? .solid : .soft, isOn: true, help: nil,
+                    id: NeedsYouID.button("openChat")
+                ) { model.openChat(item.agent) }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 14)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.card))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+        .shadow(color: look.shade(0.4), radius: 1, y: 1)
+    }
+
+    /// The words beside its badge.
+    static func kind(_ item: NeedsYouItem) -> String {
+        switch item.kind {
+        case .failed: "The agent stopped"
+        case .limit: "A usage limit"
+        case .waits, .asks: "The agent asks"
+        }
+    }
+
+    /// What the app knows of it, in plain words.
+    static func words(_ item: NeedsYouItem) -> String {
+        switch item.kind {
+        case .failed(let message, _, _):
+            guard let message else { return "Its last turn failed, and it did not say why. Its chat holds the turn." }
+            return "Its last turn failed: \(message)"
+        case .limit:
+            return "It waits for a usage limit to reset. Its chat offers to go on with another account, or to wait."
+        case .waits, .asks:
+            return "\(item.agent.ask). Its question shows in its chat: open the chat to read it and answer."
+        }
+    }
+}
+
+// MARK: - The buttons
+
+/// The buttons of a card, bound to the item they were drawn for: a click sends only while that chat still offers
+/// that very button.
+private struct NeedsYouButtons: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+    let buttons: [NeedsYouButton]
+    /// At the right, a "deny" first (the web's Permission Request); else at the left, in the chat's order.
+    let trailing: Bool
+
+    var body: some View {
+        let look = model.look
+        let shown = trailing ? buttons.filter { $0.look == .plain } + buttons.filter { $0.look == .soft } + buttons.filter { $0.look == .solid } : buttons
+        HStack(spacing: 8) {
+            if trailing { Spacer(minLength: 0) }
+            ForEach(shown) { button in
+                NeedsYouButtonView(
+                    title: button.title, look: look, style: button.look, isOn: button.isOn, help: button.isOn ? nil : item.offReason,
+                    id: NeedsYouID.button(button.id)
+                ) { [item] in model.perform(button.action, for: item) }
+            }
+            if !trailing { Spacer(minLength: 0) }
+        }
+    }
+}
+
+/// One button: the light pill, a soft one, or a plain word on the card, 30 high (the web's `ui-prqc__btn`).
+private struct NeedsYouButtonView: View {
+    let title: String
+    let look: DashboardLook
+    let style: NeedsYouButton.Look
+    let isOn: Bool
+    let help: String?
+    let id: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let fill: Color =
+            switch style {
+            case .solid: hovering && isOn ? look.strong : look.ink
+            case .soft: hovering && isOn ? Color(look.tokens.text, alpha: 0.12) : look.wash
+            case .plain: look.card
+            }
+        Button(action: action) {
+            Text(title)
+                .font(look.ui(14, .medium))
+                .foregroundStyle(style == .solid ? DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet) : look.strong)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(style == .plain ? (hovering && isOn ? look.hairlineStrong : look.hairline) : Color.clear, lineWidth: 0.5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isOn)
+        .opacity(isOn ? 1 : Theme.Chat.approvalOffOpacity)
+        .onHover { hovering = $0 }
+        .help(help ?? "")
+        .accessibilityIdentifier(id)
+    }
+}

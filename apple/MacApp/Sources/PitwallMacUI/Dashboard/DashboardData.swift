@@ -64,6 +64,9 @@ struct DashboardState: Equatable, Sendable {
     /// The leads in the order of the rail: the hosts in their order, the workspaces of each from the top of its
     /// list down, the chats of each in the order of their tabs.
     var leads: [DashboardAgent] = []
+    /// Card A959. The agents stopped on the owner as "Needs you" lists them, with what the app holds of each chat's
+    /// card (`NeedsYouItem.items`). Empty where nothing gave them (`make` alone).
+    var asks: [NeedsYouItem] = []
 
     /// Every agent, each lead followed by its sub-agents.
     var all: [DashboardAgent] { leads.flatMap { [$0] + $0.children } }
