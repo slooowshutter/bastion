@@ -366,6 +366,19 @@ public final class ChatListView: NSView {
         }
     }
 
+    /// Card A951. The values of the Appearance page whose chat text size the
+    /// rows take, at its change, never at each draw. A test gives values of
+    /// its own.
+    var appearanceSettings: AppearanceSettings {
+        didSet {
+            guard appearanceSettings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: AppearanceSettings.chatSizeDidChange, object: oldValue)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(settingsChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+            applySettings()
+        }
+    }
+
     /// Card A939. The values of the Chat page that change the rows (see "The
     /// Chat page" above). A test gives a store of its own.
     var settings: ChatSettings {
@@ -402,10 +415,12 @@ public final class ChatListView: NSView {
     private var loadOlderSent = false
     private var didReload = false
 
-    /// The cached height of a row, by its ID and the width.
+    /// The cached height of a row, by its ID, the width and (card A951) the
+    /// chat text size.
     private struct HeightKey: Hashable {
         var id: String
         var width: Int
+        var size: CGFloat
     }
     private var heightCache: [HeightKey: CGFloat] = [:]
 
@@ -428,9 +443,11 @@ public final class ChatListView: NSView {
 
     public init() {
         settings = .shared
-        look = RowLook(.shared)
+        appearanceSettings = .current
+        look = RowLook(.shared, .current)
         super.init(frame: .zero)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: ChatSettings.didChange, object: settings)
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
         scroll.drawsBackground = true
         scroll.backgroundColor = Theme.Color.bg
         scroll.borderType = .noBorder
@@ -546,7 +563,7 @@ public final class ChatListView: NSView {
     }
 
     private func applySettings() {
-        let now = RowLook(settings)
+        let now = RowLook(settings, appearanceSettings)
         guard now != look else { return }
         look = now
         heightCache.removeAll()
@@ -764,7 +781,7 @@ public final class ChatListView: NSView {
     }
 
     private func cacheKey(_ id: String) -> HeightKey {
-        HeightKey(id: id, width: Int(currentWidth.rounded()))
+        HeightKey(id: id, width: Int(currentWidth.rounded()), size: look.chatSize)
     }
 
     private func height(of row: ChatRow) -> CGFloat {
@@ -963,11 +980,23 @@ public final class ChatListView: NSView {
     }
 
     private var agentSpec: TextSpec {
-        TextSpec(baseFont: Theme.Font.ui(Theme.Chat.textSize), baseSize: Theme.Chat.textSize, textColor: Theme.Chat.agentText, codeSize: Theme.Chat.codeSize, lineHeight: Theme.Chat.textLineHeight)
+        TextSpec(
+            baseFont: Theme.Font.ui(scaled(Theme.Chat.textSize)), baseSize: scaled(Theme.Chat.textSize), textColor: Theme.Chat.agentText,
+            codeSize: scaled(Theme.Chat.codeSize), lineHeight: scaled(Theme.Chat.textLineHeight))
     }
 
     private var userSpec: TextSpec {
-        TextSpec(baseFont: Theme.Font.ui(Theme.Chat.userTextSize, Theme.Chat.userTextWeight), baseSize: Theme.Chat.userTextSize, textColor: Theme.Color.text, codeSize: Theme.Chat.userCodeSize, lineHeight: Theme.Chat.userTextLineHeight)
+        TextSpec(
+            baseFont: Theme.Font.ui(scaled(Theme.Chat.userTextSize), Theme.Chat.userTextWeight), baseSize: scaled(Theme.Chat.userTextSize),
+            textColor: Theme.Color.text, codeSize: scaled(Theme.Chat.userCodeSize), lineHeight: scaled(Theme.Chat.userTextLineHeight))
+    }
+
+    /// Card A951. A size of the chat's text at the chat text size of the
+    /// Appearance page: the theme's own times `look.scale` (1 at the default
+    /// size, where nothing moves), as the web's text keeps its ratio to
+    /// `--chat-size`.
+    private func scaled(_ size: CGFloat) -> CGFloat {
+        size * look.scale
     }
 
     private func contentHeight(of row: ChatRow, width: CGFloat) -> CGFloat {
@@ -975,8 +1004,8 @@ public final class ChatListView: NSView {
         case .user(let user): return userContentHeight(user, width: width)
         case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row))
-        case .turnEnd: return Theme.Chat.turnEndLineHeight
+            return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row), chatSize: look.chatSize)
+        case .turnEnd: return scaled(Theme.Chat.turnEndLineHeight)
         case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
         case .notice(let notice): return noticeHeight(notice.text)
@@ -1010,12 +1039,12 @@ public final class ChatListView: NSView {
 
     private func codeBlockHeight(_ code: String) -> CGFloat {
         let lines = codeLineCount(code)
-        return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * Theme.Chat.codeBlockLineHeight + 2
+        return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * scaled(Theme.Chat.codeBlockLineHeight) + 2
     }
 
     private func tableHeight(header: [[InlineRun]], rows: [[[InlineRun]]]) -> CGFloat {
         let total = 1 + rows.count
-        return 2 + CGFloat(total) * Theme.Chat.tableLineHeight + CGFloat(total - 1)
+        return 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
     }
 
     private func codeLineCount(_ code: String) -> Int {
@@ -1029,7 +1058,9 @@ public final class ChatListView: NSView {
         case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.makeView(for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason) { [weak self] action in
+            return ChatBlockViews.makeView(
+                for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
+            ) { [weak self] action in
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
@@ -1096,7 +1127,7 @@ public final class ChatListView: NSView {
             y += chipsHeight(user.attachments, width: layout.inner)
         }
         layout.bubble = NSSize(width: layout.inner + 2 * padX, height: y + padY)
-        layout.height = layout.bubble.height + (hasTimeLine(user) ? Theme.Chat.userTimeTop + Theme.Chat.userTimeLineHeight : 0)
+        layout.height = layout.bubble.height + (hasTimeLine(user) ? Theme.Chat.userTimeTop + scaled(Theme.Chat.userTimeLineHeight) : 0)
         return layout
     }
 
@@ -1145,18 +1176,18 @@ public final class ChatListView: NSView {
         }
 
         let lineTop = layout.bubble.height + Theme.Chat.userTimeTop
-        let lineHeight = Theme.Chat.userTimeLineHeight
+        let lineHeight = scaled(Theme.Chat.userTimeLineHeight)
         // Card A939: with no times, "Restore to here" takes the time's place at the right.
         var restoreRight = width - Theme.Chat.userTimeRight
         if look.showsTimes {
-            let time = timeLabel(user.time, size: Theme.Chat.userTimeSize, color: Theme.Color.mute)
+            let time = timeLabel(user.time, size: scaled(Theme.Chat.userTimeSize), color: Theme.Color.mute)
             time.frame.origin = NSPoint(x: width - Theme.Chat.userTimeRight - time.frame.width, y: lineTop + (lineHeight - time.frame.height) / 2)
             container.addSubview(time)
             restoreRight = time.frame.minX - Theme.Chat.turnEndGap
         }
         if let restorePoint = user.restorePoint {
             let restore = ListButton(id: ChatListID.restore(rowID))
-            restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(Theme.Chat.userTimeSize), .foregroundColor: Theme.Color.mute])
+            restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(scaled(Theme.Chat.userTimeSize)), .foregroundColor: Theme.Color.mute])
             restore.frame.size = restore.fittingSize
             restore.frame.origin = NSPoint(x: restoreRight - restore.frame.width, y: lineTop + (lineHeight - restore.frame.height) / 2)
             restore.alphaValue = 0
@@ -1311,7 +1342,7 @@ public final class ChatListView: NSView {
 
         let attr = codeAttributed(code)
         let lines = codeLineCount(code)
-        let textHeight = CGFloat(lines) * Theme.Chat.codeBlockLineHeight
+        let textHeight = CGFloat(lines) * scaled(Theme.Chat.codeBlockLineHeight)
         let innerWidth = max(0, width - 2 * Theme.Chat.codeBlockPaddingX)
         let textWidth = max(innerWidth, measuredTextWidth(attr) + 1)
         let text = makeTextView(attr, width: textWidth, height: textHeight, wrap: false)
@@ -1344,7 +1375,7 @@ public final class ChatListView: NSView {
         }
         let tableWidth = 2 + widths.reduce(0, +) + CGFloat(columns - 1)
         let total = 1 + rows.count
-        let height = 2 + CGFloat(total) * Theme.Chat.tableLineHeight + CGFloat(total - 1)
+        let height = 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
 
         let grid = ChatFlipView(frame: NSRect(x: 0, y: 0, width: tableWidth, height: height))
         grid.wantsLayer = true
@@ -1366,28 +1397,28 @@ public final class ChatListView: NSView {
             }
         }
         // Row separators.
-        var y: CGFloat = 1 + Theme.Chat.tableLineHeight
+        var y: CGFloat = 1 + scaled(Theme.Chat.tableLineHeight)
         for _ in 0..<(total - 1) {
             let line = ChatFlipView(frame: NSRect(x: 0, y: y, width: tableWidth, height: 1))
             line.wantsLayer = true
             line.layer?.backgroundColor = Theme.Color.line.cgColor
             grid.addSubview(line)
-            y += 1 + Theme.Chat.tableLineHeight
+            y += 1 + scaled(Theme.Chat.tableLineHeight)
         }
         // Cells.
         func addCell(_ cell: [InlineRun], column: Int, top: CGFloat, bold: Bool) {
             let x = 1 + widths.prefix(column).reduce(0, +) + CGFloat(column)
             let text = cellText(cell)
-            let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.tableTextSize, bold ? .semibold : .regular), color: bold ? Theme.Color.text : Theme.Color.body, truncating: false)
-            label.frame = NSRect(x: x + Theme.Chat.tableCellPadding, y: top + (Theme.Chat.tableLineHeight - label.fittingSize.height) / 2, width: label.fittingSize.width, height: label.fittingSize.height)
+            let label = oneLineLabel(text, font: Theme.Font.ui(scaled(Theme.Chat.tableTextSize), bold ? .semibold : .regular), color: bold ? Theme.Color.text : Theme.Color.body, truncating: false)
+            label.frame = NSRect(x: x + Theme.Chat.tableCellPadding, y: top + (scaled(Theme.Chat.tableLineHeight) - label.fittingSize.height) / 2, width: label.fittingSize.width, height: label.fittingSize.height)
             grid.addSubview(label)
         }
         var top: CGFloat = 1
         for c in 0..<columns { addCell(c < header.count ? header[c] : [], column: c, top: top, bold: true) }
-        top += Theme.Chat.tableLineHeight + 1
+        top += scaled(Theme.Chat.tableLineHeight) + 1
         for row in rows {
             for c in 0..<columns { addCell(c < row.count ? row[c] : [], column: c, top: top, bold: false) }
-            top += Theme.Chat.tableLineHeight + 1
+            top += scaled(Theme.Chat.tableLineHeight) + 1
         }
 
         if tableWidth > width + 0.5 {
@@ -1405,7 +1436,7 @@ public final class ChatListView: NSView {
     }
 
     private func cellWidth(_ cell: [InlineRun], bold: Bool) -> CGFloat {
-        let font = Theme.Font.ui(Theme.Chat.tableTextSize, bold ? .semibold : .regular)
+        let font = Theme.Font.ui(scaled(Theme.Chat.tableTextSize), bold ? .semibold : .regular)
         return measuredLabelWidth(cellText(cell), font: font) + 2 * Theme.Chat.tableCellPadding
     }
 
@@ -1424,10 +1455,10 @@ public final class ChatListView: NSView {
     }
 
     private func makeTurnEnd(_ turnEnd: TurnEndRow, width: CGFloat) -> NSView {
-        let height = Theme.Chat.turnEndLineHeight
+        let height = scaled(Theme.Chat.turnEndLineHeight)
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let sentence = Self.turnEndSentence(turnEnd)
-        let font = NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.turnEndSize, weight: .regular)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: scaled(Theme.Chat.turnEndSize), weight: .regular)
         // Card A925. An attributed text is cut as its paragraph style says,
         // not as the label does: without this its end is clipped in the
         // middle of a glyph, with no "…".
@@ -1595,9 +1626,9 @@ public final class ChatListView: NSView {
         case .heading(let level, let runs):
             let size: CGFloat
             switch level {
-            case 1: size = Theme.Chat.heading1Size
-            case 2: size = Theme.Chat.heading2Size
-            default: size = Theme.Chat.heading3Size
+            case 1: size = scaled(Theme.Chat.heading1Size)
+            case 2: size = scaled(Theme.Chat.heading2Size)
+            default: size = scaled(Theme.Chat.heading3Size)
             }
             let style = paragraphStyle(lineHeight: size * Theme.Chat.headingLineHeightFactor)
             return makeAttributed(runs, spec: spec, color: Theme.Color.text, font: Theme.Font.ui(size, Theme.Chat.headingWeight), baseSize: size, paragraph: style)
@@ -1664,9 +1695,9 @@ public final class ChatListView: NSView {
 
     private func codeAttributed(_ code: String) -> NSAttributedString {
         NSAttributedString(string: code, attributes: [
-            .font: Theme.Font.mono(Theme.Chat.codeBlockSize),
+            .font: Theme.Font.mono(scaled(Theme.Chat.codeBlockSize)),
             .foregroundColor: Theme.Color.body,
-            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.codeBlockLineHeight),
+            .paragraphStyle: paragraphStyle(lineHeight: scaled(Theme.Chat.codeBlockLineHeight)),
         ])
     }
 
@@ -1883,13 +1914,19 @@ private struct RowLook: Equatable {
     var showsThinking: Bool
     var opensTools: Bool
     var showsTimes: Bool
+    /// Card A951. The chat text size of the Appearance page.
+    var chatSize: CGFloat
 
     @MainActor
-    init(_ settings: ChatSettings) {
+    init(_ settings: ChatSettings, _ appearance: AppearanceSettings) {
         showsThinking = settings.showsThinking
         opensTools = settings.opensTools
         showsTimes = settings.showsTimes
+        chatSize = appearance.chatSize
     }
+
+    /// The chat's sizes against the theme's: 1 at the default size.
+    var scale: CGFloat { chatSize / Theme.Chat.textSize }
 }
 
 extension ChatRow {

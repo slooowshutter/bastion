@@ -438,6 +438,26 @@ public final class ComposerView: NSView {
     /// gives a store of its own.
     var settings: ChatSettings
 
+    /// Card A951. The Appearance page, whose chat text size the text of the
+    /// box takes at its change (`AppearanceSettings.chatSizeDidChange`). A
+    /// test gives values of its own.
+    var appearanceSettings: AppearanceSettings {
+        didSet {
+            guard appearanceSettings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: AppearanceSettings.chatSizeDidChange, object: oldValue)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+            applyChatSize()
+        }
+    }
+
+    /// Card A951. The chat text size against the theme's (1 at the default
+    /// size, where nothing moves), read at its change, never at each layout.
+    private var chatScale: CGFloat
+    /// The size and the line height of the text of the box.
+    private var textSize: CGFloat { Look.composerTextSize * chatScale }
+    private var lineHeight: CGFloat { Look.composerLineHeight * chatScale }
+
     private var storedModel: ComposerModel
     private let box = NSView()
     private let textScroll = NSScrollView()
@@ -482,8 +502,12 @@ public final class ComposerView: NSView {
     public init(model: ComposerModel) {
         self.storedModel = model
         self.settings = .shared
+        self.appearanceSettings = .current
+        self.chatScale = AppearanceSettings.current.chatSize / Theme.Chat.textSize
         self.textView = ComposerTextView.make()
         super.init(frame: .zero)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
 
         box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
         box.wantsLayer = true
@@ -507,7 +531,7 @@ public final class ComposerView: NSView {
         box.addSubview(textScroll)
 
         placeholderLabel.identifier = NSUserInterfaceItemIdentifier(ComposerID.placeholder)
-        placeholderLabel.font = Theme.Font.ui(Look.composerTextSize)
+        placeholderLabel.font = Theme.Font.ui(textSize)
         placeholderLabel.textColor = Look.composerPlaceholder
         placeholderLabel.isEditable = false
         placeholderLabel.isBezeled = false
@@ -517,6 +541,7 @@ public final class ComposerView: NSView {
         placeholderLabel.maximumNumberOfLines = 1
         box.addSubview(placeholderLabel)
 
+        applyTextSize()
         setText(model.draft)
         render()
     }
@@ -524,6 +549,34 @@ public final class ComposerView: NSView {
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("ComposerView is made in code")
+    }
+
+    @objc private func chatSizeChanged(_ note: Notification) {
+        applyChatSize()
+    }
+
+    /// Card A951. The text of the box, its placeholder and its lines at the
+    /// chat text size, at once; what is typed stays, with its selection.
+    private func applyChatSize() {
+        let scale = appearanceSettings.chatSize / Theme.Chat.textSize
+        guard scale != chatScale else { return }
+        chatScale = scale
+        applyTextSize()
+        needsLayout = true
+        superview?.needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    private func applyTextSize() {
+        placeholderLabel.font = Theme.Font.ui(textSize)
+        let attributes = textAttributes()
+        textView.font = Theme.Font.ui(textSize)
+        if let style = attributes[.paragraphStyle] as? NSParagraphStyle { textView.defaultParagraphStyle = style }
+        textView.typingAttributes = attributes
+        if let storage = textView.textStorage, storage.length > 0 {
+            let all = NSRange(location: 0, length: storage.length)
+            storage.addAttributes([.font: Theme.Font.ui(textSize), .paragraphStyle: attributes[.paragraphStyle] ?? NSParagraphStyle()], range: all)
+        }
     }
 
     /// The height that the view needs, for the layout of its owner:
@@ -582,7 +635,7 @@ public final class ComposerView: NSView {
     // MARK: - The model of the views
 
     private var boxHeight: CGFloat {
-        var height = 2 + Look.composerPaddingTop + CGFloat(lineCount) * Look.composerLineHeight
+        var height = 2 + Look.composerPaddingTop + CGFloat(lineCount) * lineHeight
         height += Look.controlRowTop + Look.controlRowHeight + Look.controlRowBottom
         if !storedModel.attachments.isEmpty {
             height += Look.chipHeight + Look.chipsSpace
@@ -603,7 +656,7 @@ public final class ComposerView: NSView {
     private var rawLineCount: Int {
         guard !textView.string.isEmpty else { return 1 }
         let height = measuredTextHeight(textWidth: textWidthForBounds)
-        return max(1, Int((height / Look.composerLineHeight).rounded()))
+        return max(1, Int((height / lineHeight).rounded()))
     }
 
     private var textWidthForBounds: CGFloat {
@@ -701,10 +754,10 @@ public final class ComposerView: NSView {
 
     private func textAttributes() -> [NSAttributedString.Key: Any] {
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = Look.composerLineHeight
-        style.maximumLineHeight = Look.composerLineHeight
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
         return [
-            .font: Theme.Font.ui(Look.composerTextSize),
+            .font: Theme.Font.ui(textSize),
             .foregroundColor: Theme.Color.text,
             .paragraphStyle: style,
         ]
@@ -1097,7 +1150,7 @@ public final class ComposerView: NSView {
 
         let textWidth = boxWidth - 2 * Look.composerPaddingX
         let textBottom = 1 + Look.controlRowBottom + Look.controlRowHeight + Look.controlRowTop
-        let textHeight = CGFloat(lineCount) * Look.composerLineHeight
+        let textHeight = CGFloat(lineCount) * lineHeight
         textScroll.frame = NSRect(x: Look.composerPaddingX, y: textBottom, width: textWidth, height: textHeight)
         let used = measuredTextHeight(textWidth: textWidth)
         textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: max(used, textHeight))

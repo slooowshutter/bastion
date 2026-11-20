@@ -5,8 +5,8 @@ import SwiftUI
 // Card A941. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx, with
 // `SettingRow`; the rows in v11-settings.ts), with the rows the Mac can do: "Counts on tabs", which the dock's tab
 // art reads (`DockTabArt`), and "Motion", which every place that moves reads (`Motion`). The web's other rows are
-// left out: every theme is dark ("Light or dark"), only SF Pro ships ("Interface font"), and the chat's views are
-// another card's ("Chat text size").
+// left out: every theme is dark ("Light or dark"), and only SF Pro ships ("Interface font").
+// Card A951: "Chat text size", which the chat's list and composer read (`chatSize`), in the web's place.
 
 extension SettingsPage {
     static let appearance = appearance(settings: nil)
@@ -35,7 +35,7 @@ final class AppearanceSettings: ObservableObject {
 
     /// A value of the page, by the web's id after "appearance.".
     enum Key: String, CaseIterable, Sendable {
-        case tabCounts, motion
+        case chatSize, tabCounts, motion
 
         var defaultsKey: String { "settings.appearance.\(rawValue)" }
     }
@@ -54,6 +54,36 @@ final class AppearanceSettings: ObservableObject {
             write(newValue, .tabCounts)
             for window in NSApp?.windows ?? [] { window.contentView.map(Self.layOutDocks) }
         }
+    }
+
+    /// Card A951. Posted by a change of `chatSize`, with the values as its object: each open chat's list and
+    /// composer take the new size at once.
+    static let chatSizeDidChange = Notification.Name("pitwall.appearance.chatSizeDidChange")
+
+    /// Card A951. "Chat text size": the size of the chat's text in points, one of `AppearanceRow.chatSizes` (the
+    /// web's `--chat-size`, 13.5 at first). A saved value the page does not know reads as the web's.
+    var chatSize: CGFloat {
+        get {
+            let saved = defaults.string(forKey: Key.chatSize.defaultsKey)
+            guard let saved, AppearanceRow.chatSizes.contains(where: { $0.value == saved }), let size = Double(saved) else {
+                return Self.defaultChatSize
+            }
+            return CGFloat(size)
+        }
+        set {
+            let value = Self.text(of: newValue)
+            guard AppearanceRow.chatSizes.contains(where: { $0.value == value }), newValue != chatSize else { return }
+            write(value, .chatSize)
+            NotificationCenter.default.post(name: Self.chatSizeDidChange, object: self)
+        }
+    }
+
+    /// The web's initial chat text size: the chat's own (`Theme.Chat.textSize`), where nothing moves.
+    static let defaultChatSize = Theme.Chat.textSize
+
+    /// A size as the page saves it: "13", "13.5".
+    static func text(of size: CGFloat) -> String {
+        size == size.rounded() ? String(Int(size)) : String(Double(size))
     }
 
     /// "Motion". A saved value the page does not know reads as the web's.
@@ -79,9 +109,10 @@ final class AppearanceSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
 extension AppearanceSettings: SettingsStore {
-    var isChanged: Bool { !tabCounts || motion != .system }
+    var isChanged: Bool { chatSize != Self.defaultChatSize || !tabCounts || motion != .system }
 
     func restore() {
+        if chatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
         if !tabCounts { tabCounts = true }
         if motion != .system { motion = .system }
     }
@@ -90,12 +121,12 @@ extension AppearanceSettings: SettingsStore {
 /// One row of the page: the web's `Setting`, in its words and order.
 struct AppearanceRow: Identifiable, Sendable {
     enum Control: Sendable {
-        case toggle, motion
+        case toggle, motion, chatSize
     }
 
     let key: AppearanceSettings.Key
     let label: String
-    let description: String
+    var description: String?
     /// More words that find it.
     var keywords = ""
     let control: Control
@@ -113,7 +144,15 @@ struct AppearanceRow: Identifiable, Sendable {
         ThemeChoice(value: Motion.Choice.full.rawValue, label: "Full"),
     ]
 
+    /// Card A951. The choices of "Chat text size", as the web names them, in points.
+    static let chatSizes = [
+        ThemeChoice(value: "13", label: "Small"), ThemeChoice(value: "13.5", label: "Default"), ThemeChoice(value: "14.5", label: "Large"),
+        ThemeChoice(value: "15.5", label: "Larger"),
+    ]
+
+    /// In the web's order: "Chat text size" after the web's two rows the Mac leaves out.
     static let all: [AppearanceRow] = [
+        AppearanceRow(key: .chatSize, label: "Chat text size", description: nil, keywords: "font zoom bigger smaller", control: .chatSize),
         AppearanceRow(
             key: .tabCounts, label: "Counts on tabs", description: "The number of changed files and passed checks, beside the name of their tab.",
             control: .toggle),
@@ -162,16 +201,23 @@ private struct AppearanceRowView: View {
                 Text(row.label)
                     .foregroundStyle(Color(tokens.text))
                     .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                Text(row.description)
-                    .foregroundStyle(Color(tokens.soft))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .text(tokens, SettingsMetrics.descriptionFont)
-                    .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                    .padding(.top, SettingsMetrics.descriptionGap)
+                if let description = row.description {
+                    Text(description)
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                        .padding(.top, SettingsMetrics.descriptionGap)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             switch row.control {
+            case .chatSize:
+                SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.chatSize), label: row.label, tokens: tokens) {
+                    value in
+                    if let size = Double(value) { settings.chatSize = CGFloat(size) }
+                }
             case .toggle:
                 SettingsSwitch(on: settings.tabCounts, label: row.label) { settings.tabCounts = $0 }
             case .motion:

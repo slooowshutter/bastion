@@ -273,16 +273,22 @@ public enum ChatBlockViews {
     ///     moved (CONTRACTS-8.md 7.12). Every button of an approval card is
     ///     off, with the opacity `approvalOffOpacity` and this reason as its
     ///     tooltip.
+    ///   - chatSize: card A951. The chat text size of the Appearance page
+    ///     (`AppearanceSettings.chatSize`): the title of a tool group and the
+    ///     line of what the agent thought keep their ratio to it, as the web's
+    ///     text keeps its ratio to `--chat-size`. At `Theme.Chat.textSize`,
+    ///     every size is the theme's own.
     ///   - onAction: called for each click, with nothing else done.
     public static func makeView(
-        for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, off: String? = nil,
+        for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, off: String? = nil, chatSize: CGFloat = Theme.Chat.textSize,
         onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
+        let scale = chatSize / Theme.Chat.textSize
         switch row {
         case .tools(let tools):
-            return makeTools(tools, width: width, expanded: expanded, onAction: onAction)
+            return makeTools(tools, width: width, expanded: expanded, scale: scale, onAction: onAction)
         case .reasoning(let reasoning):
-            return makeReasoning(reasoning, width: width, expanded: expanded, onAction: onAction)
+            return makeReasoning(reasoning, width: width, expanded: expanded, scale: scale, onAction: onAction)
         case .approval(let approval):
             let card = makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
             if let off { turnOffButtons(in: card, reason: off) }
@@ -296,12 +302,12 @@ public enum ChatBlockViews {
     /// set, exactly: the list caches it. Text is measured with the font,
     /// the width and the line height that the view uses. 0 for a row of
     /// another kind.
-    public static func height(for row: ChatRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
+    public static func height(for row: ChatRow, width: CGFloat, expanded: Set<String>, chatSize: CGFloat = Theme.Chat.textSize) -> CGFloat {
         switch row {
         case .tools(let tools):
             return toolsHeight(tools, expanded: expanded)
         case .reasoning(let reasoning):
-            return reasoningHeight(reasoning, width: width, expanded: expanded)
+            return reasoningHeight(reasoning, width: width, expanded: expanded, scale: chatSize / Theme.Chat.textSize)
         case .approval(let approval):
             return approvalHeight(approval, width: width, expanded: expanded)
         default:
@@ -320,7 +326,9 @@ public enum ChatBlockViews {
         return height
     }
 
-    private static func makeTools(_ tools: ToolsRow, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    private static func makeTools(
+        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
         let open = expanded.contains(tools.id)
 
@@ -332,7 +340,7 @@ public enum ChatBlockViews {
         head.frame = NSRect(x: -inset, y: 0, width: width + inset, height: Theme.Chat.toolHeadHeight)
         head.wantsLayer = true
         head.layer?.cornerRadius = Theme.Chat.toolHeadRadius
-        layoutHead(head, tools: tools, open: open)
+        layoutHead(head, tools: tools, open: open, scale: scale)
         view.addSubview(head)
 
         guard open else { return view }
@@ -365,19 +373,20 @@ public enum ChatBlockViews {
         return view
     }
 
-    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool) {
+    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool, scale: CGFloat) {
         let height = Theme.Chat.toolHeadHeight
         let inset = Theme.Chat.toolHeadInset
         let chevron = symbol(open ? "chevron.down" : "chevron.right", size: Theme.Chat.toolChevron, color: Theme.Color.mute)
         chevron.frame.origin = NSPoint(x: inset, y: (height - chevron.frame.height) / 2)
         head.addSubview(chevron)
 
-        // The web's title is `soft` (456), `text` under the pointer.
+        // The web's title is `soft` (456), `text` under the pointer. Card
+        // A951: its size follows the chat text size.
         let rest = Theme.Color.soft
-        let font = Theme.Font.ui(Theme.Chat.toolSize)
+        let font = Theme.Font.ui(Theme.Chat.toolSize * scale)
         let title = oneLineLabel(tools.title, font: font, color: rest, truncating: true)
         let titleX = inset + Theme.Chat.toolChevron + Theme.Chat.toolGap
-        let status = headStatus(tools, room: head.frame.width - titleX)
+        let status = headStatus(tools, room: head.frame.width - titleX, scale: scale)
         // Card A925. The state keeps its room at the right end, `toolGap`
         // after the title; the title takes what is left, cut with "…" at
         // its end (the web's `truncate`), and shows only from a "…" up.
@@ -399,7 +408,9 @@ public enum ChatBlockViews {
     /// The state at the right end of a head, at most `room` wide (card
     /// A925: in a pane at its narrowest, "done" leaves its check alone and
     /// a word is cut with "…", so the state never reaches the chevron).
-    private static func headStatus(_ tools: ToolsRow, room: CGFloat) -> NSView? {
+    /// Card A951: its words keep their ratio to the title, at the chat text size.
+    private static func headStatus(_ tools: ToolsRow, room: CGFloat, scale: CGFloat) -> NSView? {
+        let statusFont = Theme.Font.ui(Theme.Chat.toolStatusSize * scale)
         let headHeight = Theme.Chat.toolHeadHeight
         let container = BlockFlipView(frame: NSRect(x: 0, y: 0, width: 0, height: headHeight))
         var x: CGFloat = 0
@@ -409,7 +420,7 @@ public enum ChatBlockViews {
             x += sub.frame.width
         }
         func word(_ text: String, _ color: NSColor) -> NSTextField {
-            let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: color, truncating: true)
+            let label = oneLineLabel(text, font: statusFont, color: color, truncating: true)
             if label.frame.width > room - x {
                 label.frame.size.width = max(0, room - x)
                 label.toolTip = text
@@ -423,7 +434,7 @@ public enum ChatBlockViews {
             case .done:
                 add(symbol("checkmark", size: Theme.Chat.toolCheck, color: Theme.Color.add))
                 // The web's check is green and its word quiet (461).
-                let done = oneLineLabel("done", font: Theme.Font.ui(Theme.Chat.toolStatusSize), color: Theme.Color.mute)
+                let done = oneLineLabel("done", font: statusFont, color: Theme.Color.mute)
                 if x + Theme.Chat.toolCheckGap + done.frame.width <= room {
                     x += Theme.Chat.toolCheckGap
                     add(done)
@@ -612,14 +623,21 @@ public enum ChatBlockViews {
 
     // MARK: - Reasoning
 
-    private static func reasoningHeight(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
-        guard expanded.contains(reasoning.id), !reasoning.redacted, !reasoning.text.isEmpty else { return Theme.Chat.reasoningLineHeight }
-        return Theme.Chat.reasoningLineHeight + wrappedHeight(reasoningAttributed(reasoning.text), width: width)
+    // Card A951: the line of what the agent thought follows the chat text
+    // size (the web's `calc(var(--chat-size) - 0.5px)`, here its ratio).
+    private static func reasoningHeight(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat) -> CGFloat {
+        let line = Theme.Chat.reasoningLineHeight * scale
+        guard expanded.contains(reasoning.id), !reasoning.redacted, !reasoning.text.isEmpty else { return line }
+        return line + wrappedHeight(reasoningAttributed(reasoning.text, scale: scale), width: width)
     }
 
-    private static func makeReasoning(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
-        let height = Theme.Chat.reasoningLineHeight
-        let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: reasoningHeight(reasoning, width: width, expanded: expanded)))
+    private static func makeReasoning(
+        _ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
+        let height = Theme.Chat.reasoningLineHeight * scale
+        let font = Theme.Font.ui(Theme.Chat.reasoningSize * scale)
+        let view = BlockFlipView(
+            frame: NSRect(x: 0, y: 0, width: width, height: reasoningHeight(reasoning, width: width, expanded: expanded, scale: scale)))
         let open = expanded.contains(reasoning.id) && !reasoning.redacted && !reasoning.text.isEmpty
 
         let toggle = BlockControl(id: ChatBlockID.reasoningToggle(reasoning.id))
@@ -630,13 +648,13 @@ public enum ChatBlockViews {
         // Card A912. The web's thought is a sentence with no icon (555):
         // "Thought." in `soft`, then the text in `mute`.
         let titleText = reasoning.title.hasSuffix(".") ? reasoning.title : reasoning.title + "."
-        let title = oneLineLabel(titleText, font: Theme.Font.ui(Theme.Chat.reasoningSize), color: Theme.Color.soft)
+        let title = oneLineLabel(titleText, font: font, color: Theme.Color.soft)
         let titleWidth = title.fittingSize.width
         title.frame = NSRect(x: 0, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         toggle.addSubview(title)
 
         if !open {
-            let preview = oneLineLabel(reasoning.preview, font: Theme.Font.ui(Theme.Chat.reasoningSize), color: Theme.Color.mute, truncating: true)
+            let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.mute, truncating: true)
             let previewX = titleWidth + Theme.Chat.reasoningGap
             preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)
             toggle.addSubview(preview)
@@ -644,7 +662,7 @@ public enum ChatBlockViews {
         view.addSubview(toggle)
 
         if open {
-            let attr = reasoningAttributed(reasoning.text)
+            let attr = reasoningAttributed(reasoning.text, scale: scale)
             let textHeight = wrappedHeight(attr, width: width)
             let text = NSTextView(frame: NSRect(x: 0, y: height, width: width, height: textHeight))
             text.isEditable = false
@@ -661,11 +679,11 @@ public enum ChatBlockViews {
         return view
     }
 
-    private static func reasoningAttributed(_ text: String) -> NSAttributedString {
+    private static func reasoningAttributed(_ text: String, scale: CGFloat) -> NSAttributedString {
         NSAttributedString(string: text, attributes: [
-            .font: Theme.Font.ui(Theme.Chat.reasoningSize),
+            .font: Theme.Font.ui(Theme.Chat.reasoningSize * scale),
             .foregroundColor: Theme.Color.mute,
-            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.reasoningTextLineHeight),
+            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.reasoningTextLineHeight * scale),
         ])
     }
 
