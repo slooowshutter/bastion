@@ -56,3 +56,29 @@ No whole test. These assertions were of the sheet's frame or chrome alone, and w
   "Keyboard shortcuts" is once Projects is built. They now sample it at `sideGround(model)`: halfway between the
   side's last section and "Restore the defaults", from the sidebar's own pages and group lines, so a page built
   later (Machines, Agents, Dashboard) moves the point instead of landing on it. They assert the same colors.
+
+## Card A927b: what A927's check found
+
+The page's switch is now an AppKit button (`ProjectsSwitch`) and its two menus keep the menu a click opens on an
+anchor view with the row's identifier (`ProjectsMenuAnchor`), so the tests press them as a person does (the
+switch's accessibility press, an item of the menu) instead of calling `ProjectsSource.set`. A list is one item for
+each line again, as the sheet had it. Each "nothing sent" is proven by the page's actions (synchronous) or by the
+host's next command in order, not by a wait. Changed in the tests above, their assertions kept:
+
+- `a927_thePickerListsTheProjects…`, `a927_aChangeOfTheBaseBranch…`, `a927_anInvalidValueIsRefused…`,
+  `a927_aProjectWithNoPitwallJson…`: the menus and the switch pressed; lists with new lines; the host's update
+  given (`A927Rig.apply`) where the next change must start from it; the sleeps replaced by counts and order.
+- `a14_thePageShowsTheFormAndSendsActions`, `a14_aChangeOfTheCopyListSendsTheWholeForm`: lists with new lines; the
+  refused list followed by a known command instead of a sleep; the refused form starts from the form sent.
+- `a16_thePageShowsTheTickOnlyForACommand`, `a16_aSetupCommandRunsByItselfOnlyAfterTheTick`: the switch pressed;
+  the host's update given before the next change.
+
+New, prefix `a927b_` (A927bProjectsFixesTests):
+
+- `a927b_aValueTypedForOneProjectNeverLandsInAnother` (the picker, a change of the selected workspace, the window
+  closed then another project's gear)
+- `a927b_anEditIsSavedWhenThePageGoes`
+- `a927b_aListItemMayHoldAComma`
+- `a927b_aSecondSaveBeforeTheHostsUpdateKeepsTheFirst` (and the switch waits for a command not saved or on its way)
+- `a927b_aRefusedSaveCanGoAgainAndItsErrorShowsOnce`
+- `a927b_spacesAroundABranchAreRefusedAsTheSheetRefusedThem`

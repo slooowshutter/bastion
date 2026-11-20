@@ -172,7 +172,7 @@ private final class Rig {
     }
 
     /// Card A927. The Settings window at Projects, never on the screen, on this app.
-    private var settings: A927Window?
+    private(set) var settings: A927Window?
 
     /// Opens the settings of a project with its button in the list: the Settings window's Projects page, with
     /// that project (card A927).
@@ -289,8 +289,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // A new copy list: the file holds it.
     try rig.openSettings(of: try #require(rig.projects.first))
-    #expect(type(try rig.page, ProjectSettingsID.copyList, ".env*, config/local.json"))
-    try await eventually("the host took it") { rig.shown.value(of: .copyList) == ".env*, config/local.json" }
+    #expect(type(try rig.page, ProjectSettingsID.copyList, ".env*\nconfig/local.json"))
+    try await eventually("the host took it") { rig.shown.value(of: .copyList) == ".env*\nconfig/local.json" }
     let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
     #expect(json["copyList"] as? [String] == [".env*", "config/local.json"])
     #expect(json["baseBranch"] as? String == "main")
@@ -331,7 +331,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try rig.openSettings(of: project)
     #expect(text(try rig.page, ProjectSettingsID.setupCommand) == command)
     #expect(rig.shown.isEnabled(.approveSetup) && rig.shown.value(of: .approveSetup) == "false", "a command that nobody approved has no tick")
-    #expect(ProjectsSource.of(rig.app).set(.approveSetup, to: "true"))
+    rig.settings?.layout()
+    #expect(try a927Switch(try rig.page, .approveSetup).accessibilityPerformPress())
     try await eventually("the host approved it") { rig.shown.value(of: .approveSetup) == "true" }
 
     // The next workspace runs it.

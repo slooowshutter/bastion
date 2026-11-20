@@ -120,7 +120,7 @@ private func project(setup: String = "npm install", approved: Bool = false) -> P
     #expect(order.firstIndex(of: .approveSetup).map { $0 + 1 } == order.firstIndex(of: .rebuildable))
 
     // A click sends the form with the tick. The page keeps the host's form until the host sends the new one.
-    rig.source.set(.approveSetup, to: "true")
+    #expect(try a927Switch(page, .approveSetup).accessibilityPerformPress())
     var ticked = form
     ticked.approveSetup = true
     #expect(rig.actions == [.change(ticked, row: ProjectSettingsID.approveSetup)])
@@ -130,8 +130,10 @@ private func project(setup: String = "npm install", approved: Bool = false) -> P
     try await waitUntil("the host got the tick", seconds: 30) { await host.updates.count == 1 }
     let update = try #require(await host.updates.first)
     #expect(update.approveSetup && update.hasSettings && update.settings.setupCommand == "npm install")
-    rig.update("home", "p1") { $0.setupApproved = true }
+    rig.apply(update)
     #expect(rig.content.value(of: .approveSetup) == "true")
+    window.layout()
+    #expect(try a927Switch(page, .approveSetup).isOn)
 
     // A new text of the command: the form that goes out has no tick.
     rig.actions = []
@@ -140,7 +142,9 @@ private func project(setup: String = "npm install", approved: Bool = false) -> P
     typed.setupCommand = "npm ci"
     #expect(!typed.approveSetup && rig.actions == [.change(typed, row: ProjectSettingsID.setupCommand)])
     try await waitUntil("the host got the command", seconds: 30) { await host.updates.count == 2 }
-    #expect(await host.updates.last.map { !$0.approveSetup && $0.settings.setupCommand == "npm ci" } == true)
+    let command = try #require(await host.updates.last)
+    #expect(!command.approveSetup && command.settings.setupCommand == "npm ci")
+    rig.apply(command)
 
     // An error of the host shows where a problem of the form shows: on the row.
     await host.set { command in

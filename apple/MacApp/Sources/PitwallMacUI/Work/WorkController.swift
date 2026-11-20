@@ -144,6 +144,19 @@ public final class WorkController: ObservableObject {
     private var notes: [String: String] = [:]
     /// Counts the visits of the page, so that the answer of a save made in one before changes nothing.
     private var settingsNumber = 0
+    /// Card A927b. The last form sent for each project, until the host has its values: the next change of the
+    /// page starts from it, so that a second save made before the host's update never sends the first one's
+    /// row back as it was.
+    private var settingsSent: [ProjectSettingsRef: SentSettings] = [:]
+    /// Counts the saves, so that each answer knows whether it is the last one's.
+    private var saveNumber = 0
+
+    /// A form sent with `update_project`: in flight until the host answers.
+    private struct SentSettings {
+        var form: ProjectSettingsForm
+        var number: Int
+        var inFlight = true
+    }
 
     public init(shell: any WorkShell) {
         self.shell = shell
@@ -735,6 +748,24 @@ public final class WorkController: ObservableObject {
         objectWillChange.send()
     }
 
+    /// The form that a change of the page starts from: the last form sent while the host has not its values yet
+    /// (in flight, or answered and its update not here yet), else the project as its host has it.
+    public func settingsForm(of ref: ProjectSettingsRef) -> ProjectSettingsForm? {
+        guard let project = settingsHost(of: ref)?.project else { return nil }
+        let host = ProjectSettingsForm(project: project)
+        guard let sent = settingsSent[ref] else { return host }
+        if !sent.inFlight, host.sameValues(as: sent.form) {
+            settingsSent[ref] = nil
+            return host
+        }
+        return sent.form
+    }
+
+    /// True while a save of `ref` is on its way to its host.
+    public func isSaving(_ ref: ProjectSettingsRef) -> Bool {
+        settingsSent[ref]?.inFlight == true
+    }
+
     public func send(_ action: ProjectSettingsAction) {
         switch action {
         case .choose(let hostID, let projectID):
@@ -743,45 +774,61 @@ public final class WorkController: ObservableObject {
             settingsChoice = (ref, selectedWorkspaceID)
             objectWillChange.send()
         case .change(let form, let row):
-            guard let ref = settingsProject, ref.projectID == form.projectID, let project = settingsHost(of: ref)?.project else { return }
+            guard let ref = settingsProject, ref.projectID == form.projectID, let base = settingsForm(of: ref) else { return }
             switch form.update() {
             case .failure(let problem):
                 // Refused as the sheet refused it: nothing goes to the host.
                 note(problem.row, problem.message, of: ref)
             case .success(let update):
-                // The same values written another way ("a,b" for "a, b") change nothing.
-                if (try? ProjectSettingsForm(project: project).update().get()) == update {
+                // The same values written another way change nothing.
+                if form.sameValues(as: base) {
                     note(row, nil, of: ref)
                 } else {
-                    save(update, ofRow: row, to: ref)
+                    save(update, form: form, ofRows: [row], to: ref)
                 }
             }
         case .save(let update):
             guard let ref = settingsProject, ref.projectID == update.projectID, let project = settingsHost(of: ref)?.project else { return }
-            save(update, ofRow: ProjectSettingsForm.row(changedBy: update, from: project) ?? ProjectSettingsID.problem, to: ref)
+            save(update, form: nil, ofRows: ProjectSettingsForm.rows(changedBy: update, from: project), to: ref)
         case .cancel:
             forgetSettingsNotes()
             objectWillChange.send()
         }
     }
 
-    /// Sends `update_project` to the project's host. Its error shows on `row` (a `ProjectSettingsID`).
-    private func save(_ update: PWUpdateProject, ofRow row: String, to ref: ProjectSettingsRef) {
+    /// Sends `update_project` to the project's host. The notes of the rows it changes go; its error shows on its
+    /// one row, or under the page's title when it changes several or none. `form`: what the next change starts from.
+    private func save(_ update: PWUpdateProject, form: ProjectSettingsForm?, ofRows rows: [String], to ref: ProjectSettingsRef) {
         note(ProjectSettingsID.problem, nil, of: ref)
-        note(row, nil, of: ref)
+        for row in rows { note(row, nil, of: ref) }
+        let row = rows.count == 1 ? rows[0] : ProjectSettingsID.problem
+        saveNumber += 1
+        let save = saveNumber
+        if let form { settingsSent[ref] = SentSettings(form: form, number: save) }
+        objectWillChange.send()
         let number = settingsNumber
         Task {
             let message: String
-            switch await self.run(.updateProject(update), onHost: ref.hostID) {
-            case .success(.project): return
+            let result = await self.run(.updateProject(update), onHost: ref.hostID)
+            let last = self.settingsSent[ref]?.number == save
+            switch result {
+            case .success(.project):
+                // Done: the next change starts from this form until the host's update brings its values.
+                if last { self.settingsSent[ref]?.inFlight = false }
+                self.objectWillChange.send()
+                return
             case .success: message = "The host sent no project."
             case .failure(let failure): message = failure.message
             }
-            // The answer of a save made in a visit of the page that is over changes nothing.
-            guard number == self.settingsNumber else { return }
+            // Not saved: the next change starts from the host's values again.
+            if last { self.settingsSent[ref] = nil }
+            // The answer of a save made in a visit of the page that is over changes nothing more.
+            guard number == self.settingsNumber else {
+                self.objectWillChange.send()
+                return
+            }
             let said = message.last.map { ".!?".contains($0) } == true ? message : "\(message)."
             self.note(row, "\(self.name(of: ref.hostID)) did not save it: \(said)", of: ref)
-            self.objectWillChange.send()
         }
     }
 

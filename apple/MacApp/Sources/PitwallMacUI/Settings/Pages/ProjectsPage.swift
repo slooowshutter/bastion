@@ -69,16 +69,20 @@ struct ProjectsSource: Sendable {
         send(.choose(hostID: ref.hostID, projectID: ref.projectID))
     }
 
-    /// What a row's control does when its edit ends: the project's form with the row's new value goes to the
-    /// controller, which checks it and sends it. True when the row keeps the text it was given (it went to the
-    /// host, or it was refused); false when it changed nothing, so the row shows the project's value again.
+    /// What a row's control does when its edit ends, for `project`, the project whose value it was editing
+    /// (card A927b: a value typed for one project never goes to another; nil: the one shown). The form that the
+    /// page's changes start from, with the row's new value, goes to the controller, which checks it and sends it.
+    /// True when the row keeps the text it was given (it went to the host, or it was refused); false when it
+    /// changed nothing or was not for the project shown, so the row shows the project's value again.
     @discardableResult
-    func set(_ row: ProjectsRow, to text: String) -> Bool {
+    func set(_ row: ProjectsRow, to text: String, for project: ProjectSettingsRef? = nil) -> Bool {
         let content = ProjectsPageContent(self)
-        guard let project = content.project, content.isEnabled(row) else { return false }
-        let form = ProjectSettingsForm(project: project).setting(row.id, to: text)
+        guard let ref = content.ref, project == nil || project == ref, content.isEnabled(row), let base = work.settingsForm(of: ref) else {
+            return false
+        }
+        let form = base.setting(row.id, to: text)
         send(.change(form, row: row.id))
-        if case .success(let update) = form.update(), (try? ProjectSettingsForm(project: project).update().get()) == update { return false }
+        if case .success = form.update(), form.sameValues(as: base) { return false }
         return true
     }
 }
@@ -88,8 +92,10 @@ struct ProjectsSource: Sendable {
 enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
     case baseBranch, branchPrefix, copyList, sharedFolders, setupCommand, approveSetup, rebuildable, name, organization
 
-    enum Control: Sendable {
+    enum Control: Equatable, Sendable {
         case text(mono: Bool)
+        /// One item for each line, in the code font (card A927b: an item may hold a comma).
+        case list
         case toggle
         case menu
     }
@@ -140,6 +146,7 @@ enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
         case .approveSetup: .toggle
         case .organization: .menu
         case .name: .text(mono: false)
+        case .copyList, .sharedFolders, .rebuildable: .list
         default: .text(mono: true)
         }
     }
@@ -160,8 +167,13 @@ enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// What it does, the web's words; `machine` names the host that keeps a setting of the engine.
+    /// What it does, the web's words; `machine` names the host that keeps a setting of the engine. A list says
+    /// how it is written, since Return starts its next item there.
     func description(machine: String) -> String {
+        control == .list ? "\(words(machine: machine)) One for each line." : words(machine: machine)
+    }
+
+    private func words(machine: String) -> String {
         switch self {
         case .baseBranch: "New workspaces start from it."
         case .branchPrefix: "Put before the name of each new branch. Kept on \(machine), not in pitwall.json."
@@ -219,6 +231,9 @@ struct ProjectsPageContent {
     let organizations: [PWOrganization]
     /// A refused value or an error of the host, by row; `ProjectSettingsID.problem` for the line under the title.
     let notes: [String: String]
+    /// Card A927b. A setup command on its way to the host: the switch waits for it, so that an approval always
+    /// goes with the command that the host has.
+    let setupInFlight: Bool
 
     init(_ source: ProjectsSource) {
         let work = source.work
@@ -237,6 +252,9 @@ struct ProjectsPageContent {
         connected = ref.map { source.isConnected($0.hostID) } ?? false
         organizations = found?.organizations ?? []
         notes = work.settingsNotes
+        let base = ref.flatMap { work.settingsForm(of: $0) }
+        let trimmed = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        setupInFlight = base.map { trimmed($0.setupCommand) != trimmed(found?.project.settings.setupCommand ?? "") } ?? false
     }
 
     /// The line under "Saved in pitwall.json…": why the rows are off, or where the settings come from when the
@@ -262,7 +280,8 @@ struct ProjectsPageContent {
         return connected ? ProjectsMetrics.problem : tokens.text
     }
 
-    /// The text of a row's field, a list with commas; "true" or "false" for the tick; the organization's ID.
+    /// The text of a row's field, a list one item for each line; "true" or "false" for the tick; the
+    /// organization's ID.
     func value(of row: ProjectsRow) -> String {
         guard let project else { return "" }
         switch row {
@@ -283,11 +302,11 @@ struct ProjectsPageContent {
     }
 
     /// False while the host is not connected; for a setting of the file while it cannot be read; and for the
-    /// tick while there is no command to run, as the sheet had no tick then.
+    /// tick while there is no command to run, as the sheet had no tick then, or while a new command is on its way.
     func isEnabled(_ row: ProjectsRow) -> Bool {
         guard let project, connected else { return false }
         if row.inFile, project.settingsSource == .fileBroken { return false }
-        if row == .approveSetup { return hasSetupCommand }
+        if row == .approveSetup { return hasSetupCommand && !setupInFlight }
         return true
     }
 
@@ -344,6 +363,8 @@ private struct ProjectsBody: View {
     @ObservedObject var model: SettingsModel
     let source: ProjectsSource
     @ObservedObject var work: WorkController
+    /// The rows whose field holds text that is not saved.
+    @State private var dirty: Set<String> = []
 
     var body: some View {
         let content = ProjectsPageContent(source)
@@ -357,11 +378,12 @@ private struct ProjectsBody: View {
                 ProjectsEmpty(tokens: tokens)
             } else {
                 ProjectsPicker(content: content, source: source, tokens: tokens)
-                ProjectsRowList(content: content, source: source, tokens: tokens, rows: ProjectsRow.allCases, headings: true)
+                ProjectsRowList(content: content, source: source, tokens: tokens, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
             }
         }
-        // A refused value and an error of the host are of this visit: the page shows the host's values again.
-        .onDisappear { source.send(.cancel) }
+        // A refused value and an error of the host are of a visit: a new one starts from the host's values. (Not
+        // when the page goes: a field that it takes away saves its text then, card A927b.)
+        .onAppear { work.send(ProjectSettingsAction.cancel) }
     }
 }
 
@@ -371,6 +393,7 @@ private struct ProjectsResults: View {
     let source: ProjectsSource
     @ObservedObject var work: WorkController
     let rows: [ProjectsRow]
+    @State private var dirty: Set<String> = []
 
     var body: some View {
         let content = ProjectsPageContent(source)
@@ -382,7 +405,7 @@ private struct ProjectsResults: View {
                     .foregroundStyle(Color(tokens.soft))
                     .text(tokens, SettingsMetrics.noteFont)
             }
-            ProjectsRowList(content: content, source: source, tokens: tokens, rows: rows, headings: false)
+            ProjectsRowList(content: content, source: source, tokens: tokens, rows: rows, headings: false, dirty: $dirty)
         }
     }
 }
@@ -451,10 +474,18 @@ private struct ProjectsPicker: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            ProjectMenuField(choices: content.choices, chosen: content.ref, label: "Project", tokens: tokens) { source.choose($0) }
+            ProjectMenuField(
+                id: ProjectSettingsID.picker, choices: content.choices.map { ProjectsMenuChoice(value: Self.value($0.ref), label: $0.label, note: $0.note) },
+                value: content.ref.map(Self.value), label: "Project", tokens: tokens
+            ) { value in
+                if let choice = content.choices.first(where: { Self.value($0.ref) == value }) { source.choose(choice.ref) }
+            }
         }
         .padding(.vertical, SettingsMetrics.rowPadding)
     }
+
+    /// A project as a choice of the picker's menu.
+    static func value(_ ref: ProjectSettingsRef) -> String { "\(ref.hostID)\n\(ref.projectID)" }
 }
 
 /// Rows, under the headings of their groups when `headings` (the web's `Rows`).
@@ -464,6 +495,7 @@ private struct ProjectsRowList: View {
     let tokens: StyleTokens
     let rows: [ProjectsRow]
     let headings: Bool
+    @Binding var dirty: Set<String>
 
     /// The rows in runs of one group, in order.
     private var groups: [(name: String?, rows: [ProjectsRow])] {
@@ -492,7 +524,7 @@ private struct ProjectsRowList: View {
                     }
                 }
                 ForEach(group.rows) { row in
-                    ProjectsRowView(content: content, source: source, tokens: tokens, row: row)
+                    ProjectsRowView(content: content, source: source, tokens: tokens, row: row, dirty: $dirty)
                 }
             }
         }
@@ -500,21 +532,37 @@ private struct ProjectsRowList: View {
 }
 
 /// One row (`SettingRow`): its name, what it does, and its refused value or the host's error on the left; its
-/// control on the right, off while the row cannot change.
+/// control on the right, off while the row cannot change. A list of several lines sits at the top of its row,
+/// its first line beside the row's name.
 private struct ProjectsRowView: View {
     let content: ProjectsPageContent
     let source: ProjectsSource
     let tokens: StyleTokens
     let row: ProjectsRow
+    @Binding var dirty: Set<String>
+
+    /// Card A927b. The switch waits while the command's field holds text that is not saved: an approval goes with
+    /// the command that the owner sees saved.
+    private var enabled: Bool {
+        content.isEnabled(row) && !(row == .approveSetup && dirty.contains(ProjectsRow.setupCommand.id))
+    }
+
+    private var description: String {
+        if row == .approveSetup, content.isEnabled(row), dirty.contains(ProjectsRow.setupCommand.id) {
+            return "Press Return in the setup command first: it runs by itself once it is saved."
+        }
+        return content.description(of: row)
+    }
 
     var body: some View {
         let note = content.note(of: row)
-        HStack(spacing: SettingsMetrics.rowSpacing) {
+        let tall = row.control == .list && content.value(of: row).contains("\n")
+        HStack(alignment: tall ? .top : .center, spacing: SettingsMetrics.rowSpacing) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(row.label)
                     .foregroundStyle(Color(tokens.text))
                     .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                Text(content.description(of: row))
+                Text(description)
                     .foregroundStyle(Color(tokens.soft))
                     .fixedSize(horizontal: false, vertical: true)
                     .text(tokens, SettingsMetrics.descriptionFont)
@@ -524,31 +572,38 @@ private struct ProjectsRowView: View {
                     ProjectsProblem(text: note, tokens: tokens)
                 }
             }
+            .padding(.top, tall ? (ProjectsMetrics.fieldHeight - SettingsMetrics.labelLeading) / 2 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            let enabled = content.isEnabled(row)
-            control(refused: note != nil)
-                .disabled(!enabled)
+            control(note: note)
                 .opacity(enabled ? 1 : SettingsMetrics.offAlpha)
         }
         .padding(.vertical, SettingsMetrics.rowPadding)
     }
 
-    @ViewBuilder private func control(refused: Bool) -> some View {
+    @ViewBuilder private func control(note: String?) -> some View {
         let value = content.value(of: row)
         switch row.control {
-        case .text(let mono):
+        case .text, .list:
+            let mono = row.control == .list || row.control == .text(mono: true)
             ProjectsTextField(
-                id: row.id, value: value, label: row.label, mono: mono, placeholder: row.placeholder, enabled: content.isEnabled(row),
-                refused: refused, tokens: tokens
-            ) { source.set(row, to: $0) }
+                id: row.id, project: content.ref, value: value, label: row.label, mono: mono, multiline: row.control == .list,
+                placeholder: row.placeholder, enabled: enabled, note: note, tokens: tokens,
+                onDirty: { on in
+                    if on != dirty.contains(row.id) {
+                        if on { dirty.insert(row.id) } else { dirty.remove(row.id) }
+                    }
+                },
+                onCommit: { text, project in source.set(row, to: text, for: project) })
         case .toggle:
-            SettingsSwitch(on: value == "true", label: row.label) { source.set(row, to: $0 ? "true" : "false") }
+            ProjectsSwitch(id: row.id, on: value == "true", label: row.label, enabled: enabled) { source.set(row, to: $0 ? "true" : "false") }
+                .frame(width: SettingsMetrics.switchWidth, height: SettingsMetrics.switchHeight)
         case .menu:
-            MenuField(
-                choices: content.organizations.map { ThemeChoice(value: $0.organizationID, label: $0.name) }, value: value, label: row.label,
-                tokens: tokens
+            ProjectMenuField(
+                id: row.id, choices: content.organizations.map { ProjectsMenuChoice(value: $0.organizationID, label: $0.name) }, value: value,
+                label: row.label, tokens: tokens
             ) { source.set(row, to: $0) }
+            .disabled(!enabled)
         }
     }
 }

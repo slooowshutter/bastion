@@ -21,26 +21,27 @@ import Testing
     #expect(rig.content.choices.map(\.label) == ["fitfight", "pitwall", "voice-agent", "pitlane"])
     #expect(rig.content.choices.map(\.note) == ["This workspace", "Home Mac", "Home Mac", "MacBook Air"])
     #expect(rig.content.ref == ProjectSettingsRef(hostID: "home", projectID: "p-fitfight"))
-    // The web's values of fitfight, each row's.
+    // The web's values of fitfight, each row's; a list one item for each line.
     let values = ProjectsRow.allCases.map { rig.content.value(of: $0) }
-    #expect(values == ["develop", "bern/", ".env*", "FitFight/Pods", "pnpm install", "true", "node_modules, .next", "fitfight", "o2"])
+    #expect(values == ["develop", "bern/", ".env*", "FitFight/Pods", "pnpm install", "true", "node_modules\n.next", "fitfight", "o2"])
 
-    // The menu of the picker: each project, its note at its right, the one shown ticked.
-    var chosen: [ProjectSettingsRef] = []
-    let menu = ProjectMenuField.menu(choices: rig.content.choices, chosen: rig.content.ref) { chosen.append($0) }
-    #expect(menu.items.map { $0.attributedTitle?.string } == ["fitfight\tThis workspace", "pitwall\tHome Mac", "voice-agent\tHome Mac", "pitlane\tMacBook Air"])
-    #expect(menu.items.map(\.state) == [.on, .off, .off, .off])
-    let pitlane = try #require(menu.items.last)
-    #expect(NSApplication.shared.sendAction(try #require(pitlane.action), to: pitlane.target, from: pitlane))
-    #expect(chosen == [ProjectSettingsRef(hostID: "air", projectID: "p-pitlane")])
-
-    // Chosen in the window, another project shows its values in the rows.
+    // The menu of the picker, as its click opens it: each project, its note at its right, the one shown ticked.
     let window = try A927Window(source: rig.source)
     defer { window.finish() }
+    let menu = try a927Menu(window.root, ProjectSettingsID.picker)
+    #expect(menu.items.map { $0.attributedTitle?.string } == ["fitfight\tThis workspace", "pitwall\tHome Mac", "voice-agent\tHome Mac", "pitlane\tMacBook Air"])
+    #expect(menu.items.map(\.state) == [.on, .off, .off, .off])
     #expect(text(try window.root, ProjectsRow.baseBranch.id) == "develop")
-    rig.source.choose(ProjectSettingsRef(hostID: "home", projectID: "p-voice"))
+
+    // Chosen in the menu, another project shows its values in the rows.
+    menu.performActionForItem(at: 3)
+    #expect(rig.actions == [.choose(hostID: "air", projectID: "p-pitlane")])
+    #expect(rig.content.ref == ProjectSettingsRef(hostID: "air", projectID: "p-pitlane"))
+    window.layout()
+    try a927Menu(window.root, ProjectSettingsID.picker).performActionForItem(at: 2)
     window.layout()
     #expect(rig.content.ref?.projectID == "p-voice" && rig.content.machine == "Home Mac")
+    #expect(try a927Menu(window.root, ProjectSettingsID.picker).items.map(\.state) == [.off, .off, .on, .off])
     #expect(text(try window.root, ProjectsRow.baseBranch.id) == "main")
     #expect(text(try window.root, ProjectsRow.branchPrefix.id) == "amman-v2/")
     #expect(text(try window.root, ProjectsRow.setupCommand.id) == "uv sync")
@@ -53,6 +54,9 @@ import Testing
     rig.work.show(workspaceID: "w-f1", onHost: "home")
     #expect(rig.content.ref?.projectID == "p-pitwall")
     #expect(rig.content.choices.first?.label == "pitwall" && rig.content.choices.first?.note == "This workspace")
+    rig.work.render()
+    window.layout()
+    #expect(text(try window.root, ProjectsRow.copyList.id) == ".env*\nconfig/local.json\nassets/logo,v2.png")
 }
 
 // MARK: - What a row writes
@@ -66,56 +70,56 @@ import Testing
     let project = try #require(rig.content.project)
 
     // Typing sends nothing; Return sends the sheet's command for the form with the new value.
-    let base = try a927Field(root, .baseBranch)
-    base.stringValue = "release"
-    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: base)
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await host.updates.isEmpty, "nothing goes out while the owner types")
+    try a927Typing(window, .baseBranch, "release")
+    #expect(rig.actions.isEmpty, "nothing goes out while the owner types")
     #expect(type(root, ProjectsRow.baseBranch.id, "release"))
     var form = ProjectSettingsForm(project: project)
     form.baseBranch = "release"
     let expected = try form.update().get()
+    #expect(rig.actions == [.change(form, row: ProjectSettingsID.baseBranch)])
     try await waitUntil("the host got the change", seconds: 30) { await host.updates.count == 1 }
     #expect(await host.updates == [expected])
     #expect(expected.hasSettings && expected.settings.baseBranch == "release" && expected.approveSetup, "the tick as it stands goes with the settings")
     // Return, then leaving the field, sends it once.
-    #expect(type(root, ProjectsRow.baseBranch.id, "release"))
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await host.updates.count == 1)
+    #expect(try window.controller.window?.makeFirstResponder(nil) == true)
+    #expect(rig.actions.count == 1)
+    // The host's update comes.
+    rig.apply(expected)
 
     // Leaving the field ends its edit as Return does.
-    let nsWindow = try #require(window.controller.window)
-    let prefix = try a927Field(root, .branchPrefix)
-    #expect(nsWindow.makeFirstResponder(prefix))
-    let editor = try #require(prefix.currentEditor() as? NSTextView)
-    editor.string = "marc/"
-    editor.didChangeText()
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(await host.updates.count == 1, "still typing")
-    #expect(nsWindow.makeFirstResponder(nil))
+    try a927Typing(window, .branchPrefix, "marc/")
+    #expect(rig.actions.count == 1, "still typing")
+    #expect(try window.controller.window?.makeFirstResponder(nil) == true)
     try await waitUntil("the host got the prefix", seconds: 30) { await host.updates.count == 2 }
     let renamed = try #require(await host.updates.last)
     #expect(renamed.branchPrefix == "marc/" && !renamed.hasSettings, "a setting of the engine alone writes no pitwall.json")
+    rig.apply(renamed)
 
-    // A list: its items apart at the commas, as the sheet's lines.
-    #expect(type(root, ProjectsRow.copyList.id, ".env*, config/local.json"))
+    // A list: one item for each line, as the sheet's.
+    #expect(type(root, ProjectsRow.copyList.id, ".env*\nconfig/local.json"))
     try await waitUntil("the host got the list", seconds: 30) { await host.updates.count == 3 }
-    #expect(await host.updates.last?.settings.copyList == [".env*", "config/local.json"])
+    let list = try #require(await host.updates.last)
+    #expect(list.settings.copyList == [".env*", "config/local.json"])
+    rig.apply(list)
 
     // The same values written another way change nothing, and the row shows its own text again.
-    #expect(type(root, ProjectsRow.rebuildable.id, "node_modules,.next"))
-    #expect(text(root, ProjectsRow.rebuildable.id) == "node_modules, .next")
+    #expect(type(root, ProjectsRow.rebuildable.id, " node_modules\n.next\n"))
+    #expect(text(root, ProjectsRow.rebuildable.id) == "node_modules\n.next")
 
     // The switch and the menu send at once, as their click does.
-    rig.source.set(.approveSetup, to: "false")
+    window.layout()
+    #expect(try a927Switch(root, .approveSetup).accessibilityPerformPress())
     try await waitUntil("the host got the tick", seconds: 30) { await host.updates.count == 4 }
     let untick = try #require(await host.updates.last)
     #expect(untick.hasSettings && !untick.approveSetup && untick.settings.setupCommand == "pnpm install", "the tick off takes the approval back")
-    rig.source.set(.organization, to: "o1")
+    rig.apply(untick)
+    window.layout()
+    let organizations = try a927Menu(root, ProjectSettingsID.organization)
+    #expect(organizations.items.map(\.title) == ["Personal", "Fitfight"] && organizations.items.map(\.state) == [.off, .on])
+    organizations.performActionForItem(at: 0)
     try await waitUntil("the host got the organization", seconds: 30) { await host.updates.count == 5 }
-    #expect(await host.updates.last?.organizationID == "o1")
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await host.updates.count == 5)
+    // Each in its order, and nothing between: the same values written another way sent nothing.
+    #expect(await host.updates.map(\.organizationID) == ["o2", "o2", "o2", "o2", "o1"])
     #expect(rig.content.notes.isEmpty, "the host took each one")
     await rig.stop()
 }
@@ -131,13 +135,11 @@ import Testing
     #expect(type(root, ProjectsRow.baseBranch.id, "my branch"))
     #expect(rig.content.note(of: .baseBranch) == ProjectSettingsForm.Problem.baseBranch.message)
     #expect(text(root, ProjectsRow.baseBranch.id) == "my branch")
-    #expect(type(root, ProjectsRow.sharedFolders.id, "FitFight/Pods, /abs"))
+    #expect(type(root, ProjectsRow.sharedFolders.id, "FitFight/Pods\n/abs"))
     #expect(rig.content.note(of: .sharedFolders)?.contains("/abs") == true)
     #expect(type(root, ProjectsRow.name.id, "a/b"))
     #expect(rig.content.note(of: .name) == ProjectSettingsForm.Problem.name.message)
     try window.shot("a927-refused-graphite.png")
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await host.updates.isEmpty)
     // Back to a value it takes: the problem goes.
     #expect(type(root, ProjectsRow.name.id, "fitfight"))
     #expect(rig.content.note(of: .name) == nil)
@@ -154,16 +156,20 @@ import Testing
     try await waitUntil("the error of the host is on its row", seconds: 30) { rig.content.note(of: .baseBranch)?.contains("a..b") == true }
     #expect(rig.content.note(of: .baseBranch) == "Home Mac did not save it: the branch name \"a..b\" is not a valid branch name.")
     #expect(rig.content.notes[ProjectSettingsID.problem] == nil)
-    // A command that changes several rows: its error shows under the page's title.
+    // The first command the host got is this one: no refused value went before it.
+    #expect(await host.updates.map(\.settings.baseBranch) == ["a..b"])
+    // A command that changes several rows: its error shows under the page's title, and once.
     let project = try #require(rig.content.project)
     var both = ProjectSettingsForm(project: project)
     both.baseBranch = "a..b"
     both.branchPrefix = "x/"
     rig.work.send(ProjectSettingsAction.save(try both.update().get()))
+    #expect(rig.content.note(of: .baseBranch) == nil, "the rows it changes start again")
     try await waitUntil("the error of the host is under the title", seconds: 30) { rig.content.notes[ProjectSettingsID.problem] != nil }
+    #expect(rig.content.note(of: .baseBranch) == nil && rig.content.note(of: .branchPrefix) == nil)
     window.layout()
     try window.shot("a927-host-error-graphite.png")
-    // The page goes: what it said goes with it.
+    // A new visit of the page starts from the host's values.
     rig.work.send(ProjectSettingsAction.cancel)
     #expect(rig.content.notes.isEmpty)
     await rig.stop()
@@ -188,6 +194,7 @@ import Testing
     let host = try await rig.connect()
     rig.connected = ["home"]
     rig.source.choose(ProjectSettingsRef(hostID: "air", projectID: "p-pitlane"))
+    rig.actions = []
     #expect(rig.content.sourceNote == "MacBook Air is not connected, so these settings cannot change now." && rig.content.sourceIsProblem)
     #expect(ProjectsRow.allCases.allSatisfy { !rig.content.isEnabled($0) })
     let window = try A927Window(source: rig.source)
@@ -195,13 +202,20 @@ import Testing
     let root = try window.root
     #expect(try !a927Field(root, .baseBranch).isEnabled)
     #expect(!type(root, ProjectsRow.baseBranch.id, "develop"), "a field that is off takes no text")
-    #expect(!rig.source.set(.approveSetup, to: "true") && !rig.source.set(.baseBranch, to: "develop"))
+    #expect(!press(root, ProjectsRow.approveSetup.id), "a switch that is off takes no click")
+    #expect(!rig.source.set(.baseBranch, to: "develop"))
+    #expect(rig.actions.isEmpty, "nothing sent")
     try window.shot("a927-offline-graphite.png")
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await host.updates.isEmpty)
+
+    // Connected again: the rows are on, and the first command the host gets is the one typed then.
+    rig.connected = ["home", "air"]
+    rig.work.render()
+    window.layout()
+    #expect(type(root, ProjectsRow.baseBranch.id, "develop"))
+    try await waitUntil("the host got the change", seconds: 30) { await host.updates.count == 1 }
+    #expect(await host.updates.map(\.projectID) == ["p-pitlane"])
 
     // A project with no setup command has no tick to give, as the sheet had none.
-    rig.connected = ["home", "air"]
     rig.update("air", "p-pitlane") { $0.settings.setupCommand = "" }
     #expect(!rig.content.isEnabled(.approveSetup) && rig.content.value(of: .approveSetup) == "false")
     #expect(rig.content.description(of: .approveSetup) == "There is no setup command to run.")

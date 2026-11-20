@@ -46,7 +46,7 @@ private var a14Project: PWProject {
     }
 }
 
-// Card A927: on the Settings window's Projects page, where a list is one line, its items apart at the commas.
+// Card A927: on the Settings window's Projects page, one item for each line as in the sheet (card A927b).
 @MainActor @Test func a14_aChangeOfTheCopyListSendsTheWholeForm() throws {
     let rig = A927Rig(project: a14Project)
     let form = ProjectSettingsForm(project: a14Project)
@@ -54,10 +54,10 @@ private var a14Project: PWProject {
     defer { window.finish() }
     let page = try window.root
 
-    #expect(type(page, ProjectSettingsID.copyList, ".env*, secrets/key.pem"))
+    #expect(type(page, ProjectSettingsID.copyList, ".env*\nsecrets/key.pem"))
 
     var typed = form
     typed.copyList = ".env*\nsecrets/key.pem"
     #expect(rig.actions == [.change(typed, row: ProjectSettingsID.copyList)])
-    #expect(rig.content.value(of: .copyList) == ".env*, config/local.json", "the page never changes its own form")
+    #expect(rig.content.value(of: .copyList) == ".env*\nconfig/local.json", "the page never changes its own form")
 }

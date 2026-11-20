@@ -274,45 +274,54 @@ extension ProjectSettingsForm.Problem {
 }
 
 extension ProjectSettingsForm {
-    /// The text of a list as a row shows it: its items, a comma between two.
+    /// The text of a list as a row shows it: one item for each line, as the sheet had them (an item may hold a
+    /// comma).
     public static func listText(_ items: [String]) -> String {
-        items.joined(separator: ", ")
+        items.joined(separator: "\n")
     }
 
-    /// This form with one row (a `ProjectSettingsID`) set to `text`, as the row ends its edit. A list takes its
-    /// items apart at commas and at new lines, as its row shows them with commas; the tick takes "true" or
-    /// "false"; the organization its ID. Another ID changes nothing.
+    /// This form with one row (a `ProjectSettingsID`) set to `text`, as the row ends its edit, untrimmed: the
+    /// form checks it as the sheet did. A list is one item for each line; the tick takes "true" or "false"; the
+    /// organization its ID. Another ID changes nothing.
     public func setting(_ row: String, to text: String) -> ProjectSettingsForm {
-        func items(_ text: String) -> String {
-            text.split(whereSeparator: { $0 == "," || $0 == "\n" }).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
-        }
         var form = self
         switch row {
         case ProjectSettingsID.name: form.name = text
         case ProjectSettingsID.organization: form.organizationID = text
         case ProjectSettingsID.baseBranch: form.baseBranch = text
         case ProjectSettingsID.branchPrefix: form.branchPrefix = text
-        case ProjectSettingsID.copyList: form.copyList = items(text)
-        case ProjectSettingsID.sharedFolders: form.sharedFolders = items(text)
+        case ProjectSettingsID.copyList: form.copyList = text
+        case ProjectSettingsID.sharedFolders: form.sharedFolders = text
         case ProjectSettingsID.setupCommand: form.setupCommand = text
         case ProjectSettingsID.approveSetup: form.approveSetup = text == "true"
-        case ProjectSettingsID.rebuildable: form.rebuildable = items(text)
+        case ProjectSettingsID.rebuildable: form.rebuildable = text
         default: break
         }
         return form
     }
 
-    /// The row whose value `update` changes from `project`'s (a `ProjectSettingsID`), or nil when it changes
-    /// none or several. A new setup command takes the tick with it: it counts as the command's row alone.
-    public static func row(changedBy update: PWUpdateProject, from project: PWProject) -> String? {
+    /// The values this form gives the host, as `update` writes them: true when `other` gives the same.
+    public func sameValues(as other: ProjectSettingsForm) -> Bool {
+        func values(_ form: ProjectSettingsForm) -> [String] {
+            let setup = form.setupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [
+                form.name.trimmingCharacters(in: .whitespacesAndNewlines), form.organizationID, form.branchPrefix, form.baseBranch,
+                Self.lines(form.copyList).joined(separator: "\n"), Self.lines(form.sharedFolders).joined(separator: "\n"), setup,
+                Self.lines(form.rebuildable).joined(separator: "\n"), form.approveSetup && !setup.isEmpty ? "tick" : "",
+            ]
+        }
+        return values(self) == values(other)
+    }
+
+    /// The rows whose values `update` changes from `project`'s (`ProjectSettingsID`s), in the page's order. A
+    /// new setup command takes the tick with it: it counts as the command's row alone.
+    public static func rows(changedBy update: PWUpdateProject, from project: PWProject) -> [String] {
         var rows: [String] = []
-        if update.name != project.name { rows.append(ProjectSettingsID.name) }
-        if update.organizationID != project.organizationID { rows.append(ProjectSettingsID.organization) }
+        if update.hasSettings, update.settings.baseBranch != project.settings.baseBranch { rows.append(ProjectSettingsID.baseBranch) }
         if update.branchPrefix != project.branchPrefix { rows.append(ProjectSettingsID.branchPrefix) }
         if update.hasSettings {
             let new = update.settings
             let old = project.settings
-            if new.baseBranch != old.baseBranch { rows.append(ProjectSettingsID.baseBranch) }
             if new.copyList != old.copyList { rows.append(ProjectSettingsID.copyList) }
             if new.sharedFolders != old.sharedFolders { rows.append(ProjectSettingsID.sharedFolders) }
             if new.setupCommand != old.setupCommand {
@@ -322,6 +331,14 @@ extension ProjectSettingsForm {
             }
             if new.rebuildable != old.rebuildable { rows.append(ProjectSettingsID.rebuildable) }
         }
+        if update.name != project.name { rows.append(ProjectSettingsID.name) }
+        if update.organizationID != project.organizationID { rows.append(ProjectSettingsID.organization) }
+        return rows
+    }
+
+    /// The row whose value `update` changes from `project`'s, or nil when it changes none or several.
+    public static func row(changedBy update: PWUpdateProject, from project: PWProject) -> String? {
+        let rows = rows(changedBy: update, from: project)
         return rows.count == 1 ? rows[0] : nil
     }
 }

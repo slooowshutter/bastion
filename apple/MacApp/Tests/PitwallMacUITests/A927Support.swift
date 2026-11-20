@@ -200,7 +200,9 @@ final class A927Rig {
         home.organizations = [makeOrganization("o1", "Personal"), makeOrganization("o2", "Fitfight")]
         home.projects = [
             a927Project("p-fitfight", "fitfight", organization: "o2", base: "develop", shared: ["FitFight/Pods"], approved: true),
-            a927Project("p-pitwall", "pitwall", setup: "cargo build", rebuildable: ["target"], source: .fileChanged),
+            a927Project(
+            "p-pitwall", "pitwall", copy: [".env*", "config/local.json", "assets/logo,v2.png"], setup: "cargo build", rebuildable: ["target"],
+            source: .fileChanged),
             a927Project("p-voice", "voice-agent", prefix: "amman-v2/", setup: "uv sync", rebuildable: [".venv"], source: .engine),
         ]
         home.workspaces = [
@@ -238,6 +240,20 @@ final class A927Rig {
 
     func stop() async {
         await connection?.stop()
+    }
+
+    /// Card A927b. What the host's event after a save tells: the project as `update` left it, as the engine
+    /// writes it (an approval is for the command of the same update; no command needs none).
+    func apply(_ update: PWUpdateProject, on hostID: String = "home") {
+        self.update(hostID, update.projectID) { project in
+            project.name = update.name
+            project.organizationID = update.organizationID
+            project.branchPrefix = update.branchPrefix
+            if update.hasSettings {
+                project.settings = update.settings
+                project.setupApproved = update.approveSetup || update.settings.setupCommand.isEmpty
+            }
+        }
     }
 
     /// A project of a host changed by `change`, as the host's event after a save tells it.
@@ -299,4 +315,27 @@ final class A927Window {
 @MainActor
 func a927Field(_ root: NSView, _ row: ProjectsRow) throws -> NSTextField {
     try #require(find(root, row.id) as? NSTextField, "\(row.label) has a text field")
+}
+
+/// The switch of a row, as the page draws it.
+@MainActor
+func a927Switch(_ root: NSView, _ row: ProjectsRow) throws -> ProjectsSwitchButton {
+    try #require(find(root, row.id) as? ProjectsSwitchButton, "\(row.label) has a switch")
+}
+
+/// The menu that a click on a menu of the page opens (the picker, the organization), ready before the click.
+@MainActor
+func a927Menu(_ root: NSView, _ id: String) throws -> NSMenu {
+    try #require(find(root, id) as? ProjectsMenuAnchor, "\(id) has a menu").popUpMenu
+}
+
+/// Types into a row's field as a person does, with the keyboard in it: its edit is under way, not ended.
+@MainActor
+func a927Typing(_ window: A927Window, _ row: ProjectsRow, _ text: String) throws {
+    let nsWindow = try #require(window.controller.window)
+    let field = try a927Field(window.root, row)
+    if field.currentEditor() == nil { #expect(nsWindow.makeFirstResponder(field)) }
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    editor.string = text
+    editor.didChangeText()
 }

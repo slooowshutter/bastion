@@ -95,7 +95,7 @@ private var project: PWProject {
     // The sheet's "From pitwall.json." is the page's line about the file, which needs no more.
     #expect(rig.content.sourceNote == nil && rig.content.project?.settingsSource == .file)
     #expect(text(page, ProjectSettingsID.name) == "ide" && text(page, ProjectSettingsID.baseBranch) == "main")
-    #expect(text(page, ProjectSettingsID.copyList) == ".env*, config/local.json" && text(page, ProjectSettingsID.setupCommand) == "npm install")
+    #expect(text(page, ProjectSettingsID.copyList) == ".env*\nconfig/local.json" && text(page, ProjectSettingsID.setupCommand) == "npm install")
 
     #expect(type(page, ProjectSettingsID.baseBranch, "develop"))
     var typed = form
@@ -107,10 +107,11 @@ private var project: PWProject {
     try await waitUntil("the host got the command", seconds: 30) { await host.updates.count == 1 }
     #expect(await host.updates == [try typed.update().get()])
 
-    // A form with a problem: the problem is named, and nothing can be saved.
+    // A form with a problem: the problem is named, and nothing can be saved. (Card A927b: the page's next change
+    // starts from the form it sent, until the host's update comes.)
     rig.actions = []
     #expect(type(page, ProjectSettingsID.copyList, "/abs"))
-    var broken = form
+    var broken = typed
     broken.copyList = "/abs"
     #expect(rig.actions == [.change(broken, row: ProjectSettingsID.copyList)])
     #expect(rig.content.note(of: .copyList)?.contains("/abs") == true)
@@ -118,7 +119,9 @@ private var project: PWProject {
     let png = try window.shot("a14-settings.png")
     try png.write(to: shotsDir.appendingPathComponent("a14-settings.png"))
     #expect(inkShare(of: png, background: window.style.tokens.sheet.color()) > 0.005)
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await host.updates.count == 1)
+    // The next command the host gets is the next value it takes: nothing went for the problem.
+    #expect(type(page, ProjectSettingsID.copyList, ".env*"))
+    try await waitUntil("the host got the next command", seconds: 30) { await host.updates.count == 2 }
+    #expect(await host.updates.map(\.settings.copyList) == [[".env*", "config/local.json"], [".env*"]])
     await rig.stop()
 }
