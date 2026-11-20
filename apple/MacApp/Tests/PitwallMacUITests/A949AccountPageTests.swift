@@ -99,6 +99,8 @@ import Testing
     #expect(await sent().last == expected)
     window.layout()
     #expect(press(try window.root, OrganizationSettingsID.accountRemove("a3")))
+    window.layout()
+    #expect(press(try window.root, OrganizationSettingsID.accountRemoveConfirm("a3")))
     expected.accounts.removeLast()
     try await waitUntil("the removal", seconds: 30) { await sent().count == 6 }
     #expect(await sent().last == expected)
@@ -453,19 +455,15 @@ private final class A949UsageRow {
     try window.shot("a949-search-graphite.png")
     window.model.query = ""
 
+    // The command bar lists every built page's rows as "Category: Label", read from the same rows (card A956);
+    // card A949b: read here without opening the bar, whose field would take the keyboard.
     let scene = try A905Scene(theme: "graphite")
-    defer {
-        if scene.controller.palette.isOpen { scene.controller.palette.close() }
-        scene.finish()
-    }
+    defer { scene.finish() }
     let palette = scene.controller.palette
     palette.settingsGroups = SettingsPage.groups.map { $0.map { $0.id == .account ? SettingsPage.accountPage(source: rig.source) : $0 } }
-    var opened: [String] = []
-    palette.openSettingsPage = { page, row in opened.append("\(page.rawValue) \(row)") }
-    palette.open(">git name", animated: false)
-    let item = try #require(palette.items.first { $0.label == "Account: Git name" })
-    item.run()
-    #expect(opened == ["account organization.gitName"])
+    let titles = palette.pageRows.map { "\($0.page.category): \($0.row.label)" }
+    #expect(AccountRow.allCases.allSatisfy { titles.contains("Account: \($0.label)") }, "\(titles.filter { $0.hasPrefix("Account") })")
+    #expect(palette.pageRows.contains { $0.page.id == .account && $0.row.id == OrganizationSettingsID.gitName })
 }
 
 @MainActor @Test func a949_thePageDrawsInThreeThemes() throws {
@@ -481,5 +479,5 @@ private final class A949UsageRow {
         try window.shot("a949-tools-\(theme).png", at: OrganizationSettingsID.tools)
         try window.shot("a949-end-\(theme).png", at: OrganizationSettingsID.openAgents)
     }
-    #expect(rig.toolsRead.contains(OrganizationRef(hostID: "home", organizationID: "o2")))
+    #expect(rig.toolsShown.contains(OrganizationRef(hostID: "home", organizationID: "o2")))
 }

@@ -59,8 +59,6 @@ struct AccountTools: View {
                     AccountToolWords(text: "Some tools are not shown: the list is too long.", id: ToolsDrawerID.cut, tokens: tokens)
                 }
             }
-            // The list of one of the organization's chats is read when the section shows.
-            .onAppear { source.readTools(ref) }
         }
     }
 

@@ -27,7 +27,9 @@ extension SettingsPage {
             rows: { model in
                 // The rows of the organization the page shows: none while no host has one.
                 guard let source = AccountSource.resolve(source, model), source.work.settingsOrganization != nil else { return [] }
-                return AccountRow.allCases.map(\.searchRow)
+                // The picker only where it is: with more than one organization.
+                let several = source.work.settingsOrganizations.count > 1
+                return AccountRow.allCases.filter { several || $0 != .picker }.map(\.searchRow)
             },
             view: { model in AnyView(AccountPageView(model: model, source: AccountSource.resolve(source, model))) },
             results: { model, found in
@@ -53,8 +55,10 @@ struct AccountSource: Sendable {
     var fiveHour: @MainActor @Sendable (String) -> Int? = { _ in nil }
     /// The tools of an organization, at its own scope. Nil: the page shows no tools.
     var tools: @MainActor @Sendable (OrganizationRef) -> ToolsDrawerModel? = { _ in nil }
-    /// Reads the tools of an organization again (the list of one of its chats).
-    var readTools: @MainActor @Sendable (OrganizationRef) -> Void = { _ in }
+    /// The page shows the tools of this organization (it reads them again, the list of one of its chats), or no
+    /// tools (nil: the page left, or its window closed). Card A949b: the app reads them again on a change of the
+    /// host only while they show.
+    var showTools: @MainActor @Sendable (OrganizationRef?) -> Void = { _ in }
     /// A tool's new state for an organization, as the sheet's "Tools" tab sent it.
     var setTool: @MainActor @Sendable (_ key: String, _ state: PWToolState, _ ref: OrganizationRef) -> Void = { _, _, _ in }
     /// Shows the sub-agents of the organization on the Agents page. Nil: the page has no link.
@@ -82,7 +86,7 @@ struct AccountSource: Sendable {
             return usage.summary.sections(accounts: [UsageAccount(name: name)], now: usage.now(), timeZone: usage.timeZone).first?.meters.first?.percent
         }
         source.tools = { [weak app] in app?.organizationTools(of: $0) }
-        source.readTools = { [weak app] in app?.readOrganizationTools(of: $0) }
+        source.showTools = { [weak app] in app?.showOrganizationTools($0) }
         source.setTool = { [weak app] key, state, ref in app?.setOrganizationTool(key, to: state, of: ref) }
         source.openAgents = { [weak app] ref in
             guard let app else { return }
@@ -104,10 +108,17 @@ struct AccountSource: Sendable {
 
     /// A row's change of `ref`, the organization it was drawn for: the form that the page's changes start from,
     /// changed by `edit`, goes to the controller, which checks it and sends it. `quiet`: a field that left the page.
-    func change(_ row: String, of ref: OrganizationRef, quiet: Bool = false, _ edit: (inout OrganizationForm) -> Void) {
-        guard isConnected(ref.hostID), var form = work.organizationForm(of: ref) else { return }
+    /// Card A949b: false when it did not go, its host not connected (the row says so, unless `quiet`).
+    @discardableResult
+    func change(_ row: String, of ref: OrganizationRef, quiet: Bool = false, _ edit: (inout OrganizationForm) -> Void) -> Bool {
+        guard var form = work.organizationForm(of: ref) else { return false }
+        guard isConnected(ref.hostID) else {
+            if !quiet { work.organizationNotSent(row, of: ref) }
+            return false
+        }
         edit(&form)
         send(.change(form, row: row, of: ref, quiet: quiet))
+        return true
     }
 
     /// What a text row's field does when its edit ends, for the organization whose value it was editing (a text
@@ -119,8 +130,11 @@ struct AccountSource: Sendable {
         guard let base = work.organizationForm(of: ref) else { return false }
         var form = base
         row.write(text, into: &form)
-        change(row.id, of: ref, quiet: leaving) { row.write(text, into: &$0) }
+        let sent = change(row.id, of: ref, quiet: leaving) { row.write(text, into: &$0) }
         if leaving { return false }
+        // Not sent (its host is not connected): the field keeps the text, and the row's note says why; Return sends
+        // it again later.
+        guard sent else { return true }
         if case .success(let after) = form.update(), case .success(let before) = base.update(), after == before { return false }
         return true
     }
@@ -259,6 +273,8 @@ struct AccountPageContent {
     let accounts: [Account]
     /// A refused value or an error of the host, by row.
     let notes: [String: String]
+    /// The rows whose note says what happened, not a problem.
+    let infoRows: Set<String>
     /// The organization's tools, at its own scope. Nil: the page shows none. (Read here, with the rest: a section
     /// draws again when what it shows changed.)
     let tools: ToolsDrawerModel?
@@ -280,6 +296,7 @@ struct AccountPageContent {
         connected = ref.map { source.isConnected($0.hostID) } ?? false
         logins = found?.logins ?? []
         notes = ref.map { work.organizationNotes(of: $0) } ?? [:]
+        infoRows = ref.map { work.organizationInfoRows(of: $0) } ?? []
         tools = found == nil ? nil : ref.flatMap { source.tools($0) }
         let list = form?.organization.accounts ?? []
         accounts = list.enumerated().map { index, account in
@@ -332,12 +349,15 @@ struct AccountPageContent {
         }
     }
 
+    /// "first", "second", "third", then "4th", "11th", "21st", "22nd", "23rd", "101st", "111th".
     static func ordinal(_ place: Int) -> String {
         switch place {
-        case 1: "first"
-        case 2: "second"
-        case 3: "third"
-        default: "\(place)th"
+        case 1: return "first"
+        case 2: return "second"
+        case 3: return "third"
+        default:
+            let suffix = (11...13).contains(place % 100) ? "th" : [1: "st", 2: "nd", 3: "rd"][place % 10] ?? "th"
+            return "\(place)\(suffix)"
         }
     }
 
@@ -408,14 +428,18 @@ private struct AccountBody: View {
             AccountWindowWatcher {
                 visit += 1
                 work.send(OrganizationSettingsAction.cancel)
+                source.showTools(nil)
             }
         )
         // A refused value and an error of the host are of a visit: a new one starts from the host's values; the
-        // usage is asked again, for the shares of now.
+        // usage is asked again, for the shares of now; the tools of the organization shown are read.
         .onAppear {
             work.send(OrganizationSettingsAction.cancel)
             source.usage?.show()
+            source.showTools(content.ref)
         }
+        .onChange(of: content.ref) { _, ref in source.showTools(ref) }
+        .onDisappear { source.showTools(nil) }
     }
 }
 
@@ -521,6 +545,9 @@ private struct AccountResults: View {
                 }
             }
             .id("\(ref.hostID)/\(ref.organizationID)")
+            // Card A949b: as the page, a visit's notes go when the results show and when their window closes.
+            .background(AccountWindowWatcher { work.send(OrganizationSettingsAction.cancel) })
+            .onAppear { work.send(OrganizationSettingsAction.cancel) }
         }
     }
 }
@@ -553,6 +580,8 @@ private struct AccountRowFrame<Control: View>: View {
     let label: String
     let description: String
     let note: String?
+    /// The note says what happened: in the row's quiet color, not the problem's red.
+    var noteIsInfo = false
     let tokens: StyleTokens
     @ViewBuilder var control: () -> Control
 
@@ -569,7 +598,7 @@ private struct AccountRowFrame<Control: View>: View {
                     .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
                     .padding(.top, SettingsMetrics.descriptionGap)
                 if let note {
-                    AccountProblem(text: note, tokens: tokens)
+                    AccountProblem(text: note, color: noteIsInfo ? Color(tokens.text) : Color(ProjectsMetrics.problem), tokens: tokens)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -639,6 +668,8 @@ private struct AccountAccounts: View {
 
     @State private var agent = "claude"
     @State private var name = ""
+    /// The account whose removal is being asked about.
+    @State private var removing: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -658,13 +689,21 @@ private struct AccountAccounts: View {
                 }
                 ForEach(content.accounts) { account in
                     AccountAccountRow(account: account, enabled: content.connected, tokens: tokens) { move in
+                        // Card A949b: a removal asks first, under the row.
+                        if move == .remove {
+                            removing = account.id
+                            return
+                        }
                         source.change(AccountRow.accounts.id, of: ref) { form in
                             guard let index = form.organization.accounts.firstIndex(where: { $0.accountID == account.id }) else { return }
-                            switch move {
-                            case .up: form.moveAccount(from: index, to: index - 1)
-                            case .down: form.moveAccount(from: index, to: index + 1)
-                            case .remove: form.removeAccount(id: account.id)
-                            }
+                            form.moveAccount(from: index, to: index + (move == .up ? -1 : 1))
+                        }
+                    }
+                    if removing == account.id {
+                        AccountRemoveQuestion(account: account, enabled: content.connected, tokens: tokens) { remove in
+                            removing = nil
+                            guard remove else { return }
+                            source.change(AccountRow.accounts.id, of: ref) { $0.removeAccount(id: account.id) }
                         }
                     }
                 }
@@ -708,6 +747,34 @@ private struct AccountAccounts: View {
 /// A move of an account in its list.
 private enum AccountMove {
     case up, down, remove
+}
+
+/// Card A949b. The question under an account before it goes: removing it is one `update_organization`, with no undo.
+private struct AccountRemoveQuestion: View {
+    let account: AccountPageContent.Account
+    let enabled: Bool
+    let tokens: StyleTokens
+    let answer: @MainActor (_ remove: Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: AgentsMetrics.buttonSpacing) {
+            Text("Remove \(account.name)? Its chats keep their history; it can be added again.")
+                .foregroundStyle(Color(tokens.text))
+                .fixedSize(horizontal: false, vertical: true)
+                .text(tokens, SettingsMetrics.descriptionFont)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            AccountButton(id: OrganizationSettingsID.accountRemoveCancel(account.id), title: "Cancel", tokens: tokens) { answer(false) }
+            AccountButton(
+                id: OrganizationSettingsID.accountRemoveConfirm(account.id), title: "Remove", look: .destructive, label: "Remove \(account.name)",
+                enabled: enabled, tokens: tokens
+            ) { answer(true) }
+        }
+        .padding(.horizontal, AgentsMetrics.formInset)
+        .padding(.vertical, AccountMetrics.rowPadding)
+        .background(RoundedRectangle(cornerRadius: AgentsMetrics.formRadius).fill(Color(SettingsMetrics.white, alpha: AgentsMetrics.formAlpha)))
+        .padding(.leading, AccountMetrics.badge + AccountMetrics.rowSpacing)
+        .padding(.bottom, AccountMetrics.rowPadding)
+    }
 }
 
 /// One account (the web's row of a Claude account): its square, its name, its agent and place; at the right the
@@ -889,7 +956,8 @@ private struct AccountGitHub: View {
             name = ""
         }
         return AccountRowFrame(
-            label: row.label, description: "Opens a terminal on \(content.machine) where you run gh auth login.", note: content.note(row.id), tokens: tokens
+            label: row.label, description: "Opens a terminal on \(content.machine) where you run gh auth login.", note: content.note(row.id),
+            noteIsInfo: content.infoRows.contains(row.id), tokens: tokens
         ) {
             HStack(spacing: AgentsMetrics.buttonSpacing) {
                 AccountDraftField(
@@ -988,5 +1056,8 @@ private struct AccountLimitRow: View {
             // The row's identity is its organization's: a switch never passes to another.
             .id(ref.map { "\($0.hostID)/\($0.organizationID)" } ?? "")
         }
+        // Card A949b: as the Account page, a visit's notes go when the row shows and when its window closes.
+        .background(AccountWindowWatcher { work.send(OrganizationSettingsAction.cancel) })
+        .onAppear { work.send(OrganizationSettingsAction.cancel) }
     }
 }

@@ -1645,6 +1645,10 @@ public final class AppModel {
     /// The last list read for each organization ("<host>/<organization>"),
     /// for the tools of the Account page (11.2, card A949).
     private var organizationTools: [String: (chatID: String, tools: PWChatTools)] = [:]
+    /// Card A949b. The organization whose tools the Account page shows now;
+    /// nil while it shows none. A change of the host's tools reads them again
+    /// only then.
+    private(set) var organizationToolsShown: OrganizationRef?
     /// Card A948. The MCP servers of the Agents page: their host, the form
     /// that is open and the error of the last command.
     private var serversPage: (hostID: String, model: McpServersModel)?
@@ -1950,8 +1954,8 @@ extension AppModel {
             readChatTools()
         }
         // The tools of the Account page are the list of the last chat of its
-        // organization: it is read again (card A949).
-        if let page = work.settingsOrganization, page.hostID == hostID {
+        // organization: it is read again (card A949), while they show (A949b).
+        if let page = organizationToolsShown, page.hostID == hostID {
             let key = "\(hostID)/\(page.organizationID)"
             if let last = organizationTools[key], change.asksForChat(organizationID: page.organizationID, workspaceID: ""),
                 let chat = hosts[hostID]?.work.chats.first(where: { $0.chatID == last.chatID })
@@ -2147,11 +2151,14 @@ extension AppModel {
         return Self.organizationToolsModel(listed: organizationTools["\(ref.hostID)/\(ref.organizationID)"]?.tools, servers: host.tools.servers)
     }
 
-    /// The Account page shows the tools of `ref`: the list of one of its
-    /// chats is read again (the first of the host's list that is in it). With
-    /// no chat, the page shows the servers alone.
-    func readOrganizationTools(of ref: OrganizationRef) {
-        guard let host = hosts[ref.hostID],
+    /// The Account page shows the tools of `ref` (nil: none, it left or its
+    /// window closed). A new one is read: the list of one of its chats (the
+    /// first of the host's list that is in it). With no chat, the page shows
+    /// the servers alone.
+    func showOrganizationTools(_ ref: OrganizationRef?) {
+        guard ref != organizationToolsShown else { return }
+        organizationToolsShown = ref
+        guard let ref, let host = hosts[ref.hostID],
             let chat = host.work.chats.first(where: { organizationID(ofWorkspace: $0.workspaceID, onHost: ref.hostID) == ref.organizationID })
         else { return }
         readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: ref.hostID)

@@ -153,6 +153,8 @@ public final class WorkController: ObservableObject {
     private var organizationChoice: (organization: OrganizationRef, workspaceID: String?)?
     /// A refused value or an error of the host, by organization, then by row.
     private var organizationNotes: [OrganizationRef: [String: String]] = [:]
+    /// The rows whose note is no problem (card A949b: a login made while the owner moved on).
+    private var organizationInfo: [OrganizationRef: Set<String>] = [:]
     /// Counts the visits of the Account page: the answer of a command sent in one before shows nothing.
     private var organizationVisit = 0
     /// The last form sent for each organization, until the host has its values (as `settingsSent`).
@@ -926,7 +928,8 @@ public final class WorkController: ObservableObject {
     public func send(_ action: OrganizationSettingsAction) {
         switch action {
         case .choose(let ref):
-            if ref != settingsOrganization { forgetOrganizationNotes() }
+            // Card A949b: the notes are each organization's; an answer on its way still lands on its own (not on the
+            // one shown now), and shows when the page comes back to it.
             organizationChoice = (ref, selectedWorkspaceID)
             objectWillChange.send()
         case .change(let form, let row, let ref, let quiet):
@@ -1015,11 +1018,22 @@ public final class WorkController: ObservableObject {
         var create = PWCreateGitLogin()
         create.name = name
         let visit = organizationVisit
+        // Card A949b: what the window and the page showed at the click. A selection made since is the owner's: a
+        // slow answer never undoes it, and says where the login's terminal is instead.
+        let selectedThen = selectedWorkspaceID
+        let shownThen = settingsOrganization
         Task {
             switch await self.run(.createGitLogin(create), onHost: ref.hostID) {
             case .success(.gitLogin(let login)):
                 // An answer of a visit that is over shows nothing.
                 guard visit == self.organizationVisit else { return }
+                guard self.selectedWorkspaceID == selectedThen, self.settingsOrganization == shownThen else {
+                    self.noteOrganization(
+                        OrganizationSettingsID.newLogin,
+                        "The login “\(login.name)” is made. Its terminal “GitHub login” waits among the terminals of no workspace: run gh auth login there.",
+                        of: ref, info: true)
+                    return
+                }
                 // With no workspace selected, the page would start again at the first organization: it keeps this one.
                 if self.settingsOrganization == ref { self.organizationChoice = (ref, nil) }
                 self.selectedWorkspaceID = nil
@@ -1035,10 +1049,26 @@ public final class WorkController: ObservableObject {
         }
     }
 
-    /// Sets the note of a row of `ref`, or clears it.
-    private func noteOrganization(_ row: String, _ text: String?, of ref: OrganizationRef) {
+    /// Sets the note of a row of `ref`, or clears it. `info`: it says what happened, it is no problem.
+    private func noteOrganization(_ row: String, _ text: String?, of ref: OrganizationRef, info: Bool = false) {
         organizationNotes[ref, default: [:]][row] = text
+        if info, text != nil {
+            organizationInfo[ref, default: []].insert(row)
+        } else {
+            organizationInfo[ref]?.remove(row)
+        }
         objectWillChange.send()
+    }
+
+    /// The rows of `ref` whose note says what happened, not a problem.
+    public func organizationInfoRows(of ref: OrganizationRef) -> Set<String> {
+        organizationInfo[ref] ?? []
+    }
+
+    /// Card A949b. A row's change that did not go: the organization's host is not connected. The row says so, and
+    /// keeps what was typed for a later Return.
+    public func organizationNotSent(_ row: String, of ref: OrganizationRef) {
+        noteOrganization(row, "\(name(of: ref.hostID)) is not connected, so it was not saved.", of: ref)
     }
 
     /// A host's error on a row of `ref`: "Home Mac did not save it: …". `visit`: the visit of the page that the
@@ -1054,6 +1084,7 @@ public final class WorkController: ObservableObject {
 
     private func forgetOrganizationNotes() {
         organizationNotes = [:]
+        organizationInfo = [:]
         organizationVisit += 1
     }
 

@@ -79,7 +79,11 @@ private var organization: PWOrganization {
     defer { window.finish() }
     let ref = OrganizationRef(hostID: "home", organizationID: "o1")
 
+    // Card A949b: the page asks first, under the row.
     #expect(press(try window.root, OrganizationSettingsID.accountRemove("a1")))
+    window.layout()
+    #expect(rig.actions.isEmpty)
+    #expect(press(try window.root, OrganizationSettingsID.accountRemoveConfirm("a1")))
     var expected = OrganizationForm(organization: organization)
     expected.removeAccount(id: "a1")
     #expect(rig.actions == [.change(expected, row: OrganizationSettingsID.accounts, of: ref)])

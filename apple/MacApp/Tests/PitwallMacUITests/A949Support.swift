@@ -46,7 +46,8 @@ final class A949Rig {
     var actions: [OrganizationSettingsAction] = []
     var shares: [String: Int] = [:]
     var tools: ToolsDrawerModel?
-    var toolsRead: [OrganizationRef] = []
+    /// What the page said it shows of the tools, in order (nil: none).
+    var toolsShown: [OrganizationRef?] = []
     var toolsSet: [String] = []
     var agentsOpened: [OrganizationRef] = []
     var broughtForward = 0
@@ -62,7 +63,7 @@ final class A949Rig {
             })
         source.fiveHour = { [weak self] in self?.shares[$0] }
         source.tools = { [weak self] _ in self?.tools }
-        source.readTools = { [weak self] in self?.toolsRead.append($0) }
+        source.showTools = { [weak self] in self?.toolsShown.append($0) }
         source.setTool = { [weak self] key, state, ref in self?.toolsSet.append("\(ref.organizationID) \(key) \(state)") }
         source.openAgents = { [weak self] in self?.agentsOpened.append($0) }
         return source
@@ -214,6 +215,7 @@ final class A949Window {
 
     init(source: AccountSource?, theme: String = "graphite", app: AppModel? = nil, page: SettingsPageID = .account) throws {
         _ = NSApplication.shared
+        keepTheMainLoop()
         style = StyleModel(defaults: try #require(UserDefaults(suiteName: suite)))
         style.select(theme)
         let groups = SettingsPage.groups.map { $0.map { $0.id == .account ? SettingsPage.accountPage(source: source) : $0 } }

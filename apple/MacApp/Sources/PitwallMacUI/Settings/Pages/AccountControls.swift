@@ -53,6 +53,8 @@ enum AccountMetrics {
 enum AccountButtonLook: Equatable {
     /// The web's `Button`: `h-[30px] rounded-[8px] px-3 text-[13px]`, white at 0.08 behind, 0.12 under the pointer.
     case normal
+    /// The same, its title in the web's red: it loses something.
+    case destructive
     /// A quiet square with a glyph, its wash only under the pointer.
     case glyph(AccountGlyph)
 }
@@ -118,7 +120,7 @@ struct AccountButton: NSViewRepresentable {
         button.isEnabled = enabled
         let said = label.isEmpty ? title : label
         button.setAccessibilityLabel(said)
-        button.toolTip = look == .normal ? nil : said
+        button.toolTip = look == .normal || look == .destructive ? nil : said
         button.invalidateIntrinsicContentSize()
         button.needsDisplay = true
     }
@@ -161,7 +163,7 @@ final class AccountButtonView: NSButton {
 
     override var intrinsicContentSize: NSSize {
         switch look {
-        case .normal:
+        case .normal, .destructive:
             let width = ceil((title as NSString).size(withAttributes: [.font: tokens.font(AgentsMetrics.buttonFont)]).width)
             return NSSize(width: width + 2 * SettingsMetrics.buttonPadding, height: SettingsMetrics.buttonHeight)
         case .glyph:
@@ -195,12 +197,13 @@ final class AccountButtonView: NSButton {
         let alpha = isEnabled ? 1 : SettingsMetrics.offAlpha
         let hot = hovered && isEnabled
         switch look {
-        case .normal:
+        case .normal, .destructive:
             let box = bounds
             let fill = hot ? AgentsMetrics.buttonHoverAlpha : AgentsMetrics.buttonAlpha
             SettingsMetrics.white.color(fill * alpha).setFill()
             NSBezierPath(roundedRect: box, xRadius: SettingsMetrics.buttonRadius, yRadius: SettingsMetrics.buttonRadius).fill()
-            let attributes: [NSAttributedString.Key: Any] = [.font: tokens.font(AgentsMetrics.buttonFont), .foregroundColor: tokens.text.color(alpha)]
+            let color = look == .destructive ? AgentsMetrics.red : tokens.text
+            let attributes: [NSAttributedString.Key: Any] = [.font: tokens.font(AgentsMetrics.buttonFont), .foregroundColor: color.color(alpha)]
             let size = (title as NSString).size(withAttributes: attributes)
             let origin = NSPoint(x: (box.width - size.width) / 2, y: (box.height - size.height) / 2)
             NSGraphicsContext.current?.cgContext.setShouldSmoothFonts(false)

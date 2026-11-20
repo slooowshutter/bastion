@@ -98,12 +98,6 @@ public struct OrganizationForm: Equatable, Sendable {
         return .success(command)
     }
 
-    /// The line of a login in the menu: "<name> (<account>)" when it is
-    /// logged in, "<name> (not logged in)" when it is not.
-    public static func loginText(_ login: PWGitLogin) -> String {
-        login.state == .loggedIn ? "\(login.name) (\(login.account))" : "\(login.name) (not logged in)"
-    }
-
     /// True for a control character, which a name and a git identity refuse.
     static func hasControlCharacter(_ text: String) -> Bool {
         text.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f }
@@ -142,6 +136,9 @@ public enum OrganizationSettingsID {
     public static func accountUp(_ id: String) -> String { "organization.accountUp.\(id)" }
     public static func accountDown(_ id: String) -> String { "organization.accountDown.\(id)" }
     public static func accountRemove(_ id: String) -> String { "organization.accountRemove.\(id)" }
+    /// Card A949b. The question under an account before it goes: "Remove" and "Cancel".
+    public static func accountRemoveConfirm(_ id: String) -> String { "organization.accountRemoveConfirm.\(id)" }
+    public static func accountRemoveCancel(_ id: String) -> String { "organization.accountRemoveCancel.\(id)" }
     public static let newAccountAgent = "organization.newAccountAgent"
     public static let newAccountName = "organization.newAccountName"
     public static let addAccount = "organization.addAccount"

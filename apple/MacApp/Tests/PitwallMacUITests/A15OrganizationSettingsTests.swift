@@ -63,11 +63,6 @@ private var organization: PWOrganization {
     #expect(problem { $0.organization.gitName = ""; $0.organization.gitEmail = "" } == nil, "no identity is fine: the one of the host user counts")
 }
 
-@Test func a15_theWordsForALogin() {
-    #expect(OrganizationForm.loginText(makeLogin("l1", "personal", account: "ana-lima")) == "personal (ana-lima)")
-    #expect(OrganizationForm.loginText(makeLogin("l2", "work")) == "work (not logged in)")
-}
-
 /// Card A949: the sheet is the Settings window's Account page. Each row sends what the sheet sent, when its edit
 /// ends: a move of an account at once, "Check" and "New login" with their button; a name that the form refuses
 /// shows its problem on its row and sends nothing.

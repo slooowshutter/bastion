@@ -63,3 +63,24 @@ No whole test of behavior. These assertions were of the sheet's frame or chrome 
 - `a949_aMachineThatIsNotConnectedHasItsRowsOff`
 - `a949_theSearchAndTheCommandBarFindTheRowsAsAccount`
 - `a949_thePageDrawsInThreeThemes` (pictures in `/tmp/a949-shots/`)
+
+## Card A949b: what A949's check found
+
+- Retired: `a15_theWordsForALogin` (A15OrganizationSettingsTests), with `OrganizationForm.loginText`, which only it
+  used (the page's login menu has its own words: the login's name, its account as the note).
+- `a15_removingTheOnlyAccountLeavesAnEmptyList` and `a949_eachRowSendsWhatTheSheetSentWhenItsEditEnds`: a removal is
+  asked first; they press "Remove" in the question under the row.
+- `a949_theSearchAndTheCommandBarFindTheRowsAsAccount`: the command bar's rows are read from the bar's own source
+  (`pageRows`, "Category: Label") without opening it, whose field would take the keyboard.
+
+New, prefix `a949b_` (A949bAccountFixesTests):
+
+- `a949b_removingAnAccountAsksFirst` (Cancel sends nothing; Remove sends the list without it)
+- `a949b_aSlowNewLoginAnswerNeverUndoesASelectionMadeSince` (another workspace selected, or another organization
+  shown, before the answer: the selection stays, the row says where the terminal is)
+- `a949b_theUsageRowAndTheResultsForgetAVisitsNote`
+- `a949b_aChangeWhileTheHostIsAwaySaysSoAndReturnSendsItLater`
+- `a949b_thePickerKeepsEachOrganizationsErrorOnItsWay`
+- `a949b_theToolsAreReadOnlyWhileThePageShowsThem`
+- `a949b_theHostsTokenShowsNowhere`
+- `a949b_theOrganizationRowIsFoundOnlyWithSeveralAndTheOrdinalsReadRight`
