@@ -63,9 +63,9 @@ private func a966Request(
     return request
 }
 
-/// The `answer_approval` that a host got, as one line.
+/// The `answer_approval` that a host got, as one line, its message included.
 private func a966Line(_ answer: PWAnswerApproval) -> String {
-    "\(answer.chatID) \(answer.requestID) \(answer.decision) \(answer.choiceID)"
+    "\(answer.chatID) \(answer.requestID) \(answer.decision) \(answer.choiceID)" + (answer.message.isEmpty ? "" : " \(answer.message)")
 }
 
 @MainActor
@@ -74,8 +74,11 @@ private final class A966Bench {
     var hosts: [WorkHost]
     var links: [String: A929Host] = [:]
     private var readers: [Task<Void, Never>] = []
+    private var gone: [A929Host] = []
     /// How many times the controller asked the window to draw again.
     var changes = 0
+    /// True: the window does not draw again when the controller asks (a draw follows the hosts again).
+    var holdsRedraws = false
     var chat: ChatController { window.chat }
 
     init(_ work: [String: [PWChat]], workspaces: [String] = ["w1"]) async throws {
@@ -90,13 +93,7 @@ private final class A966Bench {
             return WorkHost(chip: chip, work: state)
         }
         for hostID in work.keys.sorted() {
-            let link = try await A929Host()
-            links[hostID] = link
-            let connection = link.connection
-            readers.append(
-                Task { [weak self] in
-                    for await event in connection.chatEvents { self?.chat.receive(event, from: hostID) }
-                })
+            try await join(hostID)
         }
         window.work.hosts = { [weak self] in self?.hosts ?? [] }
         window.chat.hosts = { [weak self] in self?.hosts ?? [] }
@@ -104,9 +101,31 @@ private final class A966Bench {
         let redraw = window.chat.changed
         window.chat.changed = { [weak self] in
             self?.changes += 1
-            redraw()
+            if self?.holdsRedraws != true { redraw() }
         }
         window.refresh()
+    }
+
+    /// A new connection to a host in memory, whose chat events the controller reads.
+    private func join(_ hostID: String) async throws {
+        let link = try await A929Host()
+        links[hostID] = link
+        let connection = link.connection
+        readers.append(
+            Task { [weak self] in
+                for await event in connection.chatEvents { self?.chat.receive(event, from: hostID) }
+            })
+    }
+
+    /// Card A966b. The app replaces the connection of a host (`AppModel.machineAdded`):
+    /// the old one stops, a new one to a new host in memory takes its place.
+    func reconnect(_ hostID: String, redraw: Bool = true) async throws {
+        if let old = links[hostID] {
+            gone.append(old)
+            await old.stop()
+        }
+        try await join(hostID)
+        if redraw { window.refresh() }
     }
 
     /// Changes the work of a host, as its `host` stream does, and draws again.
@@ -126,9 +145,12 @@ private final class A966Bench {
     func subscribed(_ hostID: String) async -> [String] { await links[hostID]?.host.subscribed ?? [] }
     func unsubscribed(_ hostID: String) async -> [String] { await links[hostID]?.host.unsubscribed ?? [] }
 
-    func answers(_ hostID: String) async -> [String] {
+    func answers(_ hostID: String) async -> [String] { await calls(hostID).map(a966Line) }
+
+    /// The whole `answer_approval` commands that a host got.
+    func calls(_ hostID: String) async -> [PWAnswerApproval] {
         await (links[hostID]?.host.commands ?? []).compactMap { command in
-            if case .answerApproval(let answer)? = command.body { a966Line(answer) } else { nil }
+            if case .answerApproval(let answer)? = command.body { answer } else { nil }
         }
     }
 
@@ -155,7 +177,7 @@ private final class A966Bench {
     }
 
     func stop() async {
-        for link in links.values { await link.stop() }
+        for link in links.values + gone { await link.stop() }
         for reader in readers { reader.cancel() }
     }
 }
@@ -195,14 +217,25 @@ private func withA966(
 
         // Streamed text draws nothing; a stored event draws once.
         let before = bench.changes
+        var started = PWAgentEvent()
+        started.itemID = "item-text"
+        started.body = .itemStarted(PWItemStarted.with { $0.item = PWItem.with { $0.itemID = "item-text"; $0.kind = .assistantText } })
+        await bench.links[home]?.host.sendSession(started, of: "c1")
+        var streamed = ""
         for index in 0..<20 {
             var delta = PWAgentEvent()
             delta.itemID = "item-text"
-            delta.body = .itemDelta(PWItemDelta.with { $0.text = "word \(index) " })
+            let piece = "word \(index) "
+            delta.body = .itemDelta(PWItemDelta.with { $0.channel = .text; $0.text = piece; $0.offset = UInt64(streamed.utf8.count) })
+            streamed += piece
             await bench.links[home]?.host.sendSession(delta, of: "c1")
         }
         await bench.send(home, a966Request("r4"), in: "c1", seq: 4)
         try await a35Until("the fourth approval") { chat.heldState(ofChat: "c1", onHost: home)?.approvals.count == 4 }
+        let text = chat.heldState(ofChat: "c1", onHost: home)?.entries.first { $0.id == "item-text" }.flatMap { entry -> String? in
+            if case .item(let item) = entry.body { item.text } else { nil }
+        }
+        #expect(text == streamed, "every delta was taken")
         #expect(bench.changes - before == 1, "drawn \(bench.changes - before) times")
 
         // Each answer sends what the card's own action sends for the same button.
@@ -213,8 +246,21 @@ private func withA966(
             chat.answer(request, with: answer, in: shown)
             try await a35Until("the two answers to \(request)") { await bench.answers(home).count == 2 * (index + 1) }
         }
-        let sent = await bench.answers(home)
-        #expect(sent == ["c1 r3 allowOnce ", "c1 r3 allowOnce ", "c1 re allowAlways ", "c1 re allowAlways ", "c1 r5 allowOnce yes", "c1 r5 allowOnce yes"])
+        let sent = await bench.calls(home)
+        let expected = cases.flatMap { request, answer -> [PWAnswerApproval] in
+            let call = PWAnswerApproval.with {
+                $0.chatID = "c1"
+                $0.requestID = request
+                switch answer {
+                case .decision(let decision): $0.decision = decision
+                case .choice(let id, let kind):
+                    $0.decision = kind
+                    $0.choiceID = id
+                }
+            }
+            return [call, call]
+        }
+        #expect(sent == expected, "the whole command, the message included, as the card sends it")
         #expect(chat.answerError(ofChat: "c1", onHost: home) == nil)
     }
 }
@@ -393,5 +439,149 @@ extension PWApprovalRequested {
         var copy = self
         change(&copy)
         return copy
+    }
+}
+
+// MARK: - Card A966b
+
+@MainActor @Test func a966b_aReplayWhileBehindDrawsOnceAndAnswersWaitForIt() async throws {
+    try await withA966([home: [a966Record("c1", waits: true)]]) { bench in
+        let chat = bench.chat
+        try await bench.open(home, a966Record("c1", waits: true), [a966Request("r1")])
+        #expect(!chat.isBehind(ofChat: "c1", onHost: home), "current after its reset")
+
+        // Behind (the connection lost, then a replay): nothing is answered, and the replay draws nothing.
+        chat.receive(.catchingUp(chatID: "c1", true), from: home)
+        #expect(chat.isBehind(ofChat: "c1", onHost: home))
+        #expect(!chat.answer("r1", with: .decision(.deny), ofChat: "c1", onHost: home))
+        let before = bench.changes
+        for seq in 2...21 { await bench.send(home, a966Request("r\(seq)"), in: "c1", seq: UInt64(seq)) }
+        try await a35Until("the replay") { chat.heldState(ofChat: "c1", onHost: home)?.approvals.count == 21 }
+        #expect(bench.changes == before, "no draw during the replay")
+
+        // Current again: one draw, and the answers go.
+        chat.receive(.catchingUp(chatID: "c1", false), from: home)
+        #expect(bench.changes - before == 1)
+        #expect(chat.answer("r21", with: .decision(.deny), ofChat: "c1", onHost: home))
+        try await a35Until("the answer") { await bench.answers(home) == ["c1 r21 deny "] }
+    }
+}
+
+@MainActor @Test func a966b_aStreamThatFailedIsNotWatchedAgainUntilItsHostConnectsAgain() async throws {
+    try await withA966([home: [a966Record("c1", waits: true), a966Record("c2", waits: true, active: 2)]]) { bench in
+        let chat = bench.chat
+        try await bench.open(home, a966Record("c1", waits: true), [a966Request("r1")])
+        try await a35Until("c2 watched") { await bench.subscribed(home).contains("session:c2") }
+
+        // NOT_FOUND: let go, and not watched again at the next draws.
+        chat.receive(.streamFailed(chatID: "c1", code: .notFound, message: "no such chat"), from: home)
+        #expect(chat.followedChats.map(\.chatID) == ["c2"])
+        bench.window.refresh()
+        bench.window.refresh()
+        #expect(chat.followedChats.map(\.chatID) == ["c2"])
+        try await a35Until("c1 let go") { await bench.unsubscribed(home) == ["session:c1"] }
+        #expect(await bench.subscribed(home).filter { $0 == "session:c1" }.count == 1)
+
+        // Another code: the connection keeps the watch; so does the follow.
+        chat.receive(.streamFailed(chatID: "c2", code: .staleEpoch, message: "later"), from: home)
+        #expect(chat.followedChats.map(\.chatID) == ["c2"])
+
+        // The host connects again: both are followed on the new connection.
+        try await bench.reconnect(home)
+        try await a35Until("both watched on the new connection") { Set(await bench.subscribed(home)) == ["session:c1", "session:c2"] }
+        #expect(Set(chat.followedChats.map(\.chatID)) == ["c1", "c2"])
+    }
+}
+
+@MainActor @Test func a966b_aReconnectFollowsAgainOnTheNewConnectionAndNothingGoesToTheOld() async throws {
+    try await withA966([home: [a966Record("c1", waits: true)]]) { bench in
+        let chat = bench.chat
+        try await bench.open(home, a966Record("c1", waits: true), [a966Request("r1")])
+        let old = try #require(bench.links[home])
+
+        // The connection is replaced; before the next draw, the follow is on the old one: no answer.
+        bench.holdsRedraws = true
+        try await bench.reconnect(home, redraw: false)
+        #expect(!chat.answer("r1", with: .decision(.deny), ofChat: "c1", onHost: home))
+        // Not only because the old stream fell behind when it stopped: on the old connection, no answer either way.
+        try await a35Until("the old stream is behind") { chat.isBehind(ofChat: "c1", onHost: home) }
+        chat.receive(.catchingUp(chatID: "c1", false), from: home)
+        #expect(chat.followedChats.map(\.chatID) == ["c1"] && chat.heldState(ofChat: "c1", onHost: home) != nil, "still the old follow")
+        #expect(!chat.answer("r1", with: .decision(.deny), ofChat: "c1", onHost: home))
+        bench.holdsRedraws = false
+
+        // The next draw follows it on the new one, from its reset there.
+        bench.window.refresh()
+        try await bench.open(home, a966Record("c1", waits: true), [a966Request("r1")])
+        #expect(chat.followedChats.map(\.chatID) == ["c1"])
+        #expect(chat.answer("r1", with: .decision(.deny), ofChat: "c1", onHost: home))
+        try await a35Until("the answer on the new connection") { await bench.answers(home) == ["c1 r1 deny "] }
+        let oldCalls = await old.host.commands.filter { if case .answerApproval? = $0.body { true } else { false } }
+        #expect(oldCalls.isEmpty)
+    }
+}
+
+@MainActor @Test func a966b_aWorkspaceMovedOrArchivedWhileFollowedIsLetGo() async throws {
+    try await withA966([home: [a966Record("c1", waits: true), a966Record("c2", in: "w2", waits: true, active: 2)]], workspaces: ["w1", "w2"]) { bench in
+        let chat = bench.chat
+        try await a35Until("both watched") { await bench.subscribed(home).count == 2 }
+        #expect(chat.followedChats.count == 2)
+
+        bench.put(home) { work in
+            work.workspaces[0].state = .moved
+            work.workspaces[0].movedToHostID = "host-studio"
+        }
+        #expect(chat.followedChats.map(\.chatID) == ["c2"])
+        try await a35Until("c1 let go") { await bench.unsubscribed(home) == ["session:c1"] }
+
+        bench.put(home) { work in work.workspaces[1].state = .archived }
+        #expect(chat.followedChats.isEmpty)
+        try await a35Until("c2 let go") { await bench.unsubscribed(home) == ["session:c1", "session:c2"] }
+    }
+}
+
+@MainActor @Test func a966b_aWaitingChatThatLeavesTheFrontWithTheCapFullIsLetGo() async throws {
+    // Eight wait in w1; c9 waits in w2, and comes in front.
+    let records = (1...8).map { a966Record("c\($0)", waits: true, active: UInt64($0)) } + [a966Record("c9", in: "w2", waits: true, active: 9)]
+    try await withA966([home: records], workspaces: ["w1", "w2", "w3"]) { bench in
+        let chat = bench.chat
+        bench.window.work.show(workspaceID: "w2", onHost: home)
+        bench.window.refresh()
+        bench.window.root.layoutSubtreeIfNeeded()
+        try await a35Until("c9 in front, eight followed") { chat.slots["c9"] != nil && chat.followedChats.count == 8 }
+        try await a35Until("nine streams") { await bench.subscribed(home).count == 9 }
+
+        // It leaves the front: no place for it, so its watch ends.
+        bench.window.work.show(workspaceID: "w3", onHost: home)
+        bench.window.refresh()
+        bench.window.root.layoutSubtreeIfNeeded()
+        try await a35Until("c9 out of front") { chat.slots["c9"] == nil }
+        #expect(chat.followedChats.count == 8 && !chat.followedChats.contains { $0.chatID == "c9" })
+        try await a35Until("c9 let go") { await bench.unsubscribed(home) == ["session:c9"] }
+    }
+}
+
+@MainActor @Test func a966b_theSameChatIDInFrontOnOneHostAndFollowedOnAnotherDoNotMix() async throws {
+    try await withA966([home: [a966Record("c1", waits: true, title: "On home")], this: [a966Record("c1", waits: true, title: "On this")]]) { bench in
+        let chat = bench.chat
+        bench.window.work.show(workspaceID: "w1", onHost: home)
+        bench.window.refresh()
+        bench.window.root.layoutSubtreeIfNeeded()
+        try await a35Until("home's c1 in front") { chat.slots["c1"]?.chat.hostID == home }
+        #expect(chat.followedChats == [ShownChat(hostID: this, workspaceID: "w1", chatID: "c1")])
+        try await bench.open(home, a966Record("c1", waits: true, title: "On home"), [a966Request("r1", tool: "Bash")])
+        try await bench.open(this, a966Record("c1", waits: true, title: "On this"), [a966Request("r1", tool: "Edit")])
+        #expect(await bench.subscribed(home) == ["session:c1"])
+        #expect(await bench.subscribed(this) == ["session:c1"])
+        #expect(chat.heldState(ofChat: "c1", onHost: home)?.chat.title == "On home")
+        #expect(chat.heldState(ofChat: "c1", onHost: this)?.approvals.first?.request.toolName == "Edit")
+
+        #expect(chat.answer("r1", with: .decision(.deny), ofChat: "c1", onHost: this))
+        #expect(chat.answer("r1", with: .decision(.allowOnce), ofChat: "c1", onHost: home))
+        try await a35Until("one answer on each host") {
+            let there = await bench.answers(this)
+            let here = await bench.answers(home)
+            return there == ["c1 r1 deny "] && here == ["c1 r1 allowOnce "]
+        }
     }
 }

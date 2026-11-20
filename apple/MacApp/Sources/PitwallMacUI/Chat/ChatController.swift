@@ -432,6 +432,8 @@ public final class ChatController {
 
     /// The list and the composer of a chat with a pane.
     func renderPane(_ slot: ChatPaneSlot) {
+        // Card A966b: a pane made for a followed chat draws the state it held.
+        adopt(slot)
         let shown = slot.chat
         let pane = slot.pane
         let state = state(in: shown)
@@ -711,8 +713,11 @@ public final class ChatController {
                 receiveFollowed(event, from: hostID)
             }
             return
-        case .catchingUp:
-            // The Mac shows no "catching up" mark for a chat.
+        case .catchingUp(let id, let behind):
+            // The Mac shows no "catching up" mark for a chat. Card A966b:
+            // answers from outside its card wait for it, and a followed
+            // chat draws once at the end of a replay.
+            noteCatchingUp(id, behind, from: hostID)
             return
         case .reset(let id, _), .event(let id, _):
             chatID = id
