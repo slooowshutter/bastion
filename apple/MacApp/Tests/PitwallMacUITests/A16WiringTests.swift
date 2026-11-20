@@ -465,6 +465,10 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await eventually("the tab of the login is selected") {
         rig.model.tabs.map(\.title) == ["GitHub login"] && rig.model.selectedTabID == rig.model.tabs[0].id
     }
+    // Card A949c: with no workspace selected, the host's event of the new terminal alone selects its tab, and the
+    // answer of "New login" (which brings the window in front) comes in a later turn of the main thread.
+    try await eventually("the answer of New login brought the window in front") { brought == 1 }
+    #expect(rig.model.tabs.map(\.title) == ["GitHub login"] && rig.model.selectedTabID == rig.model.tabs[0].id)
     let login = "term:\(rig.model.tabs[0].id)"
     #expect(rig.dock.dockView.model.group(holding: login)?.active == login)
     #expect(find(rig.root, WorkShellID.sheet) == nil && brought == 1)
