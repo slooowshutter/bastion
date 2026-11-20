@@ -136,6 +136,10 @@ public final class AppModel {
         /// connection, for the Machines page: kept, never sent anywhere.
         var welcomeBuild = ""
         var welcomeOS = ""
+        /// Card A976. The token that `connect` read for this connection: a
+        /// forward to the host carries it (CONTRACTS-6.md 11.2), and the
+        /// Keychain is not asked again on the main thread.
+        var token: String
     }
 
     /// The window of the app: the dock (cards A911 and A920).
@@ -371,7 +375,7 @@ public final class AppModel {
     private func forwardTarget(_ hostID: String, _ workspaceID: String, _ port: UInt16) -> ForwardTarget? {
         guard let record = hosts[hostID]?.record, case .webSocket(let url) = record.endpoint else { return nil }
         // `forwardProblem` refused a host with no token before this is asked.
-        guard let token = (try? tokens.token(forHost: hostID)) ?? nil, !token.isEmpty else { return nil }
+        guard let token = hosts[hostID]?.token, !token.isEmpty else { return nil }
         return ForwardTarget(socketURL: url, deviceID: record.deviceID, token: token, workspaceID: workspaceID, port: port)
     }
 
@@ -379,9 +383,8 @@ public final class AppModel {
     /// token on this Mac (a forward with an empty token would open a dead
     /// page). `nil` for the Local engine and for a host with its token.
     func forwardProblem(_ hostID: String) -> String? {
-        guard let record = hosts[hostID]?.record, case .webSocket = record.endpoint else { return nil }
-        if let token = (try? tokens.token(forHost: hostID)) ?? nil, !token.isEmpty { return nil }
-        return "\(record.name) has no token on this Mac. Pair it again."
+        guard let host = hosts[hostID], case .webSocket = host.record.endpoint, host.token.isEmpty else { return nil }
+        return "\(host.record.name) has no token on this Mac. Pair it again."
     }
 
     // MARK: - Notifications, "Next Unread" and the host chip (cards A31 and A34)
@@ -699,6 +702,13 @@ public final class AppModel {
     }
 
     private func startLocalEngine(_ record: HostRecord?) async throws -> HostRecord {
+        // Card A976: the token reads of the engine show as the app's own. The
+        // main queue keeps the order of their two calls.
+        await engine.onTokenRead { [weak self] record, waiting in
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.tokenRead(record, waiting) }
+            }
+        }
         var record = try await engine.start(record: record)
         // The socket is where this app starts the engine, whatever the file says.
         record.endpoint = .local(socketPath: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot).socketPath)
@@ -726,7 +736,16 @@ public final class AppModel {
     /// Connects to a host. A test calls it with `makeConnection` set: a host in memory, no engine.
     func connect(_ record: HostRecord) async throws {
         if !order.contains(record.id) { order.append(record.id) }
-        guard let token = try tokens.token(forHost: record.id) else {
+        let read: String?
+        do {
+            read = try await readToken(of: record)
+        } catch let error where !record.isLocal {
+            // The owner denied the Keychain's prompt, or the Keychain failed:
+            // the host waits for a pairing, as with no token (card A976).
+            NSLog("Pitwall: the token of %@ was not read: %@", record.name, "\(error)")
+            read = nil
+        }
+        guard let token = read else {
             notice("\(record.name) has no token on this Mac. Pair it again.")
             return
         }
@@ -757,7 +776,8 @@ public final class AppModel {
             }
         }
         var host = Host(
-            record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener, tools: ToolsStore())
+            record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener, tools: ToolsStore(),
+            token: token)
         // The device tool is for the hosts on the tailnet: the Local engine
         // refuses it on its local socket (CONTRACTS-4.md 14.2 rule 3).
         if !record.isLocal {
@@ -775,6 +795,31 @@ public final class AppModel {
         if !record.isLocal {
             warnWhenUnreachable(id)
         }
+    }
+
+    // MARK: - The Keychain (card A976)
+
+    /// The hosts whose token the app reads now, in the order the reads
+    /// began. The Keychain holds a read until the owner answers its prompt,
+    /// and the status bar's machine item says so in that time.
+    private(set) var keychainWaits: [HostRecord] = []
+
+    /// The token of `record`, read off the main thread: the window draws and
+    /// its menus open while the Keychain waits.
+    private func readToken(of record: HostRecord) async throws -> String? {
+        tokenRead(record, true)
+        defer { tokenRead(record, false) }
+        return try await tokens.readToken(forHost: record.id)
+    }
+
+    /// A token read begins (`waiting`) or ends.
+    private func tokenRead(_ record: HostRecord, _ waiting: Bool) {
+        if waiting {
+            keychainWaits.append(record)
+        } else if let index = keychainWaits.firstIndex(where: { $0.id == record.id }) {
+            keychainWaits.remove(at: index)
+        }
+        render()
     }
 
     // MARK: - What a connection tells
@@ -958,7 +1003,7 @@ public final class AppModel {
                 host.chatListener.cancel()
                 host.gitListener.cancel()
                 host.deviceListener?.cancel()
-                try self.tokens.setToken(nil, forHost: record.id)
+                try await self.tokens.writeToken(nil, forHost: record.id)
                 await self.engine.stop()
                 let fresh = try await self.startLocalEngine(record)
                 try await self.connect(fresh)

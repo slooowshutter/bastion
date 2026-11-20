@@ -860,7 +860,11 @@ public final class AddMachineController {
                         break
                     }
                     if !update {
-                        made = try Pairing.addMachine(credential, expectedAddress: address, hostsFile: hostsFile, tokens: tokens)
+                        // Card A976: the token goes to the Keychain off the main thread.
+                        let (hostsFile, tokens) = (hostsFile, tokens)
+                        made = try await TokenQueue.run {
+                            try Pairing.addMachine(credential, expectedAddress: address, hostsFile: hostsFile, tokens: tokens)
+                        }
                     }
                 }
                 changed()

@@ -16,6 +16,9 @@ struct AppStatusState: Equatable {
             case ready, connecting
             /// Not connected, with why when the app knows it.
             case offline(String)
+            /// Card A976. The app reads its token, and the Keychain may wait
+            /// for the owner's answer to its prompt.
+            case waitingForKeychain
         }
 
         var id: String
@@ -138,7 +141,7 @@ enum AppStatusWords {
     static func tone(of machine: AppStatusState.Machine) -> StatusBarItem.Tone {
         switch machine.state {
         case .ready: .ok
-        case .connecting: .busy
+        case .connecting, .waitingForKeychain: .busy
         case .offline: .error
         }
     }
@@ -149,6 +152,7 @@ enum AppStatusWords {
         case .ready: machine.isLocal ? "Running here, on this Mac" : "Connected"
         case .connecting: "Connecting…"
         case .offline(let why): why.isEmpty ? "Not connected" : "Not connected: \(why)"
+        case .waitingForKeychain: "Waiting for Keychain access"
         }
     }
 
@@ -396,17 +400,24 @@ final class AppStatusReader {
     func read() -> AppStatusState {
         guard let app else { return AppStatusState() }
         var state = AppStatusState()
+        // Card A976: a machine whose token read waits says so, also before
+        // its first connection (the Local engine's start reads it first).
+        let waits = app.keychainWaits
         state.machines = app.tabInputs().map { input in
             let machineState: AppStatusState.Machine.State
             switch input.connection {
+            case _ where waits.contains(where: { $0.id == input.chip.id }): machineState = .waitingForKeychain
             case .ready: machineState = .ready
             case .connecting, .handshaking: machineState = .connecting
             default: machineState = .offline(input.failure ?? "")
             }
             return AppStatusState.Machine(id: input.chip.id, name: input.chip.name, isLocal: input.isLocal, state: machineState)
         }
+        for record in waits where !state.machines.contains(where: { $0.id == record.id }) {
+            state.machines.append(AppStatusState.Machine(id: record.id, name: record.name, isLocal: record.isLocal, state: .waitingForKeychain))
+        }
         let selection = app.work.selected
-        state.hostID = selection?.hostID ?? app.work.currentHostID
+        state.hostID = selection?.hostID ?? app.work.currentHostID ?? state.machines.first?.id
         if let selection {
             let workspaceID = selection.workspace.workspaceID
             state.workspaceID = workspaceID

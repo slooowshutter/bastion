@@ -76,12 +76,42 @@ public struct HostRecordFile: Sendable {
     }
 }
 
-/// Where device tokens live.
+/// Where device tokens live. A call may wait for the person (a Keychain
+/// prompt): the app reads and writes through `readToken` and `writeToken`,
+/// off its main thread (card A976).
 public protocol TokenStore: Sendable {
     /// The token of the host, or `nil` when there is none.
     func token(forHost hostID: String) throws -> String?
     /// Stores the token, or removes it with `nil`.
     func setToken(_ token: String?, forHost hostID: String) throws
+}
+
+/// Card A976. Where every token read and write of the app runs. The Keychain
+/// holds a call until the person answers its prompt ("Pitwall wants to
+/// use…"): the call waits on this queue, never on the main thread nor on a
+/// thread of Swift's pool, and two prompts never show at once.
+public enum TokenQueue {
+    private static let queue = DispatchQueue(label: "dev.pitwall.tokens")
+
+    /// Runs `work` on the queue and waits for it there: the caller's thread
+    /// is free in that time. Its error comes back as it was thrown.
+    public static func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try work() }) }
+        }
+    }
+}
+
+extension TokenStore {
+    /// `token(forHost:)` on the `TokenQueue`: the app calls this one.
+    public func readToken(forHost hostID: String) async throws -> String? {
+        try await TokenQueue.run { try self.token(forHost: hostID) }
+    }
+
+    /// `setToken(_:forHost:)` on the `TokenQueue`: the app calls this one.
+    public func writeToken(_ token: String?, forHost hostID: String) async throws {
+        try await TokenQueue.run { try self.setToken(token, forHost: hostID) }
+    }
 }
 
 /// A status of the `Security` framework that is not a plain success or a

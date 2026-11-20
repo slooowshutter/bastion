@@ -64,6 +64,9 @@ public actor LocalEngine {
     private var currentRecord: HostRecord?
     /// The start that is on its way. A second call waits for the same one.
     private var starting: Task<HostRecord, any Error>?
+    /// Card A976. Told when a token read begins (`true`) and ends
+    /// (`false`), with the record whose token it reads (`onTokenRead`).
+    private var tokenRead: @Sendable (HostRecord, Bool) -> Void = { _, _ in }
 
     public init(config: LocalEngineConfig, tokens: any TokenStore) {
         self.config = config
@@ -101,7 +104,7 @@ public actor LocalEngine {
         // Only with a token. After the engine refused the token, the app
         // removed it and asks for a start: this call must go on to the step
         // that makes a new one, although the service still runs.
-        if let service = config.effectiveService, let currentRecord, try tokens.token(forHost: currentRecord.id) != nil,
+        if let service = config.effectiveService, let currentRecord, try await readToken(of: currentRecord) != nil,
             LocalService.isLoaded(service.engineLabel), socketReachable(config.socketPath)
         {
             return currentRecord
@@ -127,7 +130,7 @@ public actor LocalEngine {
             endpoint: .local(socketPath: config.socketPath),
             deviceID: PitwallID.make())
 
-        if try tokens.token(forHost: record.id) == nil {
+        if try await readToken(of: record) == nil {
             let newToken = try run(config.toolPath, [
                 "--root", config.root.path, "token", "new", "This Mac", "--device", record.deviceID,
             ])
@@ -135,7 +138,7 @@ public actor LocalEngine {
                 // The token is on stdout: an error carries stderr only.
                 throw LocalEngineError.noToken(newToken.stderr)
             }
-            try tokens.setToken(token, forHost: record.id)
+            try await tokens.writeToken(token, forHost: record.id)
         }
 
         if let service = config.effectiveService {
@@ -175,6 +178,23 @@ public actor LocalEngine {
         }
         self.currentRecord = record
         return record
+    }
+
+    /// Card A976. `tell` hears of each token read of a start: `true` when it
+    /// begins, `false` when it ends. The Keychain may hold a read until the
+    /// person answers its prompt, and the app says so in that time. `tell`
+    /// runs on no particular thread.
+    public func onTokenRead(_ tell: @escaping @Sendable (HostRecord, Bool) -> Void) {
+        tokenRead = tell
+    }
+
+    /// The token of `record`, read off this actor's thread (card A976): a
+    /// Keychain prompt holds neither the main thread nor a thread of Swift's pool.
+    private func readToken(of record: HostRecord) async throws -> String? {
+        let tell = tokenRead
+        tell(record, true)
+        defer { tell(record, false) }
+        return try await tokens.readToken(forHost: record.id)
     }
 
     /// The build string of the engine: what `pitwalld --build` prints. `nil`
