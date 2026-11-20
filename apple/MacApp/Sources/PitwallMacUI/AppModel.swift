@@ -2624,6 +2624,9 @@ extension AppModel {
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
         // The lead, A935: the composer of a moving or moved workspace names the other host.
         chat.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        // The lead, A945c's check: the review and the archive name the other host as the chat does.
+        review.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        archive.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
         // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
         work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
         work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
