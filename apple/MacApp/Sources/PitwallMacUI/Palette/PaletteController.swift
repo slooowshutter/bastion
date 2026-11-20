@@ -57,10 +57,12 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private var toast: PaletteToastView?
 
     /// The app's defaults in the app bundle. Anywhere else (a test, `swift
-    /// run`, `--fixture`, a try with `--root`) nil: the memory is kept in
-    /// the run only, and nothing is written to the person's settings.
-    static func appDefaults() -> UserDefaults? {
-        Bundle.main.bundlePath.hasSuffix(".app") ? .standard : nil
+    /// run`) nil, and also in a run with `--fixture` or `--root`, even in the
+    /// installed bundle (the debug app has its bundle id): the memory is
+    /// kept in the run only, and nothing is written to the person's settings.
+    static func appDefaults(arguments: [String] = CommandLine.arguments) -> UserDefaults? {
+        guard Bundle.main.bundlePath.hasSuffix(".app"), !arguments.contains("--fixture"), !arguments.contains("--root") else { return nil }
+        return .standard
     }
 
     init(owner: DockWindowController, style: StyleModel, defaults: UserDefaults? = PaletteController.appDefaults()) {
@@ -177,7 +179,12 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         case ("p", [.command, .shift]): text = ">"
         case ("g", .control):
             // ⌃G is the abort key of a terminal's programs: it goes there.
-            if Self.terminalHasKeyboard(owner?.window) { return false }
+            // The menu would take it (and an item that is off still takes it),
+            // so the terminal gets it here, as AppKit would give it to the view.
+            if Self.terminalHasKeyboard(owner?.window) {
+                owner?.window?.firstResponder?.keyDown(with: event)
+                return true
+            }
             text = ":"
         case ("o", [.command, .shift]): text = "@"
         default: return false

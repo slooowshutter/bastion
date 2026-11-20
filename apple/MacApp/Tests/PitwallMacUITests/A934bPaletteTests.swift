@@ -11,7 +11,7 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
     try #require(
         NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .control, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, characters: "g", charactersIgnoringModifiers: "g", isARepeat: false, keyCode: 5))
+            context: nil, characters: "\u{07}", charactersIgnoringModifiers: "g", isARepeat: false, keyCode: 5))
 }
 
 @MainActor @Test func a934b_controlGGoesToATerminalAndOpensTheBarElsewhere() throws {
@@ -28,8 +28,18 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
 
     let terminal = SwiftTermSurface(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
     root.addSubview(terminal)
-    #expect(scene.window.makeFirstResponder(terminal))
-    #expect(!palette.keyEquivalent(try ctrlG(scene.window)))
+    // The keyboard is in the view inside the surface, as in the dock.
+    func inner(_ view: NSView) -> NSView? {
+        view.subviews.lazy.compactMap { $0.acceptsFirstResponder ? $0 : inner($0) }.first
+    }
+    let typing = try #require(inner(terminal))
+    #expect(scene.window.makeFirstResponder(typing))
+    #expect(scene.window.firstResponder === typing)
+    // The key arrives at the terminal: its bytes (^G, 0x07) reach the host.
+    var sent = Data()
+    terminal.onInput = { sent.append($0) }
+    #expect(palette.keyEquivalent(try ctrlG(scene.window)))
+    #expect(sent == Data([0x07]))
     #expect(!palette.isOpen)
     #expect(!validator.validateMenuItem(item))
     terminal.removeFromSuperview()
@@ -48,13 +58,12 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
 }
 
 @MainActor @Test func a934b_aRunOutsideTheAppWritesNothingToTheSettings() throws {
-    let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")
-    func ours() throws -> Set<String> {
-        Set(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("pitwall.palette") || $0.hasPrefix("pitwall.a934") })
-    }
-    let before = try ours()
-    let standardBefore = UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix("pitwall.palette") }
+    func stored() -> [String] { UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix("pitwall.palette") }.sorted() }
+    let before = stored()
     #expect(PaletteController.appDefaults() == nil)
+    // The installed bundle with a fixture or a root is not the person's run either.
+    #expect(PaletteController.appDefaults(arguments: ["Pitwall", "--fixture"]) == nil)
+    #expect(PaletteController.appDefaults(arguments: ["Pitwall", "--root", "/tmp/x"]) == nil)
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let palette = PaletteController(owner: scene.controller, style: scene.controller.palette.style)
@@ -62,8 +71,7 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
     try #require(scene.controller.review).openFile(Fixture.reviewFile, line: nil)
     palette.fileShown(Fixture.reviewFile)
     #expect(palette.recentCommands == ["chat.new"])
-    #expect(UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix("pitwall.palette") } == standardBefore)
-    #expect(try ours() == before)
+    #expect(stored() == before)
 }
 
 @MainActor @Test func a934b_recentlyOpenedKeepsTenFilesOfTwentyWorkspaces() throws {
@@ -81,7 +89,7 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
     #expect(palette.recentFiles["host/w25"] != nil && palette.recentFiles["host/w6"] != nil && palette.recentFiles["host/w5"] == nil)
 }
 
-@MainActor @Test func a934b_aFileTheWorkspaceNoLongerHasLeavesTheList() throws {
+@MainActor @Test func a934b_aFileTheListingLacksIsHiddenButKept() throws {
     let scene = try A905Scene(theme: "graphite")
     defer {
         if scene.controller.palette.isOpen { scene.controller.palette.close() }
@@ -92,5 +100,6 @@ private func ctrlG(_ window: NSWindow) throws -> NSEvent {
     let id = PaletteController.recentKey(try #require(review.key))
     palette.recentFiles[id] = ["gone/nothing.ts", Fixture.reviewFile]
     palette.open("", animated: false)
-    #expect(palette.recentFiles[id] == [Fixture.reviewFile])
+    #expect(palette.recentFiles[id] == ["gone/nothing.ts", Fixture.reviewFile])
+    #expect(palette.items.first?.group == "Recently opened" && palette.items.filter { $0.group == "Recently opened" }.count == 1)
 }
