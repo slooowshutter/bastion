@@ -18,7 +18,7 @@ private func a719_read(_ name: String) throws -> (text: String, object: [String:
 @Test func a719_apnsFixtureParses() throws {
     let (text, file) = try a719_read("approval.apns")
     // The bundle of the app, and the rest is the body of a push of an approval (7.3).
-    #expect(file["Simulator Target Bucket"] as? String == "dev.pitwall.phone")
+    #expect(file["Simulator Target Bucket"] as? String == "com.marclamy.bastion")
     let aps = try #require(file["aps"] as? [String: Any])
     #expect(aps["category"] as? String == "PW_DENY_ONLY")
     #expect(aps["thread-id"] as? String == "chat-1")

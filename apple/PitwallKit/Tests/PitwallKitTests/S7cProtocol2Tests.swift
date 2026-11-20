@@ -334,7 +334,7 @@ private func eventually(_ what: String, seconds: Double = 10, _ condition: @Send
 
     try await connection.endPairing(offerID: "offer-1")
     try await connection.answerPair(offerID: "offer-1", deviceID: "device-1", decision: .allow)
-    try await connection.registerPush(token: "0a1b", environment: .sandbox, topic: "dev.pitwall.phone")
+    try await connection.registerPush(token: "0a1b", environment: .sandbox, topic: "com.marclamy.bastion")
     try await connection.removePush()
     try await connection.setPresence(active: true, chatID: "chat-1")
     try await connection.setPresence(active: false)
@@ -348,7 +348,7 @@ private func eventually(_ what: String, seconds: Double = 10, _ condition: @Send
     var register = PWRegisterPush()
     register.token = "0a1b"
     register.environment = .sandbox
-    register.topic = "dev.pitwall.phone"
+    register.topic = "com.marclamy.bastion"
     var present = PWSetPresence()
     present.active = true
     present.chatID = "chat-1"

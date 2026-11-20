@@ -58,7 +58,7 @@ targets:
         PitwallPush: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone
+        PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion
         PRODUCT_NAME: Pitwall
         TARGETED_DEVICE_FAMILY: "1"
   # Taps in the Simulator (xcodebuild test).

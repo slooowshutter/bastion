@@ -61,7 +61,7 @@ pub struct PushTargetRow {
     pub token: String,
     /// `SANDBOX` or `PRODUCTION`.
     pub environment: pb::PushEnvironment,
-    /// The bundle ID of the app, for example "dev.pitwall.phone".
+    /// The bundle ID of the app, for example "com.marclamy.bastion".
     pub topic: String,
     /// When the row was written, milliseconds since 1970.
     pub updated_ms: u64,
@@ -229,7 +229,7 @@ mod tests {
             device_id: device_id.into(),
             token: token.into(),
             environment,
-            topic: "dev.pitwall.phone".into(),
+            topic: "com.marclamy.bastion".into(),
             updated_ms,
         }
     }

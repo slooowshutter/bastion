@@ -1,5 +1,5 @@
 {
-  "Simulator Target Bucket": "dev.pitwall.phone",
+  "Simulator Target Bucket": "com.marclamy.bastion",
   "aps": {
     "alert": {"title": "caracas", "body": "Asks to use Bash"},
     "sound": "default",

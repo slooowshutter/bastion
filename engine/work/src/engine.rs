@@ -2332,7 +2332,7 @@ mod part7_tests {
             Body::RegisterPush(pb::RegisterPush {
                 token: token.clone(),
                 environment: pb::PushEnvironment::Production as i32,
-                topic: "dev.pitwall.phone".into(),
+                topic: "com.marclamy.bastion".into(),
             })
         };
 
@@ -2556,7 +2556,7 @@ mod part7_tests {
             device_id: device_id.to_string(),
             token: "ab".into(),
             environment: pb::PushEnvironment::Sandbox,
-            topic: "dev.pitwall.phone".into(),
+            topic: "com.marclamy.bastion".into(),
             updated_ms: 1,
         };
         // The rows go in only when the store of E707b is built.
@@ -2621,7 +2621,7 @@ mod part7_tests {
         let register = Body::RegisterPush(pb::RegisterPush {
             token: "ab".repeat(32),
             environment: pb::PushEnvironment::Production as i32,
-            topic: "dev.pitwall.phone".into(),
+            topic: "com.marclamy.bastion".into(),
         });
         if !s7d_reaches(&engine, &on_ws, register, "E707b", Ok(())).await {
             return;
