@@ -38,7 +38,9 @@ public final class OAuthCatcher: Sendable {
     private let wait: TimeInterval
     private let state = CatcherState()
 
-    /// `wait`: the catcher closes by itself this long after `start`. The app
+    /// `wait`: the catcher closes by itself this long after `redirect` began
+    /// to wait (card A971), the owner's time to log in once the page is open;
+    /// and this long after `start` when the listener never got ready. The app
     /// passes `Limits.oauthLoginWait`; a test a short one (16.1).
     public init(wait: TimeInterval) {
         self.wait = wait
@@ -55,7 +57,11 @@ public final class OAuthCatcher: Sendable {
     /// - Another path or method: `404`.
     /// - A request whose bytes pass `Limits.oauthCatcherRequestMaxBytes`
     ///   before its head ends: the connection is closed with no answer.
-    /// - After `wait`: the listener closes, and `redirect` throws `.expired`.
+    /// - `wait` after `redirect` began to wait: the listener closes, and
+    ///   `redirect` throws `.expired`. Card A971: not after `start`. Between
+    ///   the two the app opens the page on the main actor, whose turn can come
+    ///   late; the redirect cannot come before it, so that time is not the
+    ///   login's. A listener that is not ready `wait` after `start`: `.expired`.
     ///
     /// Throws `.listen` when the listener does not start.
     public func start() async throws -> UInt16 {
@@ -136,6 +142,7 @@ private final class CatcherState: @unchecked Sendable {
     private let queue = DispatchQueue(label: "pitwall.oauth.catcher")
 
     private var listener: NWListener?
+    private var wait: TimeInterval = 0
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var expectedState: String?
     private var started = false
@@ -152,6 +159,7 @@ private final class CatcherState: @unchecked Sendable {
     func begin(listener: NWListener, wait: TimeInterval, continuation: CheckedContinuation<UInt16, Error>) {
         lock.lock()
         self.listener = listener
+        self.wait = wait
         startContinuation = continuation
         started = true
         lock.unlock()
@@ -163,8 +171,9 @@ private final class CatcherState: @unchecked Sendable {
             self?.acceptConnection(connection)
         }
         listener.start(queue: queue)
+        // Card A971. Only a listener that never got ready ends here: the wait of the login starts with `redirect`.
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
-            self?.expire()
+            self?.expire(ifNotReady: true)
         }
     }
 
@@ -186,7 +195,12 @@ private final class CatcherState: @unchecked Sendable {
             redirectContinuation = continuation
             let waiting = early
             early.removeAll()
+            let wait = self.wait
             lock.unlock()
+            // Card A971. The login's wait, from now: the page is open, the redirect may come.
+            queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+                self?.expire()
+            }
             for (redirect, connection) in waiting {
                 answer(redirect, on: connection)
             }
@@ -380,9 +394,10 @@ private final class CatcherState: @unchecked Sendable {
         }
     }
 
-    private func expire() {
+    /// `ifNotReady`: only while `start` still waits for the listener.
+    private func expire(ifNotReady: Bool = false) {
         lock.lock()
-        if stopped || expired || closed {
+        if stopped || expired || closed || (ifNotReady && startContinuation == nil) {
             lock.unlock()
             return
         }
@@ -396,7 +411,7 @@ private final class CatcherState: @unchecked Sendable {
         start?.resume(throwing: OAuthCatcherError.expired)
     }
 
-    private func send(status: Int, body: String, on connection: NWConnection, done: (() -> Void)? = nil) {
+    private func send(status: Int, body: String, on connection: NWConnection, done: (@Sendable () -> Void)? = nil) {
         let reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : "Not Found"
         let bodyData = Data(body.utf8)
         var response = "HTTP/1.1 \(status) \(reason)\r\n"
