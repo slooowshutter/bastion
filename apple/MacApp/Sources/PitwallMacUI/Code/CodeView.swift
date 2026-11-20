@@ -139,6 +139,10 @@ public final class CodeView: NSView {
     private let findClose = CodeBarView.makeIconButton("xmark", id: CodeViewID.findClose)
 
     private var storedLanguage: CodeLanguage?
+    /// The offset of the start of each line, from line 1; made again after a change of the text.
+    private var storedStarts: [Int]?
+    /// Card A936. Each name that the file declares, with the line of its first declaration.
+    private var storedDefinitions: [String: Int]?
     private var matches: [NSRange] = []
     private var current: Int?
     private var isColoring = false
@@ -157,6 +161,7 @@ public final class CodeView: NSView {
             clearFlash()
             textView.undoManager?.removeAllActions()
             textView.string = newValue
+            forgetLines()
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             scrollView.contentView.scroll(to: .zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -176,6 +181,23 @@ public final class CodeView: NSView {
             recolor()
         }
     }
+
+    /// Card A936. The look that the Editor page of Settings gives
+    /// (`EditorSettings`): the size of the code and so its lines, the
+    /// columns of a tab, wrapping, the indent guides. A new value draws the
+    /// text again with it: the text, the cursor, the selection and the undo
+    /// stack stay.
+    var look = EditorLook.initial {
+        didSet {
+            guard look != oldValue else { return }
+            applyLook()
+        }
+    }
+
+    /// The face of the code at the look's size.
+    var codeFont: NSFont { Theme.Font.mono(look.size) }
+    /// The height of a line of code: the web's `leading` (`CodeLook.leading`) of the look's size.
+    var lineHeight: CGFloat { (look.size * CodeLook.leading).rounded() }
 
     /// False: the owner can select and copy, and cannot change the text.
     /// cmd-S then sends nothing.
@@ -230,21 +252,60 @@ public final class CodeView: NSView {
         gutter.needsDisplay = true
     }
 
+    /// Card A936. The look of now on the text: its face and its lines, the
+    /// tab stops, wrapping (no sideways scroll then) and the guides.
+    private func applyLook() {
+        textView.lineHeight = lineHeight
+        textView.font = codeFont
+        let wrap = look.wrap
+        scrollView.hasHorizontalScroller = !wrap
+        textView.isHorizontallyResizable = !wrap
+        if wrap {
+            // The code goes back to the left: nothing is beside it any more.
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: scrollView.contentView.bounds.origin.y))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        recolor()
+        needsLayout = true
+        textView.needsDisplay = true
+        gutter.needsDisplay = true
+    }
+
     /// The count of lines: 1 for an empty text, and one more for each "\n".
     public var lineCount: Int {
-        var count = 1
-        for unit in textView.string.utf16 where unit == 0x0A { count += 1 }
-        return count
+        lineStarts.count
+    }
+
+    /// The offset (in UTF-16 units) of the start of each line, from line 1.
+    private var lineStarts: [Int] {
+        if let storedStarts { return storedStarts }
+        var starts = [0]
+        for (index, unit) in textView.string.utf16.enumerated() where unit == 0x0A { starts.append(index + 1) }
+        storedStarts = starts
+        return starts
+    }
+
+    /// The text changed: its lines and its names are read again when asked.
+    private func forgetLines() {
+        storedStarts = nil
+        storedDefinitions = nil
+    }
+
+    /// The line (from 1) of the character at `offset`.
+    fileprivate func line(at offset: Int) -> Int {
+        let starts = lineStarts
+        var low = 0
+        var high = starts.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if starts[middle] <= offset { low = middle } else { high = middle - 1 }
+        }
+        return low + 1
     }
 
     /// The line of the cursor (of the start of the selection), from 1.
     public var cursorLine: Int {
-        let location = textView.selectedRange().location
-        guard location > 0 else { return 1 }
-        let text = (textView.string as NSString).substring(to: min(location, (textView.string as NSString).length))
-        var count = 1
-        for unit in text.utf16 where unit == 0x0A { count += 1 }
-        return count
+        line(at: textView.selectedRange().location)
     }
 
     /// The foreground color of the character at this place (in UTF-16
@@ -467,6 +528,16 @@ public final class CodeView: NSView {
     private func updateDocumentSize() {
         guard let container = textView.textContainer, let manager = textView.layoutManager else { return }
         let clip = scrollView.contentSize
+        if look.wrap {
+            // Card A936. Lines wrap at the width of the code, less the room at its right: the whole text is laid
+            // out, its height is what the layout gives.
+            container.containerSize = NSSize(width: max(1, clip.width - Theme.Code.paddingRight), height: .greatestFiniteMagnitude)
+            manager.ensureLayout(for: container)
+            let used = manager.usedRect(for: container).height
+            let frame = NSRect(x: 0, y: 0, width: ceil(clip.width), height: ceil(max(clip.height, used + Theme.Code.paddingTop + Theme.Code.paddingBottom)))
+            if textView.frame != frame { textView.frame = frame }
+            return
+        }
         let content = contentSize()
         let documentHeight = content.height + Theme.Code.paddingTop + Theme.Code.paddingBottom
         container.containerSize = NSSize(width: max(1, content.width + Theme.Code.paddingRight + 1), height: max(1, documentHeight))
@@ -485,8 +556,8 @@ public final class CodeView: NSView {
     private func visibleEndOffset(clipHeight: CGFloat) -> Int {
         let offset = scrollView.contentView.bounds.origin.y
         let total = lineCount
-        let first = max(1, Int(floor((offset - Theme.Code.paddingTop) / Theme.Code.lineHeight)) + 1)
-        let last = min(total, first + Int(ceil(clipHeight / Theme.Code.lineHeight)) + 1)
+        let first = max(1, Int(floor((offset - Theme.Code.paddingTop) / lineHeight)) + 1)
+        let last = min(total, first + Int(ceil(clipHeight / lineHeight)) + 1)
         let range = characterRange(ofLine: last)
         return min((textView.string as NSString).length, range.location + range.length + 1)
     }
@@ -494,18 +565,18 @@ public final class CodeView: NSView {
     /// The size of the text, with no layout of the whole text: the longest
     /// line's width and one `lineHeight` for each line. The font is
     /// monospaced, so a line's width is its columns: a tab is
-    /// `Theme.Code.tabColumns` columns.
+    /// `look.tabSize` columns (card A936; `Theme.Code.tabColumns` until then).
     private func contentSize() -> NSSize {
-        let font = Theme.Code.font
+        let font = codeFont
         let column = ("0" as NSString).size(withAttributes: [.font: font]).width
         let lines = textView.string.split(separator: "\n", omittingEmptySubsequences: false)
         var columns = 0
         for line in lines {
             var count = 0
-            for character in line { count += character == "\t" ? Theme.Code.tabColumns : 1 }
+            for character in line { count += character == "\t" ? look.tabSize : 1 }
             if count > columns { columns = count }
         }
-        return NSSize(width: CGFloat(columns) * column, height: CGFloat(max(1, lines.count)) * Theme.Code.lineHeight)
+        return NSSize(width: CGFloat(columns) * column, height: CGFloat(max(1, lines.count)) * lineHeight)
     }
 
     // MARK: - The colors
@@ -532,18 +603,20 @@ public final class CodeView: NSView {
     }
 
     private func baseAttributes() -> [NSAttributedString.Key: Any] {
-        let font = Theme.Code.font
+        let font = codeFont
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = Theme.Code.lineHeight
-        style.maximumLineHeight = Theme.Code.lineHeight
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        // Card A936: a wrapped line breaks between words, and its rows are lines of the same height.
+        style.lineBreakMode = look.wrap ? .byWordWrapping : .byClipping
         let column = (" " as NSString).size(withAttributes: [.font: font]).width
-        style.defaultTabInterval = column * CGFloat(Theme.Code.tabColumns)
-        style.tabStops = [NSTextTab(textAlignment: .left, location: column * CGFloat(Theme.Code.tabColumns))]
+        style.defaultTabInterval = column * CGFloat(look.tabSize)
+        style.tabStops = [NSTextTab(textAlignment: .left, location: column * CGFloat(look.tabSize))]
         return [
             .font: font,
             .foregroundColor: Theme.Code.fg,
             .paragraphStyle: style,
-            .baselineOffset: (Theme.Code.lineHeight - (font.ascender - font.descender)) / 2,
+            .baselineOffset: (lineHeight - (font.ascender - font.descender)) / 2,
         ]
     }
 
@@ -551,6 +624,7 @@ public final class CodeView: NSView {
 
     fileprivate func textViewDidChange() {
         guard !isApplyingText else { return }
+        forgetLines()
         recolor()
         updateActiveLine()
         needsLayout = true
@@ -568,9 +642,9 @@ public final class CodeView: NSView {
 
     private func scrollLineToCenter(_ number: Int) {
         let clip = scrollView.contentView
-        let lineTop = Theme.Code.paddingTop + CGFloat(number - 1) * Theme.Code.lineHeight
+        let frame = lineFrame(number)
         let viewHeight = clip.bounds.height
-        var target = lineTop - (viewHeight - Theme.Code.lineHeight) / 2
+        var target = frame.minY - (viewHeight - frame.height) / 2
         let maxY = max(0, textView.frame.height - viewHeight)
         target = min(max(0, target), maxY)
         clip.scroll(to: NSPoint(x: 0, y: target))
@@ -578,18 +652,38 @@ public final class CodeView: NSView {
     }
 
     private func characterRange(ofLine number: Int) -> NSRange {
-        let ns = textView.string as NSString
-        var start = 0
-        var line = 1
-        while line < number {
-            let found = ns.range(of: "\n", options: [], range: NSRange(location: start, length: ns.length - start))
-            if found.location == NSNotFound { return NSRange(location: ns.length, length: 0) }
-            start = found.location + found.length
-            line += 1
-        }
-        let found = ns.range(of: "\n", options: [], range: NSRange(location: start, length: ns.length - start))
-        let end = found.location == NSNotFound ? ns.length : found.location
+        let length = (textView.string as NSString).length
+        let starts = lineStarts
+        guard number >= 1, number <= starts.count else { return NSRange(location: length, length: 0) }
+        let start = starts[number - 1]
+        let end = number < starts.count ? starts[number] - 1 : length
         return NSRange(location: start, length: end - start)
+    }
+
+    /// Card A936. The top and the height of line `number` (from 1) in the
+    /// text view: one line's height a line apart, or, while lines wrap,
+    /// every row of it as the layout has it.
+    fileprivate func lineFrame(_ number: Int) -> NSRect {
+        let top = Theme.Code.paddingTop
+        guard look.wrap, let manager = textView.layoutManager, let container = textView.textContainer else {
+            return NSRect(x: 0, y: top + CGFloat(number - 1) * lineHeight, width: 0, height: lineHeight)
+        }
+        let length = (textView.string as NSString).length
+        let range = characterRange(ofLine: number)
+        guard range.location < length else {
+            // The empty line after a last "\n", or the line of an empty text.
+            manager.ensureLayout(for: container)
+            let extra = manager.extraLineFragmentRect
+            let y = extra.isEmpty ? manager.usedRect(for: container).maxY : extra.minY
+            return NSRect(x: 0, y: top + y, width: 0, height: lineHeight)
+        }
+        // An empty line is its "\n".
+        let characters = NSRange(location: range.location, length: max(1, range.length))
+        let glyphs = manager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+        guard glyphs.length > 0 else { return NSRect(x: 0, y: top + CGFloat(number - 1) * lineHeight, width: 0, height: lineHeight) }
+        let first = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        let last = manager.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+        return NSRect(x: 0, y: top + first.minY, width: 0, height: max(lineHeight, last.maxY - first.minY))
     }
 
     // MARK: - The flash
@@ -766,11 +860,20 @@ public final class CodeView: NSView {
     // MARK: - The gutter
 
     fileprivate var visibleLines: ClosedRange<Int> {
-        let offset = scrollView.contentView.bounds.origin.y
-        let clipHeight = scrollView.contentView.bounds.height
+        let bounds = scrollView.contentView.bounds
         let total = lineCount
-        let first = max(1, Int(floor((offset - Theme.Code.paddingTop) / Theme.Code.lineHeight)) + 1)
-        let last = min(total, Int(ceil((offset + clipHeight - Theme.Code.paddingTop) / Theme.Code.lineHeight)) + 1)
+        if look.wrap, let manager = textView.layoutManager, let container = textView.textContainer {
+            // Card A936. The lines whose rows the screen shows, as the layout has them.
+            let rect = bounds.offsetBy(dx: 0, dy: -Theme.Code.paddingTop)
+            let glyphs = manager.glyphRange(forBoundingRect: rect, in: container)
+            let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let first = line(at: characters.location)
+            let last = min(total, line(at: NSMaxRange(characters)))
+            return first...max(first, last)
+        }
+        let offset = bounds.origin.y
+        let first = max(1, Int(floor((offset - Theme.Code.paddingTop) / lineHeight)) + 1)
+        let last = min(total, Int(ceil((offset + bounds.height - Theme.Code.paddingTop) / lineHeight)) + 1)
         return first...max(first, last)
     }
 
@@ -778,8 +881,137 @@ public final class CodeView: NSView {
     /// holds the find bar's inset (it is minus the inset at the top), so the
     /// inset is not added again.
     func gutterLineTop(_ number: Int) -> CGFloat {
-        let offset = scrollView.contentView.bounds.origin.y
-        return Theme.Code.paddingTop + CGFloat(number - 1) * Theme.Code.lineHeight - offset
+        lineFrame(number).minY - scrollView.contentView.bounds.origin.y
+    }
+}
+
+// MARK: - Card A936: the guides and the definitions
+
+extension CodeView {
+    /// The indent guides of the lines in `rect` (of the text view): a line
+    /// of `CodeLook.guideWidth` at each step of `look.tabSize` columns of a
+    /// line's indent, over all its rows. A blank line takes the indent of
+    /// the next line with text.
+    fileprivate func drawGuides(in rect: NSRect) {
+        guard look.guides else { return }
+        let column = (" " as NSString).size(withAttributes: [.font: codeFont]).width
+        let step = column * CGFloat(look.tabSize)
+        guard step > 0 else { return }
+        let ns = text as NSString
+        Theme.Color.text.withAlphaComponent(CodeLook.guideAlpha).setFill()
+        for number in visibleLines {
+            let frame = lineFrame(number)
+            guard frame.maxY >= rect.minY, frame.minY <= rect.maxY else { continue }
+            let levels = indentColumns(ofLine: number, in: ns) / max(1, look.tabSize)
+            for level in 0..<levels {
+                NSRect(x: CGFloat(level) * step, y: frame.minY, width: CodeLook.guideWidth, height: frame.height).fill()
+            }
+        }
+    }
+
+    /// The columns of the indent of line `number`: spaces count one, a tab
+    /// goes to the next stop of `look.tabSize`. A blank line has the indent
+    /// of the next line with text (within `CodeLook.guideLookAhead` lines).
+    private func indentColumns(ofLine number: Int, in ns: NSString) -> Int {
+        var current = number
+        while current <= min(lineCount, number + CodeLook.guideLookAhead) {
+            let range = characterRange(ofLine: current)
+            var columns = 0
+            var index = range.location
+            var blank = true
+            while index < NSMaxRange(range) {
+                let unit = ns.character(at: index)
+                if unit == 0x20 {
+                    columns += 1
+                } else if unit == 0x09 {
+                    columns += look.tabSize - columns % look.tabSize
+                } else if unit == 0x0D {
+                    // The end of a CRLF line: no indent.
+                } else {
+                    blank = false
+                    break
+                }
+                index += 1
+            }
+            if !blank { return columns }
+            current += 1
+        }
+        return 0
+    }
+
+    /// The name at `point` of the text view and the line of its
+    /// definition in this file (`definitions`), when it is declared on
+    /// another line than this one; else `nil`.
+    fileprivate func link(at point: NSPoint) -> (range: NSRange, line: Int)? {
+        guard let range = nameRange(at: point) else { return nil }
+        let name = (text as NSString).substring(with: range)
+        guard let line = definitions()[name], line != self.line(at: range.location) else { return nil }
+        return (range, line)
+    }
+
+    /// The line of the definition of the name that holds the character at
+    /// `offset`, in this file, when it is declared on another line; else
+    /// `nil`. What a ⌘-click there opens.
+    func definitionLine(ofNameAt offset: Int) -> Int? {
+        let ns = text as NSString
+        guard offset >= 0, offset < ns.length, Self.isNameUnit(ns.character(at: offset)) else { return nil }
+        let range = Self.name(around: offset, in: ns)
+        guard let line = definitions()[ns.substring(with: range)], line != self.line(at: offset) else { return nil }
+        return line
+    }
+
+    /// The characters of a name around the glyph at `point`, or `nil` when the point is on no name.
+    private func nameRange(at point: NSPoint) -> NSRange? {
+        let view: NSTextView = textView
+        guard let manager = view.layoutManager, let container = view.textContainer else { return nil }
+        let inner = NSPoint(x: point.x - view.textContainerOrigin.x, y: point.y - view.textContainerOrigin.y)
+        let glyph = manager.glyphIndex(for: inner, in: container, fractionOfDistanceThroughGlyph: nil)
+        guard glyph < manager.numberOfGlyphs else { return nil }
+        // The point must be on the glyph, not beyond the end of its line.
+        let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        guard box.insetBy(dx: -1, dy: 0).contains(inner) else { return nil }
+        let offset = manager.characterIndexForGlyph(at: glyph)
+        let ns = text as NSString
+        guard offset < ns.length, Self.isNameUnit(ns.character(at: offset)) else { return nil }
+        return Self.name(around: offset, in: ns)
+    }
+
+    private static func isNameUnit(_ unit: unichar) -> Bool {
+        (unit >= 0x30 && unit <= 0x39) || (unit >= 0x41 && unit <= 0x5A) || (unit >= 0x61 && unit <= 0x7A) || unit == 0x5F || unit == 0x24
+    }
+
+    private static func name(around offset: Int, in ns: NSString) -> NSRange {
+        var start = offset
+        var end = offset + 1
+        while start > 0, isNameUnit(ns.character(at: start - 1)) { start -= 1 }
+        while end < ns.length, isNameUnit(ns.character(at: end)) { end += 1 }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// A line that declares a name: the keyword of a declaration (Swift,
+    /// TypeScript and JavaScript, Rust, Python, Go and the like), after any
+    /// attributes and modifiers, then the name.
+    private static let declaration: NSRegularExpression? = try? NSRegularExpression(
+        pattern:
+            #"^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:[A-Za-z_]\w*(?:\([^)]*\))?\s+)*?(?:func|function|class|struct|enum|protocol|extension|actor|interface|type|typealias|const|let|var|def|fn|trait|mod)\s+([A-Za-z_$][\w$]*)"#,
+        options: [.anchorsMatchLines])
+
+    /// Every name that the file declares, with the line of its first
+    /// declaration: the web's `definitionOf` for one file. Read once for
+    /// each text.
+    private func definitions() -> [String: Int] {
+        if let storedDefinitions { return storedDefinitions }
+        var found: [String: Int] = [:]
+        let ns = text as NSString
+        Self.declaration?.enumerateMatches(in: text, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
+            guard let match, match.numberOfRanges > 1 else { return }
+            let range = match.range(at: 1)
+            guard range.location != NSNotFound else { return }
+            let name = ns.substring(with: range)
+            if found[name] == nil { found[name] = line(at: range.location) }
+        }
+        storedDefinitions = found
+        return found
     }
 }
 
@@ -856,18 +1088,88 @@ private final class CodeTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        let inset = textContainerInset.height
         let width = bounds.width
+        // Card A936: a line's rows as the code view has them (several while lines wrap).
+        func frame(_ number: Int) -> NSRect {
+            code?.lineFrame(number) ?? NSRect(x: 0, y: textContainerInset.height + CGFloat(number - 1) * lineHeight, width: 0, height: lineHeight)
+        }
         if showsActiveLine {
-            let y = inset + CGFloat(activeLine - 1) * lineHeight
+            let line = frame(activeLine)
             Theme.Code.activeLine.setFill()
-            NSRect(x: 0, y: y, width: width, height: lineHeight).fill()
+            NSRect(x: 0, y: line.minY, width: width, height: line.height).fill()
         }
         if let flashLine {
-            let y = inset + CGFloat(flashLine - 1) * lineHeight
+            let line = frame(flashLine)
             Theme.Code.flash.setFill()
-            NSRect(x: 0, y: y, width: width, height: lineHeight).fill()
+            NSRect(x: 0, y: line.minY, width: width, height: line.height).fill()
         }
+        code?.drawGuides(in: rect)
+    }
+
+    // MARK: Card A936: ⌘ and a name
+
+    /// The name that ⌘ arms under the pointer, underlined, with its line.
+    private var armed: (range: NSRange, line: Int)?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self && area.options.contains(.mouseMoved) { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        arm(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window else { return }
+        arm(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: event.modifierFlags)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        disarm()
+    }
+
+    /// ⌘-click on a name that the file declares elsewhere opens its line,
+    /// with the flash of a jump. Any other click is the text view's.
+    override func mouseDown(with event: NSEvent) {
+        if Self.onlyCommand(event.modifierFlags), let code, let link = code.link(at: convert(event.locationInWindow, from: nil)) {
+            disarm()
+            code.show(line: link.line, flash: true)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    private static func onlyCommand(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function]) == .command
+    }
+
+    /// With ⌘ held, the name under `point` that has a definition is
+    /// underlined in `text`, and the pointer is a hand; else nothing is.
+    private func arm(at point: NSPoint, flags: NSEvent.ModifierFlags) {
+        let link = Self.onlyCommand(flags) ? code?.link(at: point) : nil
+        guard link?.range != armed?.range else {
+            if link != nil { NSCursor.pointingHand.set() }
+            return
+        }
+        disarm()
+        guard let link, let manager = layoutManager else { return }
+        armed = link
+        manager.addTemporaryAttributes(
+            [.underlineStyle: CodeLook.linkUnderline.rawValue, .foregroundColor: Theme.Color.text], forCharacterRange: link.range)
+        NSCursor.pointingHand.set()
+    }
+
+    private func disarm() {
+        guard let armed, let manager = layoutManager else { return }
+        self.armed = nil
+        manager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: armed.range)
+        manager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: armed.range)
+        NSCursor.iBeam.set()
     }
 }
 
@@ -883,7 +1185,7 @@ private final class GutterView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let code else { return }
-        let font = Theme.Code.font
+        let font = code.codeFont
         let active = code.cursorLine
         let lines = code.visibleLines
         let gutterColor = Theme.Code.gutter
@@ -895,7 +1197,7 @@ private final class GutterView: NSView {
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = text.size(withAttributes: attributes)
             let x = Theme.Code.gutterWidth - Theme.Code.gutterPaddingRight - size.width
-            let y = top + (Theme.Code.lineHeight - size.height) / 2
+            let y = top + (code.lineHeight - size.height) / 2
             text.draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
         }
     }

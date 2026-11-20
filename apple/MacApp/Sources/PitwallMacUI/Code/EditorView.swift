@@ -93,11 +93,23 @@ public enum EditorID {
     public static let language = "editor.language"
     public static let lineEnds = "editor.lineEnds"
     public static let state = "editor.state"
+    /// Card A936. The hint of ⌘-click in the path line.
+    public static let hint = "editor.hint"
 }
 
 /// The editor: a file's tab of the dock, the web's `FilePanel` (card A916,
 /// `Theme.Code`), on `bg`, with no lines. It takes the colors of a new
 /// theme with `applyColors()`.
+///
+/// Card A936. The Editor page of Settings (`EditorSettings`) gives it the
+/// size of its code, the columns of a tab, wrapping, the indent guides and
+/// the hint of ⌘-click (`EditorID.hint`, "Hold ⌘ and click a name to open
+/// its definition", `CodeLook.hintSize` in `Theme.List.mute`, at the right
+/// of the path line, `CodeLook.hintGap` from the path and from "Save" or
+/// the close button, only while a file is open and the editor is
+/// `CodeLook.hintMinWidth` wide or more). A change of a setting shows at
+/// once, in the code and in the two halves of a conflict; the owner's text,
+/// cursor and undo stack stay.
 ///
 /// The view is "dumb" except for its text: the text that the owner types
 /// is the one state that it keeps (in its code view). Every click sends an
@@ -207,11 +219,39 @@ public final class EditorView: NSView {
 
     public var onAction: (@MainActor (EditorAction) -> Void)?
 
-    public init(model: EditorModel) {
+    /// Card A936. The store of the Editor page of Settings that this editor follows.
+    let settings: EditorSettings
+
+    /// An editor that follows the app's settings (`EditorSettings.shared`).
+    public convenience init(model: EditorModel) {
+        self.init(model: model, settings: .shared)
+    }
+
+    /// Card A936. An editor that follows `settings`: a test gives a store on defaults of its own.
+    init(model: EditorModel, settings: EditorSettings) {
+        self.settings = settings
         super.init(frame: .zero)
         wantsLayer = true
         build()
+        applySettings()
         apply(model)
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: EditorSettings.didChange, object: settings)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func settingsChanged(_ note: Notification) {
+        applySettings()
+    }
+
+    /// Card A936. The settings of now on the code views and the path line.
+    private func applySettings() {
+        let look = settings.look
+        for code in [codeView, mineCode, theirsCode] { code.look = look }
+        updateHint()
+        needsLayout = true
     }
 
     @available(*, unavailable)
@@ -246,6 +286,8 @@ public final class EditorView: NSView {
     private var lastDirty = false
 
     private let pathLabel = NSTextField(labelWithString: "")
+    /// Card A936. "Hold ⌘ and click a name to open its definition".
+    private let hintLabel = NSTextField(labelWithString: CodeLook.hint)
     /// Card A916: the web's icon button.
     private let closeButton: NSButton = EditorCloseButton()
     private let saveButton = NSButton()
@@ -355,6 +397,9 @@ public final class EditorView: NSView {
         pathLabel.font = Theme.Font.ui(Theme.Code.pathSize)
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.cell?.isScrollable = false
+        hintLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.hint)
+        hintLabel.font = Theme.Font.ui(CodeLook.hintSize)
+        hintLabel.lineBreakMode = .byClipping
 
         closeButton.identifier = NSUserInterfaceItemIdentifier(EditorID.close)
         closeButton.isBordered = false
@@ -416,7 +461,7 @@ public final class EditorView: NSView {
         noticeView.addSubview(noticeRule)
 
         // The web's path line has no glyph and no line under it; its foot no line above.
-        for view in [pathLabel, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
+        for view in [pathLabel, hintLabel, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
             addSubview(view)
         }
         conflictView.isHidden = true
@@ -448,7 +493,7 @@ public final class EditorView: NSView {
         setTitle(noticeCloseButton, "Close", font: chipFont, color: Theme.Color.text)
         mineTitle.textColor = Theme.Color.mute
         theirsTitle.textColor = Theme.Color.mute
-        for label in [languageLabel, lineEndsLabel, utf8Label, stateLabel] {
+        for label in [languageLabel, lineEndsLabel, utf8Label, stateLabel, hintLabel] {
             label.textColor = Theme.List.mute
         }
     }
@@ -496,6 +541,13 @@ public final class EditorView: NSView {
 
     private func updateHead() {
         pathLabel.attributedStringValue = Self.webPath(storedModel.document?.path ?? "")
+        updateHint()
+    }
+
+    /// Card A936. The hint shows while the setting is on and a file is open
+    /// (the width is `layout`'s to judge).
+    private func updateHint() {
+        hintLabel.isHidden = !settings.hint || storedModel.document == nil
     }
 
     /// Card A916. The web's path (819 to 834): each folder in `mute`, a
@@ -651,6 +703,19 @@ public final class EditorView: NSView {
                 x: closeX - look.saveGap - saveWidth, y: height - (headHeight - look.saveHeight) / 2 - look.saveHeight, width: saveWidth,
                 height: look.saveHeight)
             pathMaxX = saveButton.frame.minX - look.saveGap
+        }
+        // Card A936. The hint at the right of the path line, while the editor is wide enough for it.
+        updateHint()
+        if !hintLabel.isHidden, width >= CodeLook.hintMinWidth {
+            let hint = hintLabel.fittingSize
+            let hintMaxX = pathMaxX + look.saveGap - CodeLook.hintGap
+            hintLabel.frame = NSRect(
+                x: hintMaxX - ceil(hint.width), y: (height - (headHeight - hint.height) / 2 - hint.height).rounded(), width: ceil(hint.width),
+                height: hint.height)
+            pathMaxX = hintLabel.frame.minX - CodeLook.hintGap
+        } else {
+            hintLabel.isHidden = true
+            hintLabel.frame = .zero
         }
         let pathSize = pathLabel.fittingSize
         pathLabel.frame = NSRect(
