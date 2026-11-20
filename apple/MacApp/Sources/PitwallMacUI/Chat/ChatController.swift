@@ -150,6 +150,9 @@ public final class ChatController {
     let header = ChatHeaderView()
     /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
     let follows = ChatFollows()
+    /// Card A962d. False for a sample's controller (the tour's): it has no host to follow chats on, and looks up
+    /// no connection for that.
+    var followsInBackground = true
     /// The first pane. Before any chat is in front, the pane that the
     /// first one takes.
     let idlePane = ChatPaneView()

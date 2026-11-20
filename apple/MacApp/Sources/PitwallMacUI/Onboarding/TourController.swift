@@ -99,6 +99,8 @@ public final class TourController {
         travel = DockTravel(dock: window.dock)
         title = (window.root.title, window.root.branch, window.root.detail)
         if let chat = window.chat {
+            // Card A962d. The sample follows no chat in the background (A966): it has no host, and looks up none.
+            chat.followsInBackground = false
             let base = chat.sampleState
             chat.sampleState = { [weak self] id in self?.states[id] ?? base(id) }
             // The chat's record follows its turn too: its tab, its row in the list and the dots say what it says.

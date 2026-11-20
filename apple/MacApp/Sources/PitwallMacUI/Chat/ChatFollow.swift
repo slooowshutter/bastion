@@ -180,6 +180,8 @@ extension ChatController {
     /// A followed chat that came in front gives its model to its pane: the
     /// stream goes on, with no second watch. Called after the panes change.
     func syncFollows() {
+        // Card A962d: the connections of every host are looked up below, the sample's hosts too.
+        guard followsInBackground else { return }
         noteConnections()
         adoptFollowed()
         let waiting = waitingChats().filter { slots[$0.chat.chatID]?.chat.hostID != $0.chat.hostID }
@@ -249,6 +251,7 @@ extension ChatController {
     /// host a new reset). With `followMax` reached, it is let go as before.
     /// Called before `syncSlots`.
     func keepLeavingChats() {
+        guard followsInBackground else { return }
         let wanted = wantedChats()
         let leaving = slots.values.filter { $0.model != nil && !wanted.contains($0.chat) }
         guard !leaving.isEmpty else { return }

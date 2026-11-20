@@ -242,6 +242,8 @@ struct A962TourTests {
         // would read its files) finds none, and no command was tried, or it would have failed with a notice.
         #expect(bench.asked.allSatisfy { $0.hasSuffix(" \(Fixture.workHostID)") }, "\(bench.asked)")
         #expect(bench.notices.isEmpty, "no command was tried: \(bench.notices)")
+        // Card A962d: and the sample follows no chat in the background (A966), so it looks up no other host.
+        #expect(bench.scene.controller.chat?.followedChats.isEmpty == true, "no command was tried: nothing is watched")
         #expect(bench.tour.answer?.allow == true && bench.tour.answer?.byPerson == false, "the tour's Allow answered on the sample")
         #expect(bench.dock.onChange == nil, "no layout of the tour is saved anywhere")
         // The sample's chat says what the tour did: asked, answered, done.

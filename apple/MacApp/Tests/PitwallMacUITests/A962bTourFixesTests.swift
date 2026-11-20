@@ -84,6 +84,13 @@ final class A962bApp {
             deviceID: "device-mac")
         try await app.addHost(record)
         try await a35Until("the host is ready") { self.app.chat.isReady(Self.hostID) }
+        // Card A962d. Get started checks each agent tool of a host that comes ready, on its own: a test that reads
+        // the host's commands before those went out would miss them, and its count would never add up. They are in
+        // before the test goes on.
+        let agents = GetStartedToolID.allCases.filter(\.isAgent).count
+        try await a35Until("Get started checked the agent tools") {
+            await self.host.commands.filter { if case .checkAgent? = $0.body { true } else { false } }.count == agents
+        }
     }
 
     func stop() async {

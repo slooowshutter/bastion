@@ -91,6 +91,11 @@ final class TourGlide {
     }
 }
 
+/// Card A962d. The dark of the tour's shadows: the dialog scrim's own (`Theme.Dialog.dark`), at each shadow's alpha.
+enum TourShade {
+    static func color(_ alpha: CGFloat) -> NSColor { Theme.Dialog.dark.color(alpha) }
+}
+
 // MARK: - The caption card
 
 /// One quiet card: the chapter as the landing names it, where the tour is
@@ -320,7 +325,7 @@ final class TourCardView: NSView {
         for (blur, y, alpha) in [(CGFloat(40), CGFloat(-20), 0.55), (14, -6, 0.4)] {
             NSGraphicsContext.saveGraphicsState()
             let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(alpha)
+            shadow.shadowColor = TourShade.color(alpha)
             shadow.shadowBlurRadius = blur
             shadow.shadowOffset = NSSize(width: 0, height: y)
             shadow.set()
@@ -548,17 +553,18 @@ final class TourPointerView: NSView {
         transform.translateX(by: -3, yBy: -2.2)
         transform.concat()
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+        shadow.shadowColor = TourShade.color(0.45)
         shadow.shadowBlurRadius = 5
         shadow.shadowOffset = NSSize(width: 0, height: -3)
         shadow.set()
+        // The Mac's arrow, in the theme: its darkest color inside, its text's around (every theme is dark).
         let arrow = Self.arrow()
-        NSColor.black.setFill()
+        GS.tokens.window.color().setFill()
         arrow.fill()
         NSGraphicsContext.restoreGraphicsState()
         NSGraphicsContext.saveGraphicsState()
         transform.concat()
-        NSColor.white.setStroke()
+        GS.tokens.text.color().setStroke()
         arrow.lineWidth = 1.4
         arrow.stroke()
         NSGraphicsContext.restoreGraphicsState()
@@ -604,7 +610,7 @@ final class TourKeysView: NSView {
             let cap = CGRect(x: x, y: center.y - size / 2, width: width, height: size)
             NSGraphicsContext.saveGraphicsState()
             let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.6)
+            shadow.shadowColor = TourShade.color(0.6)
             shadow.shadowBlurRadius = 26
             shadow.shadowOffset = NSSize(width: 0, height: -16)
             shadow.set()
