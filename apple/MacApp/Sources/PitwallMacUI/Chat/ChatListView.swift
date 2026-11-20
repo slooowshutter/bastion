@@ -559,7 +559,8 @@ public final class ChatListView: NSView {
         pendingHasOlder = hasOlder
         // Card A945d: also a row that keeps its ID and changes (a streamed
         // answer, a tool that ends): on the screen, only a frame applies it.
-        if shown(rows) != tableRows {
+        // A frame already asked for applies them all: no need to compare.
+        if displayLink == nil, shown(rows) != tableRows {
             scheduleFrame()
         }
     }
@@ -650,7 +651,8 @@ public final class ChatListView: NSView {
             var reload = IndexSet()
             if !reloadIDs.isEmpty {
                 for (i, row) in newRows.enumerated() where reloadIDs.contains(row.id) { reload.insert(i) }
-                heightCache = heightCache.filter { !reloadIDs.contains($0.key.id) }
+                // The heights at this width and size are the only ones kept (a new one empties the cache).
+                for id in reloadIDs { heightCache.removeValue(forKey: cacheKey(id)) }
                 if !reload.isEmpty {
                     table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
                     table.noteHeightOfRows(withIndexesChanged: reload)
@@ -753,6 +755,25 @@ public final class ChatListView: NSView {
         displayLink = nil
     }
 
+    /// Card A945d. The display link holds the list, and fires only on the
+    /// screen: a list taken out of its window with a frame asked for (a chat
+    /// that streams, then another chat in its pane) would live on, its rows,
+    /// its table, its heights and its observers. Out of a window it lets the
+    /// link go; in one again, it asks for a frame when work waits.
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else {
+            invalidateFrame()
+            return
+        }
+        if hasPendingWork { scheduleFrame() }
+    }
+
+    /// True when the next `applyPending` has something to do.
+    private var hasPendingWork: Bool {
+        lookDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty || shown(pendingRows) != tableRows
+    }
+
     @objc private func frameTick() {
         applyPending()
     }
@@ -804,8 +825,12 @@ public final class ChatListView: NSView {
     }
 
     private func height(of row: ChatRow) -> CGFloat {
-        gapHeight(row.gapAbove) + contentHeight(of: row, width: contentWidth)
+        measuredRows += 1
+        return gapHeight(row.gapAbove) + contentHeight(of: row, width: contentWidth)
     }
+
+    /// Card A945d. How many times a row was measured. A test reads it.
+    private(set) var measuredRows = 0
 
     /// Measures the rows on the screen and notes the ones that changed.
     @discardableResult

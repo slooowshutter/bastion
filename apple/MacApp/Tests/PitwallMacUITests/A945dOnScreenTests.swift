@@ -50,7 +50,7 @@ private func a945dRows() -> [ChatRow] {
     let restorable = try #require(rows.compactMap { row -> UserRow? in if case .user(let user) = row { user } else { nil } }.last { $0.restorePoint != nil })
     func control(_ id: String) -> NSControl? { find(pane, id) as? NSControl }
     #expect(control(retry)?.isEnabled == true && control(ChatBlockID.allow("req-1"))?.isEnabled == true)
-    let heights = (0..<list.tableView.numberOfRows).map { list.tableView.rect(ofRow: $0).height }
+    let measured = list.measuredRows
 
     // The workspace moves: a frame is asked for; until it comes nothing moves; at it, the buttons are off.
     list.offReason = reason
@@ -60,8 +60,8 @@ private func a945dRows() -> [ChatRow] {
     #expect(!list.isFrameScheduled)
     #expect(control(retry)?.isEnabled == false && control(retry)?.toolTip == reason)
     #expect(control(ChatBlockID.allow("req-1"))?.isEnabled == false && control(ChatListID.restore(restorable.id))?.isEnabled == false)
-    // Drawn again with the heights they had: the off state changes no height.
-    #expect((0..<list.tableView.numberOfRows).map { list.tableView.rect(ofRow: $0).height } == heights)
+    // Drawn again with the heights they had: the off state measures no row again.
+    #expect(list.measuredRows == measured, "\(list.measuredRows - measured) rows measured again")
     // The same value again asks for nothing.
     list.offReason = reason
     #expect(!list.isFrameScheduled)
@@ -97,5 +97,26 @@ private func a945dRows() -> [ChatRow] {
     // The same rows again ask for nothing.
     list.setRows(rows, hasOlder: false)
     #expect(!list.isFrameScheduled)
+    withExtendedLifetime(window) {}
+}
+
+/// A list taken out of its window while a frame is asked for (a chat that streams, then another chat in its
+/// pane) lets the display link go, and is freed: the link holds it, and fires only on the screen.
+@MainActor @Test func a945d_aListTakenOutOfItsWindowWithAFrameAskedForIsFreed() throws {
+    weak var gone: ChatListView?
+    let pane = ChatPaneView()
+    let window = host(pane, size: NSSize(width: 900, height: 1200))
+    autoreleasepool {
+        let list = ChatListView()
+        list.frame = NSRect(x: 0, y: 0, width: 900, height: 1200)
+        pane.addSubview(list)
+        list.setRows(a945dRows(), hasOlder: false)
+        list.offReason = reason
+        #expect(list.isFrameScheduled, "a frame is asked for")
+        gone = list
+        list.removeFromSuperview()
+        #expect(!list.isFrameScheduled, "out of its window, it lets the link go")
+    }
+    #expect(gone == nil, "the list is freed")
     withExtendedLifetime(window) {}
 }
