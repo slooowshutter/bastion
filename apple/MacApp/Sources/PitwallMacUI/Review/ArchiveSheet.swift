@@ -22,6 +22,10 @@ public struct ArchiveSheetModel: Equatable, Sendable {
     public var isArchiving = false
     /// Why the host refused. Empty: it did not.
     public var error = ""
+    /// Card A945c. Not `nil`: the workspace began to move, or moved, after
+    /// the sheet opened, and its host takes no archive (CONTRACTS-8.md
+    /// 7.12). "Archive" is off, with this reason as its tooltip.
+    public var offReason: String?
 
     public init() {}
 
@@ -141,7 +145,8 @@ public enum ArchiveSheetID {
 ///    "Archive" is the main button of the sheet; when `plan.deleted.count`
 ///    is above 0 it is a button that destroys (`del` behind) and reads
 ///    "Archive and delete <n>". It is enabled with a plan and while
-///    `isArchiving` is false; while `isArchiving` it reads "Archiving…".
+///    `isArchiving` is false and `offReason` is `nil` (else that reason is
+///    its tooltip); while `isArchiving` it reads "Archiving…".
 ///    It sends `.archive(plan.choices)`. "Cancel" sends `.cancel` and is
 ///    not enabled while `isArchiving` (an archive that began goes on).
 @MainActor
@@ -276,6 +281,7 @@ public final class ArchiveSheet: NSView {
         rebuildRows(plan)
 
         archiveButton.show(title: archiveTitle(plan), style: archiveStyle(plan), enabled: archiveEnabled(plan))
+        archiveButton.toolTip = storedModel.offReason
         cancelButton.show(title: "Cancel", style: .normal, enabled: !storedModel.isArchiving)
 
         needsLayout = true
@@ -338,11 +344,11 @@ public final class ArchiveSheet: NSView {
     }
 
     private func archiveEnabled(_ plan: ArchivePlan?) -> Bool {
-        plan != nil && !storedModel.isArchiving
+        plan != nil && !storedModel.isArchiving && storedModel.offReason == nil
     }
 
     private func archivePressed() {
-        guard let plan = storedModel.plan, !storedModel.isArchiving else { return }
+        guard let plan = storedModel.plan, !storedModel.isArchiving, storedModel.offReason == nil else { return }
         onAction?(.archive(plan.choices))
     }
 

@@ -39,6 +39,25 @@ public enum WorkspaceHeader {
         model.headerHostID = hostID
         return model
     }
+
+    /// Card A945c. Why the app sends nothing for `workspace`: it moves or
+    /// moved, and is read-only (CONTRACTS-8.md 7.12,
+    /// `WorkspaceMoveRows.isReadOnly`). The words of the composer and of
+    /// A945b's buttons (`ChatController.movedReason`): "Moving to <name>" or
+    /// "Moved to <name>", the name of the record whose `Welcome.host_id` is
+    /// `moved_to_host_id` (`nameOfHostID`), else "another host"; on the
+    /// target of a move (step `MOVE_IN`), "Moving here from <name>", the
+    /// source by `came_from_host_id`, else "Moving here". `nil` for any
+    /// other state.
+    @MainActor
+    public static func movedReason(_ workspace: PWWorkspace, nameOfHostID: @MainActor (String) -> String?) -> String? {
+        guard WorkspaceMoveRows.isReadOnly(workspace) else { return nil }
+        if workspace.state == .moving, workspace.step == .moveIn {
+            return nameOfHostID(workspace.cameFromHostID).map { "Moving here from \($0)" } ?? "Moving here"
+        }
+        let name = nameOfHostID(workspace.movedToHostID) ?? "another host"
+        return workspace.state == .moving ? "Moving to \(name)" : "Moved to \(name)"
+    }
 }
 
 /// What the bar under the header shows.

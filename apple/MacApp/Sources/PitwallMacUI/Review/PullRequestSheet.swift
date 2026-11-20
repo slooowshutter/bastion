@@ -21,6 +21,10 @@ public struct PullRequestSheetModel: Equatable, Sendable {
     public var isCreating = false
     /// Why the host refused. Empty: it did not.
     public var error = ""
+    /// Card A945c. Not `nil`: the workspace moves or moved, and its host
+    /// takes no pull request (CONTRACTS-8.md 7.12). "Create" is off, with
+    /// this reason as its tooltip; the fields keep what the owner wrote.
+    public var offReason: String?
 
     public init() {}
 }
@@ -323,7 +327,8 @@ private func pullRequestBox() -> NSView {
 ///    turns "Create" off). The body gives them their room.
 ///
 /// **Create** is enabled when the draft of the fields has no problem
-/// (`PullRequestDraft.problem`) and `isCreating` is false. A click sends
+/// (`PullRequestDraft.problem`), `isCreating` is false and `offReason` is
+/// `nil` (else that reason is its tooltip). A click sends
 /// `.create` with the cleaned draft. "Cancel" sends `.cancel`, also while
 /// `isCreating`. The fields cannot be edited while `isCreating`.
 ///
@@ -440,7 +445,7 @@ public final class PullRequestSheet: NSView {
         draftCheckbox.action = #selector(draftToggled)
 
         createButton.onPress = { [weak self] in
-            guard let self, !self.storedModel.isCreating else { return }
+            guard let self, !self.storedModel.isCreating, self.storedModel.offReason == nil else { return }
             let draft = self.draft
             guard draft.problem == nil else { return }
             self.onAction?(.create(draft.cleaned))
@@ -500,7 +505,9 @@ public final class PullRequestSheet: NSView {
         }
 
         let creating = storedModel.isCreating
-        createButton.show(creating ? "Creating…" : "Create", enabled: draft.problem == nil && !creating)
+        let off = storedModel.offReason
+        createButton.show(creating ? "Creating…" : "Create", enabled: draft.problem == nil && !creating && off == nil)
+        createButton.toolTip = off
         cancelButton.show("Cancel", enabled: true)
         titleField.isEditable = !creating
         bodyTextView.isEditable = !creating

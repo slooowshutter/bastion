@@ -404,6 +404,10 @@ public struct ForcePushModel: Equatable, Sendable {
     public var isPushing = false
     /// Why the push with force failed. Empty: it did not.
     public var error = ""
+    /// Card A945c. Not `nil`: the workspace moves or moved, and its host
+    /// takes no push (CONTRACTS-8.md 7.12). "Push with force" is off, with
+    /// this reason as its tooltip.
+    public var offReason: String?
 
     public init() {}
 }
@@ -439,7 +443,8 @@ public enum ForcePushID {
 /// 5. At the bottom right: "Push with force" (`ForcePushID.push`: a button
 ///    that destroys, `del` behind and its title in `bg`) and, `buttonGap`
 ///    to its left, "Cancel" (`ForcePushID.cancel`). While `isPushing` the
-///    first one reads "Pushing…" and is not enabled. "Cancel" is always
+///    first one reads "Pushing…" and is not enabled; with an `offReason`
+///    it is not enabled either, and that reason is its tooltip. "Cancel" is always
 ///    enabled. They send `.forcePush` and `.cancel`.
 @MainActor
 public final class ForcePushSheet: NSView {
@@ -560,7 +565,8 @@ public final class ForcePushSheet: NSView {
         pushButton.configure(
             title: storedModel.isPushing ? "Pushing…" : "Push with force",
             background: Theme.Color.del, titleColor: Theme.Color.bg)
-        pushButton.isEnabled = !storedModel.isPushing
+        pushButton.isEnabled = !storedModel.isPushing && storedModel.offReason == nil
+        pushButton.toolTip = storedModel.offReason
         cancelButton.configure(title: "Cancel", background: Theme.Color.raised, titleColor: Theme.Color.text)
         cancelButton.isEnabled = true
     }

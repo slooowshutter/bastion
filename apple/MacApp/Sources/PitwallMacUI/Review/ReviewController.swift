@@ -81,6 +81,11 @@ public final class ReviewController {
     var showWorkspaces: @MainActor () -> Void = {}
     /// Opens a drawer (a turn that edited files does not; the owner does).
     var otherSheetIsOpen: @MainActor () -> Bool = { false }
+    /// Card A945c. The name of the record whose `Welcome.host_id` is
+    /// `hostID`, as `ChatController.nameOfHostID`: the other host of a
+    /// move, for the reason of a workspace that moves or moved. `nil`: no
+    /// record has it ("another host").
+    var nameOfHostID: @MainActor (_ hostID: String) -> String? = { _ in nil }
 
     /// Opens an address in the browser. Only `http` and `https` come here.
     public var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -205,6 +210,21 @@ public final class ReviewController {
 
     private func isGit(_ selection: WorkSelection) -> Bool {
         selection.project?.kind == .git
+    }
+
+    /// Card A945c. Why the review sends nothing for the workspace of `key`:
+    /// it moves or moved, and its host refuses what it is sent
+    /// (CONTRACTS-8.md 7.12). The words of A945b's buttons
+    /// (`WorkspaceHeader.movedReason`). `nil`: it is in neither state.
+    func movedReason(_ key: Key) -> String? {
+        let work = hosts().first { $0.chip.id == key.hostID }?.work
+        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == key.workspaceID }) else { return nil }
+        return WorkspaceHeader.movedReason(workspace, nameOfHostID: nameOfHostID)
+    }
+
+    /// Card A945c. `movedReason` of the selected workspace, whatever its state.
+    private var selectedMovedReason: String? {
+        selection().flatMap { movedReason(Key(hostID: $0.hostID, workspaceID: $0.workspace.workspaceID)) }
     }
 
     /// Follows the selection: lets go of the `git:` stream of the workspace
@@ -480,6 +500,11 @@ public final class ReviewController {
                 hint("The setup of this workspace failed. Its \(drawer.title.lowercased()) show once it is ready.", button: "Try again") { [weak self] in
                     self?.retryWorkspace(id)
                 }
+            } else if let reason = WorkspaceHeader.movedReason(selection.workspace, nameOfHostID: nameOfHostID) {
+                // Card A945c: its host reads nothing of it (CONTRACTS-8.md
+                // 7.12); the drawer says why, in the words of its chats.
+                let when = selection.workspace.state == .moving ? "during the move" : "here"
+                hint("\(reason). Its \(drawer.title.lowercased()) are not read \(when).", button: nil, action: nil)
             } else {
                 hint("This workspace is being set up. Its \(drawer.title.lowercased()) show when that is done.", button: nil, action: nil)
             }
@@ -587,6 +612,9 @@ public final class ReviewController {
     /// The Tools drawer opened: the owner reads the list again (11.3).
     var toolsOpened: @MainActor () -> Void = {}
     private var toolsView: ToolsDrawerView?
+    /// Card A945c. The reason that the controls of `toolsView` show, when
+    /// they are off.
+    private var toolsOff: String?
 
     private func renderTools(opened: Bool) {
         if opened { toolsOpened() }
@@ -594,15 +622,40 @@ public final class ReviewController {
             shell.setDrawerBody(nil, of: .tools)
             return
         }
+        // Card A945c: in a workspace that moves or moved, each switch and
+        // menu (`set_tool_state` for the workspace) is off with the reason.
+        // A new reason makes the view again, its controls as it makes them.
+        let off = selectedMovedReason
+        if off != toolsOff {
+            toolsView = nil
+            toolsOff = off
+        }
         if let toolsView {
             if toolsView.model != model { toolsView.model = model }
         } else {
             let view = ToolsDrawerView(model: model)
             view.identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
-            view.onAction = { [weak self] action in self?.toolsAction(action) }
+            view.onAction = { [weak self] action in
+                guard let self, self.selectedMovedReason == nil else { return }
+                self.toolsAction(action)
+            }
             toolsView = view
         }
+        if let off, let toolsView { Self.turnOffControls(in: toolsView, reason: off) }
         shell.setDrawerBody(toolsView, of: .tools)
+    }
+
+    /// Card A945c. Every switch and menu under `view` off, with `reason` as
+    /// its tooltip. The scroller and the labels stay as they are.
+    private static func turnOffControls(in view: NSView, reason: String) {
+        for child in view.subviews {
+            if child is NSSwitch || child is NSPopUpButton, let control = child as? NSControl {
+                control.isEnabled = false
+                control.toolTip = reason
+            } else {
+                turnOffControls(in: child, reason: reason)
+            }
+        }
     }
 
     /// The drawer `drawer` has nothing to show: it says why, in a hint of its own.
@@ -860,6 +913,13 @@ public final class ReviewController {
     /// `create`: a new file, for one that was deleted on disk.
     private func write(_ text: String, baseRevision: String, create: Bool = false, in session: EditorSession, of key: Key) {
         guard let document = session.model.document, !session.model.isSaving else { return }
+        // Card A945c: no file change in a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12). The text stays, and the editor says why.
+        if let reason = movedReason(key) {
+            session.model.error = "Not saved: \(reason)"
+            show(session)
+            return
+        }
         guard let connection = connection(key.hostID) else {
             session.model.error = "Not saved: no connection to this host"
             show(session)
@@ -1156,7 +1216,9 @@ public final class ReviewController {
     static let originMoved = "origin has commits that this branch does not have"
 
     private func push(force: Bool, _ key: Key) {
-        guard !isPushing else { return }
+        // Card A945c: nothing is pushed for a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12); its sheet shows "Push with force" off, with why.
+        guard !isPushing, movedReason(key) == nil else { return }
         guard let connection = connection(key.hostID) else {
             pushFailed("no connection to this host", key)
             return
@@ -1230,7 +1292,9 @@ public final class ReviewController {
             pullRequestSheet = nil
             changed()
         case .create(let draft):
-            guard !model.isCreating else { return }
+            // Card A945c: no pull request for a workspace that moves or moved
+            // (CONTRACTS-8.md 7.12); "Create" is off, with why.
+            guard !model.isCreating, movedReason(key) == nil else { return }
             guard let connection = connection(key.hostID) else {
                 pullRequestSheet?.error = "no connection to this host"
                 renderSheet()
@@ -1266,7 +1330,11 @@ public final class ReviewController {
     public var hasSheet: Bool { pullRequestSheet != nil || forcePush != nil }
 
     private func renderSheet() {
-        if let model = forcePush {
+        // Card A945c: a sheet opened before its workspace began to move keeps
+        // what the owner wrote; the button that sends is off, with why.
+        let off = sheetKey.flatMap(movedReason)
+        if var model = forcePush {
+            model.offReason = off
             if let sheet = overlay?.content as? ForcePushSheet {
                 if sheet.model != model { sheet.model = model }
             } else {
@@ -1274,7 +1342,8 @@ public final class ReviewController {
                 sheet.onAction = { [weak self] action in self?.send(action) }
                 present(sheet, size: ForcePushSheet.size) { [weak self] in self?.send(ForcePushAction.cancel) }
             }
-        } else if let model = pullRequestSheet {
+        } else if var model = pullRequestSheet {
+            model.offReason = off
             if let sheet = overlay?.content as? PullRequestSheet {
                 if sheet.model != model { sheet.model = model }
             } else {
@@ -1308,6 +1377,9 @@ public final class ReviewController {
     // MARK: - Behind
 
     func send(_ action: BehindAction) {
+        // Card A945c: only a `READY` workspace (`ready`) shows "Rebase" and
+        // sends its prompt: one that moves or moved has no `git:` stream
+        // and no header (CONTRACTS-8.md 7.12), and the chat holds the prompt.
         guard let key, let selection = ready, case .rebase(let prompt) = action else { return }
         // One at a time: a second click would make a second chat, or send
         // the prompt twice, and two agents would rebase one worktree.
@@ -1340,6 +1412,8 @@ public final class ReviewController {
     /// then the browser at `localhost`. A port of this Mac needs no forward.
     public func openPort(_ port: UInt16, of key: Key? = nil) async {
         guard let key = key ?? self.key else { return }
+        // Card A945c: no forward to a workspace that moves or moved (CONTRACTS-8.md 7.12).
+        guard movedReason(key) == nil else { return }
         // Only a port that the host lists for this workspace (11.2 rule 3).
         guard listening(key).contains(where: { $0.port == UInt32(port) }) else { return }
         // A host with no token would give a dead page: no forward, and the reason.
