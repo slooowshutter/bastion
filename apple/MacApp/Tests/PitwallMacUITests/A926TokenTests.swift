@@ -414,13 +414,20 @@ private final class A935LogTap: Sendable {
     /// The message of each line of a stream in the compact style: the text
     /// after `[pitwall:<category>] `; a line that is not one (the stream's
     /// head), as it is. The notice of dropped lines throws `Dropped`.
+    /// Only a line that starts with a time ("2026-11-20 03:43:27.922 ") is an entry: the rest of a message
+    /// written on more lines comes as it is, even when it holds "[pitwall:x] " (card A945d).
     static func messages(in output: String) throws -> [String] {
         try output.split(separator: "\n").map { line in
             if line.hasPrefix(droppedBanner) { throw Dropped(line: String(line)) }
-            guard let tag = line.range(of: "[pitwall:"), let end = line[tag.upperBound...].range(of: "] ") else { return String(line) }
+            guard line.prefixMatch(of: #/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ /#) != nil, let tag = line.range(of: "[pitwall:"),
+                let end = line[tag.upperBound...].range(of: "] ")
+            else { return String(line) }
             return String(line[end.upperBound...])
         }
     }
+
+    /// What the stream wrote, as it wrote it: the token search reads it too, so it does not hang on the parse.
+    var raw: String { output.withLock { $0 } }
 }
 
 /// What one run of "Add a machine" left: every text that could hold the
@@ -480,7 +487,7 @@ private func a935AddMachine(_ name: String, tokens: any TokenStore, credentialAd
     let log = try await tap.finish()
     #expect(log.contains { $0.hasPrefix("a935 end of the run") }, "the log was read")
     #expect(!tap.readOnMain, "the log was read off the main actor")
-    held += log
+    held += log + [tap.raw]
     held.append((try? String(contentsOf: hostsFile, encoding: .utf8)) ?? "")
     let records = (try? HostRecordFile(url: hostsFile).load()) ?? []
     return A935Run(held: held, records: records, error: controller.model.error, log: log)
@@ -567,7 +574,10 @@ private func a935ExpectNoToken(in held: [String]) {
         + "2026-11-20 03:43:27.923 Df MacAppPackageTests[1:a8bab38] [pitwall:a935] a935 end of the run 7\n"
     let messages = try A935LogTap.messages(in: head + lines)
     #expect(Array(messages.suffix(2)) == ["a credential named another address than the probe", "a935 end of the run 7"])
+    // The second line of a message that holds "[pitwall:x] " comes whole.
+    let more = try A935LogTap.messages(in: head + lines + "and its next line, which names [pitwall:a935] 9d9d\n")
+    #expect(more.last == "and its next line, which names [pitwall:a935] 9d9d")
     // The same stream after it dropped lines under a flood (its words, as `log stream` prints them): it fails.
-    let dropped = head + lines + A935LogTap.droppedBanner + " (use `log show` to see what they were)\n"
+    let dropped = head + lines + "=== Messages dropped during live streaming (use `log show` to see what they were)\n"
     #expect(throws: A935LogTap.Dropped.self) { try A935LogTap.messages(in: dropped) }
 }
