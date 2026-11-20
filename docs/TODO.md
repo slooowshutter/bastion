@@ -3748,7 +3748,7 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 1. Does each agent see the other's whole chat, or only its final answer? Proposed: only the final answer and the diff, so each one stays independent and the cost stays low.
 2. Who merges the brainstorm into one list? Proposed: Chief, or the agent that did not write last.
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
-4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else.
+4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else. **Decided on 20 Nov (52.6, decision 3):** off by default everywhere, on for a project only when the score of the reviewer shows that the pair finds more.
 
 ## 34. A new workspace shows each step of its setup in a terminal, not one wait
 
@@ -5310,7 +5310,7 @@ Asked by the owner on 17 Nov, in a chat. Links: https://github.com/antithesishq/
 **Where it fits.**
 
 1. The web apps that agents build in a workspace. A workspace already runs its dev server (section 41). Pitwall could offer "Explore with Bombadil" against that address, as one more check next to the tests (section 33). A broken rule comes back with its short list of steps and the screenshot, so an agent can fix it. This is the strongest use: it finds bugs that no one wrote a test for.
-2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency, so it needs the owner's yes.
+2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency: the owner said yes on 20 Nov, for tests only (52.6, decision 4).
 
 **Open questions, each with a proposal.**
 
@@ -5438,7 +5438,7 @@ Then `check-card.sh` drops its "REVIEW" lines for `unwrap`, `expect`, `!` and `t
 | A snapshot plus the rest equals a straight replay, for random terminal bytes (today: recorded bytes only) | `pitwall-term` |
 | A migration then a read gives back what was written | `pitwall-store` |
 
-The tool is the `proptest` crate, as a dev-dependency only: a new dependency, so it needs the owner's yes. Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
+The tool is the `proptest` crate, as a dev-dependency only: a new dependency, which the owner accepted on 20 Nov (52.6, decision 4). Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
 
 **5. Formal verification with TLA+.** A TLA+ spec describes a protocol as states and steps. The model checker (TLC) tries every order of steps up to a size, and prints the shortest path to a broken invariant. The Pitwall flows where an order bug hides, by value:
 
@@ -5469,7 +5469,7 @@ Specs go in a new `formal/` folder, one file for each flow, each with a state ch
 
 1. Part A in one card of the lead: no new tool, and almost nothing to fix (3 `expect` calls).
 2. The feature map and the driver script of the Mac app (B1), then the proofs in each review (B3).
-3. `proptest` for the codec and resume (B4), after the owner's yes.
+3. `proptest` for the codec and resume (B4). The owner said yes on 20 Nov (52.6).
 4. TLA+ for resume (B5), after the owner's yes for Java.
 5. Part C: each feature into a part of PLAN.md.
 
@@ -5899,13 +5899,127 @@ The five calls asked of the owner. An unanswered call takes its default.
 
 The assistant's answer: this section, the first message completed word for word at the top of section 51, and the note in `notes/`.
 
-## 52. A notepad for each project and each chat, and a tool that searches earlier messages
+## 52. Verification: how the Claude Code team checks the work of agents, and what we take
+
+Asked by the owner on 17 Nov (notes, vf-1): a link to add here, with no other words. The decisions of 52.6 were added on 20 Nov (vf-2). Idea only, no build.
+
+**Source.** "How the Claude Code team thinks about verification", Addy Osmani, claude.dev blog, 16 Nov 2026 ([article](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/)), read on 17 Nov. It leans on two older posts, not read yet: [how code review works at Anthropic](https://claude.dev/blog/solving-code-review-at-anthropic/) and [verification loops with skills](https://claude.com/blog/building-verification-loops-in-claude-code-with-skills). The text below is in this project's words.
+
+**Why it matters here.** It is the "how" of section 5. A person who must check everything can run one or two agents. With checks that the agents run themselves, and that bring back proof, the person runs dozens, and reads the proof instead of every diff. The person's job becomes saying what "done" looks like. About 90% of the Claude Code team's code is written and reviewed by Claude (their number). Osmani is already in the table of 5.4: "verification, not generation, is the real constraint".
+
+**Next to sections 47 and 49.** Section 49 (the talk "All Code Is Slop") already holds the feature map, the driver script, proof in the review, property tests in the engine, TLA+, release fuzz, "make it a check" and the revert rate. Section 47 holds Bombadil. This section does not repeat them. It adds what the article has and they do not: how the checks are kept out of reach of the change, the checklist triggered by the diff, one tuned reviewer, the stamp and the commit gate, the score of the reviewer, and the rule for flaky tests.
+
+### 52.1 What the article says
+
+| Practice | What the team does |
+|---|---|
+| Run the change, not only its tests | The app is run end to end before a commit: the Chrome extension for the web, an iOS or Android MCP for mobile, computer use for the desktop, the service on the laptop for a backend. "You would not ship an iOS change without trying it in the simulator" |
+| A `verify` skill | In `.claude/skills/` of the repository, as near to the code as possible, as many as needed. Claude runs it before each commit. It is the smoke test, so it is made fast and reliable, and Claude is asked to stress-test it |
+| End-to-end tests first | If only one kind: these. A real user flow either works or not, and a failure says which step broke, with a trace and a screenshot. A unit test can pass while the feature is broken |
+| A feature map | Every feature from the user's side: its path, shortcut, selector and expected result. It guides the agent and grades it |
+| Property tests | State something that must always hold. A library (fast-check, Hypothesis, proptest) tries thousands of inputs to break it. Four shapes: a round trip (encode, then decode, gives the start), an invariant (a balance never below zero), idempotence (twice is the same as once), and equivalence (fast code gives what simple code gives). Their inputs do not share the agent's blind spots |
+| Differential tests | For a rewrite: the old system is the judge. Same inputs to both, every difference is a bug or a breaking change. Inputs are random or a sample of real traffic, noise like spaces is ignored, and a list holds the differences that are wanted |
+| Three rounds, then a person | Claude runs the checks and fixes what fails. After three failed rounds it stops and calls a person. The check says why it calls, so the person does not have to find it in the diff |
+| A checklist triggered by the diff | 39 items. Each has a trigger that can be read in a diff, a check, and the incidents behind it. Claude checks only the items whose trigger matches, usually 3 to 10. Example: when the format of a session changes, does an old saved session still load? |
+| One reviewer, tuned | A second, more expensive reviewer on top of the first is often worse than tuning the first. A `REVIEW.md` says what to look at. Each round starts from what the earlier rounds found |
+| A change cannot change its own check | `REVIEW.md` is read from the main branch, never from the pull request. The rules that block changes live where the change cannot reach |
+| Review only the current commit | A push during a review makes the review worthless |
+| Cheap checks first | Tests, build and lint run before the pull request. A hook can run the tests when Claude finishes, or a `/goal` can be a passing test suite |
+| A stamp on each commit | Each commit says how it was checked, "none" included, so the unchecked ones can be found |
+| A commit gate with three modes | It blocks a commit when the session ran no `/code-review` or `/verify`. Off, observe (it only logs what it would block, to see false alarms first) and enforce. After two blocks in a session, the next commit passes, so Claude never gets stuck |
+| Grade the reviewers | Changes reverted after merge, changes a maintainer refused, and a set of clean changes of the same size as a control. The formal test rebuilds each repository as it was, with a one-sentence answer key for each known bug. It counts what is found at each stage, so a bug that is found and then lost shows up. Findings are tagged Important, Nit or Pre-existing |
+| Misses become rules | Two ways. A pattern in review comments or reverts that shows up in at least two PRs and can be seen in a diff: three agents try to prove it wrong, then a person accepts it in a PR. Or: three bug finders run on the PR of a known incident; if two find the bug it is catchable, and a small diff that all miss is a gap for `REVIEW.md` |
+| Flaky tests | Claude may not skip them, add a sleep, or retry until green. A flaky test teaches an agent to run it again instead of fixing the code. If the cause is not found, the test is deleted and the reason written down |
+| Prune | Tests, checks and rule files only grow unless someone cuts them. The team cuts them on a schedule |
+
+One number: in Anthropic's tests on generating structured files, a separate grader with a rubric raised success by up to 10 points, most on the hardest tasks.
+
+One number: in Anthropic's tests on generating structured files, a separate grader with a rubric raised success by up to 10 points, most on the hardest tasks.
+
+### 52.2 This repository today, and the gaps
+
+| Practice | Here today | Gap |
+|---|---|---|
+| A change cannot change its own check | Strong. A builder runs in a sandbox where `scripts/`, `tasks/` and `AGENTS.md` are read-only. Rule 3 forbids changing a test. `check-card.sh` refuses a diff outside "You may change" | The lead is not in the sandbox: one commit of the lead can change `scripts/gate.sh` and code together |
+| Run the change | The gate runs the Rust and Swift tests, the snapshot tests of the Mac app and a screenshot in fixture mode. Part 7 has a UI test target for the iPhone. Section 49 B1 plans a feature map and a driver script on the fixture | Nothing starts the real engine and the app together and drives a flow. The owner's first try (section 18) hit an app that could not reach the 14, which no fixture can show |
+| Three rounds, then a person | Two failed rounds, then the lead writes the card (IMPLEMENTATION.md sections 3 and 14). The builder's report ends with "Not sure" | Matches |
+| A checklist triggered by the diff | The lead's review list (IMPLEMENTATION.md section 6) has 5 items, all checked every time. The traps of past incidents sit in comments of `gate.sh`, in cards and in private memories that builders cannot read. Section 49 A turns the rules that a tool can check into lint rules | No list for what needs judgment, with the trigger and the incident. 52.3, point 2 |
+| One reviewer, tuned; rounds build on each other | The lead reviews every card. A checker reads only the lead's hard parts. `start-card.sh <ID> --again <notes file>` sends the numbered notes to the same session | Matches. Section 33 went the other way: decided in 52.6 |
+| Review only the current commit | `merge-card.sh` merges what the card folder holds at merge time, files not yet committed included | Nothing ties the merge to the diff that the lead read. Low risk while the builder has stopped |
+| Cheap checks first | The card gate (`--rust`, `--swift`) for the builder, the full gate before the merge, one full gate at a time on the Mac | Matches |
+| A stamp on each commit | The card gets a `Status:` line and the review notes | Commits say nothing about how they were checked |
+| Flaky tests | Rule 3 forbids deleting a test. The spawn flake of card E3 was fixed at its cause (commit `7b4dc31f`), and the SIGINT trap of the gate too (14 Nov) | No written rule for the lead when the cause is not found |
+| Property tests | Frames make a round trip across Rust and Swift through golden files, one fixed sample each. Section 49 B4 lists the first properties | `proptest` was waiting for the owner's yes: given in 52.6 |
+| Differential tests | `proto-compat.py` checks that today's schema only adds to the frozen schema of protocol 2 (card E713, PR #60) | Matches: the old schema is the judge |
+| Grade the reviewers, misses become rules | Not measured. A miss becomes a fix and sometimes a memory, by hand. Section 49 C plans the revert rate and "make it a check" | 52.4 |
+
+### 52.3 What we take for this repository
+
+1. **A `verify` skill**, at `.claude/skills/verify/SKILL.md`. It is the skill form of 49 B1: it calls the driver script on the feature map, and adds one run against a real engine, not the fixture (add a project, open a workspace, start a chat, type in the terminal). Screenshots go to `.context/proof/`, and it says what passed and what did not. The iPhone app: the same flow in the Simulator. Builders cannot build the app bundle in their sandbox, so the lead runs it after each merge, before the push. It is made fast and run ten times before anyone trusts it.
+2. **`REVIEW.md` at the root**: the checklist triggered by the diff, for what a lint rule cannot catch (49 A takes the rest). The lead reads it from `main` (`git show origin/main:REVIEW.md`), never from the branch under review. When a check of this list can become a lint rule or a test, it moves there and leaves the list. First items, each from a real incident here:
+
+   | Trigger in the diff | Check | Incident |
+   |---|---|---|
+   | `scripts/gate.sh`, or anything that starts the gate | SIGINT is back at its default before the tests run | 14 Nov: a gate started with `&` failed `e03_pty` and `e06_session` all night |
+   | `PITWALL_BUILD` | Which of its two meanings: the build folder of the card scripts, or the build string of the engine | A path of this Mac could reach every engine, and its `hello` (comment in `gate.sh`) |
+   | `proto/`, or a frame type | It only adds to protocol 2, and `proto-compat.py` passes | Protocol 2 frozen as v2 (card E713, PR #60) |
+   | `scripts/builder.sb` or `scripts/sandboxed.sh` | Home folder reads stay an allow list, not only a deny list | Review of 13 Nov, finding 9: a list of what to refuse is never complete |
+   | A Swift package that uses SwiftTerm | `DEVELOPER_DIR` points to the release Xcode | SwiftTerm does not build with the Xcode beta |
+
+3. **A stamp on each commit of the lead**, as a git trailer: `Verified: full gate | card gate | verify skill | none`. `git log --grep='Verified: none'` lists what nobody checked.
+4. **Two lines in IMPLEMENTATION.md section 6.** A change to the gate, or to a test that the gate runs, is a commit of its own, like a change of contract. And flaky tests: fix the cause; if it is not found, the lead (never a builder) deletes the test and writes the reason in the commit. Never a sleep, never a retry.
+5. **The review names the commit that it read**, and `merge-card.sh` refuses a card whose branch or folder changed since.
+
+### 52.4 What we take for Pitwall, the product
+
+The same loop, for every project of the owner. Proof above the diff, the revert rate and "make it a check" are in 49 C. This adds:
+
+| Feature | What it does | Builds on |
+|---|---|---|
+| A verify skill for each project | "Set up this project" proposes one: how to start the app, how to drive it (browser, Simulator, `agent-desktop`), and what proves it works. It lives in the repository, near the code. Before "done", the agent runs it, and its proof is what 49 C shows above the diff | 28.6, 27, 41, 49 C |
+| A commit gate, with three modes | For each project: off, observe or enforce. It blocks a commit when the session ran no review and no verify. It starts in observe, so the owner sees the false alarms before they cost anything. After two blocks in a session the next commit passes, with a note | 7 |
+| A stamp on each commit | The `Verified:` trailer of 52.3, shown in the PR feed and on the workspace card, with a filter "not verified" | 8, 44 |
+| Three rounds, then "Needs you" | An agent fixes a failing check up to three times, then stops. The item in "Needs you" names the check and says why it fails | 30, 33 |
+| Misses become rules, by themselves | "Make it a check" (49 C) waits for the owner to press it. This one does not: a weekly habit of Chief reads the owner's review comments and the reverts of each project. A pattern seen in at least two PRs, and visible in a diff, becomes a proposal. Three agents try to prove it wrong. The owner accepts it from "Needs you", and it lands as a check, or in the project's `REVIEW.md`, by a PR | 15, 30, 45.2, 49 C |
+| A score for the reviewer | Next to the revert rate of 49 C: the changes that the owner sent back, and clean changes as a control, to catch a reviewer that flags too much | 5.3 (factory numbers), 37, 49 C |
+| Checks out of reach of the change | The review rules and the hidden scenarios are read from the main branch, never from the branch under review | 5.3 (hidden scenarios) |
+| A stale review | A review belongs to one commit. A push after it marks the review stale in the PR feed | 8 |
+
+### 52.5 Left out, and why
+
+- The team's 39 items themselves: they are about Claude Code (old sessions that must still load), not this project. We take the shape.
+- A full test of the reviewer like Anthropic's, with each repository rebuilt as it was and an answer key for each bug: too big for one person. The score of 52.4 is the small version.
+- A hook that runs the full gate at the end of every turn: it takes about 3 minutes and only one runs at a time on this Mac. The card gate, which the builder runs before its report, already does this job.
+
+### 52.6 Decisions of the owner, 20 Nov
+
+Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked to add them here (vf-2).
+
+| # | Decision | What changes |
+|---|---|---|
+| 1 | The first step in this repository is the `verify` skill and `REVIEW.md` of 52.3 | 52.7 |
+| 2 | The same loop goes into Pitwall for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
+| 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
+| 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
+
+### 52.7 First step, before any code
+
+1. Write the `verify` skill of 52.3 and run it once on today's `main`: the Mac app with a real engine, one flow, the screenshots. Count what it finds that the gate did not.
+2. Start `REVIEW.md` with the five items of 52.3.
+
+### 52.8 Open questions, each with a proposal
+
+1. Does the commit gate of 52.4 apply to commits that the owner makes by hand? Proposed: no, only to agent sessions.
+2. A project with no verify skill: who writes it? Proposed: the agent proposes it at "Set up this project", the owner accepts it.
+3. Read the two linked posts before 52.4 goes into PLAN.md? Proposed: yes.
+
+## 53. A notepad for each project and each chat, and a tool that searches earlier messages
 
 Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzaville.md`, in the owner's words:
 
 > Add inside also the to-do that we should have, we should explore the option to have like a scratchpad or like a notepad about the every single project and maybe conversation. And maybe like a tool to grep previous messages from the previous turns
 
-"Explore the option": idea only, no build. Two parts: notepads (52.1) and a search of earlier messages for agents (52.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
+"Explore the option": idea only, no build. Two parts: notepads (53.1) and a search of earlier messages for agents (53.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
 
 **The problem.** Two gaps.
 
@@ -5926,12 +6040,12 @@ Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzavil
 | Every chat in Pitwall's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
 | The command bar (31.2) and find in chat (cmd-F) | Chats by name, words in one chat, for the owner | Not the words inside other chats. Not for agents |
 
-### 52.1 The notepads
+### 53.1 The notepads
 
 | Notepad | What it is for | Where it lives | Who reads it |
 |---|---|---|---|
 | **Project** | What every chat of the project should know: the owner's notes, and facts that agents found and that outlive a chat | `state/projects/<projectID>/notes.md` on the host. In each worktree, `.context/notes/project.md` links to it, so every workspace of the project shares one file | Every new chat of the project, at start: the first 200 lines. The rest when an agent opens the file |
-| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (52.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
+| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (53.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
 
 **The page has two parts.** "From the owner" on top: only the owner writes there, from the app or the phone. "From agents" below: each line dated, with the workspace that wrote it. The owner can change or delete any line. The start instruction (ARCHITECTURE.md 22.3) tells agents to add under "From agents" and never to change the owner's part. The engine keeps every version of the file, so a bad edit is undone in one click.
 
@@ -5961,7 +6075,7 @@ Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzavil
 
 **Kept short.** Past 200 lines, the tab shows the count in orange, and Chief proposes a cleanup as a "Needs you" item (section 30): lines that are done, repeated, or belong in the memory of section 32 (a rule for every project) or in `AGENTS.md`.
 
-### 52.2 The search of earlier messages, for agents
+### 53.2 The search of earlier messages, for agents
 
 Two tools of the engine, through the tool hub (section 1), so Claude Code on every account, Codex and OpenCode all get them:
 
@@ -5985,13 +6099,13 @@ How it shows in the chat, as one tool call (section 25):
 
 - **After a compaction.** The engine adds one line to the summary: the turns before it can be searched with `search_messages`. For Claude Code, a `SessionStart` hook with the source `compact` can add it. To check in the contract suite, and the same for Codex.
 - **Before asking the owner.** The start instruction says: search first when the owner may already have said it. The same rule as Chief and the memory (32.3).
-- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (52.3).
+- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (53.3).
 
 **For the owner too.** cmd-F in a chat finds words in the turns before a compaction, which Claude Code's own view hides. The command bar (31.2) shows a "Messages" group under the chats, from the same index.
 
 **How it searches.** Words: a full-text index in the engine's SQLite (FTS5, built into SQLite, no new dependency). It is contentless: SQLite keeps only the index, and the text stays in the journal, so the rule of "no second copy of the content" (ARCHITECTURE.md 4.5) holds. A regex: the engine scans the journal of the scope with `grep-searcher` (ARCHITECTURE.md section 9), then decodes the lines that match. That is slower, and fine for one chat or one workspace. No model, so no tokens, except the results the agent reads.
 
-### 52.3 What the best do, and what we take
+### 53.3 What the best do, and what we take
 
 Checked on 16 Nov, from search results. Read each page again before the build.
 
@@ -6015,14 +6129,14 @@ Sources:
 - [Cursor docs: @Past Chats](https://docs.cursor.com/context/@-symbols/@-past-chats), and [Cursor forum: What happened to Past Chats?](https://forum.cursor.com/t/what-happened-to-past-chats/143666)
 - [Claude Code issue 27242: no way to read the context before a compaction](https://claudeissues.com/issue/27242-bug-no-working-mechanism-to-review-previous-context-after-compaction-plan-mode-c)
 
-### 52.4 How it would be built
+### 53.4 How it would be built
 
 - **Notepads.** The engine makes `state/projects/<projectID>/notes.md` with the project, and the link `.context/notes/project.md` with each workspace (ARCHITECTURE.md 22.3). It keeps a version at each change, and adds the first 200 lines and the path of the chat notepad to the start instruction. The app: the Notes tab and "Add to notes". The phone: the same page.
 - **Search.** One contentless FTS5 table, filled by the decoder as it makes the events of the common history. Two tools in the hub. One line after each compaction.
 - **Order.** The notepads need only the engine and the app, so they can come at any time. The search needs the common history of section 20: Claude chats first, from the journal of part 3, then Codex and OpenCode with their decoders (part 5).
 - **What works today, with no code.** An agent can already `rg` its own files in `~/.claude/projects`. The first test below uses that.
 
-### 52.5 Left out, and why
+### 53.5 Left out, and why
 
 - **Search by meaning** (embeddings): words and a regex first, as for the memory (32.2). The agent can try other words, and the details it looks for (an error, a path, a name) are exact strings. Add an index by meaning only if words are not enough.
 - **A summary of an old chat as context**, as Cursor's `@Past Chats` did: the brief (5.2) and the card (44) already give it. The tool gives the words.
@@ -6030,12 +6144,12 @@ Sources:
 - **A third notepad for each workspace:** the chat notepads of a workspace sit in the same `.context/notes/` folder, and the card (44) is the workspace's page. Open question 2.
 - **A rich editor:** Markdown with a preview, as in Conductor.
 
-### 52.6 First test, before any code
+### 53.6 First test, before any code
 
 1. **Notepads.** In 2 FitFight workspaces, `.context/notes/project.md` links to one file. The start text of each chat tells the agent to read it and add to it. One week. Pass: the owner finds at least 3 lines that would otherwise have been said again, and no agent changed a line of the owner's part.
 2. **Search.** A skill that runs `rg` on the `.jsonl` files of one project in `~/.claude/projects` and prints the text of the matching messages. In a long chat, after a compaction, ask the agent for an exact detail from before it. Pass: the agent finds it with at most 2 searches and does not ask the owner. Measure the size of an FTS5 index over the 10 GB of `~/.claude/projects` (section 20.1).
 
-### 52.7 Open questions, each with a proposal
+### 53.7 Open questions, each with a proposal
 
 1. **"Every single project":** the repository with all its workspaces? Proposed: yes, one notepad for each project, shared by its workspaces.
 2. **"Maybe conversation":** a notepad for each chat, or for each workspace? Proposed: each chat, as the owner said. The chats of one workspace share the folder, so they can read each other's notes.
@@ -6045,18 +6159,18 @@ Sources:
 6. **One section with 45, or two?** Proposed: two. Section 45 is the record of the owner's words and is never rewritten. The notepad is a page that changes every day. One Notes tab shows both.
 7. **Which part of PLAN.md?** Proposed: the notepads with the card (44). The search with section 20, since it reads the common history.
 
-### 52.8 Every point of note 83, and where it is
+### 53.8 Every point of note 83, and where it is
 
 | The owner asked | Where |
 |---|---|
-| Explore the option | Idea only, no build. 52.6, the first test |
-| A scratchpad or a notepad | 52.1 |
-| About every single project | 52.1, the project notepad. Open question 1 |
-| And maybe conversation | 52.1, the chat notepad. Open question 2 |
-| A tool to grep previous messages | 52.2, `search_messages` with words or a regex |
-| From the previous turns | 52.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
+| Explore the option | Idea only, no build. 53.6, the first test |
+| A scratchpad or a notepad | 53.1 |
+| About every single project | 53.1, the project notepad. Open question 1 |
+| And maybe conversation | 53.1, the chat notepad. Open question 2 |
+| A tool to grep previous messages | 53.2, `search_messages` with words or a regex |
+| From the previous turns | 53.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
 
-## 53. Still to do for this list
+## 54. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
