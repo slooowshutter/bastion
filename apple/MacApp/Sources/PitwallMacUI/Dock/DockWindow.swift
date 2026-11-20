@@ -371,6 +371,9 @@ public final class DockWindowController: NSWindowController {
     /// Card A923. The tab Search of this window. The window keeps it, and
     /// gives it the colors of each new theme.
     public internal(set) var search: SearchController?
+    /// Card A955. The Dashboard's tab of this window, `nil` until its owner
+    /// attaches one (`attachDashboard`). It follows the theme by itself.
+    private(set) var dashboard: DashboardController?
     /// Card A932. What the status bar along the bottom shows. `nil` (the
     /// app until its model feeds one): no bar, and the dock to the bottom.
     var statusBar: (any StatusBarSource)? {
@@ -428,6 +431,35 @@ public final class DockWindowController: NSWindowController {
         dock.reset()
     }
 
+    /// Card A955. Gives this window the Dashboard's tab, read from its work
+    /// and its chats: the "+" of each group, the command bar and the menu
+    /// "Dashboard" then open it. Once; again changes nothing.
+    public func attachDashboard() {
+        guard dashboard == nil else { return }
+        attach(DashboardController(style: style))
+    }
+
+    func attach(_ dashboard: DashboardController) {
+        guard self.dashboard == nil else { return }
+        self.dashboard = dashboard
+        dashboard.join(self)
+    }
+
+    /// Card A955. The Dashboard's tab comes forward on `page` (the page it
+    /// keeps when `nil`), opened in the chats' group when it was closed, as
+    /// the web's `openDashboardTab`. `alone`: its group fills the window (a
+    /// picture of the tab, as `--dashboard` takes it). An open command bar
+    /// closes first; nothing while a sheet covers the window.
+    public func openDashboard(page: DashboardPageID? = nil, alone: Bool = false) {
+        guard let dashboard, !root.hasSheet else { return }
+        if palette.isOpen { palette.close() }
+        dashboard.open(page: page)
+        if alone, dock.model.maximized == nil, let group = dock.model.group(holding: DashboardController.panelID)?.id {
+            dock.change { $0.maximize(group) }
+        }
+        root.layoutSubtreeIfNeeded()
+    }
+
     /// Card A922. Opens the command bar with `text` in its field: "" finds a
     /// file, ">" lists the commands (⌘P and ⇧⌘P, "Go to File…" and
     /// "Command Bar…"). `animated` false draws it in place at once.
@@ -458,7 +490,11 @@ public final class DockWindowController: NSWindowController {
     /// is there, and saves each change into it from now on. A save that fails
     /// is logged with its cause.
     public func keepLayout(in store: DockStore) {
-        if let saved = store.load(workspace: workspaceID) { dock.use(saved) }
+        if let saved = store.load(workspace: workspaceID) {
+            // Card A955: a layout that holds the Dashboard's tab shows it.
+            dashboard?.keep(for: saved)
+            dock.use(saved)
+        }
         let workspace = workspaceID
         dock.onChange = { layout in
             do {

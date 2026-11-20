@@ -318,6 +318,16 @@ extension PaletteController {
                 })
         }
         list.append(PaletteCommand(id: "view.reset", title: "View: Reset the layout") { [weak owner] in owner?.resetLayout() })
+        // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
+        if owner.dashboard != nil {
+            list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
+            for page in DashboardPage.all {
+                list.append(
+                    PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
+                        owner?.openDashboard(page: page.id)
+                    })
+            }
+        }
         if let usage = actions.usage, usage.isOn() {
             list.append(PaletteCommand(id: "usage.open", title: "Usage: Show the usage", keys: ["⇧", "⌘", "U"], run: usage.run))
         }

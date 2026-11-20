@@ -52,6 +52,9 @@ public final class DockView: NSView {
     /// Card A913. What the "+" of a tab bar offers besides the closed tabs:
     /// a new chat and a new terminal. `nil` shows both off.
     var plusSource: DockPlusSource?
+    /// Card A955. Opens the Dashboard's tab in the group with this id (its "+"), or brings the one tab forward.
+    /// `nil`: the window has no Dashboard, and the "+" no item for it.
+    var openDashboard: (@MainActor (String?) -> Void)?
     /// Card A913. How long a group chosen by "+" waits for its tab.
     static let expectedTabWait: TimeInterval = 5
     /// The clock of that wait, for tests.

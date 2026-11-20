@@ -1,0 +1,175 @@
+import AppKit
+import Combine
+import PitwallKit
+import SwiftUI
+
+// Card A955. What the Dashboard tab shows now: the page in front (kept in the
+// app's defaults, in memory anywhere else: `SettingsDefaults`), the app's state
+// as `DashboardState`, the theme in front, and Mission Control's filter and
+// open lead. The views read it; a click calls one of its actions.
+
+/// Mission Control's one filter (the web's `MissionFilter`): it narrows the curve, the agents and "Needs you".
+enum DashboardFilter: String, CaseIterable, Sendable {
+    case all, running, needsYou, failed
+
+    var label: String {
+        switch self {
+        case .all: "All"
+        case .running: "Running"
+        case .needsYou: "Needs you"
+        case .failed: "Failed"
+        }
+    }
+
+    /// The web's `matches`: "Needs you" holds the agents that wait and those that failed.
+    func matches(_ status: DashboardAgent.Status) -> Bool {
+        switch self {
+        case .all: true
+        case .running: status == .running
+        case .needsYou: status.needsOwner
+        case .failed: status == .failed
+        }
+    }
+}
+
+/// One mark of "Since you looked": a chat that finished, waits for the owner or failed, at the time it changed.
+struct DashboardEvent: Equatable, Identifiable {
+    enum Kind: Equatable { case done, needs, failed }
+
+    let id: String
+    let kind: Kind
+    let atMs: UInt64
+}
+
+@MainActor
+final class DashboardModel: ObservableObject {
+    /// Where the page in front is kept.
+    static let pageKey = "pitwall.dashboard.page"
+
+    let style: StyleModel
+    private let defaults: UserDefaults
+    @Published private(set) var look: DashboardLook
+    @Published var page: DashboardPageID {
+        didSet { if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) } }
+    }
+    @Published private(set) var state = DashboardState()
+    @Published private(set) var now = Date()
+    @Published var filter = DashboardFilter.all
+    /// The lead whose sub-agents show at its right; `nil`: the first that has some (the web's choice).
+    @Published var chosenLead: String?
+
+    /// Reads the app again (the window's controllers, or a test's hosts).
+    var read: @MainActor () -> DashboardState = { DashboardState() }
+    /// The clock: a picture and a test pin it.
+    var clock: @MainActor () -> Date = { Date() }
+    var timeZone = TimeZone.current
+    var locale = Locale(identifier: "en_US")
+    /// Shows a chat in its workspace, as a click on it in the workspaces list does.
+    var openChat: @MainActor (DashboardAgent) -> Void = { _ in }
+    /// Opens the usage of the app (`PaletteActions.usage`); `nil` where the app has none.
+    var openUsage: (@MainActor () -> Void)?
+
+    init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
+        self.style = style
+        self.defaults = defaults
+        look = DashboardLook(style.tokens)
+        page = defaults.string(forKey: Self.pageKey).flatMap(DashboardPageID.init(rawValue:)) ?? .overview
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+    }
+
+    @objc private func styleChanged(_ note: Notification) {
+        look = DashboardLook(style.tokens)
+    }
+
+    /// Reads the app and the clock again; the views draw only what changed.
+    func refresh() {
+        let next = read()
+        if next != state { state = next }
+        let time = clock()
+        // The clock of the page moves by the minute: a draw a second would be for nothing.
+        if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }
+    }
+
+    var nowMs: UInt64 { UInt64(max(0, now.timeIntervalSince1970 * 1000)) }
+
+    // MARK: Mission Control
+
+    /// The count of each filter, over every agent.
+    func count(_ filter: DashboardFilter) -> Int {
+        state.all.filter { filter.matches($0.status) }.count
+    }
+
+    /// The leads the filter keeps: those that match, or that have a sub-agent that does.
+    var shownLeads: [DashboardAgent] {
+        state.leads.filter { filter.matches($0.status) || $0.children.contains { filter.matches($0.status) } }
+    }
+
+    /// The lead whose sub-agents show: the chosen one while the filter keeps it, else the first with
+    /// sub-agents, else the first.
+    var openLead: DashboardAgent? {
+        let leads = shownLeads
+        if let chosenLead, let lead = leads.first(where: { $0.id == chosenLead }) { return lead }
+        return leads.first { !$0.children.isEmpty } ?? leads.first
+    }
+
+    func subAgents(of lead: DashboardAgent) -> [DashboardAgent] {
+        lead.children.filter { filter.matches($0.status) }
+    }
+
+    /// "Needs you": the agents that wait and those that failed, in the order of the agents.
+    var inbox: [DashboardAgent] {
+        state.needsYou.filter { filter.matches($0.status) }
+    }
+
+    /// The window of the curve and the lanes: the last three hours.
+    var spanStartMs: UInt64 {
+        let span = UInt64(DashboardMetrics.laneSpan * 1000)
+        return nowMs > span ? nowMs - span : 0
+    }
+
+    /// What happened that the owner has not seen yet: each agent that finished, waits or failed, at the time it
+    /// changed, when that time is known and in the last three hours.
+    var events: [DashboardEvent] {
+        state.all.compactMap { agent in
+            guard filter.matches(agent.status), let at = agent.changedMs, at >= spanStartMs, at <= nowMs + 60_000 else { return nil }
+            switch agent.status {
+            case .done: return DashboardEvent(id: agent.id, kind: .done, atMs: at)
+            case .needsYou: return DashboardEvent(id: agent.id, kind: .needs, atMs: at)
+            case .failed: return DashboardEvent(id: agent.id, kind: .failed, atMs: at)
+            case .running, .idle: return nil
+            }
+        }
+    }
+
+    // MARK: Words of time
+
+    /// "Thursday 12 November, 2:23 PM": the title of Mission Control.
+    var title: String {
+        let day = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: timeZone).weekday(.wide).day().month(.wide)
+        return "\(now.formatted(day)), \(clock(of: now))"
+    }
+
+    /// "2:23 PM".
+    func clock(of date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, timeZone: timeZone).hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits))
+    }
+
+    /// The web's `span`: "45s", "27m 08s", "2h 05m".
+    static func span(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        if s < 60 { return "\(s)s" }
+        let m = s / 60
+        if m < 60 { return "\(m)m \(String(format: "%02d", s % 60))s" }
+        return "\(m / 60)h \(String(format: "%02d", m % 60))m"
+    }
+
+    /// How long ago a chat changed: "2m ago", "3h 10m ago"; a day and more: "2 days ago".
+    func ago(_ ms: UInt64) -> String {
+        let minutes = max(0, Int((Double(nowMs) - Double(ms)) / 60_000))
+        if minutes < 1 { return "Just now" }
+        if minutes < 60 { return "\(minutes)m ago" }
+        if minutes < 1440 { return minutes % 60 == 0 ? "\(minutes / 60)h ago" : "\(minutes / 60)h \(minutes % 60)m ago" }
+        let days = minutes / 1440
+        return days == 1 ? "Yesterday" : "\(days) days ago"
+    }
+}

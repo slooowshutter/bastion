@@ -1,0 +1,844 @@
+import PitwallKit
+import SwiftUI
+
+// Card A955. Overview (testing-ui/app/dashboard/pages/overview.tsx): what is
+// happening across everything, right now, from the app's own data. On top,
+// Mission Control (mission-control-clean.tsx): the day and the time, one filter,
+// "Since you looked", every lead agent as a card joined to its sub-agents, and
+// what needs an answer (a click opens that chat). Under it, the lanes of the
+// last three hours (agent-lanes-clean.tsx) with what the app knows of time:
+// when each chat last changed, not when each turn ran, and the page says so.
+// The day's spend is left out, named: the app keeps no cost of a turn.
+
+extension DashboardPage {
+    static let overview = DashboardPage(id: .overview, title: "Overview") { model in AnyView(DashboardOverviewPage(model: model)) }
+}
+
+/// The ids that the tests and the pictures find the blocks by (the web's `data-demo`).
+enum DashboardOverviewID {
+    static let mission = "overview-mission"
+    static let timeline = "overview-timeline"
+    static let spend = "overview-spend"
+}
+
+struct DashboardOverviewPage: View {
+    @ObservedObject var model: DashboardModel
+
+    /// Why "Spend by workspace" shows no number.
+    static let spendLeftOut = "Pitwall does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
+    /// What the lanes say of the time they know.
+    static let lanesNote = "Pitwall knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
+
+    var body: some View {
+        GeometryReader { proxy in
+            let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
+                    MissionTop(model: model)
+                    SinceYouLooked(model: model)
+                    if inner >= DashboardMetrics.rowFrom {
+                        HStack(alignment: .top, spacing: DashboardMetrics.gap) {
+                            Fleet(model: model, width: inner - DashboardMetrics.inboxWidth - DashboardMetrics.gap)
+                            Inbox(model: model).frame(width: DashboardMetrics.inboxWidth)
+                        }
+                    } else {
+                        Fleet(model: model, width: inner)
+                        Inbox(model: model)
+                    }
+                    if proxy.size.width >= DashboardMetrics.lanesFrom {
+                        HStack(alignment: .top, spacing: DashboardMetrics.gap) {
+                            Timeline(model: model, width: inner - DashboardMetrics.spendWidth - DashboardMetrics.gap)
+                            Spend(model: model).frame(width: DashboardMetrics.spendWidth)
+                        }
+                    } else {
+                        Timeline(model: model, width: inner)
+                        Spend(model: model)
+                    }
+                }
+                .frame(width: max(0, inner), alignment: .leading)
+                .padding(.top, DashboardMetrics.pageTop)
+                .padding(.bottom, DashboardMetrics.pageBottom)
+                .dashboardColumn()
+            }
+            .scrollIndicators(.automatic)
+        }
+        .accessibilityIdentifier("dashboard.page.overview")
+    }
+}
+
+// MARK: - The top: the day, and the filter
+
+private struct MissionTop: View {
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        let look = model.look
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                title(look)
+                Spacer(minLength: 0)
+                filters(look)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                title(look)
+                ScrollView(.horizontal, showsIndicators: false) { filters(look) }
+            }
+        }
+        .frame(minHeight: 32)
+        .accessibilityIdentifier(DashboardOverviewID.mission)
+    }
+
+    private func title(_ look: DashboardLook) -> some View {
+        Text(model.title)
+            .font(look.ui(DashboardMetrics.titleFont, .medium))
+            .foregroundStyle(look.strong)
+            .fixedSize()
+    }
+
+    private func filters(_ look: DashboardLook) -> some View {
+            HStack(spacing: 2) {
+                ForEach(DashboardFilter.allCases, id: \.self) { filter in
+                    let on = model.filter == filter
+                    Button {
+                        model.filter = filter
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(filter.label).foregroundStyle(on ? look.strong : look.body)
+                            Text("\(model.count(filter))").monospacedDigit().foregroundStyle(look.muted)
+                        }
+                        .font(look.ui(DashboardMetrics.bodyFont))
+                        .padding(.horizontal, 10)
+                        .frame(height: DashboardMetrics.filterHeight)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: DashboardMetrics.filterItemRadius, style: .continuous).fill(look.card)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: DashboardMetrics.filterItemRadius, style: .continuous).strokeBorder(look.hairlineStrong, lineWidth: 0.5)
+                                    )
+                                    .shadow(color: look.shade(0.5), radius: 2, y: 2)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: DashboardMetrics.filterRadius, style: .continuous).fill(look.wash))
+            .fixedSize()
+    }
+}
+
+// MARK: - Since you looked
+
+private struct SinceYouLooked: View {
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        let look = model.look
+        let shown = model.state.all.filter { model.filter.matches($0.status) }
+        let done = shown.filter { $0.status == .done }.count
+        let needs = shown.filter { $0.status == .needsYou }.count
+        let failed = shown.filter { $0.status == .failed }.count
+        VStack(alignment: .leading, spacing: 0) {
+            let heading = VStack(alignment: .leading, spacing: 2) {
+                Text("Since you looked").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong).fixedSize()
+                Text("What finished, waits for you or failed").font(look.ui(14)).foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let counts = HStack(spacing: 16) {
+                summary(.check, done, "done", look)
+                summary(.person, needs, needs == 1 ? "needs you" : "need you", look)
+                summary(.alert, failed, "failed", look)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 16) {
+                    heading.fixedSize()
+                    Spacer(minLength: 0)
+                    counts.padding(.top, 1)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    heading
+                    DashboardFlow(spacing: 16) {
+                        summary(.check, done, "done", look)
+                        summary(.person, needs, needs == 1 ? "needs you" : "need you", look)
+                        summary(.alert, failed, "failed", look)
+                    }
+                }
+            }
+            Curve(model: model)
+                .frame(height: DashboardMetrics.sincePlot)
+                .padding(.top, 16)
+            HStack {
+                Text(model.clock(of: Date(timeIntervalSince1970: Double(model.spanStartMs) / 1000)))
+                Spacer()
+                Text(model.clock(of: model.now))
+            }
+            .font(look.ui(12))
+            .monospacedDigit()
+            .foregroundStyle(look.faint)
+            .padding(.top, 4)
+        }
+        .padding(.top, 16)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
+        .dashboardCard(look)
+    }
+
+    private func summary(_ icon: DashboardIcon, _ count: Int, _ word: String, _ look: DashboardLook) -> some View {
+        HStack(spacing: 6) {
+            DashboardGlyph(icon: icon, size: 14, color: look.muted)
+            Text("\(count)").font(look.ui(14, .medium)).monospacedDigit().foregroundStyle(look.strong)
+            Text(word).font(look.ui(14)).foregroundStyle(look.muted)
+        }
+        .fixedSize()
+    }
+}
+
+/// The web's curve of "Since you looked": a soft sum of each event (a bell around its time), with a dot at
+/// each, over the last three hours.
+private struct Curve: View {
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        let look = model.look
+        let events = model.events
+        let start = Double(model.spanStartMs)
+        let total = max(60_000, Double(model.nowMs) - start)
+        Canvas { context, size in
+            let width = size.width
+            let height = size.height
+            // The grid: five lines.
+            for step in 0...4 {
+                let y = (Double(step) / 4) * (height - 0.5) + 0.25
+                context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: width, y: y)) }, with: .color(look.wash), lineWidth: 1)
+            }
+            let sigma = total * 0.028
+            func level(_ t: Double) -> Double {
+                events.reduce(0) { sum, event in
+                    let d = t - Double(event.atMs)
+                    return sum + exp(-(d * d) / (2 * sigma * sigma))
+                }
+            }
+            let samples = 160
+            let values = (0...samples).map { level(start + total * Double($0) / Double(samples)) }
+            let peak = max(1.6, values.max() ?? 0)
+            func y(_ value: Double) -> Double { height - 4 - (value / peak) * (height - 16) }
+            let points = values.enumerated().map { CGPoint(x: width * Double($0.offset) / Double(samples), y: y($0.element)) }
+            // A smooth line through the samples (Catmull-Rom as cubic curves), as the web draws it.
+            var line = Path()
+            line.move(to: points[0])
+            for index in 0..<(points.count - 1) {
+                let p0 = points[max(0, index - 1)]
+                let p1 = points[index]
+                let p2 = points[index + 1]
+                let p3 = points[min(points.count - 1, index + 2)]
+                line.addCurve(
+                    to: p2, control1: CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6),
+                    control2: CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6))
+            }
+            var area = line
+            area.addLine(to: CGPoint(x: width, y: height))
+            area.addLine(to: CGPoint(x: 0, y: height))
+            area.closeSubpath()
+            context.fill(area, with: .linearGradient(Gradient(colors: [look.wash, look.wash.opacity(0)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
+            context.stroke(line, with: .color(look.soft), lineWidth: 1.5)
+            for event in events {
+                let x = (Double(event.atMs) - start) / total * width
+                let center = CGPoint(x: x, y: y(level(Double(event.atMs))))
+                let ring = Path(ellipseIn: CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10))
+                context.fill(ring, with: .color(look.card))
+                let dot = Path(ellipseIn: CGRect(x: center.x - 3.5, y: center.y - 3.5, width: 7, height: 7))
+                let color: Color =
+                    switch event.kind {
+                    case .done: DashboardLook.mix(look.tokens.text, 0.93, look.tokens.soft)
+                    case .needs: look.amber
+                    case .failed: look.red
+                    }
+                context.fill(dot, with: .color(color))
+            }
+        }
+        .accessibilityLabel("\(events.count) changes in the last three hours")
+    }
+}
+
+// MARK: - The agents
+
+/// Where each card of the tree is, for the lines from the open lead to its sub-agents.
+private struct CardFrames: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+private struct Fleet: View {
+    @ObservedObject var model: DashboardModel
+    /// The width of the block: narrower than `treeFrom`, sub-agents go under their lead.
+    let width: CGFloat
+
+    var body: some View {
+        let look = model.look
+        let leads = model.shownLeads
+        let open = model.openLead
+        let everyone = model.state.all
+        let subs = leads.flatMap { model.subAgents(of: $0) }.count
+        let side = width >= DashboardMetrics.treeFrom
+        VStack(alignment: .leading, spacing: 0) {
+            let counts = [
+                "\(leads.count) \(leads.count == 1 ? "agent" : "agents") / \(subs) \(subs == 1 ? "sub-agent" : "sub-agents")",
+                "\(everyone.filter { $0.status == .running }.count) running", "\(everyone.filter { $0.status == .needsYou }.count) needs you",
+            ]
+            let head = HStack(spacing: 10) {
+                DashboardGlyph(icon: .sparkle, size: 14, color: look.accent)
+                Text("Agents").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong).fixedSize()
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    head
+                    Spacer(minLength: 8)
+                    HStack(spacing: 12) { ForEach(counts, id: \.self) { Text($0).fixedSize() } }
+                        .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                }
+                .frame(minHeight: DashboardMetrics.blockHead)
+                VStack(alignment: .leading, spacing: 4) {
+                    head
+                    DashboardFlow(spacing: 12) { ForEach(counts, id: \.self) { Text($0).fixedSize() } }
+                        .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                }
+                .padding(.vertical, 10)
+            }
+            .padding(.horizontal, 16)
+            .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 0.5) }
+
+            if leads.isEmpty {
+                Text(model.state.leads.isEmpty ? "No agent yet. A chat you start shows here." : "No agent in this view")
+                    .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                    .frame(maxWidth: .infinity, minHeight: 96)
+            } else if side, !leads.contains(where: { !model.subAgents(of: $0).isEmpty }) {
+                // No lead here started a sub-agent: the leads fill both columns, none of them dimmed.
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top), GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
+                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, isOpen: true) }
+                }
+                .padding(16)
+            } else if side {
+                HStack(alignment: .top, spacing: DashboardMetrics.treeGap) {
+                    VStack(spacing: 8) {
+                        ForEach(leads) { lead in
+                            LeadCard(model: model, agent: lead, isOpen: lead.id == open?.id)
+                                .anchorPreference(key: CardFrames.self, value: .bounds) { ["lead:\(lead.id)": $0] }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .layoutPriority(311)
+                    VStack(spacing: 8) {
+                        let kids = open.map { model.subAgents(of: $0) } ?? []
+                        if kids.isEmpty {
+                            Text((open?.children.isEmpty ?? true) ? "No sub-agents yet" : "No sub-agents in this view")
+                                .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                                .frame(maxWidth: .infinity).padding(.vertical, 24)
+                        } else {
+                            ForEach(kids) { kid in
+                                SubCard(model: model, agent: kid)
+                                    .anchorPreference(key: CardFrames.self, value: .bounds) { ["sub:\(kid.id)": $0] }
+                            }
+                        }
+                    }
+                    .frame(width: max(0, (width - 32 - DashboardMetrics.treeGap) * 272 / 583))
+                }
+                .padding(16)
+                .overlayPreferenceValue(CardFrames.self) { frames in
+                    GeometryReader { proxy in
+                        if let open, let from = frames["lead:\(open.id)"] {
+                            let lead = proxy[from]
+                            let kids = model.subAgents(of: open).compactMap { frames["sub:\($0.id)"].map { proxy[$0] } }
+                            if !kids.isEmpty { Links(from: lead, to: kids, look: look) }
+                        }
+                    }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(leads) { lead in
+                        LeadCard(model: model, agent: lead, isOpen: lead.id == open?.id)
+                        let kids = model.subAgents(of: lead)
+                        if lead.id == open?.id, !kids.isEmpty {
+                            VStack(spacing: 8) {
+                                ForEach(kids) { SubCard(model: model, agent: $0) }
+                            }
+                            .padding(.leading, 20)
+                            .overlay(alignment: .leading) { Rectangle().fill(look.accent).frame(width: 1.5) }
+                            .padding(.leading, 18)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .dashboardCard(look)
+    }
+}
+
+/// The line from the open lead's right edge to each of its sub-agents, with a node where it starts.
+private struct Links: View {
+    let from: CGRect
+    let to: [CGRect]
+    let look: DashboardLook
+
+    var body: some View {
+        let x0 = from.maxX
+        let y0 = from.midY
+        ZStack(alignment: .topLeading) {
+            Path { path in
+                for target in to {
+                    let x1 = target.minX
+                    let y1 = target.minY + 26
+                    let mid = x0 + (x1 - x0) * 0.5
+                    let dy = y1 - y0
+                    let r = min(10, abs(dy) / 2, (x1 - x0) / 2)
+                    path.move(to: CGPoint(x: x0, y: y0))
+                    if abs(dy) < 1 {
+                        path.addLine(to: CGPoint(x: x1, y: y0))
+                    } else {
+                        let s: CGFloat = dy > 0 ? 1 : -1
+                        path.addLine(to: CGPoint(x: mid - r, y: y0))
+                        path.addQuadCurve(to: CGPoint(x: mid, y: y0 + s * r), control: CGPoint(x: mid, y: y0))
+                        path.addLine(to: CGPoint(x: mid, y: y1 - s * r))
+                        path.addQuadCurve(to: CGPoint(x: mid + r, y: y1), control: CGPoint(x: mid, y: y1))
+                        path.addLine(to: CGPoint(x: x1, y: y1))
+                    }
+                }
+            }
+            .stroke(look.accent, lineWidth: 1.5)
+            Circle().fill(look.card).overlay(Circle().stroke(look.accent, lineWidth: 1.5)).frame(width: 8, height: 8).position(x: x0, y: y0)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The head of a card: the agent's mark, its name and model, its state; under it what it works on.
+private struct AgentBody: View {
+    let agent: DashboardAgent
+    let look: DashboardLook
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 9) {
+                DashboardAgentMark(id: agent.id, look: look)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
+                    Text(agent.model).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                DashboardBadge(status: agent.status, look: look).frame(maxHeight: .infinity, alignment: .top)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Text(agent.task)
+                .font(agent.taskIsCode ? look.mono(12) : look.ui(DashboardMetrics.bodyFont))
+                .foregroundStyle(look.body)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.top, 10)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 2)
+    }
+}
+
+/// A lead: a click shows its sub-agents at its right; a double click opens its chat.
+private struct LeadCard: View {
+    @ObservedObject var model: DashboardModel
+    let agent: DashboardAgent
+    let isOpen: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let look = model.look
+        let kids = agent.children
+        VStack(alignment: .leading, spacing: 0) {
+            AgentBody(agent: agent, look: look)
+            HStack(spacing: 8) {
+                note(kids, look)
+                Spacer(minLength: 0)
+                if let at = agent.changedMs {
+                    Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 8)
+            .padding(.bottom, 2)
+            .frame(minHeight: DashboardMetrics.footHeight)
+        }
+        .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
+        .opacity(isOpen || hovering ? 1 : 0.76)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { model.openChat(agent) }
+        .onTapGesture { model.chosenLead = agent.id }
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("dashboard.lead.\(agent.id)")
+    }
+
+    @ViewBuilder
+    private func note(_ kids: [DashboardAgent], _ look: DashboardLook) -> some View {
+        let needs = kids.filter { $0.status == .needsYou }.count
+        let fails = kids.filter { $0.status == .failed }.count
+        let runs = kids.filter { $0.status == .running }.count
+        HStack(spacing: 6) {
+            if kids.isEmpty {
+                Text("No sub-agents")
+            } else if needs > 0 {
+                DashboardGlyph(icon: .clock, size: 14, color: look.muted)
+                Text("\(needs) needs you")
+            } else if fails > 0 {
+                DashboardGlyph(icon: .stop, size: 14, color: look.muted)
+                Text("\(fails) failed")
+            } else {
+                DashboardGlyph(icon: .clock, size: 14, color: look.muted)
+                Text("\(runs)/\(kids.count) running")
+            }
+        }
+        .font(look.ui(DashboardMetrics.bodyFont))
+        .foregroundStyle(look.muted)
+        .lineLimit(1)
+    }
+}
+
+/// A sub-agent: what it works on, when it last changed, and for one that waits or failed the button that opens it.
+private struct SubCard: View {
+    @ObservedObject var model: DashboardModel
+    let agent: DashboardAgent
+
+    var body: some View {
+        let look = model.look
+        VStack(alignment: .leading, spacing: 0) {
+            AgentBody(agent: agent, look: look)
+            HStack(spacing: 8) {
+                if let at = agent.changedMs {
+                    Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if agent.status.needsOwner {
+                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { model.openChat(agent) }
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 8)
+            .padding(.bottom, 2)
+            .frame(minHeight: DashboardMetrics.footHeight)
+        }
+        .dashboardCard(look, radius: look.innerRadius)
+        .accessibilityIdentifier("dashboard.sub.\(agent.id)")
+    }
+}
+
+// MARK: - Needs you
+
+private struct Inbox: View {
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        let look = model.look
+        let items = model.inbox
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                DashboardGlyph(icon: .sparkle, size: 14, color: look.accent)
+                Text("Needs you").font(look.ui(12, .medium)).foregroundStyle(look.muted)
+                Text("\(items.count)")
+                    .font(look.ui(12)).monospacedDigit().foregroundStyle(look.ink)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
+                    .padding(.leading, -4)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 12)
+            .frame(minHeight: 40)
+            if items.isEmpty {
+                HStack(spacing: 8) {
+                    DashboardGlyph(icon: .check, size: 14, color: look.muted)
+                    Text("Nothing needs you right now").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                }
+                .frame(maxWidth: .infinity, minHeight: 96)
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(items) { agent in InboxItem(model: model, agent: agent) }
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 4)
+        .background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(look.well))
+        .accessibilityIdentifier("dashboard.inbox")
+    }
+}
+
+/// What waits, as a card: what the agent works on, why it waits or what failed, and since when. A click opens
+/// its chat, where the owner answers.
+private struct InboxItem: View {
+    @ObservedObject var model: DashboardModel
+    let agent: DashboardAgent
+    @State private var hovering = false
+
+    var body: some View {
+        let look = model.look
+        let failed = agent.status == .failed
+        Button {
+            model.openChat(agent)
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                DashboardGlyph(icon: .sparkle, size: 14, color: failed ? look.red : look.amber).padding(.top, 3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(agent.taskIsCode ? agent.name : agent.task)
+                        .font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)")
+                        .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber)
+                        if failed {
+                            Text("Failed")
+                        } else if let at = agent.changedMs {
+                            Text("Waiting for you · \(DashboardModel.span(Double(model.nowMs) / 1000 - Double(at) / 1000))")
+                        } else {
+                            Text("Waiting for you")
+                        }
+                    }
+                    .font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.ink)
+                    .frame(height: 22)
+                    .padding(.top, 1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 9)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier("dashboard.needs.\(agent.id)")
+    }
+}
+
+// MARK: - The lanes
+
+private struct Timeline: View {
+    @ObservedObject var model: DashboardModel
+    let width: CGFloat
+
+    var body: some View {
+        let look = model.look
+        let leads = model.shownLeads
+        let running = model.state.running.count
+        let needs = model.state.all.filter { $0.status == .needsYou }.count
+        // The names take 248, or less of a narrow block, as the web's lanes do under 560.
+        let names = min(DashboardMetrics.laneNames, max(136, (width - 32) * 0.42))
+        let lane = max(60, width - names - 32)
+        VStack(alignment: .leading, spacing: 0) {
+            let lastHours = Text("Last 3h")
+                .font(look.ui(DashboardMetrics.badgeFont, .medium)).foregroundStyle(look.strong)
+                .padding(.horizontal, 8).frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(look.wash))
+                .fixedSize()
+            let head = HStack(spacing: 10) {
+                DashboardGlyph(icon: .sparkle, size: 14, color: look.accent)
+                Text("Timeline").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong).fixedSize()
+            }
+            ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                head
+                if running > 0 {
+                    HStack(spacing: 6) {
+                        Circle().fill(look.accent).frame(width: 6, height: 6)
+                        Text("\(running) running").foregroundStyle(look.muted)
+                    }
+                }
+                if needs > 0 {
+                    HStack(spacing: 6) {
+                        Circle().fill(look.amber).frame(width: 6, height: 6)
+                        Text("\(needs) needs you").foregroundStyle(look.amber)
+                    }
+                }
+                Spacer(minLength: 0)
+                lastHours
+            }
+            HStack(spacing: 10) {
+                head
+                Spacer(minLength: 0)
+                lastHours
+            }
+            }
+            .font(look.ui(DashboardMetrics.bodyFont))
+            .padding(.horizontal, 16)
+            .frame(minHeight: DashboardMetrics.blockHead)
+            .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 0.5) }
+
+            // The hours, from two and a half hours ago to now.
+            HStack(spacing: 0) {
+                Color.clear.frame(width: names)
+                ZStack(alignment: .topLeading) {
+                    // A narrow lane names every hour only: the half hours would run into each other.
+                    ForEach(Self.ticks.filter { lane >= 360 || $0.label == "now" || !$0.label.contains("30m") }, id: \.label) { tick in
+                        let x = lane * tick.at
+                        if tick.label == "now" {
+                            Text("now").font(look.ui(10.5, .medium)).foregroundStyle(look.strong)
+                                .padding(.horizontal, 4).frame(height: 15)
+                                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(look.wash))
+                                .fixedSize()
+                                .position(x: x - 14, y: 10)
+                        } else {
+                            Text(tick.label).font(look.ui(11.5)).monospacedDigit().foregroundStyle(look.faint).fixedSize().position(x: x, y: 10)
+                        }
+                    }
+                }
+                .frame(width: lane, height: 20)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            VStack(spacing: 0) {
+                ForEach(leads) { agent in
+                    LaneRow(model: model, agent: agent, names: names, lane: lane)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            Text(DashboardOverviewPage.lanesNote)
+                .font(look.ui(12.5)).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 14)
+        }
+        .dashboardCard(look)
+        .accessibilityIdentifier(DashboardOverviewID.timeline)
+    }
+
+    /// The marks of the hours, as a share of the lane from three hours ago.
+    static let ticks: [(label: String, at: CGFloat)] = [
+        ("−2h 30m", 1 / 6), ("−2h", 2 / 6), ("−1h 30m", 3 / 6), ("−1h", 4 / 6), ("−30m", 5 / 6), ("now", 1),
+    ]
+}
+
+/// One lead's lane: its name, model and state at the left; at its last change in the last three hours, a mark
+/// with its time (a chat that works now: at now).
+private struct LaneRow: View {
+    @ObservedObject var model: DashboardModel
+    let agent: DashboardAgent
+    let names: CGFloat
+    let lane: CGFloat
+
+    var body: some View {
+        let look = model.look
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                DashboardAgentMark(id: agent.id, look: look)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(agent.name).font(look.ui(13.5, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
+                        if agent.status != .running && agent.status != .done {
+                            let tone = look.tone(agent.status)
+                            Text(agent.status.word).font(look.ui(11.5)).foregroundStyle(tone.text).lineLimit(1)
+                                .padding(.horizontal, 5).frame(height: 18)
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(tone.wash))
+                                .fixedSize()
+                        }
+                    }
+                    Text(agent.taskIsCode ? agent.model : "\(agent.task)").font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+            }
+            .frame(width: names, alignment: .leading)
+            ZStack(alignment: .leading) {
+                ForEach(Array(Timeline.ticks.enumerated()), id: \.offset) { _, tick in
+                    Path { path in
+                        path.move(to: CGPoint(x: lane * tick.at, y: 0))
+                        path.addLine(to: CGPoint(x: lane * tick.at, y: DashboardMetrics.laneRow))
+                    }
+                    .stroke(look.line, style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                }
+                if let mark = mark() {
+                    let tone = look.tone(agent.status)
+                    let pill = HStack(spacing: 6) {
+                        if agent.status == .running { DashboardGlyph(icon: .spinner, size: 12, color: tone.text, line: 1.5) }
+                        Text(mark.label).font(look.ui(12.5)).monospacedDigit().foregroundStyle(agent.status == .idle ? look.body : tone.text).lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: DashboardMetrics.laneMark)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(agent.status == .idle ? look.wash : tone.wash))
+                    .overlay(alignment: mark.atEnd ? .trailing : .leading) {
+                        Rectangle().fill(agent.status == .idle ? look.muted : tone.text).frame(width: 2).padding(.vertical, 4)
+                    }
+                    .fixedSize()
+                    // Its edge at its time: the right edge late in the lane, else the left one.
+                    if mark.atEnd {
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            pill
+                        }
+                        .frame(width: mark.x, alignment: .trailing)
+                    } else {
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: mark.x)
+                            pill
+                            Spacer(minLength: 0)
+                        }
+                        .frame(width: lane, alignment: .leading)
+                    }
+                }
+            }
+            .frame(width: lane, height: DashboardMetrics.laneRow, alignment: .leading)
+            .clipped()
+        }
+        .frame(height: DashboardMetrics.laneRow)
+        .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 0.5).padding(.leading, names) }
+    }
+
+    /// Where the mark goes, its words, and whether it ends at its time (late in the lane) or starts there.
+    private func mark() -> (x: CGFloat, label: String, atEnd: Bool)? {
+        let start = Double(model.spanStartMs)
+        let now = Double(model.nowMs)
+        if agent.status == .running { return (lane, "Working now", true) }
+        guard let changed = agent.changedMs else { return nil }
+        let at = Double(changed)
+        guard at >= start, at <= now + 60_000 else { return nil }
+        let x = CGFloat((min(at, now) - start) / (now - start)) * lane
+        let time = model.clock(of: Date(timeIntervalSince1970: at / 1000))
+        let label: String =
+            switch agent.status {
+            case .needsYou: "Waiting since \(time)"
+            case .failed: "Failed at \(time)"
+            case .done: "Finished at \(time)"
+            case .idle, .running: "Last change \(time)"
+            }
+        return (x, label, x > lane * 0.6)
+    }
+}
+
+// MARK: - Spend
+
+/// "Spend by workspace" is left out, and says why: the app keeps no cost of a turn.
+private struct Spend: View {
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        let look = model.look
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Spend by workspace").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
+            Text(DashboardOverviewPage.spendLeftOut)
+                .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if let openUsage = model.openUsage {
+                DashboardSmallButton(title: "Show the usage", look: look) { openUsage() }.padding(.top, 6)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dashboardCard(look)
+        .accessibilityIdentifier(DashboardOverviewID.spend)
+    }
+}

@@ -48,6 +48,8 @@ enum DockPlusID {
     static let newTerminal = NSUserInterfaceItemIdentifier("dock.plus.newTerminal")
     static let openAgain = NSUserInterfaceItemIdentifier("dock.plus.openAgain")
     static let reset = NSUserInterfaceItemIdentifier("dock.plus.reset")
+    /// Card A955.
+    static let dashboard = NSUserInterfaceItemIdentifier("dock.plus.dashboard")
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
     static func reopen(_ panel: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.reopen.\(panel)") }
@@ -65,11 +67,14 @@ enum DockPlusMenu {
 
     /// The menu. `agents` and `machines` are `nil` when "New chat" or "New
     /// terminal" is off; one entry makes the item act, several make a
-    /// submenu.
+    /// submenu. Card A955: `dashboard` opens the Dashboard's tab ("Dashboard",
+    /// after "New terminal", where the web lists its tools); `nil` for a
+    /// window with no Dashboard.
     static func make(
         tokens: StyleTokens, closed: [DockPanel], agents: [DockPlusSource.Agent]?, machines: [DockPlusSource.Machine]?,
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
-        reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void
+        reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
+        dashboard: (@MainActor () -> Void)? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -125,6 +130,14 @@ enum DockPlusMenu {
         terminal.identifier = DockPlusID.newTerminal
         menu.addItem(terminal)
 
+        // Card A955. The Dashboard, with the web's mark in the soft color.
+        if let dashboard {
+            let item = DockMenuAction.item("Dashboard") { dashboard() }
+            item.identifier = DockPlusID.dashboard
+            item.image = glyph(.dashboard, color: tokens.soft.color())
+            menu.addItem(item)
+        }
+
         // Open again.
         if !closed.isEmpty {
             let header = NSMenuItem(title: "Open again", action: nil, keyEquivalent: "")
@@ -165,6 +178,31 @@ enum DockPlusMenu {
         menu.autoenablesItems = false
         items.forEach(menu.addItem)
         return menu
+    }
+
+    /// Card A955. A line icon of the tabs, 16 points square, drawn now into a
+    /// bitmap (a drawing handler could run off the main thread).
+    private static func glyph(_ glyph: DockGlyph, color: NSColor) -> NSImage {
+        let side = 16
+        let scale = 2
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: side * scale, pixelsHigh: side * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let context = NSGraphicsContext(bitmapImageRep: rep)
+        else { return NSImage(size: NSSize(width: side, height: side)) }
+        NSGraphicsContext.saveGraphicsState()
+        // The glyphs are drawn for a flipped view: y down, in points.
+        let cg = context.cgContext
+        cg.translateBy(x: 0, y: CGFloat(side * scale))
+        cg.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        glyph.draw(in: CGRect(x: 0, y: 0, width: side, height: side), size: 14, color: color)
+        NSGraphicsContext.restoreGraphicsState()
+        rep.size = NSSize(width: side, height: side)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
     }
 
     /// A dot in the color of a machine, as the "+" of design 15 shows it. A

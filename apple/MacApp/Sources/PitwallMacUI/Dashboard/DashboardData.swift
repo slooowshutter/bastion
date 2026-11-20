@@ -1,0 +1,163 @@
+import Foundation
+import PitwallKit
+
+// Card A955. What the Dashboard knows of the app, as one value: every chat of
+// the app as an agent (a chat with no parent is a lead, the chats it started
+// through `run_agent` are its sub-agents, CONTRACTS-4.md section 13), with its
+// state as the rail's dot says it. Only what the app knows is here: the app
+// keeps no cost of a turn and no time of each turn, so neither is.
+
+/// One agent as the Dashboard shows it: a chat of the app.
+struct DashboardAgent: Equatable, Identifiable, Sendable {
+    /// The web's states of an agent (mission-control-clean.tsx), from the rail's dot.
+    enum Status: Equatable, Sendable {
+        case running, needsYou, failed, done, idle
+
+        init(_ dot: AgentDot) {
+            switch dot {
+            case .working: self = .running
+            case .needsYou: self = .needsYou
+            case .error: self = .failed
+            case .unread: self = .done
+            case .idle: self = .idle
+            }
+        }
+
+        /// The word of its badge.
+        var word: String {
+            switch self {
+            case .running: "Running"
+            case .needsYou: "Needs you"
+            case .failed: "Failed"
+            case .done: "Done"
+            case .idle: "Idle"
+            }
+        }
+
+        /// It waits for the owner: a question, or a failure to look at.
+        var needsOwner: Bool { self == .needsYou || self == .failed }
+    }
+
+    /// The chat.
+    let id: String
+    let hostID: String
+    let workspaceID: String
+    /// A lead carries its workspace's name, as the web's agent of a workspace does; a sub-agent its chat's title.
+    var name: String
+    /// The model as the model picker names it ("Opus 5.5"), else the agent ("Claude Code").
+    var model: String
+    /// What it works on: a lead's chat title (its branch when the title only says the workspace's name again), a
+    /// sub-agent's lead.
+    var task: String
+    /// `task` is a branch: the code face.
+    var taskIsCode = false
+    var status: Status
+    /// Why it waits, or what failed. Empty for the other states.
+    var ask = ""
+    /// When the chat last changed (`active_ms`). `nil` when the app does not know it.
+    var changedMs: UInt64?
+    var children: [DashboardAgent] = []
+}
+
+/// What the Dashboard reads of the app at one moment.
+struct DashboardState: Equatable, Sendable {
+    /// The leads in the order of the rail: the hosts in their order, the workspaces of each from the top of its
+    /// list down, the chats of each in the order of their tabs.
+    var leads: [DashboardAgent] = []
+
+    /// Every agent, each lead followed by its sub-agents.
+    var all: [DashboardAgent] { leads.flatMap { [$0] + $0.children } }
+    var running: [DashboardAgent] { all.filter { $0.status == .running } }
+    /// What the page list counts beside "Needs you", as the web's `needsYou`: the agents that wait and those that failed.
+    var needsYou: [DashboardAgent] { all.filter(\.status.needsOwner) }
+
+    /// The earliest time the app can mean: a smaller `active_ms` (0, or a sample's 1) says nothing of when the
+    /// chat changed. 1 January 2020.
+    static let knownFrom: UInt64 = 1_577_836_800_000
+
+    /// The state of the chats of `hosts`, each with its rail dot from `dots` (the rail's order, the chats of the
+    /// archived workspaces left out). A workspace that moved lives on another host: its chats are left out, and a
+    /// chat that two hosts list counts once.
+    static func make(hosts: [WorkHost], dots: [ChatDotInfo]) -> DashboardState {
+        var records: [String: (host: WorkHost, chat: PWChat)] = [:]
+        for host in hosts {
+            for chat in host.work.chats where records[chat.chatID] == nil {
+                records[chat.chatID] = (host, chat)
+            }
+        }
+        var seen: Set<String> = []
+        var agents: [DashboardAgent] = []
+        var parents: [String: String] = [:]
+        var titles: [String: String] = [:]
+        for dot in dots where !seen.contains(dot.id) {
+            guard let (host, chat) = records[dot.id] else { continue }
+            let workspace = host.work.workspaces.first { $0.workspaceID == chat.workspaceID }
+            if workspace?.state == .moved { continue }
+            seen.insert(dot.id)
+            if !chat.parentChatID.isEmpty { parents[chat.chatID] = chat.parentChatID }
+            let name = dot.workspaceName.isEmpty ? "New workspace" : dot.workspaceName
+            let title = dot.chatTitle.isEmpty ? "New chat" : dot.chatTitle
+            titles[chat.chatID] = title
+            var agent = DashboardAgent(
+                id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents),
+                task: title, status: DashboardAgent.Status(dot.dot), changedMs: chat.activeMs >= knownFrom ? chat.activeMs : nil)
+            if title.caseInsensitiveCompare(name) == .orderedSame, let branch = workspace?.branch, !branch.isEmpty {
+                agent.task = branch
+                agent.taskIsCode = true
+            }
+            agent.ask = ask(of: chat, status: agent.status, tool: dot.approvalTool)
+            agents.append(agent)
+        }
+        // Each chat started by another goes under the lead at the top of its line.
+        let byID = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func lead(of id: String) -> String {
+            var current = id
+            var steps = 0
+            while let parent = parents[current], byID[parent] != nil, steps < agents.count {
+                current = parent
+                steps += 1
+            }
+            return current
+        }
+        var state = DashboardState()
+        var children: [String: [DashboardAgent]] = [:]
+        for agent in agents {
+            let top = lead(of: agent.id)
+            guard top != agent.id, let parent = parents[agent.id], byID[parent] != nil else { continue }
+            var sub = agent
+            sub.name = titles[agent.id] ?? agent.task
+            sub.task = "Started by \(titles[parent] ?? "its lead")"
+            sub.taskIsCode = false
+            children[top, default: []].append(sub)
+        }
+        for agent in agents where lead(of: agent.id) == agent.id {
+            var lead = agent
+            lead.children = children[agent.id] ?? []
+            state.leads.append(lead)
+        }
+        return state
+    }
+
+    /// The model as the picker names it, else the agent of the chat as the registry names it.
+    static func model(of chat: PWChat, agents: [PWAgent]) -> String {
+        if !chat.model.isEmpty { return AgentModels.name(chat.model) }
+        if let entry = agents.first(where: { $0.agentID == chat.agent }), !entry.name.isEmpty { return entry.name }
+        return chat.agent.isEmpty ? "Claude Code" : chat.agent.prefix(1).uppercased() + chat.agent.dropFirst()
+    }
+
+    /// Why a chat waits, or what failed, in the web's plain words.
+    static func ask(of chat: PWChat, status: DashboardAgent.Status, tool: String) -> String {
+        switch status {
+        case .needsYou:
+            if chat.state == .limitWait { return "Waits for a usage limit to reset" }
+            // An outside server's tool is `mcp__<host>__<server>__<tool>`: its last part names it.
+            let name = tool.components(separatedBy: "__").last ?? tool
+            if !name.isEmpty { return "Asks to use \(name)" }
+            return chat.pendingApprovals > 0 ? "Asks for your approval" : "Waits for your answer"
+        case .failed:
+            return "The last turn failed"
+        case .running, .done, .idle:
+            return ""
+        }
+    }
+}

@@ -128,6 +128,8 @@ public final class DockAppHost: AppHost {
         reviewHost.home = { [weak self] in self?.workHome }
         dock.onUse.append { [weak self] panel in self?.used(panel) }
         dock.onPlace.append { [weak self] in self?.placed() }
+        // Card A955. The Dashboard's tab, read from the controllers that `join` gives the window.
+        controller.attachDashboard()
     }
 
     /// Card A913. What the "+" of each group offers besides the closed tabs.
@@ -278,7 +280,10 @@ public final class DockAppHost: AppHost {
         if let panel = getStarted {
             if key == getStartedKey { dock.register(panel) } else { dock.forget(panel.id) }
         }
-        let saved = store?.load(workspace: key).flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
+        let stored = store?.load(workspace: key)
+        // Card A955: the Dashboard's tab, when this workspace's layout holds it.
+        controller.dashboard?.keep(for: stored)
+        let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
         dock.use(saved ?? fronted(standardLayout()))
         guard let store else { return }
         dock.onChange = { layout in

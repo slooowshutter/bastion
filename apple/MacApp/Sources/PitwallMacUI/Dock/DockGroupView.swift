@@ -323,6 +323,11 @@ final class DockGroupView: NSView {
         guard let dock else { return NSMenu() }
         let id = group.id
         let source = dock.plusSource
+        // Card A955. "Dashboard", in a window that has one.
+        var dashboard: (@MainActor () -> Void)?
+        if dock.openDashboard != nil {
+            dashboard = { [weak dock] in dock?.openDashboard?(id) }
+        }
         return DockPlusMenu.make(
             tokens: tokens, closed: dock.closedPanels, agents: source?.agents(), machines: source?.machines(),
             newChat: { [weak dock] agent in
@@ -338,7 +343,8 @@ final class DockGroupView: NSView {
                 }
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
-            reset: { [weak dock] in dock?.reset() })
+            reset: { [weak dock] in dock?.reset() },
+            dashboard: dashboard)
     }
 
     private func showMenu() {

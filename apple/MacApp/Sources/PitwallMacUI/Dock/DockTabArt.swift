@@ -184,6 +184,8 @@ enum DockGlyph {
     /// Card A916. Lucide's `git-pull-request`, before "Create PR" and the
     /// number of a pull request in the title bar.
     case pullRequest
+    /// Card A955. Lucide's `layout-dashboard`, before the title of the Dashboard's tab and in the "+".
+    case dashboard
 
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor) {
@@ -251,6 +253,12 @@ enum DockGlyph {
             path.line(to: at(18, 15))
             path.move(to: at(6, 9))
             path.line(to: at(6, 21))
+        case .dashboard:
+            // Four rounded rectangles: 7 by 9 and 7 by 5 at the left, 7 by 5 and 7 by 9 at the right (`rx` 1).
+            for (x, y, w, h) in [(3.0, 3.0, 7.0, 9.0), (14.0, 3.0, 7.0, 5.0), (14.0, 12.0, 7.0, 9.0), (3.0, 16.0, 7.0, 5.0)] {
+                let rect = CGRect(origin: at(x, y), size: CGSize(width: w * scale, height: h * scale))
+                path.appendRoundedRect(rect, xRadius: scale, yRadius: scale)
+            }
         }
         path.lineWidth = (self == .file ? DockMetrics.fileGlyphStroke : DockMetrics.iconStroke) * scale
         path.lineCapStyle = .round

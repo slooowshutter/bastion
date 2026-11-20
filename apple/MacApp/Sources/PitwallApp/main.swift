@@ -48,6 +48,10 @@ import PitwallMacUI
 //   PitwallApp --fixture --get-started [step]  the dock window with the onboarding's tab "Get started" filling it, as at the
 //                                              first start (card A940): welcome (the default), machine, tools, ready, project
 //                                              or done. Help → Get Started opens the tab in the app
+//   PitwallApp --fixture --dashboard [page]    the dock window with the Dashboard's tab filling it (card A955), on that page:
+//                                              overview (the default), needs-you, agents, machines, tools, habits, usage or
+//                                              memory, at the fixture's moment. Shell → Dashboard, "+" and the command bar open
+//                                              it in the app and in every fixture
 
 let arguments = CommandLine.arguments
 
@@ -200,6 +204,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
                 "Shell",
                 [
                     item("Workspaces", #selector(toggleWorkspaces(_:)), "l", [.command, .shift]),
+                    // Card A955. The dock's other tab with an item here: the Dashboard.
+                    DashboardMenu.makeItem(),
                     .separator(),
                     item("New Chat", #selector(newChat(_:)), "n"),
                     item("New Terminal", #selector(newTerminal(_:)), "t"),
@@ -429,6 +435,13 @@ MainActor.assumeIsolated {
             if arguments.contains("--add-machine") { dock.showAddMachineSample(choice(after: "--add-machine")) }
             // Card A940. The onboarding's tab, alone in the window.
             if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
+            // Card A955. The Dashboard's tab, in every fixture window; with `--dashboard`, in front and alone.
+            dock.attachDashboardSample()
+            if arguments.contains("--dashboard") {
+                // The window takes the picture's size: SwiftUI draws the tab only inside its window.
+                dock.window?.setContentSize(size)
+                dock.showDashboardSample(choice(after: "--dashboard"))
+            }
             if let path = value(after: "--screenshot") {
                 guard let content = dock.window?.contentView else { fail("the dock window has no content") }
                 try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
