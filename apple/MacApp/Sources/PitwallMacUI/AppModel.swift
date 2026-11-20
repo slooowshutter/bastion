@@ -224,7 +224,7 @@ public final class AppModel {
         work.focusTerminal = { [weak self] in self?.focusContent() }
         work.chatSheetIsOpen = { [weak self] in
             (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
-                || (self?.archive.hasSheet ?? false) || self?.serversSheet != nil || (self?.pairing.hasSheet ?? false)
+                || (self?.archive.hasSheet ?? false) || (self?.pairing.hasSheet ?? false)
                 || (self?.moveSheetIsOpen ?? false)
         }
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
@@ -240,7 +240,7 @@ public final class AppModel {
         }
         archive.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
-                || self?.serversSheet != nil || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
+                || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
@@ -253,9 +253,11 @@ public final class AppModel {
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         chat.changed = { [weak self] in self?.render() }
         chat.notice = { [weak self] text in self?.notice(text) }
+        // Card A948: the agents of a host are the Settings window's Agents page.
+        chat.part5.openAgentsPage = { [weak self] _ in self?.openSettings(.agents) }
         chat.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.review.hasSheet == true || self?.usage.hasSheet == true
-                || self?.archive.hasSheet == true || self?.serversSheet != nil || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
+                || self?.archive.hasSheet == true || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         // Card A42: the terminals, the editor and the Files drawer that the
@@ -308,7 +310,7 @@ public final class AppModel {
         }
         review.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true || self?.archive.hasSheet == true
-                || self?.serversSheet != nil || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
+                || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         review.tools = { [weak self] in self?.toolsDrawerModel() }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
@@ -1535,7 +1537,6 @@ public final class AppModel {
         archive.render()
         renderMoveSheets()
         renderOrganizationTabs()
-        renderServersSheet()
         pairing.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
@@ -1575,17 +1576,20 @@ public final class AppModel {
         return view
     }
 
-    /// Card A42. The agents sheet of the host whose work the window shows:
-    /// the menu of the app (CONTRACTS-5.md 18.4). Not while another sheet
-    /// is over the window.
+    /// Card A42. The agents of the host whose work the window shows: the
+    /// menu of the app (CONTRACTS-5.md 18.4). Card A948: the Settings
+    /// window's Agents page, with that host.
     public func openAgentsSheet() {
-        let otherSheet = work.sheet != nil || review.hasSheet || usage.hasSheet || archive.hasSheet || serversSheet != nil || moveSheetIsOpen
-        guard !otherSheet, let hostID = work.currentHostID ?? order.first else {
+        guard let hostID = work.currentHostID ?? order.first else {
             NSSound.beep()
             return
         }
         chat.openAgentsSheet(onHost: hostID)
     }
+
+    /// Card A948. Opens the Settings window at a page. A test sets its own:
+    /// the real one puts a window on the screen.
+    public var openSettings: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
     private var shownTerminalID: String?
     /// The tab that was selected last in each workspace. The key "" is for
     /// the terminals of no workspace.
@@ -1616,16 +1620,20 @@ public final class AppModel {
     /// The last list read for each organization ("<host>/<organization>"),
     /// for the "Tools" tab of its settings (11.2).
     private var organizationTools: [String: (chatID: String, tools: PWChatTools)] = [:]
-    /// The MCP servers sheet: its host, its model and its view.
-    private var serversSheet: (hostID: String, model: McpServersModel, view: McpServersSheet)?
-    /// The commands of the servers sheet, one after the other: a secret
-    /// goes after the server that it is for.
+    /// Card A948. The MCP servers of the Agents page: their host, the form
+    /// that is open and the error of the last command.
+    private var serversPage: (hostID: String, model: McpServersModel)?
+    /// The commands of the servers, one after the other: a secret goes after
+    /// the server that it is for.
     private var serversQueue: Task<Void, Never>?
     private var loginRunning = false
-    /// The last "Save" of the servers sheet failed: its secrets are not sent.
+    /// The last "Save" of a server failed: its secrets are not sent.
     private var lastSaveFailed = false
     /// The sub-agents tab of the organization settings that are open.
     private var subAgents: SubAgentsModel?
+    /// Card A948. The sub-agents of the Agents page: their host, the
+    /// organization chosen, the form that is open and the last error.
+    private var subAgentsPage: (hostID: String, model: SubAgentsModel)?
     /// The device requests of every host. `nil` when the allow list was not read.
     private var devices: DeviceRequests?
     /// The card of each request that shows. `DeviceRequests` refuses a
@@ -1639,7 +1647,7 @@ public final class AppModel {
         pairing.otherSheetIsOpen = { [weak self] in
             guard let self else { return false }
             return self.work.sheet != nil || self.chat.hasSheet || self.review.hasSheet || self.usage.hasSheet || self.archive.hasSheet
-                || self.serversSheet != nil || self.moveSheetIsOpen
+                || self.moveSheetIsOpen
         }
         return pairing
     }()
@@ -1947,38 +1955,20 @@ extension AppModel {
         return HostChipMenu.addMachineItem(to: addMoveItems(to: menu, hostID: hostID)) { [weak self] in self?.openAddMachine() }
     }
 
-    // MARK: The MCP servers sheet (11.4)
+    // MARK: The MCP servers of a host (11.4): the Agents page (card A948)
 
-    /// Opens the servers sheet of a host over the window.
+    /// "MCP servers…" of a host's menu: the Settings window's Agents page,
+    /// with this host.
     public func openServersSheet(onHost hostID: String) {
-        guard hosts[hostID] != nil, serversSheet == nil else { return }
-        let view = McpServersSheet(model: McpServersModel())
-        view.onAction = { [weak self] action in self?.serversAction(action) }
-        let overlay = SheetOverlay(content: view, size: McpServersSheet.size)
-        overlay.onCancel = { [weak self] in self?.closeServersSheet() }
-        serversSheet = (hostID, McpServersModel(), view)
-        host.setSheet(overlay)
-        host.window?.makeFirstResponder(overlay)
-        renderServersSheet()
+        guard hosts[hostID] != nil else { return }
+        chat.openAgentsSheet(onHost: hostID)
     }
 
-    private func closeServersSheet() {
-        guard serversSheet != nil else { return }
-        serversSheet = nil
-        host.setSheet(nil)
-        render()
-    }
-
-    /// The servers and organizations of the host into the sheet. The view
-    /// gets a new model only when it changed: a new model builds the list again.
-    private func renderServersSheet() {
-        guard let sheet = serversSheet else { return }
-        // Another sheet took the place of this one.
-        guard let overlay = sheet.view.superview, overlay === self.host.shownSheet, let host = hosts[sheet.hostID] else {
-            serversSheet = nil
-            return
-        }
-        var model = sheet.model
+    /// The servers and organizations of a host, with the form and the error
+    /// of the Agents page when it shows that host.
+    func serversModel(onHost hostID: String) -> McpServersModel {
+        var model = serversPage.flatMap { $0.hostID == hostID ? $0.model : nil } ?? McpServersModel()
+        guard let host = hosts[hostID] else { return model }
         model.servers = host.tools.servers
         model.organizations = host.work.organizations
         // The form of a server takes its new `secrets_set`: "Set" after a save.
@@ -1986,70 +1976,69 @@ extension AppModel {
             form.secretsSet = server.secretsSet
             model.form = form
         }
-        guard model != sheet.model else { return }
-        setServersModel { $0 = model }
+        return model
     }
 
-    private func setServersModel(_ change: (inout McpServersModel) -> Void) {
-        guard var sheet = serversSheet else { return }
-        change(&sheet.model)
-        serversSheet = sheet
-        sheet.view.model = sheet.model
+    private func setServersModel(onHost hostID: String, _ change: (inout McpServersModel) -> Void) {
+        var model = serversPage.flatMap { $0.hostID == hostID ? $0.model : nil } ?? McpServersModel()
+        change(&model)
+        serversPage = (hostID, model)
+        render()
     }
 
-    private func serversAction(_ action: McpServersAction) {
-        guard let sheet = serversSheet, let host = hosts[sheet.hostID] else { return }
+    /// What the owner did to the MCP servers of a host in the Agents page.
+    func serversAction(_ action: McpServersAction, onHost hostID: String) {
+        guard let host = hosts[hostID] else { return }
         switch action {
         case .add:
             // "On in": by default the organization of the open chat (6.1).
             let organizations = host.work.organizations.map(\.organizationID)
             let ofChat = chat.shown.flatMap { organizationID(ofWorkspace: $0.workspaceID, onHost: $0.hostID) }
             let onIn = ofChat.flatMap { organizations.contains($0) ? $0 : nil } ?? organizations.first ?? ""
-            setServersModel {
+            setServersModel(onHost: hostID) {
                 $0.form = McpServerForm(onIn: onIn)
                 $0.error = ""
             }
         case .edit(let serverID):
             guard let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
-            setServersModel {
+            setServersModel(onHost: hostID) {
                 $0.form = McpServerForm(server: server)
                 $0.error = ""
             }
         case .cancel:
-            guard sheet.model.form != nil else {
-                closeServersSheet()
-                return
-            }
-            setServersModel {
+            setServersModel(onHost: hostID) {
                 $0.form = nil
                 $0.error = ""
             }
         case .upsert(let server):
-            serversCommand("The server was not saved", save: true) { _ = try await $0.upsertMcpServer(server) }
+            serversCommand("The server was not saved", onHost: hostID, save: true) { _ = try await $0.upsertMcpServer(server) }
         case .setSecret(let serverID, let slot, let value):
             // The value lives in this closure only, until the command is sent (11.4).
-            serversCommand("The secret \(slot) was not saved", afterSave: true) { try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value) }
+            serversCommand("The secret \(slot) was not saved", onHost: hostID, afterSave: true) {
+                try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value)
+            }
         case .setToolState(let organizationID, let key, let state):
-            serversCommand("The server was not turned off in another organization", afterSave: true) {
+            serversCommand("The server was not turned off in another organization", onHost: hostID, afterSave: true) {
                 try await $0.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state)
             }
         case .remove(let serverID):
-            serversCommand("The server was not removed") { try await $0.removeMcpServer(serverID) }
+            serversCommand("The server was not removed", onHost: hostID) { try await $0.removeMcpServer(serverID) }
         case .reconnect(let serverID):
-            serversCommand("The server was not connected again") { _ = try await $0.reconnectMcpServer(serverID) }
+            serversCommand("The server was not connected again", onHost: hostID) { _ = try await $0.reconnectMcpServer(serverID) }
         case .logIn(let serverID):
-            logIn(serverID, onHost: sheet.hostID)
+            logIn(serverID, onHost: hostID)
         }
     }
 
-    /// One command of the servers sheet, after the ones before it.
-    /// `save`: the upsert of "Save", which closes the form when it worked.
-    /// `afterSave`: a secret or a setting that follows it, sent only when
-    /// that upsert worked.
+    /// One command of the servers, after the ones before it. `save`: the
+    /// upsert of "Save", which closes the form when it worked. `afterSave`:
+    /// a secret or a setting that follows it, sent only when that upsert
+    /// worked.
     private func serversCommand(
-        _ what: String, save: Bool = false, afterSave: Bool = false, _ run: @escaping @MainActor (Connection) async throws -> Void
+        _ what: String, onHost hostID: String, save: Bool = false, afterSave: Bool = false,
+        _ run: @escaping @MainActor (Connection) async throws -> Void
     ) {
-        guard let hostID = serversSheet?.hostID, let connection = hosts[hostID]?.connection else { return }
+        guard let connection = hosts[hostID]?.connection else { return }
         let previous = serversQueue
         serversQueue = Task { [weak self] in
             await previous?.value
@@ -2059,7 +2048,7 @@ extension AppModel {
                 try await run(connection)
                 if save {
                     self.lastSaveFailed = false
-                    self.setServersModel {
+                    self.setServersModel(onHost: hostID) {
                         $0.form = nil
                         $0.error = ""
                     }
@@ -2067,7 +2056,7 @@ extension AppModel {
             } catch {
                 if save { self.lastSaveFailed = true }
                 let text = "\(what): \(Self.text(of: error))"
-                self.setServersModel { $0.error = text }
+                self.setServersModel(onHost: hostID) { $0.error = text }
                 self.notice(text)
             }
         }
@@ -2081,7 +2070,7 @@ extension AppModel {
             return
         }
         guard let serverURL = URL(string: server.url) else {
-            setServersModel { $0.error = "The URL of \(server.name) is not a URL." }
+            setServersModel(onHost: hostID) { $0.error = "The URL of \(server.name) is not a URL." }
             return
         }
         loginRunning = true
@@ -2090,10 +2079,10 @@ extension AppModel {
         Task { [weak self] in
             do {
                 _ = try await McpLoginFlow.run(serverID: serverID, serverURL: serverURL, on: connection, wait: Limits.oauthLoginWait, open: open)
-                self?.setServersModel { $0.error = "" }
+                self?.setServersModel(onHost: hostID) { $0.error = "" }
             } catch {
                 let text = AppModel.text(of: error)
-                self?.setServersModel { $0.error = text }
+                self?.setServersModel(onHost: hostID) { $0.error = text }
                 self?.notice("The login of \(server.name) did not finish: \(text)")
             }
             self?.loginRunning = false
@@ -2177,63 +2166,111 @@ extension AppModel {
         return model
     }
 
-    private func setSubAgents(_ change: (inout SubAgentsModel) -> Void) {
-        guard var model = subAgents else { return }
-        change(&model)
-        subAgents = model
+    /// Where a list of sub-agents shows: the tab of the organization
+    /// settings, or the Agents page of the Settings window (card A948).
+    private enum SubAgentsPlace {
+        case sheet, page
+    }
+
+    private func setSubAgents(_ place: SubAgentsPlace = .sheet, _ change: (inout SubAgentsModel) -> Void) {
+        switch place {
+        case .sheet:
+            guard var model = subAgents else { return }
+            change(&model)
+            subAgents = model
+        case .page:
+            guard var page = subAgentsPage else { return }
+            change(&page.model)
+            subAgentsPage = page
+        }
         render()
     }
 
-    private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String) {
+    private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String, in place: SubAgentsPlace = .sheet) {
         guard let connection = hosts[hostID]?.connection else { return }
         switch action {
         case .add:
-            setSubAgents {
+            setSubAgents(place) {
                 $0.form = SubAgentForm(organizationID: $0.organizationID)
                 $0.error = ""
             }
         case .cancel:
-            setSubAgents {
+            setSubAgents(place) {
                 $0.form = nil
                 $0.error = ""
             }
         case .read(let subagentID):
-            subAgentsCommand("The sub-agent was not read", on: connection) { connection in
+            subAgentsCommand("The sub-agent was not read", on: connection, in: place) { connection in
                 let subagent = try await connection.readSubAgent(subagentID)
                 return { $0.form = SubAgentForm(subagent: subagent) }
             }
         case .upsert(let subagent):
-            subAgentsCommand("The sub-agent was not saved", on: connection) { connection in
+            subAgentsCommand("The sub-agent was not saved", on: connection, in: place) { connection in
                 _ = try await connection.upsertSubAgent(subagent)
                 return { $0.form = nil }
             }
         case .remove(let subagentID):
-            subAgentsCommand("The sub-agent was not removed", on: connection) { connection in
+            subAgentsCommand("The sub-agent was not removed", on: connection, in: place) { connection in
                 try await connection.removeSubAgent(subagentID)
                 return { $0.form = nil }
             }
         }
     }
 
-    /// Runs a command of the sub-agents tab, then changes its model with
+    /// Runs a command of a list of sub-agents, then changes its model with
     /// what the command gave, or shows the error.
     private func subAgentsCommand(
-        _ what: String, on connection: Connection,
+        _ what: String, on connection: Connection, in place: SubAgentsPlace,
         _ run: @escaping @MainActor (Connection) async throws -> @MainActor (inout SubAgentsModel) -> Void
     ) {
         Task { [weak self] in
             do {
                 let change = try await run(connection)
-                self?.setSubAgents {
+                self?.setSubAgents(place) {
                     change(&$0)
                     $0.error = ""
                 }
             } catch {
                 let text = "\(what): \(AppModel.text(of: error))"
-                self?.setSubAgents { $0.error = text }
+                self?.setSubAgents(place) { $0.error = text }
                 self?.notice(text)
             }
         }
+    }
+
+    // MARK: The sub-agents of the Agents page (card A948)
+
+    /// The sub-agents of one organization of a host, for the Agents page:
+    /// the organization chosen there, else the one of the selected
+    /// workspace, else the first, as the organization settings show one.
+    /// Nil for a host with no organization.
+    func subAgentsModel(onHost hostID: String) -> SubAgentsModel? {
+        guard let host = hosts[hostID] else { return nil }
+        let organizations = host.work.organizations.map(\.organizationID)
+        guard let first = organizations.first else { return nil }
+        let chosen = subAgentsPage.flatMap { $0.hostID == hostID && organizations.contains($0.model.organizationID) ? $0.model : nil }
+        let ofWorkspace = work.selected.flatMap { $0.hostID == hostID ? organizationID(ofWorkspace: $0.workspace.workspaceID, onHost: hostID) : nil }
+        var model = chosen ?? SubAgentsModel(organizationID: ofWorkspace.flatMap { organizations.contains($0) ? $0 : nil } ?? first)
+        model.subagents = host.tools.subagents
+        return model
+    }
+
+    /// The Agents page shows the sub-agents of another organization: its
+    /// form closes.
+    func chooseSubAgentsOrganization(_ organizationID: String, onHost hostID: String) {
+        guard hosts[hostID]?.work.organizations.contains(where: { $0.organizationID == organizationID }) == true else { return }
+        subAgentsPage = (hostID, SubAgentsModel(organizationID: organizationID))
+        render()
+    }
+
+    /// What the owner did to the sub-agents of the Agents page: the same
+    /// commands as the tab of the organization settings.
+    func subAgentsPageAction(_ action: SubAgentsAction, onHost hostID: String) {
+        guard let model = subAgentsModel(onHost: hostID) else { return }
+        if subAgentsPage?.hostID != hostID || subAgentsPage?.model.organizationID != model.organizationID {
+            subAgentsPage = (hostID, model)
+        }
+        subAgentsAction(action, onHost: hostID, in: .page)
     }
 
     // MARK: The device tool (14.2, 14.4)
@@ -3012,7 +3049,7 @@ extension AppModel {
     // MARK: The old copy sheet
 
     private func openOldCopy(_ kind: OldCopyModel.Kind, _ workspace: PWWorkspace, on hostID: String) {
-        let otherSheet = work.sheet != nil || chat.hasSheet || review.hasSheet || usage.hasSheet || archive.hasSheet || serversSheet != nil
+        let otherSheet = work.sheet != nil || chat.hasSheet || review.hasSheet || usage.hasSheet || archive.hasSheet
         guard !moveSheetIsOpen, !otherSheet, !pairing.hasSheet else {
             NSSound.beep()
             return
@@ -3139,7 +3176,7 @@ extension AppModel {
     /// Opens the sheet, unless another sheet is over the window.
     func openAddMachine() {
         guard addMachine == nil, !moveSheetIsOpen, work.sheet == nil, !chat.hasSheet, !review.hasSheet, !usage.hasSheet, !archive.hasSheet,
-            serversSheet == nil, !pairing.hasSheet
+            !pairing.hasSheet
         else { return }
         let controller = AddMachineController(hostsFile: config.hostsFile, tokens: tokens, deviceName: Self.deviceName) { [weak self] command in
             guard let self else { return AsyncThrowingStream { $0.finish() } }

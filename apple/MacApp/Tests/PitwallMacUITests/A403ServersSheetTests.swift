@@ -7,7 +7,10 @@ import Testing
 // Acceptance tests of card A403 in MacApp: the MCP servers sheet
 // (CONTRACTS-4.md 3, 6.1, 7.2, 11.4). The rules are in the doc comments of
 // `Tools/McpServersSheet.swift`. The fixture `mcp-servers.json` is read
-// from the resources folder directly.
+// from the resources folder directly. Card A948: the sheet is gone; its list
+// and its form are the MCP servers of the Settings window's Agents page,
+// whose state (`McpServersState`) these tests drive as the page's controls do
+// (tasks/A948-tests.md).
 
 private func fixtureServers() throws -> [PWMcpServer] {
     let url = repoRoot.appendingPathComponent("apple/MacApp/Sources/PitwallMacUI/Resources/Fixtures/mcp-servers.json")
@@ -24,12 +27,17 @@ private final class Box {
 }
 
 @MainActor
-private func sheet(_ model: McpServersModel) -> (McpServersSheet, NSWindow, Box) {
-    let view = McpServersSheet(model: model)
+private func sheet(_ model: McpServersModel) -> (McpServersState, Box) {
     let box = Box()
-    view.onAction = { box.actions.append($0) }
-    let window = host(view, size: NSSize(width: 640, height: 900))
-    return (view, window, box)
+    let state = McpServersState(model: model) { box.actions.append($0) }
+    return (state, box)
+}
+
+/// Every text that the page shows of the servers and of the form.
+@MainActor
+private func shown(_ state: McpServersState) -> String {
+    let rows = state.rows.map { "\($0.name) \($0.detail) \($0.stateText) \($0.error)" }
+    return (rows + [state.title, state.form.map { "\($0.name) \($0.commandLine) \($0.url) \($0.headerName)" } ?? ""]).joined(separator: "\n")
 }
 
 private func stdioForm(_ line: String = "npx -y files") -> McpServerForm {
@@ -53,23 +61,20 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     var model = McpServersModel()
     model.servers = try fixtureServers()
     model.form = McpServerForm(server: try server(named: "files"))
-    let (view, window, box) = sheet(model)
+    let (state, box) = sheet(model)
     let slot = "env:FILES_TOKEN"
-    #expect(text(view, McpServersID.secretSet(slot)) == "Set")
-    #expect(isShown(view, McpServersID.replace(slot)))
-    #expect(!isShown(view, McpServersID.secret(slot)))
-    #expect(press(view, McpServersID.replace(slot)))
-    view.layoutSubtreeIfNeeded()
-    let field = try #require(find(view, McpServersID.secret(slot)) as? NSSecureTextField)
-    #expect(field.stringValue.isEmpty)
-    #expect(type(view, McpServersID.secret(slot), "tok-123456"))
-    #expect(press(view, McpServersID.save))
+    // "Set" and "Replace", no field.
+    #expect(state.secretSlots.map(\.slot) == [slot] && state.isSet(slot))
+    state.replace(slot)
+    #expect(!state.isSet(slot))
+    #expect(state.secretBinding(slot).wrappedValue.isEmpty)
+    state.secretBinding(slot).wrappedValue = "tok-123456"
+    state.save()
     #expect(box.actions.contains(.setSecret(serverID: try server(named: "files").serverID, slot: slot, value: "tok-123456")))
     // After the save no field, no label and no model holds the value.
-    #expect(field.stringValue.isEmpty)
-    #expect(view.model.form?.typedSecrets.isEmpty ?? true)
-    #expect(!shownText(view).contains("tok-123456"))
-    _ = window
+    #expect(state.secretBinding(slot).wrappedValue.isEmpty)
+    #expect(state.form?.typedSecrets.isEmpty ?? true)
+    #expect(!shown(state).contains("tok-123456") && !String(describing: state.form).contains("tok-123456"))
 }
 
 @MainActor @Test func a403_validationMatchesContract() throws {
@@ -154,32 +159,31 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     var model = McpServersModel()
     model.servers = try fixtureServers()
     #expect(model.rows.filter(\.canLogIn).map(\.name) == ["linear", "notion"])
-    let (view, window, box) = sheet(model)
+    let (state, box) = sheet(model)
+    // A row shows "Log in" when it can log in (`ServerRow`).
     for server in model.servers {
-        #expect(isShown(view, McpServersID.logIn(server.serverID)) == (server.auth == .oauth), "\(server.name)")
+        #expect(state.rows.first { $0.serverID == server.serverID }?.canLogIn == (server.auth == .oauth), "\(server.name)")
     }
-    #expect(press(view, McpServersID.logIn(try server(named: "linear").serverID)))
+    state.logIn(try server(named: "files").serverID)
+    state.logIn(try server(named: "linear").serverID)
     #expect(box.actions == [.logIn(serverID: try server(named: "linear").serverID)])
-    _ = window
 }
 
 @MainActor @Test func a403_removeAsksFirst() throws {
     var model = McpServersModel()
     model.servers = try fixtureServers()
     let id = try server(named: "files").serverID
-    let (view, window, box) = sheet(model)
-    #expect(press(view, McpServersID.remove(id)))
-    view.layoutSubtreeIfNeeded()
+    let (state, box) = sheet(model)
+    state.askRemove(id)
     #expect(box.actions.isEmpty)
-    #expect(text(view, McpServersID.confirmText(id)) == "Remove files? Its tools, their settings and its secrets go.")
-    #expect(press(view, McpServersID.keep(id)))
-    view.layoutSubtreeIfNeeded()
-    #expect(!isShown(view, McpServersID.confirmText(id)) && box.actions.isEmpty)
-    #expect(press(view, McpServersID.remove(id)))
-    view.layoutSubtreeIfNeeded()
-    #expect(press(view, McpServersID.confirmRemove(id)))
+    #expect(state.confirming == id && McpServersState.confirmText("files") == "Remove files? Its tools, their settings and its secrets go.")
+    state.keep()
+    #expect(state.confirming == nil && box.actions.isEmpty)
+    state.confirmRemove(id)
+    #expect(box.actions.isEmpty, "only the confirmation's Remove removes")
+    state.askRemove(id)
+    state.confirmRemove(id)
     #expect(box.actions == [.remove(serverID: id)])
-    _ = window
 }
 
 @MainActor @Test func a403_addTurnsOffInOtherOrganizations() throws {
@@ -189,9 +193,9 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     form.name = "web"
     form.commandLine = "npx -y web-mcp"
     model.form = form
-    let (view, window, box) = sheet(model)
-    #expect(isShown(view, McpServersID.formOnIn))
-    #expect(press(view, McpServersID.save))
+    let (state, box) = sheet(model)
+    #expect(state.showsOnIn)
+    state.save()
     let upsert = try #require(box.actions.first)
     guard case .upsert(let sent) = upsert else {
         Issue.record("first action: \(upsert)")
@@ -206,12 +210,10 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     box.actions = []
     var edit = model
     edit.form = McpServerForm(server: try server(named: "notion"))
-    view.model = edit
-    view.layoutSubtreeIfNeeded()
-    #expect(!isShown(view, McpServersID.formOnIn))
-    #expect(press(view, McpServersID.save))
-    #expect(!box.actions.contains { if case .setToolState = $0 { true } else { false } })
-    _ = window
+    state.take(edit)
+    #expect(!state.showsOnIn)
+    state.save()
+    #expect(!box.actions.isEmpty && !box.actions.contains { if case .setToolState = $0 { true } else { false } })
 }
 
 @MainActor @Test func a403_listShowsOriginOnly() throws {
@@ -221,14 +223,13 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     #expect(McpServersModel.origin(of: "not a url").isEmpty)
     var model = McpServersModel()
     model.servers = try fixtureServers()
-    let (view, window, _) = sheet(model)
+    let (state, _) = sheet(model)
     let search = try server(named: "search").serverID
-    #expect(text(view, McpServersID.detail(search)) == "https://search.example.com")
+    #expect(state.rows.first { $0.serverID == search }?.detail == "https://search.example.com")
     // A path after the host is never shown. Not a plain "/mcp" check: the
     // origin "https://mcp.notion.com" holds "//mcp".
-    #expect(!shownText(view).contains("k-123") && !shownText(view).contains(".com/mcp"))
-    #expect(text(view, McpServersID.detail(try server(named: "files").serverID)) == "npx")
-    _ = window
+    #expect(!shown(state).contains("k-123") && !shown(state).contains(".com/mcp"))
+    #expect(state.rows.first { $0.serverID == (try? server(named: "files").serverID) }?.detail == "npx")
 }
 
 @MainActor @Test func a403_sheetRowsMatchTheFixture() throws {
@@ -247,12 +248,7 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
             McpServerRow(
                 serverID: id("search"), name: "search", detail: "https://search.example.com", dot: .warn, stateText: "Connecting…", error: "", canLogIn: false),
         ])
-    let (view, window, _) = sheet(model)
-    for row in model.rows {
-        #expect(text(view, McpServersID.name(row.serverID)) == row.name)
-        #expect(text(view, McpServersID.state(row.serverID)) == row.stateText)
-    }
-    #expect(text(view, McpServersID.rowError(id("files"))) == "The server stopped.")
-    #expect(isShown(view, McpServersID.add))
-    _ = window
+    let (state, _) = sheet(model)
+    #expect(state.rows == model.rows, "the page shows the rows of the model")
+    #expect(state.rows.first { $0.serverID == id("files") }?.error == "The server stopped.")
 }

@@ -335,10 +335,11 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         let created = await bench.commands { if case .createChat(let create) = $0 { create } else { nil } }
         #expect(created.map(\.agent) == ["opencode", "opencode"] && created.allSatisfy { $0.workspaceID == Fixture.chatWorkspaceID })
 
-        // "Manage agents…" opens the agents sheet.
+        // "Manage agents…" opens the Settings window's Agents page with this host (card A948).
+        let pages = Shared<[String]>([])
+        bench.chat.part5.openAgentsPage = { hostID in pages.change { $0.append(hostID) } }
         #expect(pickItem(menu, AgentMenuID.manage))
-        bench.layout()
-        #expect(text(bench.root, AgentsSheetID.heading) == "Agents" && bench.chat.hasSheet)
+        #expect(pages.value == [Fixture.workHostID] && bench.chat.part5.agentsHost == Fixture.workHostID && !bench.chat.hasSheet)
     }
 }
 
@@ -559,10 +560,11 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         #expect(press(bench.root, ChatListID.noticeButton("notice-1", 1)))
         try await bench.waitFor("retry_chat", count: 5)
         #expect(await Array(bench.sent().suffix(2)) == ["check_agent", "retry_chat"])
+        // Card A948: the Settings window's Agents page, with the host of the chat; no sheet.
+        let opened = Shared<[String]>([])
+        bench.chat.part5.openAgentsPage = { hostID in opened.change { $0.append(hostID) } }
         #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
-        bench.layout()
-        #expect(text(bench.root, AgentsSheetID.heading) == "Agents")
-        #expect(press(bench.root, AgentsSheetID.done))
+        #expect(opened.value == [Fixture.workHostID])
         #expect(!bench.chat.hasSheet)
     }
 }
@@ -664,7 +666,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
     }
 }
 
-// MARK: - The agents sheet (18.4)
+// MARK: - The agents sheet (18.4). Card A948: the Agents page of the Settings window.
 
 @MainActor @Test func a42_theAgentsSheetAddsEditsAndRemovesAnEntry() async throws {
     try await withA42("agents") { bench in
@@ -672,70 +674,71 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         var statuses = AgentSamples.statuses
         statuses["claude"]?.version = "2.1.330"
         bench.script.change { $0.statuses = statuses }
+        let opened = Shared<[String]>([])
+        bench.chat.part5.openAgentsPage = { hostID in opened.change { $0.append(hostID) } }
         bench.chat.openAgentsSheet(onHost: Fixture.workHostID)
-        bench.layout()
-        #expect(text(bench.root, AgentsSheetID.heading) == "Agents")
+        #expect(opened.value == [Fixture.workHostID] && !bench.chat.hasSheet)
+        let chat = bench.chat
+        @MainActor func entries() -> [AgentEntryShown] { AgentEntryShown.entries(chat.agentsSection(onHost: Fixture.workHostID)) }
+        @MainActor func entry(_ id: String) -> AgentEntryShown? { entries().first { $0.id == id } }
         for agent in AgentSamples.agents {
-            #expect(find(bench.root, AgentsSheetID.row(agent.agentID)) != nil, "the row of \(agent.agentID)")
+            #expect(entry(agent.agentID) != nil, "the row of \(agent.agentID)")
         }
         try await bench.waitFor("check_agent", count: AgentSamples.agents.count)
-        try await a35Until("the answers show") { text(bench.root, AgentsSheetID.status("claude")) == "Version 2.1.330" }
-        #expect(text(bench.root, AgentsSheetID.status("gemini")) == "Not installed")
-        #expect(text(bench.root, AgentsSheetID.button("codex", 0)) == "Log in…", "a blocked status has the buttons of 18.1")
-        try shoot(bench.root, size: Theme.Metric.referenceSize, as: "a42-agents.png")
+        try await a35Until("the answers show") { entry("claude")?.version == "2.1.330" }
+        #expect(entry("gemini")?.version == "Not installed")
+        #expect(entry("codex")?.buttons.first?.title == "Log in…", "a blocked status has the buttons of 18.1")
 
-        // Add: the form, then `upsert_agent`, then the list again.
-        #expect(press(bench.root, AgentsSheetID.add))
-        bench.layout()
-        #expect(text(bench.root, AgentEditID.heading) == "Add an agent")
-        #expect(type(bench.root, AgentEditID.name, "Amp"))
-        #expect(type(bench.root, AgentEditID.command, "amp --acp"))
-        bench.layout()
-        #expect(press(bench.root, AgentEditID.save))
+        // Add: the form, then `upsert_agent`, then the rows again.
+        chat.send(AgentsSheetAction.add)
+        let adding = AgentFormState(model: try #require(chat.agentsSection(onHost: Fixture.workHostID).form)) { chat.send($0) }
+        #expect(adding.title == "Add an agent")
+        adding.change { $0.name = "Amp" }
+        adding.change { $0.command = "amp --acp" }
+        adding.save()
         try await bench.waitFor("upsert_agent")
         let added = try #require(await bench.commands { if case .upsertAgent(let upsert) = $0 { upsert.agent } else { nil } }.first)
         #expect(added.agentID == "amp" && added.kind == .acp && added.name == "Amp" && added.command == ["amp", "--acp"])
-        try await a35Until("the list shows again") { bench.layout(); return text(bench.root, AgentsSheetID.heading) == "Agents" }
+        try await a35Until("the rows show again") { chat.agentsSection(onHost: Fixture.workHostID).form == nil }
 
         // Edit: the entry as it is, then its new name.
-        #expect(press(bench.root, AgentsSheetID.edit("gemini")))
-        bench.layout()
-        #expect(text(bench.root, AgentEditID.heading) == "Edit Gemini CLI")
-        #expect(text(bench.root, AgentEditID.command) == "gemini --experimental-acp")
-        #expect(type(bench.root, AgentEditID.name, "Gemini"))
-        bench.layout()
-        #expect(press(bench.root, AgentEditID.save))
+        chat.send(AgentsSheetAction.edit(agentID: "gemini"))
+        let editing = AgentFormState(model: try #require(chat.agentsSection(onHost: Fixture.workHostID).form)) { chat.send($0) }
+        #expect(editing.title == "Edit Gemini CLI")
+        #expect(editing.draft.command == "gemini --experimental-acp")
+        editing.change { $0.name = "Gemini" }
+        editing.save()
         try await bench.waitFor("upsert_agent", count: 2)
         let edited = try #require(await bench.commands { if case .upsertAgent(let upsert) = $0 { upsert.agent } else { nil } }.last)
         #expect(edited.agentID == "gemini" && edited.name == "Gemini" && edited.env.map(\.name) == ["GEMINI_MODEL"])
-        try await a35Until("the list shows again") { bench.layout(); return text(bench.root, AgentsSheetID.heading) == "Agents" }
+        try await a35Until("the rows show again") { chat.agentsSection(onHost: Fixture.workHostID).form == nil }
 
-        // Remove: `remove_agent`; a refusal of the host shows in the sheet.
+        // Remove: `remove_agent`; a refusal of the host shows on its row.
         bench.script.change { script in
             script.first = { command in
                 guard case .removeAgent? = command.body else { return nil }
                 return a35Error(.failedPrecondition, "A chat names this agent.")
             }
         }
-        #expect(press(bench.root, AgentsSheetID.remove("gemini")))
+        chat.send(AgentsSheetAction.remove(agentID: "gemini"))
         try await bench.waitFor("remove_agent")
-        try await a35Until("the reason shows") { bench.layout(); return text(bench.root, AgentsSheetID.problem) == "A chat names this agent." }
+        try await a35Until("the reason shows") { entry("gemini")?.error == "A chat names this agent." }
         bench.script.change { $0.first = nil }
-        #expect(press(bench.root, AgentsSheetID.remove("gemini")))
+        chat.send(AgentsSheetAction.remove(agentID: "gemini"))
         try await bench.waitFor("remove_agent", count: 2)
         let removed = await bench.commands { if case .removeAgent(let remove) = $0 { remove.agentID } else { nil } }
         #expect(removed == ["gemini", "gemini"])
-        try await a35Until("the reason goes") { bench.layout(); return find(bench.root, AgentsSheetID.problem).map { $0.isHidden || text(bench.root, AgentsSheetID.problem) == "" } ?? true }
+        try await a35Until("the reason goes") { entry("gemini")?.error == nil }
 
-        // "Log in…" of an entry with a model provider: the line of 17.3, and the sheet goes.
-        #expect(press(bench.root, AgentsSheetID.edit("codex-local")))
-        bench.layout()
-        #expect(press(bench.root, AgentEditID.logIn))
+        // "Log in…" of an entry with a model provider: the line of 17.3, and the form goes.
+        chat.send(AgentsSheetAction.edit(agentID: "codex-local"))
+        let provider = AgentFormState(model: try #require(chat.agentsSection(onHost: Fixture.workHostID).form)) { chat.send($0) }
+        provider.logIn()
         try await a35Until("the terminal shows") { bench.terminals == ["term-codex-local"] }
         #expect(
             bench.chat.loginLine(ofTerminal: "term-codex-local")
                 == "Set up the provider local in the config of Codex, and its key as Codex asks for it. Then press Retry.")
-        #expect(!bench.chat.hasSheet)
+        #expect(!bench.chat.hasSheet && chat.agentsSection(onHost: Fixture.workHostID).form == nil)
     }
 }
 

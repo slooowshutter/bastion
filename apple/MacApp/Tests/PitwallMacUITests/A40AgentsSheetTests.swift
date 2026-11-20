@@ -6,9 +6,8 @@ import Testing
 
 // Acceptance tests of card A40: the agents sheet and the form of an entry.
 // The rules are in the doc comments of `Chat/AgentsSheet.swift`.
-// CONTRACTS-5.md 18.4.
-
-private typealias Look = Theme.Sheet
+// CONTRACTS-5.md 18.4. Card A948: the list is the Settings window's Agents
+// page (tasks/A948-tests.md); the form's view stays.
 
 private let rows = [
     AgentRow(id: "claude", name: "Claude Code", kindText: "Claude Code", commandText: "claude", statusText: "Version 2.1.322", statusIsProblem: false, buttons: [], isBuiltIn: true, chatCount: 3),
@@ -29,64 +28,34 @@ private var reference: AgentsSheetModel {
     var model = AgentsSheetModel()
     model.hostName = "Home Mac"
     model.rows = rows
+    model.versions = ["claude": "2.1.322", "codex": "0.153.4", "opencode": "1.19.2", "codex-local": "0.153.4"]
     return model
 }
 
+// Card A948: the sheet is gone; its rows are "Installed" of the Settings window's Agents page, which shows each
+// row as `AgentEntryShown` says. What the rows send is tested on the app in `A948AgentsPageTests.swift`.
 @MainActor @Test func a40_theAgentsSheet() throws {
-    let sheet = AgentsSheet(model: reference)
-    let seen = Seen<AgentsSheetAction>()
-    sheet.onAction = { seen.actions.append($0) }
-    let window = host(sheet, size: AgentsSheet.size)
-    _ = window
-    #expect(AgentsSheet.size == NSSize(width: 640, height: 560))
-    #expect(text(sheet, AgentsSheetID.heading) == "Agents")
-    #expect(text(sheet, AgentsSheetID.text) == "The agents that a chat on Home Mac can run. Three are built in.")
-    #expect(text(sheet, AgentsSheetID.name("codex")) == "Codex" && text(sheet, AgentsSheetID.kind("opencode")) == "ACP (OpenCode)")
-    #expect(text(sheet, AgentsSheetID.command("gemini")) == "gemini --experimental-acp")
-    #expect(text(sheet, AgentsSheetID.status("codex")) == "Version 0.153.4 · tested · not logged in" && textColor(sheet, AgentsSheetID.status("codex")) == Theme.Color.amber)
-    #expect(textColor(sheet, AgentsSheetID.status("claude")) == Theme.Color.mute)
+    let entries = AgentEntryShown.entries(reference)
+    func entry(_ id: String) throws -> AgentEntryShown { try #require(entries.first { $0.id == id }) }
+    #expect(SettingsPage.agents.label == "Agents" && SettingsPage.agents.isBuilt)
+    #expect(try entry("codex").name == "Codex" && entry("opencode").note.hasPrefix("ACP (OpenCode)"))
+    #expect(try entry("gemini").command == "gemini --experimental-acp")
+    // The status: the version after the name, the rest under it, in amber when it is a problem.
+    #expect(try entry("codex").version == "0.153.4" && entry("codex").note == "Codex · built in · tested · not logged in" && entry("codex").noteIsProblem)
+    #expect(try !entry("claude").noteIsProblem)
+    #expect(try entry("gemini").version == "Not installed" && entry("gemini").isMissing)
 
-    // Built in: no edit and no remove.
-    #expect(text(sheet, AgentsSheetID.builtIn("claude")) == "Built in" && find(sheet, AgentsSheetID.edit("claude")) == nil && find(sheet, AgentsSheetID.remove("claude")) == nil)
+    // Built in: no edit and no remove, and its command does not change.
+    #expect(try entry("claude").note.contains("built in") && !entry("claude").canEdit && !entry("claude").commandIsEditable)
     // Used by chats: remove is off and says why.
-    #expect(isOn(sheet, AgentsSheetID.edit("codex-local")) && !isOn(sheet, AgentsSheetID.remove("codex-local")) && shownText(find(sheet, AgentsSheetID.remove("codex-local"))) == "Used by 2 chats")
-    #expect(isOn(sheet, AgentsSheetID.remove("gemini")) && shownText(find(sheet, AgentsSheetID.remove("gemini"))) == "Remove")
-
-    // The rows and their heights.
-    let plain = 2 * Look.agentRowPaddingY + 3 * Look.agentLineHeight + 2 * Look.rowLineGap
-    let claude = topFrame(try #require(find(sheet, AgentsSheetID.row("claude"))), in: sheet)
-    let codex = topFrame(try #require(find(sheet, AgentsSheetID.row("codex"))), in: sheet)
-    #expect(abs(claude.height - plain) <= 0.5 && abs(codex.height - plain - Look.rowLineGap - Look.agentRowButtonHeight) <= 0.5)
-    #expect(abs(claude.minX - Look.padding) <= 0.5 && abs(claude.width - (AgentsSheet.size.width - 2 * Look.padding)) <= 0.5)
-    let login = topFrame(try #require(find(sheet, AgentsSheetID.button("codex", 0))), in: sheet)
-    #expect(abs(login.height - Look.agentRowButtonHeight) <= 0.5 && shownText(find(sheet, AgentsSheetID.button("codex", 0))) == "Log in…")
-    let remove = topFrame(try #require(find(sheet, AgentsSheetID.remove("gemini"))), in: sheet)
-    let edit = topFrame(try #require(find(sheet, AgentsSheetID.edit("gemini"))), in: sheet)
-    #expect(abs(edit.maxX - (remove.minX - Look.buttonGap)) <= 0.5)
-
-    // The buttons at the bottom.
-    let add = topFrame(try #require(find(sheet, AgentsSheetID.add)), in: sheet)
-    let done = topFrame(try #require(find(sheet, AgentsSheetID.done)), in: sheet)
-    #expect(abs(add.minX - Look.padding) <= 0.5 && abs(done.maxX - (AgentsSheet.size.width - Look.padding)) <= 0.5 && abs(done.maxY - (AgentsSheet.size.height - Look.padding)) <= 0.5)
-    #expect(!isShown(sheet, AgentsSheetID.problem))
-    #expect(cutLabels(sheet).isEmpty && strays(sheet).isEmpty, "\(cutLabels(sheet)) \(strays(sheet))")
-
-    let png = try shoot(sheet, size: AgentsSheet.size, as: "a40-agents.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 6, y: 6)), Theme.Color.surface))
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: done.minX + 3, y: done.midY)), Theme.Color.text), "the main button")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: remove.minX + 3, y: remove.midY)), Theme.Color.del), "a remove that works destroys")
-
-    #expect(press(sheet, AgentsSheetID.add) && press(sheet, AgentsSheetID.edit("gemini")) && press(sheet, AgentsSheetID.remove("gemini")))
-    #expect(press(sheet, AgentsSheetID.button("gemini", 1)) && press(sheet, AgentsSheetID.done))
-    #expect(!press(sheet, AgentsSheetID.remove("codex-local")))
-    #expect(seen.actions == [.add, .edit(agentID: "gemini"), .remove(agentID: "gemini"), .line(agentID: "gemini", .checkAgain), .done])
-    #expect(sheet.model == reference, "the view changes nothing itself")
+    #expect(try entry("codex-local").canEdit && !entry("codex-local").canRemove && entry("codex-local").removeTitle == "Used by 2 chats")
+    #expect(try entry("gemini").canRemove && entry("gemini").removeTitle == "Remove")
+    #expect(try entry("codex").buttons.map(\.title) == ["Log in…"] && entry("gemini").buttons.map(\.action) == [.openTerminal, .checkAgain])
+    #expect(entries.allSatisfy { $0.error == nil })
 
     var refused = reference
-    refused.error = "an entry that a chat names"
-    sheet.model = refused
-    sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, AgentsSheetID.problem) == "an entry that a chat names" && textColor(sheet, AgentsSheetID.problem) == Theme.Color.del)
+    refused.rowErrors["codex-local"] = "an entry that a chat names"
+    #expect(try #require(AgentEntryShown.entries(refused).first { $0.id == "codex-local" }).error == "an entry that a chat names")
 }
 
 @MainActor @Test func a40_theFormOfANewEntry() throws {

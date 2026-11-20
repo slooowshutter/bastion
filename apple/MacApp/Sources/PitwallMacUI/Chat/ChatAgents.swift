@@ -8,6 +8,9 @@ import PitwallKit
 // (18.3, section 9), the agents sheet (18.4), the login terminal (18.5),
 // the buttons of a blocked chat (18.6, 5.10, 5.7 rule 8) and the restore
 // that needs the owner (section 16 rule 5). CONTRACTS-5.md section 18.
+// Card A948: the agents of a host are the Settings window's Agents page, no
+// more a sheet over the window; this file keeps what that page shows of
+// them ("Installed") and runs what it asks.
 
 /// What the chat controller keeps for part 5.
 struct AgentWiring {
@@ -29,6 +32,19 @@ struct AgentWiring {
     var menu: (menu: NSMenu, hostID: String)?
     /// The sheet of part 5 over the window.
     var sheet: AgentSheet?
+    /// Card A948. The host whose agents the Agents page shows. `nil`: none
+    /// was chosen; the page takes the host of the window.
+    var agentsHost: String?
+    /// The form of an entry, open in the Agents page, with its host.
+    var agentForm: (hostID: String, model: AgentEditModel)?
+    /// Why the host refused the last command of a row of the Agents page,
+    /// by host, then by `agent_id`.
+    var agentErrors: [String: [String: String]] = [:]
+    /// Opens the Settings window at Agents. The app sets it; with none, the
+    /// page shows the host the next time it is opened.
+    var openAgentsPage: (@MainActor (_ hostID: String) -> Void)?
+    /// The Agents page reads its rows again. The page sets it.
+    var agentsPageChanged: (@MainActor () -> Void)?
 }
 
 /// A terminal that `open_agent_login` opened.
@@ -49,12 +65,9 @@ struct AgentTerminal {
     var listed = false
 }
 
-/// The sheets of part 5.
+/// The sheets of part 5. Card A948: the agents of a host and the form of
+/// an entry are in the Settings window's Agents page.
 enum AgentSheet {
-    /// The agents sheet of a host, with the reason of the last refusal.
-    case agents(hostID: String, error: String)
-    /// The form of an entry, over the agents sheet.
-    case edit(hostID: String, model: AgentEditModel)
     /// The confirmation of "Start anyway" of a chat.
     case projectConfig(chat: ShownChat, kind: PWAgentKind, model: ProjectConfigModel)
     /// A restore that needs the owner.
@@ -177,18 +190,19 @@ extension ChatController {
         }
     }
 
-    /// A button under a blocked line of the menu or of the agents sheet.
-    private func run(_ line: AgentLineAction, agentID: String, workspaceID: String?, onHost hostID: String) {
+    /// A button under a blocked line of the menu or of a row of the Agents
+    /// page (`onPage`: a refusal shows on that row).
+    private func run(_ line: AgentLineAction, agentID: String, workspaceID: String?, onHost hostID: String, onPage: Bool = false) {
         let account = newChatAccount(agentID, workspaceID: workspaceID, onHost: hostID)
         switch line {
         case .copyInstall(let command):
             copy(command)
         case .openTerminal:
-            openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: false)
+            openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: false, onPage: onPage)
         case .checkAgain:
             checkAgent(agentID, account: account, onHost: hostID) { _ in }
         case .logIn:
-            openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: true)
+            openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: true, onPage: onPage)
         }
     }
 
@@ -236,122 +250,187 @@ extension ChatController {
         if let open = part5.menu, open.hostID == hostID {
             AgentMenu.update(open.menu, lines: menuLines(onHost: hostID))
         }
-        if case .agents(let sheetHost, _)? = part5.sheet, sheetHost == hostID { renderSheet() }
+        if part5.agentsHost == hostID { agentsPageChanged() }
     }
 
-    // MARK: - The agents sheet (18.4)
+    // MARK: - The agents of a host: the Agents page (18.4, card A948)
 
-    /// The agents sheet of a host: from the menu of the app, from "Manage
-    /// agents…" of the menu of "+" and of a blocked chat.
+    /// The agents of a host, from the menu of the app, "Manage agents…" of
+    /// the menu of "+" and of a blocked chat, and "MCP servers…" of a
+    /// host's menu: the Settings window opens at Agents with this host, and
+    /// `check_agent` asks again for each of its agents.
     public func openAgentsSheet(onHost hostID: String) {
-        part5.sheet = .agents(hostID: hostID, error: "")
-        renderSheet()
-        let workspaceID = selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
-        checkAgents(onHost: hostID, workspaceID: workspaceID)
+        showAgents(onHost: hostID)
+        part5.openAgentsPage?(hostID)
     }
 
-    private func agentsSheetModel(hostID: String, error: String) -> AgentsSheetModel {
+    /// The Agents page shows the agents of `hostID`: `check_agent` for each,
+    /// with the account that a new chat in the selected workspace would get.
+    /// A form of another host closes.
+    func showAgents(onHost hostID: String) {
+        if part5.agentForm?.hostID != hostID { part5.agentForm = nil }
+        part5.agentsHost = hostID
+        checkAgents(onHost: hostID, workspaceID: selectedWorkspace(onHost: hostID))
+        agentsPageChanged()
+    }
+
+    /// What "Installed" of the Agents page shows for a host: its rows, the
+    /// reason of the last refusal of each, and the form that is open.
+    func agentsSection(onHost hostID: String) -> AgentsSheetModel {
         var model = AgentsSheetModel()
         model.hostName = hostName(hostID)
         let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
         model.rows = AgentRegistry.rows(agents: agents(onHost: hostID), statuses: part5.statuses[hostID] ?? [:], chats: chats, hostName: model.hostName)
-        model.error = error
+        model.versions = (part5.statuses[hostID] ?? [:]).compactMapValues { $0.found ? $0.version : nil }
+        model.rowErrors = part5.agentErrors[hostID] ?? [:]
+        if let form = part5.agentForm, form.hostID == hostID { model.form = form.model }
         return model
     }
 
+    /// The workspace of the window, when it is on this host.
+    private func selectedWorkspace(onHost hostID: String) -> String? {
+        selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
+    }
+
+    private func agentsPageChanged() {
+        part5.agentsPageChanged?()
+    }
+
+    /// The reason of the last refusal of a row; nil clears it.
+    private func setRowError(_ text: String?, agentID: String, onHost hostID: String) {
+        part5.agentErrors[hostID, default: [:]][agentID] = text
+        agentsPageChanged()
+    }
+
+    /// A pick on the "Installed" rows of the Agents page.
     func send(_ action: AgentsSheetAction) {
-        guard case .agents(let hostID, _)? = part5.sheet else { return }
+        guard let hostID = part5.agentsHost else { return }
         switch action {
         case .add:
-            part5.sheet = .edit(hostID: hostID, model: AgentEditModel())
+            part5.agentForm = (hostID, AgentEditModel())
         case .edit(let agentID):
-            guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }) else { return }
+            guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }), !agent.builtIn else { return }
             var model = AgentEditModel()
             model.draft = AgentDraft(agent: agent)
-            part5.sheet = .edit(hostID: hostID, model: model)
+            part5.agentForm = (hostID, model)
         case .remove(let agentID):
             removeAgent(agentID, onHost: hostID)
+        case .setCommand(let agentID, let command):
+            setCommand(command, ofAgent: agentID, onHost: hostID)
         case .line(let agentID, let line):
-            let workspaceID = selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
-            run(line, agentID: agentID, workspaceID: workspaceID, onHost: hostID)
-        case .done:
-            part5.sheet = nil
+            part5.agentErrors[hostID]?[agentID] = nil
+            run(line, agentID: agentID, workspaceID: selectedWorkspace(onHost: hostID), onHost: hostID, onPage: true)
         }
-        renderSheet()
+        agentsPageChanged()
     }
 
     private func removeAgent(_ agentID: String, onHost hostID: String) {
         guard let connection = connection(hostID) else {
-            part5.sheet = .agents(hostID: hostID, error: "no connection to this host")
+            setRowError("no connection to this host", agentID: agentID, onHost: hostID)
             return
         }
         let remove = enqueue(on: connection, ofHost: hostID) { try await $0.removeAgent(agentID) }
         Task {
-            var error = ""
+            var error: String?
             do {
                 try await remove.value
             } catch let failure {
                 error = Self.text(of: failure)
             }
-            // The host lists the change; the sheet only says why it refused.
-            guard case .agents(let open, _)? = self.part5.sheet, open == hostID else { return }
-            self.part5.sheet = .agents(hostID: hostID, error: error)
-            self.renderSheet()
+            // The host lists the change; the row only says why it refused.
+            self.setRowError(error, agentID: agentID, onHost: hostID)
         }
     }
 
+    /// The command of an entry, typed in its row: the same checks and the
+    /// same `upsert_agent` as "Save" of its form, with only the command
+    /// changed. A built-in entry is never edited (18.4). The first problem,
+    /// or the host's refusal, shows on the row.
+    private func setCommand(_ command: String, ofAgent agentID: String, onHost hostID: String) {
+        guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }), !agent.builtIn else { return }
+        var draft = AgentDraft(agent: agent)
+        guard command.split(whereSeparator: \.isWhitespace) != draft.command.split(whereSeparator: \.isWhitespace) else {
+            part5.agentErrors[hostID]?[agentID] = nil
+            return
+        }
+        draft.command = command
+        if let problem = draft.problems.first {
+            part5.agentErrors[hostID, default: [:]][agentID] = problem
+            return
+        }
+        part5.agentErrors[hostID]?[agentID] = nil
+        guard let connection = connection(hostID) else {
+            part5.agentErrors[hostID, default: [:]][agentID] = "no connection to this host"
+            return
+        }
+        let entry = draft.agent(existing: agents(onHost: hostID))
+        let upsert = enqueue(on: connection, ofHost: hostID) { _ = try await $0.upsertAgent(entry) }
+        Task {
+            do {
+                try await upsert.value
+                self.setRowError(nil, agentID: agentID, onHost: hostID)
+            } catch {
+                self.setRowError(Self.text(of: error), agentID: agentID, onHost: hostID)
+            }
+        }
+    }
+
+    /// A change of the form of an entry in the Agents page.
     func send(_ action: AgentEditAction) {
-        guard case .edit(let hostID, var model)? = part5.sheet else { return }
+        guard let open = part5.agentForm else { return }
+        let hostID = open.hostID
+        var model = open.model
         switch action {
         case .changed(let draft):
             model.draft = draft
-            part5.sheet = .edit(hostID: hostID, model: model)
+            part5.agentForm = (hostID, model)
         case .save(let draft):
             guard !model.isSaving, draft.problems.isEmpty else { return }
             guard let connection = connection(hostID) else {
                 model.error = "no connection to this host"
-                part5.sheet = .edit(hostID: hostID, model: model)
+                part5.agentForm = (hostID, model)
                 break
             }
             model.draft = draft
             model.isSaving = true
             model.error = ""
-            part5.sheet = .edit(hostID: hostID, model: model)
+            part5.agentForm = (hostID, model)
             let entry = draft.agent(existing: agents(onHost: hostID))
             let upsert = enqueue(on: connection, ofHost: hostID) { _ = try await $0.upsertAgent(entry) }
             Task {
                 do {
                     try await upsert.value
-                    guard case .edit(let open, _)? = self.part5.sheet, open == hostID else { return }
-                    self.part5.sheet = .agents(hostID: hostID, error: "")
+                    guard self.part5.agentForm?.hostID == hostID else { return }
+                    self.part5.agentForm = nil
                 } catch {
-                    guard case .edit(let open, var current)? = self.part5.sheet, open == hostID else { return }
-                    current.isSaving = false
-                    current.error = Self.text(of: error)
-                    self.part5.sheet = .edit(hostID: hostID, model: current)
+                    guard var current = self.part5.agentForm, current.hostID == hostID else { return }
+                    current.model.isSaving = false
+                    current.model.error = Self.text(of: error)
+                    self.part5.agentForm = current
                 }
-                self.renderSheet()
+                self.agentsPageChanged()
             }
         case .logIn:
             let agentID = model.draft.agentID
             guard !agentID.isEmpty else { return }
-            let workspaceID = selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
             openAgentTerminal(
-                agentID, account: newChatAccount(agentID, workspaceID: workspaceID, onHost: hostID), onHost: hostID, chatID: nil, isLogin: true)
+                agentID, account: newChatAccount(agentID, workspaceID: selectedWorkspace(onHost: hostID), onHost: hostID), onHost: hostID,
+                chatID: nil, isLogin: true, onPage: true)
         case .cancel:
             guard !model.isSaving else { return }
-            part5.sheet = .agents(hostID: hostID, error: "")
+            part5.agentForm = nil
         }
-        renderSheet()
+        agentsPageChanged()
     }
 
     // MARK: - The login terminal (18.5)
 
-    /// `open_agent_login`, then the terminal shows with its line. The
-    /// sheets of the agents go: the owner looks at the terminal now.
-    private func openAgentTerminal(_ agentID: String, account: String, onHost hostID: String, chatID: String?, isLogin: Bool) {
+    /// `open_agent_login`, then the terminal shows with its line. From the
+    /// Agents page (`onPage`), its form closes and the window comes in front
+    /// of Settings: the owner looks at the terminal now.
+    private func openAgentTerminal(_ agentID: String, account: String, onHost hostID: String, chatID: String?, isLogin: Bool, onPage: Bool = false) {
         guard let connection = connection(hostID) else {
-            agentCommandFailed("no connection to this host", onHost: hostID)
+            agentCommandFailed("no connection to this host", agentID: agentID, onHost: hostID, onPage: onPage)
             return
         }
         let open = enqueue(on: connection, ofHost: hostID) { try await $0.openAgentLogin(agentID, account: account) }
@@ -363,32 +442,31 @@ extension ChatController {
                     ? NoticeActions.loginLine(agent: self.agentEntry(agentID, onHost: hostID), status: self.part5.statuses[hostID]?[agentID]) : nil
                 self.part5.logins[terminal.terminalID] = AgentTerminal(
                     hostID: hostID, agentID: agentID, account: account, line: line, chatID: chatID, isLogin: isLogin)
-                switch self.part5.sheet {
-                case .agents?, .edit?:
-                    self.part5.sheet = nil
-                    self.renderSheet()
-                default: break
+                if onPage {
+                    if self.part5.agentForm?.hostID == hostID { self.part5.agentForm = nil }
+                    self.agentsPageChanged()
+                    if let window = self.shell.window, window.isVisible || window.isMiniaturized { window.makeKeyAndOrderFront(nil) }
                 }
                 self.showTerminal(hostID, terminal.terminalID)
             } catch {
-                self.agentCommandFailed(Self.text(of: error), onHost: hostID)
+                self.agentCommandFailed(Self.text(of: error), agentID: agentID, onHost: hostID, onPage: onPage)
             }
         }
     }
 
-    /// The reason of a refusal: in the agents sheet when it is open, else
-    /// above the composer.
-    private func agentCommandFailed(_ text: String, onHost hostID: String) {
-        switch part5.sheet {
-        case .agents(let open, _)? where open == hostID:
-            part5.sheet = .agents(hostID: hostID, error: text)
-            renderSheet()
-        case .edit(let open, var model)? where open == hostID:
-            model.error = text
-            part5.sheet = .edit(hostID: hostID, model: model)
-            renderSheet()
-        default:
+    /// The reason of a refusal: from the Agents page, in the form of the
+    /// entry when it is open, else on its row; else above the composer.
+    private func agentCommandFailed(_ text: String, agentID: String, onHost hostID: String, onPage: Bool) {
+        guard onPage else {
             showNotice(text)
+            return
+        }
+        if var form = part5.agentForm, form.hostID == hostID, form.model.draft.agentID == agentID {
+            form.model.error = text
+            part5.agentForm = form
+            agentsPageChanged()
+        } else {
+            setRowError(text, agentID: agentID, onHost: hostID)
         }
     }
 
@@ -815,23 +893,6 @@ extension ChatController {
     func renderAgentSheet() -> Bool {
         guard let sheet = part5.sheet else { return false }
         switch sheet {
-        case .agents(let hostID, let error):
-            let model = agentsSheetModel(hostID: hostID, error: error)
-            if let view = overlay?.content as? AgentsSheet {
-                if view.model != model { view.model = model }
-                return true
-            }
-            let view = AgentsSheet(model: model)
-            view.onAction = { [weak self] action in self?.send(action) }
-            present(view, size: AgentsSheet.size) { [weak self] in self?.send(AgentsSheetAction.done) }
-        case .edit(_, let model):
-            if let view = overlay?.content as? AgentEditSheet {
-                if view.model != model { view.model = model }
-                return true
-            }
-            let view = AgentEditSheet(model: model)
-            view.onAction = { [weak self] action in self?.send(action) }
-            present(view, size: AgentEditSheet.size) { [weak self] in self?.send(AgentEditAction.cancel) }
         case .projectConfig(_, _, let model):
             if let view = overlay?.content as? ProjectConfigSheet {
                 if view.model != model { view.model = model }
