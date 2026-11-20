@@ -388,7 +388,15 @@ async fn search_git(tools: &Tools, workspace: &Path, env: &Env, query: &str, sto
         query,
         "--",
     ];
-    let mut child = tools::command(&tools.git, &args, workspace, env)
+    // Git folds the case of ASCII letters only when its character type is
+    // not UTF-8 (decision 5 of CONTRACTS-9.md); give it one for this run.
+    let mut env_with: Vec<(String, String)> = env.to_vec();
+    if !env.iter().any(|(key, _)| key == "LC_ALL" || key == "LC_CTYPE")
+        && let Some(locale) = utf8_locale().await
+    {
+        env_with.push(("LC_CTYPE".to_string(), locale.to_string()));
+    }
+    let mut child = tools::command(&tools.git, &args, workspace, &env_with)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Its own group, so that a stop also ends what it started, as
@@ -437,6 +445,62 @@ async fn search_git(tools: &Tools, workspace: &Path, env: &Env, query: &str, sto
             Err(search_failed(format!("git grep ended with {code:?}: {}", said.trim())))
         }
     }
+}
+
+/// The UTF-8 character type of this host, found once with `locale -a`
+/// (`None`: the host lists none, or the listing failed, and git keeps the
+/// locale it has).
+async fn utf8_locale() -> Option<&'static str> {
+    static FOUND: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    FOUND
+        .get_or_init(|| async {
+            let output = match tokio::process::Command::new("locale")
+                .arg("-a")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await
+            {
+                Ok(output) if output.status.success() => output,
+                Ok(output) => {
+                    warn!("locale -a ended with {:?}: git grep keeps its locale", output.status.code());
+                    return None;
+                }
+                Err(error) => {
+                    warn!("locale -a did not run: {error}: git grep keeps its locale");
+                    return None;
+                }
+            };
+            pick_utf8_locale(&String::from_utf8_lossy(&output.stdout), cfg!(target_os = "macos"))
+        })
+        .await
+        .as_deref()
+}
+
+/// The locale to use out of the lines of `locale -a`. macOS: `UTF-8`, else
+/// `en_US.UTF-8`. Elsewhere: `C.UTF-8`, else `en_US.UTF-8`, else the first
+/// name that ends in `.UTF-8` or `.utf8`.
+fn pick_utf8_locale(listing: &str, macos: bool) -> Option<String> {
+    let names: Vec<&str> = listing.lines().map(str::trim).collect();
+    let wanted: &[&str] = if macos {
+        &["UTF-8", "en_US.UTF-8"]
+    } else {
+        &["C.UTF-8", "en_US.UTF-8"]
+    };
+    if let Some(name) = wanted.iter().find(|name| names.contains(name)) {
+        return Some((*name).to_string());
+    }
+    if macos {
+        return None;
+    }
+    names
+        .into_iter()
+        .find(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".utf-8") || lower.ends_with(".utf8")
+        })
+        .map(str::to_string)
 }
 
 /// How the reading of the output of git ended.
@@ -605,6 +669,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn e902_the_locale_is_picked_by_host() {
+        let list = "C\nPOSIX\nde_DE.utf8\nen_US.UTF-8\nC.UTF-8\n";
+        assert_eq!(pick_utf8_locale(list, false).as_deref(), Some("C.UTF-8"));
+        assert_eq!(
+            pick_utf8_locale("C\nen_US.UTF-8\nde_DE.utf8\n", false).as_deref(),
+            Some("en_US.UTF-8")
+        );
+        assert_eq!(pick_utf8_locale("C\nPOSIX\nde_DE.utf8\n", false).as_deref(), Some("de_DE.utf8"));
+        assert_eq!(pick_utf8_locale("C\nPOSIX\n", false), None);
+        assert_eq!(pick_utf8_locale("C\nUTF-8\nen_US.UTF-8\n", true).as_deref(), Some("UTF-8"));
+        assert_eq!(pick_utf8_locale("C\nen_US.UTF-8\n", true).as_deref(), Some("en_US.UTF-8"));
+        assert_eq!(pick_utf8_locale("C\nde_DE.UTF-8\n", true), None);
+    }
 
     fn ranges(query: &str, text: &str) -> Vec<(usize, usize)> {
         Needle::new(query).find(text)
