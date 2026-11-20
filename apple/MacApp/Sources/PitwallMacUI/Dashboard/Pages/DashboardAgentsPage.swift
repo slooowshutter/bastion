@@ -19,6 +19,8 @@ enum AgentsID {
     static let page = "dashboard.page.agents"
     static func card(_ id: String) -> String { "dashboard.agents.card.\(id)" }
     static let monitor = "dashboard.agents.monitor"
+    /// The page's scroll view, as a space: the block of the agent in front is watched in it.
+    static let scroll = "dashboard.agents.scroll"
     static let tools = "dashboard.agents.tools"
 }
 
@@ -65,6 +67,7 @@ struct DashboardAgentsPage: View {
         let front = link.front(in: state)
         GeometryReader { proxy in
             let stacked = proxy.size.width < AgentsMetrics.sideFrom
+            let visible = CGRect(origin: .zero, size: proxy.size)
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
@@ -74,25 +77,38 @@ struct DashboardAgentsPage: View {
                         } else if !stacked {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                 tree(front)
-                                side(front).frame(width: AgentsMetrics.side)
+                                side(front, visible: visible).frame(width: AgentsMetrics.side)
                             }
                         } else {
                             tree(front)
-                            side(front).id(AgentsID.monitor)
+                            side(front, visible: visible).id(AgentsID.monitor)
                         }
                     }
                     .padding(.top, DashboardMetrics.pageTop + 6)
                     .padding(.bottom, DashboardMetrics.pageBottom)
                     .dashboardColumn()
                 }
-                // Stacked (a narrow tab): the agent a click puts in front is under the tree, so it comes into view.
+                .coordinateSpace(.named(AgentsID.scroll))
+                // Stacked (a narrow tab): the agent a click puts in front is under the tree, so it comes into view;
+                // its request waits its delay again from there.
                 .onChange(of: clicks) {
                     guard stacked else { return }
                     withAnimation(Motion.moves ? .easeOut(duration: 0.3) : nil) { scroller.scrollTo(AgentsID.monitor, anchor: .top) }
+                    link.scrolled()
                 }
             }
         }
-        .background(AgentsWindowReader { [link] chat in if link.chat !== chat { link.chat = chat } })
+        .background(
+            AgentsWindowReader(
+                found: { [link] chat in
+                    if link.chat !== chat { link.chat = chat }
+                    // In a window again (a tab put back): on the screen.
+                    link.appeared()
+                },
+                left: { [link] in link.disappeared() })
+        )
+        .onAppear { link.appeared() }
+        .onDisappear { link.disappeared() }
         .accessibilityIdentifier(AgentsID.page)
     }
 
@@ -114,12 +130,21 @@ struct DashboardAgentsPage: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
+    /// The block in view and still: where the page's scroll view shows it, each time it moves.
+    private struct Place: Equatable {
+        let frame: CGRect
+        let visible: CGRect
+    }
+
     @ViewBuilder
-    private func side(_ front: DashboardAgent?) -> some View {
+    private func side(_ front: DashboardAgent?, visible: CGRect) -> some View {
         if let front {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail)
+                    .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] place in
+                        link.saw(place.frame, in: place.visible)
+                    }
                 AgentsTools(model: model, link: link, front: front, detail: detail) { choose($0) }
             }
         }
@@ -129,22 +154,27 @@ struct DashboardAgentsPage: View {
 /// Finds the window's chats: the dock window's controller the page is in.
 private struct AgentsWindowReader: NSViewRepresentable {
     let found: @MainActor (ChatController?) -> Void
+    /// The page left its window: it is off the screen.
+    let left: @MainActor () -> Void
 
     func makeNSView(context: Context) -> AgentsWindowView {
-        AgentsWindowView(found: found)
+        AgentsWindowView(found: found, left: left)
     }
 
     func updateNSView(_ view: AgentsWindowView, context: Context) {
         view.found = found
+        view.left = left
         view.tell()
     }
 }
 
 final class AgentsWindowView: NSView {
     var found: @MainActor (ChatController?) -> Void
+    var left: @MainActor () -> Void
 
-    init(found: @escaping @MainActor (ChatController?) -> Void) {
+    init(found: @escaping @MainActor (ChatController?) -> Void, left: @escaping @MainActor () -> Void) {
         self.found = found
+        self.left = left
         super.init(frame: .zero)
     }
 
@@ -153,14 +183,22 @@ final class AgentsWindowView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        tell()
+        guard window == nil else { return tell() }
+        // After this pass of the views, unless it came back meanwhile.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window == nil else { return }
+            self.left()
+        }
     }
 
     func tell() {
         guard let controller = window?.windowController as? DockWindowController else { return }
         let chat = controller.chat
-        // After this pass of the view: the page draws again with it.
-        DispatchQueue.main.async { [found] in found(chat) }
+        // After this pass of the view, while still in its window: the page draws again with it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.found(chat)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

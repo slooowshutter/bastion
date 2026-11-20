@@ -132,9 +132,15 @@ private final class A964Scene {
     @discardableResult
     func shot(_ name: String, width: CGFloat, height: CGFloat) async throws -> Data {
         // The page finds its window's chats after its first drawing.
-        try await waitUntil("the page finds its window's chats", seconds: 10) { AgentsLink.of(model).chat != nil }
+        let link = AgentsLink.of(model)
+        try await waitUntil("the page finds its window's chats", seconds: 10) { link.chat != nil }
         dashboard.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        // Off the screen, the page draws again only when it is laid out.
+        // Off the screen, the page draws again only when it is laid out; the block in view arms (no delay here).
+        try await waitUntil("the block in view arms", seconds: 10) {
+            dashboard.view.needsLayout = true
+            dashboard.view.layoutSubtreeIfNeeded()
+            return link.arming.isArmed || !link.arming.inView
+        }
         dashboard.view.needsLayout = true
         dashboard.view.layoutSubtreeIfNeeded()
         let png = try Snapshotter.png(of: dashboard.view, size: NSSize(width: width, height: height))
@@ -204,15 +210,22 @@ private final class A964Held {
     init(_ state: ChatState) { self.state = state }
 }
 
-/// The clock of a link and its timer: the delay passes when the test says so.
+/// Where the tests put the block of the agent in front: wholly in the visible part of the page.
+private let a964Visible = CGRect(x: 0, y: 0, width: 1512, height: 900)
+private let a964InView = CGRect(x: 964, y: 130, width: 548, height: 420)
+
+/// The clock of a link and its timer: the delay passes when the test says so. The link's page is on the screen,
+/// its block in view.
 @MainActor
 private final class A964Clock {
-    var now = Date(timeIntervalSince1970: 1_794_493_380)
-    private var due: [(at: Date, work: @MainActor () -> Void)] = []
+    var now: TimeInterval = 1_000
+    private var due: [(at: TimeInterval, work: @MainActor () -> Void)] = []
 
     init(_ link: AgentsLink) {
         link.clock = { [unowned self] in now }
         link.after = { [unowned self] delay, work in due.append((now + delay, work)) }
+        link.appeared()
+        link.saw(a964InView, in: a964Visible)
     }
 
     /// `seconds` pass: what was due by then runs.
@@ -281,9 +294,11 @@ private func a964Button(_ request: AgentsRequest, _ title: String) throws -> Age
         #expect(!link.isArmed(request, of: a964LeadAgent))
         #expect(!link.answer(allow, request: request, of: a964LeadAgent))
         clock.pass(0.5)
-        #expect(!link.answer(allow, request: request, of: a964LeadAgent) && redrawn == 0)
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent))
+        let refused = redrawn
+        #expect(refused == 2, "each refused click draws the block again, saying why")
         clock.pass(0.4)
-        #expect(link.isArmed(request, of: a964LeadAgent) && redrawn == 1)
+        #expect(link.isArmed(request, of: a964LeadAgent) && redrawn == refused + 1)
 
         // "Allow" sends what the card's "Allow" sends (`ChatListAction.answer(allow: true)`), to the lead's chat: ALLOW_ONCE,
         // no choice, no message. Once: a second click, or "Deny" after it, sends nothing; the request shows "Sending…",
@@ -519,11 +534,14 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
     #expect(link.pinned == "b")
     // Another lead comes to need the owner first (a reconnect, a new request): the front does not jump.
     #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou), lead("a", .running), lead("b", .running)]))?.id == "b")
+    // Its chat gone for a moment before any click: the first choice again, pinned.
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "c")
     // A click moves it.
     link.pin("a")
     #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou), lead("a", .running)]))?.id == "a")
-    // Its chat gone: the first choice again, pinned.
-    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "c")
+    // The owner's choice gone for a moment (a reconnect): the first choice shows, and the owner's comes back.
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "a")
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou), lead("a", .running)]))?.id == "a")
 }
 
 @MainActor @Test func a964c_aRequestWaitsItsDelayEachTimeItComesInFrontOrChangesItsWords() async throws {
@@ -700,4 +718,182 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
     #expect(shown.summary.detail == "in /Users/me/app")
     #expect(await AgentsRequestBox.plain(of: shown.summary) == "$ npm test && rm -rf dist")
     #expect(shown.buttons.map(\.title) == ["Deny", "Allow"])
+}
+
+// MARK: - Card A964d: armed while in view and still
+
+/// A link on the scene's chats, its clock the test's, its block in view: the lead's request drawn in front.
+@MainActor
+private func a964dLink(_ scene: A964Scene) throws -> (AgentsLink, A964Clock, AgentsRequest) {
+    let link = AgentsLink(chat: scene.controller.chat)
+    let clock = A964Clock(link)
+    return (link, clock, try a964Drawn(link, a964LeadAgent))
+}
+
+@MainActor @Test func a964d_choosingTheAgentInFrontAgainRestartsTheDelay() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (link, clock, request) = try a964dLink(scene)
+    clock.pass(0.9)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+    // A double click on its own card (or the menu, or a tool chip) puts it in front again: its delay again, and a
+    // click in that time is refused, saying why.
+    link.pin("c-lead")
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    #expect(!link.answer(try a964Button(request, "Allow"), request: request, of: a964LeadAgent))
+    #expect(link.refusal(of: "r-dev", of: a964LeadAgent) == "Not answered: it came into view just now. Click again in a moment.")
+    clock.pass(0.5)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    clock.pass(0.4)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+    // The page's own scroll too.
+    link.scrolled()
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+}
+
+@MainActor @Test func a964d_aBlockNotInViewIsNotArmed() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (link, clock, request) = try a964dLink(scene)
+    // Under the fold (a narrow tab: under the tree), drawn but never seen: never armed.
+    link.saw(CGRect(x: 20, y: 2_000, width: 860, height: 420), in: a964Visible)
+    clock.pass(5)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    // Partly in view: no more.
+    link.saw(CGRect(x: 20, y: 700, width: 860, height: 420), in: a964Visible)
+    clock.pass(5)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    // Wholly in view, still: armed after its delay.
+    link.saw(CGRect(x: 20, y: 300, width: 860, height: 420), in: a964Visible)
+    clock.pass(0.5)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    clock.pass(0.4)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+
+    // The page tells where its block is, as its window lays it out: in a narrow window, under the tree and out of
+    // view, never armed; in a wide one, beside the tree, in view and armed (the scene's delay is none).
+    let page = AgentsLink.of(scene.model)
+    let window = try #require(scene.controller.window)
+    func layOut() {
+        scene.dashboard.view.needsLayout = true
+        scene.scene.root.layoutSubtreeIfNeeded()
+    }
+    window.setContentSize(NSSize(width: 900, height: 900))
+    try await waitUntil("the block under the tree is out of view", seconds: 10) {
+        layOut()
+        return page.chat != nil && !page.arming.inView
+    }
+    #expect(!page.arming.isArmed)
+    window.setContentSize(NSSize(width: 1600, height: 1000))
+    try await waitUntil("the block beside the tree is in view and armed", seconds: 10) {
+        layOut()
+        return page.arming.inView && page.arming.isArmed
+    }
+    #expect(window.isVisible == false)
+}
+
+@MainActor @Test func a964d_aBlockThatMovesRestartsTheDelay() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (link, clock, request) = try a964dLink(scene)
+    clock.pass(0.9)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+    // A lead folds on its own, or a new sub-agent comes: the block shifts by a card, under the pointer.
+    link.saw(a964InView.offsetBy(dx: 0, dy: 122), in: a964Visible)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    clock.pass(0.5)
+    // It moves again while the delay runs: from there.
+    link.saw(a964InView, in: a964Visible)
+    clock.pass(0.5)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    clock.pass(0.4)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+}
+
+@MainActor @Test func a964d_thePageComingBackRestartsIt() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (link, clock, request) = try a964dLink(scene)
+    clock.pass(0.9)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+    // Off the screen (another tab, the page taken out of its window): nothing in front, nothing armed.
+    link.disappeared()
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    clock.pass(5)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    // Back: drawn again, and its delay again.
+    link.appeared()
+    #expect(try a964Drawn(link, a964LeadAgent) == request)
+    #expect(!link.isArmed(request, of: a964LeadAgent))
+    clock.pass(0.9)
+    #expect(link.isArmed(request, of: a964LeadAgent))
+
+    // The page itself: taken out of its window, it is off the screen; put back, on it again.
+    let page = AgentsLink.of(scene.model)
+    try await scene.shot("agents-graphite-1512-a964d-back.png", width: 1512, height: 945)
+    #expect(page.arming.onScreen)
+    let holder = try #require(scene.dashboard.view.superview)
+    scene.dashboard.view.removeFromSuperview()
+    try await waitUntil("the page is off the screen", seconds: 10) { !page.arming.onScreen }
+    holder.addSubview(scene.dashboard.view)
+    try await scene.shot("agents-graphite-1512-a964d-back.png", width: 1512, height: 945)
+    #expect(page.arming.onScreen)
+}
+
+@MainActor @Test func a964d_aFailureWhileHiddenDoesNotArmIt() async throws {
+    let refuse: @Sendable (PWCommand) -> PWCommandResult.OneOf_Result? = { command in
+        if case .answerApproval(let answer)? = command.body, answer.requestID == "r-fail" { return a35Error(.notFound, "No such request") }
+        return nil
+    }
+    try await withA35(answer: refuse) { bench in
+        let lead = A964Held(a964LeadState())
+        lead.state.approvals = [a964Ask("r-fail", "npm publish")]
+        bench.chat.sampleState = { id in id == "c-lead" ? lead.state : nil }
+        let link = AgentsLink(chat: bench.chat)
+        let clock = A964Clock(link)
+        let request = try a964Drawn(link, a964LeadAgent)
+        clock.pass(0.9)
+        #expect(link.answer(try a964Button(request, "Allow"), request: request, of: a964LeadAgent))
+        // The page leaves the screen before the failure comes back: the failure arms nothing out of sight.
+        link.disappeared()
+        try await a35Until("the failure comes back") { link.failure(of: "r-fail", of: a964LeadAgent) != nil }
+        clock.pass(5)
+        #expect(!link.isArmed(request, of: a964LeadAgent))
+        // Back on the screen: the failure shows, and the request waits its whole delay.
+        link.appeared()
+        #expect(try a964Drawn(link, a964LeadAgent) == request)
+        #expect(link.failure(of: "r-fail", of: a964LeadAgent) == "The answer was not sent: No such request")
+        #expect(!link.isArmed(request, of: a964LeadAgent))
+        clock.pass(0.9)
+        #expect(link.isArmed(request, of: a964LeadAgent))
+    }
+}
+
+@MainActor @Test func a964d_theBlockFollowsItsChatWhenTheDotStaysTheSame() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let lead = A964Held(a964LeadState())
+    let samples = scene.controller.chat?.sampleState
+    scene.controller.chat?.sampleState = { id in id == "c-lead" ? lead.state : samples?(id) }
+    let (link, clock, _) = try a964dLink(scene)
+    var redrawn = 0
+    let watch = link.objectWillChange.sink { redrawn += 1 }
+    defer { watch.cancel() }
+    // The chat runs a call while its dot stays "needs you": nothing tells the page; it reads again each second.
+    lead.state.entries.append(a964Call("i-lint", "Bash", .execute, title: "Lint", input: #"{"command":"npm run lint"}"#, minutesAgo: 0))
+    clock.pass(1)
+    #expect(redrawn >= 1)
+    let after = link.detail(of: a964LeadAgent, timeZone: TimeZone(identifier: "UTC") ?? .gmt, locale: Locale(identifier: "en_US"))
+    #expect(after.steps.last?.label == "Ran npm run lint")
+    // And again the next second, while it shows a request.
+    let before = redrawn
+    clock.pass(1)
+    #expect(redrawn > before)
+}
+
+@Test func a964d_linesAreCountedOverScalars() async throws {
+    var state = a964LeadState()
+    state.approvals = [a964Ask("r-crlf", #"echo one\r\necho two"#)]
+    let request = try await a964bRequest(state)
+    #expect(request.lineCount == 2)
 }

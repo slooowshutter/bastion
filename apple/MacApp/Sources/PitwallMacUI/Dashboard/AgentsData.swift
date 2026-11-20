@@ -85,7 +85,8 @@ struct AgentsRequest: Equatable, Sendable {
     /// How many lines the input and what is under it hold, as written.
     var lineCount: Int {
         let text = summary.box + (summary.body.map { "\n\n" + $0 } ?? "")
-        return text.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+        // Over its scalars: "\r\n" is one character, with its line end in it.
+        return text.unicodeScalars.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
     }
 
     /// The buttons of the chat's card for `row` (ChatBlockViews: "Allow" and "Deny" for a question of the agent,
@@ -274,35 +275,52 @@ enum AgentsData {
 ///
 /// An answer is guarded as Needs you's (A959's check, A964c):
 /// - the agent in front is pinned when first drawn, so it never jumps to another under the pointer;
-/// - one request is in front at a time: its buttons answer only once it has been drawn there `armDelay`, with
-///   these very words. Another request, the same one coming back in front, or new words under its id, start the
-///   delay again; so a double click never answers what came in the place of what was clicked;
+/// - one request is in front at a time, with the words drawn; its buttons answer only once its block has been in
+///   view and still, with its page on the screen, for `armDelay` (`ArmedWhileStill`, A964d). Another request, the
+///   same one coming back in front, new words under its id, a click that puts an agent in front (the same one too),
+///   a scroll, a move of the block, the page leaving the screen: each starts the delay again; so a double click
+///   never answers what came under the pointer;
 /// - a request is known by its host, its chat and its id (an id such as Codex's "1:0" comes again in another chat),
 ///   and read only from a chat of that host (`held`);
 /// - the one answered shows "Sending…" until its host resolves it, and takes no second answer; an answer that
-///   fails says so on the block, and its request starts its delay again;
-/// - the request is answered only while all of it is still what was drawn.
+///   fails says so on the block, and its request starts its delay again while on the screen;
+/// - the request is answered only while all of it is still what was drawn; a click refused says why;
+/// - while it shows a request, the block reads its chat again each second: the chat's list of chats draws again
+///   only when a chat's dot changes.
 @MainActor
 final class AgentsLink: ObservableObject {
     /// Found or given: the page draws again with it.
     weak var chat: ChatController? {
         willSet { objectWillChange.send() }
     }
-    /// The clock of the guard; a test gives its own.
-    var clock: @MainActor () -> Date = { Date() }
-    /// Runs its work after a delay in seconds: the block draws again when its buttons answer. A test gives its own.
-    var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            work()
-        }
+    /// When the block of the request in front takes a click.
+    let arming = ArmedWhileStill()
+    /// The clock of the guard, one that only goes forward; a test gives its own.
+    var clock: @MainActor () -> TimeInterval {
+        get { arming.clock }
+        set { arming.clock = newValue }
     }
-    /// How long a request is in front before a button answers it.
-    var armDelay: TimeInterval = 0.8
+    /// Runs its work after a delay in seconds: the block draws again when its buttons answer, and each second while
+    /// it shows a request. A test gives its own.
+    var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void {
+        get { arming.after }
+        set { arming.after = newValue }
+    }
+    /// How long the block of a request is in view and still before a button answers it.
+    var armDelay: TimeInterval {
+        get { arming.delay }
+        set { arming.delay = newValue }
+    }
     /// The agent in front: pinned when first drawn, or by a click.
     private(set) var pinned: String?
-    /// The request drawn in front, as drawn, and since when.
-    private var front: (key: String, request: AgentsRequest, since: Date)?
+    /// The owner put `pinned` in front: kept while its chat is gone for a moment.
+    private var pinnedByOwner = false
+    /// The request drawn in front, as drawn.
+    private var front: (key: String, request: AgentsRequest)?
+    /// A click on the request in front that was refused, and why.
+    private var refusal: (key: String, text: String)?
+    /// A reading of the chat again is on its way.
+    private var ticking = false
     /// The requests answered that their host has not resolved yet, by key.
     private var sending: Set<String> = []
     /// The last answer that failed: its request's key, and the words of the failure.
@@ -312,6 +330,12 @@ final class AgentsLink: ObservableObject {
 
     init(chat: ChatController? = nil) {
         self.chat = chat
+        arming.changed = { [weak self] in
+            guard let self else { return }
+            // Armed now: a click refused before is no news.
+            if self.arming.isArmed { self.refusal = nil }
+            self.objectWillChange.send()
+        }
     }
 
     // MARK: - One for each Dashboard tab
@@ -334,20 +358,40 @@ final class AgentsLink: ObservableObject {
 
     // MARK: - The agent in front
 
-    /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on.
+    /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on. One the owner
+    /// pinned stays pinned while its chat is gone for a moment (a reconnect): it comes back in front with it.
     func front(in state: DashboardState) -> DashboardAgent? {
         if let agent = AgentsData.agent(pinned, in: state) { return agent }
         let first = AgentsData.agent(AgentsData.firstSelected(state), in: state)
         // Drawn now: no other drawing to ask for.
-        pinned = first?.id
+        if !pinnedByOwner { pinned = first?.id }
         return first
     }
 
-    /// Puts an agent in front.
+    /// Puts an agent in front, the one in front too: its request waits its delay again (a double click that put it
+    /// there, and scrolled to it, answers nothing).
     func pin(_ id: String) {
-        guard pinned != id else { return }
         pinned = id
+        pinnedByOwner = true
+        arming.restart()
         objectWillChange.send()
+    }
+
+    // MARK: - The block on the screen
+
+    /// The block of the agent in front, and the visible part of the page's scroll view, in its space.
+    func saw(_ frame: CGRect, in visible: CGRect) { arming.saw(frame, in: visible) }
+
+    /// The page scrolled itself: the block's delay starts again.
+    func scrolled() { arming.restart() }
+
+    /// The page came on the screen.
+    func appeared() { arming.appeared() }
+
+    /// The page left the screen: nothing is in front until it comes back, and its request waits its delay again.
+    func disappeared() {
+        front = nil
+        arming.disappeared()
     }
 
     /// The chat of `agent`.
@@ -401,23 +445,46 @@ final class AgentsLink: ObservableObject {
         }
         if let request = detail.request {
             let key = Self.key(request.requestID, of: agent)
-            if front?.key != key || front?.request != request { arm(key, request) }
+            if front?.key != key || front?.request != request {
+                front = (key, request)
+                if refusal?.key != key { refusal = nil }
+                arming.restart()
+            }
+            // Its chat moves on without a word to the page when its dot stays: read again in a second.
+            tick()
         } else {
             front = nil
         }
         return detail
     }
 
-    /// Puts `request` in front from now: its buttons answer `armDelay` later, and the block draws again then.
-    private func arm(_ key: String, _ request: AgentsRequest) {
-        front = (key, request, clock())
-        after(armDelay) { [weak self] in self?.objectWillChange.send() }
+    /// The block draws again in a second: it reads its chat again (the kept block makes it cheap).
+    private func tick() {
+        guard !ticking else { return }
+        ticking = true
+        after(1) { [weak self] in
+            guard let self else { return }
+            self.ticking = false
+            self.objectWillChange.send()
+        }
     }
 
-    /// True once `request`, as drawn, has been in front for `armDelay`.
+    /// True once `request`, as drawn, is in front, and its block has been in view and still for `armDelay`.
     func isArmed(_ request: AgentsRequest, of agent: DashboardAgent) -> Bool {
         guard let front, front.key == Self.key(request.requestID, of: agent), front.request == request else { return false }
-        return clock().timeIntervalSince(front.since) >= armDelay
+        return arming.isArmed
+    }
+
+    /// Why the last click on the request was refused; nil when none was.
+    func refusal(of requestID: String, of agent: DashboardAgent) -> String? {
+        refusal?.key == Self.key(requestID, of: agent) ? refusal?.text : nil
+    }
+
+    /// A click refused: the block draws again, saying why.
+    private func refuse(_ key: String, _ text: String) -> Bool {
+        refusal = (key, text)
+        objectWillChange.send()
+        return false
     }
 
     /// True while the answer of the request is on its way.
@@ -438,15 +505,18 @@ final class AgentsLink: ObservableObject {
     func answer(_ button: AgentsButton, request drawn: AgentsRequest, of agent: DashboardAgent) -> Bool {
         guard let chat, button.enabled, drawn.buttons.contains(button) else { return false }
         let key = Self.key(drawn.requestID, of: agent)
-        guard !sending.contains(key), isArmed(drawn, of: agent) else { return false }
+        guard !sending.contains(key) else { return false }
+        guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
         let shown = Self.shown(agent)
-        guard chat.movedReason(of: shown) == nil, var state = held(agent, in: chat) else { return false }
+        if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
-        guard let live = state.approvals.first(where: { $0.id == drawn.requestID }) else { return false }
+        guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
+            return refuse(key, "Not answered: it no longer waits.")
+        }
         state.approvals = [live]
         guard AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request == drawn
-        else { return false }
+        else { return refuse(key, "Not answered: it changed. Read it again.") }
         guard let connection = chat.connection(agent.hostID) else {
             chat.fail("The answer was not sent", "no connection to this host", in: shown)
             failed(key, "no connection to this host")
@@ -454,6 +524,7 @@ final class AgentsLink: ObservableObject {
         }
         sending.insert(key)
         failure = nil
+        refusal = nil
         objectWillChange.send()
         // As the chat's card sends it (`ChatController.answer(_:decision:in:)`, `answer(_:with:in:)`), through the
         // host's queue of calls; the page learns when it fails.
@@ -479,12 +550,12 @@ final class AgentsLink: ObservableObject {
         return true
     }
 
-    /// The answer of the request `key` failed: it takes an answer again, after its delay when it is in front (else
-    /// when it comes back in front), and the block says why.
+    /// The answer of the request `key` failed: it takes an answer again after its delay, counted from now while it
+    /// is in front on the screen, else once it is back; and the block says why.
     private func failed(_ key: String, _ text: String) {
         sending.remove(key)
         failure = (key, "The answer was not sent: \(text)")
-        if let front, front.key == key { arm(key, front.request) }
+        if front?.key == key, arming.onScreen { arming.restart() }
         objectWillChange.send()
     }
 }

@@ -240,6 +240,9 @@ struct AgentsMonitor: View {
                     } else if let failure = link.failure(of: request.requestID, of: agent) {
                         Text(failure).font(look.ui(12.5)).foregroundStyle(look.red).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("\(AgentsID.monitor).failure")
+                    } else if let refusal = link.refusal(of: request.requestID, of: agent) {
+                        Text(refusal).font(look.ui(12.5)).foregroundStyle(look.amber).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("\(AgentsID.monitor).refusal")
                     }
                 } else if agent.status.needsOwner {
                     DashboardSmallButton(title: agent.status == .needsYou ? "Answer in its chat" : "Open its chat", look: look) { model.openChat(agent) }
