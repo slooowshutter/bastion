@@ -292,7 +292,10 @@ enum A957Watcher {
         let wrapped: @convention(block) (NSWindow, Int, Int) -> Void = { window, place, other in
             original(window, selector, place, other)
             let test = A957Watch.currentTest
-            let number = window.windowNumber
+            // AppKit orders a window on the main thread; one ordered elsewhere is read as before, through KVC (no
+            // actor check there), so the watcher never traps in the place of the finding.
+            let number = Thread.isMainThread
+                ? MainActor.assumeIsolated { window.windowNumber } : (window.value(forKey: "windowNumber") as? Int ?? 0)
             let into = place != NSWindow.OrderingMode.out.rawValue
             // The window server's entry of this window now: whether a person sees it.
             let list = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(max(0, number))) as? [[String: Any]] ?? [])
