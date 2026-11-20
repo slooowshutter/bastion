@@ -254,14 +254,17 @@ export function CaptionCard({ state, at, visible, onSkip, onNext, onStart, onAga
                                 {step.body}
                             </p>
                             {end ? (
-                                <div className="mt-[18px] flex items-center gap-2">
-                                    <Button kind="primary" onClick={onStart}>
-                                        {copy.start}
-                                    </Button>
-                                    <Button kind="quiet" onClick={onAgain}>
-                                        {copy.again}
-                                    </Button>
-                                    <span className="ml-auto truncate pl-4 text-[12.5px]" style={{ color: o.mute }}>
+                                // Where the first agent starts sits beside the buttons when the card is wide, and under them when it is not.
+                                <div className={`mt-[18px] flex ${at.w >= 600 ? "items-center gap-2" : "flex-col items-start gap-2.5"}`}>
+                                    <span className="flex items-center gap-2">
+                                        <Button kind="primary" onClick={onStart}>
+                                            {copy.start}
+                                        </Button>
+                                        <Button kind="quiet" onClick={onAgain}>
+                                            {copy.again}
+                                        </Button>
+                                    </span>
+                                    <span className={`text-[12.5px] ${at.w >= 600 ? "ml-auto pl-4" : ""}`} style={{ color: o.mute }}>
                                         {copy.where}
                                     </span>
                                 </div>

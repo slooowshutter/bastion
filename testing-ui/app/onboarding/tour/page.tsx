@@ -8,6 +8,7 @@
 //   &shot / &shot=handoff       stops at the step's picture moment, for shot.mjs
 
 import "./isolate";
+import "./clock";
 import { useEffect, useMemo, useState } from "react";
 import { IdeProvider } from "../../shared/ide-state";
 import GraphiteDock from "../../variants/v11-graphite-dock";

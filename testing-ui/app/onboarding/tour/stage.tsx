@@ -53,10 +53,12 @@ type Scene = {
     /** "idle": a prompt; "typing": the command as typed so far (--tour-typed); "running": the first `lines` lines. */
     term: "plain" | "idle" | "typing" | "running";
     lines: number;
+    /** The chat makes room above its message box for the card (--tour-room tall), so the card covers none of its words. */
+    room: boolean;
     /** The end card stands in the message box's place: the box steps aside and the chat makes room above it. */
     end: boolean;
 };
-const plain: Scene = { chat: "plain", changes: "plain", term: "plain", lines: 0, end: false };
+const plain: Scene = { chat: "plain", changes: "plain", term: "plain", lines: 0, room: false, end: false };
 
 const chatPanel = `[data-demo='panel-${CHAT}']`;
 const asking = `${chatPanel} .space-y-6 > :has([data-demo='approval'])`;
@@ -86,6 +88,7 @@ function sceneCss(scene: Scene, model: string) {
     if (scene.term === "running")
         rules.push(`${termBox} > div:nth-child(n + ${scene.lines + 1}):not(:last-child) { display: none !important; }`, `${termBox} > div:last-child { margin-top: 0 !important; }`, `${termBox} > div:last-child > span:not(:last-child) { display: none !important; }`);
     if (scene.end) rules.push(`${chatPanel} textarea, ${chatPanel} .relative:has(> textarea) { visibility: hidden; }`, `${chatPanel} .overflow-y-auto > div { padding-bottom: 104px !important; }`);
+    else if (scene.room) rules.push(`${chatPanel} .overflow-y-auto > div { padding-bottom: calc(var(--tour-room, 176px) + 36px) !important; }`);
     return rules.join("\n");
 }
 
@@ -163,24 +166,28 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
     const [veil, setVeil] = useState(true);
 
     // Where the card goes, and what the soft light falls on. The light is on the panel of the step (Figma's coach marks
-    // dim the rest the same way); the card sits beside it, at the right of the group in the middle, so it covers neither
-    // the panel being added nor the thing being done in it: the approval, the diff, the terminal, the command bar.
+    // dim the rest the same way). The card covers no word of the panel shown nor of the chat's last turn: in the steps of
+    // the chat, Changes and the terminal, it sits in the room the chat makes above its message box, at the right, next to
+    // the panels that arrive; in the steps of the editor and the command bar, at the foot of the column at the right, on
+    // the dimmed terminal; at the end, in the message box's own place.
     const place = useCallback(() => {
         const center = centerGroup();
         if (!center) return;
         const box = boxOf(center);
-        const bar = center.querySelector(".dv-tabs-and-actions-container")?.getBoundingClientRect().height ?? 44;
         const height = card.current?.offsetHeight || 176;
+        document.documentElement.style.setProperty("--tour-room", `${height}px`);
         const composer = document.querySelector(`${chatPanel} textarea`)?.closest(".relative");
         const slot = composer && composer.getBoundingClientRect().height > 0 ? boxOf(composer) : null;
+        const column = groupOf("term:tests") ?? groupOf("changes");
         let next: { x: number; y: number; w: number };
         if (at === steps.length - 1 && slot) {
             // The end takes the message box's own place and width: what comes next is the first message.
             next = { x: slot.x, y: slot.y + slot.h - height, w: slot.w };
+        } else if (at <= 2 && slot) {
+            next = { x: Math.max(16, box.x + box.w - 24 - CARD_WIDTH), y: slot.y - 16 - height, w: CARD_WIDTH };
         } else {
-            const floor = slot ? slot.y - 18 : box.y + box.h - 22;
-            const x = Math.max(16, box.x + box.w - 24 - CARD_WIDTH);
-            next = { x, y: at === 1 ? box.y + bar + 16 : Math.max(box.y + bar + 16, floor - height), w: CARD_WIDTH };
+            const foot = column ? boxOf(column) : box;
+            next = { x: foot.x + foot.w - 16 - CARD_WIDTH, y: foot.y + foot.h - 16 - height, w: CARD_WIDTH };
         }
         next = { x: Math.round(next.x), y: Math.round(next.y), w: Math.round(next.w) };
         setCardAt((now) => (Math.abs(now.x - next.x) + Math.abs(now.y - next.y) + Math.abs(now.w - next.w) < 2 ? now : next));
@@ -259,7 +266,11 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
 
         // The card is placed before it shows, so it rises where it belongs instead of flying in from a corner.
         const showCard = (shown: boolean) => {
-            if (shown) place();
+            if (shown) {
+                place();
+                // The last turn moves up above the room the chat made for the card.
+                requestAnimationFrame(() => scrollDown(chatScroller(), reduce ? "instant" : "smooth"));
+            }
             setCardShown(shown);
             if (!shown) setSpot(null);
         };
@@ -277,7 +288,8 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
                     setKeys(null);
                     showCard(false);
                     highlights()?.clear();
-                    setScene(plain);
+                    // The chat keeps the room it made for the card while it stays in front (steps 1 to 4), so it never jumps.
+                    setScene({ ...plain, room: at <= 3 });
                     await ctx.wait(200);
                 } else {
                     // A jump: the window dips for a moment while it takes the state the steps before leave.
@@ -372,7 +384,7 @@ export default function Stage({ start, mark, paused: startPaused, bare }: { star
                     // In the app this opens the person's own project. Here the window stays, and the message box is theirs.
                     setDismissed(true);
                     rig.hide();
-                    setScene((now) => ({ ...now, end: false }));
+                    setScene((now) => ({ ...now, end: false, room: false }));
                     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`${chatPanel} textarea`)?.focus());
                 }}
                 onAgain={() => go(0)}
@@ -426,7 +438,7 @@ async function prepare({ ctx, rig, setScene, setCardShown, setHandOff, setKeys }
     setHandOff("gone");
     setCardShown(false);
     highlights()?.clear();
-    setScene(index === 0 ? { ...plain, chat: "think" } : plain);
+    setScene({ ...plain, chat: index === 0 ? "think" : "plain", room: index <= 3 });
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
     if (ctx.ide().workspace.id !== SAMPLE) {
         ctx.ide().selectWorkspace(SAMPLE);
@@ -518,7 +530,7 @@ async function travel({ ctx }: Stage, change: () => void | Promise<void>, arrivi
             tab.animate([{ transform: `translateX(${old.x - now.x}px)` }, { transform: "none" }], options);
         }
     }
-    await ctx.wait(TRAVEL);
+    await ctx.wait(TRAVEL + 70 * order);
 }
 
 /** A tab that joins a group: it fades in where it lands. */
@@ -736,12 +748,14 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
     },
     // 4. The editor. A click on the line the agent fixed, in the diff, opens the file there, as a tab beside the chat.
     async (stage) => {
-        const { ctx, hold, setCardShown } = stage;
+        const { ctx, hold, setCardShown, setScene } = stage;
         setCardShown(true);
         await ctx.wait(600);
         const line = await ctx.find(`${changesPanel} button[title='Open at line ${FIX_LINE}']`);
         await click(stage, line, [0.3, 0.55]);
         tabIn(stage, await ctx.find(`[data-demo='tab-file:${FIX}']`));
+        // The editor is in front now: the chat behind it gives back its room.
+        setScene((now) => ({ ...now, room: false }));
         // The picture is taken while the line the agent fixed still glows.
         await hold("shot", 150);
         await ctx.wait(1400);
@@ -786,7 +800,7 @@ const scripts: ((stage: Stage) => Promise<void>)[] = [
             api.getPanel(CHAT)?.api.setActive();
         });
         await ctx.wait(240);
-        setScene((now) => ({ ...now, end: true }));
+        setScene((now) => ({ ...now, room: false, end: true }));
         await ctx.frames(2);
         scrollDown(chatScroller(), ctx.reduce || ctx.fast ? "instant" : "smooth");
         setStatus("done");

@@ -32,7 +32,7 @@ The end is exactly the dock's default layout (`buildDefault`), with the two file
 ## The frame
 
 - **The card**: the chapter, the step's title and sentence, where the tour is (a dot for each step and "2 of 6"), "Skip the tour", and Next. While the step's thing runs, Next is quiet; while it waits on something, the wait takes its place with a spinner; when the step is done, Next is lit and a shade fills it for the 3.6 seconds before the tour goes on by itself.
-- **Where it goes**: beside the panel of the step, at the right of the group in the middle, above its message box when the chat is in front. It never covers the panel being added nor the thing being done in it. At the end it takes the message box's own place and width, so it covers nothing being read.
+- **Where it goes**: it covers no word of the panel shown nor of the chat's last turn, at 1512 x 945 and at 1280 x 800. In the steps of the chat, Changes and the terminal, the chat makes room above its message box (its last turn moves up) and the card sits in that room, at the right, next to the panels that arrive. In the steps of the editor and the command bar, it sits at the foot of the column at the right, on the dimmed terminal. At the end it takes the message box's own place and width.
 - **The light**: the rest of the window steps back a little (the window color at 46%) around the step's panel, or the thing in it: the asking turn, Changes, the terminal, the editor, the command bar. No light at the end: the whole window is theirs.
 - **The pointer** is the Mac's arrow. It travels on a slight arc, presses (a dip and a ripple in the theme's accent), and rings the Allow button while it rests on it.
 - **Travel**: a panel slides in from its side while the panels already there move and resize to their new places, in 520 ms with the dock's ease (0.2, 0, 0, 1). A tab that joins a group fades in where it lands.
@@ -42,6 +42,7 @@ The end is exactly the dock's default layout (`buildDefault`), with the two file
 ## How it is built
 
 - `page.tsx` reads the address and mounts the dock once; `stage.tsx` directs; `frame.tsx` draws the pointer, the card, the keys, the light and the hand-off; `content.ts` holds every word; `isolate.ts` gives the tour its own layouts and settings (only the theme is shared), so a replay never rearranges the owner's testing UI.
+- `clock.ts` gives the page the sample's clock. The shared fake replies read `new Date()` (in `shared/ide-state.tsx`, read-only for this card), so on this page alone `Date` is a proxy of the real one, moved by a fixed amount to start at 2:21 PM today: `new Date()` with no argument and `Date.now()` move on from there, durations stay true, and a date made from a value is untouched. The reply after Allow says "Opus 5.5 at 2:21 PM", next to the sample's 2:15 and 2:21 PM.
 - It drives the dock through the handle the landing page uses (`window.__dock`) and the shared state (`useIde`): `addPanel` with the default layout's positions and sizes, `answerApproval` by the real Allow button, `openFile` by the real diff line, the real command bar by `openPalette` and its own input.
 - What a panel cannot do by itself for a show is staged on the real panel, with no change to its code: the turn that streams (the Custom Highlight API hides the words not yet said, so the DOM stays React's), the agent at work, the diff that opens on a click, the command typed in the terminal and its lines arriving. Each one is a rule of `sceneCss` in `stage.tsx`.
 - Every color is a variable of the theme in front. The only fixed ones are the pointer's black and white and the black of the shadows.
@@ -79,4 +80,4 @@ In `shots/onboarding/`, at 1512 x 945:
 ## Not done here
 
 - "Start the tour" in `/onboarding` does not open this page: `testing-ui/` files that exist are read-only for this card.
-- The reply after Allow carries the clock of the machine that shows it, as every fake reply of `ide-state.tsx` does.
+- In a theme whose tabs are wide (Clay), the chat's group at the end holds its five tabs with almost no room to spare; the dock may then show its own overflow menu on that bar. That is the dock's behavior, not the tour's.
