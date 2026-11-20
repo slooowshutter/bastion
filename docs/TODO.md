@@ -6013,7 +6013,25 @@ Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked
 2. A project with no verify skill: who writes it? Proposed: the agent proposes it at "Set up this project", the owner accepts it.
 3. Read the two linked posts before 52.4 goes into PLAN.md? Proposed: yes.
 
-## 53. Still to do for this list
+## 53. Dillon Mulroy's post on X, run by itself: a button or a schedule, with its own screen
+
+Asked by the owner on 20 Nov (notes, dm-1). Idea only, no build.
+
+**Source.** A post by Dillon Mulroy on X, 20 Nov 2026 ([post](https://x.com/dillon_mulroy/status/2123761892787175459)). Not read yet: X refused the web fetch, and the owner's Chrome showed an error page. The owner sent the link with no other words, so what the post describes is still to write here.
+
+**What the owner wants.**
+
+- What the post describes, added to Pitwall.
+- A button that does it, and a schedule (cron) that does it with no click.
+- A good screen around it, so it is not only a command.
+
+**Still to do for this section.**
+
+- Read the post, then write what it says in this project's words, and what Pitwall takes from it.
+- Say where the button goes, what the schedule runs on (the home machine of section 5 or the cloud), and what the screen shows.
+- Give it a part of PLAN.md.
+
+## 54. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
