@@ -132,6 +132,10 @@ public final class AppModel {
         /// `Welcome.host_id` of the last connection: the Local engine keeps
         /// none in the host file (`firstWelcome`).
         var welcomeHostID = ""
+        /// Card A947. `Welcome.build` and `Welcome.os` of the last
+        /// connection, for the Machines page: kept, never sent anywhere.
+        var welcomeBuild = ""
+        var welcomeOS = ""
     }
 
     /// The window of the app: the dock (cards A911 and A920).
@@ -723,6 +727,8 @@ public final class AppModel {
             // A host of an older part has no `move`: it gets no move item (3.4).
             host.features = welcome.features
             host.welcomeHostID = welcome.hostID
+            host.welcomeBuild = welcome.build
+            host.welcomeOS = welcome.os
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
             presence.hostReady(hostID, version: welcome.protocol)
@@ -3274,5 +3280,52 @@ extension AppModel {
         getStarted.opensAtFirstStart = config.opensGetStarted
         getStarted.source = source
         getStarted.dock = dock
+    }
+}
+
+// MARK: - Card A947: the Machines page of the Settings window
+
+extension AppModel {
+    /// What the app knows of one host, for the Machines page: its words and
+    /// its state, read from what the app keeps. Never its token, never its
+    /// address.
+    struct MachineFacts: Equatable, Sendable {
+        var id: String
+        var name: String
+        /// The Local engine: this Mac.
+        var isLocal: Bool
+        var connection: ConnectionState
+        /// Why it is not connected, in the words of the "+" menu
+        /// (`TerminalTabs.reason`); empty while ready.
+        var reason: String
+        /// A try to connect failed, and none worked since.
+        var failed: Bool
+        /// `Welcome.build` and `Welcome.os` of its last connection; empty
+        /// before one.
+        var build: String
+        var os: String
+        /// Its workspaces that are neither archived nor moved away; nil
+        /// before its first snapshot.
+        var workspaces: Int?
+        /// It can take a phone now, as its "Add a phone…" in the chip menu:
+        /// another host, ready on version 2 or more (CONTRACTS-7.md 4.5).
+        var canApprove: Bool
+    }
+
+    /// Every host of the app, in the order of the host file: the chip
+    /// menu's order.
+    var machineFacts: [MachineFacts] {
+        let inputs = Dictionary(tabInputs().map { ($0.chip.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.compactMap { id in
+            guard let host = hosts[id], let input = inputs[id] else { return nil }
+            let record = host.record
+            let ready = host.connectionState == .ready
+            let workspaces = host.state.epoch == nil
+                ? nil : host.work.workspaces.filter { !WorkController.isArchived($0) && $0.state != .moved }.count
+            return MachineFacts(
+                id: id, name: record.name, isLocal: record.isLocal, connection: host.connectionState, reason: TerminalTabs.reason(for: input),
+                failed: host.failure != nil, build: host.welcomeBuild, os: host.welcomeOS, workspaces: workspaces,
+                canApprove: !record.isLocal && ready && (pairing.protocolVersion(ofHost: id) ?? 0) > 1)
+        }
     }
 }
