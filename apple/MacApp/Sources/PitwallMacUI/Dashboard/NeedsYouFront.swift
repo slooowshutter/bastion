@@ -31,8 +31,11 @@ struct NeedsYouFront: View {
                 let key = NeedsYouKey.request(item.agent.hostID, item.agent.id, approval.requestID)
                 // Inside the identity of the request: a new request in the same place is a card drawn anew.
                 PermissionCard(model: model, item: item, approval: approval, key: key)
-                    .onAppear { model.noteNeedsYouShown(key) }
+                    // Card A959c: the delay is of these very words, at this place.
+                    .onAppear { model.noteNeedsYouShown(key, card: .approval(approval)) }
+                    .onChange(of: approval) { _, row in model.noteNeedsYouShown(key, card: .approval(row)) }
                     .onDisappear { model.forgetNeedsYouShown(key) }
+                    .background(NeedsYouPlace(model: model, key: key))
                     .id(key)
             } else {
                 HStack(alignment: .top, spacing: 12) {
@@ -47,14 +50,31 @@ struct NeedsYouFront: View {
                 }
                 WaitLine(model: model, item: item).padding(.top, 14).padding(.bottom, 16)
                 StoppedCard(model: model, item: item)
-                    .onAppear { if let key = item.frontKey { model.noteNeedsYouShown(key) } }
+                    .onAppear { if let key = item.frontKey, let card = item.frontCard { model.noteNeedsYouShown(key, card: card) } }
+                    .onChange(of: item.frontCard) { _, card in if let key = item.frontKey, let card { model.noteNeedsYouShown(key, card: card) } }
                     .onDisappear { if let key = item.frontKey { model.forgetNeedsYouShown(key) } }
+                    .background(NeedsYouPlace(model: model, key: item.frontKey))
                     .id(item.frontKey ?? item.id)
             }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
         .padding(.top, 20)
         .padding(.bottom, 32)
+    }
+}
+
+/// Card A959c. Tells the model where a card is on the screen: one that moves waits its delay again.
+private struct NeedsYouPlace: View {
+    let model: DashboardModel
+    let key: String?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let top = proxy.frame(in: .global).minY
+            Color.clear
+                .onAppear { if let key { model.noteNeedsYouPlace(key, top: top) } }
+                .onChange(of: top) { _, top in if let key { model.noteNeedsYouPlace(key, top: top) } }
+        }
     }
 }
 

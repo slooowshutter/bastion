@@ -53,6 +53,12 @@ struct NeedsYouButton: Equatable, Identifiable, Sendable {
     let action: NeedsYouAction
 }
 
+/// Card A959c. A card as it was drawn in front.
+enum NeedsYouCard: Equatable, Sendable {
+    case approval(ApprovalRow)
+    case notice(NoticeRow, [NeedsYouButton])
+}
+
 /// One agent stopped on the owner.
 struct NeedsYouItem: Equatable, Identifiable, Sendable {
     enum Kind: Equatable, Sendable {
@@ -96,11 +102,29 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
         }
     }
 
+    /// Card A959c. The key of a card.
+    func key(ofCard card: NeedsYouCard) -> String {
+        switch card {
+        case .approval(let row): NeedsYouKey.request(agent.hostID, agent.id, row.requestID)
+        case .notice(let notice, _): NeedsYouKey.notice(agent.hostID, agent.id, notice.id)
+        }
+    }
+
     /// The key of what the card in front shows: its approval, or its notice; `nil` for a card with no button.
     var frontKey: String? {
         switch kind {
         case .asks(let rows): rows.first.map { NeedsYouKey.request(agent.hostID, agent.id, $0.requestID) }
         case .failed(_, let notice?, let buttons) where !buttons.isEmpty: NeedsYouKey.notice(agent.hostID, agent.id, notice.id)
+        default: nil
+        }
+    }
+
+    /// Card A959c. What the card in front shows, as drawn: its request with its words, or its notice with its
+    /// buttons. A click is armed only for the very card that was in front for the delay.
+    @MainActor var frontCard: NeedsYouCard? {
+        switch kind {
+        case .asks(let rows): rows.first.map(NeedsYouCard.approval)
+        case .failed(_, let notice?, _): .notice(notice, buttons)
         default: nil
         }
     }

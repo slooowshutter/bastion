@@ -153,6 +153,8 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         return a35Error(.failedPrecondition, "the request is gone")
     }
     window.connect(host.connection)
+    let notices = A959cNotices()
+    window.chat.notice = { notices.texts.append($0) }
     let model = dashboard.model
     do {
         let item = try await a959Front(window, dashboard, box, "c-x")
@@ -167,8 +169,8 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         box.now = box.now.addingTimeInterval(NeedsYouModel.armDelay)
         #expect(model.needsYouArmed(key))
         #expect(model.needsYouDone.isEmpty)
-        // The chat says it too, as for an answer of its own card.
-        #expect(window.chat.lastError == nil || window.chat.lastError?.contains("not sent") == true)
+        // The chat says it too, as for an answer of its own card (A959c: checked, not only when it says something).
+        #expect(notices.texts.contains { $0.hasPrefix("The answer was not sent:") && $0.contains("the request is gone") })
         _ = try a959Draw(dashboard, "failed-answer")
     } catch {
         await host.stop()
@@ -192,7 +194,7 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         }
         // A redraw waits for the end of the hold.
         #expect(model.needsYou.redraw != nil)
-        #expect(model.needsYou.deadlines.contains { $0 >= box.now.addingTimeInterval(NeedsYouModel.sendingHold - 1) })
+        #expect(model.needsYou.deadlines.contains { $0.at >= box.now.addingTimeInterval(NeedsYouModel.sendingHold - 1) })
         #expect(model.needsYouAnswer(key).sending)
         // The host never closed the request: past the hold, the card is back and takes a click.
         box.now = box.now.addingTimeInterval(NeedsYouModel.sendingHold + 1)
@@ -280,11 +282,6 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         #expect(NeedsYouItem.whole(approval) == ["make build\nmake install"])
         #expect(ChatBlockViews.shownSummary(approval.summary).detail == "build it")
         #expect(try a959Button(drawn, "Allow").isOn)
-        // The card alone, at the width of the page's column, for the eye.
-        let card = NSHostingView(rootView: NeedsYouFront(model: model, item: drawn).frame(width: 640, height: 560, alignment: .top).background(Color(model.look.tokens.sheet)))
-        card.frame = NSRect(x: 0, y: 0, width: 640, height: 560)
-        try FileManager.default.createDirectory(at: URL(fileURLWithPath: "/tmp/a959-shots"), withIntermediateDirectories: true)
-        try Snapshotter.png(of: card, size: card.frame.size).write(to: URL(fileURLWithPath: "/tmp/a959-shots/test-two-lines-card.png"))
         // Its second line changes after it was drawn: the click sends nothing, and says why.
         box.states["c-ask"]?.approvals = [
             ChatApproval(itemID: "tool-req-a", request: a959Request("req-a", input: #"{"command":"make build\nrm -rf ~","description":"build it"}"#))
@@ -298,6 +295,11 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         ]
         #expect(!model.perform(try a959Button(again, "Allow").action, for: again))
         #expect(await a959Answers(host).isEmpty)
+        // The card alone, at the width of the page's column, for the eye (drawn last: it is a card of the same model).
+        let card = NSHostingView(rootView: NeedsYouFront(model: model, item: drawn).frame(width: 640, height: 560, alignment: .top).background(Color(model.look.tokens.sheet)))
+        card.frame = NSRect(x: 0, y: 0, width: 640, height: 560)
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: "/tmp/a959-shots"), withIntermediateDirectories: true)
+        try Snapshotter.png(of: card, size: card.frame.size).write(to: URL(fileURLWithPath: "/tmp/a959-shots/test-two-lines-card.png"))
     } catch {
         await host.stop()
         throw error
