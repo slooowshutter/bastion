@@ -143,9 +143,9 @@ export function Done({ size = 20 }: { size?: number }) {
 }
 
 /** A list of rows on one lifted surface, with a line between rows. */
-export function Group({ children, className = "", style }: { children: ReactNode; className?: string; style?: CSSProperties }) {
+export function Group({ children, className = "", style, ...rest }: { children: ReactNode; className?: string; style?: CSSProperties } & React.AriaAttributes & { role?: string }) {
     return (
-        <div className={`ob-group overflow-hidden rounded-[var(--ob-radius)] ${className}`} style={{ background: o.group, boxShadow: o.card, ...style }}>
+        <div {...rest} className={`ob-group overflow-hidden rounded-[var(--ob-radius)] ${className}`} style={{ background: o.group, boxShadow: o.card, ...style }}>
             {children}
         </div>
     );
@@ -250,7 +250,7 @@ export function CodeEntry({ flow, act, autoFocus = false }: { flow: Flow; act: A
         <div className="flex flex-col gap-5">
             <div>
                 <GroupLabel aside="Found by Tailscale">{copy.code.found}</GroupLabel>
-                <Group>
+                <Group role="radiogroup" aria-label="Macs on your tailnet">
                     {tailnetMacs.map((mac) => {
                         const on = flow.peer === mac.id;
                         return (
