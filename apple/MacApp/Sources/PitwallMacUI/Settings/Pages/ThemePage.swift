@@ -43,7 +43,7 @@ private struct ThemePageView: View {
             .padding(.bottom, SettingsMetrics.previewBottom)
             .page()
             .zIndex(1)
-            ScrollView {
+            SettingsScroll(model: model) {
                 ThemeRowList(model: model, rows: model.rows, headings: true)
                     .padding(.bottom, SettingsMetrics.pageBottom)
                     .page()
@@ -105,7 +105,7 @@ struct ThemeRowList: View {
                     SettingsHeading(title: name, tokens: model.tokens) { EmptyView() }
                 }
                 ForEach(group.rows) { row in
-                    ThemeRowView(model: model, row: row)
+                    ThemeRowView(model: model, row: row).settingsRow(row.id, model: model)
                 }
             }
         }

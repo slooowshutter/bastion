@@ -106,7 +106,7 @@ struct SettingsPane<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        ScrollView {
+        SettingsScroll(model: model) {
             VStack(alignment: .leading, spacing: 0) {
                 SettingsTitle(title: title, note: note, tokens: model.tokens)
                 content()
@@ -115,6 +115,27 @@ struct SettingsPane<Content: View>: View {
             .padding(.bottom, SettingsMetrics.pageBottom)
             .page()
         }
+    }
+}
+
+/// Card A960. The scroll view of a page: it brings the flashed row (`SettingsModel.flash`, a view with that `.id`)
+/// into view, centered, when the page shows and when the flash changes, once the page is drawn.
+struct SettingsScroll<Content: View>: View {
+    @ObservedObject var model: SettingsModel
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView { content() }
+                .onAppear { scroll(proxy) }
+                .onChange(of: model.flash) { scroll(proxy) }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy) {
+        guard let row = model.flash else { return }
+        // The next turn: the page's rows are laid out by then.
+        DispatchQueue.main.async { proxy.scrollTo(row, anchor: .center) }
     }
 }
 

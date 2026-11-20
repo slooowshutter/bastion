@@ -234,25 +234,55 @@ private struct UsagePageBody: View {
                 ForEach(Array(sections.enumerated()), id: \.element.account.name) { index, section in
                     UsageAccountHeading(section: section, first: index == 0, tokens: tokens)
                     ForEach(section.meters, id: \.label) { meter in
+                        let meterRow = UsagePageRows.all.first { $0.label == meter.label }?.id
+                        // Card A960: the row of a meter washes each account's; the first account's carries its id.
                         UsageMeterRow(label: meter.label, detail: meter.detail, percent: meter.percent, tokens: tokens)
+                            .settingsRow(meterRow ?? "", model: model, identifies: index == 0 && meterRow != nil)
                     }
                 }
                 shares(tokens)
-                SettingsHeading(title: "History", tokens: tokens) { EmptyView() }
-                UsageLedgerView(model: data.ledger, tokens: tokens, onAction: onAction)
-                    .frame(height: UsageLedger.height)
-                    .padding(.top, UsagePageMetrics.ledgerTop)
+                VStack(alignment: .leading, spacing: 0) {
+                    SettingsHeading(title: "History", tokens: tokens) { EmptyView() }
+                    UsageLedgerView(model: data.ledger, tokens: tokens, onAction: onAction)
+                        .frame(height: UsageLedger.height)
+                        .padding(.top, UsagePageMetrics.ledgerTop)
+                }
+                // Card A960: each view of the ledger is a row of the page: the history is brought into view, washed,
+                // and shows that view.
+                .settingsRow(flashedView.map(UsagePageRows.view) ?? UsagePageRows.view(.tokens), model: model, identifies: false)
+                .background(alignment: .top) {
+                    VStack(spacing: 0) {
+                        ForEach(UsageView.allCases, id: \.self) { view in
+                            Color.clear.frame(height: 0).id(UsagePageRows.view(view))
+                        }
+                    }
+                }
+                .onAppear { showFlashedView() }
+                .onChange(of: model.flash) { showFlashedView() }
             }
         }
+    }
+
+    /// The view of the ledger whose row the window flashes; nil when none is.
+    private var flashedView: UsageView? {
+        UsageView.allCases.first { UsagePageRows.view($0) == model.flash }
+    }
+
+    /// The ledger shows the view that the window flashes.
+    private func showFlashedView() {
+        if let view = flashedView, view != data.ledger.view { onAction(.selectView(view)) }
     }
 
     @ViewBuilder private func shares(_ tokens: StyleTokens) -> some View {
         let shares = data.summary.workspaceShares
         if !shares.isEmpty {
-            SettingsHeading(title: "This week by workspace", tokens: tokens) { EmptyView() }
-            ForEach(shares, id: \.workspaceID) { share in
-                UsageShareRow(title: share.title, share: share.share, tokens: tokens)
+            VStack(alignment: .leading, spacing: 0) {
+                SettingsHeading(title: "This week by workspace", tokens: tokens) { EmptyView() }
+                ForEach(shares, id: \.workspaceID) { share in
+                    UsageShareRow(title: share.title, share: share.share, tokens: tokens)
+                }
             }
+            .settingsRow(UsagePageRows.workspaces, model: model)
         }
     }
 

@@ -182,7 +182,7 @@ private struct AppearanceRowList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
-                AppearanceRowView(model: model, settings: settings, row: row)
+                AppearanceRowView(model: model, settings: settings, row: row).settingsRow(row.id, model: model)
             }
         }
     }

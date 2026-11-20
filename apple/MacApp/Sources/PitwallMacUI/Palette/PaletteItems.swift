@@ -494,14 +494,14 @@ extension PaletteController {
         return title.trimmingCharacters(in: .whitespaces)
     }
 
-    /// Card A956. Opens the Settings window at the row's page, and closes the bar. The window cannot bring a row
-    /// into view or flash it yet: the page opens at its top.
+    /// Card A956. Opens the Settings window at the row's page, and closes the bar. Card A960: the page brings the
+    /// row into view and washes it, as the web's palette does.
     func openInSettings(_ page: SettingsPageID, row: String) {
         close()
         if let openSettingsPage {
             openSettingsPage(page, row)
         } else {
-            SettingsWindowController.open(page: page, style: style)
+            SettingsWindowController.open(page: page, row: row, style: style)
         }
     }
 

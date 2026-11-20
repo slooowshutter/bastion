@@ -178,6 +178,7 @@ private struct ShortcutList: View {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(tokens.lineShade).frame(height: SettingsMetrics.line)
                 }
+                .settingsRow(shortcut.row.id, model: model)
                 .accessibilityElement(children: .combine)
             }
         }

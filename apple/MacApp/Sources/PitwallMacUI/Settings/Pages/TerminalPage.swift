@@ -176,6 +176,7 @@ private struct TerminalRowList: View {
                     control(row, tokens: tokens)
                 }
                 .padding(.vertical, SettingsMetrics.rowPadding)
+                .settingsRow(row.page.id, model: model)
             }
         }
     }

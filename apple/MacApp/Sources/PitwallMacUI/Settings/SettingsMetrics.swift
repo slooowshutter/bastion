@@ -81,6 +81,12 @@ enum SettingsMetrics {
     static let descriptionFont: CGFloat = 12.5
     static let descriptionGap: CGFloat = 2
     static let descriptionWidth: CGFloat = 460
+    /// Card A960. The wash of a flashed row: `-mx-3 rounded-[10px]`, white at 0.06 (here the theme's text), fading
+    /// over `duration-700`.
+    static let flashOutset: CGFloat = 12
+    static let flashRadius: CGFloat = 10
+    static let flashAlpha = 0.06
+    static let flashFade = 0.7
     /// The slot of the way back to the theme's own value (`w-7 -mr-3`), and its button (`size-7 rounded-[7px]`).
     static let resetSlot: CGFloat = 28
     static let resetSlotTuck: CGFloat = 12

@@ -22,12 +22,12 @@ extension SettingsPage {
             view: { model in
                 AnyView(
                     SettingsPane(model: model, title: "Machines") {
-                        MachinesContent(tokens: model.tokens, feed: model.app.map(MachinesFeed.of), thisMac: thisMac ?? .current, found: nil)
+                        MachinesContent(model: model, feed: model.app.map(MachinesFeed.of), thisMac: thisMac ?? .current, found: nil)
                     })
             },
             results: { model, found in
                 AnyView(
-                    MachinesContent(tokens: model.tokens, feed: model.app.map(MachinesFeed.of), thisMac: thisMac ?? .current, found: Set(found.map(\.id))))
+                    MachinesContent(model: model, feed: model.app.map(MachinesFeed.of), thisMac: thisMac ?? .current, found: Set(found.map(\.id))))
             })
     }
 }
@@ -96,29 +96,32 @@ enum MachinesMetrics {
 
 /// The page's rows and buttons; with `found`, only the rows of those ids, as the results of a search show them.
 private struct MachinesContent: View {
-    let tokens: StyleTokens
+    /// Card A960: the window, for its flashed row.
+    @ObservedObject var model: SettingsModel
     let feed: MachinesFeed?
     let thisMac: MachinesThisMac
     let found: Set<String>?
 
     var body: some View {
+        let tokens = model.tokens
         if let feed {
-            MachinesList(tokens: tokens, feed: feed, thisMac: thisMac, found: found)
+            MachinesList(model: model, feed: feed, thisMac: thisMac, found: found)
         } else {
             // A picture of the window, with no app: nothing to show or to do.
             if found == nil { MachinesEmpty(tokens: tokens) }
-            MachinesButtons(tokens: tokens, feed: nil, found: found)
+            MachinesButtons(model: model, feed: nil, found: found)
         }
     }
 }
 
 private struct MachinesList: View {
-    let tokens: StyleTokens
+    @ObservedObject var model: SettingsModel
     @ObservedObject var feed: MachinesFeed
     let thisMac: MachinesThisMac
     let found: Set<String>?
 
     var body: some View {
+        let tokens = model.tokens
         let lines = MachineEntry.lines(feed.facts, thisMac: thisMac).filter { found?.contains(MachinesPageRows.host($0.id)) ?? true }
         VStack(alignment: .leading, spacing: 0) {
             if lines.isEmpty, found == nil {
@@ -126,8 +129,9 @@ private struct MachinesList: View {
             }
             ForEach(lines) { line in
                 MachineRowView(tokens: tokens, line: line) { anchor in feed.openMenu(forHost: line.id, under: anchor) }
+                    .settingsRow(MachinesPageRows.host(line.id), model: model)
             }
-            MachinesButtons(tokens: tokens, feed: feed, found: found)
+            MachinesButtons(model: model, feed: feed, found: found)
         }
         // The hosts are read again while the rows show (card A951b).
         .onAppear { feed.watch(true) }
@@ -232,12 +236,13 @@ private struct MachinesMoreButton: View {
 
 /// "Add a phone" and "Add a machine…", as the web's buttons; with `found`, only those that the search found.
 private struct MachinesButtons: View {
-    let tokens: StyleTokens
+    @ObservedObject var model: SettingsModel
     let feed: MachinesFeed?
     let found: Set<String>?
     @State private var phoneAnchor = MachinesAnchor()
 
     var body: some View {
+        let tokens = model.tokens
         let phone = found?.contains(MachinesPageRows.addPhone) ?? true
         let machine = found?.contains(MachinesPageRows.addMachine) ?? true
         if phone || machine {
@@ -249,11 +254,13 @@ private struct MachinesButtons: View {
                     .background(MachinesAnchorView(anchor: phoneAnchor))
                     .help(feed?.canAddPhone ?? false ? "Pair an iPhone with a machine that stays on" : "Connect to a machine to add a phone")
                     .accessibilityIdentifier(MachinesPageRows.addPhone)
+                    .settingsRow(MachinesPageRows.addPhone, model: model, outset: false)
                 }
                 if machine {
                     MachinesButton(tokens: tokens, title: "Add a machine…", on: feed != nil) { feed?.addMachine() }
                         .help("Install Pitwall on a Mac or a Linux machine over SSH")
                         .accessibilityIdentifier(MachinesPageRows.addMachine)
+                        .settingsRow(MachinesPageRows.addMachine, model: model, outset: false)
                 }
             }
             .padding(.top, found == nil ? MachinesMetrics.buttonsTop : SettingsMetrics.rowPadding)

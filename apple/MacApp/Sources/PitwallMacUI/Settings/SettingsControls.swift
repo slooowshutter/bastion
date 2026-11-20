@@ -56,6 +56,45 @@ extension View {
     }
 }
 
+/// Card A960. A row of a page as the web's `SettingRow` (`-mx-3 rounded-[10px] px-3 transition-colors
+/// duration-700`): its id, which the window scrolls to, and the wash while the window flashes it (`bg-white/[0.06]`,
+/// here the theme's text at 6%), coming and going over 0.7 s; with no motion (`Motion`), on, then off.
+struct SettingsRowFlash: ViewModifier {
+    let id: String
+    @ObservedObject var model: SettingsModel
+    /// False: the row is washed but another view carries the id (one id per page).
+    var identifies = true
+    /// False: the wash keeps to the row's own width (a button), with no `-mx-3`.
+    var outset = true
+
+    /// The alpha of the wash of `row` now: 0.06 while flashed, else 0.
+    static func washAlpha(of row: String, flash: String?) -> Double {
+        flash == row ? SettingsMetrics.flashAlpha : 0
+    }
+
+    func body(content: Content) -> some View {
+        let alpha = Self.washAlpha(of: id, flash: model.flash)
+        let washed = content.background {
+            RoundedRectangle(cornerRadius: SettingsMetrics.flashRadius)
+                .fill(Color(model.tokens.text, alpha: alpha))
+                .padding(.horizontal, outset ? -SettingsMetrics.flashOutset : 0)
+                .animation(Motion.moves ? .easeInOut(duration: SettingsMetrics.flashFade) : nil, value: alpha)
+        }
+        if identifies {
+            washed.id(id)
+        } else {
+            washed
+        }
+    }
+}
+
+extension View {
+    /// Card A960. The row `id` of a page: the window scrolls to it and washes it while it is flashed.
+    func settingsRow(_ id: String, model: SettingsModel, identifies: Bool = true, outset: Bool = true) -> some View {
+        modifier(SettingsRowFlash(id: id, model: model, identifies: identifies, outset: outset))
+    }
+}
+
 /// Two or three choices side by side (the web's `Segmented`): "Between panels".
 struct SegmentedControl: View {
     let choices: [ThemeChoice]

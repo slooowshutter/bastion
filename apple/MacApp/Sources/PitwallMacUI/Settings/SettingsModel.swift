@@ -19,6 +19,13 @@ final class SettingsModel: NSObject, ObservableObject {
     @Published var query = ""
     /// True while the window asks before "Restore the defaults".
     @Published var confirmingRestore = false
+    /// Card A960. The row that the page brings into view and washes, by its id (the web's `flash`), for
+    /// `flashTime`; nil: none.
+    @Published private(set) var flash: String?
+    /// How long a row stays washed: the web's 1.4 s. A test gives a shorter one.
+    var flashTime: Duration = .milliseconds(1400)
+    /// Grows with each flash: the end of an older one changes nothing.
+    private var flashes = 0
     /// The lead: the app whose projects, agents, machines, account and usage the pages show (`app.work`,
     /// `app.chat`, `app.usage`); nil in a picture. A test gives its own.
     weak var app: AppModel?
@@ -51,6 +58,23 @@ final class SettingsModel: NSObject, ObservableObject {
     var custom: ThemeCustom { style.settings.customs[theme.id] ?? ThemeCustom() }
 
     // The pages.
+
+    /// Card A960. Shows `page` with no search, and brings `row` into view and washes it (nil: the page alone). A new
+    /// call replaces the flash before.
+    func show(page: SettingsPageID, row: String?) {
+        query = ""
+        self.page = page
+        flashes += 1
+        flash = row
+        guard row != nil else { return }
+        let mine = flashes
+        let time = flashTime
+        Task { [weak self] in
+            try? await Task.sleep(for: time)
+            guard let self, self.flashes == mine else { return }
+            self.flash = nil
+        }
+    }
 
     /// The built pages, in their groups and order, with no empty group: what the sidebar lists.
     var sidebar: [[SettingsPage]] {

@@ -173,7 +173,7 @@ private struct NotificationRowList: View {
                     SettingsHeading(title: group.name, tokens: model.tokens, first: index == 0) { EmptyView() }
                 }
                 ForEach(group.rows) { row in
-                    NotificationRowView(model: model, settings: settings, row: row)
+                    NotificationRowView(model: model, settings: settings, row: row).settingsRow(row.id, model: model)
                 }
             }
         }

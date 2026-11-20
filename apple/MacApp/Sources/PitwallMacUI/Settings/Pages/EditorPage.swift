@@ -215,7 +215,7 @@ private struct EditorRowList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows, id: \.self) { row in
-                EditorRowView(model: model, settings: settings, row: row)
+                EditorRowView(model: model, settings: settings, row: row).settingsRow(row.id, model: model)
             }
         }
     }

@@ -4,7 +4,7 @@ import SwiftUI
 
 // Card A906. The Settings window: SwiftUI in an `NSWindow`, opened by ⌘,
 // ("Settings…" in the Pitwall menu), one window only. Card A931: opened at a
-// page with `open(page:style:)`.
+// page with `open(page:style:)`. Card A960: and at a row, `open(page:row:style:)`.
 
 /// The hosting controller of the window, which places the window's buttons after each layout.
 private final class SettingsHostingController: NSHostingController<SettingsView> {
@@ -35,10 +35,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         if current?.model.style === style { current?.model.app = app }
     }
 
-    /// Opens the window at `page` in the registered style, as `open(page:style:)`; nothing before `register`.
-    public static func open(page: SettingsPageID) {
+    /// Opens the window at `page` in the registered style, as `open(page:row:style:)`; nothing before `register`.
+    public static func open(page: SettingsPageID, row: String? = nil) {
         guard let registeredStyle else { return }
-        open(page: page, style: registeredStyle)
+        open(page: page, row: row, style: registeredStyle)
     }
 
     /// A picture of the window has no buttons of its own: `drawsLights` draws the web's three lights. A test
@@ -100,10 +100,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     /// Opens the Settings window at `page`, in front, with no search. A page not built yet shows the Theme page.
-    public static func open(page: SettingsPageID, style: StyleModel) {
+    /// Card A960: `row` (a row's id) is brought into view and washed, as the web's palette does.
+    public static func open(page: SettingsPageID, row: String? = nil, style: StyleModel) {
         let controller = shared(style: style)
-        controller.model.query = ""
-        controller.model.page = page
+        controller.model.show(page: page, row: row)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
     }

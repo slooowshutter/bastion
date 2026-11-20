@@ -231,7 +231,7 @@ private struct ChatRowList: View {
                     SettingsHeading(title: group.name, tokens: model.tokens, first: index == 0) { EmptyView() }
                 }
                 ForEach(group.rows) { row in
-                    ChatRowView(model: model, settings: settings, row: row)
+                    ChatRowView(model: model, settings: settings, row: row).settingsRow(row.id, model: model)
                 }
             }
         }

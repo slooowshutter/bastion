@@ -197,7 +197,7 @@ struct StatusBarRowList: View {
                     SettingsHeading(title: name, tokens: model.tokens) { EmptyView() }
                 }
                 ForEach(group.rows, id: \.row.id) { row in
-                    StatusBarRowView(settings: settings, row: row, tokens: model.tokens)
+                    StatusBarRowView(settings: settings, row: row, tokens: model.tokens).settingsRow(row.row.id, model: model)
                 }
             }
         }
