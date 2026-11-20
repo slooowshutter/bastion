@@ -148,6 +148,8 @@ public final class ChatController {
     private var keyboardObservation: NSKeyValueObservation?
 
     let header = ChatHeaderView()
+    /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
+    let follows = ChatFollows()
     /// The first pane. Before any chat is in front, the pane that the
     /// first one takes.
     let idlePane = ChatPaneView()
@@ -248,8 +250,11 @@ public final class ChatController {
             // A chat that comes in front takes the keyboard, unless the owner put it there.
             wantsKeyboard = next != nil && !paneHasKeyboard(next)
         }
+        // Card A966: a chat that leaves the front while it waits stays watched.
+        keepLeavingChats()
         syncSlots()
         markSeen()
+        syncFollows()
     }
 
     func inOrder(_ work: @escaping @Sendable () async -> Void) {
@@ -277,7 +282,10 @@ public final class ChatController {
 
     /// The state of a chat with a pane. Empty until its stream starts.
     func state(in chat: ShownChat) -> ChatState {
-        state(of: chat.chatID) ?? slots[chat.chatID]?.model?.state ?? ChatState()
+        if let sample = sampleState(chat.chatID) { return sample }
+        // Card A966: by host and chat; a chat with no pane may be followed.
+        if let slot = slots[chat.chatID], slot.chat.hostID == chat.hostID, let model = slot.model { return model.state }
+        return followedState(chat) ?? ChatState()
     }
 
     // MARK: - Seen, and the dots
@@ -383,6 +391,7 @@ public final class ChatController {
         guard let selection = selection() else {
             shell.setHeaderCenter(nil, width: 0)
             placePanes()
+            syncFollows()
             renderSheet()
             return
         }
@@ -402,6 +411,8 @@ public final class ChatController {
             header.needsLayout = true
         }
         placePanes()
+        // Card A966: a pane made now for a followed chat takes its state.
+        syncFollows()
         // A chat that just came in front takes the keyboard.
         if wantsKeyboard, shown != nil {
             wantsKeyboard = false
@@ -694,7 +705,11 @@ public final class ChatController {
         let chatID: String
         switch event {
         case .streamFailed(let id, _, let message):
-            if let slot = slots[id], slot.chat.hostID == hostID { fail("The stream of this chat stopped", message, in: slot.chat) }
+            if let slot = slots[id], slot.chat.hostID == hostID {
+                fail("The stream of this chat stopped", message, in: slot.chat)
+            } else {
+                receiveFollowed(event, from: hostID)
+            }
             return
         case .catchingUp:
             // The Mac shows no "catching up" mark for a chat.
@@ -702,7 +717,11 @@ public final class ChatController {
         case .reset(let id, _), .event(let id, _):
             chatID = id
         }
-        guard let slot = slots[chatID], slot.chat.hostID == hostID, let model = slot.model else { return }
+        if !follows.chats.isEmpty { adoptFollowed() }
+        guard let slot = slots[chatID], slot.chat.hostID == hostID, let model = slot.model else {
+            receiveFollowed(event, from: hostID)
+            return
+        }
         let before = shellKey(slot)
         model.receive(event)
         noteEdits(event, of: slot)
@@ -733,6 +752,7 @@ public final class ChatController {
             model.receive(message)
             if model.state != before { slot.rowsAreStale = true }
         }
+        receiveFollowed(message, from: hostID)
     }
 
     /// What the shell model shows of a chat with a pane.
