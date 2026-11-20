@@ -49,8 +49,12 @@ private func a956Open(_ palette: PaletteController, _ text: String) -> [PaletteI
     // Theme's rows stay as they are: each once, with its value at the right.
     for row in ThemeRow.all { #expect(labels.filter { $0 == "Theme: \(row.label)" }.count == 1, "\(row.label)") }
     #expect(palette.items.first { $0.label == "Theme: Line under tabs" }?.aside == .toggle(true))
-    // A page not built in this clone lists nothing yet.
-    for category in ["Project: ", "Machines: Home", "Agents: ", "Approvals: "] { #expect(!labels.contains { $0.hasPrefix(category) }, "\(category)") }
+    // A page not built yet lists nothing; every built page's rows show, whichever pages are built (card A955c: a page
+    // built by another card, as Approvals, needs no change here).
+    let built = Set(source.map(\.page.category))
+    for page in SettingsPage.groups.joined() where !page.isBuilt && !built.contains(page.category) {
+        #expect(!labels.contains { $0.hasPrefix("\(page.category): ") }, "\(page.category)")
+    }
     palette.close()
 
     // The search reads the label, the category and the keywords, as the window's search does.
