@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import OSLog
 import PitwallKit
 import Testing
 import os
@@ -278,22 +277,83 @@ private final class A935Tokens: TokenStore, Sendable {
     }
 }
 
-/// The messages of the log of this process from the subsystem of the app
-/// since `start`. A line of the test's own comes last: once the store has
-/// it, it has every line before it.
-@MainActor
-private func a935LogMessages(since start: Date) async throws -> [String] {
-    let marker = "a935 end of the run \(UUID().uuidString)"
-    Logger(subsystem: "pitwall", category: "a935").error("\(marker, privacy: .public)")
-    var messages: [String] = []
-    try await a926Until("the log holds the end of the run") {
-        guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
-            let entries = try? store.getEntries(at: store.position(date: start), matching: NSPredicate(format: "subsystem == %@", "pitwall"))
-        else { return false }
-        messages = entries.compactMap { ($0 as? OSLogEntryLog)?.composedMessage }
-        return messages.contains(marker)
+/// Card A945. The lines of the log of this process from the subsystem of
+/// the app, at every level, `.debug` included, while the tap runs: `log
+/// stream` in a child process (the log store of the process keeps no
+/// `.debug` line). Its output is read on the queue of its pipe and waited
+/// for in a detached task: the main actor answers meanwhile (A935 read the
+/// store inside a wait on the main actor, 1.5 seconds alone, over 6 under
+/// load).
+private final class A935LogTap: Sendable {
+    private let process = Process()
+    private let output = OSAllocatedUnfairLock(initialState: "")
+    private let onMain = OSAllocatedUnfairLock(initialState: false)
+
+    init() throws {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        process.arguments = [
+            "stream", "--level", "debug", "--style", "ndjson", "--predicate", "processIdentifier == \(pid) AND subsystem == \"pitwall\"",
+        ]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        pipe.fileHandleForReading.readabilityHandler = { [output, onMain] handle in
+            if Thread.isMainThread { onMain.withLock { $0 = true } }
+            let data = handle.availableData
+            output.withLock { $0 += String(decoding: data, as: UTF8.self) }
+        }
+        try process.run()
     }
-    return messages
+
+    deinit {
+        if process.isRunning { process.terminate() }
+    }
+
+    /// True when a part of the read ran on the main thread.
+    var readOnMain: Bool { onMain.withLock { $0 } }
+
+    /// Returns once the stream runs: a line of the test's own came through.
+    func start() async throws {
+        try await Task.detached { try await self.waitFor("a935 start of the run \(UUID().uuidString)") }.value
+    }
+
+    /// The messages of the run. A line of the test's own comes last: once
+    /// the stream has it, it has every line before it.
+    func finish() async throws -> [String] {
+        try await Task.detached {
+            try await self.waitFor("a935 end of the run \(UUID().uuidString)")
+            self.process.terminate()
+            return self.messages()
+        }.value
+    }
+
+    private func waitFor(_ marker: String) async throws {
+        let log = Logger(subsystem: "pitwall", category: "a935")
+        let deadline = ContinuousClock.now + .seconds(120)
+        while true {
+            if pthread_main_np() != 0 { onMain.withLock { $0 = true } }
+            if output.withLock({ $0.contains(marker) }) { return }
+            guard ContinuousClock.now < deadline else {
+                Issue.record("the log stream did not show \(marker) in 120 seconds")
+                throw CancellationError()
+            }
+            // Again until the stream shows it: it may not have begun yet.
+            log.error("\(marker, privacy: .public)")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// The `eventMessage` of each line of the stream; a line that is not
+    /// one, as it is.
+    private func messages() -> [String] {
+        output.withLock { $0 }.split(separator: "\n").map { line in
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                let message = object["eventMessage"] as? String
+            else { return String(line) }
+            return message
+        }
+    }
 }
 
 /// What one run of "Add a machine" left: every text that could hold the
@@ -318,7 +378,8 @@ private func a935AddMachine(_ name: String, tokens: any TokenStore, credentialAd
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let hostsFile = folder.appendingPathComponent("hosts.json")
-    let start = Date()
+    let tap = try A935LogTap()
+    try await tap.start()
     let controller = AddMachineController(
         hostsFile: hostsFile, tokens: tokens, deviceName: "Marc's MacBook", run: a935Tool(credentialAddress: credentialAddress))
     let sheet = AddMachineSheet(model: controller.model)
@@ -349,8 +410,9 @@ private func a935AddMachine(_ name: String, tokens: any TokenStore, credentialAd
 
     var held = a926Texts(sheet) + [String(reflecting: controller.model), String(describing: controller.model)]
     held += copies + [board.string(forType: .string) ?? "", NSPasteboard.general.string(forType: .string) ?? ""]
-    let log = try await a935LogMessages(since: start)
+    let log = try await tap.finish()
     #expect(log.contains { $0.hasPrefix("a935 end of the run") }, "the log was read")
+    #expect(!tap.readOnMain, "the log was read off the main actor")
     held += log
     held.append((try? String(contentsOf: hostsFile, encoding: .utf8)) ?? "")
     let records = (try? HostRecordFile(url: hostsFile).load()) ?? []
@@ -387,4 +449,28 @@ private func a935ExpectNoToken(in held: [String]) {
     #expect(run.log.contains { $0.hasPrefix("the install stopped: ") }, "the controller's own log was read")
     #expect(run.records.isEmpty, "no record without its token")
     a935ExpectNoToken(in: run.held)
+}
+
+// MARK: - Card A945: the log is read off the main actor, `.debug` included
+
+@MainActor @Test func a945_theLogIsReadOffTheMainActorAndADebugLineIsCaught() async throws {
+    let tap = try A935LogTap()
+    // The main actor answers while the log is read: a task on it goes on ticking.
+    let ticks = Shared(0)
+    let ticker = Task { @MainActor in
+        while !Task.isCancelled {
+            ticks.change { $0 += 1 }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+    try await tap.start()
+    let before = ticks.value
+    // A `.debug` line with a `.public` value: the store of the process has no such line; the stream has it.
+    let secret = "a945-debug-\(UUID().uuidString)"
+    Logger(subsystem: "pitwall", category: "add-machine").debug("leak \(secret, privacy: .public)")
+    let log = try await tap.finish()
+    ticker.cancel()
+    #expect(log.contains("leak \(secret)"), "a .debug .public line is caught")
+    #expect(!tap.readOnMain, "no part of the read ran on the main thread")
+    #expect(ticks.value > before, "the main actor answered while the log was read")
 }
