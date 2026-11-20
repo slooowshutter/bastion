@@ -4,7 +4,7 @@ import PitwallKit
 // Card A919. The dock window is the app's window: `PitwallApp` and
 // `PitwallApp --fixture` open it. Card A920: it is the only one, design
 // 15's window is gone. `--dock`, the flag of card A911, is still accepted
-// and changes nothing.
+// and changes nothing. Card A933: the window has the status bar of the app.
 
 /// The window that the program opens.
 public enum AppWindow {
@@ -16,6 +16,10 @@ public enum AppWindow {
         let dock = DockAppHost(style: style, store: DockStore(directory: layouts))
         let app = model(dock)
         dock.controller.paletteActions = paletteActions(of: app)
+        // Card A933. The status bar on the app's state, shown while its settings say so.
+        StatusBarPresenter.present(
+            AppStatusSource.make(app: app, dock: dock, style: style), on: dock.controller,
+            openSettings: { SettingsWindowController.open(page: .statusBar, style: style) })
         return (app, dock.controller)
     }
 

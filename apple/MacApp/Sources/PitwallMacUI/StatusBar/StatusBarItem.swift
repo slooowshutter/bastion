@@ -2,20 +2,22 @@ import AppKit
 
 // Card A932. One item of the status bar, as the web's `StatusItem`
 // (testing-ui/app/variants/statusbar/items.tsx): the value a source gives,
-// which the bar draws in its look. The ids are those of the preset "Calm"
-// (`catalog.ts`), in the order the bar draws them.
+// which the bar draws in its look. Card A933: every item of the web's
+// catalog (`StatusBarCatalog`), and the menu a click opens above an item.
 
 /// One item of the status bar: its words, its tooltip, its tone and what a
-/// click does.
+/// click does: a menu above the item, or an action.
 struct StatusBarItem {
-    /// The items of "Calm", in the web catalog's order: the left side from
+    /// Every item of the web's catalog, in its order: the left side from
     /// the left edge, then the right side up to the right edge.
     enum ID: String, CaseIterable, Sendable {
-        case host, branch, checks, servers, needsYou, cursor, model, usage, update, notifications
+        case host, branch, changes, checks, stage, servers, terminals
+        case needsYou, working, retry, cursor, indent, encoding, language, model, context, usage, fable, reset, cost, update, notifications
     }
 
     /// The tone of the value, as the web's `Tone`. "Classic" puts a warning
-    /// and an error on their own darker plate, in bolder words.
+    /// and an error on their own darker plate, in bolder words; a menu's row
+    /// shows it as a dot.
     enum Tone: Sendable {
         case plain, ok, warn, error, busy, accent
     }
@@ -31,30 +33,57 @@ struct StatusBarItem {
     /// The full sentence, for the tooltip and for VoiceOver.
     var tooltip: String
     var tone: Tone
-    /// What a click does, given the item's view (a menu opens above it).
-    /// `nil`: the item only shows its value, with no hover.
+    /// What a click does, given the item's view. `nil` with no menu either:
+    /// the item only shows its value, with no hover.
     var click: (@MainActor (NSView) -> Void)?
+    /// Card A933. The rows a click opens above the item, in place of `click`.
+    var menu: StatusBarMenu?
 
-    init(_ id: ID, text: String, tooltip: String, tone: Tone = .plain, click: (@MainActor (NSView) -> Void)? = nil) {
+    init(
+        _ id: ID, text: String, tooltip: String, tone: Tone = .plain, click: (@MainActor (NSView) -> Void)? = nil, menu: StatusBarMenu? = nil
+    ) {
         self.id = id
         self.text = text
         self.tooltip = tooltip
         self.tone = tone
         self.click = click
+        self.menu = menu
     }
 
     /// A warning or an error: on its plate, in bolder words.
     var isLoud: Bool { tone == .warn || tone == .error }
+
+    /// A click does something: it opens the menu or runs the action.
+    var isClickable: Bool { click != nil || menu != nil }
+}
+
+/// Card A933. The menu of an item, as the web's `ItemMenu`: a title, rows
+/// (each with the dot of its tone, its words, a quiet second line and a
+/// check), and a last row under a line.
+struct StatusBarMenu {
+    struct Row {
+        let id: String
+        var text: String
+        var detail: String?
+        var tone: StatusBarItem.Tone?
+        var selected = false
+        /// `nil`: the row only tells, and is off.
+        var run: (@MainActor () -> Void)?
+    }
+
+    struct Footer {
+        var text: String
+        var run: @MainActor () -> Void
+    }
+
+    var title: String
+    var rows: [Row]
+    var footer: Footer?
 }
 
 extension StatusBarItem.ID {
     /// The web's `side` in `catalog.ts`.
-    var side: StatusBarItem.Side {
-        switch self {
-        case .host, .branch, .checks, .servers: .left
-        case .needsYou, .cursor, .model, .usage, .update, .notifications: .right
-        }
-    }
+    var side: StatusBarItem.Side { StatusBarCatalog.entry(self).side }
 
     /// The SF Symbol closest to the web's Lucide icon (`items.tsx`).
     var symbol: String {
@@ -63,18 +92,42 @@ extension StatusBarItem.ID {
         case .host: "macbook.and.iphone"
         // GitBranch.
         case .branch: "arrow.triangle.branch"
+        // FileDiff.
+        case .changes: "plus.forwardslash.minus"
         // ListChecks.
         case .checks: "checklist"
+        // Milestone.
+        case .stage: "signpost.right"
         // Server.
         case .servers: "server.rack"
+        // SquareTerminal.
+        case .terminals: "terminal"
         // CircleAlert.
         case .needsYou: "exclamationmark.circle"
+        // Loader.
+        case .working: "progress.indicator"
+        // RefreshCw.
+        case .retry: "arrow.clockwise"
         // TextCursor.
         case .cursor: "character.cursor.ibeam"
+        // Indent.
+        case .indent: "increase.indent"
+        // CornerDownLeft.
+        case .encoding: "arrow.turn.down.left"
+        // Braces.
+        case .language: "curlybraces"
         // Sparkles.
         case .model: "sparkles"
+        // BrainCircuit.
+        case .context: "brain"
         // Gauge: an open dial and its needle.
         case .usage: "gauge.open.with.lines.needle.33percent"
+        // Feather.
+        case .fable: "leaf"
+        // Clock.
+        case .reset: "clock"
+        // Coins.
+        case .cost: "dollarsign.circle"
         // ArrowDownToLine.
         case .update: "arrow.down.to.line"
         // Bell.

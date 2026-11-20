@@ -4,7 +4,9 @@ import PitwallKit
 // Card A932. The status bar along the bottom of the dock window, in the look
 // "Classic" (testing-ui/app/variants/statusbar/v01-classic.tsx) with the
 // parts of `items.tsx` that it uses: `Hit` (each item a button) and `Spread`
-// (how the two sides give way).
+// (how the two sides give way). Card A933: only the items the settings
+// turn on, a click on an item with a menu opens it above the item, and a
+// right click opens the bar's own menu (`StatusBarMenuView`).
 
 /// The bar: the theme's accent end to end, the Mac on its darker block at
 /// the left edge, the rest of the left side after it, and the right side up
@@ -23,6 +25,8 @@ final class StatusBarView: NSView {
     /// The view of each item drawn, kept across changes so an item under the
     /// pointer keeps its hover.
     private var views: [StatusBarItem.ID: StatusBarItemView] = [:]
+    /// Card A933. The menu open now: an item's, or the right-click one.
+    private(set) var shownMenu: StatusBarMenuView?
 
     init(source: any StatusBarSource) {
         self.source = source
@@ -34,6 +38,8 @@ final class StatusBarView: NSView {
         addSubview(left)
         addSubview(right)
         source.changed = { [weak self] in self?.reload() }
+        // Card A933. A switch in Settings or in the right-click menu shows at once.
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: StatusBarSettings.didChange, object: source.settings)
         reload()
     }
 
@@ -41,6 +47,9 @@ final class StatusBarView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    /// What the owner chose to show.
+    var settings: StatusBarSettings { source.settings }
 
     /// The items drawn, from the left edge to the right edge.
     var shown: [StatusBarItemView] {
@@ -51,11 +60,13 @@ final class StatusBarView: NSView {
     /// in the order of `StatusBarItem.ID.allCases`.
     func reload() {
         let given = source.items
-        let drawn = StatusBarItem.ID.allCases.compactMap { id in given.first { $0.id == id } }.filter { !$0.text.isEmpty }
+        let settings = self.settings
+        let drawn = StatusBarItem.ID.allCases.compactMap { id in given.first { $0.id == id } }.filter { !$0.text.isEmpty && settings.isOn($0.id) }
         var next: [StatusBarItem.ID: StatusBarItemView] = [:]
         for item in drawn {
             let view = views[item.id] ?? StatusBarItemView(item: item)
             view.item = item
+            view.onPress = { [weak self] view in self?.press(view) }
             next[item.id] = view
         }
         for (id, view) in views where next[id] == nil { view.removeFromSuperview() }
@@ -73,6 +84,138 @@ final class StatusBarView: NSView {
         right.items = drawn.filter { $0.id.side == .right }.compactMap { next[$0.id] }
         needsLayout = true
         needsDisplay = true
+        followMenu()
+    }
+
+    // MARK: Card A933: the menus
+
+    /// A click on an item: its menu opens above it (a second click closes
+    /// it), or its action runs.
+    func press(_ view: StatusBarItemView) {
+        if let open = shownMenu, case .item(let id) = open.kind {
+            open.close()
+            if id == view.item.id { return }
+        } else {
+            shownMenu?.close()
+        }
+        if view.item.menu != nil {
+            openMenu(of: view.item.id)
+        } else {
+            view.item.click?(view)
+        }
+    }
+
+    /// Opens the menu of the item `id` above it. False when the item is not
+    /// drawn, has no menu, or the bar is in no window.
+    @discardableResult
+    func openMenu(of id: StatusBarItem.ID, animated: Bool = true) -> Bool {
+        guard let view = views[id], let rows = view.item.menu, let root = superview else { return false }
+        shownMenu?.close(animated: false)
+        let open = StatusBarMenuView(kind: .item(id), anchor: view, lines: Self.lines(of: rows))
+        open.onClose = { [weak self, weak open, weak view] in
+            view?.isOpen = false
+            if let self, self.shownMenu === open { self.shownMenu = nil }
+        }
+        shownMenu = open
+        view.isOpen = true
+        open.show(in: root, animated: animated)
+        return true
+    }
+
+    /// Opens the bar's own menu with its bottom left corner at `point` of
+    /// the bar: every item by its group with a check for those shown, the
+    /// sets of items, "Hide the status bar", and the page in Settings.
+    @discardableResult
+    func openContextMenu(at point: CGPoint, animated: Bool = true) -> Bool {
+        guard let root = superview else { return false }
+        shownMenu?.close(animated: false)
+        let open = StatusBarMenuView(kind: .context(convert(point, to: root)), anchor: self, lines: contextLines())
+        open.onClose = { [weak self, weak open] in
+            if let self, self.shownMenu === open { self.shownMenu = nil }
+        }
+        shownMenu = open
+        open.show(in: root, animated: animated)
+        return true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        openContextMenu(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            shownMenu?.close(animated: false)
+        } else {
+            // Card A933. The settings show and hide this bar from now on.
+            StatusBarPresenter.adopt(self)
+        }
+    }
+
+    @objc private func settingsChanged(_ note: Notification) {
+        reload()
+        if let open = shownMenu, case .context = open.kind { open.update(contextLines()) }
+    }
+
+    /// The open menu of an item follows its newest rows; it closes when the
+    /// item is gone or has no menu now.
+    private func followMenu() {
+        guard let open = shownMenu, case .item(let id) = open.kind else { return }
+        guard let rows = views[id]?.item.menu else {
+            open.close()
+            return
+        }
+        open.update(Self.lines(of: rows))
+    }
+
+    /// The lines of an item's menu: its title, its rows (each with the slot
+    /// of a dot, and its check), then its last row under a line.
+    static func lines(of menu: StatusBarMenu) -> [StatusBarMenuLine] {
+        var lines: [StatusBarMenuLine] = [.title(menu.title)]
+        for row in menu.rows {
+            lines.append(
+                .row(StatusBarMenuRowSpec(id: row.id, text: row.text, detail: row.detail, leading: .dot(row.tone), selected: row.selected, run: row.run)))
+        }
+        if let footer = menu.footer { lines.append(.footer(footer.text, footer.run)) }
+        return lines
+    }
+
+    /// The lines of the right-click menu, from the settings now.
+    func contextLines() -> [StatusBarMenuLine] {
+        let settings = self.settings
+        var lines: [StatusBarMenuLine] = []
+        for group in StatusBarGroup.allCases {
+            if !lines.isEmpty { lines.append(.separator) }
+            for entry in StatusBarCatalog.entries where entry.group == group {
+                let on = settings.isOn(entry.id)
+                lines.append(
+                    .row(
+                        StatusBarMenuRowSpec(
+                            id: "item.\(entry.id.rawValue)", text: entry.name, leading: .check(on), compact: true, tooltip: entry.description,
+                            run: { [weak settings] in settings?.set(entry.id, on: !on) }, closes: false)))
+            }
+        }
+        lines.append(.separator)
+        lines.append(.title("Sets of items"))
+        let current = settings.preset?.id
+        for preset in StatusBarCatalog.presets {
+            lines.append(
+                .row(
+                    StatusBarMenuRowSpec(
+                        id: "preset.\(preset.id)", text: preset.label, leading: .check(preset.id == current), compact: true, tooltip: preset.note,
+                        run: { [weak settings] in settings?.apply(preset) }, closes: false)))
+        }
+        lines.append(.separator)
+        lines.append(
+            .row(
+                StatusBarMenuRowSpec(
+                    id: "hide", text: "Hide the status bar", leading: .symbol("eye.slash"), compact: true,
+                    run: { [weak settings] in settings?.show = false })))
+        if let open = StatusBarPresenter.openSettings(for: window?.windowController as? DockWindowController) {
+            lines.append(
+                .row(StatusBarMenuRowSpec(id: "settings", text: "Status bar settings", leading: .symbol("slider.horizontal.3"), compact: true, run: open)))
+        }
+        return lines
     }
 
     /// The colors and the face of a new theme, which `Theme.style` holds
@@ -215,6 +358,12 @@ final class StatusBarItemView: NSView {
     private(set) var pressed = false {
         didSet { if pressed != oldValue { needsDisplay = true } }
     }
+    /// Card A933. Its menu is open: the wash of `pressedAlpha` stays.
+    var isOpen = false {
+        didSet { if isOpen != oldValue { needsDisplay = true } }
+    }
+    /// Card A933. A click: the bar opens the item's menu or runs its action.
+    var onPress: (@MainActor (StatusBarItemView) -> Void)?
     /// The words and their size, made once for each value and each theme.
     private var measured: (text: NSAttributedString, size: CGSize)?
 
@@ -235,8 +384,8 @@ final class StatusBarItemView: NSView {
         toolTip = item.tooltip
         identifier = NSUserInterfaceItemIdentifier("statusBar.\(item.id.rawValue)")
         setAccessibilityLabel(item.tooltip)
-        setAccessibilityRole(item.click == nil ? .staticText : .button)
-        if item.click == nil { pressed = false }
+        setAccessibilityRole(item.isClickable ? .button : .staticText)
+        if !item.isClickable { pressed = false }
         invalidateText()
     }
 
@@ -303,8 +452,8 @@ final class StatusBarItemView: NSView {
             shade.color(StatusBarLook.plateAlpha).setFill()
             bounds.fill(using: .sourceOver)
         }
-        if item.click != nil, pressed || hovered {
-            shade.color(pressed ? StatusBarLook.pressedAlpha : StatusBarLook.hoverAlpha).setFill()
+        if item.isClickable, pressed || isOpen || hovered {
+            shade.color(pressed || isOpen ? StatusBarLook.pressedAlpha : StatusBarLook.hoverAlpha).setFill()
             bounds.fill(using: .sourceOver)
         }
         drawIcon(in: iconRect)
@@ -342,25 +491,36 @@ final class StatusBarItemView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard item.click != nil else { return super.mouseDown(with: event) }
+        // Card A933. A click with Control is a right click: the bar's menu.
+        if event.modifierFlags.contains(.control) { return rightMouseDown(with: event) }
+        guard item.isClickable else { return super.mouseDown(with: event) }
         pressed = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard item.click != nil else { return super.mouseDragged(with: event) }
+        guard item.isClickable else { return super.mouseDragged(with: event) }
         pressed = bounds.contains(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let click = item.click else { return super.mouseUp(with: event) }
+        guard item.isClickable else { return super.mouseUp(with: event) }
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
         pressed = false
-        if inside { click(self) }
+        if inside { activate() }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let click = item.click else { return false }
-        click(self)
+        guard item.isClickable else { return false }
+        activate()
         return true
+    }
+
+    /// The click: the bar's when the item is on one, else the item's own action.
+    private func activate() {
+        if let onPress {
+            onPress(self)
+        } else {
+            item.click?(self)
+        }
     }
 }
