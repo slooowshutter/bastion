@@ -61,6 +61,15 @@ impl World {
     }
 }
 
+/// The environment of the project: the runner's `LANG` may be UTF-8, which
+/// would make git fold without the engine's `LC_CTYPE`; `LANG=C` leaves
+/// only that one to do it.
+fn c_env() -> Vec<(String, String)> {
+    let mut env = git_env();
+    env.push(("LANG".into(), "C".into()));
+    env
+}
+
 fn path_text(path: &Path) -> String {
     path.to_str().expect("utf-8").to_string()
 }
@@ -78,7 +87,7 @@ fn hits(results: &pb::SearchResults) -> Vec<(u32, Vec<(u32, u32)>)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_a_lowercase_search_finds_the_capital_and_the_other_way() {
     let w = World::new();
-    let env = git_env();
+    let env = c_env();
     // é and É are two bytes each: the range of "élan" is 5 bytes.
     assert_eq!(hits(&w.found(&env, "élan").await), [(1, vec![(0, 5)]), (2, vec![(0, 5)])]);
     assert_eq!(hits(&w.found(&env, "ÉLAN").await), [(1, vec![(0, 5)]), (2, vec![(0, 5)])]);
@@ -87,21 +96,21 @@ async fn e902_a_lowercase_search_finds_the_capital_and_the_other_way() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_one_capital_letter_finds_both_lines() {
     let w = World::new();
-    let found = w.found(&git_env(), "Él").await;
+    let found = w.found(&c_env(), "Él").await;
     assert_eq!(hits(&found), [(1, vec![(0, 3)]), (2, vec![(0, 3)])]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_an_ascii_search_is_as_before() {
     let w = World::new();
-    let found = w.found(&git_env(), "elan").await;
+    let found = w.found(&c_env(), "elan").await;
     assert_eq!(hits(&found), [(3, vec![(6, 10)])]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_an_environment_with_lc_all_c_keeps_it() {
     let w = World::new();
-    let mut env = git_env();
+    let mut env = c_env();
     env.push(("LC_ALL".into(), "C".into()));
     // A query holds two characters at least, so "Él" stands for "É". In the C
     // locale git folds ASCII only: it finds "ÉL" and loses "él" that rule

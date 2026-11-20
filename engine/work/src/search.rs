@@ -24,7 +24,7 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::{
     BINARY_SNIFF_BYTES, FILE_LIST_MAX, FILE_READ_MAX_BYTES, SEARCH_COUNT_MAX, SEARCH_LINE_MAX_BYTES, SEARCH_LINE_SCAN_MAX_BYTES,
     SEARCH_LINES_MAX, SEARCH_QUERY_MAX_BYTES, SEARCH_QUERY_MIN_CHARS, SEARCH_RESULT_BYTES, SEARCH_TIMEOUT, TOOL_DRAIN,
-    TOOL_OUTPUT_MAX_BYTES,
+    TOOL_OUTPUT_MAX_BYTES, TOOL_TIMEOUT,
 };
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -454,20 +454,23 @@ async fn utf8_locale() -> Option<&'static str> {
     static FOUND: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
     FOUND
         .get_or_init(|| async {
-            let output = match tokio::process::Command::new("locale")
+            let run = tokio::process::Command::new("locale")
                 .arg("-a")
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
-                .output()
-                .await
-            {
-                Ok(output) if output.status.success() => output,
-                Ok(output) => {
+                .output();
+            let output = match tokio::time::timeout(TOOL_TIMEOUT, run).await {
+                Err(_) => {
+                    warn!("locale -a ran past {TOOL_TIMEOUT:?}: git grep keeps its locale");
+                    return None;
+                }
+                Ok(Ok(output)) if output.status.success() => output,
+                Ok(Ok(output)) => {
                     warn!("locale -a ended with {:?}: git grep keeps its locale", output.status.code());
                     return None;
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     warn!("locale -a did not run: {error}: git grep keeps its locale");
                     return None;
                 }
