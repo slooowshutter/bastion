@@ -10,7 +10,9 @@ import os
 // (CONTRACTS-8.md 5.5, 5.2). An `AppModel` joined to hosts in memory that
 // the test scripts, as the wiring tests of part 6 do. The tool is a shell
 // script that prints the lines of 4.5: never a real ssh, never the real
-// `pitwall`. The window is never shown.
+// `pitwall`. The window is never shown. Card A926: the window is the dock
+// (`dockHost()`, as card A920 moved design 15's tests); the sheet is the
+// one over its title bar and dock, and every assertion is the one of A806b.
 
 private let a806bToken = String(repeating: "5e", count: 32)
 private let a806bDevice = "6f1c2d3e-4b5a-4c6d-8e7f-90a1b2c3d4e5"
@@ -137,6 +139,8 @@ private struct A806bScript {
 @MainActor
 private final class A806bBench {
     let app: AppModel
+    /// Card A926. The window of the app: the dock.
+    let dock: DockAppHost
     let tokens = A806bTokens()
     let folder: URL
     let hostsFile: URL
@@ -154,14 +158,14 @@ private final class A806bBench {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         hostsFile = folder.appendingPathComponent("hosts.json")
         pidFile = folder.appendingPathComponent("pid")
+        dock = dockHost()
         app = AppModel(
             config: AppConfig(
                 enginePath: folder.appendingPathComponent("pitwalld"), toolPath: folder.appendingPathComponent("pitwall"),
                 hostsFile: hostsFile, localRoot: folder),
-            tokens: tokens, defaults: try #require(UserDefaults(suiteName: suite)))
+            tokens: tokens, defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
         app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A806bQuietPoster() })
         app.appIsActive = { false }
-        _ = host(app.shell, size: Theme.Metric.referenceSize)
         localRecord = HostRecord(
             id: "rec-local", name: "This Mac", shortName: "Mac", colorHex: "#34d399",
             endpoint: .local(socketPath: folder.appendingPathComponent("s").path), deviceID: a806bDevice)
@@ -229,9 +233,13 @@ private final class A806bBench {
         return try #require(app.fullHostChipMenu())
     }
 
-    var sheet: AddMachineSheet? {
-        app.shell.subviews.lazy.compactMap { ($0 as? SheetOverlay)?.content as? AddMachineSheet }.first
+    /// The sheets over the window: card A926, those over the dock's title
+    /// bar and dock (design 15's were over `app.shell`).
+    var sheets: [AddMachineSheet] {
+        dock.rootView.subviews.compactMap { ($0 as? SheetOverlay)?.content as? AddMachineSheet }
     }
+
+    var sheet: AddMachineSheet? { sheets.first }
 
     /// What the owner does in the sheet: type the name, "Check", "Install".
     func check(_ name: String) async throws {
@@ -282,7 +290,7 @@ private func a806bAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
         #expect(bench.app.addMachineSheetIsOpen && bench.app.moveSheetIsOpen, "the other sheets wait for it")
         // A second pick opens no second sheet.
         #expect(a806bPick(try bench.chipMenu(), "Add a machine…"))
-        #expect(bench.app.shell.subviews.compactMap { ($0 as? SheetOverlay)?.content as? AddMachineSheet }.count == 1)
+        #expect(bench.sheets.count == 1)
         // "Close" takes it away.
         sheet.onAction?(.close)
         #expect(bench.sheet == nil && !bench.app.addMachineSheetIsOpen)
@@ -307,7 +315,7 @@ private func a806bAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
             app.moveHosts.entries.contains { $0.record.id == added.id && $0.connected }
         }
         #expect(bench.dialed.value.contains(added.id), "the new record connects")
-        #expect(bench.app.shell.model.hosts.contains { $0.id == added.id })
+        #expect(bench.app.host.model.hosts.contains { $0.id == added.id })
     }
 }
 

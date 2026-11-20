@@ -11,7 +11,9 @@ import Testing
 // do (`A35Support.swift`): the Local engine of this Mac and `build-box`.
 // Each speaks protocol 2 with its own `Welcome.host_id` and features. The
 // window is never shown. "Add a machine" is not here: card A802 is not built
-// (the lead's last trap of card A806).
+// (the lead's last trap of card A806). Card A926: the window is the dock
+// (`dockHost()`, as card A920 moved design 15's tests); its views are in its
+// title bar and dock (`window`), and every assertion is the one of A806.
 
 private let a806W = "11111111-2222-4333-8444-555555555555"
 
@@ -185,6 +187,8 @@ private func a806Workspace(_ state: PWWorkspaceState, step: PWWorkspaceStep = .u
 @MainActor
 private final class A806Bench {
     let app: AppModel
+    /// Card A926. The window of the app: the dock.
+    let dock: DockAppHost
     let local: A806Host
     let box: A806Host
     let localRecord: HostRecord
@@ -200,14 +204,14 @@ private final class A806Bench {
         box = A806Host(hostID: "host-box", features: boxFeatures, workspaces: boxWorkspaces)
         suite = "pitwall.test.a806.\(UUID().uuidString)"
         root = URL(fileURLWithPath: "/tmp/pw-a806-\(UUID().uuidString.prefix(8))")
+        dock = dockHost()
         app = AppModel(
             config: AppConfig(
                 enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"),
                 hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-            tokens: A806Tokens(), defaults: try #require(UserDefaults(suiteName: suite)))
+            tokens: A806Tokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
         app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A806QuietPoster() })
         app.appIsActive = { false }
-        _ = host(app.shell, size: Theme.Metric.referenceSize)
         localRecord = HostRecord(
             id: "rec-local", name: "This Mac", shortName: "Mac", colorHex: "#34d399", endpoint: .local(socketPath: root.appendingPathComponent("s").path),
             deviceID: "device-mac")
@@ -232,10 +236,18 @@ private final class A806Bench {
         try? FileManager.default.removeItem(at: root)
     }
 
+    /// Card A926. The views of the window, laid out: the title bar, the
+    /// dock with its tab Workspaces (the bar of a workspace sits at its
+    /// foot), and a sheet over them. Design 15's window was `app.shell`.
+    var window: NSView {
+        dock.rootView.layoutSubtreeIfNeeded()
+        return dock.rootView
+    }
+
     /// The menu of the host chip of the header, for the workspace shown on `recordID`.
     func chipMenu(showing recordID: String) throws -> NSMenu {
         app.work.show(workspaceID: a806W, onHost: recordID)
-        #expect(app.shell.model.headerHostID == recordID)
+        #expect(app.host.model.headerHostID == recordID)
         return try #require(app.fullHostChipMenu())
     }
 
@@ -339,7 +351,7 @@ private func a806Manifest() -> PWMoveManifest {
 
         let sheet = try #require(bench.app.moves.sheet)
         #expect(sheet.sourceName == "build-box" && sheet.targetName == "This Mac")
-        #expect(find(bench.app.shell, MoveSheetID.heading) != nil, "the move sheet is over the window")
+        #expect(find(bench.window, MoveSheetID.heading) != nil, "the move sheet is over the window")
         try await a35Until("the check of both hosts") { bench.app.moves.sheet?.phase == .ready }
         let previews = await bench.commands(bench.box).compactMap { if case .previewMove(let preview) = $0 { preview.workspaceID } else { nil } }
         #expect(previews.contains(a806W), "the source is build-box")
@@ -348,7 +360,7 @@ private func a806Manifest() -> PWMoveManifest {
 
         // "Cancel" before "Move" closes the sheet, and it leaves the window.
         bench.app.moves.send(.close)
-        #expect(bench.app.moves.sheet == nil && find(bench.app.shell, MoveSheetID.heading) == nil)
+        #expect(bench.app.moves.sheet == nil && find(bench.window, MoveSheetID.heading) == nil)
     }
 }
 
@@ -402,10 +414,10 @@ private func a806Manifest() -> PWMoveManifest {
         bench.app.moves.send(.close)
         await bench.box.upsert(a806Workspace(.moving, step: .moveOut, moveID: "move-1"))
         try await a35Until("the bar of the move with its bytes") {
-            a806Text(bench.app.shell, MoveBarID.text) == "Moving to This Mac…"
-                && find(bench.app.shell, MoveBarID.bar)?.accessibilityValue() as? String == "40 percent"
+            a806Text(bench.window, MoveBarID.text) == "Moving to This Mac…"
+                && find(bench.window, MoveBarID.bar)?.accessibilityValue() as? String == "40 percent"
         }
-        #expect(find(bench.app.shell, MoveBarID.goOn) == nil && find(bench.app.shell, MoveBarID.cancelMove) == nil, "it runs here: no button")
+        #expect(find(bench.window, MoveBarID.goOn) == nil && find(bench.window, MoveBarID.cancelMove) == nil, "it runs here: no button")
         // A workspace in MOVING has no move item.
         #expect(!a806Titles(try bench.chipMenu(showing: "rec-box")).contains("Take offline"))
 
@@ -415,7 +427,7 @@ private func a806Manifest() -> PWMoveManifest {
         }
         await bench.box.upsert(a806Workspace(.moved))
         try await a35Until("the run ended and the bar is gone") {
-            bench.app.moveRunning == nil && find(bench.app.shell, MoveBarID.text) == nil
+            bench.app.moveRunning == nil && find(bench.window, MoveBarID.text) == nil
         }
     }
 }
@@ -425,8 +437,8 @@ private func a806Manifest() -> PWMoveManifest {
     let bench = try await A806Bench(boxWorkspaces: [a806Workspace(.moving, step: .moveOut, moveID: "move-9")])
     try await withA806(bench) { bench in
         bench.app.work.show(workspaceID: a806W, onHost: "rec-box")
-        try await a35Until("the bar") { a806Text(bench.app.shell, MoveBarID.text) == "Moving" }
-        #expect(find(bench.app.shell, MoveBarID.goOn) == nil && find(bench.app.shell, MoveBarID.cancelMove) == nil)
+        try await a35Until("the bar") { a806Text(bench.window, MoveBarID.text) == "Moving" }
+        #expect(find(bench.window, MoveBarID.goOn) == nil && find(bench.window, MoveBarID.cancelMove) == nil)
         #expect(bench.app.work.sections.flatMap(\.projects).flatMap(\.rows).first?.detail == "Moving")
     }
 }
@@ -451,20 +463,20 @@ private func a806Manifest() -> PWMoveManifest {
         #expect(menu.item(withTitle: "Show on This Mac")?.isEnabled == true)
         #expect(menu.item(withTitle: "Take offline") == nil, "a MOVED workspace does not move")
         #expect(a806Pick(menu, "Remove the old copy…"))
-        #expect(a806Text(bench.app.shell, OldCopyID.heading) == "Remove the old copy of tie-break?")
+        #expect(a806Text(bench.window, OldCopyID.heading) == "Remove the old copy of tie-break?")
 
         @MainActor func type(_ id: String) throws {
-            let field = try #require(find(bench.app.shell, id) as? NSTextField)
+            let field = try #require(find(bench.window, id) as? NSTextField)
             field.stringValue = "tie-break"
             NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
         }
         try type(OldCopyID.name)
-        (find(bench.app.shell, OldCopyID.remove) as? NSButton)?.performClick(nil)
-        try await a35Until("the second question") { a806Text(bench.app.shell, OldCopyID.second)?.isEmpty == false }
-        #expect(a806Text(bench.app.shell, OldCopyID.second)?.hasPrefix("3 files of the old copy changed") == true)
+        (find(bench.window, OldCopyID.remove) as? NSButton)?.performClick(nil)
+        try await a35Until("the second question") { a806Text(bench.window, OldCopyID.second)?.isEmpty == false }
+        #expect(a806Text(bench.window, OldCopyID.second)?.hasPrefix("3 files of the old copy changed") == true)
         try type(OldCopyID.nameAgain)
-        (find(bench.app.shell, OldCopyID.remove) as? NSButton)?.performClick(nil)
-        try await a35Until("the sheet closed") { find(bench.app.shell, OldCopyID.heading) == nil }
+        (find(bench.window, OldCopyID.remove) as? NSButton)?.performClick(nil)
+        try await a35Until("the sheet closed") { find(bench.window, OldCopyID.heading) == nil }
 
         let sent = await bench.commands(bench.box).compactMap { if case .deleteWorkspace(let delete) = $0 { delete } else { nil } }
         #expect(sent.map(\.name) == ["tie-break", "tie-break"] && sent.map(\.workspaceID) == [a806W, a806W])
@@ -507,10 +519,10 @@ private func a806Manifest() -> PWMoveManifest {
             }
         }
         bench.app.work.show(workspaceID: a806W, onHost: "rec-local")
-        try await a35Until("the bar of the target") { a806Text(bench.app.shell, MoveBarID.text) == "The move stopped: the clone failed" }
-        (find(bench.app.shell, MoveBarID.tryAgain) as? NSButton)?.performClick(nil)
+        try await a35Until("the bar of the target") { a806Text(bench.window, MoveBarID.text) == "The move stopped: the clone failed" }
+        (find(bench.window, MoveBarID.tryAgain) as? NSButton)?.performClick(nil)
         try await a35Until("the refusal shows as it came") { bench.app.lastNotice == "the clone failed again" }
-        (find(bench.app.shell, MoveBarID.tryAgain) as? NSButton)?.performClick(nil)
+        (find(bench.window, MoveBarID.tryAgain) as? NSButton)?.performClick(nil)
         try await a35Until("the source got move_out_finish") {
             await bench.commands(bench.box).contains { if case .moveOutFinish = $0 { true } else { false } }
         }
@@ -548,10 +560,10 @@ private func a806SourceAfterRestart() -> PWWorkspace {
         }
         bench.app.work.show(workspaceID: a806W, onHost: "rec-box")
         try await a35Until("the bar offers both") {
-            find(bench.app.shell, MoveBarID.goOn) != nil && find(bench.app.shell, MoveBarID.cancelMove) != nil
+            find(bench.window, MoveBarID.goOn) != nil && find(bench.window, MoveBarID.cancelMove) != nil
         }
-        #expect(a806Text(bench.app.shell, MoveBarID.text) == "Moving")
-        (find(bench.app.shell, MoveBarID.goOn) as? NSButton)?.performClick(nil)
+        #expect(a806Text(bench.window, MoveBarID.text) == "Moving")
+        (find(bench.window, MoveBarID.goOn) as? NSButton)?.performClick(nil)
         try await a35Until("the source is finished") {
             await bench.commands(bench.box).contains { if case .moveOutFinish = $0 { true } else { false } }
         }
@@ -575,8 +587,8 @@ private func a806SourceAfterRestart() -> PWWorkspace {
             return nil
         }
         bench.app.work.show(workspaceID: a806W, onHost: "rec-box")
-        try await a35Until("the bar offers Cancel") { find(bench.app.shell, MoveBarID.cancelMove) != nil }
-        (find(bench.app.shell, MoveBarID.cancelMove) as? NSButton)?.performClick(nil)
+        try await a35Until("the bar offers Cancel") { find(bench.window, MoveBarID.cancelMove) != nil }
+        (find(bench.window, MoveBarID.cancelMove) as? NSButton)?.performClick(nil)
         try await a35Until("both hosts cancelled") { order.value.count == 2 }
         #expect(order.value == ["local move-1", "box move-1"], "the target first, the source only after its done (7.9)")
     }
