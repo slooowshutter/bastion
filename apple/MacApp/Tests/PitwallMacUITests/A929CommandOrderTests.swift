@@ -14,12 +14,12 @@ import Testing
 private let codexID = AgentSamples.codexChat.chatID
 
 /// The request ID and the decision of an `answer_approval`.
-private func a929Answer(_ command: PWCommand) -> (request: String, decision: PWApprovalOption)? {
+func a929Answer(_ command: PWCommand) -> (request: String, decision: PWApprovalOption)? {
     guard case .answerApproval(let answer)? = command.body else { return nil }
     return (answer.requestID, answer.decision)
 }
 
-private struct A929Dialer: TransportDialer {
+struct A929Dialer: TransportDialer {
     let host: A35Host
     let slowSend: @Sendable (PWCommand) -> Duration?
 
@@ -30,7 +30,7 @@ private struct A929Dialer: TransportDialer {
 
 /// A transport to a host in memory that holds a command a while before
 /// the host gets it, when `slowSend` gives a time for it.
-private struct A929Transport: Transport {
+struct A929Transport: Transport {
     let host: A35Host
     let link: Int
     let slowSend: @Sendable (PWCommand) -> Duration?
@@ -50,7 +50,7 @@ private struct A929Transport: Transport {
 
 /// A host in memory and a connection to it that is ready.
 @MainActor
-private final class A929Host {
+final class A929Host {
     let host = A35Host()
     let connection: Connection
     private var reader: Task<Void, Never>?
