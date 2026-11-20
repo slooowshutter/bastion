@@ -207,9 +207,10 @@ extension ChatController {
             notice("check_agent \(agentID): no connection to this host")
             return
         }
+        let check = enqueue(on: connection, ofHost: hostID) { try await $0.checkAgent(agentID, account: account) }
         Task {
             do {
-                let status = try await connection.checkAgent(agentID, account: account)
+                let status = try await check.value
                 self.part5.statuses[hostID, default: [:]][agentID] = status
                 self.agentStatusChanged(onHost: hostID)
                 then(status)
@@ -272,10 +273,11 @@ extension ChatController {
             part5.sheet = .agents(hostID: hostID, error: "no connection to this host")
             return
         }
+        let remove = enqueue(on: connection, ofHost: hostID) { try await $0.removeAgent(agentID) }
         Task {
             var error = ""
             do {
-                try await connection.removeAgent(agentID)
+                try await remove.value
             } catch let failure {
                 error = Self.text(of: failure)
             }
@@ -304,9 +306,10 @@ extension ChatController {
             model.error = ""
             part5.sheet = .edit(hostID: hostID, model: model)
             let entry = draft.agent(existing: agents(onHost: hostID))
+            let upsert = enqueue(on: connection, ofHost: hostID) { _ = try await $0.upsertAgent(entry) }
             Task {
                 do {
-                    _ = try await connection.upsertAgent(entry)
+                    try await upsert.value
                     guard case .edit(let open, _)? = self.part5.sheet, open == hostID else { return }
                     self.part5.sheet = .agents(hostID: hostID, error: "")
                 } catch {
@@ -339,9 +342,10 @@ extension ChatController {
             agentCommandFailed("no connection to this host", onHost: hostID)
             return
         }
+        let open = enqueue(on: connection, ofHost: hostID) { try await $0.openAgentLogin(agentID, account: account) }
         Task {
             do {
-                let terminal = try await connection.openAgentLogin(agentID, account: account)
+                let terminal = try await open.value
                 let line =
                     isLogin
                     ? NoticeActions.loginLine(agent: self.agentEntry(agentID, onHost: hostID), status: self.part5.statuses[hostID]?[agentID]) : nil
@@ -427,10 +431,11 @@ extension ChatController {
             part5.modelLists[chat.chatID] = (.failed("no connection to this host"), model)
             return
         }
+        let list = enqueue(on: connection, ofHost: chat.hostID) { try await $0.listModels(chat.chatID) }
         Task {
             let state: ModelPickerState
             do {
-                state = .loaded(try await connection.listModels(chat.chatID))
+                state = .loaded(try await list.value)
             } catch {
                 state = .failed(Self.text(of: error))
             }
@@ -450,9 +455,10 @@ extension ChatController {
             fail(what, "no connection to this host", in: chat)
             return
         }
+        let update = enqueue(on: connection, ofHost: chat.hostID) { _ = try await $0.updateChat(chat.chatID, model: model, effort: effort) }
         Task {
             do {
-                _ = try await connection.updateChat(chat.chatID, model: model, effort: effort)
+                try await update.value
             } catch {
                 self.fail(what, error, in: chat)
                 return
@@ -553,9 +559,10 @@ extension ChatController {
                 showNotice("no connection to this host", in: chat)
                 return
             }
+            let remove = enqueue(on: connection, ofHost: chat.hostID) { try await $0.removeNestedRepo(workspaceID: chat.workspaceID, path: path) }
             Task {
                 do {
-                    try await connection.removeNestedRepo(workspaceID: chat.workspaceID, path: path)
+                    try await remove.value
                     self.keep(rowID, of: chat.chatID)
                     self.renderPane(of: chat)
                 } catch {
@@ -578,25 +585,28 @@ extension ChatController {
             showNotice("no connection to this host")
             return
         }
+        let retry = enqueue(on: connection, ofHost: hostID) { try await $0.retryChat(chatID) }
         Task {
             do {
-                try await connection.retryChat(chatID)
+                try await retry.value
             } catch {
                 self.showNotice(Self.text(of: error))
             }
         }
     }
 
-    /// A command, then `retry_chat` when the host took it.
-    private func commandThenRetry(_ chat: ShownChat, _ first: @escaping @Sendable (Connection) async throws -> Void) {
+    /// A command, then `retry_chat` when the host took it. The retry takes
+    /// its place in the queue once the command is answered: it needs it.
+    private func commandThenRetry(_ chat: ShownChat, _ first: @escaping @Sendable (isolated Connection) async throws -> Void) {
         guard let connection = connection(chat.hostID) else {
             showNotice("no connection to this host", in: chat)
             return
         }
+        let command = enqueue(on: connection, ofHost: chat.hostID, first)
         Task {
             do {
-                try await first(connection)
-                try await connection.retryChat(chat.chatID)
+                try await command.value
+                try await self.enqueue(on: connection, ofHost: chat.hostID) { try await $0.retryChat(chat.chatID) }.value
             } catch {
                 self.showNotice(Self.text(of: error), in: chat)
             }
@@ -635,9 +645,10 @@ extension ChatController {
             changeProjectConfig(of: chat) { $0.error = "no connection to this host" }
             return
         }
+        let read = enqueue(on: connection, ofHost: chat.hostID) { try await $0.readProjectConfig(workspaceID: chat.workspaceID, kind: kind) }
         Task {
             do {
-                let config = try await connection.readProjectConfig(workspaceID: chat.workspaceID, kind: kind)
+                let config = try await read.value
                 self.changeProjectConfig(of: chat) { $0.config = config }
             } catch {
                 self.changeProjectConfig(of: chat) { $0.error = Self.text(of: error) }
@@ -668,9 +679,12 @@ extension ChatController {
             model.error = ""
             part5.sheet = .projectConfig(chat: chat, kind: kind, model: model)
             renderSheet()
+            let allow = enqueue(on: connection, ofHost: chat.hostID) {
+                try await $0.allowProjectConfig(workspaceID: chat.workspaceID, kind: kind, digest: digest)
+            }
             Task {
                 do {
-                    try await connection.allowProjectConfig(workspaceID: chat.workspaceID, kind: kind, digest: digest)
+                    try await allow.value
                 } catch {
                     // The files changed since they were shown: the owner
                     // sees them again before he allows them.
@@ -701,9 +715,12 @@ extension ChatController {
             fail("The files were not restored", "no connection to this host", in: chat)
             return
         }
+        let restore = enqueue(on: connection, ofHost: chat.hostID) {
+            try await $0.restoreCheckpoint(workspaceID: chat.workspaceID, n: n, chatID: chat.chatID, check: check)
+        }
         Task {
             do {
-                switch try await connection.restoreCheckpoint(workspaceID: chat.workspaceID, n: n, chatID: chat.chatID, check: check) {
+                switch try await restore.value {
                 case .restored:
                     if case .checkpoint(let open, _)? = self.part5.sheet, open == chat {
                         self.part5.sheet = nil

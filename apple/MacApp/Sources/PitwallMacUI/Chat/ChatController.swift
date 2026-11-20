@@ -774,8 +774,9 @@ public final class ChatController {
             return nil
         }
         let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent)
+        let create = enqueue(on: connection, ofHost: hostID) { try await $0.createChat(workspaceID: workspaceID, agent: agentID) }
         do {
-            let chat = try await connection.createChat(workspaceID: workspaceID, agent: agentID)
+            let chat = try await create.value
             // The agent of the menu is the one that "+" takes from now on.
             if agent != nil, !agentID.isEmpty { rememberAgent(agentID, inWorkspace: workspaceID) }
             made.append(chat)
@@ -1055,12 +1056,14 @@ public final class ChatController {
             // that the owner chose (CONTRACTS-6.md 9.2): the engine changes
             // the account and keeps `LIMIT_WAIT` until a turn starts.
             let waits = limitAccounts[chat.chatID] != nil
+            let update = enqueue(on: connection, ofHost: chat.hostID) { _ = try await $0.updateChat(chat.chatID, account: account) }
             Task {
                 do {
-                    _ = try await connection.updateChat(chat.chatID, account: account)
+                    try await update.value
                     if waits {
                         do {
-                            try await connection.retryChat(chat.chatID)
+                            // It takes its place once the change is answered: it needs the change.
+                            try await self.enqueue(on: connection, ofHost: chat.hostID) { try await $0.retryChat(chat.chatID) }.value
                         } catch {
                             // The account changed; the line keeps a button for the turn.
                             self.fail("The chat is on \(ChatAccounts.label(account).lowercased()) now, but its turn did not start", error)
@@ -1109,11 +1112,17 @@ public final class ChatController {
             // The chat is on that account already (a change whose turn did
             // not start): only the turn is asked again.
             let current = record(of: shown)?.account ?? state(in: shown).chat.account
+            // The change first, then the turn again (9.2). The turn takes its
+            // place once the change is answered: it needs the change.
+            let changes = account != current
+            let first =
+                changes
+                ? enqueue(on: connection, ofHost: shown.hostID) { _ = try await $0.updateChat(shown.chatID, account: account) }
+                : enqueue(on: connection, ofHost: shown.hostID) { try await $0.retryChat(shown.chatID) }
             Task {
                 do {
-                    // The change first, then the turn again (9.2).
-                    if account != current { _ = try await connection.updateChat(shown.chatID, account: account) }
-                    try await connection.retryChat(shown.chatID)
+                    try await first.value
+                    if changes { try await self.enqueue(on: connection, ofHost: shown.hostID) { try await $0.retryChat(shown.chatID) }.value }
                 } catch {
                     self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error, in: shown)
                 }
@@ -1144,10 +1153,10 @@ public final class ChatController {
             // Through the model of the chat on the screen, so the prompt
             // shows as "Sending" at once.
             if let model = slots[chatID]?.model, model.chatID == chatID {
-                try await model.send([block])
+                try await enqueue([block], through: model, on: connection, ofHost: hostID).value
                 if let slot = slots[chatID], slot.model === model { stateChanged(slot, from: shellKey(slot)) }
             } else {
-                _ = try await connection.sendPrompt([block], to: chatID)
+                _ = try await enqueue(on: connection, ofHost: hostID) { [block] in try await $0.sendPrompt([block], to: chatID) }.value
             }
             return true
         } catch {
@@ -1207,23 +1216,19 @@ public final class ChatController {
             self.attachments[chat.chatID] = files + (self.attachments[chat.chatID] ?? [])
             self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason, in: chat)
         }
-        guard let model = slots[chat.chatID]?.model, model.chatID == chat.chatID else {
+        guard let model = slots[chat.chatID]?.model, model.chatID == chat.chatID, let connection = connection(chat.hostID) else {
             Task { giveBack("no connection to this host") }
             return
         }
+        // It shows as "Sending" once it leaves, before the host answers.
+        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID)
         Task {
-            // The prompt shows as "Sending" a moment later, before the host answers.
-            let showSending = Task {
-                await Task.yield()
-                if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
-            }
             do {
-                try await model.send(blocks)
+                try await sent.value
                 for file in files { self.uploaded[file.id] = nil }
             } catch {
                 giveBack(Self.text(of: error))
             }
-            await showSending.value
             if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
         }
         renderPane(of: chat)
@@ -1293,7 +1298,7 @@ public final class ChatController {
         do {
             let attachment = try await AttachmentUpload.send(
                 data, name: name, mediaType: mediaType, workspaceID: chat.workspaceID,
-                through: { try await connection.uploadAttachment($0) },
+                through: { part in try await self.enqueue(on: connection, ofHost: chat.hostID) { try await $0.uploadAttachment(part) }.value },
                 progress: { [weak self] share in
                     Task { @MainActor in
                         self?.change(id, in: chat.chatID) { chip in
@@ -1337,46 +1342,98 @@ public final class ChatController {
         }
     }
 
-    /// Sends a command of a chat. An error of the host shows above the
-    /// composer of `chat` when it has a pane, else of the chat in front,
-    /// with its text.
-    ///
-    /// Card A929: the commands of a host leave in the order of the calls,
-    /// so a "deny" given after an "allow" never reaches the host first
-    /// (CONTRACTS.md 8.1: the host runs them in their order of arrival).
-    /// Each one waits for the one before it to be sent, not answered.
-    /// `run` runs on the connection: its first call on it puts the frame in
-    /// the connection's queue before the connection does anything else.
+    /// Sends a command of a chat (`enqueue`). An error of the host shows
+    /// above the composer of `chat` when it has a pane, else of the chat in
+    /// front, with its text.
     func command(_ what: String, onHost hostID: String, in chat: ShownChat? = nil, _ run: @escaping @Sendable (isolated Connection) async throws -> Void) {
         guard let connection = connection(hostID) else {
             fail(what, "no connection to this host", in: chat)
             return
         }
-        let before = sending[hostID]
-        let (sent, signal) = AsyncStream<Never>.makeStream()
-        sending[hostID] = sent
+        let call = enqueue(on: connection, ofHost: hostID, run)
         Task {
-            if let before { for await _ in before {} }
             do {
-                try await Self.send(on: connection, run, sent: signal)
+                try await call.value
             } catch {
                 self.fail(what, error, in: chat)
             }
         }
     }
 
-    /// Card A929. For each host, the command given last: its stream ends
-    /// once it is sent.
+    /// Cards A929, A929b. Every call that a chat makes to its host goes
+    /// through here, or through `enqueue(_:through:on:ofHost:)` for a
+    /// prompt of a chat model, so the calls of a host leave in the order
+    /// they were made: a "deny" after an "allow", a stop after a prompt
+    /// (CONTRACTS.md 8.1: the host runs them in their order of arrival).
+    /// The place is taken now, on the main actor. The call waits for the
+    /// one before it on the same host to be sent, not answered, then goes.
+    /// `run` runs on the connection: its first call on it puts the frame in
+    /// the connection's queue before the connection does anything else.
+    /// The task gives the answer. It runs at the priority of the caller, at
+    /// least `.medium` (`callPriority`).
+    func enqueue<T: Sendable>(
+        on connection: Connection, ofHost hostID: String, _ run: @escaping @Sendable (isolated Connection) async throws -> T
+    ) -> Task<T, any Error> {
+        let (before, sent) = takePlace(ofHost: hostID)
+        return Task(priority: Self.callPriority) {
+            if let before { for await _ in before {} }
+            return try await Self.send(on: connection, run, sent: sent)
+        }
+    }
+
+    /// Card A929b. A prompt through the model of its chat, which shows it
+    /// as "Sending" at once, at its place in the queue of `hostID`. The
+    /// model makes its call on the connection itself. A mark that the
+    /// connection runs after that call tells the next call of the host
+    /// that the prompt is sent: the mark leaves the main actor once the
+    /// model waits for the connection, at the same priority (the actor runs
+    /// the jobs of one priority in the order they came).
+    func enqueue(_ blocks: [PWPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String) -> Task<Void, any Error> {
+        let (before, sent) = takePlace(ofHost: hostID)
+        return Task(priority: Self.callPriority) {
+            if let before { for await _ in before {} }
+            // Its first step runs on the main actor after this one, which
+            // goes into `model.send` up to the connection.
+            Task { @MainActor in
+                // The prompt shows as "Sending" now, before the host answers.
+                if let slot = self.slots[model.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
+                await Self.mark(on: connection, sent: sent)
+            }
+            try await model.send(blocks)
+        }
+    }
+
+    /// Card A929. For each host, the call made last: its stream ends once
+    /// it is sent.
     private var sending: [String: AsyncStream<Never>] = [:]
 
-    /// Tells the next command that this one is sent, then sends it. Both on
+    /// Card A929b. The priority of a call of a host (`enqueue`): the
+    /// caller's, at least `.medium`. Each call waits for the one before it,
+    /// so a call made from a background task would hold every call after it
+    /// at the pace of the background.
+    private static var callPriority: TaskPriority { max(Task.currentPriority, .medium) }
+
+    /// The next place in the queue of a host: the stream of the call before
+    /// it (`nil`: none), and the end of its own stream.
+    private func takePlace(ofHost hostID: String) -> (before: AsyncStream<Never>?, sent: AsyncStream<Never>.Continuation) {
+        let before = sending[hostID]
+        let (stream, sent) = AsyncStream<Never>.makeStream()
+        sending[hostID] = stream
+        return (before, sent)
+    }
+
+    /// Tells the next call that this one is sent, then sends it. Both on
     /// the connection, with no wait between: the next one cannot reach the
     /// connection before `run` has put its frame in the queue.
-    private static func send(
-        on connection: isolated Connection, _ run: @Sendable (isolated Connection) async throws -> Void, sent: AsyncStream<Never>.Continuation
-    ) async throws {
+    private static func send<T: Sendable>(
+        on connection: isolated Connection, _ run: @Sendable (isolated Connection) async throws -> T, sent: AsyncStream<Never>.Continuation
+    ) async throws -> T {
         sent.finish()
-        try await run(connection)
+        return try await run(connection)
+    }
+
+    private static func mark(on connection: isolated Connection, sent: AsyncStream<Never>.Continuation) {
+        sent.finish()
     }
 
     /// A notice of the app that is not about one chat (a host that does
