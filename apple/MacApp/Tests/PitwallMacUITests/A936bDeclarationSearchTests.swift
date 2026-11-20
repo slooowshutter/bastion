@@ -18,16 +18,17 @@ private func a936bCrafted(_ end: String) -> String {
 private let a936bEnds = [("CR", "\r"), ("U+0085", "\u{85}"), ("U+2028", "\u{2028}"), ("U+2029", "\u{2029}")]
 
 /// The time that a ⌘-click's question on the first name takes just after the text is set: the search itself.
+/// Card A936c: the main thread's own time (its CPU time), not the clock's, which also counts the turns of
+/// the other tests while the whole suite shares the main thread.
 @MainActor
 private func a936bDefinitionTime(_ text: String) -> Duration {
     let code = CodeView()
     code.text = text
-    let clock = ContinuousClock()
     // The first letter: a question on anything else is answered before the search.
     let first = (text as NSString).rangeOfCharacter(from: .letters).location
-    let start = clock.now
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
     _ = code.definitionLine(ofNameAt: first)
-    return clock.now - start
+    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
 }
 
 @MainActor @Test func a936b_aCraftedFileWithAnyLineEndOfICUIsReadAtOnce() throws {
@@ -164,26 +165,26 @@ private func a936bRealFiles(_ sample: [String: String]) -> [(path: String, text:
     let code = CodeView()
     code.text = big
     #expect(!code.hasReadDefinitions, "not read on the main thread as the text is set")
-    // A moment later, with no question asked, they are read.
-    let clock = ContinuousClock()
-    // A bound for a failure only: the whole suite runs at once, and the reading waits for the main actor at its end.
-    let deadline = clock.now + .seconds(60)
-    while !code.hasReadDefinitions, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    // A moment later, with no question asked, they are read. Card A936c: waited by seconds and looks
+    // (`waitUntil`), as the whole suite shares the main actor and the reading waits for it at its end.
+    try await waitUntil("the names read off the main thread", seconds: 60, every: .milliseconds(10)) { code.hasReadDefinitions }
     #expect(code.hasReadDefinitions)
-    // The first question then reads nothing.
+    // The first question then reads nothing. Card A936c: proven by the count of readings, not by a clock,
+    // which measured the load of the suite.
     // A use of the name on another line than its declaration.
     let name = (big as NSString).range(of: "= competitionRank(").location + 2
+    let readings = code.definitionsReadCount
+    let clock = ContinuousClock()
     let start = clock.now
     let line = code.definitionLine(ofNameAt: name)
-    let asked = clock.now - start
-    print("a936b: the first question after the reading: \(asked)")
-    #expect(asked < .milliseconds(20))
+    print("a936b: the first question after the reading: \(clock.now - start)")
+    #expect(code.definitionsReadCount == readings, "the first question read the names again")
     #expect(line == CodeDeclarations.definitions(in: big)["competitionRank"])
     // An edit forgets them, and they are read again a moment later; a reading of an old text is dropped.
     code.text = big + "\nfunc added() {}"
     #expect(!code.hasReadDefinitions)
     code.text = big + "\nfunc addedAgain() {}"
-    while !code.hasReadDefinitions, clock.now < deadline + .seconds(60) { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil("the names of the edited text read", seconds: 60, every: .milliseconds(10)) { code.hasReadDefinitions }
     let again = (code.text as NSString).range(of: "addedAgain").location
     #expect(code.definitionLine(ofNameAt: again) == nil, "the declaration's own line is no link")
     #expect(CodeDeclarations.definitions(in: code.text)["addedAgain"] != nil)

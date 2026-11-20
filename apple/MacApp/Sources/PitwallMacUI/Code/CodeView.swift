@@ -147,6 +147,10 @@ public final class CodeView: NSView {
     /// tells a reading of an old text from the last one.
     private var definitionsReading: Task<Void, Never>?
     private var textGeneration = 0
+    /// Card A936c. How many times the names were read, on the main thread or
+    /// off it: a test proves by it that a question reads nothing, which a
+    /// clock cannot prove while the whole suite shares the main thread.
+    private(set) var definitionsReadCount = 0
     private var matches: [NSRange] = []
     private var current: Int?
     private var isColoring = false
@@ -1014,6 +1018,7 @@ extension CodeView {
     /// editor opens.
     private func definitions() -> [String: Int] {
         if let storedDefinitions { return storedDefinitions }
+        definitionsReadCount += 1
         let found = CodeDeclarations.definitions(in: text)
         storedDefinitions = found
         return found
@@ -1033,6 +1038,7 @@ extension CodeView {
         definitionsReading = Task { [weak self] in
             try? await Task.sleep(for: CodeLook.declarationDelay)
             guard !Task.isCancelled, let text = self?.text else { return }
+            self?.definitionsReadCount += 1
             let found = await Task.detached(priority: .utility) { CodeDeclarations.definitions(in: text) }.value
             guard let self, self.textGeneration == generation, self.storedDefinitions == nil else { return }
             self.storedDefinitions = found
