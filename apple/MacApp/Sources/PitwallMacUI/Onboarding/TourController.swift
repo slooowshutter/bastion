@@ -1012,6 +1012,9 @@ public final class TourPresenter {
     public static func play(over app: NSWindow?, style: StyleModel, destination: String?, handOff: Bool, startAgent: @escaping @MainActor () -> Void) throws -> TourPresenter {
         current?.end()
         let window = try Fixture.dockWindow(style: style)
+        // Card A962c. The sample's command bar keeps its recent files and commands in the run only: nothing of the
+        // tour goes into the owner's settings, nor pushes a real recent file out.
+        window.palette = PaletteController(owner: window, style: style, defaults: nil)
         let presenter = TourPresenter(window: window, style: style, app: app)
         presenter.tour.destination = destination
         presenter.tour.onEnd = { [weak presenter] ending in
@@ -1020,10 +1023,17 @@ public final class TourPresenter {
         }
         current = presenter
         if let sample = window.window {
-            if let app {
-                sample.setFrame(app.frame, display: false)
-                if app.styleMask.contains(.fullScreen) { sample.collectionBehavior.insert(.fullScreenAuxiliary) }
+            // Card A962c. The tour's window never goes full screen itself, nor joins one as a tab: over a full-screen
+            // app's window it plays in that Space.
+            sample.tabbingMode = .disallowed
+            if app?.styleMask.contains(.fullScreen) == true {
+                sample.collectionBehavior.remove(.fullScreenPrimary)
+                sample.collectionBehavior.insert(.fullScreenAuxiliary)
+            } else {
+                sample.collectionBehavior.remove(.fullScreenPrimary)
+                sample.collectionBehavior.insert(.fullScreenNone)
             }
+            if let app { sample.setFrame(app.frame, display: false) }
             presenter.shownFrame = sample.frame
             presentation.show(sample, app)
         }
@@ -1069,8 +1079,21 @@ public final class TourPresenter {
         closed = true
         if Self.current === self { Self.current = nil }
         guard let sample = tour.window.window else { return }
-        if let app, sample.frame != shownFrame, !app.styleMask.contains(.fullScreen) { app.setFrame(sample.frame, display: false) }
+        if let app, sample.frame != shownFrame, !app.styleMask.contains(.fullScreen), !sample.styleMask.contains(.fullScreen) {
+            app.setFrame(sample.frame, display: false)
+        }
         Self.presentation.hide(sample, app)
+    }
+}
+
+extension DockWindowController {
+    /// Card A962c. The dock window the menu's items act on (Dashboard, Find in Files, the command bar, Reset the
+    /// layout): while a tour plays, the tour's, never the app's window it hides; else the key one, else the first
+    /// one open.
+    static var inFront: DockWindowController? {
+        if let tour = TourPresenter.current { return tour.tour.window }
+        return NSApp.keyWindow?.windowController as? DockWindowController
+            ?? NSApp.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first
     }
 }
 

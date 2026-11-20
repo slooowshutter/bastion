@@ -364,7 +364,7 @@ public final class DockWindowController: NSWindowController {
     public internal(set) var work: WorkController?
     var workShell: DockWorkShell?
     /// Card A922. The command bar of this window (⌘P, ⇧⌘P).
-    public private(set) lazy var palette = PaletteController(owner: self, style: style)
+    public internal(set) lazy var palette = PaletteController(owner: self, style: style)
     /// Card A922. The commands of the app that the bar offers besides the
     /// window's own: the usage, the archive, the agents, the next unread chat.
     public var paletteActions = PaletteActions()

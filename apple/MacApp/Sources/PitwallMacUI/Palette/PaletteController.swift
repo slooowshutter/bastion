@@ -43,8 +43,9 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private var workspaceOrder: [String] { didSet { defaults?.set(workspaceOrder, forKey: Self.orderKey) } }
     static let recentFilesPerWorkspace = 10
     static let recentWorkspaces = 20
-    /// Where "Recently used" and "Recently opened" are kept across runs (the web keeps them in its settings store).
-    private let defaults: UserDefaults?
+    /// Where "Recently used" and "Recently opened" are kept across runs (the web keeps them in its settings store);
+    /// nil: in the run only (a test, the fixture, the tour's window).
+    let defaults: UserDefaults?
     static let commandsKey = "pitwall.palette.recentCommands"
     static let filesKey = "pitwall.palette.recentFiles"
     static let orderKey = "pitwall.palette.recentWorkspaces"

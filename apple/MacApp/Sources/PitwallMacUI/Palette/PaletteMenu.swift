@@ -39,8 +39,8 @@ public enum PaletteMenu {
         /// The window that the items act on: the one given, else the dock window in front, else the first one open.
         private var dockWindow: DockWindowController? {
             if let named { return named() }
-            return NSApp.keyWindow?.windowController as? DockWindowController
-                ?? NSApp.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first
+            // The tour's window while one plays (card A962c).
+            return DockWindowController.inFront
         }
 
         @objc func goToFile(_ sender: Any?) { open("") }

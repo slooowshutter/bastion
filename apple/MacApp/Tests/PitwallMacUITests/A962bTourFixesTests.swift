@@ -14,7 +14,7 @@ import Testing
 // on and off. No window is ever shown: `TourPresenter` shows none here.
 
 /// A host in memory for an `AppModel` (A35's scripted host), and what it got.
-private struct A962bDialer: TransportDialer {
+struct A962bDialer: TransportDialer {
     let host: A35Host
 
     func dial() async throws -> any Transport {
@@ -45,7 +45,7 @@ private final class A962bQuietPoster: NotificationPoster {
 /// A real `AppModel` in its dock window (never shown), on a scripted host, with the menu's items of `AppCommands`;
 /// the tour's window never comes on the screen.
 @MainActor
-private final class A962bApp {
+final class A962bApp {
     let host = A35Host()
     let app: AppModel
     let dock: DockAppHost
@@ -157,7 +157,7 @@ private final class A962bApp {
 }
 
 @MainActor
-private func withA962bApp(_ test: @MainActor (A962bApp) async throws -> Void) async throws {
+func withA962bApp(_ test: @MainActor (A962bApp) async throws -> Void) async throws {
     let bench = try A962bApp()
     do {
         try await test(bench)
@@ -234,10 +234,13 @@ extension A962TourTests {
             #expect(try bench.press("w"))
             #expect(TourPresenter.current == nil && bench.hidden == 1)
             #expect(!presenter.tour.isActive)
-            // The items act at once or not at all: a command of the tour would be in the host's list by now.
-            #expect(await bench.sent() == before, "no command reached the host during the tour")
             #expect(bench.commands.modelMayAct && close.title == "Close Window")
             #expect(bench.commands.validateMenuItem(close) && close.title == "Close Terminal")
+            // A barrier (card A962c): ⌘T now goes to the host in order after anything sent before it. Once its
+            // command is in, the host's list is all that was sent: nothing during the tour.
+            #expect(try bench.press("t"))
+            try await a35Until("⌘T reached the host after the tour") { await bench.sent().count == before.count + 1 }
+            #expect(await bench.sent() == before + ["open_terminal"], "no command reached the host during the tour")
         }
     }
 
@@ -259,21 +262,22 @@ extension A962TourTests {
             #expect(composer.selectedRange() == NSRange(location: 0, length: 5))
             presenter.end()
 
-            // Another window than the app's (Settings) has the keyboard: ⌘W closes it, and nothing else acts.
+            // Another window than the app's (Settings) has the keyboard: ⌘W closes it. Card A962c: the other items
+            // stay on, and bring the app's window forward before they act (a962c_).
             let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled, .closable], backing: .buffered, defer: true)
             other.isReleasedWhenClosed = false
             let closed = Shared(false)
             let watch = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: other, queue: nil) { _ in closed.value = true }
             defer { NotificationCenter.default.removeObserver(watch) }
             bench.commands.keyWindow = { other }
-            #expect(!bench.commands.modelMayAct)
-            #expect(!bench.commands.validateMenuItem(try bench.item(.newTerminal)))
+            #expect(bench.commands.modelMayAct && !bench.commands.appIsInFront)
+            #expect(bench.commands.validateMenuItem(try bench.item(.newTerminal)))
             #expect(try bench.press("w"))
             #expect(closed.value, "⌘W closed the window in front")
-            // A sheet of the app's window is the app's: the items stay on.
+            // The app's window in front.
             let window = try #require(bench.app.host.window)
             bench.commands.keyWindow = { window }
-            #expect(bench.commands.modelMayAct)
+            #expect(bench.commands.modelMayAct && bench.commands.appIsInFront)
         }
     }
 

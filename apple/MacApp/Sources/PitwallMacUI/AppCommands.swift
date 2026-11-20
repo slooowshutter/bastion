@@ -4,10 +4,13 @@ import AppKit
 // they may (they were main.swift's `Commands`; main.swift puts them in its
 // menus). The tour plays on a sample in a window of its own, the app's window
 // hidden behind it (`TourPresenter`): a shortcut must not reach the owner's
-// real terminals and hosts there. So while a tour plays, or while another
-// window than the app's has the keyboard (Settings, the tour's), every item
-// that acts on the model is off; Copy, Paste and Select All go to the text of
-// the window in front alone; and ⌘W closes that window, which ends the tour.
+// real terminals and hosts there. So while a tour plays every item that acts
+// on the model is off. While the tour plays, or while another window than the
+// app's has the keyboard (Settings, the tour's), Copy, Paste and Select All go
+// to the window in front alone, and ⌘W closes that window: the tour's ends
+// the tour. Card A962c (the lead's decision): with another window in front
+// and no tour, the other items act as before, the app's window brought
+// forward first.
 
 @MainActor
 public final class AppCommands: NSObject, NSMenuItemValidation {
@@ -22,6 +25,8 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     private let style: StyleModel
     /// The window with the keyboard. A test gives its own: its windows are never on the screen.
     var keyWindow: @MainActor () -> NSWindow? = { NSApp.keyWindow }
+    /// Brings the app's window forward, before an item acts with another window in front. A test records it.
+    var bringForward: @MainActor (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }
 
     public init(model: AppModel, style: StyleModel) {
         self.model = model
@@ -60,10 +65,11 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
 
     // MARK: When
 
-    /// True when the items may act on the model: no tour plays, and the keyboard is in the app's window, in a
-    /// sheet or a child window of it, or in no window.
-    public var modelMayAct: Bool {
-        guard TourPresenter.current == nil else { return false }
+    /// True when the items may act on the model: no tour plays in place of the app's window.
+    public var modelMayAct: Bool { TourPresenter.current == nil }
+
+    /// The keyboard is in the app's window, in a sheet or a child window of it, or in no window.
+    public var appIsInFront: Bool {
         var window = keyWindow()
         while let key = window {
             if key === model.host.window { return true }
@@ -72,20 +78,41 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
         return keyWindow() == nil
     }
 
+    /// What ⌘W closes now: the tour (its window, or no window, has the keyboard), the selected terminal of the
+    /// app's window in front, or the window in front.
+    private enum Closing {
+        case tour(TourPresenter), terminal, window(NSWindow?)
+    }
+
+    private var closing: Closing {
+        let key = keyWindow()
+        if let tour = TourPresenter.current {
+            return key == nil || key === tour.tour.window.window ? .tour(tour) : .window(key)
+        }
+        return appIsInFront ? .terminal : .window(key)
+    }
+
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let mayAct = modelMayAct
         switch item.action {
         case #selector(copySelection(_:)), #selector(pasteText(_:)), #selector(selectEverything(_:)):
-            guard !mayAct, let action = Self.textAction(of: item.action) else { return true }
+            guard !modelMayAct || !appIsInFront, let action = Self.textAction(of: item.action) else { return true }
             return textTarget(action) != nil
         case #selector(closeTerminal(_:)):
-            // ⌘W closes the window in front when it is not the app's: the tour's ends the tour.
-            item.title = mayAct ? Self.closeTerminalTitle : Self.closeWindowTitle
-            return mayAct || TourPresenter.current != nil || keyWindow()?.styleMask.contains(.closable) == true
+            switch closing {
+            case .terminal:
+                item.title = Self.closeTerminalTitle
+                return true
+            case .tour:
+                item.title = Self.closeWindowTitle
+                return true
+            case .window(let window):
+                item.title = Self.closeWindowTitle
+                return window?.styleMask.contains(.closable) == true
+            }
         default:
             break
         }
-        guard mayAct else { return false }
+        guard modelMayAct else { return false }
         switch item.action {
         case #selector(nextUnread(_:)): return model.hasNextUnread
         case #selector(showUsage(_:)): return AppModel.usageIsBuilt
@@ -97,24 +124,26 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
         }
     }
 
-    // MARK: What
-
-    @objc func newTerminal(_ sender: Any?) {
+    /// An item that acts on the model: never while a tour plays; with another window in front, the app's window
+    /// comes forward first.
+    private func act(_ body: () -> Void) {
         guard modelMayAct else { return }
-        model.addTab()
+        if !appIsInFront, let window = model.host.window { bringForward(window) }
+        body()
     }
 
+    // MARK: What
+
+    @objc func newTerminal(_ sender: Any?) { act { model.addTab() } }
+
     @objc func closeTerminal(_ sender: Any?) {
-        if let tour = TourPresenter.current {
-            tour.end()
-            return
+        switch closing {
+        case .tour(let tour): tour.end()
+        case .window(let window): window?.performClose(sender)
+        case .terminal:
+            guard let id = model.selectedTerminalID else { return }
+            Task { await model.closeTerminal(id) }
         }
-        guard modelMayAct else {
-            keyWindow()?.performClose(sender)
-            return
-        }
-        guard let id = model.selectedTerminalID else { return }
-        Task { await model.closeTerminal(id) }
     }
 
     // The Edit menu works on the text that has the keyboard (the composer of the chat, a field of a sheet), and on
@@ -124,28 +153,29 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     @objc func selectEverything(_ sender: Any?) { edit(#selector(NSText.selectAll(_:)), sender) { $0.selectAll() } }
 
     @objc func newChat(_ sender: Any?) {
-        guard modelMayAct else { return }
-        guard let selected = model.work.selected else {
-            NSSound.beep()
-            return
+        act {
+            guard let selected = model.work.selected else {
+                NSSound.beep()
+                return
+            }
+            Task { await model.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID) }
         }
-        Task { await model.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID) }
     }
 
     // Part 6 (card A35).
-    @objc func nextUnread(_ sender: Any?) { if modelMayAct { model.showNextUnread() } }
-    @objc func showUsage(_ sender: Any?) { if modelMayAct { model.usage.open() } }
-    @objc func archiveWorkspace(_ sender: Any?) { if modelMayAct { model.archive.open() } }
+    @objc func nextUnread(_ sender: Any?) { act { model.showNextUnread() } }
+    @objc func showUsage(_ sender: Any?) { act { model.usage.open() } }
+    @objc func archiveWorkspace(_ sender: Any?) { act { model.archive.open() } }
     // Part 5 (card A42): the agents sheet (CONTRACTS-5.md 18.4).
-    @objc func showAgents(_ sender: Any?) { if modelMayAct { model.openAgentsSheet() } }
+    @objc func showAgents(_ sender: Any?) { act { model.openAgentsSheet() } }
     // Card A940. The onboarding's tab comes back.
-    @objc func showGetStarted(_ sender: Any?) { if modelMayAct { model.showGetStarted() } }
+    @objc func showGetStarted(_ sender: Any?) { act { model.showGetStarted() } }
     /// The list of the workspaces: its tab comes forward.
-    @objc func toggleWorkspaces(_ sender: Any?) { if modelMayAct { model.toggleWorkspaceList() } }
-    @objc func nextTab(_ sender: Any?) { if modelMayAct { model.selectNeighbor(1) } }
-    @objc func previousTab(_ sender: Any?) { if modelMayAct { model.selectNeighbor(-1) } }
+    @objc func toggleWorkspaces(_ sender: Any?) { act { model.toggleWorkspaceList() } }
+    @objc func nextTab(_ sender: Any?) { act { model.selectNeighbor(1) } }
+    @objc func previousTab(_ sender: Any?) { act { model.selectNeighbor(-1) } }
     // Card A962. Help → Play the Tour, and the Dev menu's item.
-    @objc func playTour(_ sender: Any?) { if modelMayAct { startTour(handOff: false) } }
+    @objc func playTour(_ sender: Any?) { act { startTour(handOff: false) } }
 
     /// The tour on the sample, in place of the window; from "Get started", its tab closes into the chat first.
     /// "Start your first agent" goes on in the app's window (`AppModel.startFirstAgent`).
@@ -161,9 +191,9 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     }
 
     /// An action of the Edit menu: to the text view that has the keyboard, else to the model, in the app's window;
-    /// elsewhere to the responder chain of the window in front, never to the model.
+    /// elsewhere, or while a tour plays, to the responder chain of the window in front, never to the model.
     private func edit(_ action: Selector, _ sender: Any?, model act: (AppModel) -> Void) {
-        guard modelMayAct else {
+        guard modelMayAct, appIsInFront else {
             if let target = textTarget(action) { NSApp.sendAction(action, to: target, from: sender) }
             return
         }

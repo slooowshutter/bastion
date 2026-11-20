@@ -57,11 +57,8 @@ public enum DevMenu {
         @objc func changed(_ note: Notification) { refresh() }
         @objc func resetLayout(_ sender: Any?) { dockWindow?.resetLayout() }
 
-        /// The dock window in front, else the first one open.
-        private var dockWindow: DockWindowController? {
-            NSApp.keyWindow?.windowController as? DockWindowController
-                ?? NSApp.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first
-        }
+        /// The dock window in front, else the first one open; the tour's while one plays (card A962c).
+        private var dockWindow: DockWindowController? { DockWindowController.inFront }
 
         func validateMenuItem(_ item: NSMenuItem) -> Bool {
             item.action != #selector(resetLayout(_:)) || dockWindow != nil
