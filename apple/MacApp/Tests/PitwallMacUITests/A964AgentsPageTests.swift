@@ -154,9 +154,11 @@ private final class A964Scene {
     let scene = try A964Scene()
     defer { scene.finish() }
     let state = scene.model.state
-    // The tree: the lead, and under it the two agents it started.
+    // The tree: the lead, and under it the two agents it started. The page names its leads from the Dashboard's
+    // state, as the Overview does (A955c): this workspace shares its name with one of the fixture's, so each lead of
+    // the two is named by its chat's title, its task its workspace's branch.
     let lead = try #require(state.leads.first { $0.id == "c-lead" })
-    #expect(lead.name == "Conductor IDE rebuild" && lead.task == "Rank tied members 1, 1, 3" && lead.status == .needsYou)
+    #expect(lead.name == "Rank tied members 1, 1, 3" && lead.task == "bern/ide-rebuild" && lead.taskIsCode && lead.status == .needsYou)
     #expect(lead.children.map(\.id) == ["c-review", "c-tests"] && lead.children.map(\.status) == [.running, .idle])
     #expect(!state.leads.contains { $0.id == "c-review" || $0.id == "c-tests" }, "a sub-agent is not a lead")
     // Open at first: a lead with a sub-agent at work.
