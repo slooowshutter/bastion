@@ -1046,3 +1046,110 @@ private func a964eSettle(_ scene: A964Scene, _ page: AgentsLink, _ done: @MainAc
     #expect(AgentsRequest.lineCount(of: "a\u{2028}b\u{2029}c\u{85}d") == 4)
     #expect(AgentsRequest.lineCount(of: "a\r\rb\n") == 4)
 }
+
+// MARK: - Card A964g: what lies over the page, and a block whose height arming never changes
+
+/// The view that watches the page's window, found in the scene's page.
+@MainActor
+private func a964gReader(_ scene: A964Scene) throws -> AgentsWindowView {
+    func find(_ view: NSView) -> AgentsWindowView? {
+        if let reader = view as? AgentsWindowView { return reader }
+        for child in view.subviews {
+            if let hit = find(child) { return hit }
+        }
+        return nil
+    }
+    return try #require(find(scene.dashboard.view))
+}
+
+/// A mouse or key event of `window` at `point` (in the window), never sent: given to the watch as its monitor would.
+@MainActor
+private func a964gEvent(_ type: NSEvent.EventType, _ window: NSWindow, at point: CGPoint = .zero) throws -> NSEvent {
+    if type == .keyUp {
+        return try #require(
+            NSEvent.keyEvent(
+                with: .keyUp, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "a",
+                charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+    }
+    return try #require(
+        NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+            clickCount: 1, pressure: 1))
+}
+
+@MainActor @Test func a964g_anOverlayOverThePageRestartsTheDelay() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let (page, clock, window) = try await a964ePage(scene)
+    let reader = try a964gReader(scene)
+    #expect(page.arming.isArmed && !reader.cover.covered)
+    #expect(window.windowNumber > 0)
+
+    // The command bar opens over the page (a view the palette adds to the dock's root, laid out there).
+    let root = scene.scene.root
+    let overlay = NSView(frame: .zero)
+    root.addSubview(overlay)
+    let over = reader.convert(reader.bounds, to: root).insetBy(dx: 200, dy: 100)
+    overlay.frame = over
+    try await a964eSettle(scene, page) { reader.cover.covered && !page.arming.isArmed }
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+
+    // The first click of a double click lands on a row of the bar, over the page: the delay starts again at once.
+    let onBar = root.convert(CGPoint(x: over.midX, y: over.midY), to: nil)
+    reader.cover.handle(try a964gEvent(.leftMouseDown, window, at: onBar))
+    #expect(!page.arming.isArmed)
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+
+    // The bar goes (the row ran, or Escape): after the event, nothing lies over the page, and the delay starts again.
+    overlay.removeFromSuperview()
+    reader.cover.handle(try a964gEvent(.keyUp, window))
+    try await a964eSettle(scene, page) { !reader.cover.covered && !page.arming.isArmed }
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+
+    // A click on the page itself does not start it again.
+    let onPage = reader.convert(CGPoint(x: reader.bounds.midX, y: reader.bounds.midY), to: nil)
+    reader.cover.handle(try a964gEvent(.leftMouseDown, window, at: onPage))
+    #expect(page.arming.isArmed)
+
+    // The window becomes key: the delay starts again.
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    #expect(!page.arming.isArmed)
+    clock.pass(0.9)
+    #expect(page.arming.isArmed)
+    #expect(window.isVisible == false)
+}
+
+@MainActor @Test func a964g_armingNeverChangesTheBlocksHeight() async throws {
+    let scene = try A964Scene()
+    defer { scene.finish() }
+    let link = AgentsLink(chat: scene.controller.chat)
+    let clock = A964Clock(link, place: false)
+    link.appeared()
+    let detail = link.detail(of: a964LeadAgent, timeZone: TimeZone(identifier: "UTC") ?? .gmt, locale: Locale(identifier: "en_US"))
+    let width: CGFloat = 548
+    let host = NSHostingView(
+        rootView: AgentsMonitor(model: scene.model, link: link, detail: detail, visible: CGRect(x: -4_000, y: -4_000, width: 8_000, height: 8_000))
+            .frame(width: width))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+    /// The block's height once laid out, when `armed` is as asked.
+    func height(armed: Bool) async throws -> CGFloat {
+        var last: CGFloat = -1
+        var now: CGFloat = 0
+        try await waitUntil("the block settles", seconds: 10, every: .milliseconds(30)) {
+            host.layoutSubtreeIfNeeded()
+            now = host.fittingSize.height
+            defer { last = now }
+            return now == last && now > 0 && link.arming.isArmed == armed
+        }
+        return now
+    }
+    // Waiting its delay: the note says so under the buttons.
+    let waiting = try await height(armed: false)
+    clock.pass(0.9)
+    // Armed: the note's line is empty, and the block keeps its height.
+    let armed = try await height(armed: true)
+    #expect(waiting == armed, "\(waiting) then \(armed)")
+}

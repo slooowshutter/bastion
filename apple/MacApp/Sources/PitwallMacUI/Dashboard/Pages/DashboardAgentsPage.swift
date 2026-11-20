@@ -182,9 +182,13 @@ final class AgentsWindowView: NSView {
     /// Where the page was on the screen when last looked at.
     private var place: CGRect?
     private var watching: [NSObjectProtocol] = []
+    /// What lies over the page in its window (the command bar): its coming and going moves the block under the
+    /// pointer as a move of the page does.
+    let cover = PageCover()
 
     init() {
         super.init(frame: .zero)
+        cover.restart = { [weak self] in self?.moved() }
     }
 
     @available(*, unavailable)
@@ -198,9 +202,11 @@ final class AgentsWindowView: NSView {
         super.viewDidMoveToWindow()
         watch()
         guard window == nil else {
+            cover.watch(self)
             look()
             return tell()
         }
+        cover.stop()
         place = nil
         // After this pass of the views, unless it came back meanwhile.
         DispatchQueue.main.async { [weak self] in

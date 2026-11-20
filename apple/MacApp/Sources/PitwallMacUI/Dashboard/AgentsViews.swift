@@ -236,9 +236,14 @@ struct AgentsMonitor: View {
                 .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
                     link.saw(.buttons, $0.frame, in: $0.visible)
                 }
-            if let note = waitNote() {
-                // Under the buttons, quiet: why they do not take a click yet.
-                Text(note).font(look.ui(12)).foregroundStyle(look.muted).padding(.top, -8)
+            if detail.request != nil {
+                // Under the buttons, quiet: why they do not take a click yet. Its line is always there while a request
+                // shows, so arming never changes the block's height (at the foot of a scrolled page, a shorter block
+                // would move, start its delay again, and grow back).
+                let note = waitNote()
+                Text(note ?? " ").font(look.ui(12)).foregroundStyle(look.muted).padding(.top, -8)
+                    .opacity(note == nil ? 0 : 1)
+                    .accessibilityHidden(note == nil)
                     .accessibilityIdentifier("\(AgentsID.monitor).wait")
             }
         }
