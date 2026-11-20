@@ -194,7 +194,7 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         }
         // A redraw waits for the end of the hold.
         #expect(model.needsYou.redraw != nil)
-        #expect(model.needsYou.deadlines.contains { $0.at >= box.uptime + NeedsYouModel.sendingHold - 1 })
+        #expect(model.needsYou.deadlines.contains { $0 >= box.uptime + NeedsYouModel.sendingHold - 1 })
         #expect(model.needsYouAnswer(key).sending)
         // The host never closed the request: past the hold, the card is back and takes a click.
         box.advance(NeedsYouModel.sendingHold + 1)

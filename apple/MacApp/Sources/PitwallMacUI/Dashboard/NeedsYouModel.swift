@@ -106,8 +106,8 @@ final class NeedsYouModel {
     /// once the host took it. The controller sets it.
     var send: @MainActor (NeedsYouItem, NeedsYouAction, @escaping @MainActor (String?) -> Void) -> Void = { _, _, done in done(nil) }
     /// The moments the page draws again by itself (the end of a card's delay, the end of an answer's hold), on the
-    /// monotonic clock, and when they fall on the Mac's clock.
-    var deadlines: [(at: TimeInterval, fire: Date)] = []
+    /// monotonic clock (`uptime`). Card A959f: only that clock says one passed, never the Mac's time.
+    var deadlines: [TimeInterval] = []
     var redraw: Task<Void, Never>?
 
     deinit {
@@ -342,29 +342,31 @@ extension DashboardModel {
         needsYou.places = needsYou.places.filter { keys.contains($0.key) }
     }
 
-    /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order: it falls 50 ms after
-    /// it on the Mac's clock, so the page is drawn past it.
+    /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order, 50 ms past it so the
+    /// page is drawn after it.
     private func scheduleNeedsYouRedraw(after: TimeInterval) {
-        let fire = Date().addingTimeInterval(max(0, after) + 0.05)
-        needsYou.deadlines.append((needsYou.uptime() + after, fire))
-        needsYou.deadlines.sort { $0.fire < $1.fire }
+        needsYou.deadlines.append(needsYou.uptime() + max(0, after))
+        needsYou.deadlines.sort()
         restartNeedsYouTimer()
     }
 
-    /// Sleeps until the next deadline; a wake before it (a sleep can end early) sleeps again.
+    /// Sleeps until the next deadline, by the monotonic clock: a deadline goes only once that clock is past it. A wake
+    /// before it (a sleep can end early, a test's clock stands still) sleeps again for what is left. Card A959f: a
+    /// deadline was dropped by the Mac's time while a test's clock stood still, so under load its hold was gone
+    /// before the test read it.
     private func restartNeedsYouTimer() {
         needsYou.redraw?.cancel()
         guard let next = needsYou.deadlines.first else {
             needsYou.redraw = nil
             return
         }
-        let wait = max(0, next.fire.timeIntervalSinceNow)
+        let wait = max(0, next - needsYou.uptime()) + 0.05
         needsYou.redraw = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled, let self else { return }
-            let now = Date()
-            let passed = self.needsYou.deadlines.contains { $0.fire <= now }
-            self.needsYou.deadlines.removeAll { $0.fire <= now }
+            let now = self.needsYou.uptime()
+            let passed = self.needsYou.deadlines.contains { $0 <= now }
+            self.needsYou.deadlines.removeAll { $0 <= now }
             if passed { self.objectWillChange.send() }
             self.restartNeedsYouTimer()
         }
