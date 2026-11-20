@@ -283,30 +283,45 @@ private final class A935Tokens: TokenStore, Sendable {
 /// go (at the end of a file it is called again and again with no data: one
 /// core per tap); a stream that ended or could not run fails at once with
 /// what it wrote; a stream that dropped lines fails.
+///
+/// Card A945d: the stream is in the compact style. The styles `ndjson` and
+/// `json` drop lines under a flood and say nothing; the compact one says so
+/// on its own line (`droppedBanner`), which fails the tap.
 private final class A935LogTap: Sendable {
+    /// What a stream in the compact style prints when it dropped lines.
+    static let droppedBanner = "=== Messages dropped during live streaming"
+
+    /// The stream dropped lines: one of them could hold the token.
+    struct Dropped: Error {
+        let line: String
+    }
+
     private let process = Process()
     private let out = Pipe()
     private let err = Pipe()
     private let output = OSAllocatedUnfairLock(initialState: "")
     private let onMain = OSAllocatedUnfairLock(initialState: false)
     private let calls = OSAllocatedUnfairLock(initialState: 0)
+    /// The handler read the end of the stream.
+    private let ended = OSAllocatedUnfairLock(initialState: false)
 
     init() throws {
         let pid = ProcessInfo.processInfo.processIdentifier
         process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
         process.arguments = [
-            "stream", "--timeout", "5m", "--level", "debug", "--style", "ndjson", "--predicate",
+            "stream", "--timeout", "5m", "--level", "debug", "--style", "compact", "--predicate",
             "processIdentifier == \(pid) AND subsystem == \"pitwall\"",
         ]
         process.standardOutput = out
         process.standardError = err
-        out.fileHandleForReading.readabilityHandler = { [output, onMain, calls] handle in
+        out.fileHandleForReading.readabilityHandler = { [output, onMain, calls, ended] handle in
             calls.withLock { $0 += 1 }
             if Thread.isMainThread { onMain.withLock { $0 = true } }
             let data = handle.availableData
             // The end of the stream: no more calls.
             guard !data.isEmpty else {
                 handle.readabilityHandler = nil
+                ended.withLock { $0 = true }
                 return
             }
             output.withLock { $0 += String(decoding: data, as: UTF8.self) }
@@ -335,18 +350,27 @@ private final class A935LogTap: Sendable {
 
     /// The messages of the run. A line of the test's own comes last: once
     /// the stream has it, it has every line before it. The stream is ended,
-    /// waited for, and its pipes let go.
+    /// and its output read to its end (card A945d: a notice of dropped
+    /// lines can come last) before its pipes are let go.
     func finish() async throws -> [String] {
         try await Task.detached {
             try await self.waitFor("a935 end of the run \(UUID().uuidString)")
             self.process.terminate()
             let deadline = ContinuousClock.now + .seconds(30)
-            while self.process.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            while self.process.isRunning || !self.ended.withLock({ $0 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             self.out.fileHandleForReading.readabilityHandler = nil
             try? self.out.fileHandleForReading.close()
             try? self.err.fileHandleForReading.close()
             #expect(!self.process.isRunning, "the log stream ended")
-            return try self.messages()
+            #expect(self.ended.withLock { $0 }, "its output was read to its end")
+            do {
+                return try Self.messages(in: self.output.withLock { $0 })
+            } catch let dropped as Dropped {
+                Issue.record("the log stream dropped lines: \(dropped.line)")
+                throw dropped
+            }
         }.value
     }
 
@@ -371,17 +395,14 @@ private final class A935LogTap: Sendable {
         }
     }
 
-    /// The `eventMessage` of each line of the stream; a line that is not
-    /// one, as it is. A line that says that the stream dropped lines fails:
-    /// a dropped line could be the one that holds the token.
-    private func messages() throws -> [String] {
-        try output.withLock { $0 }.split(separator: "\n").map { line in
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return String(line) }
-            if object["eventType"] as? String == "lossEvent" {
-                Issue.record("the log stream dropped lines: \(line.prefix(200))")
-                throw CancellationError()
-            }
-            return object["eventMessage"] as? String ?? String(line)
+    /// The message of each line of a stream in the compact style: the text
+    /// after `[pitwall:<category>] `; a line that is not one (the stream's
+    /// head), as it is. The notice of dropped lines throws `Dropped`.
+    static func messages(in output: String) throws -> [String] {
+        try output.split(separator: "\n").map { line in
+            if line.hasPrefix(droppedBanner) { throw Dropped(line: String(line)) }
+            guard let tag = line.range(of: "[pitwall:"), let end = line[tag.upperBound...].range(of: "] ") else { return String(line) }
+            return String(line[end.upperBound...])
         }
     }
 }
@@ -518,4 +539,19 @@ private func a935ExpectNoToken(in held: [String]) {
     let after = tap.handlerCalls
     try await Task.sleep(for: .milliseconds(500))
     #expect(tap.handlerCalls == after, "\(tap.handlerCalls - after) calls after the end")
+}
+
+// MARK: - Card A945d: a stream that dropped lines fails
+
+@MainActor @Test func a945d_aStreamThatDroppedLinesFailsAndEachMessageIsItsText() throws {
+    // A stream in the compact style, as `log stream` prints it: its head, two lines of the app.
+    let head = "Filtering the log data using \"processIdentifier == 1 AND subsystem == \"pitwall\"\"\nTimestamp               Ty Process[PID:TID]\n"
+    let lines =
+        "2026-11-20 03:43:27.922 E  MacAppPackageTests[1:a8bab38] [pitwall:add-machine] a credential named another address than the probe\n"
+        + "2026-11-20 03:43:27.923 Df MacAppPackageTests[1:a8bab38] [pitwall:a935] a935 end of the run 7\n"
+    let messages = try A935LogTap.messages(in: head + lines)
+    #expect(Array(messages.suffix(2)) == ["a credential named another address than the probe", "a935 end of the run 7"])
+    // The same stream after it dropped lines under a flood (its words, as `log stream` prints them): it fails.
+    let dropped = head + lines + A935LogTap.droppedBanner + " (use `log show` to see what they were)\n"
+    #expect(throws: A935LogTap.Dropped.self) { try A935LogTap.messages(in: dropped) }
 }
