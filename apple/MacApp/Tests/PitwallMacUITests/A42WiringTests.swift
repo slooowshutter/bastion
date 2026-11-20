@@ -965,12 +965,12 @@ private func isWhole(_ root: NSView?) -> Bool {
         let usage = UsageController(shell: bench.window.dock)
         usage.host = { (Fixture.workHostID, bench.connection) }
         usage.chatsAndAgents = { _ in (chats, AgentSamples.agents) }
-        usage.open()
+        // Card A928: the Usage page shows and asks.
+        usage.show()
         usage.send(.selectView(.limits))
         try await a35Until("the limits show") { usage.model?.view == .limits && usage.model?.isLoading == false && usage.model?.points.isEmpty == false }
         #expect(Set(usage.model?.points.map(\.window) ?? []) == shown)
         #expect(usage.model?.kindNames == UsageBoard.kindNames(agents: AgentSamples.agents), "the names of the agents of each kind")
-        usage.send(.close)
     }
 }
 
@@ -1214,13 +1214,14 @@ private struct A42AppTransport: Transport {
         point("codex", "a", "session", 55, at: 3), point("codex", "a", "session", 72, at: 9), point("codex", "a", "session", 88, at: 15),
         point("claude", "b", "session", 5, at: 4), point("claude", "b", "session", 9, at: 12),
     ]
-    let sheet = UsageSheet(model: model)
-    _ = host(sheet, size: Theme.Usage.size)
+    // Card A928: the ledger of the Usage page, where the sheet was.
+    let bench = LedgerBench(model)
+    let sheet = bench.sheet
     sheet.layoutSubtreeIfNeeded()
     #expect(isShown(sheet, UsageSheetID.chart))
-    let png = try shoot(sheet, size: Theme.Usage.size, as: "a42-usage-kinds.png")
+    let png = try bench.shot("a42-usage-kinds.png")
     for index in 0..<3 {
-        #expect(pixelCount(in: png, near: Theme.Usage.seriesColors[index], tolerance: 10) > 20, "three lines: \(index)")
+        #expect(pixelCount(in: png, near: UsageLedger.seriesColors[index], tolerance: 10) > 20, "three lines: \(index)")
     }
 
     // The menu of the grid of the hours names each line, and the rise of

@@ -1,19 +1,18 @@
 import AppKit
+import Combine
 import PitwallKit
 
-// Card A35 (lead). The usage sheet joined to a host: what it asks
-// (`usage_query` and `limit_history`, CONTRACTS-6.md section 10) and the
-// model that the sheet of card A32b draws. The numbers are `UsageBoard`
-// (card A32a).
+// Card A35 (lead). The usage joined to a host: what it asks (`usage_query`
+// and `limit_history`, CONTRACTS-6.md section 10) and the model that the
+// ledger of card A32b draws. The numbers are `UsageBoard` (card A32a).
 //
-// The menu item "Usage" opens the sheet for the host whose work the window
-// shows.
+// Card A928: the usage is the Settings window's Usage page now, no longer a
+// sheet. "Usage" (⇧⌘U, the command bar, the status bar's item) opens that page;
+// the page asks the usage when it shows and draws again when it comes.
 
 @MainActor
-public final class UsageController {
-    private let shell: any AppHost
-
-    /// The host that the sheet asks, with its connection. `nil`: none.
+public final class UsageController: ObservableObject {
+    /// The host that the page asks, with its connection. `nil`: none.
     var host: @MainActor () -> (id: String, connection: Connection)? = { nil }
     /// The names of the workspaces, organizations and chats of that host, by ID.
     var names: @MainActor (_ hostID: String) -> [String: String] = { _ in [:] }
@@ -23,27 +22,39 @@ public final class UsageController {
     /// limit lines (`showsLimits`).
     var chatsAndAgents: @MainActor (_ hostID: String) -> (chats: [PWChat], agents: [PWAgent]) = { _ in ([], []) }
     var changed: @MainActor () -> Void = {}
+    /// Card A928: opens the Settings window at a page, the app's window (registered at launch). A test gives
+    /// its own.
+    var openPage: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
     public var now: @MainActor () -> Date = { Date() }
     public var timeZone = TimeZone.current
 
-    /// What the sheet shows. `nil`: it is closed.
-    public private(set) var model: UsageSheetModel?
+    /// What the ledger shows. `nil`: the page has not asked yet.
+    @Published public private(set) var model: UsageSheetModel?
+    /// Card A928: what the top of the page shows, the newest limits and the week's tokens by workspace.
+    @Published public private(set) var summary = UsageSummary()
     /// Grows with each ask: an older answer changes nothing.
     private var asked = 0
-    private var overlay: SheetOverlay?
+    private var summaryAsked = 0
 
-    public init(shell: any AppHost) {
-        self.shell = shell
+    /// `shell`: the window of the app, which held the usage sheet before card A928; nothing goes on it now.
+    public init(shell: any AppHost) {}
+
+    /// Card A928: the usage has no sheet: the window's work never waits for one.
+    public var hasSheet: Bool { false }
+
+    /// "Usage": the Settings window at its Usage page, which asks the host when it shows (`show`).
+    public func open() {
+        guard AppModel.usageIsBuilt else { return }
+        openPage(.usage)
     }
 
-    public var hasSheet: Bool { model != nil }
-
-    /// The menu item "Usage": the sheet opens at once and fills when the
-    /// host answers.
-    public func open() {
-        guard AppModel.usageIsBuilt, model == nil else { return }
-        model = UsageSheetModel()
+    /// The page shows: it asks the host for its view (the ledger) and for the summary (the newest limits and
+    /// the week by workspace). An ask on its way is not asked again.
+    public func show() {
+        guard AppModel.usageIsBuilt, model?.isLoading != true else { return }
+        if model == nil { model = UsageSheetModel() }
         load()
+        loadSummary()
         changed()
     }
 
@@ -57,21 +68,15 @@ public final class UsageController {
         case .selectGridSource(let source):
             // The same answers, counted another way: nothing is asked.
             model?.gridSource = source
-            render()
+            changed()
             return
         case .openChat(let chatID):
-            model = nil
-            changed()
             openChat(chatID)
-            return
-        case .close:
-            model = nil
-            changed()
             return
         }
         model = next
         load()
-        render()
+        changed()
     }
 
     /// Asks the host for what the view of the model needs.
@@ -99,7 +104,35 @@ public final class UsageController {
             var next = answer
             next.gridSource = self.model?.gridSource ?? answer.gridSource
             self.model = next
-            self.render()
+            self.changed()
+        }
+    }
+
+    /// Card A928. The summary of the page: the limit samples of the last 7 days (with the rule of
+    /// `showsLimits`) and the tokens of those days by workspace. A host that refuses leaves it as it was: the
+    /// ledger says why.
+    private func loadSummary() {
+        guard let host = host() else { return }
+        summaryAsked += 1
+        let mine = summaryAsked
+        let names = names(host.id)
+        let toMs = UInt64(max(0, now().timeIntervalSince1970 * 1000))
+        let fromMs = toMs > UsageSummary.span ? toMs - UsageSummary.span : 0
+        let offset = timeZone.secondsFromGMT(for: now()) / 60
+        let known = chatsAndAgents(host.id)
+        let shows = Self.showsLimits(chats: known.chats, agents: known.agents)
+        let connection = host.connection
+        Task {
+            var summary = UsageSummary(names: names)
+            if let samples = try? await connection.limitHistory(fromMs: fromMs, toMs: toMs) {
+                summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
+            }
+            if let report = try? await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset) {
+                summary.workspaces = report.rows.map(UsageRowValue.init)
+            }
+            guard mine == self.summaryAsked else { return }
+            self.summary = summary
+            self.changed()
         }
     }
 
@@ -182,25 +215,6 @@ public final class UsageController {
         return model
     }
 
-    /// Puts the sheet into the shell, as the state says now.
-    public func render() {
-        guard AppModel.usageIsBuilt, let model else {
-            if overlay != nil {
-                overlay = nil
-                shell.setSheet(nil)
-            }
-            return
-        }
-        if let sheet = overlay?.content as? UsageSheet {
-            if sheet.model != model { sheet.model = model }
-            return
-        }
-        let sheet = UsageSheet(model: model)
-        sheet.onAction = { [weak self] action in self?.send(action) }
-        let view = SheetOverlay(content: sheet, size: Theme.Usage.size)
-        view.onCancel = { [weak self] in self?.send(.close) }
-        overlay = view
-        shell.setSheet(view)
-        shell.window?.makeFirstResponder(view)
-    }
+    /// The app draws its window again: the usage has nothing on it (card A928: the page draws itself).
+    public func render() {}
 }

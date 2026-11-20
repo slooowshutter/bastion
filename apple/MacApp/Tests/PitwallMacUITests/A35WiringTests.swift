@@ -828,7 +828,8 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         let failed = await load { _ in }
         #expect(failed.error == "the span is too long" && failed.rows.isEmpty && !failed.isLoading)
 
-        // The menu item "Usage": the sheet of card A32b opens and fills from the host.
+        // The menu item "Usage" (card A928): the Settings window opens at its Usage page, which asks the host
+        // when it shows and fills from it. Nothing goes over the window.
         #expect(AppModel.usageIsBuilt)
         await bench.host.set(answer: { command in
             switch command.body {
@@ -851,27 +852,28 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
             }
         })
         let usage = UsageController(shell: bench.window.dock)
-        // Card A920: the work counts this sheet as the app's work counts its
-        // usage sheet (`AppModel`), so a render of the work leaves it in place.
-        let otherSheet = bench.window.work.chatSheetIsOpen
-        bench.window.work.chatSheetIsOpen = { otherSheet() || usage.hasSheet }
+        var opened: [SettingsPageID] = []
+        usage.openPage = { opened.append($0) }
         usage.now = { now }
         usage.timeZone = zone
         usage.host = { ("home", bench.connection) }
-        usage.changed = { usage.render() }
         usage.open()
-        #expect(usage.hasSheet && usage.model?.isLoading == true)
-        try await a35Until("the sheet has the rows of the host") { usage.model?.rows.count == 3 && usage.model?.isLoading == false }
-        bench.layout()
-        #expect(find(bench.root, UsageSheetID.heading) != nil && find(bench.root, UsageSheetID.chart) != nil)
-        try shoot(bench.root, size: Theme.Metric.referenceSize, as: "a35-usage.png")
+        #expect(opened == [.usage] && !usage.hasSheet && find(bench.root, WorkShellID.sheet) == nil)
+        // The page shows and asks: the ledger's tokens, and the summary's week by workspace.
+        let start = await queries().count
+        let page = try a928UsagePage(usage)
+        try await a35Until("the page has the rows of the host") {
+            let count = await queries().count
+            return usage.model?.rows.count == 3 && usage.model?.isLoading == false && count == start + 2
+        }
+        page.layoutSubtreeIfNeeded()
+        #expect(find(page, UsageSheetID.chart) != nil)
+        try shoot(page, size: page.bounds.size, as: "a35-usage.png")
         // A tab asks again, for the keys of that view.
         let before = await queries().count
-        #expect(press(bench.root, UsageSheetID.tab(.tools)))
+        #expect(press(page, UsageSheetID.tab(.tools)))
         try await a35Until("the tools are asked") { await queries().count == before + 1 }
         #expect(await queries().last?.groupBy == [.tool, .source] && usage.model?.view == .tools)
-        // The close button takes the sheet away.
-        #expect(press(bench.root, UsageSheetID.close))
         #expect(!usage.hasSheet && find(bench.root, WorkShellID.sheet) == nil)
     }
 }
