@@ -25,6 +25,11 @@ public enum Limits {
     /// A connection that stayed ready this long starts the reconnect waits
     /// again from the first one, in seconds.
     public static let stableAfter: TimeInterval = 5
+    /// Card A977. A host that refused the app with `UPDATE_REQUIRED` is tried
+    /// again this often, in seconds: one connection attempt each time, until
+    /// it connects or leaves the app. Its update needs nobody on this Mac;
+    /// every other refusal waits for the owner.
+    public static let updateRetry: TimeInterval = 60
     /// Terminal output that a connection read and that no view took yet, in
     /// bytes (4 MiB). Above it the connection stops reading its socket.
     public static let clientOutputHeldBytes = 4_194_304

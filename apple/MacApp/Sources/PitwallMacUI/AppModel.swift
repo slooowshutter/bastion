@@ -140,6 +140,9 @@ public final class AppModel {
         /// forward to the host carries it (CONTRACTS-6.md 11.2), and the
         /// Keychain is not asked again on the main thread.
         var token: String
+        /// Card A977. The next try of a host that refused this app with
+        /// `UPDATE_REQUIRED`; `nil` for every other host.
+        var updateRetry: Task<Void, Never>? = nil
     }
 
     /// The window of the app: the dock (cards A911 and A920).
@@ -531,6 +534,7 @@ public final class AppModel {
         presence.stop()
         for id in order {
             guard let host = hosts[id] else { continue }
+            host.updateRetry?.cancel()
             await host.connection.stop()
             host.listener.cancel()
             host.chatListener.cancel()
@@ -790,6 +794,7 @@ public final class AppModel {
                 }
             }
         }
+        hosts[id]?.updateRetry?.cancel()
         hosts[id] = host
         await connection.start()
         if !record.isLocal {
@@ -822,6 +827,58 @@ public final class AppModel {
         render()
     }
 
+    // MARK: - A refused host, tried again (card A977)
+
+    /// Tests only: how the update retry waits `Limits.updateRetry`. A test
+    /// gives a clock that it moves by hand. A cancelled wait throws.
+    var waitForUpdateRetry: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
+    /// One timer for a host that refused this app with `UPDATE_REQUIRED`:
+    /// after `Limits.updateRetry` its connection starts again, one
+    /// connection attempt, unless the host connected or left the app in
+    /// that time. A new refusal sets the next timer.
+    private func retryAfterUpdate(_ hostID: String) {
+        guard !stopping, var host = hosts[hostID] else { return }
+        host.updateRetry?.cancel()
+        let (connection, wait) = (host.connection, waitForUpdateRetry)
+        host.updateRetry = Task { [weak self] in
+            do {
+                try await wait(.seconds(Limits.updateRetry))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.stopping, let current = self.hosts[hostID], current.connection === connection,
+                current.connectionState == .rejected(.updateRequired)
+            else { return }
+            self.hosts[hostID]?.updateRetry = nil
+            await connection.start()
+        }
+        hosts[hostID] = host
+    }
+
+    /// "Connect again" is on for a host that is not connected and that no
+    /// connection reaches for now: refused, down, or between two tries.
+    static func canConnectAgain(_ state: ConnectionState?) -> Bool {
+        switch state {
+        case .disconnected?, .rejected?, .unverified?, .keyMissing?: true
+        case .connecting?, .handshaking?, .ready?, nil: false
+        }
+    }
+
+    /// "Connect again" of a host's menu: a new run loop of its connection at
+    /// once, as at launch, in place of the next timer or wait.
+    func connectAgain(_ hostID: String) {
+        guard var host = hosts[hostID], Self.canConnectAgain(host.connectionState) else { return }
+        host.updateRetry?.cancel()
+        host.updateRetry = nil
+        hosts[hostID] = host
+        let connection = host.connection
+        Task {
+            await connection.stop()
+            await connection.start()
+        }
+    }
+
     // MARK: - What a connection tells
 
     private func handle(_ event: ConnectionEvent, from hostID: String) {
@@ -829,7 +886,11 @@ public final class AppModel {
         switch event {
         case .state(let state):
             host.connectionState = state
-            if state == .ready { host.failure = nil }
+            if state == .ready {
+                host.failure = nil
+                host.updateRetry?.cancel()
+                host.updateRetry = nil
+            }
             hosts[hostID] = host
             if state == .ready { review.reconnected(hostID) }
             if state != .ready {
@@ -990,6 +1051,8 @@ public final class AppModel {
             // Which side is too old: the range of the reject (CONTRACTS-7.md 2.2).
             let (connection, name) = (host.connection, host.record.name)
             Task { [weak self] in self?.notice(Self.updateText(await connection.lastReject, hostName: name)) }
+            // Card A977: the update needs nobody on this Mac, so the host is tried again.
+            retryAfterUpdate(hostID)
             return
         }
         host.tokenRenewed = true
@@ -2020,10 +2083,11 @@ extension AppModel {
 
     // MARK: The menu of the host chip
 
-    /// The menu of the host chip: "Screen Sharing" for a host on the
-    /// tailnet, "MCP servers…", and the two switches of the device tool for
-    /// a host on the tailnet (14.2 rule 1). Card A806: the move items of
-    /// the selected workspace, or the items of a `MOVED` one.
+    /// The menu of the host chip: "Connect again" (card A977), "Screen
+    /// Sharing" for a host on the tailnet, "MCP servers…", and the two
+    /// switches of the device tool for a host on the tailnet (14.2 rule 1).
+    /// Card A806: the move items of the selected workspace, or the items of
+    /// a `MOVED` one.
     ///
     /// Card A926. `hostID`: the machine of a chip at the top of the tab
     /// Workspaces, whose menu is this one too; `nil`, the host of the title
@@ -2039,7 +2103,11 @@ extension AppModel {
         }
         menu = pairing.addItem(to: menu, hostID: hostID)
         // Card A806b: "Add a machine…", always on (it runs the tool of this Mac).
-        return HostChipMenu.addMachineItem(to: addMoveItems(to: menu, hostID: hostID)) { [weak self] in self?.openAddMachine() }
+        let full = HostChipMenu.addMachineItem(to: addMoveItems(to: menu, hostID: hostID)) { [weak self] in self?.openAddMachine() }
+        // Card A977: "Connect again", first, on while the host is not connected.
+        return HostChipMenu.addConnectAgainItem(to: full, enabled: Self.canConnectAgain(hosts[hostID]?.connectionState)) { [weak self] in
+            self?.connectAgain(hostID)
+        }
     }
 
     // MARK: The MCP servers of a host (11.4): the Agents page (card A948)
@@ -3369,6 +3437,7 @@ extension AppModel {
         let current = hosts[record.id]?.record ?? record
         if let old = hosts[record.id] {
             hosts[record.id] = nil
+            old.updateRetry?.cancel()
             await old.connection.stop()
             old.listener.cancel()
             old.chatListener.cancel()
