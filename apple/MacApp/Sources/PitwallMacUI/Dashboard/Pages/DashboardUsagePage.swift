@@ -146,14 +146,14 @@ private struct DashboardUsageBody: View {
         DashboardUsageDayCard(
             title: "Today by workspace", note: "Where the day’s tokens went, since midnight.", rows: usage.workspaceRows, data: usage.data,
             marks: false, look: look, id: DashboardUsageID.workspaces
-        ) { row in usage.openWorkspace(usage.data.hostID, row.id) }
+        ) { row in usage.open(row, isChat: false) }
     }
 
     private var chats: some View {
         DashboardUsageDayCard(
             title: "Today by agent", note: "Each chat’s tokens of the day, with its workspace.", rows: usage.chatRows, data: usage.data, marks: true,
             look: look, id: DashboardUsageID.chats
-        ) { row in usage.openChat(row.id) }
+        ) { row in usage.open(row, isChat: true) }
     }
 }
 

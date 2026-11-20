@@ -276,6 +276,16 @@ final class DashboardUsage: ObservableObject {
         }
     }
 
+    /// A row of the day: its workspace, or its chat, in the window. A row of something that is gone opens nothing.
+    func open(_ row: DashboardUsageShare, isChat: Bool) {
+        guard row.opens else { return }
+        if isChat {
+            openChat(row.id)
+        } else {
+            openWorkspace(data.hostID, row.id)
+        }
+    }
+
     /// A chat row, or a turn of the history: the chat shows in its workspace, as a click on it in the list does.
     func openChat(_ chatID: String) {
         if let dashboard, let agent = dashboard.state.all.first(where: { $0.id == chatID }) {
