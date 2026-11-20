@@ -277,8 +277,15 @@ private let tab = DashboardController.panelID
     #expect(DashboardPage.all.map(\.title) == ["Overview", "Needs you", "Agents", "Machines", "Tools", "Habits", "Usage", "Memory"])
     #expect(DashboardPage.all.map(\.id.rawValue) == ["overview", "needs-you", "agents", "machines", "tools", "habits", "usage", "memory"])
     let (window, dashboard) = try a955Window()
-    for page in DashboardPage.all where page.id != .overview {
-        #expect(!page.isBuilt, "\(page.title)")
+    // Each page its card has not built yet says so with the web's words. A built page has no such words, and
+    // opens on its own view (lead-allowed: as the cards build the pages, from A959 on).
+    for page in DashboardPage.all where page.isBuilt {
+        #expect(page.building == nil, "\(page.title)")
+        window.dock.controller.openDashboard(page: page.id)
+        window.root.layoutSubtreeIfNeeded()
+        #expect(dashboard.model.page == page.id)
+    }
+    for page in DashboardPage.all where !page.isBuilt {
         if let words = web[page.id] { #expect(page.building?.words == words, "\(page.title)") }
         window.dock.controller.openDashboard(page: page.id)
         window.root.layoutSubtreeIfNeeded()
@@ -289,5 +296,7 @@ private let tab = DashboardController.panelID
         #expect(ink > 0.002 && ink < 0.2, "\(page.title): \(ink)")
     }
     #expect(DashboardBuildingPage.heading == "This page is being built")
+    // The pages built so far.
     #expect(DashboardPage.overview.isBuilt)
+    #expect(DashboardPage.needsYou.isBuilt)
 }
