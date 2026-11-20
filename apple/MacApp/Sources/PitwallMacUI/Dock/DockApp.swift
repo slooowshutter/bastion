@@ -82,6 +82,13 @@ public final class DockAppHost: AppHost {
     private var selectedTab: String?
     private var drawer: DrawerKind?
     private var sheet: NSView?
+    /// Card A940. The tab "Get started" while it is open: it is kept in the
+    /// chats' group of every workspace's layout until the person closes it.
+    private var getStarted: DockPanel?
+    /// Card A940. The person closed the tab "Get started".
+    public var onGetStartedClosed: (@MainActor () -> Void)?
+    /// Card A940. The group that the first start gave the whole window.
+    private var getStartedAlone: String?
     /// True while the dock is changed here, not by the person.
     private var applying = false
     private var syncing = false
@@ -264,6 +271,8 @@ public final class DockAppHost: AppHost {
         // A saved layout whose tabs are all gone shows nothing: the standard one then.
         let saved = store?.load(workspace: key).flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
         dock.use(saved ?? fronted(standardLayout()))
+        // Card A940. The tab "Get started" stays open in every workspace.
+        if let panel = getStarted, dock.model.group(holding: panel.id) == nil { addBehind(panel.id, to: workHome) }
         layoutKey = key
         guard let store else { return }
         dock.onChange = { layout in
@@ -363,7 +372,8 @@ public final class DockAppHost: AppHost {
         let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
         let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
-        let work = chats + files
+        // Card A940. The tab "Get started" is the first of the chats' group.
+        let work = (getStarted.map { [$0.id] } ?? []) + chats + files
         return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms)
     }
 
@@ -413,10 +423,72 @@ public final class DockAppHost: AppHost {
         let closed = openTerminals.subtracting(open)
         openTerminals = open
         guard !applying else { return }
+        // Card A940. The person closed the tab "Get started": Help brings it back.
+        if let panel = getStarted, dock.model.group(holding: panel.id) == nil {
+            getStarted = nil
+            dock.forget(panel.id)
+            dock.standard = standardLayout()
+            restoreAfterGetStarted()
+            onGetStartedClosed?()
+        }
         for terminalID in closed where terminals[terminalID] != nil && !closing.contains(terminalID) {
             closing.insert(terminalID)
             closeTerminal(terminalID)
         }
+    }
+
+    // MARK: Card A940: the tab "Get started"
+
+    /// Opens the tab in the chats' group (with no chat, where the chats
+    /// would be), in front. A tab that is open already comes to the front.
+    /// `alone`: its group fills the window, as the web draws the first start
+    /// (a double click on the tab, or closing it, gives the others back).
+    public func openGetStarted(_ panel: DockPanel, alone: Bool) {
+        let wasStandard = isStandard
+        getStarted = panel
+        applying = true
+        defer { applying = false }
+        dock.register(panel)
+        if dock.model.group(holding: panel.id) != nil {
+            dock.change { $0.activate(panel.id) }
+        } else if wasStandard {
+            let layout = fronted(standardLayout())
+            dock.change { next in
+                next = layout
+                next.activate(panel.id)
+            }
+        } else {
+            let group = chatHost.home ?? terminalsGroup ?? toolsGroup
+            dock.change { $0.add(panel.id, to: group) }
+        }
+        dock.standard = standardLayout()
+        if alone, dock.model.maximized == nil, let group = dock.model.group(holding: panel.id)?.id {
+            dock.change { $0.maximize(group) }
+            getStartedAlone = group
+        }
+    }
+
+    /// The window the first start gave to the tab goes back to every group.
+    private func restoreAfterGetStarted() {
+        guard let group = getStartedAlone else { return }
+        getStartedAlone = nil
+        if dock.model.maximized == group { dock.change { $0.restore() } }
+    }
+
+    /// Closes the tab, as its close button does, and forgets it.
+    public func closeGetStarted() {
+        guard let panel = getStarted else { return }
+        getStarted = nil
+        applying = true
+        defer { applying = false }
+        dock.remove(panel.id)
+        dock.standard = standardLayout()
+        restoreAfterGetStarted()
+    }
+
+    /// The tab is open in the dock.
+    public var isGetStartedOpen: Bool {
+        getStarted.map { dock.model.group(holding: $0.id) != nil } ?? false
     }
 
     // MARK: AppHost

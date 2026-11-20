@@ -148,6 +148,8 @@ public final class AppModel {
     /// time, CONTRACTS-8.md section 9), and the one move sheet.
     let moveRunner: MoveRunner
     let moves: MoveController
+    /// Card A940. The onboarding's tab "Get started".
+    public let getStarted: GetStartedController
     /// The notifications of the chats (card A31). A test gives its own.
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
@@ -198,6 +200,7 @@ public final class AppModel {
         // The log of a move names commands, files and sizes: never the bytes of a chunk, never a token.
         self.moveRunner = MoveRunner(log: { line in NSLog("Pitwall: move: %@", line) })
         self.moves = MoveController(runner: moveRunner)
+        self.getStarted = GetStartedController(defaults: defaults)
         host.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -342,6 +345,7 @@ public final class AppModel {
                 Task { await self?.closeTerminal(terminalID) }
             })
         wireMoves()
+        wireGetStarted()
     }
 
     /// Where a forward to a port of a workspace goes (CONTRACTS-6.md
@@ -1466,6 +1470,7 @@ public final class AppModel {
         host.unreadCount = NextUnread.count(rail: dots)
         notify(dots)
         presence.chatInFront(chat.shown)
+        getStarted.refresh()
         if hadKeyboard, let shownView, shownView.window != nil {
             host.window?.makeFirstResponder(shownView)
         }
@@ -3165,5 +3170,75 @@ extension AppModel {
             }
             self?.notice("\(record.name) was not ready in 15 seconds: no terminal was opened.")
         }
+    }
+}
+
+// MARK: - Card A940: the tab "Get started"
+
+extension AppModel {
+    /// Help → Get Started: the onboarding's tab comes back, in front.
+    public func showGetStarted() {
+        getStarted.show()
+    }
+
+    /// The tab reads the hosts of the app and uses its own flows: "Add a
+    /// machine…", the agent's login as the agent menu does it, a GitHub
+    /// login, and the sheet "Add a project".
+    fileprivate func wireGetStarted() {
+        var source = GetStartedSource()
+        source.machines = { [weak self] in
+            guard let self else { return [] }
+            return self.order.compactMap { id in
+                guard let host = self.hosts[id] else { return nil }
+                return GetStartedFacts.Machine(
+                    id: id, name: host.record.name, isLocal: host.record.isLocal, isReady: host.connectionState == .ready && host.state.epoch != nil)
+            }
+        }
+        // The first start is about This Mac: its engine sent its first state.
+        source.loaded = { [weak self] in
+            self?.hosts.values.contains { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil } ?? false
+        }
+        source.work = { [weak self] hostID in self?.hosts[hostID]?.work }
+        source.checkAgent = { [weak self] hostID, agentID, account in
+            guard let connection = self?.hosts[hostID]?.connection else {
+                throw GetStartedFailure(code: .unspecified, message: "no connection to this host")
+            }
+            let status = try await connection.checkAgent(agentID, account: account)
+            // The agent menu reads the same answer.
+            self?.chat.part5.statuses[hostID, default: [:]][agentID] = status
+            return status
+        }
+        source.run = { [weak self] hostID, command in
+            guard let connection = self?.hosts[hostID]?.connection else {
+                return .failure(GetStartedFailure(code: .unspecified, message: "no connection to this host"))
+            }
+            do {
+                switch try await connection.run(command).result {
+                case .error(let error)?: return .failure(GetStartedFailure(code: error.code, message: error.message))
+                case let result?: return .success(result)
+                case nil: return .failure(GetStartedFailure(code: .unspecified, message: "an answer with no result"))
+                }
+            } catch {
+                return .failure(GetStartedFailure(code: .unspecified, message: "\(error)"))
+            }
+        }
+        source.agentTerminals = { [weak self] in Set(self?.chat.part5.logins.keys.map { $0 } ?? []) }
+        source.addMachine = { [weak self] in self?.openAddMachine() }
+        source.logIn = { [weak self] hostID, agentID in
+            self?.chat.send(AgentMenuAction.line(agentID: agentID, .logIn), hostID: hostID, workspaceID: "")
+        }
+        source.showTerminal = { [weak self] terminalID in self?.work.showTerminal(terminalID) }
+        source.addProject = { [weak self] hostID, clone in
+            guard let self else { return }
+            self.work.selectHost(hostID)
+            self.work.send(WorkspaceListAction.addProject)
+            if clone { self.work.send(AddProjectAction.setMode(.clone)) }
+        }
+        source.copy = { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        getStarted.source = source
+        getStarted.dock = dock
     }
 }

@@ -45,6 +45,9 @@ import PitwallMacUI
 //   PitwallApp --fixture --moved-rows [sheet]  the dock window with a workspace that moves and one that moved in its list (card
 //                                              A926); old-copy opens "Remove the old copy…" of the moved one, old-copy-changed
 //                                              its second question
+//   PitwallApp --fixture --get-started [step]  the dock window with the onboarding's tab "Get started" filling it, as at the
+//                                              first start (card A940): welcome (the default), machine, tools, ready, project
+//                                              or done. Help → Get Started opens the tab in the app
 
 let arguments = CommandLine.arguments
 
@@ -106,6 +109,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     @objc func archiveWorkspace(_ sender: Any?) { model.archive.open() }
     // Part 5 (card A42): the agents sheet (CONTRACTS-5.md 18.4).
     @objc func showAgents(_ sender: Any?) { model.openAgentsSheet() }
+    // Card A940. The onboarding's tab comes back.
+    @objc func showGetStarted(_ sender: Any?) { model.showGetStarted() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
@@ -232,6 +237,10 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             ])
         main.addItem(window)
         NSApplication.shared.windowsMenu = window.submenu
+        // Card A940. Help → Get Started: the tab "Get started" in front again.
+        let help = menu("Help", [item("Get Started", #selector(showGetStarted(_:)), "")])
+        main.addItem(help)
+        NSApplication.shared.helpMenu = help.submenu
         #if DEBUG
             main.addItem(DevMenu.make(style: styleModel))
         #endif
@@ -416,6 +425,8 @@ MainActor.assumeIsolated {
             if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
             if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }
             if arguments.contains("--add-machine") { dock.showAddMachineSample(choice(after: "--add-machine")) }
+            // Card A940. The onboarding's tab, alone in the window.
+            if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
             if let path = value(after: "--screenshot") {
                 guard let content = dock.window?.contentView else { fail("the dock window has no content") }
                 try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
