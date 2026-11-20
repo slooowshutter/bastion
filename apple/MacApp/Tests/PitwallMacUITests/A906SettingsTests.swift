@@ -61,6 +61,19 @@ private func pixel(_ png: Data, _ x: CGFloat, _ y: CGFloat) -> NSColor? {
     Snapshotter.color(in: png, at: NSPoint(x: x, y: y))
 }
 
+/// Card A927. The height of a point of the side on the window's own ground, from the sidebar's layout: halfway
+/// between the bottom of its last section and the top of "Restore the defaults", so that a page that a card builds
+/// later moves it rather than landing on it.
+@MainActor
+private func sideGround(_ model: SettingsModel) -> CGFloat {
+    let groups = model.sidebar
+    let sections = CGFloat(groups.joined().count) * SettingsMetrics.sectionHeight
+    let lines = CGFloat(max(0, groups.count - 1)) * (SettingsMetrics.line + 2 * SettingsMetrics.groupLineSpacing)
+    let last = SettingsMetrics.header + SettingsMetrics.sidePadding + SettingsMetrics.searchHeight + SettingsMetrics.searchBottom + sections + lines
+    let restore = SettingsMetrics.height - SettingsMetrics.sidePadding - SettingsMetrics.sectionHeight
+    return (last + restore) / 2
+}
+
 /// The colors of a picture of the window down a line of points, decoded once.
 @MainActor
 private func column(_ png: Data, x: CGFloat, from top: CGFloat, to bottom: CGFloat) throws -> [NSColor] {
@@ -209,7 +222,7 @@ private let webRows = [
     // Drawn at once: the window in Clay's colors, Clay's card outlined in its accent, Graphite's in a line.
     let png = try scene.shot("a906-clay-chosen.png")
     let clay = StyleTokens.of("clay")
-    #expect(close(pixel(png, SettingsMetrics.side / 2, 400), clay.sheet.color()))
+    #expect(close(pixel(png, SettingsMetrics.side / 2, sideGround(model)), clay.sheet.color()))
     let card = (SettingsMetrics.pageWidth - 2 * SettingsMetrics.pageInset - 3 * SettingsMetrics.gridSpacingX) / 4
     let gridTop = SettingsMetrics.header + SettingsMetrics.pageTop + SettingsMetrics.titleRow + SettingsMetrics.titleBottom
         + SettingsMetrics.previewTitleBar + SettingsMetrics.previewBody + SettingsMetrics.previewBottom + SettingsMetrics.rowPadding
@@ -297,7 +310,7 @@ private let webRows = [
     scene.model.page = .theme
     let graphite = StyleTokens.of("graphite")
     var png = try scene.shot("a906-graphite.png")
-    #expect(close(pixel(png, SettingsMetrics.side / 2, 400), graphite.sheet.color()))
+    #expect(close(pixel(png, SettingsMetrics.side / 2, sideGround(scene.model)), graphite.sheet.color()))
     // The preview's title bar is the window's color.
     let previewTop = SettingsMetrics.header + SettingsMetrics.pageTop + SettingsMetrics.titleRow + SettingsMetrics.titleBottom
     let previewRight = SettingsMetrics.side + SettingsMetrics.pageWidth - SettingsMetrics.pageInset

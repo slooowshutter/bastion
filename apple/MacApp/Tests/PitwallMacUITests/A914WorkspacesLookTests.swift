@@ -208,10 +208,17 @@ private struct WorkspacesTab {
     #expect(shown.alphaValue == 1)
     #expect(try #require(find(tab.panel.list, WorkID.newWorkspace("p-fitfight"))).alphaValue == 1)
     try tab.scene.png().write(to: shotsDir.appendingPathComponent("a914-dock-heading-hover-graphite.png"))
+    // Card A927: the gear opens the Settings window at Projects with that project, no sheet over the window. The
+    // opener here is a private window, never the shared one on the screen.
+    let source = ProjectsSource(work: tab.work) { _ in true }
+    let window = try A927Window(source: source)
+    defer { window.finish() }
+    window.model.page = .shortcuts
+    tab.work.openSettings = { window.model.page = $0 }
     #expect(press(tab.panel.list, WorkID.projectSettings("p-fitfight")))
-    #expect(tab.work.sheet != nil)
+    #expect(window.model.current.id == .projects)
+    #expect(tab.work.settingsProject?.projectID == "p-fitfight" && ProjectsPageContent(source).ref?.projectID == "p-fitfight")
     #expect(tab.shownRows == all)
-    tab.work.send(ProjectSettingsAction.cancel)
     #expect(tab.work.sheet == nil)
 }
 

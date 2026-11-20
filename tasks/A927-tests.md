@@ -45,11 +45,14 @@ No whole test. These assertions were of the sheet's frame or chrome alone, and w
 - `a927_thePageDrawsInThreeThemes` (pictures in `/tmp/a927-shots/`)
 - `a927_aBaseBranchChangedOnThePageLandsInThePitwallJsonOfARealEngine`
 
-## Tests of other files that this card breaks (not this card's files)
+## Tests of other files that this card broke, changed with the lead's leave (this change only)
 
-- `A914WorkspacesLookTests.swift:211-215`, `a914_aHeadingFoldsAndUnfoldsItsGroup`: expects `tab.work.sheet != nil`
-  after the heading's button. It should expect `tab.work.settingsProject?.projectID == "p-fitfight"` and no sheet;
-  the line `tab.work.send(ProjectSettingsAction.cancel)` still compiles and can go.
-- `A906SettingsTests.swift:212` and `:300` probe the side at y 400 for the window's ground: with Projects built, the
-  row "Keyboard shortcuts" is there now (Machines, card A947, moves it further). A point under the side's last row
-  (for example y 700) keeps what they mean.
+- `A914WorkspacesLookTests.swift`, `a914_aHeadingFoldsAndUnfoldsItsGroup`: it expected a sheet after the heading's
+  button. It now gives the controller a private Settings window as its opener (never the shared one on the screen)
+  and expects that window at Projects, `settingsProject` and the page's project "p-fitfight", and no sheet. Its
+  other assertions are as they were.
+- `A906SettingsTests.swift`, `a906_aClickOnAThemeCardPutsItInFrontAndOutlinesIt` and
+  `a906_theWindowIsInTheThemeInFrontAndFollowsAChangeAtOnce`: they sampled the side's ground at y 400, where the row
+  "Keyboard shortcuts" is once Projects is built. They now sample it at `sideGround(model)`: halfway between the
+  side's last section and "Restore the defaults", from the sidebar's own pages and group lines, so a page built
+  later (Machines, Agents, Dashboard) moves the point instead of landing on it. They assert the same colors.
