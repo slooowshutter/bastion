@@ -2616,6 +2616,8 @@ extension AppModel {
         work.moveBar = { [weak self] selection in self?.moveBar(selection) }
         work.moveBarAction = { [weak self] button, selection in self?.moveBarAction(button, selection) }
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        // The lead, A935: the composer of a moving or moved workspace names the other host.
+        chat.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
         // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
         work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
         work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
