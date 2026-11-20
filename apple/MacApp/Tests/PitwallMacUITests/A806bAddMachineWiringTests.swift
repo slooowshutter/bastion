@@ -288,9 +288,10 @@ private func a806bAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
         let sheet = try #require(bench.sheet, "the sheet is over the window")
         #expect(sheet.model.phase == .editing)
         #expect(bench.app.addMachineSheetIsOpen && bench.app.moveSheetIsOpen, "the other sheets wait for it")
-        // A second pick opens no second sheet.
+        // A second pick opens no second sheet: the first one stays (card
+        // A935: on the dock `setSheet` replaces, so a count of 1 could not fail).
         #expect(a806bPick(try bench.chipMenu(), "Add a machine…"))
-        #expect(bench.sheets.count == 1)
+        #expect(bench.sheet === sheet)
         // "Close" takes it away.
         sheet.onAction?(.close)
         #expect(bench.sheet == nil && !bench.app.addMachineSheetIsOpen)
