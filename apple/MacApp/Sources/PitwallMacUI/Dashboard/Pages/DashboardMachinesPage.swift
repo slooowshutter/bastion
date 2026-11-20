@@ -738,7 +738,7 @@ private struct DashboardMachinesMore: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> DashboardMachinesMoreButton {
-        let button = DashboardMachinesMoreButton()
+        let button = DashboardMachinesMoreButton(color: NSColor(look.muted))
         button.target = context.coordinator
         button.action = #selector(Coordinator.pressed(_:))
         updateNSView(button, context: context)
@@ -769,11 +769,13 @@ private struct DashboardMachinesMore: NSViewRepresentable {
 
 /// The button of `DashboardMachinesMore`: Lucide's "ellipsis", and the tint under the pointer.
 final class DashboardMachinesMoreButton: NSButton {
-    var color = NSColor.secondaryLabelColor
+    /// The glyph's color: the theme's (card A974: a token of the page's look, never a system color).
+    var color: NSColor
     var hover = NSColor.clear
     private var inside = false
 
-    init() {
+    init(color: NSColor) {
+        self.color = color
         super.init(frame: NSRect(x: 0, y: 0, width: DashboardMachinesMetrics.more, height: DashboardMachinesMetrics.more))
         title = ""
         isBordered = false

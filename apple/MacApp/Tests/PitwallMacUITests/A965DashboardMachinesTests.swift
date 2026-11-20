@@ -203,7 +203,10 @@ private final class A965Bench {
             Connection(
                 dialer: A965Dialer(host: hosts[record.id] ?? A965Host(hostID: "", os: "", workspaces: [], down: true)),
                 credentials: Credentials(deviceID: record.deviceID, token: a965Token, build: "test"),
-                timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0.2]))
+                // Card A974: a backoff of the app's shape (`Limits.reconnectDelays`, here short), never a dial every 0.2 s: a
+                // host that stays down would draw the app ten times a second, and under the whole suite's load that slowed
+                // every connection's wait past 30 s.
+                timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0.2, 0.5, 1, 2]))
         }
         for record in [
             HostRecord(
@@ -225,7 +228,7 @@ private final class A965Bench {
         dock.controller.openDashboard(page: .machines, alone: true)
         let feed = feed
         let model = dashboard.model
-        try await waitUntil("the page shows This Mac and Home Mac with their chats, and Work Mac failed", seconds: 30) {
+        try await waitUntil("the page shows This Mac and Home Mac with their chats, and Work Mac failed", seconds: 120) {
             model.refresh()
             let facts = Dictionary(feed.facts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return feed.isWatched && facts["rec-local"]?.workspaces != nil && facts["rec-home"]?.workspaces != nil && facts["rec-home"]?.canApprove == true
@@ -354,7 +357,7 @@ private func a965Pick(_ menu: NSMenu?, _ title: String) -> Bool {
     try await withA965 { bench in
         try await bench.shot("live-1-start")
         await bench.home.goDown()
-        try await waitUntil("Home Mac's card says it is not connected", seconds: 30) { bench.machine("rec-home")?.state.word == "Not connected" }
+        try await waitUntil("Home Mac's card says it is not connected", seconds: 120) { bench.machine("rec-home")?.state.word == "Not connected" }
         try await bench.shot("live-2-home-dropped") { bench.machine("rec-home")?.state.tone == .error }
         // Its workspaces and agents stay as the app last had them: the page invents no other state.
         #expect(bench.machine("rec-home")?.workspaces?.map(\.name) == ["Alpha", "Beta", "Gamma"])
@@ -362,7 +365,7 @@ private func a965Pick(_ menu: NSMenu?, _ title: String) -> Bool {
         // Work Mac comes up: its card says what its welcome and snapshot told.
         await bench.home.comeUp()
         await bench.work.comeUp()
-        try await waitUntil("Home Mac and Work Mac are connected, Work Mac with its workspace", seconds: 30) {
+        try await waitUntil("Home Mac and Work Mac are connected, Work Mac with its workspace", seconds: 120) {
             bench.machine("rec-home")?.state == .connected && bench.machine("rec-work")?.state == .connected
                 && bench.machine("rec-work")?.workspaces?.map(\.name) == ["Remote"]
         }
@@ -394,7 +397,7 @@ private func a965Pick(_ menu: NSMenu?, _ title: String) -> Bool {
 
         // Bound to the host it was drawn for: Home Mac drops and comes back, its "…" still opens Home Mac's menu.
         await bench.home.goDown()
-        try await waitUntil("Home Mac dropped", seconds: 30) { bench.machine("rec-home")?.state.tone == .error }
+        try await waitUntil("Home Mac dropped", seconds: 120) { bench.machine("rec-home")?.state.tone == .error }
         bench.settle()
         #expect(press(bench.dashboard.view, DashboardMachinesID.menu("rec-home")))
         #expect(a965Titles(kept.values.last) == a965Titles(try #require(bench.app.fullHostChipMenu(forHost: "rec-home"))))

@@ -194,7 +194,10 @@ private final class A947Bench {
             Connection(
                 dialer: A947Dialer(host: hosts[record.id] ?? A947Host(hostID: "", build: "", os: "", workspaces: [], down: true)),
                 credentials: Credentials(deviceID: record.deviceID, token: a947Token, build: "test"),
-                timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0.2]))
+                // Card A974: a backoff of the app's shape (`Limits.reconnectDelays`, here short), never a dial every 0.2 s: a
+                // host that stays down would draw the app ten times a second, and under the whole suite's load that slowed
+                // every connection's wait past 30 s.
+                timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0.2, 0.5, 1, 2]))
         }
         for record in [
             HostRecord(
@@ -210,7 +213,7 @@ private final class A947Bench {
             try await app.addHost(record)
         }
         let feed = feed
-        try await waitUntil("This Mac and Home Mac are ready with their snapshot, and Work Mac failed", seconds: 30) {
+        try await waitUntil("This Mac and Home Mac are ready with their snapshot, and Work Mac failed", seconds: 120) {
             let facts = Dictionary(feed.facts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return facts["rec-local"]?.workspaces != nil && facts["rec-home"]?.workspaces != nil && facts["rec-home"]?.canApprove == true
                 && facts["rec-work"]?.failed == true
@@ -470,7 +473,7 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
 
         // Home Mac drops: its row says so, with its dot in red.
         await bench.home.goDown()
-        try await waitUntil("Home Mac's row says it is not connected", seconds: 30) { bench.entry("rec-home")?.state.word == "Not connected" }
+        try await waitUntil("Home Mac's row says it is not connected", seconds: 120) { bench.entry("rec-home")?.state.word == "Not connected" }
         let dropped = try await window.shot("a947-live-2-home-dropped.png", until: a947Shows(green: 1, red: 2))
         #expect(try a947Dots(a947Green, dropped) == 1)
         #expect(try a947Dots(a947Red, dropped) == 2)
@@ -483,7 +486,7 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
         // Both come back: Work Mac's row now says what its welcome and its snapshot told.
         await bench.home.comeUp()
         await bench.work.comeUp()
-        try await waitUntil("Home Mac and Work Mac are connected", seconds: 30) {
+        try await waitUntil("Home Mac and Work Mac are connected", seconds: 120) {
             bench.entry("rec-home")?.state == .connected && bench.entry("rec-work")?.state == .connected && bench.entry("rec-work")?.detail.hasSuffix("workspace") == true
         }
         #expect(bench.entry("rec-work")?.detail == "Linux, over Tailscale, Engine 0a0e1d32ab12, 1 workspace")
@@ -493,7 +496,7 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
 
         // A host added while the page shows gets its row, after the others.
         try await bench.addLab()
-        try await waitUntil("Lab Mac has its row, connected", seconds: 30) { bench.entry("rec-lab")?.state == .connected }
+        try await waitUntil("Lab Mac has its row, connected", seconds: 120) { bench.entry("rec-lab")?.state == .connected }
         #expect(MachineEntry.lines(bench.feed.facts, thisMac: a947ThisMac).map(\.name) == ["This Mac", "Home Mac", "Work Mac", "Lab Mac"])
         let added = try await window.shot("a947-live-4-lab-added.png", until: a947Shows(green: 4, red: nil))
         #expect(try a947Dots(a947Green, added) == 4)
@@ -508,7 +511,7 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
         bench.feed.watch(false)
         #expect(!bench.feed.isWatched)
         try await bench.addLab()
-        try await waitUntil("the app has Lab Mac, connected", seconds: 30) {
+        try await waitUntil("the app has Lab Mac, connected", seconds: 120) {
             bench.app.machineFacts.contains { $0.id == "rec-lab" && MachineEntry.state($0) == .connected }
         }
         #expect(!bench.feed.facts.contains { $0.id == "rec-lab" })
@@ -532,7 +535,7 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
             return !bench.feed.isWatched
         }
         await bench.home.goDown()
-        try await waitUntil("the app has Home Mac down", seconds: 30) {
+        try await waitUntil("the app has Home Mac down", seconds: 120) {
             bench.app.machineFacts.contains { $0.id == "rec-home" && MachineEntry.state($0) != .connected }
         }
         #expect(bench.feed.facts.first { $0.id == "rec-home" }.map(MachineEntry.state) == .connected)
@@ -584,7 +587,7 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
 
         // Two hosts can take a phone: a menu of them, and a pick opens that host's sheet.
         await bench.work.comeUp()
-        try await waitUntil("Work Mac can take a phone", seconds: 30) { bench.feed.phoneHosts.count == 2 }
+        try await waitUntil("Work Mac can take a phone", seconds: 120) { bench.feed.phoneHosts.count == 2 }
         let shown = A947Kept<NSMenu>()
         bench.feed.present = { menu, _, rightAligned in
             #expect(!rightAligned, "under the button, from its left edge")
