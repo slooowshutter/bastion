@@ -112,20 +112,21 @@ extension ChatController {
     }
 
     /// The answers that the chat's own approval card offers for `request`,
-    /// each with whether it is on (`ChatBlockViews`): an engine question's
+    /// in the order of its buttons, each with whether it allows (its look)
+    /// and whether it is on (`ChatBlockViews`): an engine question's
     /// options; a part-5 card's buttons; else "Allow" and "Deny". With an
     /// input that the host cut, only what does not allow is on.
-    static func offeredAnswers(_ request: PWApprovalRequested) -> [(answer: ApprovalAnswer, isOn: Bool)] {
+    static func offeredAnswers(_ request: PWApprovalRequested) -> [(answer: ApprovalAnswer, allows: Bool, isOn: Bool)] {
         let inputCut = request.inputCut || request.inputJson == #"{"cut":true}"#
         if !request.server.isEmpty {
             return [PWApprovalOption.allowOnce, .allowAlways, .deny].filter(request.options.contains).map { option in
-                (.decision(option), !(inputCut && option != .deny))
+                (.decision(option), option != .deny, !(inputCut && option != .deny))
             }
         }
         if !ApprovalChoices.isPartThree(request) {
-            return ApprovalChoices.make(request).map { button in (button.answer, !(inputCut && button.style == .allow)) }
+            return ApprovalChoices.make(request).map { button in (button.answer, button.style == .allow, !(inputCut && button.style == .allow)) }
         }
-        return [(.decision(.allowOnce), !inputCut), (.decision(.deny), true)]
+        return [(.decision(.allowOnce), true, !inputCut), (.decision(.deny), false, true)]
     }
 
     /// Answers a request of a chat that this app holds, in front or

@@ -990,16 +990,15 @@ public final class ChatController {
         guard (attachments[front.chat.chatID] ?? []).isEmpty else { return false }
         let responder = front.pane.window?.firstResponder
         guard responder == nil || responder === front.pane.window || hasKeyboard else { return false }
-        // Card A42: a card of part 5 answers with its own buttons. Return
-        // takes the first that allows, Escape the first that denies; a card
-        // with no usable choice has no answer for Return.
-        if !ApprovalChoices.isPartThree(approval.request) {
-            let style: ApprovalButtonStyle = isReturn ? .allow : .deny
-            guard let button = ApprovalChoices.make(approval.request).first(where: { $0.style == style }) else { return false }
-            answer(approval.id, with: button.answer, in: front.chat)
-            return true
-        }
-        answer(approval.id, decision: isReturn ? .allowOnce : .deny, in: front.chat)
+        // Card A42: a card answers with its own buttons. Return takes the
+        // first that allows, Escape the first that denies; a card with no
+        // usable choice has no answer for Return. Card A973: only a button
+        // that is on (none that allows when the host cut the input), and
+        // never "Always" of an engine question: a key does no more than a
+        // click on the card, and no key gives a lasting yes.
+        let offered = Self.offeredAnswers(approval.request)
+        guard let pick = offered.first(where: { $0.isOn && $0.allows == isReturn && $0.answer != .decision(.allowAlways) }) else { return false }
+        answer(approval.id, with: pick.answer, in: front.chat)
         return true
     }
 
