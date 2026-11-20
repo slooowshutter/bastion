@@ -133,7 +133,7 @@ extension PaletteController {
     /// "Theme" (`v11-settings.ts`).
     static let settingsCategory = "Theme"
     /// How many commands "Recently used" keeps.
-    static let recentCount = 5
+    static let recentCount = 6
     /// How many files a search shows at most.
     static let fileLimit = 60
     /// The name of the Local engine's machine (`LocalEngine.start`): a
@@ -285,8 +285,8 @@ extension PaletteController {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
         if owner.review?.fileInFront != nil {
-            list.append(PaletteCommand(id: "go.line", title: "Go to line", keepOpen: true) { [weak self] in self?.setText(":") })
-            list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keepOpen: true) { [weak self] in self?.setText("@") })
+            list.append(PaletteCommand(id: "go.line", title: "Go to line", keys: ["⌃", "G"], keepOpen: true) { [weak self] in self?.setText(":") })
+            list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keys: ["⇧", "⌘", "O"], keepOpen: true) { [weak self] in self?.setText("@") })
         }
         // Card A923. The web's `search.files`, with a workspace to search.
         if owner.search?.key != nil {

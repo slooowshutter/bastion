@@ -27,9 +27,13 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private(set) var items: [PaletteItem] = []
     private(set) var note: String?
     /// The commands used last, newest first: "Recently used" (this run).
-    var recentCommands: [String] = []
-    /// The files opened in this run in each workspace (`recentKey`), newest first.
-    var recentFiles: [String: [String]] = [:]
+    var recentCommands: [String] { didSet { defaults.set(recentCommands, forKey: Self.commandsKey) } }
+    /// The files opened in each workspace (`recentKey`), newest first.
+    var recentFiles: [String: [String]] { didSet { defaults.set(recentFiles, forKey: Self.filesKey) } }
+    /// Where "Recently used" and "Recently opened" are kept across runs (the web keeps them in its settings store).
+    private let defaults: UserDefaults
+    static let commandsKey = "pitwall.palette.recentCommands"
+    static let filesKey = "pitwall.palette.recentFiles"
     /// The theme in front before a preview: it comes back unless a choice is made.
     var themeBefore: String?
     /// The rows asked the review for the list of the files: they are made again when it comes.
@@ -47,9 +51,23 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private(set) var card: PaletteCardView?
     private var toast: PaletteToastView?
 
-    init(owner: DockWindowController, style: StyleModel) {
+    /// The person's defaults in the app bundle. Anywhere else (a test, a run
+    /// of the fixture from the build folder) a fresh store, so that nothing
+    /// is read from or left in the person's defaults.
+    static func appDefaults() -> UserDefaults {
+        if Bundle.main.bundlePath.hasSuffix(".app") { return .standard }
+        let suite = "pitwall.palette.\(UUID().uuidString)"
+        let fresh = UserDefaults(suiteName: suite) ?? .standard
+        fresh.removePersistentDomain(forName: suite)
+        return fresh
+    }
+
+    init(owner: DockWindowController, style: StyleModel, defaults: UserDefaults = PaletteController.appDefaults()) {
         self.owner = owner
         self.style = style
+        self.defaults = defaults
+        recentCommands = defaults.stringArray(forKey: Self.commandsKey) ?? []
+        recentFiles = defaults.dictionary(forKey: Self.filesKey) as? [String: [String]] ?? [:]
         super.init()
     }
 
@@ -145,19 +163,20 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         close()
     }
 
-    /// ⌘P opens the bar on the files, ⇧⌘P on the commands. False for any other key.
+    /// ⌘P opens the bar on the files, ⇧⌘P on the commands, ⌃G on a line and ⇧⌘O on a symbol. False for any other key.
     func keyEquivalent(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "p", owner?.root.hasSheet == false else { return false }
+        guard event.type == .keyDown, owner?.root.hasSheet == false, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if flags == .command {
-            open("")
-            return true
+        let text: String
+        switch (key, flags) {
+        case ("p", .command): text = ""
+        case ("p", [.command, .shift]): text = ">"
+        case ("g", .control): text = ":"
+        case ("o", [.command, .shift]): text = "@"
+        default: return false
         }
-        if flags == [.command, .shift] {
-            open(">")
-            return true
-        }
-        return false
+        open(text)
+        return true
     }
 
     // MARK: The rows
