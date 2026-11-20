@@ -108,7 +108,8 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
 }
 
 /// The hosts of one app for the Machines page, and its actions there. One for each app (`of(_:)`), which follows
-/// the app's `onChange` from its first page on.
+/// the app's `onChange` from its first page on, and reads the hosts again only while a page shows them (`watch`):
+/// the app changes at each of its redraws, and the Settings window is mostly closed (card A951b).
 @MainActor
 final class MachinesFeed: ObservableObject {
     @Published private(set) var facts: [AppModel.MachineFacts]
@@ -118,6 +119,8 @@ final class MachinesFeed: ObservableObject {
     var present: @MainActor (_ menu: NSMenu, _ anchor: NSView?, _ rightAligned: Bool) -> Bool = MachinesFeed.popUp
 
     private static var feeds: [ObjectIdentifier: MachinesFeed] = [:]
+    /// The pages (a list of rows) that show the hosts now.
+    private var watchers = 0
 
     /// The feed of `app`, made at the first ask.
     static func of(_ app: AppModel) -> MachinesFeed {
@@ -135,8 +138,18 @@ final class MachinesFeed: ObservableObject {
         let previous = app.onChange
         app.onChange = { [weak self] in
             previous?()
-            self?.refresh()
+            guard let self, self.isWatched else { return }
+            self.refresh()
         }
+    }
+
+    /// A page shows the hosts: they are read again at each change of the app.
+    var isWatched: Bool { watchers > 0 }
+
+    /// A page that shows the hosts comes (`true`: they are read at once, as they are now) or goes.
+    func watch(_ shows: Bool) {
+        watchers = max(0, watchers + (shows ? 1 : -1))
+        if shows { refresh() }
     }
 
     /// Reads the hosts again; the page draws again only when they changed.
@@ -144,6 +157,10 @@ final class MachinesFeed: ObservableObject {
         let now = app?.machineFacts ?? []
         if now != facts { facts = now }
     }
+
+    /// The hosts as the app has them now, read at the ask: for the window's search and the command bar, which ask
+    /// while no page shows them.
+    var current: [AppModel.MachineFacts] { app?.machineFacts ?? facts }
 
     // The host chip's menu.
 

@@ -15,10 +15,13 @@ enum MachineGlyph: Equatable, Sendable {
     /// The "…" of a row's menu.
     case more
 
-    /// The glyph in a square of `size`, stroked in `color` as the Settings window's glyphs are.
+    /// The glyph in a square of `size`, stroked in `color` as the Settings window's glyphs are. The "…" is filled
+    /// too: Lucide's dots are circles of 1 under a line of 2, so the web's are full; a thinner line would leave a
+    /// ring (card A951b).
     func view(size: CGFloat, color: Color) -> some View {
         Outline(glyph: self)
             .stroke(color, style: StrokeStyle(lineWidth: DockMetrics.iconStroke * size / 24, lineCap: .round, lineJoin: .round))
+            .background(Outline(glyph: self).fill(self == .more ? color : .clear))
             .frame(width: size, height: size)
     }
 

@@ -42,7 +42,7 @@ enum MachinesPageRows {
     /// Each machine by its name, with what its row says, then the two buttons.
     @MainActor
     static func rows(of feed: MachinesFeed?, thisMac: MachinesThisMac) -> [SettingsPage.Row] {
-        let lines = MachineEntry.lines(feed?.facts ?? [], thisMac: thisMac)
+        let lines = MachineEntry.lines(feed?.current ?? [], thisMac: thisMac)
         return lines.map { line in
             SettingsPage.Row(
                 id: host(line.id), label: line.name, description: line.detail,
@@ -129,6 +129,9 @@ private struct MachinesList: View {
             }
             MachinesButtons(tokens: tokens, feed: feed, found: found)
         }
+        // The hosts are read again while the rows show (card A951b).
+        .onAppear { feed.watch(true) }
+        .onDisappear { feed.watch(false) }
     }
 }
 
