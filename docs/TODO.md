@@ -5899,7 +5899,164 @@ The five calls asked of the owner. An unanswered call takes its default.
 
 The assistant's answer: this section, the first message completed word for word at the top of section 51, and the note in `notes/`.
 
-## 52. Still to do for this list
+## 52. A notepad for each project and each chat, and a tool that searches earlier messages
+
+Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzaville.md`, in the owner's words:
+
+> Add inside also the to-do that we should have, we should explore the option to have like a scratchpad or like a notepad about the every single project and maybe conversation. And maybe like a tool to grep previous messages from the previous turns
+
+"Explore the option": idea only, no build. Two parts: notepads (52.1) and a search of earlier messages for agents (52.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
+
+**The problem.** Two gaps.
+
+1. **Notes have no place that lasts.** What the owner or an agent wants to keep about a project ("prices are in euros, never dollars", "`pnpm test` is flaky on `auth.spec`, run it again") is said in a chat. The next chat does not see it, and the owner says it again. `AGENTS.md` and `CLAUDE.md` are in git, shared with the team, and hold rules for the code, not working notes.
+2. **Earlier turns get lost.** After a compaction (`/compact`, or automatic when the context is full), the agent sees a summary, not the words. When it needs an exact detail, such as an error text, a path or the owner's exact words, it guesses or asks again. Claude Code's files are raw JSON, one format for each agent, and the chats of other workspaces are out of reach.
+
+**What exists already, and what each one misses.**
+
+| Thing | What it does | What it misses |
+|---|---|---|
+| Conductor's Notes tab | One scratchpad for each workspace, shared with its agents | It ends with the workspace. The owner's Conductor data has 0 notes in it (`research/08-feature-parity-migration.md`, context features) |
+| `.context/` of a workspace (ARCHITECTURE.md 22.3) | Agents are told it is for notes and plans | One workspace only. No page that the owner sees |
+| A general prompt for each project (section 2) | A text added to every chat of the project | Instructions written by the owner only, not notes that agents add to |
+| Habit notes (section 15) | `.context/habit-notes.md`, kept from run to run | Habits only |
+| The owner's notes (section 45) | Each message of the owner, word for word, with what was done about it. A rule for where agents save what they learn | A record of what was said, not a page to write in. No place for the working notes of a chat |
+| The memory (section 32) | Facts about the owner, for all projects, one fact for each file | Facts, not a working page of one project |
+| The card (section 44) | What a workspace is, written by the small model | Nobody writes in it |
+| Every chat in Pitwall's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
+| The command bar (31.2) and find in chat (cmd-F) | Chats by name, words in one chat, for the owner | Not the words inside other chats. Not for agents |
+
+### 52.1 The notepads
+
+| Notepad | What it is for | Where it lives | Who reads it |
+|---|---|---|---|
+| **Project** | What every chat of the project should know: the owner's notes, and facts that agents found and that outlive a chat | `state/projects/<projectID>/notes.md` on the host. In each worktree, `.context/notes/project.md` links to it, so every workspace of the project shares one file | Every new chat of the project, at start: the first 200 lines. The rest when an agent opens the file |
+| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (52.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
+
+**The page has two parts.** "From the owner" on top: only the owner writes there, from the app or the phone. "From agents" below: each line dated, with the workspace that wrote it. The owner can change or delete any line. The start instruction (ARCHITECTURE.md 22.3) tells agents to add under "From agents" and never to change the owner's part. The engine keeps every version of the file, so a bad edit is undone in one click.
+
+**Place C of 45.1.** The project notepad lives inside Pitwall, with the project, whatever section 45 decides for the owner's notes. A notepad changes many times a day, so it must not land in git or end with a workspace.
+
+**How it fits the rule of 45.2.** Two rows change. What only this chat needs goes into the chat notepad when it must outlive a compaction. A working fact of the project that is not a rule (a flaky test, where a key is kept) goes into the project notepad, and moves to `AGENTS.md` when it becomes a rule.
+
+**Plain Markdown files.** Any agent reads and writes them with its own file tools, in Pitwall or not. No new tool for the notes, and no database. They are not in git: a line the team needs goes into `AGENTS.md` by hand.
+
+**Where the owner sees it.** The Notes tab of each project (45.1) gets two views: "Notepad", this section, and "The owner's notes", section 45. In a workspace, the right drawer of design 15 shows the notepad next to the card of section 44, with "Project" and "This chat" at the top. On the phone, a Notes page for each project. "Add to notes" on any message or selection, to the project or to the chat. `>notes` in the command bar (31.2).
+
+```
+┌─ Notes ─────────────────────── [ Project ]  This chat ── FitFight ─┐
+│ From the owner                                          edited 2d  │
+│ · Prices are in euros, never in dollars                            │
+│ · Ask before any payment test: the staging key expires 1 Dec       │
+│ · Never run a migration on prod by hand                            │
+│                                                                    │
+│ From agents                                                        │
+│ 14 Nov  whitehorse  The iOS build needs Xcode 26.1, not 26.0       │
+│ 15 Nov  lisbon      `pnpm test` is flaky on auth.spec: run again   │
+│ 16 Nov  whitehorse  The Apple key is in 1Password, "FitFight web"  │
+│                                                                    │
+│ 41 lines · read by every new chat of FitFight       History   ⋯    │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+**Kept short.** Past 200 lines, the tab shows the count in orange, and Chief proposes a cleanup as a "Needs you" item (section 30): lines that are done, repeated, or belong in the memory of section 32 (a rule for every project) or in `AGENTS.md`.
+
+### 52.2 The search of earlier messages, for agents
+
+Two tools of the engine, through the tool hub (section 1), so Claude Code on every account, Codex and OpenCode all get them:
+
+| Tool | In | Out |
+|---|---|---|
+| `search_messages` | Words, or a regex (the owner's "grep"). A scope: this chat (the default), this workspace, this project. Filters: who wrote it (the owner, the agent, a tool), dates, agent. With no words: the recent chats of the scope, each with its brief (5.2) | At most 20 matches. Each: the chat, the turn, the time, who, and 3 lines around it, with an ID |
+| `read_messages` | An ID, and how many turns around it | The full messages, at most about 4,000 tokens for each call |
+
+What it searches: the common history of section 20, the same for every agent. The owner's messages, the answers, each tool call with its input and its output, and the turns before every compaction. The thinking text only when the agent showed it. Secret values are masked as in section 17.6.
+
+How it shows in the chat, as one tool call (section 25):
+
+```
+● Search earlier messages · "AASA" · this chat · 3 found
+  turn 12 · owner  · 14 Nov 18:02  "the AASA file must sit at /.well-known, no redirect"
+  turn 31 · Bash   · 14 Nov 19:40  curl …/apple-app-site-association → 301
+  turn 33 · agent  · 14 Nov 19:44  "Fixed: a rewrite in vercel.json, no redirect now"
+```
+
+**When agents use it.**
+
+- **After a compaction.** The engine adds one line to the summary: the turns before it can be searched with `search_messages`. For Claude Code, a `SessionStart` hook with the source `compact` can add it. To check in the contract suite, and the same for Codex.
+- **Before asking the owner.** The start instruction says: search first when the owner may already have said it. The same rule as Chief and the memory (32.3).
+- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (52.3).
+
+**For the owner too.** cmd-F in a chat finds words in the turns before a compaction, which Claude Code's own view hides. The command bar (31.2) shows a "Messages" group under the chats, from the same index.
+
+**How it searches.** Words: a full-text index in the engine's SQLite (FTS5, built into SQLite, no new dependency). It is contentless: SQLite keeps only the index, and the text stays in the journal, so the rule of "no second copy of the content" (ARCHITECTURE.md 4.5) holds. A regex: the engine scans the journal of the scope with `grep-searcher` (ARCHITECTURE.md section 9), then decodes the lines that match. That is slower, and fine for one chat or one workspace. No model, so no tokens, except the results the agent reads.
+
+### 52.3 What the best do, and what we take
+
+Checked on 16 Nov, from search results. Read each page again before the build.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor, the app Pitwall replaces | Notes tab since 0.27.0 (18 Dec 2025): a scratchpad for each workspace, shared with the agents through `<notes>`. Since 0.28.1 it is saved in `.context` | Notes as files in `.context` that agents read. The owner never used it (0 notes): one workspace is too small a scope, and the notes end with the workspace. So the project notepad is the new part |
+| Cursor Notepads | Notes inside the app, added to a chat with `@`. Beta, then removed at the end of October 2025. Users asked for them back, and some lost notes in an update | Plain files that the owner owns, never only inside the app's database |
+| Anthropic, "Effective context engineering for AI agents" (Sep 2025) | "Structured note-taking": the agent writes notes outside its context (a `NOTES.md`, a to-do list) and reads them again after a reset | The chat notepad is that file. The engine keeps it through compactions and changes of agent |
+| Claude.ai, search of past chats | Two tools, `conversation_search` (by words) and `recent_chats` (by time), shown as tool calls. It reads the raw chats, not summaries. Chats in a project are searched only inside the project. The owner can turn it off | Two tools, search and read. The real words, with a link to the turn. The scope stops at the project, except for Chief |
+| Cursor `@Past Chats` | Adds a summary of an old chat to a new one. Users report that Cursor 2.0 removed it, and that it often found nothing | Search the words, not summaries. The summary already exists: the brief (5.2) and the card (44) |
+| Claude Code | After a compaction, the message that continues the chat points to the full `.jsonl` file, by user reports. The format is not documented, and the app's view hides the turns before the compaction | One search over the common history of section 20, the same for every agent, that includes the turns before each compaction |
+
+**What nobody does.** One notepad for a whole project that the owner and every agent write in, and one search of the exact words of every chat, for agents of every vendor.
+
+Sources:
+
+- [Conductor 0.27.0: Notes tab](https://www.conductor.build/changelog/0.27.0-notes-tab-gpt-5-2-codex-more-fonts), and [0.28.1: the `.context` directory](https://www.conductor.build/changelog/0.28.1-context-directory-set-working-directories)
+- [Cursor forum: Deprecating Notepads in Cursor](https://forum.cursor.com/t/deprecating-notepads-in-cursor/138305)
+- [Anthropic: Effective context engineering for AI agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)
+- [Claude Help Center: chat search and memory](https://support.claude.com/en/articles/11817273-using-claude-s-chat-search-and-memory-to-build-on-previous-context), and [Simon Willison on its two tools](https://simonwillison.net/2025/Sep/12/claude-memory/)
+- [Cursor docs: @Past Chats](https://docs.cursor.com/context/@-symbols/@-past-chats), and [Cursor forum: What happened to Past Chats?](https://forum.cursor.com/t/what-happened-to-past-chats/143666)
+- [Claude Code issue 27242: no way to read the context before a compaction](https://claudeissues.com/issue/27242-bug-no-working-mechanism-to-review-previous-context-after-compaction-plan-mode-c)
+
+### 52.4 How it would be built
+
+- **Notepads.** The engine makes `state/projects/<projectID>/notes.md` with the project, and the link `.context/notes/project.md` with each workspace (ARCHITECTURE.md 22.3). It keeps a version at each change, and adds the first 200 lines and the path of the chat notepad to the start instruction. The app: the Notes tab and "Add to notes". The phone: the same page.
+- **Search.** One contentless FTS5 table, filled by the decoder as it makes the events of the common history. Two tools in the hub. One line after each compaction.
+- **Order.** The notepads need only the engine and the app, so they can come at any time. The search needs the common history of section 20: Claude chats first, from the journal of part 3, then Codex and OpenCode with their decoders (part 5).
+- **What works today, with no code.** An agent can already `rg` its own files in `~/.claude/projects`. The first test below uses that.
+
+### 52.5 Left out, and why
+
+- **Search by meaning** (embeddings): words and a regex first, as for the memory (32.2). The agent can try other words, and the details it looks for (an error, a path, a name) are exact strings. Add an index by meaning only if words are not enough.
+- **A summary of an old chat as context**, as Cursor's `@Past Chats` did: the brief (5.2) and the card (44) already give it. The tool gives the words.
+- **Notepads in git:** they are private notes. A line the team needs goes into `AGENTS.md` by hand.
+- **A third notepad for each workspace:** the chat notepads of a workspace sit in the same `.context/notes/` folder, and the card (44) is the workspace's page. Open question 2.
+- **A rich editor:** Markdown with a preview, as in Conductor.
+
+### 52.6 First test, before any code
+
+1. **Notepads.** In 2 FitFight workspaces, `.context/notes/project.md` links to one file. The start text of each chat tells the agent to read it and add to it. One week. Pass: the owner finds at least 3 lines that would otherwise have been said again, and no agent changed a line of the owner's part.
+2. **Search.** A skill that runs `rg` on the `.jsonl` files of one project in `~/.claude/projects` and prints the text of the matching messages. In a long chat, after a compaction, ask the agent for an exact detail from before it. Pass: the agent finds it with at most 2 searches and does not ask the owner. Measure the size of an FTS5 index over the 10 GB of `~/.claude/projects` (section 20.1).
+
+### 52.7 Open questions, each with a proposal
+
+1. **"Every single project":** the repository with all its workspaces? Proposed: yes, one notepad for each project, shared by its workspaces.
+2. **"Maybe conversation":** a notepad for each chat, or for each workspace? Proposed: each chat, as the owner said. The chats of one workspace share the folder, so they can read each other's notes.
+3. **Who writes in the notepads?** Proposed: both the owner and the agents, with the owner's part on top, kept by the owner alone.
+4. **How much of the project notepad goes into each new chat?** Proposed: the first 200 lines, a number in CONTRACTS.md when built. The rest when the agent opens the file.
+5. **"Grep previous messages from the previous turns":** the same chat only, or every chat? Proposed: the same chat by default, up to the project on request. Every project only for Chief.
+6. **One section with 45, or two?** Proposed: two. Section 45 is the record of the owner's words and is never rewritten. The notepad is a page that changes every day. One Notes tab shows both.
+7. **Which part of PLAN.md?** Proposed: the notepads with the card (44). The search with section 20, since it reads the common history.
+
+### 52.8 Every point of note 83, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Explore the option | Idea only, no build. 52.6, the first test |
+| A scratchpad or a notepad | 52.1 |
+| About every single project | 52.1, the project notepad. Open question 1 |
+| And maybe conversation | 52.1, the chat notepad. Open question 2 |
+| A tool to grep previous messages | 52.2, `search_messages` with words or a regex |
+| From the previous turns | 52.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
+
+## 53. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
