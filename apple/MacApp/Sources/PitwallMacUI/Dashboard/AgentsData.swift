@@ -30,22 +30,63 @@ struct AgentsButton: Equatable, Sendable, Identifiable {
     let answer: AgentsAnswer
 }
 
-/// The request an agent waits on, as the chat's card shows it.
+/// The request an agent waits on, as the chat's card shows it: whole, never a part of it. The owner allows what he
+/// reads here, so the page draws all the card draws, or nothing that allows.
 struct AgentsRequest: Equatable, Sendable {
     let requestID: String
-    /// "Run a command", "Edit score-fight.ts".
-    let title: String
-    /// The input that runs, on one line for the page: its first line.
-    let box: String
-    let boxIsCommand: Bool
+    /// What the chat's card shows (`ChatBlockViews.shownSummary`): the title, the input that runs, the content or the
+    /// change under it, the detail line, the long runs of spaces, and whether the host cut the input.
+    let summary: ApprovalSummary
+    /// The server of an engine question ("linear"), as the card names it; else nil.
+    let server: String?
+    /// The card's note under "Deny" of part 5; else nil.
+    let denyNote: String?
     /// The card's notes: long runs of spaces, an input the host cut.
     let notes: [String]
-    /// The buttons of the chat's card, in its order; empty when the workspace moves (`movedReason`).
+    /// The buttons of the chat's card, in its order; empty when the workspace moves (`movedReason`), or when the input
+    /// is too long for the page (`readOnly`).
     let buttons: [AgentsButton]
     /// Why there is no button: the workspace moves or moved.
     let why: String?
     /// When the request came, when the app knows it.
     let atMs: UInt64?
+    /// The input is too long for the page to draw whole: the page names the request and sends to its chat, where it is
+    /// read whole and answered. No button here.
+    let readOnly: Bool
+
+    var title: String { summary.title }
+    var box: String { summary.box }
+    var boxIsCommand: Bool { summary.boxIsCommand }
+
+    /// The most text (the input, what is under it, and the detail) the page draws, in characters.
+    // ponytail: a fixed budget: SwiftUI lays out a text whole, so one of the host's 256 KB would stall the page. A
+    // text view that lays out lazily (as the chat's card) would lift it.
+    static let mostShown = 20_000
+
+    /// The request of `row`, `moved` naming why its workspace's requests are not answered.
+    @MainActor
+    init(row: ApprovalRow, moved: String?, atMs: UInt64?) {
+        let summary = ChatBlockViews.shownSummary(row.summary)
+        var notes: [String] = []
+        if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
+        if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
+        let size = summary.box.count + (summary.body?.count ?? 0) + (summary.detail?.count ?? 0)
+        requestID = row.requestID
+        self.summary = summary
+        server = row.engineQuestion.flatMap { $0.server.isEmpty ? nil : $0.server }
+        denyNote = row.denyNote
+        self.notes = notes
+        readOnly = size > Self.mostShown
+        buttons = moved == nil && !readOnly ? Self.buttons(of: row) : []
+        why = moved
+        self.atMs = atMs
+    }
+
+    /// How many lines the input and what is under it hold, as written.
+    var lineCount: Int {
+        let text = summary.box + (summary.body.map { "\n\n" + $0 } ?? "")
+        return text.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+    }
 
     /// The buttons of the chat's card for `row` (ChatBlockViews: "Allow" and "Deny" for a question of the agent,
     /// the choices of part 5, the options of an engine question), with an input the host cut never allowed.
@@ -198,19 +239,14 @@ enum AgentsData {
 
     /// What the app knows of `agent` from its chat's `state` (empty: the app does not hold it). `moved`: why its
     /// workspace's requests are not answered (the chat's `movedReason`), else nil.
+    @MainActor
     static func detail(of agent: DashboardAgent, state: ChatState, moved: String?, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
         guard state.chat.chatID == agent.id else { return AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: []) }
         let rows = ChatRows.make(state, timeZone: timeZone, locale: locale)
         let times = Dictionary(state.entries.map { ($0.id, $0.tsMs) }, uniquingKeysWith: { first, _ in first })
         var request: AgentsRequest?
         if case .approval(let row)? = rows.first(where: { if case .approval = $0 { true } else { false } }) {
-            var notes: [String] = []
-            if row.summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
-            if row.summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
-            let line = row.summary.box.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-            request = AgentsRequest(
-                requestID: row.requestID, title: row.summary.title, box: line, boxIsCommand: row.summary.boxIsCommand, notes: notes,
-                buttons: moved == nil ? AgentsRequest.buttons(of: row) : [], why: moved, atMs: times[row.itemID])
+            request = AgentsRequest(row: row, moved: moved, atMs: times[row.itemID])
         }
         let lines = rows.flatMap { row -> [ToolLine] in
             if case .tools(let tools) = row { return tools.lines }
@@ -323,13 +359,13 @@ final class AgentsLink: ObservableObject {
         guard !sending.contains(key), isArmed(drawn.requestID, of: agent) else { return false }
         let shown = Self.shown(agent)
         guard chat.movedReason(of: shown) == nil else { return false }
-        // The request as it waits now, read as the block reads it: its words and its buttons must be those drawn.
+        // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
+        // input, what is under it, its detail, its notes and its buttons.
         var state = chat.state(in: shown)
         guard let live = state.approvals.first(where: { $0.id == drawn.requestID }) else { return false }
         state.approvals = [live]
         guard let now = AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request,
-            now.title == drawn.title, now.box == drawn.box, now.boxIsCommand == drawn.boxIsCommand, now.notes == drawn.notes,
-            now.buttons == drawn.buttons
+            now == drawn
         else { return false }
         sending.insert(key)
         objectWillChange.send()

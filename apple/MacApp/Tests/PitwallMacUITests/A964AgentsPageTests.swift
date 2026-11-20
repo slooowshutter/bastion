@@ -92,7 +92,7 @@ private final class A964Scene {
     var controller: DockWindowController { scene.controller }
     var model: DashboardModel { dashboard.model }
 
-    init(theme: String = "graphite") throws {
+    init(theme: String = "graphite", lead: ChatState = a964LeadState()) throws {
         scene = try A905Scene(theme: theme)
         let controller = scene.controller
         controller.showDashboardSample("agents")
@@ -113,7 +113,7 @@ private final class A964Scene {
             a964LeadState().chat, a964ReviewerState().chat,
             a964Chat("c-tests", "Test writer", state: .idle, minutesAgo: 6, parent: "c-lead", model: "sonnet"),
         ]
-        let states = ["c-lead": a964LeadState(), "c-review": a964ReviewerState()]
+        let states = ["c-lead": lead, "c-review": a964ReviewerState()]
         let old = chat.sampleState
         chat.sampleState = { states[$0] ?? old($0) }
         chat.hosts = { hosts }
@@ -353,4 +353,136 @@ func a964_picturesOfThePage(_ theme: String) async throws {
     try await scene.shot("agents-\(theme)-900-tall.png", width: 900, height: 2200)
     try await scene.shot("agents-\(theme)-1512.png", width: 1512, height: 945)
     #expect(scene.controller.window?.isVisible == false)
+}
+
+// MARK: - Card A964b: the request whole
+
+/// The lead, asking to run `command` (described by `description` when set), or to write `content` to a file.
+private func a964bLead(command: String? = nil, description: String = "", write content: String? = nil) -> ChatState {
+    var state = a964LeadState()
+    var request = PWApprovalRequested()
+    request.requestID = "r-dev"
+    request.options = [.allowOnce, .deny]
+    if let content {
+        request.toolName = "Write"
+        request.inputJson = String(data: (try? JSONSerialization.data(withJSONObject: ["file_path": "web/big.ts", "content": content])) ?? Data(), encoding: .utf8) ?? ""
+    } else {
+        request.toolName = "Bash"
+        var input: [String: String] = ["command": command ?? ""]
+        if !description.isEmpty { input["description"] = description }
+        request.inputJson = String(data: (try? JSONSerialization.data(withJSONObject: input)) ?? Data(), encoding: .utf8) ?? ""
+    }
+    state.approvals = [ChatApproval(itemID: "i-dev", request: request)]
+    return state
+}
+
+/// The height of the request's block at `width`, once its input is laid out: each line of it takes its own row.
+@MainActor
+private func a964bHeight(of request: AgentsRequest, model: DashboardModel, width: CGFloat = 520) async throws -> CGFloat {
+    let host = NSHostingView(rootView: AgentsRequestBox(model: model, request: request).frame(width: width))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+    var last: CGFloat = -1
+    var height: CGFloat = 0
+    try await waitUntil("the block's height settles", seconds: 5, every: .milliseconds(30)) {
+        host.layoutSubtreeIfNeeded()
+        height = host.fittingSize.height
+        defer { last = height }
+        return height == last && height > 0
+    }
+    return height
+}
+
+/// The request of the lead in `state`.
+@MainActor
+private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
+    let agent = DashboardAgent(
+        id: "c-lead", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Conductor IDE rebuild", model: "Opus 5.5",
+        task: "Rank tied members 1, 1, 3", status: .needsYou)
+    return try #require(AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request)
+}
+
+@MainActor @Test func a964b_aTwoLineCommandShowsBothLines() async throws {
+    let state = a964bLead(command: "npm test\nrm -rf ~", description: "Run the tests, then clean the home folder")
+    let request = try a964bRequest(state)
+    // The whole input, the agent's words under the title: as the chat's card has them.
+    #expect(request.box == "npm test\nrm -rf ~")
+    #expect(request.summary.detail == "Run the tests, then clean the home folder")
+    #expect(AgentsRequestBox.plain(of: request.summary) == "$ npm test\nrm -rf ~")
+    #expect(!request.readOnly)
+    #expect(request.buttons.contains { $0.allows && $0.enabled })
+    // Drawn whole: a third line makes the block one line taller, so no line is cut or put on another's row.
+    let scene = try A964Scene(lead: state)
+    defer { scene.finish() }
+    let two = try await a964bHeight(of: request, model: scene.model)
+    let three = try await a964bHeight(
+        of: try a964bRequest(a964bLead(command: "npm test\nrm -rf ~\necho done", description: "Run the tests, then clean the home folder")),
+        model: scene.model)
+    #expect(three - two > 12 && three - two < 24, "one more row: \(two) then \(three)")
+    // Past about 8 lines the input scrolls in its box, with a note, and is still whole.
+    let long = (1...30).map { "echo \($0)" }.joined(separator: "\n")
+    let scrolled = try a964bRequest(a964bLead(command: long))
+    #expect(scrolled.box == long)
+    #expect(try await a964bHeight(of: scrolled, model: scene.model) < two + AgentsMetrics.boxMost)
+    try await scene.shot("agents-graphite-1512-two-lines.png", width: 1512, height: 945)
+}
+
+@MainActor @Test func a964b_allowSendsNothingWhenWhatWasDrawnChanged() async throws {
+    try await withA35 { bench in
+        let lead = A964Held(a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean"))
+        bench.chat.sampleState = { $0 == "c-lead" ? lead.state : nil }
+        let link = AgentsLink(chat: bench.chat)
+        var now = Date(timeIntervalSince1970: 1_794_493_380)
+        link.clock = { now }
+        let agent = DashboardAgent(
+            id: "c-lead", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Conductor IDE rebuild", model: "Opus 5.5",
+            task: "Rank tied members 1, 1, 3", status: .needsYou)
+        @MainActor func drawn() throws -> AgentsRequest {
+            try #require(link.detail(of: agent, timeZone: .gmt, locale: Locale(identifier: "en_US")).request)
+        }
+        @MainActor func answers() async -> [PWAnswerApproval] {
+            await bench.commands { if case .answerApproval(let answer) = $0 { answer } else { nil } }
+        }
+        let request = try drawn()
+        let allow = try #require(request.buttons.first { $0.title == "Allow" })
+        now += 0.9
+        // Its second line changed after it was drawn: nothing is sent.
+        lead.state = a964bLead(command: "npm test\nrm -rf ~", description: "Test and clean")
+        #expect(!link.answer(allow, request: request, of: agent))
+        // Nor when the agent's words about it changed.
+        lead.state = a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean everything")
+        #expect(!link.answer(allow, request: request, of: agent))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await answers().isEmpty)
+        // As drawn again: sent.
+        lead.state = a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean")
+        #expect(link.answer(allow, request: request, of: agent))
+        try await a35Until("the answer is sent") { await answers().count == 1 }
+
+        // An input too long for the page: not drawn, no button; an "Allow" sends nothing.
+        lead.state = a964bLead(write: String(repeating: "export const a = 1\n", count: 2_000))
+        lead.state.approvals[0].request.requestID = "r-big"
+        let big = try drawn()
+        #expect(big.readOnly)
+        #expect(big.buttons.isEmpty)
+        now += 0.9
+        let offered = AgentsButton(id: "allowOnce", title: "Allow", allows: true, enabled: true, answer: .decision(.allowOnce))
+        #expect(!link.answer(offered, request: big, of: agent))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await answers().count == 1)
+    }
+}
+
+@MainActor @Test func a964b_anInputThePageDoesNotDrawHasAllowOff() async throws {
+    // 2,000 lines to write: past what the page draws whole (`AgentsRequest.mostShown`).
+    let state = a964bLead(write: String(repeating: "export const a = 1\n", count: 2_000))
+    let request = try a964bRequest(state)
+    #expect(request.readOnly)
+    #expect(request.buttons.isEmpty)
+    #expect(!request.buttons.contains { $0.allows && $0.enabled })
+    // The block names the request and sends to its chat: no part of the input is drawn, so it is shorter than the
+    // input's box alone would be.
+    let scene = try A964Scene(lead: state)
+    defer { scene.finish() }
+    #expect(try await a964bHeight(of: request, model: scene.model) < AgentsMetrics.boxMost)
+    try await scene.shot("agents-graphite-1512-too-long.png", width: 1512, height: 945)
 }

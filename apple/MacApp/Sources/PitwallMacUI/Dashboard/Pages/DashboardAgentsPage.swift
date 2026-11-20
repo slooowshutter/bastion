@@ -35,6 +35,8 @@ enum AgentsMetrics {
     static let cardPadding: CGFloat = 12
     static let cardHeight: CGFloat = 112
     static let ring: CGFloat = 1.5
+    /// The request's input scrolls past this height: about 8 lines, as the chat's card (`approvalBoxMaxLines`).
+    static let boxMost: CGFloat = 132
     /// The tool graph: a tool's tile, and the agent's card in the middle.
     static let toolTile: CGFloat = 46
     static let toolWidth: CGFloat = 150

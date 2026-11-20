@@ -225,6 +225,9 @@ struct AgentsMonitor: View {
                     if link.isSending(request.requestID, of: agent) {
                         Text("Sending…").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
                             .accessibilityIdentifier("\(AgentsID.monitor).sending")
+                    } else if request.readOnly {
+                        DashboardSmallButton(title: "Answer it in the chat", look: look, primary: true) { model.openChat(agent) }
+                            .accessibilityIdentifier("\(AgentsID.monitor).answerInChat")
                     } else {
                         let armed = link.isArmed(request.requestID, of: agent)
                         ForEach(request.buttons) { button in
@@ -320,45 +323,147 @@ private struct AgentsStepMark: View {
     }
 }
 
-/// The request: what it asks to run, the input on one line, when it came, and the card's notes.
-private struct AgentsRequestBox: View {
+/// The request, whole, as the chat's card draws it: its title and when it came, the detail line, the input that runs
+/// with the content or the change under it (wrapped, and scrolled past `AgentsMetrics.boxMost`; never cut), the
+/// engine's server, and the card's notes. A short input of one line sits on the title's line, as the web's. An input
+/// too long for the page is not drawn at all: the block sends to its chat.
+struct AgentsRequestBox: View {
     @ObservedObject var model: DashboardModel
     let request: AgentsRequest
+    /// The height of the input's text laid out at the box's width.
+    @State private var textHeight: CGFloat = 0
 
     var body: some View {
         let look = model.look
+        let summary = request.summary
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Image(systemName: request.boxIsCommand ? "terminal" : "questionmark.bubble")
-                    .font(.system(size: 11))
-                    .foregroundStyle(look.muted)
-                    .frame(width: 22, height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(look.wash))
-                Text(request.title).font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong).lineLimit(1).fixedSize()
-                if !request.box.isEmpty {
-                    Text(request.box)
-                        .font(look.mono(12))
-                        .foregroundStyle(look.body)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
-                } else {
-                    Spacer(minLength: 0)
+            if request.readOnly || summary.body != nil || summary.box.isEmpty || summary.box.contains("\n") {
+                head(look, inline: false)
+                if let detail = summary.detail { detailLine(detail, look) }
+                if request.readOnly {
+                    Text("Its input is too long to show here (\(request.lineCount) lines): read it whole in its chat, and answer it there.")
+                        .font(look.ui(12.5))
+                        .foregroundStyle(look.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("\(AgentsID.monitor).readOnly")
+                } else if !summary.box.isEmpty || summary.body != nil {
+                    input(look)
                 }
-                if let at = request.atMs {
-                    Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000))).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
+            } else {
+                // A short input of one line sits on the title's line when it fits there whole; else under it.
+                ViewThatFits(in: .horizontal) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        head(look, inline: true)
+                        if let detail = summary.detail { detailLine(detail, look) }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        head(look, inline: false)
+                        if let detail = summary.detail { detailLine(detail, look) }
+                        input(look)
+                    }
                 }
             }
+            if textHeight > AgentsMetrics.boxMost {
+                Text("\(request.lineCount) lines: scroll to read all").font(look.ui(12)).foregroundStyle(look.muted)
+            }
+            if let server = request.server {
+                Text(verbatim: server).font(look.ui(DashboardMetrics.bodyFont, .semibold)).foregroundStyle(look.strong)
+            }
             ForEach(request.notes, id: \.self) { note in
-                Text(note).font(look.ui(12)).foregroundStyle(look.amber)
+                Text(note).font(look.ui(12)).foregroundStyle(look.amber).fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = request.denyNote {
+                Text(verbatim: note).font(look.ui(12)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(look.well))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+    }
+
+    /// The agent's words about the call, under the title.
+    private func detailLine(_ detail: String, _ look: DashboardLook) -> some View {
+        Text(verbatim: detail)
+            .font(look.ui(12.5))
+            .foregroundStyle(look.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("\(AgentsID.monitor).detail")
+    }
+
+    /// The title's line: the mark, the title, the input when `inline`, and when it came.
+    private func head(_ look: DashboardLook, inline: Bool) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: request.boxIsCommand ? "terminal" : request.summary.body != nil ? "doc.text" : "questionmark.bubble")
+                .font(.system(size: 11))
+                .foregroundStyle(look.muted)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(look.wash))
+            Text(verbatim: request.title)
+                .font(look.ui(DashboardMetrics.bodyFont, .medium))
+                .foregroundStyle(look.strong)
+                .fixedSize(horizontal: inline, vertical: true)
+            if inline {
+                Text(Self.text(of: request.summary, look: look))
+                    .font(look.mono(12))
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
+                    .accessibilityIdentifier("\(AgentsID.monitor).input")
+            } else {
+                Spacer(minLength: 0)
+            }
+            if let at = request.atMs {
+                Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000))).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
+            }
+        }
+    }
+
+    /// The input whole, wrapped, scrolled past `AgentsMetrics.boxMost`.
+    private func input(_ look: DashboardLook) -> some View {
+        ScrollView(.vertical) {
+            Text(Self.text(of: request.summary, look: look))
+                .font(look.mono(12))
+                .lineSpacing(2)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+        }
+        .scrollIndicators(.automatic)
+        .frame(height: min(max(textHeight, 16), AgentsMetrics.boxMost))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: Self.plain(of: request.summary)))
+        .accessibilityIdentifier("\(AgentsID.monitor).input")
+    }
+
+    /// What the box says, as the chat's card writes it: "$ " before a command, then the input, then what is under it
+    /// after an empty line.
+    static func plain(of summary: ApprovalSummary) -> String {
+        (summary.boxIsCommand ? "$ " : "") + summary.box + (summary.body.map { "\n\n" + $0 } ?? "")
+    }
+
+    /// The same in the card's colors: the prompt in the warm color, the input in the body's, what is under it softer.
+    static func text(of summary: ApprovalSummary, look: DashboardLook) -> AttributedString {
+        var result = AttributedString()
+        if summary.boxIsCommand {
+            var prompt = AttributedString("$ ")
+            prompt.foregroundColor = look.amber.opacity(0.75)
+            result += prompt
+        }
+        var box = AttributedString(summary.box)
+        box.foregroundColor = look.body
+        result += box
+        if let body = summary.body {
+            var under = AttributedString("\n\n" + body)
+            under.foregroundColor = look.muted
+            result += under
+        }
+        return result
     }
 }
 
