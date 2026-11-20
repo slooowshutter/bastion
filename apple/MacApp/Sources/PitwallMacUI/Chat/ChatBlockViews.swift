@@ -269,15 +269,24 @@ public enum ChatBlockViews {
     /// - Parameters:
     ///   - width: the width of the content of the column (648 in a wide window).
     ///   - host: the machine of the chat, for an approval card. `nil`: not known.
+    ///   - off: card A945b. Not `nil`: the workspace of the chat moves or
+    ///     moved (CONTRACTS-8.md 7.12). Every button of an approval card is
+    ///     off, with the opacity `approvalOffOpacity` and this reason as its
+    ///     tooltip.
     ///   - onAction: called for each click, with nothing else done.
-    public static func makeView(for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    public static func makeView(
+        for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, off: String? = nil,
+        onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
         switch row {
         case .tools(let tools):
             return makeTools(tools, width: width, expanded: expanded, onAction: onAction)
         case .reasoning(let reasoning):
             return makeReasoning(reasoning, width: width, expanded: expanded, onAction: onAction)
         case .approval(let approval):
-            return makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+            let card = makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+            if let off { turnOffButtons(in: card, reason: off) }
+            return card
         default:
             return BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: 0))
         }
@@ -661,6 +670,21 @@ public enum ChatBlockViews {
     }
 
     // MARK: - Approval
+
+    /// Card A945b. Every button of an approval card (Allow, Deny, a choice
+    /// of part 5, an option of an engine question) off, with the reason.
+    /// Its labels are text fields, not buttons: they stay as they are.
+    private static func turnOffButtons(in view: NSView, reason: String) {
+        for child in view.subviews {
+            if let button = child as? NSButton {
+                button.isEnabled = false
+                button.alphaValue = Theme.Chat.approvalOffOpacity
+                button.toolTip = reason
+            } else {
+                turnOffButtons(in: child, reason: reason)
+            }
+        }
+    }
 
     private static func approvalHeight(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
         _ = expanded

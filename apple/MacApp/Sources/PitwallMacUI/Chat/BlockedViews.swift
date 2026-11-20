@@ -802,3 +802,22 @@ private final class BlockedSheetButton: NSButton {
         onPress?()
     }
 }
+
+// MARK: - Card A945b: what a workspace that moves or moved holds
+
+extension NoticeButtonAction {
+    /// True for a button under a notice that sends to the host for its chat
+    /// or its workspace, which a workspace that moves or moved refuses
+    /// (CONTRACTS-8.md 7.12): it is off there, and sends nothing. "Copy the
+    /// install command", the login terminal of the agent, the agents sheet,
+    /// the editor, the Files drawer and "Keep it" stay on: they send nothing
+    /// for the workspace.
+    var sendsForTheWorkspace: Bool {
+        switch self {
+        case .checkAgain, .logIn, .startNewSession, .chooseModel, .openTerminalThere, .startAnyway, .removeNestedRepo, .retry, .stopThenRetry:
+            true
+        case .copyInstall, .openAgentTerminal, .manageAgents, .openFile, .showFolder, .keepNestedRepo:
+            false
+        }
+    }
+}

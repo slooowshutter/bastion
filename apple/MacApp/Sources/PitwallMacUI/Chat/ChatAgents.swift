@@ -534,6 +534,9 @@ extension ChatController {
 
     /// A button under a notice of a chat on the screen.
     func run(_ action: NoticeButtonAction, rowID: String, in chat: ShownChat) {
+        // Card A945b: a button that sends for a workspace that moves or
+        // moved is off there, and sends nothing (CONTRACTS-8.md 7.12).
+        guard !action.sendsForTheWorkspace || movedReason(of: chat) == nil else { return }
         let record = record(of: chat) ?? state(in: chat).chat
         let agentID = record.agent.isEmpty ? "claude" : record.agent
         let account = record.account
@@ -593,6 +596,8 @@ extension ChatController {
 
     /// `retry_chat` of a chat. A refusal shows above the composer.
     func retry(_ chatID: String, onHost hostID: String) {
+        // Card A945b: not for a chat of a workspace that moves or moved.
+        if let workspaceID = workspaceID(ofChat: chatID, onHost: hostID), movedReason(ofWorkspace: workspaceID, onHost: hostID) != nil { return }
         guard let connection = connection(hostID) else {
             showNotice("no connection to this host")
             return
@@ -607,9 +612,15 @@ extension ChatController {
         }
     }
 
+    /// The workspace of a chat: from its pane, else from the list of its host.
+    private func workspaceID(ofChat chatID: String, onHost hostID: String) -> String? {
+        slots[chatID]?.chat.workspaceID ?? hosts().first { $0.chip.id == hostID }?.work.chats.first { $0.chatID == chatID }?.workspaceID
+    }
+
     /// A command, then `retry_chat` when the host took it. The retry takes
     /// its place in the queue once the command is answered: it needs it.
     private func commandThenRetry(_ chat: ShownChat, _ first: @escaping @Sendable (isolated Connection) async throws -> Void) {
+        guard movedReason(of: chat) == nil else { return }
         guard let connection = connection(chat.hostID) else {
             showNotice("no connection to this host", in: chat)
             return
@@ -723,6 +734,8 @@ extension ChatController {
     /// `restore_checkpoint` with a check. The result `check_needed`, and a
     /// checkpoint that is gone or damaged, show the question.
     func restore(_ chat: ShownChat, n: UInt32, check: PWCheckpointCheck) {
+        // Card A945b: no restore in a workspace that moves or moved (CONTRACTS-8.md 7.12).
+        guard movedReason(of: chat) == nil else { return }
         guard let connection = connection(chat.hostID) else {
             fail("The files were not restored", "no connection to this host", in: chat)
             return

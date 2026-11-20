@@ -290,6 +290,22 @@ public final class ChatListView: NSView {
         }
     }
 
+    /// Card A945b. Not `nil`: the workspace of the chat moves or moved, and
+    /// takes nothing from the app (CONTRACTS-8.md 7.12). The buttons that
+    /// would send to the host are off, with this reason as their tooltip:
+    /// those of the approval cards (`ChatBlockViews.makeView`), those under
+    /// a notice that send (`NoticeButtonAction.sendsForTheWorkspace`), and
+    /// "Restore to here". A new value reloads those rows at the next
+    /// `applyPending`.
+    public var offReason: String? {
+        get { currentOffReason }
+        set {
+            guard newValue != currentOffReason else { return }
+            currentOffReason = newValue
+            offDirty = true
+        }
+    }
+
     /// Card A41. What the buttons under a notice need to know of the chat.
     /// A new value reloads every `.notice` row with an action at the next
     /// `applyPending`.
@@ -396,6 +412,8 @@ public final class ChatListView: NSView {
     private var currentHost: HostChip?
     private var currentExpanded: Set<String> = []
     private var hostDirty = false
+    private var currentOffReason: String?
+    private var offDirty = false
     private var expandDirty: Set<String> = []
     private var currentNoticeContext = NoticeContext()
     private var currentKept: Set<String> = []
@@ -584,6 +602,16 @@ public final class ChatListView: NSView {
             if hostDirty {
                 for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
             }
+            if offDirty {
+                for row in newRows {
+                    switch row {
+                    case .approval: reloadIDs.insert(row.id)
+                    case .notice(let notice) where !notice.action.isEmpty: reloadIDs.insert(row.id)
+                    case .user(let user) where user.restorePoint != nil: reloadIDs.insert(row.id)
+                    default: break
+                    }
+                }
+            }
             for row in newRows {
                 if let oldI = oldIndex[row.id], oldRows[oldI] != row { reloadIDs.insert(row.id) }
                 if case .notice(let notice) = row, !notice.action.isEmpty, noticeDirty || keptDirty.contains(row.id) {
@@ -608,6 +636,7 @@ public final class ChatListView: NSView {
         expandDirty.removeAll()
         lookDirty = false
         hostDirty = false
+        offDirty = false
         noticeDirty = false
         keptDirty.removeAll()
         lastChange = change
@@ -1000,7 +1029,7 @@ public final class ChatListView: NSView {
         case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.makeView(for: row, width: width, expanded: shownExpanded(for: row), host: currentHost) { [weak self] action in
+            return ChatBlockViews.makeView(for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason) { [weak self] action in
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
@@ -1132,6 +1161,10 @@ public final class ChatListView: NSView {
             restore.frame.origin = NSPoint(x: restoreRight - restore.frame.width, y: lineTop + (lineHeight - restore.frame.height) / 2)
             restore.alphaValue = 0
             restore.onClick = { [weak self] in self?.onAction?(.restore(n: restorePoint)) }
+            if let off = currentOffReason {
+                restore.isEnabled = false
+                restore.toolTip = off
+            }
             container.addSubview(restore)
         }
         return container
@@ -1439,6 +1472,11 @@ public final class ChatListView: NSView {
             let button = NoticeButtonControl(id: ChatListID.noticeButton(rowID, index), frame: frame, label: label, fill: first ? Theme.Color.text : Theme.Color.raised)
             let action = buttons[index].action
             button.onClick = { [weak self] in self?.onAction?(.notice(rowID: rowID, action)) }
+            if let off = currentOffReason, action.sendsForTheWorkspace {
+                button.isEnabled = false
+                button.alphaValue = Theme.Chat.approvalOffOpacity
+                button.toolTip = off
+            }
             container.addSubview(button)
         }
         return container

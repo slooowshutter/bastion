@@ -426,6 +426,10 @@ public final class ChatController {
 
         let list = pane.list
         if list.host != host { list.host = host }
+        // Card A945b: in a workspace that moves or moved, the buttons of the
+        // list that would send are off, with the reason.
+        let moved = movedReason(of: shown)
+        if list.offReason != moved { list.offReason = moved }
         let name = selection().map { WorkspaceHeader.title($0.workspace) } ?? ""
         let empty = name.isEmpty ? "Ask for a change." : "New chat in \(name). Ask for a change."
         if list.emptyText != empty { list.emptyText = empty }
@@ -478,7 +482,6 @@ public final class ChatController {
         }
         // Card A935: no chat from the app in a workspace that moves or
         // moved (CONTRACTS-8.md 7.12); the composer says why.
-        let moved = movedReason(of: shown)
         composer.isEnabled = isReady(shown.hostID) && moved == nil
         if let moved { composer.placeholder = moved }
         if pane.composer.model != composer {
@@ -854,6 +857,8 @@ public final class ChatController {
             expanded[shown.chatID] = open
             renderPane(slot)
         case .restore(let n):
+            // Card A945b: no restore in a workspace that moves or moved (CONTRACTS-8.md 7.12).
+            guard movedReason(of: shown) == nil else { return }
             restoring = (shown, n)
             renderSheet()
         case .answer(let requestID, let allow):
@@ -1163,6 +1168,9 @@ public final class ChatController {
     /// the line above the composer says why.
     @discardableResult
     public func sendPrompt(_ text: String, inWorkspace workspaceID: String, onHost hostID: String) async -> Bool {
+        // Card A945b: nothing is sent to a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12); the line above its composer says why.
+        guard movedReason(ofWorkspace: workspaceID, onHost: hostID) == nil else { return false }
         var chatID = shown.flatMap { $0.workspaceID == workspaceID && $0.hostID == hostID ? $0.chatID : nil }
         if chatID == nil {
             chatID = await newChat(inWorkspace: workspaceID, onHost: hostID)

@@ -65,9 +65,13 @@ private func a945Notice(_ pane: ChatPaneView) -> String? {
         // The reason above the composer, with the draft in the box; the draft stays.
         #expect(a945Notice(pane) == "Moved to Studio")
         #expect(pane.composerText?.string == "half a thought" && pane.composerText?.isEditable == false)
-        // A click on the card's Allow or Deny sends nothing.
-        #expect(press(window.root, ChatBlockID.allow("req-1")))
-        #expect(press(window.root, ChatBlockID.deny("req-1")))
+        // The card's Allow and Deny are off, with the reason (card A945b): a click sends nothing.
+        for id in [ChatBlockID.allow("req-1"), ChatBlockID.deny("req-1")] {
+            #expect(!press(window.root, id))
+            #expect((find(window.root, id) as? NSControl)?.toolTip == "Moved to Studio")
+        }
+        // Sent anyway, as a click did before card A945b, the answer is not sent.
+        chat.send(ChatListAction.answer(requestID: "req-1", allow: true))
         // "+" makes no chat, and the arrow's menu offers none: each agent is off, with the reason.
         #expect(await chat.newChat(inWorkspace: Fixture.chatWorkspaceID, onHost: Fixture.workHostID) == nil)
         chat.send(ChatTabsAction.agentMenu)
