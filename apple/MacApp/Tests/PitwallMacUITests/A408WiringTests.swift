@@ -11,6 +11,11 @@ import Testing
 
 private let fast = ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0])
 
+/// Card A971c. The login's wait in this test, its own: the page must open within it from the catcher's bind, and
+/// under the whole suite this test's turns of the main actor came minutes late (522 s in all in train 6). Alone the
+/// login takes a fraction of a second; the wait only bounds a failure.
+private let a408LoginWait: TimeInterval = 900
+
 /// A host in memory for one connection. It answers `begin_mcp_login` with
 /// a login page whose `redirect_uri` holds the port of the catcher, and
 /// `finish_mcp_login` with the server ready. It keeps every command.
@@ -20,8 +25,13 @@ private actor LoginHost {
     private var open = true
     private(set) var commands: [PWCommand] = []
     private let page: String
+    /// Card A971c. How late the answer to `begin_mcp_login` comes: a host that was offline.
+    private let beginDelay: Duration
 
-    init(page: String) { self.page = page }
+    init(page: String, beginDelay: Duration = .zero) {
+        self.page = page
+        self.beginDelay = beginDelay
+    }
 
     func next() async -> Data? {
         if !queue.isEmpty { return queue.removeFirst() }
@@ -62,6 +72,14 @@ private actor LoginHost {
                 let redirect = "http://127.0.0.1:\(begin.redirectPort)/callback".addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
                 login.authorizeURL = "\(page)?response_type=code&state=st-1&redirect_uri=\(redirect)"
                 reply.commandResult.mcpLogin = login
+                if beginDelay > .zero, let frame = try? FrameCodec.encode(reply) {
+                    let delay = beginDelay
+                    Task {
+                        try? await Task.sleep(for: delay)
+                        self.push(frame)
+                    }
+                    return
+                }
             case .finishMcpLogin(let finish)?:
                 var server = PWMcpServer()
                 server.serverID = finish.serverID
@@ -126,11 +144,9 @@ private func followRedirect(of page: URL, code: String, state: String) {
     await connection.start()
     let opened = Opened()
     // The lead (18 Nov, and 20 Nov: 30 ran out in train 2): 5 seconds ran out now and then under the whole
-    // suite, which runs to its end since A920; the browser's redirect is
-    // local and quick alone. Card A971b: the catcher's wait counts from the page's opening, but the page must
-    // open within the wait from the bind, and under the whole suite this test's turns of the main actor came
-    // minutes late (522 s in train 6): the app's own wait, 600 s.
-    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: Limits.oauthLoginWait) { url in
+    // suite, which runs to its end since A920; the browser's redirect is local and quick alone. Card A971c: the
+    // test's own wait (`a408LoginWait`).
+    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: a408LoginWait) { url in
         opened.urls.append(url)
         followRedirect(of: url, code: "code-1", state: "st-1")
     }
@@ -162,6 +178,23 @@ private func followRedirect(of page: URL, code: String, state: String) {
     #expect(never.urls.isEmpty)
     #expect(!(await bad.commands.contains { if case .finishMcpLogin? = $0.body { true } else { false } }))
     await second.stop()
+}
+
+/// Card A971c. A host that answers `begin_mcp_login` after the catcher's wait (it was offline): the catcher has
+/// closed, so the login page is not opened, nothing is finished, and the sheet says why.
+@MainActor @Test func a408_aHostThatAnswersAfterTheCatcherClosedOpensNoPage() async throws {
+    let serverURL = try #require(URL(string: "https://mcp.notion.com/mcp"))
+    let host = LoginHost(page: "https://mcp.notion.com/authorize", beginDelay: .seconds(1))
+    let connection = Connection(dialer: LoginDialer(host: host), credentials: Credentials(deviceID: "d", token: "t", build: "b"), timing: fast)
+    await connection.start()
+    let opened = Opened()
+    await #expect(throws: McpLoginFlow.LateHost.self) {
+        _ = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: 0.3) { opened.urls.append($0) }
+    }
+    #expect(opened.urls.isEmpty)
+    #expect(!(await host.commands.contains { if case .finishMcpLogin? = $0.body { true } else { false } }))
+    #expect(AppModel.text(of: McpLoginFlow.LateHost()) == "The host answered too late to log in. Try again.")
+    await connection.stop()
 }
 
 @MainActor @Test func a408_deviceSwitchesInHostMenu() throws {

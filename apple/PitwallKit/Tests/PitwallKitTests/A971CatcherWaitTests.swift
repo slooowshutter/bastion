@@ -13,6 +13,8 @@ import Testing
 // Card A971b: the port is still never open more than twice the wait: a
 // catcher that no `redirect` waits on by then closes, and a process of the
 // Mac that connects holds a place for a few seconds at most, among a few.
+// Card A971c: one listener per catcher, none left when it is dropped, and a
+// browser always gets a place (`Limits.oauthCatcherConnectionsMax`).
 
 /// What a browser does with the redirect: a GET of `/callback` on the catcher. Nil: no answer (the port is closed).
 private func follow(_ port: UInt16, code: String, state: String) async -> Int? {
@@ -21,19 +23,23 @@ private func follow(_ port: UInt16, code: String, state: String) async -> Int? {
     return (answer?.1 as? HTTPURLResponse)?.statusCode
 }
 
-/// A connection to the catcher that sends nothing: whether the catcher closed it within `seconds`.
-private final class A971Silent: @unchecked Sendable {
-    let queue = DispatchQueue(label: "a971.silent")
+/// A connection to the catcher: what it sends, what it got back, and whether the catcher closed it.
+private final class A971Client: @unchecked Sendable {
+    let queue = DispatchQueue(label: "a971.client")
     let connection: NWConnection
+    // Each read and written on `queue`, as every callback of the connection.
     private var closed = false
+    private var reply = Data()
 
-    init?(_ port: UInt16) {
+    /// Opens it; `request`, when given, is sent once it is ready.
+    init?(_ port: UInt16, request: String? = nil) {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
         connection = NWConnection(host: "127.0.0.1", port: nwPort, using: .tcp)
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .ready: self?.read()
-            // On `queue`, as every callback of the connection.
+            case .ready:
+                if let request { self?.send(request) }
+                self?.read()
             case .failed, .waiting, .cancelled: self?.closed = true
             default: break
             }
@@ -41,8 +47,13 @@ private final class A971Silent: @unchecked Sendable {
         connection.start(queue: queue)
     }
 
+    func send(_ text: String) {
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
+    }
+
     private func read() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, complete, error in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, complete, error in
+            if let data { self?.reply.append(data) }
             if complete || error != nil {
                 self?.closed = true
             } else {
@@ -51,17 +62,37 @@ private final class A971Silent: @unchecked Sendable {
         }
     }
 
+    var isClosedNow: Bool { queue.sync { closed } }
+
+    /// The status of the catcher's answer; nil while it gave none.
+    var status: Int? {
+        let text = queue.sync { String(decoding: reply, as: UTF8.self) }
+        guard let line = text.split(separator: "\r\n").first else { return nil }
+        let parts = line.split(separator: " ")
+        return parts.count >= 2 ? Int(parts[1]) : nil
+    }
+
     /// True as soon as the other side closed it, false when `seconds` pass first.
     func isClosed(within seconds: Double) async -> Bool {
         let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
-            if queue.sync(execute: { closed }) { return true }
+            if isClosedNow { return true }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        return queue.sync { closed }
+        return isClosedNow
     }
 
     func cancel() { connection.cancel() }
+}
+
+/// Polls `condition` until it holds or `seconds` pass.
+private func a971Until(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + .seconds(seconds)
+    while ContinuousClock.now < end {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return condition()
 }
 
 @Test func a971_aLateTurnBeforeThePageOpensDoesNotUseUpTheWait() async throws {
@@ -99,11 +130,11 @@ private final class A971Silent: @unchecked Sendable {
     // the catcher: the port closes by itself.
     let catcher = OAuthCatcher(wait: 0.3)
     let port = try await catcher.start()
-    let early = try #require(A971Silent(port))
+    let early = try #require(A971Client(port))
     #expect(await early.isClosed(within: 0.1) == false, "open while the wait runs")
     #expect(await early.isClosed(within: 3), "its connection closed with the catcher")
     #expect(await follow(port, code: "x", state: "s") == nil, "closed after the wait")
-    let late = try #require(A971Silent(port))
+    let late = try #require(A971Client(port))
     #expect(await late.isClosed(within: 2), "a new connection is refused")
     early.cancel()
     late.cancel()
@@ -112,7 +143,7 @@ private final class A971Silent: @unchecked Sendable {
 }
 
 @Test func a971b_aListenerThatIsNeverReadyEndsAfterTheWaitFromStart() async throws {
-    let catcher = OAuthCatcher(wait: 0.3, idle: 5) { _, _ in }
+    let catcher = OAuthCatcher(wait: 0.3, idle: Limits.oauthCatcherIdle) { _, _ in }
     let started = ContinuousClock.now
     await #expect(throws: OAuthCatcherError.expired) { _ = try await catcher.start() }
     let waited = ContinuousClock.now - started
@@ -120,34 +151,97 @@ private final class A971Silent: @unchecked Sendable {
     catcher.stop()
 }
 
-@Test func a971b_aSilentConnectionIsClosedAndOnlyAFewAreHeld() async throws {
+@Test func a971b_aSilentConnectionIsClosedAfterTheIdleTimeFromItsOpening() async throws {
     // A connection that sends nothing is closed after the idle time.
-    let quick = OAuthCatcher(wait: 30, idle: 0.3) { $0.start(queue: $1) }
-    let quickPort = try await quick.start()
-    let silent = try #require(A971Silent(quickPort))
+    let catcher = OAuthCatcher(wait: 30, idle: 0.3) { $0.start(queue: $1) }
+    let port = try await catcher.start()
+    let silent = try #require(A971Client(port))
     #expect(await silent.isClosed(within: 3), "closed for its silence")
     silent.cancel()
-    quick.stop()
 
-    // At most a few at once: the next one is closed at once; the ones held stay while they may.
+    // Card A971c. Counted from its opening, not from its last byte: one that drips a byte at a time, never ending
+    // its head, is closed all the same.
+    let opened = ContinuousClock.now
+    let drip = try #require(A971Client(port, request: "G"))
+    let dripping = Task {
+        for byte in "ET /callback?code=c&state=s HTTP/1.1".map(String.init) where !drip.isClosedNow {
+            try? await Task.sleep(for: .milliseconds(50))
+            drip.send(byte)
+        }
+    }
+    #expect(await drip.isClosed(within: 3), "closed while it drips")
+    #expect(ContinuousClock.now - opened < .seconds(1.5))
+    #expect(drip.status == nil, "with no answer")
+    dripping.cancel()
+    drip.cancel()
+    catcher.stop()
+}
+
+@Test func a971c_whenEveryPlaceIsHeldTheOldestSilentOneMakesRoom() async throws {
+    let max = Limits.oauthCatcherConnectionsMax
     let catcher = OAuthCatcher(wait: 30, idle: 30) { $0.start(queue: $1) }
     let port = try await catcher.start()
-    var held: [A971Silent] = []
-    for _ in 0..<8 { held.append(try #require(A971Silent(port))) }
-    try await Task.sleep(for: .milliseconds(300))
-    let extra = try #require(A971Silent(port))
-    #expect(await extra.isClosed(within: 3), "the ninth is closed")
-    for connection in held { #expect(await connection.isClosed(within: 0.05) == false) }
-    // The browser's redirect still gets through once a place is free.
-    held.removeFirst().cancel()
+    // One more silent connection than the places: exactly one of them is closed.
+    var silent: [A971Client] = []
+    for _ in 0...max { silent.append(try #require(A971Client(port))) }
+    #expect(await a971Until(3) { silent.filter(\.isClosedNow).count >= 1 })
+    #expect(silent.filter(\.isClosedNow).count == 1, "exactly one of \(max + 1) closed")
+    // The browser's redirect gets in though every place is held: the oldest silent one makes room again.
     let waiting = Task { try await catcher.redirect(forState: "st") }
-    var answered: Int?
-    for _ in 0..<50 where answered != 200 {
-        answered = await follow(port, code: "c", state: "st")
-        if answered != 200 { try await Task.sleep(for: .milliseconds(50)) }
-    }
-    #expect(answered == 200)
+    #expect(await follow(port, code: "c", state: "st") == 200)
     #expect(try await waiting.value.code == "c")
-    for connection in held + [extra] { connection.cancel() }
+    #expect(await a971Until(3) { silent.filter(\.isClosedNow).count >= 2 }, "a second silent one made room")
+    for connection in silent { connection.cancel() }
     catcher.stop()
+}
+
+@Test func a971c_atMostAFewEarlyCallbacksWaitForTheState() async throws {
+    let max = Limits.oauthCatcherConnectionsMax
+    let catcher = OAuthCatcher(wait: 30, idle: 30) { $0.start(queue: $1) }
+    let port = try await catcher.start()
+    // Before the flow knows its state, one more whole callback than the places: they wait with no answer, all but
+    // one, which is closed with none.
+    var early: [A971Client] = []
+    for _ in 0...max {
+        early.append(try #require(A971Client(port, request: "GET /callback?code=x&state=other HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")))
+    }
+    #expect(await a971Until(3) { early.filter(\.isClosedNow).count >= 1 })
+    #expect(early.filter(\.isClosedNow).count == 1 && early.allSatisfy { $0.status == nil })
+    // The state is known: each one that waited is answered (another state: 400); the one closed got nothing.
+    let waiting = Task { try await catcher.redirect(forState: "st") }
+    #expect(await a971Until(3) { early.filter { $0.status == 400 }.count == max })
+    #expect(early.filter { $0.status == nil }.count == 1)
+    #expect(await follow(port, code: "c", state: "st") == 200)
+    #expect(try await waiting.value.code == "c")
+    for connection in early { connection.cancel() }
+    catcher.stop()
+}
+
+@Test func a971c_oneListenerPerCatcherAndNoneLeftWhenItIsDropped() async throws {
+    // Stopped, then started: no port is opened.
+    let stopped = OAuthCatcher(wait: 30)
+    stopped.stop()
+    await #expect(throws: OAuthCatcherError.stopped) { _ = try await stopped.start() }
+    #expect(!stopped.isOpen)
+
+    // Started twice: the second is refused, the first still works.
+    let twice = OAuthCatcher(wait: 30)
+    let port = try await twice.start()
+    #expect(twice.isOpen)
+    await #expect(throws: OAuthCatcherError.stopped) { _ = try await twice.start() }
+    let waiting = Task { try await twice.redirect(forState: "st") }
+    #expect(await follow(port, code: "c", state: "st") == 200)
+    #expect(try await waiting.value.code == "c")
+    #expect(!twice.isOpen, "closed once its redirect came")
+    twice.stop()
+
+    // Dropped with no stop: its port closes at once, not after its wait.
+    var dropped: OAuthCatcher? = OAuthCatcher(wait: 30)
+    let droppedPort = try await #require(dropped).start()
+    let held = try #require(A971Client(droppedPort))
+    #expect(await held.isClosed(within: 0.2) == false, "open while it is kept")
+    dropped = nil
+    #expect(await held.isClosed(within: 3), "closed when it is dropped")
+    #expect(await follow(droppedPort, code: "c", state: "st") == nil)
+    held.cancel()
 }

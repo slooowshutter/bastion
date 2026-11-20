@@ -168,6 +168,12 @@ public enum Limits {
     public static let oauthLoginWait: TimeInterval = 600
     /// One request to the catcher, in bytes (`OAUTH_CATCHER_REQUEST_MAX_BYTES`).
     public static let oauthCatcherRequestMaxBytes = 16_384
+    /// Card A971c. How long a connection to the catcher may take to send its request head, from its opening, in
+    /// seconds (`OAUTH_CATCHER_IDLE`): a browser sends it at once.
+    public static let oauthCatcherIdle: TimeInterval = 5
+    /// Card A971c. The connections the catcher holds at once, and the callbacks that wait for the flow's state
+    /// (`OAUTH_CATCHER_CONNECTIONS_MAX`): a browser opens one or two; any process of the Mac may connect.
+    public static let oauthCatcherConnectionsMax = 8
     /// A description in the tools panel, in bytes (`TOOL_DESCRIPTION_SHOW_BYTES`).
     public static let toolDescriptionShowBytes = 512
     /// Sub-agents of one organization and family (`SUBAGENTS_MAX`).

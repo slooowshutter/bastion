@@ -1792,6 +1792,9 @@ public enum McpLoginFlow {
             throw RefusedPage()
         }
         let state = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+        // Card A971c. The host may answer `begin_mcp_login` after the catcher's wait (it was offline): then the
+        // catcher is closed, and a page opened now would send the owner's login to a port that no longer listens.
+        guard catcher.isOpen else { throw LateHost() }
         open(page)
         let redirect = try await catcher.redirect(forState: state)
         return try await connection.finishMcpLogin(
@@ -1822,6 +1825,11 @@ public enum McpLoginFlow {
         case UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"): true
         default: false
         }
+    }
+
+    /// Card A971c. The host answered `begin_mcp_login` after the catcher had closed: no page is opened.
+    public struct LateHost: Error, CustomStringConvertible {
+        public var description: String { "The host answered too late to log in. Try again." }
     }
 
     /// The host gave a login page that the app does not open (8.5 rule 2).
