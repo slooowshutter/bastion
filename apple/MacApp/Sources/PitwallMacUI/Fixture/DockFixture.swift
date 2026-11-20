@@ -8,7 +8,8 @@ import PitwallKit
 // Card A908: Changes, Files and Checks are the real review, and a file it
 // opens is a tab with the chats. Card A910: Workspaces is the real list of
 // workspaces, and the terminals are real terminals. Card A923: Search
-// searches the sample's files (`ReviewSample.searchFiles`).
+// searches the sample's files (`ReviewSample.searchFiles`). Card A932: the
+// status bar shows the items of "Calm" with the web's sample values.
 
 extension Fixture {
     /// The two terminals of the sample of design 15:
@@ -96,7 +97,32 @@ extension Fixture {
         search.sample = { [weak review] in review?.sample?.searchFiles }
         search.openLine = { [weak review] path, line in review?.openFile(path, line: line) }
         search.follow()
+        window.statusBar = StatusBarSample(items: statusBarItems { [weak reviewHost] kind in reviewHost?.show(kind) })
         return window
+    }
+
+    /// Card A932. The items of "Calm" with the web's sample values
+    /// (testing-ui/app/variants/statusbar/items.tsx, on the workspace
+    /// "Standings tie-break"), and no update. The branch and the checks
+    /// bring the tab of Changes and of Checks forward with `show`, as the
+    /// web's do; the menus of the other items come with the app's model.
+    @MainActor
+    static func statusBarItems(show: @escaping @MainActor (DrawerKind) -> Void) -> [StatusBarItem] {
+        [
+            StatusBarItem(.host, text: "Home Mac", tooltip: "Runs on Home Mac, over Tailscale, 18 ms", tone: .ok),
+            StatusBarItem(
+                .branch, text: "bern/standings-tie-break", tooltip: "On bern/standings-tie-break, 2 commits not pushed yet",
+                click: { _ in show(.changes) }),
+            StatusBarItem(
+                .checks, text: "3 of 4", tooltip: "Checks: 3 of 4 passed, iOS simulator build running", tone: .busy,
+                click: { _ in show(.checks) }),
+            StatusBarItem(.servers, text: "2 running", tooltip: "2 servers and browsers run in this workspace", tone: .ok),
+            StatusBarItem(.needsYou, text: "1 needs you", tooltip: "Waiting for you: Standings tie-break", tone: .warn),
+            StatusBarItem(.cursor, text: "Ln 15, Col 22", tooltip: "Line 15, column 22 of score-fight.ts"),
+            StatusBarItem(.model, text: "Opus 5.5", tooltip: "Opus 5.5 with extra high effort, for the chat in front"),
+            StatusBarItem(.usage, text: "21%", tooltip: "Claude account b: 21% of the 5-hour window, 38% of the week. Resets at 4:10 AM"),
+            StatusBarItem(.notifications, text: "3", tooltip: "3 notifications", tone: .accent),
+        ]
     }
 
     /// The controller of the sample chats, joined as design 15's window joined it,

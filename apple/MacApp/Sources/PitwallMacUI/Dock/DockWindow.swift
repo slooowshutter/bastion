@@ -6,7 +6,8 @@ private let dockLogger = Logger(subsystem: "pitwall", category: "dock")
 
 /// The content of the dock's window: a title bar as the web's header (the
 /// workspace's name, the branch with its glyph, and at its right the state
-/// of the workspace from the review), and the dock under it.
+/// of the workspace from the review), and the dock under it. Card A932:
+/// under the dock, the status bar while a source feeds it.
 @MainActor
 final class DockRootView: NSView {
     let dock: DockView
@@ -25,6 +26,8 @@ final class DockRootView: NSView {
     let hostChip: DockHostChipView
     /// Card A908. The review's state of the workspace, and its width.
     private(set) var headerRight: NSView?
+    /// Card A932. The status bar under the dock, while a source feeds it.
+    private(set) var statusBar: StatusBarView?
     private var headerRightWidth: CGFloat = 0
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
@@ -105,6 +108,17 @@ final class DockRootView: NSView {
         needsLayout = true
     }
 
+    /// Card A932. Shows the bar of `source` along the bottom, under the
+    /// dock. `nil` removes it: the dock goes down to the bottom again.
+    func setStatusBar(_ source: (any StatusBarSource)?) {
+        guard statusBar?.source !== source else { return }
+        statusBar?.removeFromSuperview()
+        statusBar = source.map(StatusBarView.init(source:))
+        // Under the sheets and the command bar, which go on top of every view.
+        if let statusBar { addSubview(statusBar, positioned: .above, relativeTo: dock) }
+        needsLayout = true
+    }
+
     /// Card A922. True while a sheet covers the window (a sheet is put over
     /// the whole content): the command bar does not open over it.
     var hasSheet: Bool {
@@ -118,7 +132,9 @@ final class DockRootView: NSView {
 
     override func layout() {
         super.layout()
-        dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar))
+        let bar = statusBar == nil ? 0 : StatusBarLook.height
+        dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar - bar))
+        statusBar?.frame = CGRect(x: 0, y: dock.frame.maxY, width: bounds.width, height: bar)
         // Card A922. The command bar and its confirmation place themselves over everything.
         for case let overlay as any DockRootOverlay in subviews { overlay.place(in: bounds) }
         var right = bounds.width - DockMetrics.titleTrail
@@ -147,6 +163,7 @@ final class DockRootView: NSView {
         if let headerRight {
             for bar in bars(in: headerRight) { bar.applyColors() }
         }
+        statusBar?.applyColors()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -353,6 +370,12 @@ public final class DockWindowController: NSWindowController {
     /// Card A923. The tab Search of this window. The window keeps it, and
     /// gives it the colors of each new theme.
     public internal(set) var search: SearchController?
+    /// Card A932. What the status bar along the bottom shows. `nil` (the
+    /// app until its model feeds one): no bar, and the dock to the bottom.
+    var statusBar: (any StatusBarSource)? {
+        get { root.statusBar?.source }
+        set { root.setStatusBar(newValue) }
+    }
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
