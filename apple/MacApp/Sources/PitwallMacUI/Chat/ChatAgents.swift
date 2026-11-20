@@ -151,7 +151,19 @@ extension ChatController {
     }
 
     private func menuLines(onHost hostID: String) -> [AgentMenuLine] {
-        AgentChoices.lines(agents: agents(onHost: hostID), statuses: part5.statuses[hostID] ?? [:], hostName: hostName(hostID))
+        let lines = AgentChoices.lines(agents: agents(onHost: hostID), statuses: part5.statuses[hostID] ?? [:], hostName: hostName(hostID))
+        // Card A945: in a workspace that moves or moved, "+" makes no chat
+        // (CONTRACTS-8.md 7.12): each agent is off, with the reason.
+        guard let selection = selection(), selection.hostID == hostID,
+            let moved = movedReason(ofWorkspace: selection.workspace.workspaceID, onHost: hostID)
+        else { return lines }
+        return lines.map { line in
+            var off = line
+            off.isBlocked = true
+            off.note = moved
+            off.buttons = []
+            return off
+        }
     }
 
     func send(_ action: AgentMenuAction, hostID: String, workspaceID: String) {

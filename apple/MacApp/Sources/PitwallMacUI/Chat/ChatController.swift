@@ -486,18 +486,30 @@ public final class ChatController {
             pane.routeDropsToThePane()
             pane.needsLayout = true
         }
-        pane.notice = slot.lastError
+        // Card A945: the reason stays above the composer while the
+        // workspace moves or moved, a draft in the box or not.
+        pane.notice = moved ?? slot.lastError
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
     }
 
     /// Card A935. Why a chat takes nothing from the app: its workspace
     /// moves or moved (`WorkspaceMoveRows.isReadOnly`). "Moving to <name>"
     /// or "Moved to <name>", the name found as `WorkspaceMoveRows.detail`
-    /// finds it, else "another host". `nil`: the workspace is in neither state.
+    /// finds it, else "another host". Card A945: on the target of a move
+    /// (step `MOVE_IN`), "Moving here from <name>", the source found by
+    /// `came_from_host_id` as the move sheet finds it, else "Moving here".
+    /// `nil`: the workspace is in neither state.
     func movedReason(of chat: ShownChat) -> String? {
-        let work = hosts().first { $0.chip.id == chat.hostID }?.work
-        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == chat.workspaceID }), WorkspaceMoveRows.isReadOnly(workspace)
+        movedReason(ofWorkspace: chat.workspaceID, onHost: chat.hostID)
+    }
+
+    func movedReason(ofWorkspace workspaceID: String, onHost hostID: String) -> String? {
+        let work = hosts().first { $0.chip.id == hostID }?.work
+        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == workspaceID }), WorkspaceMoveRows.isReadOnly(workspace)
         else { return nil }
+        if workspace.state == .moving, workspace.step == .moveIn {
+            return nameOfHostID(workspace.cameFromHostID).map { "Moving here from \($0)" } ?? "Moving here"
+        }
         let name = nameOfHostID(workspace.movedToHostID) ?? "another host"
         return workspace.state == .moving ? "Moving to \(name)" : "Moved to \(name)"
     }
@@ -584,6 +596,7 @@ public final class ChatController {
         let all = names.contains(record.account) ? names : [record.account] + names
         model.otherAccounts = ChatAccounts.others(all, current: limited)
         model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
+        model.continueOffReason = movedReason(of: chat) ?? ""
         return model
     }
 
@@ -769,6 +782,13 @@ public final class ChatController {
     /// that the workspace used last (CONTRACTS-5.md 18.1).
     @discardableResult
     public func newChat(inWorkspace workspaceID: String, onHost hostID: String, agent: String? = nil) async -> String? {
+        // Card A945: no chat is made in a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12). Its "+" offers none; this only logs, so no
+        // stale line is left above a composer for when it is ready again.
+        if let moved = movedReason(ofWorkspace: workspaceID, onHost: hostID) {
+            notice("No chat was made: \(moved)")
+            return nil
+        }
         guard let connection = connection(hostID) else {
             fail("No chat was made", "no connection to this host")
             return nil
@@ -837,12 +857,17 @@ public final class ChatController {
             restoring = (shown, n)
             renderSheet()
         case .answer(let requestID, let allow):
+            guard movedReason(of: shown) == nil else { return }
             answer(requestID, decision: allow ? .allowOnce : .deny, in: shown)
         case .choose(let requestID, let answer):
+            guard movedReason(of: shown) == nil else { return }
             self.answer(requestID, with: answer, in: shown)
         case .notice(let rowID, let action):
             run(action, rowID: rowID, in: shown)
         case .decide(let requestID, let option):
+            // Card A945: an approval of a workspace that moves or moved is
+            // not answered (CONTRACTS-8.md 7.12); the reason is above the composer.
+            guard movedReason(of: shown) == nil else { return }
             answer(requestID, decision: option, in: shown)
         case .openChat(let chatID):
             open(chatID, from: shown)
@@ -1102,7 +1127,7 @@ public final class ChatController {
             limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state(in: shown).chat.resetsAtMs)
             renderPane(slot)
         case .continueOn(let account):
-            guard !limitBusy.contains(shown.chatID) else { return }
+            guard !limitBusy.contains(shown.chatID), movedReason(of: shown) == nil else { return }
             guard let connection = connection(shown.hostID) else {
                 fail("The chat did not change its account", "no connection to this host", in: shown)
                 return

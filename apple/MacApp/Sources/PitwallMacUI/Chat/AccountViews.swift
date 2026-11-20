@@ -262,6 +262,10 @@ public struct LimitWaitModel: Equatable, Sendable {
     /// False: no button is enabled (the host is not connected, or a
     /// choice is on its way).
     public var isEnabled = true
+    /// Card A945. Not empty: the workspace moves or moved (CONTRACTS-8.md
+    /// 7.12), and each "Continue on" is off with this reason as its
+    /// tooltip. "Wait" stays as `isEnabled` says: it only hides the line.
+    public var continueOffReason = ""
 
     public init() {}
 }
@@ -406,28 +410,32 @@ public final class LimitWaitView: NSView {
         var entries = storedModel.otherAccounts.map { (LimitWaitID.continueOn($0), "Continue on account \($0)") }
         entries.append((LimitWaitID.wait, "Wait"))
         for (index, entry) in entries.enumerated() {
-            let button = makeButton(id: entry.0, title: entry.1, main: index == 0 && !storedModel.otherAccounts.isEmpty)
+            let isContinue = entry.0 != LimitWaitID.wait
+            let off = isContinue && !storedModel.continueOffReason.isEmpty
+            let button = makeButton(
+                id: entry.0, title: entry.1, main: index == 0 && !storedModel.otherAccounts.isEmpty, enabled: storedModel.isEnabled && !off)
+            if off { button.toolTip = storedModel.continueOffReason }
             addSubview(button)
             buttons.append(button)
         }
     }
 
-    private func makeButton(id: String, title: String, main: Bool) -> NSButton {
+    private func makeButton(id: String, title: String, main: Bool, enabled: Bool) -> NSButton {
         let button = NSButton(frame: .zero)
         button.isBordered = false
         button.setButtonType(.momentaryChange)
         button.wantsLayer = true
         button.focusRingType = .none
         button.identifier = NSUserInterfaceItemIdentifier(id)
-        button.isEnabled = storedModel.isEnabled
+        button.isEnabled = enabled
         let background: NSColor
         let color: NSColor
-        if main, storedModel.isEnabled {
+        if main, enabled {
             background = Theme.Color.text
             color = Theme.Color.bg
         } else {
             background = Theme.Color.raised
-            color = storedModel.isEnabled ? Theme.Color.text : Theme.Color.mute
+            color = enabled ? Theme.Color.text : Theme.Color.mute
         }
         button.layer?.cornerRadius = Theme.Sheet.buttonRadius
         button.layer?.backgroundColor = background.cgColor
