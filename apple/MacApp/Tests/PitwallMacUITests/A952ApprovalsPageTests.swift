@@ -30,6 +30,17 @@ private actor A952Host {
     private let hostID: String
     private let pending: [PWDeviceRunRequest]
     private(set) var commands: [PWCommand] = []
+    /// The `device` stream of the newest connection.
+    private var device: (link: Int, handle: UInt32)?
+
+    /// Card A952b: one more request of this host's agents, on its `device` stream.
+    func ask(_ request: PWDeviceRunRequest) {
+        guard let device else { return }
+        var message = PWHostMessage()
+        message.deviceEvent.handle = device.handle
+        message.deviceEvent.request = request
+        if let frame = try? FrameCodec.encode(message) { push(device.link, frame) }
+    }
 
     init(hostID: String, pending: [PWDeviceRunRequest] = []) {
         self.hostID = hostID
@@ -81,6 +92,7 @@ private actor A952Host {
                 reply.resumeReset.host.seq = 0
                 reply.resumeReset.host.snapshot = PWHostSnapshot()
             } else if subscribe.stream == "device" {
+                device = (link, subscribe.handle)
                 reply.resumeReset.device.pending = pending
             } else {
                 return
@@ -166,7 +178,9 @@ private final class A952Bench {
 
     var hostsFile: URL { root.appendingPathComponent("hosts.json") }
 
-    init() async throws {
+    /// `homeAlways`: "Always" of Home Mac on from the start. `listed`: more entries of the list, as
+    /// (host record, command, folder).
+    init(homeAlways: Bool = false, listed: [(String, String, String)] = []) async throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = { (address: String) in URL(string: "ws://\(address):7433/v1/socket") }
         func record(_ id: String, _ name: String, _ short: String, _ address: String, enabled: Bool) throws -> HostRecord {
@@ -175,24 +189,25 @@ private final class A952Bench {
             record.deviceTool = DeviceToolSwitches(enabled: enabled, allowAlways: false)
             return record
         }
+        var homeRecord = try record("rec-home", "Home Mac", "Home", "100.64.0.7", enabled: true)
+        homeRecord.deviceTool?.allowAlways = homeAlways
         let records = [
             HostRecord(
                 id: "rec-local", name: "This Mac", shortName: "Mac", colorHex: "#34d399", endpoint: .local(socketPath: root.appendingPathComponent("s").path),
                 deviceID: "device-mac"),
-            try record("rec-home", "Home Mac", "Home", "100.64.0.7", enabled: true),
+            homeRecord,
             try record("rec-work", "Work Mac", "Work", "100.64.0.8", enabled: true),
             try record("rec-lab", "Lab Mac", "Lab", "100.64.0.9", enabled: false),
         ]
         try HostRecordFile(url: root.appendingPathComponent("hosts.json")).save(records)
         // Two commands that "Always" allowed on Home Mac before.
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
-        let allow: [String: Any] = [
-            "version": 1,
-            "entries": [
-                ["host_record": "rec-home", "command": "pnpm lint --fix", "cwd": NSHomeDirectory() + "/Code/admin-charts", "added_ms": now - 86_400_000 * 9],
-                ["host_record": "rec-home", "command": "git fetch origin develop", "cwd": NSHomeDirectory() + "/Code/f1-realtime", "added_ms": now - 86_400_000 * 2],
-            ],
+        let before: [[String: Any]] = [
+            ["host_record": "rec-home", "command": "pnpm lint --fix", "cwd": NSHomeDirectory() + "/Code/admin-charts", "added_ms": now - 86_400_000 * 9],
+            ["host_record": "rec-home", "command": "git fetch origin develop", "cwd": NSHomeDirectory() + "/Code/f1-realtime", "added_ms": now - 86_400_000 * 2],
         ]
+        let more: [[String: Any]] = listed.map { entry in ["host_record": entry.0, "command": entry.1, "cwd": entry.2, "added_ms": now] }
+        let allow: [String: Any] = ["version": 1, "entries": before + more]
         try JSONSerialization.data(withJSONObject: allow).write(to: root.appendingPathComponent("device-allow.json"))
 
         dock = dockHost()
@@ -217,11 +232,15 @@ private final class A952Bench {
         app.startDeviceRequests()
         for record in records { try await app.addHost(record) }
         let app = app
-        try await waitUntil("the hosts are ready, and the cards of Home Mac and Work Mac show", seconds: 30) {
-            app.machineFacts.count == 4 && app.machineFacts.allSatisfy { $0.connection == .ready }
-                && app.deviceCards(ofHost: "rec-home").count == 1 && app.deviceCards(ofHost: "rec-work").count == 1
+        let home = home
+        try await waitUntil("the hosts are ready, and the requests of Home Mac and Work Mac were taken", seconds: 30) {
+            let answered = await home.commands.contains { if case .answerDeviceRun? = $0.body { true } else { false } }
+            let homeTaken = app.deviceCards(ofHost: "rec-home").count == 1 || answered
+            return app.machineFacts.count == 4 && app.machineFacts.allSatisfy { $0.connection == .ready } && homeTaken
+                && app.deviceCards(ofHost: "rec-work").count == 1
         }
-        feed.refresh()
+        // As the page does when it shows: the feed reads the lists.
+        feed.appeared()
     }
 
     func stop() async {
@@ -241,8 +260,10 @@ private final class A952Bench {
 }
 
 @MainActor
-private func withA952(_ test: @MainActor (A952Bench) async throws -> Void) async throws {
-    let bench = try await A952Bench()
+private func withA952(
+    homeAlways: Bool = false, listed: [(String, String, String)] = [], _ test: @MainActor (A952Bench) async throws -> Void
+) async throws {
+    let bench = try await A952Bench(homeAlways: homeAlways, listed: listed)
     do {
         try await test(bench)
     } catch {
@@ -317,9 +338,6 @@ private final class A952Window {
         panel.onDecision?(.always)
         #expect(bench.app.deviceCards(ofHost: "rec-home").count == 1, "the card stays: Always is not an answer now")
         #expect(bench.host("rec-home")?.entries.count == 2, "nothing was added to the list")
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await bench.count(bench.home) { if case .answerDeviceRun = $0 { true } else { false } } == 0)
-        #expect(await bench.count(bench.local) { if case .runDeviceCommand = $0 { true } else { false } } == 0)
 
         // On: "Always" adds the command to the list of Home Mac, runs it on this Mac, and answers ALWAYS.
         bench.feed.setAllowAlways(true, ofHost: "rec-home")
@@ -328,11 +346,15 @@ private final class A952Window {
         try await waitUntil("the answer of Home Mac", seconds: 30) { await bench.count(bench.home) { if case .answerDeviceRun = $0 { true } else { false } } == 1 }
         let answer = await bench.home.commands.compactMap { command -> PWAnswerDeviceRun? in if case .answerDeviceRun(let answer)? = command.body { answer } else { nil } }.first
         #expect(answer?.requestID == "req-home" && answer?.decision == .always)
+        // The only answer, and the only run: the "Always" pressed while it was off sent nothing.
+        #expect(await bench.count(bench.home) { if case .answerDeviceRun = $0 { true } else { false } } == 1)
+        #expect(await bench.count(bench.local) { if case .runDeviceCommand = $0 { true } else { false } } == 1)
         #expect(await bench.count(bench.work) { if case .answerDeviceRun = $0 { true } else { false } } == 0, "Work Mac's card waits")
 
-        // Lab Mac's agents do not run commands on this Mac: its switch does nothing.
+        // Card A952b: Lab Mac's agents do not run commands on this Mac: its switch stays off, and the page says why.
         bench.feed.setAllowAlways(true, ofHost: "rec-lab")
-        #expect(bench.host("rec-lab")?.allowAlways == true && bench.host("rec-lab")?.enabled == false)
+        #expect(bench.host("rec-lab")?.allowAlways == false && bench.host("rec-lab")?.enabled == false)
+        #expect(bench.feed.error == "Agents on Lab Mac do not run commands on this Mac: turn that on in the menu of Lab Mac first.")
     }
 }
 
@@ -364,11 +386,12 @@ private final class A952Window {
         #expect(rows.allSatisfy { $0.page.category == "Approvals" })
         // A list shows for a host whose "Always" is on or that has commands: Home Mac's.
         #expect(rows.map(\.row.label) == [
-            "Always allow on Home Mac", "Always allow on Work Mac", "Always allow on Lab Mac", "Always allowed on Home Mac", "Ask before they run",
+            "Always allow from Home Mac", "Always allow from Work Mac", "Always allow from Lab Mac",
+            "Always allowed from Home Mac (they run on this Mac)", "Ask before they run",
         ])
         window.model.query = "always allow"
         let found = window.model.results?.first { $0.page.id == .approvals }?.rows.map(\.label) ?? []
-        #expect(found.contains("Always allow on Home Mac"))
+        #expect(found.contains("Always allow from Home Mac"))
         try window.shot("a952-search-always-graphite.png")
         // A row left out is not found: there is none of it.
         window.model.query = "crash reports"
@@ -399,5 +422,130 @@ private final class A952Window {
         let window = try A952Window(theme: "graphite", app: bench.app)
         defer { window.finish() }
         try window.shot("a952-approvals-removed-graphite.png")
+    }
+}
+
+// MARK: - Card A952b: what A952's check found
+
+private let a952Folder = NSHomeDirectory() + "/Code/standings-tie-break"
+
+/// The answers that a host got, in order.
+private func a952Answers(_ host: A952Host) async -> [PWAnswerDeviceRun] {
+    await host.commands.compactMap { command -> PWAnswerDeviceRun? in if case .answerDeviceRun(let answer)? = command.body { answer } else { nil } }
+}
+
+@MainActor @Test func a952b_aListedCommandRunsWithNoCardWhileAlwaysIsOn() async throws {
+    try await withA952(homeAlways: true, listed: [("rec-home", "npm test -- lib/scoring", a952Folder)]) { bench in
+        // Home Mac's request is on its list, and "Always" is on: it runs on this Mac with no card.
+        try await waitUntil("the answer of Home Mac", seconds: 30) { await a952Answers(bench.home).count == 1 }
+        #expect(await a952Answers(bench.home).map(\.decision) == [.allowedByList])
+        #expect(bench.app.deviceCards(ofHost: "rec-home").isEmpty && bench.panel("req-home") == nil)
+        #expect(await bench.count(bench.local) { if case .runDeviceCommand = $0 { true } else { false } } == 1)
+        #expect(bench.host("rec-home")?.allowAlways == true, "the page shows the saved value")
+    }
+}
+
+@MainActor @Test func a952b_aListedCommandAsksWhileAlwaysIsOff() async throws {
+    try await withA952(listed: [("rec-home", "npm test -- lib/scoring", a952Folder)]) { bench in
+        // The same request on the list, "Always" off: its card shows.
+        #expect(bench.app.deviceCards(ofHost: "rec-home").count == 1)
+        // Deny, then its answer: the only one, and nothing ran.
+        try #require(bench.panel("req-home")).onDecision?(.deny)
+        try await waitUntil("the answer of Home Mac", seconds: 30) { await a952Answers(bench.home).count == 1 }
+        #expect(await a952Answers(bench.home).map(\.decision) == [.deny])
+        #expect(await bench.count(bench.local) { if case .runDeviceCommand = $0 { true } else { false } } == 0)
+    }
+}
+
+@MainActor @Test func a952b_alwaysPressedOnACardAfterTheSwitchWentOffAddsNothing() async throws {
+    try await withA952 { bench in
+        // The card shows while "Always" is on, with its button; then the switch goes off.
+        bench.feed.setAllowAlways(true, ofHost: "rec-home")
+        let shownWhileOn = try #require(bench.panel("req-home"))
+        #expect(shownWhileOn.card.offersAlways)
+        bench.feed.setAllowAlways(false, ofHost: "rec-home")
+        // Its "Always" is pressed now: nothing is added, nothing runs, the card stays.
+        shownWhileOn.onDecision?(.always)
+        #expect(bench.app.deviceCards(ofHost: "rec-home").count == 1)
+        #expect(bench.host("rec-home")?.entries.map(\.command) == ["pnpm lint --fix", "git fetch origin develop"])
+        // Deny, then its answer: the only one, and nothing ran.
+        try #require(bench.panel("req-home")).onDecision?(.deny)
+        try await waitUntil("the answer of Home Mac", seconds: 30) { await a952Answers(bench.home).count == 1 }
+        #expect(await a952Answers(bench.home).map(\.decision) == [.deny])
+        #expect(await bench.count(bench.local) { if case .runDeviceCommand = $0 { true } else { false } } == 0)
+    }
+}
+
+@MainActor @Test func a952b_removeMakesItAskAgainAndAnotherMachinesSameEntryStays() async throws {
+    let folder = NSHomeDirectory() + "/Code/f1-realtime"
+    try await withA952(homeAlways: true, listed: [("rec-work", "git fetch origin develop", folder)]) { bench in
+        // Home Mac asks for a command of its list: it runs with no card.
+        var first = a952Request("req-fetch-1", "git fetch origin develop")
+        first.cwd = folder
+        await bench.home.ask(first)
+        try await waitUntil("the answer of the first fetch", seconds: 30) { await a952Answers(bench.home).contains { $0.requestID == "req-fetch-1" } }
+        #expect(await a952Answers(bench.home).first { $0.requestID == "req-fetch-1" }?.decision == .allowedByList)
+
+        // "Remove": the next time, it asks.
+        let entry = try #require(bench.host("rec-home")?.entries.first { $0.command == "git fetch origin develop" })
+        bench.feed.remove(entry)
+        #expect(bench.feed.removed == "It asks again before git fetch origin develop.")
+        var second = a952Request("req-fetch-2", "git fetch origin develop")
+        second.cwd = folder
+        await bench.home.ask(second)
+        try await waitUntil("the card of the second fetch", seconds: 30) { bench.app.deviceCards(ofHost: "rec-home").contains { $0.request.requestID == "req-fetch-2" } }
+        // Work Mac's entry, the same command in the same folder, stays.
+        let list = try DeviceAllowList(file: bench.root.appendingPathComponent("device-allow.json"))
+        #expect(list.contains(hostRecord: "rec-work", command: "git fetch origin develop", cwd: folder))
+        #expect(!list.contains(hostRecord: "rec-home", command: "git fetch origin develop", cwd: folder))
+        #expect(bench.host("rec-work")?.entries.map(\.command) == ["git fetch origin develop"])
+    }
+}
+
+@MainActor @Test func a952b_alwaysTurnsOffAtAnyTimeAndAFailedSaveShows() async throws {
+    try await withA952(homeAlways: true) { bench in
+        // The device tool of Home Mac goes off from its menu: "Always" stays on, and the page shows it on.
+        let menu = try #require(bench.app.fullHostChipMenu(forHost: "rec-home"))
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.identifier?.rawValue == HostChipMenuID.deviceTool }))
+        bench.feed.refresh()
+        #expect(bench.host("rec-home")?.enabled == false && bench.host("rec-home")?.allowAlways == true)
+        // It can be turned off then; not on again until the device tool is on.
+        bench.feed.setAllowAlways(false, ofHost: "rec-home")
+        #expect(bench.host("rec-home")?.allowAlways == false && bench.feed.error == nil)
+        #expect(try HostRecordFile(url: bench.hostsFile).load().first { $0.id == "rec-home" }?.deviceTool == DeviceToolSwitches(enabled: false, allowAlways: false))
+        bench.feed.setAllowAlways(true, ofHost: "rec-home")
+        #expect(bench.host("rec-home")?.allowAlways == false && bench.feed.error != nil)
+
+        // The host file cannot be written: the switch holds in this run, and the page says it was not saved.
+        try FileManager.default.removeItem(at: bench.hostsFile)
+        bench.feed.setAllowAlways(true, ofHost: "rec-work")
+        #expect(bench.host("rec-work")?.allowAlways == true)
+        #expect(bench.feed.error == "Work Mac is not in the host file: its device tool settings were not saved.")
+    }
+}
+
+@MainActor @Test func a952b_restoreTheDefaultsTurnsEveryAlwaysOff() async throws {
+    try await withA952(homeAlways: true) { bench in
+        bench.feed.setAllowAlways(true, ofHost: "rec-work")
+        let window = try A952Window(theme: "graphite", app: bench.app)
+        defer { window.finish() }
+        #expect(window.model.hasChanges, "an “Always” that is on is a change")
+        window.model.restoreDefaults()
+        #expect(bench.feed.hosts?.map(\.allowAlways) == [false, false, false])
+        let saved = try HostRecordFile(url: bench.hostsFile).load()
+        #expect(saved.compactMap(\.deviceTool).allSatisfy { !$0.allowAlways })
+        #expect(!bench.feed.isChanged)
+    }
+}
+
+@MainActor @Test func a952b_theListShowsTheWholeCommandAndItsFolderAsTheCardDoes() async throws {
+    let long = "npm run e2e -- --project chromium --grep \"tie break\" --reporter=line " + String(repeating: "--retries 2 ", count: 20) + "\u{202E}tail"
+    try await withA952(homeAlways: true, listed: [("rec-home", long, ""), ("rec-home", "make\nall", "/tmp/a\u{0007}b")]) { bench in
+        #expect(ApprovalsPageRows.folder("") == "Home folder")
+        #expect(ApprovalsPageRows.folder("/tmp/a\u{0007}b") == "/tmp/a\\u{0007}b")
+        #expect(DeviceRequests.escaped(long).hasSuffix("\\u{202E}tail"), "the end of the command is shown, its controls written out")
+        let window = try A952Window(theme: "graphite", app: bench.app)
+        defer { window.finish() }
+        try window.shot("a952b-whole-commands-graphite.png")
     }
 }

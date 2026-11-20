@@ -2346,32 +2346,41 @@ extension AppModel {
     }
 
     /// Writes the part 4 fields of a record into the host file. The other
-    /// records and fields stay as the file has them.
-    private func saveRecord(_ record: HostRecord) {
+    /// records and fields stay as the file has them. Card A952b: the reason
+    /// when it was not written, else nil.
+    @discardableResult
+    private func saveRecord(_ record: HostRecord) -> String? {
         let file = HostRecordFile(url: config.hostsFile)
         do {
             var records = try file.load()
             guard let index = records.firstIndex(where: { $0.id == record.id }) else {
-                notice("\(record.name) is not in the host file: its device tool settings were not saved.")
-                return
+                let text = "\(record.name) is not in the host file: its device tool settings were not saved."
+                notice(text)
+                return text
             }
             records[index].firstHostID = record.firstHostID
             records[index].deviceTool = record.deviceTool
             try file.save(records)
+            return nil
         } catch {
-            notice("The host file was not saved: \(error)")
+            let text = "The host file was not saved: \(error)"
+            notice(text)
+            return text
         }
     }
 
-    /// A switch of the device tool in the menu of a host.
-    private func setDeviceSwitches(_ switches: DeviceToolSwitches, ofHost hostID: String) {
-        guard var host = hosts[hostID] else { return }
+    /// A switch of the device tool in the menu of a host. Card A952b: the
+    /// reason when the host file was not written (the switch holds in this
+    /// run of the app), else nil.
+    @discardableResult
+    private func setDeviceSwitches(_ switches: DeviceToolSwitches, ofHost hostID: String) -> String? {
+        guard var host = hosts[hostID] else { return nil }
         host.record.deviceTool = switches
         hosts[hostID] = host
-        saveRecord(host.record)
+        let saved = saveRecord(host.record)
         guard let devices else {
             notice("The device tool is off: its allow list was not read.")
-            return
+            return saved ?? "The device tool is off: its allow list was not read."
         }
         let connection = host.connection
         let expected = host.record.firstHostID ?? ""
@@ -2379,6 +2388,7 @@ extension AppModel {
         perform(devices.setSwitches(switches, hostRecord: hostID), host: hostID)
         // Card A952: the Approvals page shows the switches.
         render()
+        return saved
     }
 
     /// What the `device` stream of a host told.
@@ -3499,13 +3509,19 @@ extension AppModel {
     }
 
     /// "Allow 'Always'" of a host, as its menu sets it: the cards of that
-    /// host that show change at once.
-    func setAllowAlways(_ on: Bool, ofHost hostID: String) {
-        guard let record = hosts[hostID]?.record, !record.isLocal else { return }
+    /// host that show change at once. Card A952b: off at any time; on only
+    /// while the device tool of that host is on, as its menu allows. The
+    /// reason when it did not change or was not saved, else nil.
+    @discardableResult
+    func setAllowAlways(_ on: Bool, ofHost hostID: String) -> String? {
+        guard let record = hosts[hostID]?.record, !record.isLocal else { return nil }
         var switches = record.deviceTool ?? DeviceToolSwitches()
-        guard switches.allowAlways != on else { return }
+        guard switches.allowAlways != on else { return nil }
+        guard !on || switches.enabled else {
+            return "Agents on \(record.name) do not run commands on this Mac: turn that on in the menu of \(record.name) first."
+        }
         switches.allowAlways = on
-        setDeviceSwitches(switches, ofHost: hostID)
+        return setDeviceSwitches(switches, ofHost: hostID)
     }
 
     /// "Remove" of a command of the list: the next time, that command asks

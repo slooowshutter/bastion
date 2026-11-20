@@ -6,16 +6,20 @@ import SwiftUI
 // Card A931. The Approvals page, the web's `ApprovalsSection` (v11-palette.tsx).
 // Card A952: built. Its rows are those the Mac has:
 // - "The “Always allow” button", one switch for each machine whose agents
-//   may ask to run a command on this Mac: the device tool's "Allow 'Always'
-//   for <host>" (CONTRACTS-4.md 14.2 rule 7; `DeviceRequests`), the same
-//   switch as in that machine's menu. Off, its cards offer Run once and
-//   Deny only, and its list is not used. Off at first, as the contract
-//   says (14.2: both switches of the device tool are off by default); the
-//   web's "on for the home host" is not followed: a command that runs on
-//   this Mac with no question is the owner's choice, never a default.
-// - "Always allowed on <host>": the commands that "Always" added for that
-//   machine, kept on this Mac only (14.6; the host never sees the list),
-//   each with its folder, since when, and "Remove".
+//   may ask to run a command on this Mac ("From Home Mac"): the device
+//   tool's "Allow 'Always' for <host>" (CONTRACTS-4.md 14.2 rule 7;
+//   `DeviceRequests`), the same switch as in that machine's menu. Off, its
+//   cards offer Run once and Deny only, and its list is not used. Off at
+//   first, as the contract says (14.2: both switches of the device tool are
+//   off by default); the web's "on for the home host" is not followed: a
+//   command that runs on this Mac with no question is the owner's choice,
+//   never a default. Card A952b: it shows its saved value; it turns off at
+//   any time, and on only while that machine's agents may run commands here.
+//   "Restore the defaults" turns every one off (the safe direction).
+// - "Always allowed from <host> (they run on this Mac)": the commands that
+//   "Always" added for that machine, kept on this Mac only (14.6; the host
+//   never sees the list), each whole, with its folder, since when, and
+//   "Remove".
 // - "Settings that come with a project": "Ask before they run", always on.
 //   The engine holds the hooks, MCP servers and allowed tools of a
 //   repository's agent config until the owner's "Start anyway", once in
@@ -30,11 +34,13 @@ import SwiftUI
 extension SettingsPage {
     static let approvals = SettingsPage(
         id: .approvals, label: "Approvals", glyph: .shieldCheck, category: "Approvals",
-        rows: { model in ApprovalsPageRows.rows(model.app.flatMap { ApprovalsFeed.of($0).hosts }) },
+        rows: { model in ApprovalsPageRows.rows(model.app?.alwaysAllow) },
         view: { model in AnyView(ApprovalsPageView(model: model, feed: model.app.map(ApprovalsFeed.of))) },
         results: { model, found in
-            AnyView(ApprovalsContent(tokens: model.tokens, feed: model.app.map(ApprovalsFeed.of), found: Set(found.map(\.id))))
-        })
+            AnyView(ApprovalsResults(tokens: model.tokens, feed: model.app.map(ApprovalsFeed.of), found: Set(found.map(\.id))))
+        },
+        // "Restore the defaults" turns every "Always" off (card A952b).
+        store: { model in model.app.map(ApprovalsFeed.of) })
 }
 
 /// The rows of the page for the window's search and the command bar ("Approvals: Always allow on Home Mac").
@@ -44,8 +50,11 @@ enum ApprovalsPageRows {
     static func always(_ hostID: String) -> String { "approvals.always.\(hostID)" }
     static func allowed(_ hostID: String) -> String { "approvals.allowed.\(hostID)" }
 
-    /// The words under the first switch, the web's.
-    static let alwaysNote = "A command you always allow runs again in the same folder with no question. Each machine keeps its own list, and the engine never sees it."
+    /// The heading of the switches, and the words under the first: the web's, said of the commands that agents
+    /// on another machine ask to run on this Mac (not the approvals of a chat's tools).
+    static let alwaysHeading = "The “Always allow” button, for commands on this Mac"
+    static let alwaysNote =
+        "Agents on another machine can ask to run a command on this Mac. A command you always allow runs again in the same folder with no question. This Mac keeps the list of each machine, and no engine sees it."
     static let askFirstNote = "Hooks, MCP servers and allowed tools in a repository wait for your OK once in each workspace, and again when they change."
 
     @MainActor
@@ -53,12 +62,12 @@ enum ApprovalsPageRows {
         let hosts = hosts ?? []
         let switches = hosts.map { host in
             SettingsPage.Row(
-                id: always(host.hostID), label: "Always allow on \(host.name)", description: alwaysNote,
+                id: always(host.hostID), label: "Always allow from \(host.name)", description: alwaysNote,
                 keywords: "approval allow list button device tool run commands this mac")
         }
         let lists = hosts.filter(\.showsList).map { host in
             SettingsPage.Row(
-                id: allowed(host.hostID), label: "Always allowed on \(host.name)",
+                id: allowed(host.hostID), label: listHeading(host.name),
                 description: host.entries.isEmpty ? "No command is always allowed." : "\(host.entries.count) commands",
                 keywords: "approval allow list remove commands")
         }
@@ -69,23 +78,41 @@ enum ApprovalsPageRows {
     }
 }
 
+extension ApprovalsPageRows {
+    static func listHeading(_ name: String) -> String { "Always allowed from \(name) (they run on this Mac)" }
+
+    /// The folder of an entry as the card shows it: its text with every control written out, "Home folder" when empty.
+    @MainActor
+    static func folder(_ cwd: String) -> String {
+        cwd.isEmpty ? "Home folder" : DeviceRequests.escaped(cwd)
+    }
+}
+
+extension DeviceAllowList.Entry {
+    /// One entry of the list: its host, its command and its folder.
+    var key: String { [hostRecord, command, cwd].joined(separator: "\u{0}") }
+}
+
 extension AppModel.AlwaysAllowFacts {
     /// The page lists the commands of a host whose "Always" is on, or that has some.
     var showsList: Bool { allowAlways || !entries.isEmpty }
 }
 
-/// The device tool of the app's hosts, read again after each change of the app (its `onChange`).
+/// The device tool of the app's hosts, read again after each change of the app (its `onChange`) while the page
+/// shows (card A952b: no list is read for a page that does not show).
 @MainActor
-final class ApprovalsFeed: ObservableObject {
+final class ApprovalsFeed: ObservableObject, SettingsStore {
     /// Nil: the allow list was not read, and the device tool is off.
     @Published private(set) var hosts: [AppModel.AlwaysAllowFacts]?
     /// "It asks again before <command>": what the last "Remove" did, the web's words.
     @Published private(set) var removed: String?
     /// The command of `removed`, as the page shows it.
     @Published private(set) var removedCommand: String?
-    /// The reason the last "Remove" did nothing.
+    /// The reason the last "Remove" or switch did nothing, or was not saved.
     @Published private(set) var error: String?
     private(set) weak var app: AppModel?
+    /// The pages that show the lists now (the page, the results of a search).
+    private var showing = 0
 
     private static var feeds: [ObjectIdentifier: ApprovalsFeed] = [:]
 
@@ -108,17 +135,45 @@ final class ApprovalsFeed: ObservableObject {
         }
     }
 
+    /// Reads the lists again, while a page shows them.
     func refresh() {
+        guard showing > 0 else { return }
         let now = app?.alwaysAllow
         if now != hosts { hosts = now }
     }
 
+    /// A page that shows the lists comes on the screen, or goes.
+    func appeared() {
+        showing += 1
+        refresh()
+    }
+
+    func disappeared() {
+        showing = max(0, showing - 1)
+    }
+
+    /// The reason it did not change, or was not saved, shows on the page.
     func setAllowAlways(_ on: Bool, ofHost hostID: String) {
         removed = nil
         removedCommand = nil
-        error = nil
-        app?.setAllowAlways(on, ofHost: hostID)
-        refresh()
+        error = app?.setAllowAlways(on, ofHost: hostID)
+        hosts = app?.alwaysAllow
+    }
+
+    // "Restore the defaults" (card A952b): every "Always" goes off, the safe direction.
+
+    var isChanged: Bool { app?.alwaysAllow?.contains(where: \.allowAlways) ?? false }
+
+    func restore() {
+        guard let app else { return }
+        var failures: [String] = []
+        for host in app.alwaysAllow ?? [] where host.allowAlways {
+            if let failure = app.setAllowAlways(false, ofHost: host.hostID) { failures.append(failure) }
+        }
+        removed = nil
+        removedCommand = nil
+        error = failures.first
+        hosts = app.alwaysAllow
     }
 
     func remove(_ entry: DeviceAllowList.Entry) {
@@ -132,7 +187,7 @@ final class ApprovalsFeed: ObservableObject {
             removedCommand = DeviceRequests.escaped(entry.command)
             removed = "It asks again before \(DeviceRequests.escaped(entry.command))."
         }
-        refresh()
+        hosts = app.alwaysAllow
     }
 }
 
@@ -157,6 +212,21 @@ private struct ApprovalsPageView: View {
         SettingsPane(model: model, title: "Approvals") {
             ApprovalsContent(tokens: model.tokens, feed: feed, found: nil)
         }
+        .onAppear { feed?.appeared() }
+        .onDisappear { feed?.disappeared() }
+    }
+}
+
+/// The rows that a search found.
+private struct ApprovalsResults: View {
+    let tokens: StyleTokens
+    let feed: ApprovalsFeed?
+    let found: Set<String>
+
+    var body: some View {
+        ApprovalsContent(tokens: tokens, feed: feed, found: found)
+            .onAppear { feed?.appeared() }
+            .onDisappear { feed?.disappeared() }
     }
 }
 
@@ -171,7 +241,7 @@ struct ApprovalsContent: View {
             if let feed {
                 ApprovalsAlways(tokens: tokens, feed: feed, found: found)
             } else if found == nil {
-                SettingsHeading(title: "The “Always allow” button", tokens: tokens, first: true) { EmptyView() }
+                SettingsHeading(title: ApprovalsPageRows.alwaysHeading, tokens: tokens, first: true) { EmptyView() }
                 ApprovalsQuiet(text: "No machine yet.", tokens: tokens)
             }
             if found?.contains(ApprovalsPageRows.askFirst) ?? true {
@@ -204,24 +274,27 @@ private struct ApprovalsAlways: View {
         if let hosts = feed.hosts {
             let switches = hosts.filter { found?.contains(ApprovalsPageRows.always($0.hostID)) ?? true }
             if found == nil {
-                SettingsHeading(title: "The “Always allow” button", tokens: tokens, first: true) { EmptyView() }
+                SettingsHeading(title: ApprovalsPageRows.alwaysHeading, tokens: tokens, first: true) { EmptyView() }
                 if hosts.isEmpty {
                     ApprovalsQuiet(text: "No other machine yet: only agents on another machine ask to run a command on this Mac.", tokens: tokens)
                 }
             }
             ForEach(Array(switches.enumerated()), id: \.element.hostID) { index, host in
+                // The saved value, always. Off at any time; on only while that machine's agents may run commands here.
+                let canChange = host.enabled || host.allowAlways
                 let note =
                     !host.enabled
-                    ? "Agents on \(host.name) do not run commands on this Mac. Turn that on in the menu of \(host.name)."
+                    ? "Agents on \(host.name) do not run commands on this Mac now. Turn that on in the menu of \(host.name)."
+                        + (host.allowAlways ? " Its list is used again once it is on." : "")
                     : (index == 0 && found == nil) || found != nil ? ApprovalsPageRows.alwaysNote : nil
-                ApprovalsRow(label: "On \(host.name)", note: note, tokens: tokens) {
-                    SettingsSwitch(on: host.enabled && host.allowAlways, label: "Always allow on \(host.name)") { feed.setAllowAlways($0, ofHost: host.hostID) }
-                        .disabled(!host.enabled)
-                        .opacity(host.enabled ? 1 : SettingsMetrics.offAlpha)
+                ApprovalsRow(label: "From \(host.name)", note: note, tokens: tokens) {
+                    SettingsSwitch(on: host.allowAlways, label: "Always allow from \(host.name)") { feed.setAllowAlways($0, ofHost: host.hostID) }
+                        .disabled(!canChange)
+                        .opacity(canChange ? 1 : SettingsMetrics.offAlpha)
                 }
             }
             ForEach(hosts.filter { $0.showsList && (found?.contains(ApprovalsPageRows.allowed($0.hostID)) ?? true) }, id: \.hostID) { host in
-                SettingsHeading(title: "Always allowed on \(host.name)", tokens: tokens) {
+                SettingsHeading(title: ApprovalsPageRows.listHeading(host.name), tokens: tokens) {
                     if !host.entries.isEmpty {
                         Text(host.entries.count == 1 ? "1 command" : "\(host.entries.count) commands").foregroundStyle(mute).text(tokens, SettingsMetrics.noteFont)
                     }
@@ -231,8 +304,11 @@ private struct ApprovalsAlways: View {
                 } else {
                     if !host.allowAlways {
                         ApprovalsQuiet(text: "Not used while “Always allow” is off for \(host.name).", tokens: tokens)
+                    } else if host.isFull {
+                        ApprovalsQuiet(text: "The list is full: a card offers no “Always” until a command is removed.", tokens: tokens)
                     }
-                    ForEach(Array(host.entries.enumerated()), id: \.offset) { _, entry in
+                    // Keyed by the command and its folder: one entry of the list each.
+                    ForEach(host.entries, id: \.key) { entry in
                         AllowedRow(entry: entry, tokens: tokens) { feed.remove(entry) }
                     }
                 }
@@ -269,17 +345,19 @@ private struct AllowedRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 0) {
-                // The command came from a host: shown as text, never run, its controls written out.
+                // The command came from a host and runs here unattended: shown whole, wrapped and selectable, its
+                // controls written out, never run by the page (card A952b).
                 Text(DeviceRequests.escaped(entry.command))
                     .font(tokens.mono(AgentsMetrics.monoFont))
                     .foregroundStyle(Color(tokens.text))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(height: SettingsMetrics.labelLeading)
-                Text("In \((entry.cwd as NSString).abbreviatingWithTildeInPath), since \(since)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .text(tokens, AgentsMetrics.monoFont, leading: SettingsMetrics.labelLeading)
+                // Where it runs, whole too.
+                Text("In \(ApprovalsPageRows.folder(entry.cwd)), since \(since)")
                     .foregroundStyle(AgentsMetrics.mute(tokens))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
                     .text(tokens, SettingsMetrics.descriptionFont, leading: 18)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
