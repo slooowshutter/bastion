@@ -46,12 +46,20 @@ enum DashboardMachinesWords {
         return machine.atWork == 0 ? "No agent at work when last seen" : "\(count(machine.atWork, "agent")) at work when last seen"
     }
 
-    /// "3 workspaces, 1 needs you"; before the first snapshot, what is not known.
+    /// "3 workspaces, 1 needs you, 1 failed"; before the first snapshot, what is not known. Card A974: a failed
+    /// agent is named apart, not counted as one that needs you.
     static func workspaces(_ machine: DashboardMachine) -> String {
         guard let workspaces = machine.workspaces else { return "Workspaces not known until it connects" }
-        let waiting = machine.waiting
         let some = workspaces.isEmpty ? "No workspace yet" : count(workspaces.count, "workspace")
-        return some + (waiting > 0 ? ", \(waiting) \(waiting == 1 ? "needs" : "need") you" : "")
+        return ([some] + waiting(machine)).joined(separator: ", ")
+    }
+
+    /// "1 needs you", "2 failed": each only when there is one.
+    static func waiting(_ machine: DashboardMachine) -> [String] {
+        var parts: [String] = []
+        if machine.waiting > 0 { parts.append("\(machine.waiting) \(machine.waiting == 1 ? "needs" : "need") you") }
+        if machine.failed > 0 { parts.append("\(machine.failed) failed") }
+        return parts
     }
 
     /// Under the name: its model, else its system, else what is not known.
@@ -69,7 +77,8 @@ struct DashboardMachinesPage: View {
             if let source = DashboardMachinesSource.of(model) {
                 DashboardMachinesBody(model: model, source: source)
             } else {
-                Color.clear
+                // Card A974: no app yet, and not the fixture: nothing made up.
+                DashboardNotConnected(look: model.look)
             }
         }
         .accessibilityIdentifier(DashboardMachinesID.page)
@@ -105,7 +114,8 @@ private struct DashboardMachinesBody: View {
     var body: some View {
         let look = model.look
         let machines = DashboardMachine.make(facts: source.facts(), hosts: source.hosts(), state: model.state, thisMac: source.thisMac)
-        let room = machines.contains(where: \.isLocal) ? source.room() : nil
+        // Card A974: read on appearing and on the minute's tick (below), never at each draw.
+        let room = machines.contains(where: \.isLocal) ? source.cachedRoom : nil
         let shown = machines.first { $0.id == chosen } ?? DashboardMachinesActions.firstShown(machines)
         GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
@@ -151,7 +161,12 @@ private struct DashboardMachinesBody: View {
             }
             .scrollIndicators(.automatic)
         }
-        .onAppear { source.watch(true) }
+        .onAppear {
+            source.watch(true)
+            source.readRoom()
+        }
+        // This Mac's room, again with the page's minute.
+        .onChange(of: model.now) { _, _ in source.readRoom() }
         .onDisappear { source.watch(false) }
     }
 
@@ -568,7 +583,7 @@ private struct DashboardMachinesFacts: View {
     private var agents: String {
         var parts: [String] = []
         if machine.atWork > 0 { parts.append("\(machine.atWork) at work") }
-        if machine.waiting > 0 { parts.append("\(machine.waiting) \(machine.waiting == 1 ? "needs" : "need") you") }
+        parts += DashboardMachinesWords.waiting(machine)
         return parts.isEmpty ? "None at work" : parts.joined(separator: ", ")
     }
 

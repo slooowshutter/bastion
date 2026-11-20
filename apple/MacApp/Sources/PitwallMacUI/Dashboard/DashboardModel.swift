@@ -71,6 +71,13 @@ final class DashboardModel: ObservableObject {
     var openUsage: (@MainActor () -> Void)?
     /// Card A959. What the "Needs you" page keeps of its own (NeedsYouModel.swift).
     let needsYou = NeedsYouModel()
+    /// Card A974. The fixture's made-up sample shows only where this is set: the fixture's scene (`--fixture`,
+    /// `attachDashboardSample`) and a test's bench. It is never inferred from an app that is not there yet.
+    var isFixture = false
+    /// The real app, once `SettingsWindowController.register` gave it; nil before. A test gives its own.
+    var registeredApp: @MainActor () -> AppModel? = { SettingsWindowController.app }
+    /// Grows each time the app is registered: the pages that waited for it read it then.
+    @Published private(set) var appGeneration = 0
 
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style
@@ -78,6 +85,16 @@ final class DashboardModel: ObservableObject {
         look = DashboardLook(style.tokens)
         page = defaults.string(forKey: Self.pageKey).flatMap(DashboardPageID.init(rawValue:)) ?? .overview
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        NotificationCenter.default.addObserver(self, selector: #selector(appCame(_:)), name: SettingsWindowController.appRegistered, object: nil)
+    }
+
+    @objc private func appCame(_ note: Notification) {
+        appRegistered()
+    }
+
+    /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
+    func appRegistered() {
+        appGeneration += 1
     }
 
     @objc private func styleChanged(_ note: Notification) {

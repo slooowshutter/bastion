@@ -65,6 +65,8 @@ struct DashboardUsagePage: View {
 
     var body: some View {
         DashboardUsageBody(model: model, usage: DashboardUsage.of(model))
+            // Card A974: the app came after the page drew: it asks now.
+            .onChange(of: model.appGeneration) { _, _ in DashboardUsage.of(model).show() }
     }
 }
 
@@ -77,6 +79,18 @@ private struct DashboardUsageBody: View {
         "Left out, because Pitwall does not keep them: which workspace took each window of an account, and what the day cost. The chats that wait for a reset are on Needs you, and which account new chats use is set in Settings, on the Account page."
 
     var body: some View {
+        if usage.data.notConnected {
+            // Card A974: no app yet, and not the fixture: nothing made up.
+            DashboardNotConnected(look: look)
+                .background(DashboardUsageWatcher(onWindow: { usage.hostWindow = $0 }, onKey: { usage.show() }))
+                .onAppear { usage.show() }
+                .accessibilityIdentifier(DashboardUsageID.page)
+        } else {
+            page
+        }
+    }
+
+    private var page: some View {
         GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
             ScrollView(.vertical) {

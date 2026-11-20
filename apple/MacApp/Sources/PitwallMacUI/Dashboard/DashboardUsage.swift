@@ -46,6 +46,8 @@ struct DashboardUsageData: Equatable {
     var dayError = ""
     /// Asked at least once: before that, the page says nothing about a day with no tokens.
     var asked = false
+    /// Card A974. No app yet, and not the fixture: the page says "Not connected yet", and nothing else.
+    var notConnected = false
 
     var sections: [UsageAccountSection] { summary.sections(accounts: accounts, now: now, timeZone: timeZone) }
     var weekLine: String { summary.weekLine(accounts: accounts, now: now, timeZone: timeZone) }
@@ -92,10 +94,11 @@ final class DashboardUsage: ObservableObject {
     }
 
     private weak var dashboard: DashboardModel?
-    /// The app's usage: its host and what it knows of it, and its way to a chat and to Settings. `nil`: the fixture.
-    var usage: @MainActor () -> UsageController? = { SettingsWindowController.app?.usage }
+    /// The app's usage: its host and what it knows of it, and its way to a chat and to Settings. `nil`: no app yet
+    /// (card A974: the fixture's sample only where the model says it is the fixture's; else "Not connected yet").
+    var usage: @MainActor () -> UsageController? = { nil }
     /// The Claude accounts of the app's organizations (A928's rule).
-    var accounts: @MainActor () -> [UsageAccount] = { UsagePageData.accounts(of: SettingsWindowController.app) }
+    var accounts: @MainActor () -> [UsageAccount] = { [] }
     /// A workspace row: shows that workspace in the window, as a click on it in the workspaces list does.
     var openWorkspace: @MainActor (_ hostID: String, _ workspaceID: String) -> Void
     /// "Show in Settings": the Settings window at its Usage page.
@@ -120,6 +123,8 @@ final class DashboardUsage: ObservableObject {
         self.dashboard = dashboard
         openWorkspace = { _, _ in }
         openSettings = {}
+        usage = { [weak dashboard] in dashboard?.registeredApp()?.usage }
+        accounts = { [weak dashboard] in UsagePageData.accounts(of: dashboard?.registeredApp()) }
         openWorkspace = { [weak self] hostID, workspaceID in
             guard let owner = self?.hostWindow?.windowController as? DockWindowController else { return }
             owner.work?.show(workspaceID: workspaceID, onHost: hostID)
@@ -140,7 +145,13 @@ final class DashboardUsage: ObservableObject {
     func show() {
         guard !data.isLoading else { return }
         guard let usage = usage() else {
-            showSample()
+            // Card A974: the sample only for the fixture's model; with no app, nothing made up.
+            if dashboard?.isFixture == true {
+                showSample()
+            } else {
+                data = DashboardUsageData(notConnected: true)
+                ledger = Self.history(of: data)
+            }
             return
         }
         asks += 1

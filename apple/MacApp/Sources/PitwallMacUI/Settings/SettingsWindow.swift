@@ -33,7 +33,12 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         self.app = app
         registeredStyle = style
         if current?.model.style === style { current?.model.app = app }
+        // Card A974: a Dashboard that drew before the app came reads it now.
+        NotificationCenter.default.post(name: appRegistered, object: nil)
     }
+
+    /// Card A974. Posted by `register(app:style:)`, once the app is there to read.
+    public static let appRegistered = Notification.Name("pitwall.settings.appRegistered")
 
     /// Opens the window at `page` in the registered style, as `open(page:row:style:)`; nothing before `register`.
     public static func open(page: SettingsPageID, row: String? = nil) {

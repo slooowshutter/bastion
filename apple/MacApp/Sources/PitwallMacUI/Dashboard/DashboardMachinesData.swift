@@ -46,8 +46,10 @@ struct DashboardMachine: Equatable, Identifiable {
 
     /// Its agents at work.
     var atWork: Int { alive.filter { $0.status == .running }.count }
-    /// Its agents that wait for the owner or failed.
-    var waiting: Int { alive.filter(\.status.needsOwner).count }
+    /// Its agents that wait for the owner (card A974: as the status bar and the Needs you page count them).
+    var waiting: Int { alive.filter { $0.status == .needsYou }.count }
+    /// Its agents that failed, named apart.
+    var failed: Int { alive.filter { $0.status == .failed }.count }
     /// How the app reaches it: the Local engine of this Mac, or a WebSocket on the tailnet (ARCHITECTURE.md 1).
     var link: String { isLocal ? "This computer" : "Tailscale" }
     /// The build as the page shows it: never a line break or a control.
@@ -162,6 +164,22 @@ final class DashboardMachinesSource: ObservableObject {
     /// A page shows the hosts (true) or no longer does: the feed reads them only meanwhile (card A951b).
     let watch: @MainActor (Bool) -> Void
     private var follow: AnyCancellable?
+    /// Card A974. This Mac's room as last read: on the page's appearing and on its minute tick, never at each draw.
+    @Published private(set) var roomNow: DashboardMachinesRoom?
+    private var roomRead = false
+
+    /// Reads this Mac's room again (the page shows, or its clock moved a minute); the page draws only on a change.
+    func readRoom() {
+        let now = room()
+        roomRead = true
+        if now != roomNow { roomNow = now }
+    }
+
+    /// The room last read; read once when none was.
+    var cachedRoom: DashboardMachinesRoom? {
+        if !roomRead { readRoom() }
+        return roomNow
+    }
 
     init(
         facts: @escaping @MainActor () -> [AppModel.MachineFacts], hosts: @escaping @MainActor () -> [WorkHost], thisMac: MachinesThisMac,
@@ -234,17 +252,20 @@ final class DashboardMachinesSource: ObservableObject {
     }
 
     /// The source of `model`'s page: the one registered for it; else, for the window whose Dashboard it is, the
-    /// app's when that window is the real app's (`SettingsWindowController.app`), else the fixture's sample. Nil
-    /// until the window has its work.
+    /// app's when that window is the real app's (`DashboardModel.registeredApp`); else the fixture's sample, only
+    /// where the model says it is the fixture's (card A974). Nil until then (the page says "Not connected yet"),
+    /// and that nil is never kept: the app may come later.
     static func of(_ model: DashboardModel) -> DashboardMachinesSource? {
         if let kept = kept[ObjectIdentifier(model)], kept.model === model { return kept.source }
         let owner = NSApplication.shared.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first { $0.dashboard?.model === model }
         guard let work = owner?.work else { return nil }
         let source: DashboardMachinesSource
-        if let app = SettingsWindowController.app, app.work === work {
+        if let app = model.registeredApp(), app.work === work {
             source = .app(app)
-        } else {
+        } else if model.isFixture {
             source = .sample(work: work)
+        } else {
+            return nil
         }
         register(source, for: model)
         return source

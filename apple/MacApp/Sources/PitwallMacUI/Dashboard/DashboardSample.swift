@@ -14,6 +14,8 @@ extension DockWindowController {
     public func attachDashboardSample() {
         attachDashboard()
         guard let model = dashboard?.model else { return }
+        // Card A974: chosen here, never inferred: the pages show the fixture's sample.
+        model.isFixture = true
         model.clock = { Self.dashboardSampleNow }
         model.timeZone = TimeZone(identifier: "UTC") ?? .gmt
     }

@@ -211,17 +211,21 @@ final class DashboardToolsSource: ObservableObject {
     }
 
     /// The source of `model`'s page: the one registered for it; else, for the window whose Dashboard it is, the
-    /// app's when that window is the real app's (`SettingsWindowController.app`), else the fixture's sample. Nil
-    /// until the window has its controllers.
+    /// app's when that window is the real app's (`DashboardModel.registeredApp`); else the fixture's sample, only
+    /// where the model says it is the fixture's (card A974). Nil until then, never kept.
     static func of(_ model: DashboardModel) -> DashboardToolsSource? {
         if let kept = kept[ObjectIdentifier(model)], kept.model === model { return kept.source }
         let owner = NSApplication.shared.windows.lazy.compactMap { $0.windowController as? DockWindowController }.first { $0.dashboard?.model === model }
         guard let owner, let work = owner.work, let chat = owner.chat else { return nil }
         let source: DashboardToolsSource
-        if let app = SettingsWindowController.app, app.work === work {
+        if let app = model.registeredApp(), app.work === work {
             source = .app(app)
-        } else {
+        } else if model.isFixture {
+            // Card A974: the fixture's sample only where the model says it is the fixture's.
             source = .sample(work: work, chat: chat)
+        } else {
+            // No app yet: "Not connected yet", and nothing kept, so that the app is read once it comes.
+            return nil
         }
         register(source, for: model)
         return source

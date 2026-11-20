@@ -146,7 +146,8 @@ struct DashboardToolsPage: View {
             if let source = DashboardToolsSource.of(model) {
                 DashboardToolsBody(model: model, source: source)
             } else {
-                Color.clear
+                // Card A974: no app yet, and not the fixture: nothing made up.
+                DashboardNotConnected(look: model.look)
             }
         }
         .accessibilityIdentifier(DashboardToolsWords.page)

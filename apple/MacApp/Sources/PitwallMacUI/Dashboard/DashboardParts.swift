@@ -275,3 +275,21 @@ struct DashboardFlow: Layout {
         }
     }
 }
+
+/// Card A974. A page of the app's data drawn before the app is there (a Dashboard restored at launch), outside the
+/// fixture: it says so, and shows nothing else, never the fixture's made-up numbers.
+struct DashboardNotConnected: View {
+    let look: DashboardLook
+
+    static let words = "Not connected yet"
+
+    var body: some View {
+        Text(Self.words)
+            .font(look.ui(DashboardMetrics.bodyFont))
+            .foregroundStyle(look.soft)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier(DashboardNotConnected.id)
+    }
+
+    static let id = "dashboard.notConnected"
+}
