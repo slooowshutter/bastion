@@ -206,7 +206,8 @@ public final class EngineQuestionButtons: NSView {
         let id = request.requestID
         let engine = !request.server.isEmpty
         serverLabel.identifier = NSUserInterfaceItemIdentifier(NestedRunID.server(id))
-        serverLabel.stringValue = request.server
+        // Card A969b: the name as the rest of the card, with its hidden characters marked.
+        serverLabel.stringValue = ChatRows.mark(request.server)
         serverLabel.isHidden = !engine
         head.isHidden = !engine
 
