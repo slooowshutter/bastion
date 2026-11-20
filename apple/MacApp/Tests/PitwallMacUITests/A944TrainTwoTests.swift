@@ -22,6 +22,7 @@ private final class A944Window {
     let editor: EditorSettings
     let terminal: TerminalSettings
     let notifications: NotificationSettings
+    let statusBar: StatusBarSettings
     let controller: SettingsWindowController
     var model: SettingsModel { controller.model }
 
@@ -35,9 +36,10 @@ private final class A944Window {
         editor = EditorSettings(defaults: defaults)
         terminal = TerminalSettings(defaults: defaults)
         notifications = NotificationSettings(defaults: defaults)
+        statusBar = StatusBarSettings(defaults: defaults)
         let pages: [SettingsPageID: SettingsPage] = [
             .appearance: .appearance(settings: appearance), .chat: .chatPage(settings: chat), .terminal: .terminalPage(settings: terminal),
-            .notifications: .notifications(settings: notifications),
+            .notifications: .notifications(settings: notifications), .statusBar: .statusBarPage(settings: statusBar),
         ]
         let groups = SettingsPage.groups.map { group in group.map { pages[$0.id] ?? $0 } }
         controller = SettingsWindowController(style: style, drawsLights: true, groups: groups)
@@ -100,6 +102,7 @@ private func differences(_ a: Data, _ b: Data, in rect: CGRect) throws -> Int {
         ("Editor", { window.editor.set(.wrap, to: "true") }, { !window.editor.wrap }),
         ("Terminal", { window.terminal.set(TerminalSettings.blink, to: "false") }, { window.terminal.value(TerminalSettings.blink) == "true" }),
         ("Notifications", { window.notifications.set(.done, to: false) }, { window.notifications.isOn(.done) }),
+        ("Status bar", { window.statusBar.show = false }, { window.statusBar.show }),
     ]
     for (page, change, isDefault) in changes {
         let heard = told
@@ -116,6 +119,8 @@ private func differences(_ a: Data, _ b: Data, in rect: CGRect) throws -> Int {
     window.appearance.tabCounts = false
     window.notifications.sound = .tink
     window.terminal.set(TerminalSettings.size, to: "14")
+    let item = try #require(StatusBarCatalog.entries.first)
+    window.statusBar.set(item.id, on: !item.on)
     #expect(model.hasChanges)
     let on = try window.shot("a944-restore-on.png")
     // The foot of the side: "Restore the defaults" is drawn on (full strength) with a change, dimmed with none.
@@ -131,6 +136,7 @@ private func differences(_ a: Data, _ b: Data, in rect: CGRect) throws -> Int {
     #expect(TerminalSettings.rows.allSatisfy { window.terminal.value($0) == $0.initial })
     #expect(EditorSetting.allCases.allSatisfy { window.editor.value(of: $0) == $0.initial })
     #expect(ChatSetting.all.allSatisfy { window.chat.value(of: $0) == $0.initial })
+    #expect(window.statusBar.show && StatusBarCatalog.entries.allSatisfy { window.statusBar.isOn($0.id) == $0.on })
     let restored = try window.shot("a944-restore-after.png")
     #expect(try differences(off, restored, in: foot) == 0)
 }
@@ -205,7 +211,7 @@ private func turns(_ layer: CALayer) -> Bool {
         #expect(SettingsDefaults.app(arguments: arguments, bundlePath: path) is MemoryDefaults, "\(arguments) \(path)")
     }
     // A test is not the app: the app's stores keep their values in memory.
-    #expect(EditorSettings.shared.defaults is MemoryDefaults)
+    #expect(EditorSettings.shared.defaults is MemoryDefaults && StatusBarSettings.shared.defaults is MemoryDefaults)
 
     // Memory keeps what a store writes, for the stores on it alone, and writes nothing to the person's defaults.
     let key = "settings.a944.\(UUID().uuidString)"

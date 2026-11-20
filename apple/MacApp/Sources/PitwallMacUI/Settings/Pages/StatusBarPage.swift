@@ -14,8 +14,8 @@ import SwiftUI
 /// equal to its default is not kept. Each change posts `didChange`.
 @MainActor
 final class StatusBarSettings: ObservableObject {
-    /// The app's: in the standard defaults.
-    static let shared = StatusBarSettings(defaults: .standard)
+    /// The app's: in the app's defaults in the real app, in memory anywhere else (card A944: `SettingsDefaults`).
+    static let shared = StatusBarSettings(defaults: SettingsDefaults.app())
     nonisolated static let didChange = Notification.Name("pitwall.statusBar.settingsChanged")
     nonisolated static let showKey = "statusBar.show"
     nonisolated static let styleKey = "statusBar.style"
@@ -85,15 +85,34 @@ final class StatusBarSettings: ObservableObject {
     }
 }
 
+/// Card A944. "Restore the defaults" puts the web's values back; the bar and its menu follow at once (`didChange`).
+extension StatusBarSettings: SettingsStore {
+    var isChanged: Bool {
+        !show || style != StatusBarCatalog.styles[0].id || StatusBarCatalog.entries.contains { isOn($0.id) != $0.on }
+    }
+
+    func restore() {
+        if !show { show = true }
+        if style != StatusBarCatalog.styles[0].id { style = StatusBarCatalog.styles[0].id }
+        for entry in StatusBarCatalog.entries where isOn(entry.id) != entry.on { set(entry.id, on: entry.on) }
+    }
+}
+
 extension SettingsPage {
-    static let statusBar = SettingsPage(
-        id: .statusBar, label: "Status bar", glyph: .panelBottom, category: "Status bar",
-        rows: { _ in StatusBarPageRows.all.map(\.row) },
-        view: { model in AnyView(StatusBarPageView(model: model, settings: .shared)) },
-        results: { model, found in
-            let ids = Set(found.map(\.id))
-            return AnyView(StatusBarRowList(model: model, settings: .shared, rows: StatusBarPageRows.all.filter { ids.contains($0.row.id) }))
-        })
+    static let statusBar = statusBarPage(settings: nil)
+
+    /// Card A944. The Status bar page on `settings`; nil: the app's (`StatusBarSettings.shared`). A test gives its own.
+    static func statusBarPage(settings: StatusBarSettings?) -> SettingsPage {
+        SettingsPage(
+            id: .statusBar, label: "Status bar", glyph: .panelBottom, category: "Status bar",
+            rows: { _ in StatusBarPageRows.all.map(\.row) },
+            view: { model in AnyView(StatusBarPageView(model: model, settings: settings ?? .shared)) },
+            results: { model, found in
+                let ids = Set(found.map(\.id))
+                return AnyView(StatusBarRowList(model: model, settings: settings ?? .shared, rows: StatusBarPageRows.all.filter { ids.contains($0.row.id) }))
+            },
+            store: { _ in settings ?? .shared })
+    }
 }
 
 /// One row of the page: the web's `Setting` of the section `statusbar`.

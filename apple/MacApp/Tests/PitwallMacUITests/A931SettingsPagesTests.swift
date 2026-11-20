@@ -324,11 +324,12 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     #expect(results.allSatisfy { found in found.rows.allSatisfy { "\($0.label) \($0.description ?? "") \($0.keywords) \(found.page.label)".lowercased().contains("file") } })
     #expect(model.resultsNote == "\(results.reduce(0) { $0 + $1.rows.count }) for “file”")
     _ = try scene.shot("a931-search-file.png")
-    // By the menu's own words, and by the page's name.
+    // By the menu's own words, and by the page's name (card A944: on the Shortcuts page; another page may hold the
+    // words too, as the Status bar's rows do "command" and "bar").
     model.query = "command bar"
-    #expect(model.results?.first?.rows.map(\.label) == ["Show all commands"])
+    #expect(model.results?.first { $0.page.id == .shortcuts }?.rows.map(\.label) == ["Show all commands"])
     model.query = "keyboard quit"
-    #expect(model.results?.first?.rows.map(\.label) == ["Quit Pitwall"])
+    #expect(model.results?.first { $0.page.id == .shortcuts }?.rows.map(\.label) == ["Quit Pitwall"])
     // The Theme rows as before.
     model.query = "corner"
     #expect(model.results?.map(\.page.id) == [.theme])
