@@ -22,11 +22,30 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     let model: SettingsModel
     /// The one window, made at the first `shared(style:)`.
     private static var current: SettingsWindowController?
+    /// The lead, for the pages that show the app (Projects, Agents, Machines, Account, Usage): the app and its
+    /// style, which the real app registers at launch. Nil in a picture, and in a test that gives its window
+    /// `model.app` itself.
+    public private(set) static weak var app: AppModel?
+    private static var registeredStyle: StyleModel?
+
+    /// The real app, at launch: the pages read `app`, and `open(page:)` uses `style`.
+    public static func register(app: AppModel, style: StyleModel) {
+        self.app = app
+        registeredStyle = style
+        if current?.model.style === style { current?.model.app = app }
+    }
+
+    /// Opens the window at `page` in the registered style, as `open(page:style:)`; nothing before `register`.
+    public static func open(page: SettingsPageID) {
+        guard let registeredStyle else { return }
+        open(page: page, style: registeredStyle)
+    }
 
     /// A picture of the window has no buttons of its own: `drawsLights` draws the web's three lights. A test
     /// may give its own pages.
     init(style: StyleModel, drawsLights: Bool = false, groups: [[SettingsPage]] = SettingsPage.groups) {
         model = SettingsModel(style: style, groups: groups)
+        model.app = Self.app
         let size = Self.size(on: drawsLights ? nil : NSScreen.main)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],

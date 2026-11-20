@@ -19,6 +19,9 @@ final class SettingsModel: NSObject, ObservableObject {
     @Published var query = ""
     /// True while the window asks before "Restore the defaults".
     @Published var confirmingRestore = false
+    /// The lead: the app whose projects, agents, machines, account and usage the pages show (`app.work`,
+    /// `app.chat`, `app.usage`); nil in a picture. A test gives its own.
+    weak var app: AppModel?
     /// The menus of the app, which the Shortcuts page reads. A test gives its own.
     var appMenu: @MainActor () -> NSMenu? = { NSApp?.mainMenu }
     /// The row that the color panel sets while it is open for one.

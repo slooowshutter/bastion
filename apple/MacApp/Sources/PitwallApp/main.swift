@@ -284,6 +284,8 @@ guard arguments.contains("--fixture") else {
         let (model, controller) = AppWindow.open(
             style: styleModel, layouts: config.hostsFile.deletingLastPathComponent().appendingPathComponent("dock")
         ) { AppModel(config: config, tokensFile: tokensFile, dock: $0) }
+        // The lead: the Settings pages that show the app read it from here.
+        SettingsWindowController.register(app: model, style: styleModel)
         // What the window shows: the dock's title bar and dock.
         guard let content = controller.window?.contentView else { fail("the dock window has no content") }
         // With `--root` and `--window-dump`, the signal USR1 makes the app
