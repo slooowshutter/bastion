@@ -865,7 +865,8 @@ public final class ChatListView: NSView {
             }
             if let gap = carried {
                 carried = nil
-                if let larger = Self.larger(gap, row.gapAbove), larger != row.gapAbove { row = row.withGap(larger) }
+                let larger = Self.larger(gap, row.gapAbove)
+                if larger != row.gapAbove { row = row.withGap(larger) }
             }
             shown.append(row)
         }
@@ -874,7 +875,7 @@ public final class ChatListView: NSView {
 
     /// The larger of two gaps: the first row of the chat has `.none`, which
     /// stays the first row's when the rows before it are hidden.
-    private static func larger(_ a: ChatGap?, _ b: ChatGap) -> ChatGap? {
+    private static func larger(_ a: ChatGap?, _ b: ChatGap) -> ChatGap {
         func rank(_ gap: ChatGap) -> Int {
             switch gap {
             case .none: return 4

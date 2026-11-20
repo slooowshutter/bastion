@@ -172,7 +172,10 @@ private func blueRuns(in colors: [NSColor]) -> Int {
 /// The reference chat, and after it a message with no restore point, an answer, and a turn that was stopped.
 private func referenceRows() -> [ChatRow] {
     chatRows(ChatSamples.reference()) + [
-        .user(UserRow(id: "prompt-x", gapAbove: .message, time: "2:30 PM", blocks: [.paragraph([InlineRun("And on the phone?")])], attachments: [], restorePoint: nil)),
+        .user(
+            UserRow(
+                id: "prompt-x", gapAbove: .message, time: "2:30 PM", blocks: [.paragraph([InlineRun("And on the phone?")])], attachments: [],
+                restorePoint: nil)),
         .text(TextRow(id: "text-x", gapAbove: .message, block: .paragraph([InlineRun("I stopped there.")]), isStreaming: false)),
         .turnEnd(TurnEndRow(id: "turn-x", gapAbove: .block, model: "Opus 5.5", time: "2:31 PM", duration: "3s", status: "Stopped", isError: false)),
     ]
@@ -365,7 +368,7 @@ private func referenceRows() -> [ChatRow] {
     let order = model.sidebar.joined().map(\.id)
     #expect(SettingsPageID.allCases.filter(order.contains) == order, "in the web's order")
     let group = try #require(model.sidebar.first { $0.contains { $0.id == .chat } })
-    #expect(group.contains { $0.id == .theme } && model.sidebar.firstIndex { $0.contains { $0.id == .theme } } == model.sidebar.firstIndex { $0.contains { $0.id == .chat } })
+    #expect(group.contains { $0.id == .theme }, "in the group of Theme")
     let chatIndex = try #require(order.firstIndex(of: .chat))
     let themeIndex = try #require(order.firstIndex(of: .theme))
     #expect(chatIndex > themeIndex)

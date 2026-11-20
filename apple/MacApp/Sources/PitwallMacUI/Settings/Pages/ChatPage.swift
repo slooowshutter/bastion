@@ -28,7 +28,8 @@ extension SettingsPage {
             view: { model in AnyView(ChatPageView(model: model, settings: settings ?? .shared)) },
             results: { model, found in
                 let ids = Set(found.map(\.id))
-                return AnyView(ChatRowList(model: model, settings: settings ?? .shared, rows: ChatSetting.all.filter { ids.contains($0.id) }, headings: false))
+                let rows = ChatSetting.all.filter { ids.contains($0.id) }
+                return AnyView(ChatRowList(model: model, settings: settings ?? .shared, rows: rows, headings: false))
             })
     }
 }
@@ -76,8 +77,8 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
         choices: [ThemeChoice(value: "enter", label: "Return"), ThemeChoice(value: "cmd", label: "⌘ Return")], initial: "enter")
     // The web's line reads "Thought for 12s."; the Mac's reads "Thought.", with no time: the words say what it shows.
     static let thinking = ChatSetting(
-        id: "chat.thinking", group: "What a chat shows", label: "What the agent thought", description: "The short line that starts with “Thought”.",
-        keywords: "thinking reasoning", control: .toggle, initial: "true")
+        id: "chat.thinking", group: "What a chat shows", label: "What the agent thought",
+        description: "The short line that starts with “Thought”.", keywords: "thinking reasoning", control: .toggle, initial: "true")
     static let toolsOpen = ChatSetting(
         id: "chat.toolsOpen", group: "What a chat shows", label: "Open tool groups",
         description: "Show each file read, search and command without a click.", control: .toggle, initial: "false")
@@ -126,7 +127,9 @@ final class ChatSettings: ObservableObject {
             case .toggle: (object as? Bool).map { $0 ? "true" : "false" }
             case .segmented: (object as? String).flatMap { setting.takes($0) ? $0 : nil }
             }
-        if value == nil { chatSettingsLogger.error("\(setting.key, privacy: .public) holds \(String(describing: object), privacy: .public): the initial value is used") }
+        if value == nil {
+            chatSettingsLogger.error("\(setting.key, privacy: .public) holds \(String(describing: object), privacy: .public): the initial value is used")
+        }
         return value
     }
 
