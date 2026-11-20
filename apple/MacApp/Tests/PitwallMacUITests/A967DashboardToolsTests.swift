@@ -293,7 +293,17 @@ private final class A967Bench {
     private let suite = "pitwall.test.a967.\(UUID().uuidString)"
     private let root = URL(fileURLWithPath: "/tmp/pw-a967-\(UUID().uuidString.prefix(8))")
 
-    init() async throws {
+    /// `allowList`: card A967b, this Mac's allow list holds two commands that "Always" allowed for Home Mac.
+    init(allowList: Bool = false) async throws {
+        if allowList {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let entries: [[String: Any]] = [
+                ["host_record": "rec-home", "command": "pnpm lint --fix", "cwd": "/Users/marc/Code/admin-charts", "added_ms": 1_793_000_000_000],
+                ["host_record": "rec-home", "command": "git fetch origin develop", "cwd": "/Users/marc/Code/f1-realtime", "added_ms": 1_793_500_000_000],
+            ]
+            try JSONSerialization.data(withJSONObject: ["version": 1, "entries": entries] as [String: Any])
+                .write(to: root.appendingPathComponent("device-allow.json"))
+        }
         dock = dockHost()
         app = AppModel(
             config: AppConfig(
@@ -302,6 +312,11 @@ private final class A967Bench {
             tokens: A967Tokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
         app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A967QuietPoster() })
         app.appIsActive = { false }
+        if allowList {
+            app.postDeviceNotice = { _ in }
+            app.presentDeviceCard = { _ in }
+            app.startDeviceRequests()
+        }
         let home = home
         app.makeConnection = { record in
             Connection(
@@ -313,7 +328,9 @@ private final class A967Bench {
                 id: "rec-home", name: "Home Mac", shortName: "Home", colorHex: "#5b8def",
                 endpoint: .webSocket(url: try #require(URL(string: "ws://100.64.0.7:7433/v1/socket"))), deviceID: "device-mac"))
         let opened = opened
+        // Card A967b: both openers of Settings pages are the test's, so that no real Settings window can ever open.
         app.work.openSettings = { opened.values.append($0) }
+        app.openSettings = { opened.values.append($0) }
         dashboard = try #require(dock.controller.dashboard)
         source = .app(app)
         DashboardToolsSource.register(source, for: dashboard.model)
@@ -370,8 +387,8 @@ private final class A967Bench {
 }
 
 @MainActor
-private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async throws {
-    let bench = try await A967Bench()
+private func withA967(allowList: Bool = false, _ test: @MainActor (A967Bench) async throws -> Void) async throws {
+    let bench = try await A967Bench(allowList: allowList)
     do {
         try await test(bench)
     } catch {
@@ -421,11 +438,11 @@ private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async
 
 @MainActor @Test func a967_theServersOfEachOrganizationByNameThenByOriginOnceTheAppHoldsThem() async throws {
     try await withA967 { bench in
-        // Before the app holds Home Mac's servers: only the names the lists give; no state, no count, no origin.
-        let named = bench.servers
-        #expect(named.map(\.name) == ["archive", "files", "linear", "notion"])
-        #expect(named.allSatisfy { $0.origin == nil && $0.state == nil && $0.tools == nil && $0.error.isEmpty })
+        // Card A967b: Home Mac's servers as its stream gives them (what the Agents page lists), with no chat in front.
+        #expect(bench.app.chat.shown == nil && bench.source.servers("rec-home")?.count == 4)
         #expect(DashboardToolsWords.state(nil).word == "Not known here")
+        // A name that a list gives and the host does not have: its name only.
+        #expect(DashboardToolsServer.make(servers: [], lists: bench.lists).allSatisfy { $0.origin == nil && $0.state == nil && $0.tools == nil })
 
         // Each organization as its list says: Acme has notion on with one tool that runs without asking, and
         // archive off; Personal has notion off, files and linear on; a server a list does not name is said so.
@@ -436,11 +453,6 @@ private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async
         #expect(DashboardToolsServer.cell("files", organizationID: "o-home", lists: lists) == .on(always: 0))
         #expect(DashboardToolsServer.cell("files", organizationID: "o-acme", lists: lists) == .notListed)
 
-        // The chat in front on Home Mac, its Tools drawer read: the app holds the servers of its host.
-        bench.app.work.show(workspaceID: "w2", onHost: "rec-home")
-        bench.app.chat.show("c-new", inWorkspace: "w2")
-        bench.app.review.toolsOpened()
-        try await waitUntil("the app holds Home Mac's servers", seconds: 30) { bench.source.servers("rec-home") != nil }
         let held = bench.servers
         #expect(held.map(\.name) == ["archive", "files", "linear", "notion"])
         // Where each runs, never more: an address's host, a command's program and its package.
@@ -449,7 +461,7 @@ private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async
         // A count only for a server that answered; the host's words of a failure.
         #expect(held.map(\.tools) == [nil, nil, nil, 4])
         #expect(held[1].error == "The server stopped as it started.")
-        // A server of another host is not this host's.
+        // A host the app does not know has none.
         #expect(bench.source.servers("rec-work") == nil)
 
         bench.source.part = .servers
@@ -459,10 +471,6 @@ private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async
 
 @MainActor @Test func a967_noSecretOfAServerAndNoTokenShowAnywhere() async throws {
     try await withA967 { bench in
-        bench.app.work.show(workspaceID: "w2", onHost: "rec-home")
-        bench.app.chat.show("c-new", inWorkspace: "w2")
-        bench.app.review.toolsOpened()
-        try await waitUntil("the app holds Home Mac's servers", seconds: 30) { bench.source.servers("rec-home") != nil }
         bench.source.part = .servers
         bench.settle()
         var said = bench.servers.map { "\($0)" } + bench.agents.map { "\($0)" }
@@ -483,7 +491,8 @@ private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async
         #expect(DashboardToolsServer.origin(server) == nil)
         server.transport = .stdio
         server.command = ["/opt/\(a967Secret)/uvx", "--from", "./\(a967Secret)", "KEY=\(a967Secret)", "~/\(a967Secret)", "mcp-server-git"]
-        #expect(DashboardToolsServer.origin(server) == "Local command, uvx mcp-server-git")
+        // Card A967b: an argument that is not clearly a package is not shown, a name with no version neither.
+        #expect(DashboardToolsServer.origin(server) == "Local command, uvx")
     }
 }
 
@@ -498,21 +507,26 @@ private func withA967(_ test: @MainActor (A967Bench) async throws -> Void) async
         // What is always allowed: the page of approvals.
         #expect(press(bench.dashboard.view, DashboardToolsWords.settings(.approvals)))
         #expect(bench.opened.values == [.agents, .approvals])
-        // The servers part: Home Mac's servers sheet, as its chip menu's "MCP servers…" opens it; no Settings page.
+        // The servers part: Home Mac's MCP servers in Settings, as its chip menu's "MCP servers…" opens them (card
+        // A948): the Agents page with Home Mac, scrolled to its servers; no sheet over the window.
         bench.source.part = .servers
         let view = bench.dashboard.view
         try await waitUntil("the servers part shows its link", seconds: 30) {
             view.layoutSubtreeIfNeeded()
             return find(view, DashboardToolsWords.servers("rec-home")) != nil
         }
-        #expect(bench.app.pairing.otherSheetIsOpen() == false)
+        #expect(text(view, DashboardToolsWords.servers("rec-home")) == "MCP servers of Home Mac in Settings…")
+        let focus = bench.app.serversFocus
         #expect(press(view, DashboardToolsWords.servers("rec-home")))
-        #expect(bench.opened.values == [.agents, .approvals])
-        #expect(bench.app.pairing.otherSheetIsOpen(), "the servers sheet over the window")
+        #expect(bench.opened.values == [.agents, .approvals, .agents])
+        #expect(bench.app.serversFocus == focus + 1 && bench.app.chat.part5.agentsHost == "rec-home")
+        #expect(bench.app.pairing.otherSheetIsOpen() == false, "no sheet over the window")
+        // The Agents page checks Home Mac's agents, as it does when it opens: one `check_agent` for each.
+        let home = bench.home
+        try await waitUntil("check_agent for each agent", seconds: 30) { await home.commands.filter { $0 == "checkAgent" }.count == 3 }
         // Reading again changes nothing on the host: the page only reads.
         await bench.home.forget()
         bench.source.read(host: "rec-home")
-        let home = bench.home
         try await waitUntil("the lists were read again", seconds: 30) { await home.commands.filter { $0.hasPrefix("list_chat_tools") }.count == 3 }
         #expect(await home.commands.allSatisfy { $0.hasPrefix("list_chat_tools") })
     }
@@ -612,4 +626,116 @@ private func a967Picture(theme: String, part: DashboardToolsPart, size: NSSize) 
             }
         }
     }
+}
+
+// MARK: - Card A967b: what train 8's review found
+
+/// One more command on the app's link to Home Mac, and its answer: what the app sent before it is with the host.
+@MainActor
+private func a967bDrain(_ bench: A967Bench) async throws {
+    let connection = try #require(bench.app.work.connection("rec-home"))
+    await Task.yield()
+    var probe = PWCheckGitLogin()
+    probe.gitLoginID = "a967b-probe"
+    _ = try await connection.run(.checkGitLogin(probe))
+    await Task.yield()
+}
+
+@MainActor @Test func a967b_aCommandsOriginIsItsProgramAndAPackageOnlyWhenItClearlyIsOne() {
+    var server = PWMcpServer()
+    server.transport = .stdio
+    func origin(_ command: [String]) -> String? {
+        server.command = command
+        return DashboardToolsServer.origin(server)
+    }
+    // A token-like argument never shows.
+    #expect(origin(["my-mcp", "ghp_\(a967Secret)"]) == "Local command, my-mcp")
+    #expect(origin(["my-mcp", "ghp_AbCdEf0123456789"]) == "Local command, my-mcp")
+    #expect(origin(["/usr/local/bin/my-mcp", "sk-live-0123", "--key", a967Secret]) == "Local command, my-mcp")
+    // A package, scoped or with its version.
+    #expect(origin(["npx", "-y", "@acme/archive-mcp"]) == "Local command, npx @acme/archive-mcp")
+    #expect(origin(["npx", "@acme/archive-mcp@2.1.0", a967Secret]) == "Local command, npx @acme/archive-mcp@2.1.0")
+    #expect(origin(["uvx", "mcp-server-git@1.4.0"]) == "Local command, uvx mcp-server-git@1.4.0")
+    #expect(origin(["npx", "mcp-server@latest"]) == "Local command, npx mcp-server@latest")
+    // A name with no version, an address, a path: the program alone.
+    #expect(origin(["uvx", "mcp-server-git"]) == "Local command, uvx")
+    #expect(origin(["npx", "user@example.com"]) == "Local command, npx")
+    #expect(origin(["npx", "./@acme/x"]) == "Local command, npx")
+    #expect(DashboardToolsServer.isPackage("@acme/archive-mcp") && !DashboardToolsServer.isPackage("ghp_token@abc"))
+}
+
+@MainActor @Test func a967b_theCommandsAlwaysAllowedForAMacShowReadOnly() async throws {
+    // The app's lists, by host: not read (the device tool is off), this Mac's own engine, a host's commands.
+    #expect(DashboardToolsAllowedList.of(nil, hostID: "rec-home") == .notRead)
+    #expect(DashboardToolsAllowedList.of([], hostID: "rec-local") == .local)
+    try await withA967(allowList: true) { bench in
+        guard case .entries(let entries) = bench.source.allowed("rec-home") else {
+            Issue.record("Home Mac's list: \(bench.source.allowed("rec-home"))")
+            return
+        }
+        #expect(entries.map(\.command) == ["pnpm lint --fix", "git fetch origin develop"])
+        bench.settle()
+        // Read only: the card's one control is its link to Approvals.
+        #expect(press(bench.dashboard.view, DashboardToolsWords.settings(.approvals)))
+        #expect(bench.opened.values == [.approvals])
+        try await bench.shot("allowed")
+    }
+    try await withA967 { bench in
+        #expect(bench.source.allowed("rec-home") == .notRead, "no allow list read: the device tool is off")
+    }
+}
+
+@MainActor @Test func a967b_aVisitsReadsStopWhenThePageGoesAndANewerReadReplacesThem() async throws {
+    try await withA967 { bench in
+        let home = bench.home
+        let reads = { await home.commands.filter { $0.hasPrefix("list_chat_tools") }.count }
+        // Two reads one after the other: the first stops, only the second asks.
+        await home.forget()
+        bench.source.read(host: "rec-home")
+        bench.source.read(host: "rec-home")
+        let source = bench.source
+        try await waitUntil("the second read is done", seconds: 30) { !source.isReading("rec-home") }
+        try await a967bDrain(bench)
+        #expect(await reads() == 3)
+        // A visit's read waits on its first chat; the page goes: the read stops there, asks no more and changes
+        // nothing. (A source whose reads wait until the test lets them go.)
+        let gate = A967bGate()
+        let app = bench.app
+        let held = DashboardToolsSource(
+            hosts: { [weak app] in app?.work.hosts() ?? [] }, statuses: { _ in [:] }, servers: { _ in [] }, allowed: { _ in .notRead },
+            calls: { [] },
+            readTools: { _, chatID in
+                gate.asked.append(chatID)
+                await withCheckedContinuation { gate.waiting.append($0) }
+                return PWChatTools()
+            },
+            openSettings: { _ in }, openServers: { _ in })
+        let model = bench.dashboard.model
+        model.page = .machines
+        bench.settle()
+        DashboardToolsSource.register(held, for: model)
+        model.page = .tools
+        try await waitUntil("the visit's read waits on its first chat", seconds: 30) {
+            bench.dashboard.view.layoutSubtreeIfNeeded()
+            return gate.asked.count == 1
+        }
+        #expect(held.isReading("rec-home"))
+        model.page = .machines
+        try await waitUntil("the page went", seconds: 30) {
+            bench.dashboard.view.layoutSubtreeIfNeeded()
+            return !held.isReading("rec-home")
+        }
+        for waiting in gate.waiting { waiting.resume() }
+        gate.waiting = []
+        try await a967bDrain(bench)
+        #expect(gate.asked.count == 1, "no chat after the page went: \(gate.asked)")
+        #expect(held.lists["rec-home"] == nil, "a stopped read changes nothing")
+    }
+}
+
+/// The reads of a test's source: the chats asked for, and the reads that wait.
+@MainActor
+private final class A967bGate {
+    var asked: [String] = []
+    var waiting: [CheckedContinuation<Void, Never>] = []
 }

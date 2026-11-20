@@ -6,12 +6,14 @@ import SwiftUI
 // Card A967: built, from the app's real data only (`DashboardToolsData.swift`).
 // For the Mac chosen at the right: its agents and the tools each may use (the
 // built-in tools and its own MCP servers, as their chats' lists say), and its
-// MCP servers with their origin and their state for each organization; beside
-// them, what the tools were used for (the calls the app holds) and the
-// commands always allowed, which come with the Approvals page. The web's
-// "Command-line tools" (which program each Mac has) is not known to the app
-// or its engine: left out, and named. Nothing here changes a tool: its links
-// and buttons open what does, the Settings pages and the host's servers sheet.
+// MCP servers (card A967b: every host's, as the Agents page lists them) with
+// their origin and their state for each organization; beside them, what the
+// tools were used for (the calls the app holds) and the commands always
+// allowed for it on this Mac (card A967b: the Approvals page's list, read
+// only). The web's "Command-line tools" (which program each Mac has) is not
+// known to the app or its engine: left out, and named. Nothing here changes a
+// tool: its links and buttons open the Settings pages that do, Agents (with
+// its MCP servers) and Approvals.
 
 extension DashboardPage {
     static let tools = DashboardPage(id: .tools, title: "Tools") { model in AnyView(DashboardToolsPage(model: model)) }
@@ -26,7 +28,15 @@ enum DashboardToolsWords {
         "Which command-line programs each Mac has installed is not something Pitwall knows, so they are not listed. The tools above come from the lists that the chats' agents report."
     static let noSecret = "Names and addresses only. Never a token, a header or the value of a variable."
     static let callsNote = "As far as Pitwall knows: the calls of the chat in front. Open a chat to count its calls here."
-    static let allowedLeftOut = "The commands you allowed for good are kept on the Approvals page of Settings, where you can remove one."
+    /// What the list is, for the Mac whose agents run its commands.
+    static func allowedNote(_ name: String) -> String {
+        "Agents on \(name) run these on this Mac without asking, since an \u{201C}Always\u{201D}. Remove one on the Approvals page."
+    }
+    static let allowedNotRead = "Agents on other Macs do not run commands on this one: the list of what they may always run is not read."
+    static let allowedLocal = "The commands of this Mac's own engine are its own: none waits for an approval."
+
+    /// The link to a host's MCP servers in Settings.
+    static func serversLink(_ name: String) -> String { "MCP servers of \(name) in Settings…" }
 
     static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? "\(one)s")" }
 
@@ -209,9 +219,10 @@ private struct DashboardToolsBody: View {
                         } else {
                             main
                             if inner >= DashboardToolsMetrics.cardsTwoFrom {
+                                // Card A967b: each card as high as what it holds; neither stretches empty to the other's height.
                                 HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                                    used.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                                    allowed.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                    used.frame(maxWidth: .infinity, alignment: .top)
+                                    allowed.frame(maxWidth: .infinity, alignment: .top)
                                 }
                                 .fixedSize(horizontal: false, vertical: true)
                             } else {
@@ -238,6 +249,8 @@ private struct DashboardToolsBody: View {
             // A visit reads the chosen Mac's lists again.
             if let id = (source.hosts().first { $0.chip.id == source.chosenHost } ?? source.hosts().first)?.chip.id { source.read(host: id) }
         }
+        // Card A967b: the page goes, its reads stop.
+        .onDisappear { source.stopReading() }
     }
 }
 
@@ -461,7 +474,7 @@ private struct DashboardToolsServers: View {
             .padding(.horizontal, DashboardToolsMetrics.pad)
             .frame(height: 44)
             if servers.isEmpty {
-                Text("No MCP server known on \(host.chip.name). Its servers show here once its chats' lists name them, or the chat in front is on it.")
+                Text("No MCP server on \(host.chip.name) yet. Add one in Settings, on the Agents page.")
                     .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(DashboardToolsMetrics.pad)
@@ -490,8 +503,8 @@ private struct DashboardToolsServers: View {
             .padding(.vertical, 12)
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             HStack(spacing: 5) {
-                Text("Add, log in or remove a server in").font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
-                DashboardToolsLink(title: "the MCP servers of \(host.chip.name)…", id: DashboardToolsWords.servers(hostID), look: look) {
+                Text("Add, log in to or remove a server:").font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
+                DashboardToolsLink(title: DashboardToolsWords.serversLink(host.chip.name), id: DashboardToolsWords.servers(hostID), look: look) {
                     source.openServers(hostID)
                 }
                 Spacer(minLength: 0)
@@ -504,8 +517,8 @@ private struct DashboardToolsServers: View {
         .accessibilityLabel("MCP servers of \(host.chip.name)")
     }
 
-    /// A row has a button when its server waits for a login or failed: the servers sheet has its "Log in" and its
-    /// "Reconnect".
+    /// A row has a button when its server waits for a login or failed: the Agents page's servers have its "Log in" and
+    /// its "Reconnect".
     private var acts: Bool { servers.contains { $0.state == .needsLogin || $0.state == .failed } }
 
     @ViewBuilder private var legends: some View {
@@ -659,23 +672,70 @@ private struct DashboardToolsUsed: View {
     }
 }
 
+/// Card A967b. The commands that "Always" allowed on this Mac for the chosen Mac's agents, read only (the Approvals
+/// page's list); the link opens that page, where one is removed.
 private struct DashboardToolsAllowed: View {
     let host: WorkHost
     let look: DashboardLook
     let source: DashboardToolsSource
 
+    /// The most the card lists; the Approvals page has the rest.
+    static let most = 6
+
     var body: some View {
+        let list = source.allowed(host.chip.id)
         VStack(alignment: .leading, spacing: 10) {
-            Text("Always allowed on \(host.chip.name)").font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
-            Text(DashboardToolsWords.allowedLeftOut).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Always allowed on \(host.chip.name)").font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+                Spacer(minLength: 8)
+                if case .entries(let entries) = list, !entries.isEmpty {
+                    Text(DashboardToolsWords.count(entries.count, "command")).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
+                }
+            }
+            switch list {
+            case .notRead:
+                words(DashboardToolsWords.allowedNotRead)
+            case .local:
+                words(DashboardToolsWords.allowedLocal)
+            case .entries(let entries) where entries.isEmpty:
+                words("No command is always allowed: every command of \(host.chip.name)'s agents asks first.")
+            case .entries(let entries):
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(entries.prefix(Self.most).enumerated()), id: \.offset) { _, entry in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(DeviceRequests.escaped(entry.command))
+                                .font(look.mono(DashboardMetrics.smallFont)).foregroundStyle(look.ink).lineLimit(2).truncationMode(.tail)
+                            Text("In \(ApprovalsPageRows.folder(entry.cwd)), since \(Self.since(entry.addedMs))")
+                                .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.middle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6)
+                    }
+                }
+                if entries.count > Self.most {
+                    words("And \(entries.count - Self.most) more on the Approvals page.")
+                }
+                Text(DashboardToolsWords.allowedNote(host.chip.name)).font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 DashboardToolsLink(title: "Approvals settings…", id: DashboardToolsWords.settings(.approvals), look: look) { source.openSettings(.approvals) }
                 Spacer(minLength: 0)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(DashboardToolsMetrics.pad)
         .dashboardCard(look)
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(text).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// "3 Nov", or "3 Nov 2025" in another year: the Approvals page's words.
+    static func since(_ addedMs: UInt64) -> String {
+        let added = Date(timeIntervalSince1970: TimeInterval(addedMs) / 1000)
+        let sameYear = Calendar.current.isDate(added, equalTo: Date(), toGranularity: .year)
+        return sameYear ? added.formatted(.dateTime.day().month(.abbreviated)) : added.formatted(.dateTime.day().month(.abbreviated).year())
     }
 }
 

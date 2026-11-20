@@ -3,20 +3,23 @@ import Combine
 import PitwallKit
 
 // Card A967. What the Dashboard's Tools page knows, from the app's
-// controllers as they are today (the Agents and Approvals pages, cards A948
-// and A952, are not in this tree yet):
+// controllers:
 // - each host's agents (its registry) and what `check_agent` last said of
 //   them (`ChatController.part5`);
 // - the tools of each organization's chats: the page reads the list of one
 //   chat for each organization and agent with `list_chat_tools`, the read
-//   that the Tools drawer and the organization's Tools tab send; it never
+//   that the Tools drawer and the Account page's tools send; it never
 //   changes a tool's state;
-// - a host's MCP servers where the app holds them for the page (the Tools
-//   drawer's model of the chat in front; the fixture's sample): their name
-//   and origin, never a secret;
+// - each host's MCP servers, as its `host` stream gives them (card A967b:
+//   `host.tools.servers`, what the Agents page lists): their name and
+//   origin, never a secret;
+// - the commands that "Always" allowed on this Mac for each host (card
+//   A967b: `AppModel.alwaysAllow`, what the Approvals page lists), read only;
 // - the tool calls of the chat in front, the only chat whose items the app
 //   gives a page.
 // What the app does not give a page is left out, and the page names it.
+// Its links open the Settings pages that change these: Agents (its MCP
+// servers too, scrolled to them) and Approvals.
 
 /// One read list: the tools of a chat of `agentID` in `organizationID`, as `list_chat_tools` answered.
 struct DashboardToolsList: Equatable {
@@ -39,15 +42,18 @@ final class DashboardToolsSource: ObservableObject {
     let hosts: @MainActor () -> [WorkHost]
     /// What `check_agent` last said of each agent of a host, by agent.
     let statuses: @MainActor (String) -> [String: PWAgentStatus]
-    /// The host's MCP servers where the app holds them for the page; nil: not known here.
+    /// The host's MCP servers as its stream gives them; nil: a host the app does not know.
     let servers: @MainActor (String) -> [PWMcpServer]?
+    /// Card A967b. What "Always" allowed on this Mac for a host's agents.
+    let allowed: @MainActor (String) -> DashboardToolsAllowedList
     /// The tool calls the app holds.
     let calls: @MainActor () -> [DashboardToolsCall]
     /// Asks a host for the tools of a chat (`list_chat_tools`); nil: no connection to it.
     let readTools: (@MainActor (_ hostID: String, _ chatID: String) async -> PWChatTools?)?
     /// Opens the Settings window at a page (Agents, Approvals). A test keeps the pages instead.
     let openSettings: @MainActor (SettingsPageID) -> Void
-    /// Opens the servers sheet of a host, as its chip menu's "MCP servers…" does.
+    /// Opens the MCP servers of a host, as its chip menu's "MCP servers…" does: the Settings window's Agents page,
+    /// with that host, scrolled to its servers (card A948).
     let openServers: @MainActor (String) -> Void
     /// The lists read so far, by host. Set by `read(host:)`, or given (the fixture's sample).
     @Published private(set) var lists: [String: [DashboardToolsList]]
@@ -57,16 +63,20 @@ final class DashboardToolsSource: ObservableObject {
     @Published var chosenHost: String?
     /// Counts the reads, so that an answer for a read that a later one replaced changes nothing.
     private var readNumber: [String: Int] = [:]
+    /// Card A967b. The reads under way, by host: a newer read of the host, or the page going, stops one.
+    private var reading: [String: Task<Void, Never>] = [:]
 
     init(
         hosts: @escaping @MainActor () -> [WorkHost], statuses: @escaping @MainActor (String) -> [String: PWAgentStatus],
-        servers: @escaping @MainActor (String) -> [PWMcpServer]?, calls: @escaping @MainActor () -> [DashboardToolsCall],
-        readTools: (@MainActor (String, String) async -> PWChatTools?)?, openSettings: @escaping @MainActor (SettingsPageID) -> Void,
-        openServers: @escaping @MainActor (String) -> Void, lists: [String: [DashboardToolsList]] = [:]
+        servers: @escaping @MainActor (String) -> [PWMcpServer]?, allowed: @escaping @MainActor (String) -> DashboardToolsAllowedList,
+        calls: @escaping @MainActor () -> [DashboardToolsCall], readTools: (@MainActor (String, String) async -> PWChatTools?)?,
+        openSettings: @escaping @MainActor (SettingsPageID) -> Void, openServers: @escaping @MainActor (String) -> Void,
+        lists: [String: [DashboardToolsList]] = [:]
     ) {
         self.hosts = hosts
         self.statuses = statuses
         self.servers = servers
+        self.allowed = allowed
         self.calls = calls
         self.readTools = readTools
         self.openSettings = openSettings
@@ -103,32 +113,45 @@ final class DashboardToolsSource: ObservableObject {
         let number = (readNumber[hostID] ?? 0) + 1
         readNumber[hostID] = number
         let wanted = Self.chatsToRead(host.work)
-        Task { @MainActor [weak self] in
+        reading[hostID]?.cancel()
+        reading[hostID] = Task { @MainActor [weak self] in
             var read: [DashboardToolsList] = []
             for chat in wanted {
+                // A read that a newer one replaced, or whose page went, asks no more.
+                guard !Task.isCancelled else { return }
                 if let tools = await readTools(hostID, chat.chatID) {
                     read.append(DashboardToolsList(organizationID: chat.organizationID, agentID: chat.agentID, tools: tools))
                 }
             }
-            guard let self, self.readNumber[hostID] == number, self.hosts().contains(where: { $0.chip.id == hostID }) else { return }
+            guard let self, !Task.isCancelled, self.readNumber[hostID] == number, self.hosts().contains(where: { $0.chip.id == hostID }) else { return }
             self.lists[hostID] = read
+            self.reading[hostID] = nil
         }
     }
 
+    /// Card A967b. The page goes: its reads stop, so that visits one after the other never run several at once.
+    func stopReading() {
+        for task in reading.values { task.cancel() }
+        reading = [:]
+    }
+
+    /// True while a read of a host is under way.
+    func isReading(_ hostID: String) -> Bool { reading[hostID] != nil }
+
     /// The app's: its controllers; its links open the Settings window as the workspace list's gear does, and a host's
-    /// servers sheet as its chip menu does.
+    /// MCP servers as its chip menu does (the Agents page, scrolled to them).
     static func app(_ app: AppModel) -> DashboardToolsSource {
         let work = app.work
         let chat = app.chat
-        let review = app.review
         return DashboardToolsSource(
             hosts: { [weak work] in work?.hosts() ?? [] },
             statuses: { [weak chat] hostID in chat?.part5.statuses[hostID] ?? [:] },
-            servers: { [weak review, weak chat] hostID in
-                // The Tools drawer's model holds the servers of the host of the chat in front.
-                guard let model = review?.tools(), chat?.shown?.hostID == hostID else { return nil }
-                return model.servers
+            // Every host's servers, as its stream gives them: what the Agents page lists.
+            servers: { [weak app] hostID in
+                guard let app, app.work.hosts().contains(where: { $0.chip.id == hostID }) else { return nil }
+                return app.serversModel(onHost: hostID).servers
             },
+            allowed: { [weak app] hostID in DashboardToolsAllowedList.of(app?.alwaysAllow, hostID: hostID) },
             calls: { [weak chat, weak work] in
                 guard let chat, let shown = chat.shown?.chatID else { return [] }
                 return calls(of: chat.state, chatID: shown, agent: work?.hosts().flatMap(\.work.chats).first { $0.chatID == shown }?.agent ?? "")
@@ -152,6 +175,7 @@ final class DashboardToolsSource: ObservableObject {
             hosts: { [weak work] in work?.hosts() ?? [] },
             statuses: { [weak chat] hostID in chat?.part5.statuses[hostID] ?? [:] },
             servers: { hostID in hostID == home ? (try? Fixture.mcpServers()) : nil },
+            allowed: { hostID in hostID == home ? .entries(DashboardToolsAllowedList.sample(hostID: home)) : .local },
             calls: { [weak chat, weak work] in
                 guard let chat, let work else { return [] }
                 return work.hosts().flatMap(\.work.chats).flatMap { record -> [DashboardToolsCall] in
@@ -217,7 +241,8 @@ struct DashboardToolsServer: Equatable, Identifiable {
     let tools: Int?
 
     /// Where a server runs, origin only: an address's host (no path, no query: a key may hide there), a command's
-    /// program and its package (never a path).
+    /// program (never its path), as the servers sheet showed it (`command.first`). Card A967b: an argument shows only
+    /// when it clearly is a package (`@scope/name`, `name@version`): any other may be a token.
     static func origin(_ server: PWMcpServer) -> String? {
         switch server.transport {
         case .http:
@@ -225,14 +250,19 @@ struct DashboardToolsServer: Equatable, Identifiable {
             return "Remote address, \(PairSheetModel.shown(host))"
         case .stdio:
             guard let program = server.command.first.map({ ($0 as NSString).lastPathComponent }), !program.isEmpty else { return nil }
-            let package = server.command.dropFirst().first { argument in
-                !argument.hasPrefix("-") && !argument.hasPrefix("/") && !argument.hasPrefix("~") && !argument.hasPrefix(".") && !argument.contains(":")
-                    && !argument.contains("=")
-            }
+            let package = server.command.dropFirst().first(where: isPackage)
             return "Local command, " + [program, package].compactMap { $0 }.map(PairSheetModel.shown).joined(separator: " ")
         default:
             return nil
         }
+    }
+
+    /// `@scope/name` (with a version or not), or `name@version`: a version is "latest" or starts with a digit.
+    static func isPackage(_ argument: String) -> Bool {
+        let name = "[a-z0-9][a-z0-9._-]*"
+        let version = "@(latest|[0-9][0-9A-Za-z.+-]*)"
+        let patterns = ["^@\(name)/\(name)(\(version))?$", "^\(name)\(version)$"]
+        return patterns.contains { argument.range(of: $0, options: .regularExpression) != nil }
     }
 
     /// A server in one organization, as the list read there says.
@@ -265,5 +295,32 @@ struct DashboardToolsServer: Equatable, Identifiable {
             out.append(DashboardToolsServer(name: PairSheetModel.shown(name), origin: nil, state: nil, error: "", tools: nil))
         }
         return out.sorted { $0.name < $1.name }
+    }
+}
+
+/// Card A967b. What "Always" allowed on this Mac for a host's agents, as the Approvals page lists it.
+enum DashboardToolsAllowedList: Equatable {
+    /// The device tool's allow list was not read: it is off on this Mac.
+    case notRead
+    /// The Local engine: its commands are this Mac's own, and need no approval.
+    case local
+    /// The commands of the host's list, in the order they were added.
+    case entries([DeviceAllowList.Entry])
+
+    /// The host's, from the app's lists (`AppModel.alwaysAllow`).
+    static func of(_ all: [AppModel.AlwaysAllowFacts]?, hostID: String) -> DashboardToolsAllowedList {
+        guard let all else { return .notRead }
+        guard let facts = all.first(where: { $0.hostID == hostID }) else { return .local }
+        return .entries(facts.entries)
+    }
+
+    /// The web's sample (v11-settings.ts, `allowList`), for the fixture's pictures.
+    static func sample(hostID: String) -> [DeviceAllowList.Entry] {
+        let day: UInt64 = 86_400_000
+        let start: UInt64 = 1_793_750_400_000
+        return [
+            ("npm test -- lib/scoring", "standings-tie-break", 0), ("pnpm lint --fix", "admin-charts", 2), ("supabase db reset --local", "strava-tos", 5),
+            ("git fetch origin develop", "f1-realtime", 8),
+        ].map { DeviceAllowList.Entry(hostRecord: hostID, command: $0.0, cwd: "/Users/marc/conductor/\($0.1)", addedMs: start + UInt64($0.2) * day) }
     }
 }
