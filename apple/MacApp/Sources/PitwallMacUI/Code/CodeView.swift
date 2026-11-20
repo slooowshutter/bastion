@@ -143,6 +143,10 @@ public final class CodeView: NSView {
     private var storedStarts: [Int]?
     /// Card A936. Each name that the file declares, with the line of its first declaration.
     private var storedDefinitions: [String: Int]?
+    /// Card A936b. The reading of the names off the main thread, and the count of changes of the text that
+    /// tells a reading of an old text from the last one.
+    private var definitionsReading: Task<Void, Never>?
+    private var textGeneration = 0
     private var matches: [NSRange] = []
     private var current: Int?
     private var isColoring = false
@@ -285,10 +289,12 @@ public final class CodeView: NSView {
         return starts
     }
 
-    /// The text changed: its lines and its names are read again when asked.
+    /// The text changed: its lines and its names are read again when asked,
+    /// and the names soon, off the main thread (card A936b).
     fileprivate func forgetLines() {
         storedStarts = nil
         storedDefinitions = nil
+        readDefinitionsSoon()
     }
 
     /// The line (from 1) of the character at `offset`.
@@ -1000,61 +1006,37 @@ extension CodeView {
         return NSRange(location: start, length: end - start)
     }
 
-    /// A line that declares a name, for ⌘-click (the web's `definitionOf`,
-    /// shared/code.ts): the keyword of a declaration (Swift, TypeScript and
-    /// JavaScript, Rust, Python, Go and the like), after attributes (`@x`,
-    /// `@x(…)`) and the modifiers named here (`private(set)`, `pub(crate)`),
-    /// then the name, in group 1. Bounded (security review of A936, the text
-    /// is an agent's): it is anchored at a line's start and nothing in it
-    /// crosses a line's end (`[ \t]`, never `\s`; `[^)\n]`), so it reads one
-    /// line at a time; the text in parentheses is at most 200 characters;
-    /// the two repeated groups are a list of words that cannot be read in
-    /// two ways, with no group that repeats inside another.
-    private static let declaration: NSRegularExpression? = try? NSRegularExpression(
-        pattern:
-            #"^[ \t]*(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)\n]{0,200}\))?[ \t]+)*(?:(?:export|default|public|private|fileprivate|internal|open|static|final|async|override|mutating|nonmutating|nonisolated|indirect|lazy|weak|unowned|convenience|required|dynamic|class|pub|abstract|declare|unsafe|extern|readonly)(?:\([^)\n]{0,200}\))?[ \t]+)*(?:func|function|class|struct|enum|protocol|extension|actor|interface|type|typealias|const|let|var|def|fn|trait|mod)[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)"#,
-        options: [.anchorsMatchLines])
-
     /// Every name that the file declares, with the line of its first
-    /// declaration: the web's `definitionOf` for one file. Read once for
-    /// each text, a line at a time: a line longer than
-    /// `CodeLook.declarationLineMax` is no declaration and is not read, and
-    /// a text above `Limits.fileReadMaxBytes` (more than the editor opens)
-    /// is not read at all.
+    /// declaration (`CodeDeclarations`), read once for each text. Card
+    /// A936b: read off the main thread a moment after the text changes
+    /// (`readDefinitionsSoon`); a question that comes before that reads it
+    /// here, which is a few milliseconds even for a file as large as the
+    /// editor opens.
     private func definitions() -> [String: Int] {
         if let storedDefinitions { return storedDefinitions }
-        var found: [String: Int] = [:]
-        let text = self.text
-        if let declaration = Self.declaration, text.utf8.count <= Limits.fileReadMaxBytes {
-            let ns = text as NSString
-            // Each run of lines that are short enough is read in one go (the pattern stays in its line); a
-            // longer line ends a run and is not read.
-            func read(_ range: NSRange) {
-                guard range.length > 0 else { return }
-                declaration.enumerateMatches(in: text, range: range) { match, _, _ in
-                    guard let match, match.numberOfRanges > 1 else { return }
-                    let name = match.range(at: 1)
-                    guard name.location != NSNotFound else { return }
-                    let word = ns.substring(with: name)
-                    if found[word] == nil { found[word] = self.line(at: name.location) }
-                }
-            }
-            var runStart: Int?
-            var runEnd = 0
-            for number in 1...lineCount {
-                let range = characterRange(ofLine: number)
-                if range.length > CodeLook.declarationLineMax {
-                    if let start = runStart { read(NSRange(location: start, length: runEnd - start)) }
-                    runStart = nil
-                } else {
-                    if runStart == nil { runStart = range.location }
-                    runEnd = NSMaxRange(range)
-                }
-            }
-            if let start = runStart { read(NSRange(location: start, length: runEnd - start)) }
-        }
+        let found = CodeDeclarations.definitions(in: text)
         storedDefinitions = found
         return found
+    }
+
+    /// Card A936b. True once the names of the text are read, before any question.
+    var hasReadDefinitions: Bool { storedDefinitions != nil }
+
+    /// Card A936b. Reads the names of the text off the main thread once the
+    /// text has rested `CodeLook.declarationDelay`, so that the first
+    /// ⌘-hover after a change finds them read. A change before the end
+    /// starts it again; a result for a text that changed since is dropped.
+    private func readDefinitionsSoon() {
+        definitionsReading?.cancel()
+        textGeneration += 1
+        let generation = textGeneration
+        definitionsReading = Task { [weak self] in
+            try? await Task.sleep(for: CodeLook.declarationDelay)
+            guard !Task.isCancelled, let text = self?.text else { return }
+            let found = await Task.detached(priority: .utility) { CodeDeclarations.definitions(in: text) }.value
+            guard let self, self.textGeneration == generation, self.storedDefinitions == nil else { return }
+            self.storedDefinitions = found
+        }
     }
 }
 

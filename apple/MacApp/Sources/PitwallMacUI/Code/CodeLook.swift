@@ -35,4 +35,8 @@ enum CodeLook {
     /// limit of the contract): a declaration is a short line, and a longer
     /// one, which an agent may write, is never handed to the pattern.
     static let declarationLineMax = 1_000
+    /// Card A936b. How long the text rests before its names are read off
+    /// the main thread: a pause in typing, so that each key does not start
+    /// a reading.
+    static let declarationDelay: Duration = .milliseconds(150)
 }
