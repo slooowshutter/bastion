@@ -111,18 +111,25 @@ private func a959gDrawn(_ window: FixtureDock, _ dashboard: DashboardController,
     let (window, dashboard) = try a959Window(box)
     let model = dashboard.model
     let sends = a959CountSends(model)
-    // A request of forty lines: in this tab, its box and its buttons cannot be seen together.
-    let lines = (1...40).map { "echo \($0)" }.joined(separator: "\\n")
+    // A request of fifteen lines: in a tab this short, its box and its buttons cannot be seen together (card A959h:
+    // in the full tab they can, as the end of this test shows).
+    let lines = (1...15).map { "echo \($0)" }.joined(separator: "\\n")
     box.states["c-ask"]?.approvals = [ChatApproval(itemID: "tool-req-a", request: a959Request("req-a", input: #"{"command":""# + lines + #""}"#))]
     model.refresh()
     let nsWindow = try #require(window.dock.window)
     let size = try #require(nsWindow.contentView?.frame.size)
-    nsWindow.setContentSize(NSSize(width: size.width, height: 520))
-    window.root.frame.size.height = 520
+    nsWindow.setContentSize(NSSize(width: size.width, height: 400))
+    window.root.frame.size.height = 400
     let key = try await a959gDrawn(window, dashboard, "c-ask")
-    try await waitUntil("too tall for the tab", seconds: 30) {
-        window.root.layoutSubtreeIfNeeded()
-        return model.needsYou.tooTall.contains(key)
+    do {
+        try await waitUntil("too tall for the tab", seconds: 30) {
+            window.root.layoutSubtreeIfNeeded()
+            return model.needsYou.tooTall.contains(key)
+        }
+    } catch {
+        let parts = model.needsYou.seen[key].map { "\($0)" } ?? "none"
+        Issue.record(Comment(rawValue: "viewport \(model.needsYou.viewport) parts \(parts)"))
+        throw error
     }
     // Its buttons give way to the chat, and no click of an answer goes from here.
     #expect(!model.needsYouArmed(key))
@@ -131,4 +138,16 @@ private func a959gDrawn(_ window: FixtureDock, _ dashboard: DashboardController,
     let drawn = try a959Item(dashboard, "c-ask")
     #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
     #expect(sends.count == 0)
+    // Card A959h. The tab grows again: the buttons are back; in view, they wait their delay, then take the click.
+    nsWindow.setContentSize(size)
+    window.root.frame.size.height = size.height
+    try await waitUntil("short enough again", seconds: 30) {
+        window.root.layoutSubtreeIfNeeded()
+        return !model.needsYou.tooTall.contains(key) && model.needsYou.seen[key]?.count == 2
+    }
+    try await a959ScrollIntoView(window, dashboard, key)
+    #expect(!model.needsYouArmed(key))
+    box.advance(NeedsYouModel.armDelay)
+    #expect(model.perform(try a959Button(drawn, "Allow").action, for: drawn))
+    #expect(sends.count == 1)
 }

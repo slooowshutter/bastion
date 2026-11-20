@@ -575,7 +575,7 @@ private func a959Session(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
 /// shown, at `size`, in `theme`: the item in front as the fixture has it (its approval), the failed one, and the page
 /// with nothing in it. Into `/tmp/a959-shots/<theme>-<width>-<state>.png`.
 @MainActor
-private func a959Pictures(theme: String, size: NSSize) throws -> [String: Data] {
+private func a959Pictures(theme: String, size: NSSize) async throws -> [String: Data] {
     let suite = "pitwall.test.a959.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -587,28 +587,31 @@ private func a959Pictures(theme: String, size: NSSize) throws -> [String: Data] 
     let content = try #require(dock.window?.contentView)
     let model = try #require(dock.dashboard?.model)
     var out: [String: Data] = [:]
-    func shot(_ state: String) throws {
+    func shot(_ state: String) async throws {
+        content.layoutSubtreeIfNeeded()
+        // Card A959h: one turn of the main thread first, so a note redrawn once its card's place is known is drawn.
+        await Task.yield()
         content.layoutSubtreeIfNeeded()
         let png = try Snapshotter.png(of: content, size: size)
         try png.write(to: URL(fileURLWithPath: "/tmp/a959-shots/\(theme)-\(Int(size.width))-\(state).png"))
         out[state] = png
     }
     try FileManager.default.createDirectory(at: URL(fileURLWithPath: "/tmp/a959-shots"), withIntermediateDirectories: true)
-    try shot("ask")
+    try await shot("ask")
     if let failed = model.needsYouItems.first(where: { $0.agent.status == .failed }) {
         model.pickNeedsYou(failed.id)
-        try shot("failed")
+        try await shot("failed")
     }
     model.read = { DashboardState() }
     model.refresh()
-    try shot("empty")
+    try await shot("empty")
     return out
 }
 
-@MainActor @Test func a959_picturesOfThePageInThreeThemesAt1512And900() throws {
+@MainActor @Test func a959_picturesOfThePageInThreeThemesAt1512And900() async throws {
     for theme in ["graphite", "cursor", "clay"] {
         for size in [NSSize(width: 1512, height: 945), NSSize(width: 900, height: 900)] {
-            let pictures = try a959Pictures(theme: theme, size: size)
+            let pictures = try await a959Pictures(theme: theme, size: size)
             #expect(pictures.keys.sorted() == ["ask", "empty", "failed"], "\(theme) \(size.width)")
             // Each state draws something of its own.
             #expect(Set(pictures.values).count == 3, "\(theme) \(size.width)")

@@ -23,6 +23,8 @@ enum NeedsYouID {
     static let empty = "needs-you-empty"
     static func row(_ id: String) -> String { "needs-you.row.\(id)" }
     static func button(_ id: String) -> String { "needs-you.button.\(id)" }
+    /// Card A959h. A note of a card (its "Ready in a moment.").
+    static func note(_ id: String) -> String { "needs-you.note.\(id)" }
 }
 
 /// The page's lengths, each the web's.
@@ -88,6 +90,7 @@ struct DashboardNeedsYouPage: View {
                 }
             }
         }
+        .background(NeedsYouCoverWatch(model: model))
         .accessibilityIdentifier(NeedsYouID.page)
     }
 }

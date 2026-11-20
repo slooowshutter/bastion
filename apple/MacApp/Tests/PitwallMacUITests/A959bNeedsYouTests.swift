@@ -325,7 +325,8 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
         _ = try a959Draw(dashboard, "too-long")
         // Just under the limit, it is drawn whole; taller than this tab with its buttons (card A959g), it is answered in
-        // the chat.
+        // the chat. The limit is now moot in a tab of this size: a card too tall for its tab is answered in the chat
+        // whatever its count of lines (card A959h).
         let fits = (1...NeedsYouItem.wholeLines).map { "echo \($0)" }.joined(separator: "\\n")
         box.states["c-ask"]?.approvals = [ChatApproval(itemID: "tool-req-b", request: a959Request("req-b", input: #"{"command":""# + fits + #""}"#))]
         model.refresh()

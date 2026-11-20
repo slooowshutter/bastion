@@ -102,6 +102,12 @@ final class NeedsYouModel {
     /// Card A959e. The window is not visible (occluded, minimized, the app hidden): its cards count as off the screen,
     /// and take no click; visible again, each waits its delay anew.
     var windowHidden = false
+    /// Card A959h. What lies over the page (the command bar, a sheet): the Agents page's `PageCover` (card A964g).
+    /// Covered, the cards take no click; something coming over the page or going, a click on it, or the window
+    /// becoming key gives each its delay anew.
+    let cover = PageCover()
+    /// Card A959h. The note each card's foot shows now (nil: none), as drawn.
+    var notes: [String: String] = [:]
     /// Card A959g. Each card's request box and its buttons, in the visible space of the scroll view that holds them
     /// (its top left at zero), as last drawn.
     var seen: [String: [NeedsYouPart: CGRect]] = [:]
@@ -194,7 +200,7 @@ extension DashboardModel {
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
         // Card A959g: and only while its request box and its buttons are wholly in view.
-        guard !needsYou.windowHidden, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
+        guard !needsYou.windowHidden, !needsYou.cover.covered, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
         if needsYouAnswer(key).sending { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
@@ -270,7 +276,8 @@ extension DashboardModel {
     /// edge is in view), and whether they are taller than the view. Coming into view starts the delay; leaving it,
     /// the card is off.
     private func judgeNeedsYouView(_ key: String) {
-        guard let parts = needsYou.seen[key], let first = parts.values.first, needsYou.viewport != .zero else { return }
+        // Card A959h: in view only once both parts, the request box and the buttons, have said where they are.
+        guard let parts = needsYou.seen[key], parts.count == 2, let first = parts.values.first, needsYou.viewport != .zero else { return }
         let watched = parts.values.reduce(first) { $0.union($1) }
         let visible = CGRect(origin: .zero, size: needsYou.viewport).insetBy(dx: -0.5, dy: -0.5)
         let inView = !watched.isEmpty && visible.contains(watched)
@@ -279,6 +286,8 @@ extension DashboardModel {
         // Still in view, but moved in it (a scroll, an item above it joined or left): the delay starts again, as the
         // Agents page's (`ArmedWhileStill`).
         let moved = needsYou.watched[key].map { abs($0.minX - watched.minX) > 0.5 || abs($0.minY - watched.minY) > 0.5 } ?? false
+        // Card A959h: its place known for the first time, the page draws its note again (it was "Ready in a moment.").
+        if needsYou.watched[key] == nil { Task { [weak self] in self?.objectWillChange.send() } }
         needsYou.watched[key] = watched
         if inView, was, moved, let shown = needsYou.shown[key] { restartNeedsYouDelay(key, card: shown.card, token: shown.token) }
         if tooTall != needsYou.tooTall.contains(key) {
@@ -299,9 +308,15 @@ extension DashboardModel {
     /// is not wholly in view; nil when it takes a click, sends, or cannot be shown whole (it is answered in the chat).
     func needsYouWaitNote(_ key: String) -> String? {
         guard !needsYouArmed(key), !needsYouAnswer(key).sending, !needsYou.tooTall.contains(key), needsYou.shown[key] != nil else { return nil }
+        if needsYou.cover.covered || needsYou.windowHidden { return "Ready in a moment." }
         // Not judged yet (its place not known): it is coming, not out of view.
         let out = needsYou.watched[key] != nil && !needsYou.inView.contains(key)
         return out ? "Scroll so all of the request shows." : "Ready in a moment."
+    }
+
+    /// Card A959h. The note a card's foot draws now.
+    func noteNeedsYouNoteDrawn(_ key: String, note: String?) {
+        needsYou.notes[key] = note
     }
 
     /// Card A959e. The window became visible or not: not visible, its cards take no click; visible again, each waits

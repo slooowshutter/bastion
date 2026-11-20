@@ -162,6 +162,42 @@ private struct NeedsYouSeen: View {
     }
 }
 
+/// Card A959h. The view that fills the page for `PageCover` (card A964g): watched from its window, what comes over
+/// the page or goes (the command bar, a sheet), a click on it, or the window becoming key gives each card its delay
+/// anew, so the second click of a double click that ran a row of the bar and closed it never lands on a button.
+struct NeedsYouCoverWatch: NSViewRepresentable {
+    let model: DashboardModel
+
+    func makeNSView(context: Context) -> NeedsYouCoverView {
+        let view = NeedsYouCoverView()
+        view.model = model
+        return view
+    }
+
+    func updateNSView(_ view: NeedsYouCoverView, context: Context) {
+        view.model = model
+    }
+}
+
+final class NeedsYouCoverView: NSView {
+    weak var model: DashboardModel?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let model else { return }
+        let cover = model.needsYou.cover
+        if window == nil {
+            cover.stop()
+            return
+        }
+        cover.restart = { [weak model] in model?.restartNeedsYouDelays() }
+        cover.watch(self)
+    }
+
+    /// It lies under the page: a click goes to the page.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// Card A959g. Why a card's buttons take no click yet ("Ready in a moment.", "Scroll so all of the request
 /// shows."), quiet under them.
 private struct NeedsYouWait: View {
@@ -169,10 +205,16 @@ private struct NeedsYouWait: View {
     let key: String
 
     var body: some View {
-        if let note = model.needsYouWaitNote(key) {
-            Text(note).font(model.look.ui(12)).foregroundStyle(model.look.muted)
-                .accessibilityIdentifier(NeedsYouID.button("wait"))
-        }
+        let note = model.needsYouWaitNote(key)
+        // Card A959h: its line stays in the layout, empty once armed, so arming never changes the page's height (a card
+        // at the foot of a page scrolled to its end would move, and wait again).
+        Text(note ?? " ")
+            .font(model.look.ui(12)).foregroundStyle(model.look.muted)
+            .opacity(note == nil ? 0 : 1)
+            .accessibilityHidden(note == nil)
+            .accessibilityIdentifier(NeedsYouID.note("wait"))
+            .onAppear { model.noteNeedsYouNoteDrawn(key, note: note) }
+            .onChange(of: note) { _, note in model.noteNeedsYouNoteDrawn(key, note: note) }
     }
 }
 
