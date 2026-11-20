@@ -20,6 +20,7 @@ import Testing
 @MainActor
 func keepTheMainLoop() {
     guard Test.current != nil, observers.isEmpty else { return }
+    watchTheScreen()
     // The tests run inside each other's runs of the loop (a wait for a
     // process, a spin), so the runner's own loop may come back only much
     // later. Two ways in: at its first pass (before timers, before it

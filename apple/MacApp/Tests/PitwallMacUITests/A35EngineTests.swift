@@ -208,7 +208,15 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         app.work.railClick(workspaceID)
         #expect(app.work.selected == nil && app.chat.shown == nil)
         try await eventually("the chat that is not on the screen is the next unread one") { app.hasNextUnread }
+        // Card A957: the click brings the app's window in front (`AppModel.wireNotifier`: `makeKeyAndOrderFront`).
+        // Ordered in, the test's window stays unseen: off every display, and clear.
+        let window = try #require(dock.window)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        defer { window.orderOut(nil) }
         poster.onOpen?(chatID, workspaceID)
+        #expect(window.isVisible, "the app's window was brought in front")
         #expect(app.work.selected?.workspace.workspaceID == workspaceID && app.chat.shown?.chatID == chatID)
         // "Next Unread" does the same from nowhere.
         app.work.railClick(workspaceID)
