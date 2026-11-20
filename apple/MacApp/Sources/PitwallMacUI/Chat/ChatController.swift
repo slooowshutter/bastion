@@ -41,6 +41,10 @@ public final class ChatController {
     var notice: @MainActor (String) -> Void = { _ in }
     /// True while a sheet of another owner is over the window.
     var otherSheetIsOpen: @MainActor () -> Bool = { false }
+    /// Card A935. The name of the record whose `Welcome.host_id` is
+    /// `hostID`: where a workspace moves or moved (`moved_to_host_id`).
+    /// `nil`: no record has it.
+    var nameOfHostID: @MainActor (_ hostID: String) -> String? = { _ in nil }
 
     /// True while the owner looks at the window. A test sets its own.
     public var windowIsKey: @MainActor () -> Bool = { false }
@@ -472,7 +476,11 @@ public final class ChatController {
         case .starting, .running, .compacting: composer.isRunning = true
         default: composer.isRunning = false
         }
-        composer.isEnabled = isReady(shown.hostID)
+        // Card A935: no chat from the app in a workspace that moves or
+        // moved (CONTRACTS-8.md 7.12); the composer says why.
+        let moved = movedReason(of: shown)
+        composer.isEnabled = isReady(shown.hostID) && moved == nil
+        if let moved { composer.placeholder = moved }
         if pane.composer.model != composer {
             pane.composer.model = composer
             pane.routeDropsToThePane()
@@ -480,6 +488,18 @@ public final class ChatController {
         }
         pane.notice = slot.lastError
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+    }
+
+    /// Card A935. Why a chat takes nothing from the app: its workspace
+    /// moves or moved (`WorkspaceMoveRows.isReadOnly`). "Moving to <name>"
+    /// or "Moved to <name>", the name found as `WorkspaceMoveRows.detail`
+    /// finds it, else "another host". `nil`: the workspace is in neither state.
+    func movedReason(of chat: ShownChat) -> String? {
+        let work = hosts().first { $0.chip.id == chat.hostID }?.work
+        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == chat.workspaceID }), WorkspaceMoveRows.isReadOnly(workspace)
+        else { return nil }
+        let name = nameOfHostID(workspace.movedToHostID) ?? "another host"
+        return workspace.state == .moving ? "Moving to \(name)" : "Moved to \(name)"
     }
 
     /// The nested runs of a chat that its state does not hold: for each
@@ -869,6 +889,7 @@ public final class ChatController {
         guard isReturn || event.keyCode == 53 else { return false }
         guard event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty else { return false }
         guard let front = frontSlot, !hasSheet, !otherSheetIsOpen(), header.renamingID == nil else { return false }
+        guard movedReason(of: front.chat) == nil else { return false }
         guard let approval = state.approvals.first else { return false }
         let text = front.pane.composerText
         guard text?.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true, text?.hasMarkedText() != true else { return false }
