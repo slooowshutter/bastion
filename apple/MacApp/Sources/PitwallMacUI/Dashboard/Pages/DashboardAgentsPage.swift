@@ -25,7 +25,7 @@ enum AgentsID {
 }
 
 /// The values of the page, each with the web's (agent-tree-clean, agent-monitor-clean, tool-access-map-clean).
-enum AgentsMetrics {
+enum DashboardAgentsMetrics {
     /// The agent in front sits at the right from this width of the page, 548 wide (`@[1040px]:grid-cols-[1fr_548px]`).
     static let sideFrom: CGFloat = 1040
     static let side: CGFloat = 548
@@ -66,7 +66,7 @@ struct DashboardAgentsPage: View {
         let state = model.state
         let front = link.front(in: state)
         GeometryReader { proxy in
-            let stacked = proxy.size.width < AgentsMetrics.sideFrom
+            let stacked = proxy.size.width < DashboardAgentsMetrics.sideFrom
             let visible = CGRect(origin: .zero, size: proxy.size)
             ScrollViewReader { scroller in
                 ScrollView {
@@ -77,7 +77,7 @@ struct DashboardAgentsPage: View {
                         } else if !stacked {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                 tree(front)
-                                side(front, visible: visible).frame(width: AgentsMetrics.side)
+                                side(front, visible: visible).frame(width: DashboardAgentsMetrics.side)
                             }
                         } else {
                             tree(front)

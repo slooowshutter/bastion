@@ -74,19 +74,19 @@ struct AgentsTree: View {
     let fold: @MainActor (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AgentsMetrics.cardGap) {
+        VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             ForEach(model.state.leads) { lead in
                 let open = !folded.contains(lead.id)
                 AgentsCard(model: model, agent: lead, isFront: lead.id == front, children: lead.children.count, open: open, select: select) {
                     fold(lead.id)
                 }
                 if open, !lead.children.isEmpty {
-                    VStack(alignment: .leading, spacing: AgentsMetrics.cardGap) {
+                    VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
                         ForEach(lead.children) { sub in
                             AgentsCard(model: model, agent: sub, isFront: sub.id == front, children: 0, open: true, select: select) {}
                         }
                     }
-                    .padding(.leading, AgentsMetrics.indent)
+                    .padding(.leading, DashboardAgentsMetrics.indent)
                     .background(alignment: .topLeading) { AgentsLines(count: lead.children.count, look: model.look) }
                 }
             }
@@ -100,18 +100,18 @@ private struct AgentsLines: View {
     let look: DashboardLook
 
     var body: some View {
-        let step = AgentsMetrics.cardHeight + AgentsMetrics.cardGap
-        let x = AgentsMetrics.lineInset
+        let step = DashboardAgentsMetrics.cardHeight + DashboardAgentsMetrics.cardGap
+        let x = DashboardAgentsMetrics.lineInset
         let radius: CGFloat = 8
         Path { path in
-            let last = CGFloat(count - 1) * step + AgentsMetrics.elbowY
-            path.move(to: CGPoint(x: x, y: -AgentsMetrics.cardGap))
+            let last = CGFloat(count - 1) * step + DashboardAgentsMetrics.elbowY
+            path.move(to: CGPoint(x: x, y: -DashboardAgentsMetrics.cardGap))
             path.addLine(to: CGPoint(x: x, y: last - radius))
             for index in 0..<count {
-                let y = CGFloat(index) * step + AgentsMetrics.elbowY
+                let y = CGFloat(index) * step + DashboardAgentsMetrics.elbowY
                 path.move(to: CGPoint(x: x, y: y - radius))
                 path.addQuadCurve(to: CGPoint(x: x + radius, y: y), control: CGPoint(x: x, y: y))
-                path.addLine(to: CGPoint(x: AgentsMetrics.indent, y: y))
+                path.addLine(to: CGPoint(x: DashboardAgentsMetrics.indent, y: y))
             }
         }
         .stroke(Color(look.tokens.accent, alpha: 0.55), lineWidth: 1.5)
@@ -173,12 +173,12 @@ struct AgentsCard: View {
                 }
             }
         }
-        .padding(AgentsMetrics.cardPadding)
-        .frame(height: AgentsMetrics.cardHeight)
+        .padding(DashboardAgentsMetrics.cardPadding)
+        .frame(height: DashboardAgentsMetrics.cardHeight)
         .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
         .overlay {
             if isFront {
-                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous).strokeBorder(look.accent, lineWidth: AgentsMetrics.ring)
+                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous).strokeBorder(look.accent, lineWidth: DashboardAgentsMetrics.ring)
             }
         }
         .contentShape(Rectangle())
@@ -372,7 +372,7 @@ private struct AgentsStepMark: View {
 }
 
 /// The request, whole, as the chat's card draws it: its title and when it came, the detail line, the input that runs
-/// with the content or the change under it (wrapped, and scrolled past `AgentsMetrics.boxMost`; never cut), the
+/// with the content or the change under it (wrapped, and scrolled past `DashboardAgentsMetrics.boxMost`; never cut), the
 /// engine's server, and the card's notes. A short input of one line sits on the title's line, as the web's. An input
 /// too long for the page is not drawn at all: the block sends to its chat.
 struct AgentsRequestBox: View {
@@ -411,7 +411,7 @@ struct AgentsRequestBox: View {
                     }
                 }
             }
-            if textHeight > AgentsMetrics.boxMost {
+            if textHeight > DashboardAgentsMetrics.boxMost {
                 Text("\(request.lineCount) lines: scroll to read all").font(look.ui(12)).foregroundStyle(look.muted)
             }
             if let server = request.server {
@@ -468,7 +468,7 @@ struct AgentsRequestBox: View {
         }
     }
 
-    /// The input whole, wrapped, scrolled past `AgentsMetrics.boxMost`.
+    /// The input whole, wrapped, scrolled past `DashboardAgentsMetrics.boxMost`.
     private func input(_ look: DashboardLook) -> some View {
         ScrollView(.vertical) {
             Text(Self.text(of: request.summary, look: look))
@@ -480,7 +480,7 @@ struct AgentsRequestBox: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
         }
         .scrollIndicators(.automatic)
-        .frame(height: min(max(textHeight, 16), AgentsMetrics.boxMost))
+        .frame(height: min(max(textHeight, 16), DashboardAgentsMetrics.boxMost))
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
@@ -517,7 +517,7 @@ struct AgentsRequestBox: View {
 
 /// A button of the request: the chat card's "Allow" look (the text behind) or its "Deny" look (the card's fill).
 private struct AgentsAnswerButton: View {
-    let button: AgentsButton
+    let button: AgentsRequestButton
     /// The request has been on the screen long enough to be read.
     let armed: Bool
     let look: DashboardLook
@@ -608,12 +608,12 @@ private struct AgentsGraph: View {
         let left = Array(tools.prefix((tools.count + 1) / 2))
         let right = Array(tools.dropFirst((tools.count + 1) / 2))
         let rows = max(left.count, right.count, 1)
-        let height = CGFloat(rows) * AgentsMetrics.toolTile + CGFloat(rows - 1) * AgentsMetrics.toolGap
+        let height = CGFloat(rows) * DashboardAgentsMetrics.toolTile + CGFloat(rows - 1) * DashboardAgentsMetrics.toolGap
         GeometryReader { room in
             let width = room.size.width
             // Below about 400 wide the agent's card keeps `centerLeast`, and the tools' tiles give way.
-            let center = max(AgentsMetrics.centerLeast, min(AgentsMetrics.toolCenter, width - 2 * AgentsMetrics.toolWidth - 2 * 24))
-            let tile = max(0, min(AgentsMetrics.toolWidth, (width - center - 2 * 24) / 2))
+            let center = max(DashboardAgentsMetrics.centerLeast, min(DashboardAgentsMetrics.toolCenter, width - 2 * DashboardAgentsMetrics.toolWidth - 2 * 24))
+            let tile = max(0, min(DashboardAgentsMetrics.toolWidth, (width - center - 2 * 24) / 2))
             let centerX = (width - center) / 2
             ZStack(alignment: .topLeading) {
                 lines(left: left.count, right: right.count, width: width, center: center, tile: tile, height: height)
@@ -629,7 +629,7 @@ private struct AgentsGraph: View {
     }
 
     private func column(_ tools: [AgentsTool], height: CGFloat, look: DashboardLook) -> some View {
-        VStack(spacing: AgentsMetrics.toolGap) {
+        VStack(spacing: DashboardAgentsMetrics.toolGap) {
             ForEach(tools) { tool in
                 HStack(spacing: 8) {
                     Image(systemName: tool.kind.symbol).font(.system(size: 11)).foregroundStyle(look.muted).frame(width: 16)
@@ -644,7 +644,7 @@ private struct AgentsGraph: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .frame(height: AgentsMetrics.toolTile)
+                .frame(height: DashboardAgentsMetrics.toolTile)
                 .dashboardCard(look, radius: 9)
             }
         }
@@ -673,8 +673,8 @@ private struct AgentsGraph: View {
             let midY = height / 2
             let centerX = (width - center) / 2
             func y(_ index: Int, of count: Int) -> CGFloat {
-                let column = CGFloat(count) * AgentsMetrics.toolTile + CGFloat(max(0, count - 1)) * AgentsMetrics.toolGap
-                return (height - column) / 2 + CGFloat(index) * (AgentsMetrics.toolTile + AgentsMetrics.toolGap) + AgentsMetrics.toolTile / 2
+                let column = CGFloat(count) * DashboardAgentsMetrics.toolTile + CGFloat(max(0, count - 1)) * DashboardAgentsMetrics.toolGap
+                return (height - column) / 2 + CGFloat(index) * (DashboardAgentsMetrics.toolTile + DashboardAgentsMetrics.toolGap) + DashboardAgentsMetrics.toolTile / 2
             }
             let leftBus = (tile + centerX) / 2
             for index in 0..<left {

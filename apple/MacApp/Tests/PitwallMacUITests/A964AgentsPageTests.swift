@@ -270,7 +270,7 @@ private func a964Sent(_ chatID: String, _ requestID: String, _ decision: PWAppro
 }
 
 /// The button titled `title` of `request`.
-private func a964Button(_ request: AgentsRequest, _ title: String) throws -> AgentsButton {
+private func a964Button(_ request: AgentsRequest, _ title: String) throws -> AgentsRequestButton {
     try #require(request.buttons.first { $0.title == title })
 }
 
@@ -339,7 +339,7 @@ private func a964Button(_ request: AgentsRequest, _ title: String) throws -> Age
         lead.state.approvals = []
         #expect(!link.answer(deny, request: next, of: a964LeadAgent))
         lead.state.approvals = [a964Ask("r-build", "npm run build")]
-        let other = AgentsButton(id: "deny-all", title: "Deny all", allows: false, enabled: true, answer: .decision(.deny))
+        let other = AgentsRequestButton(id: "deny-all", title: "Deny all", allows: false, enabled: true, answer: .decision(.deny))
         #expect(!link.answer(other, request: next, of: a964LeadAgent))
 
         // As drawn: "Deny" sends DENY, to the lead's chat; and it is the only answer since the reviewer's.
@@ -471,7 +471,7 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
     let long = (1...30).map { "echo \($0)" }.joined(separator: "\n")
     let scrolled = try a964bRequest(a964bLead(command: long))
     #expect(scrolled.box == long)
-    #expect(try await a964bHeight(of: scrolled, model: scene.model) < two + AgentsMetrics.boxMost)
+    #expect(try await a964bHeight(of: scrolled, model: scene.model) < two + DashboardAgentsMetrics.boxMost)
     try await scene.shot("agents-graphite-1512-two-lines.png", width: 1512, height: 945)
 }
 
@@ -496,7 +496,7 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
         let big = try a964Drawn(link, a964LeadAgent)
         #expect(big.readOnly && big.buttons.isEmpty)
         clock.pass(0.9)
-        let offered = AgentsButton(id: "allowOnce", title: "Allow", allows: true, enabled: true, answer: .decision(.allowOnce))
+        let offered = AgentsRequestButton(id: "allowOnce", title: "Allow", allows: true, enabled: true, answer: .decision(.allowOnce))
         #expect(!link.answer(offered, request: big, of: a964LeadAgent))
 
         // As drawn again, after its delay: sent, and the only answer the host got.
@@ -521,7 +521,7 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
     // input's box alone would be.
     let scene = try A964Scene(lead: state)
     defer { scene.finish() }
-    #expect(try await a964bHeight(of: request, model: scene.model) < AgentsMetrics.boxMost)
+    #expect(try await a964bHeight(of: request, model: scene.model) < DashboardAgentsMetrics.boxMost)
     try await scene.shot("agents-graphite-1512-too-long.png", width: 1512, height: 945)
 }
 

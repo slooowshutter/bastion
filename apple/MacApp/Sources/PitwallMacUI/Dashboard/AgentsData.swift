@@ -20,7 +20,7 @@ enum AgentsAnswer: Equatable, Sendable {
 }
 
 /// One button of the request, as the chat's card has it.
-struct AgentsButton: Equatable, Sendable, Identifiable {
+struct AgentsRequestButton: Equatable, Sendable, Identifiable {
     let id: String
     let title: String
     /// The card's "Allow" look; else the look of "Deny".
@@ -45,7 +45,7 @@ struct AgentsRequest: Equatable, Sendable {
     let notes: [String]
     /// The buttons of the chat's card, in its order; empty when the workspace moves (`movedReason`), or when the input
     /// is too long for the page (`readOnly`).
-    let buttons: [AgentsButton]
+    let buttons: [AgentsRequestButton]
     /// Why there is no button: the workspace moves or moved.
     let why: String?
     /// When the request came, when the app knows it.
@@ -105,26 +105,26 @@ struct AgentsRequest: Equatable, Sendable {
 
     /// The buttons of the chat's card for `row` (ChatBlockViews: "Allow" and "Deny" for a question of the agent,
     /// the choices of part 5, the options of an engine question), with an input the host cut never allowed.
-    static func buttons(of row: ApprovalRow) -> [AgentsButton] {
+    static func buttons(of row: ApprovalRow) -> [AgentsRequestButton] {
         let cut = row.summary.inputCut
         if let question = row.engineQuestion {
             let named: [(PWApprovalOption, String, String, Bool)] = [
                 (.allowOnce, "allowOnce", "Allow once", true), (.allowAlways, "always", "Always", true), (.deny, "deny", "Deny", false),
             ]
             return named.filter { question.options.contains($0.0) }.map { option, id, title, allows in
-                AgentsButton(id: id, title: title, allows: allows, enabled: !(allows && cut), answer: .decision(option))
+                AgentsRequestButton(id: id, title: title, allows: allows, enabled: !(allows && cut), answer: .decision(option))
             }
         }
         if !row.buttons.isEmpty {
             return row.buttons.map { button in
                 let allows = button.style == .allow
-                return AgentsButton(id: button.id, title: button.title, allows: allows, enabled: !(allows && cut), answer: .choice(button.answer))
+                return AgentsRequestButton(id: button.id, title: button.title, allows: allows, enabled: !(allows && cut), answer: .choice(button.answer))
             }
         }
         // A question of the agent: "Allow" sends `allow: true` (ALLOW_ONCE), "Deny" `allow: false` (DENY).
         return [
-            AgentsButton(id: "deny", title: "Deny", allows: false, enabled: true, answer: .decision(.deny)),
-            AgentsButton(id: "allowOnce", title: "Allow", allows: true, enabled: !cut, answer: .decision(.allowOnce)),
+            AgentsRequestButton(id: "deny", title: "Deny", allows: false, enabled: true, answer: .decision(.deny)),
+            AgentsRequestButton(id: "allowOnce", title: "Allow", allows: true, enabled: !cut, answer: .decision(.allowOnce)),
         ]
     }
 }
@@ -560,7 +560,7 @@ final class AgentsLink: ObservableObject {
     /// words since `armDelay`, still waits in its chat as drawn, has no answer on its way, while its workspace does
     /// not move, and while the button is on. True when it was sent.
     @discardableResult
-    func answer(_ button: AgentsButton, request drawn: AgentsRequest, of agent: DashboardAgent) -> Bool {
+    func answer(_ button: AgentsRequestButton, request drawn: AgentsRequest, of agent: DashboardAgent) -> Bool {
         guard let chat, button.enabled, drawn.buttons.contains(button) else { return false }
         let key = Self.key(drawn.requestID, of: agent)
         guard !sending.contains(key) else { return false }
