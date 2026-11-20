@@ -12,9 +12,9 @@ import Testing
 // asks for a host; the end is the dock's default layout. The travel is
 // checked by state, with Reduce motion on and off. Never on the screen.
 
-/// The fixture's dock window with a tour on it, in no time (`pace` 0) unless asked.
+/// The fixture's dock window with a tour on it, in no time (`pace` 0) unless asked. Card A962b's tests use it too.
 @MainActor
-private final class A962Bench {
+final class A962Bench {
     let scene: A905Scene
     let tour: TourController
     /// What asked for a connection to a host: there must be nothing.
@@ -22,11 +22,14 @@ private final class A962Bench {
     /// What the chat, the review and the work said went wrong: there must be nothing.
     private(set) var notices: [String] = []
 
-    init(pace: Double = 0, theme: String = "graphite") throws {
+    /// `moves`: the tour's Motion (Reduce motion off when true).
+    init(pace: Double = 0, theme: String = "graphite", moves: Bool = false) throws {
+        // The lead's loop, and with it the watcher of the screen (card A957): no tour's window comes on it.
+        keepTheMainLoop()
         scene = try A905Scene(theme: theme)
         tour = TourController(window: scene.controller, style: scene.style)
         tour.pace = pace
-        tour.moves = { false }
+        tour.moves = { moves }
         tour.destination = TourText.destination(project: "fitfight", mac: "Home Mac")
         let chat = try #require(scene.controller.chat)
         chat.connection = { [weak self] id in
@@ -201,8 +204,8 @@ struct A962TourTests {
         #expect(bench.groups == [[chat], [changes]], "the step before plays again from its start")
         try bench.escape()
         try await bench.done(.layout)
+        // A skip would have put the step back to running at once: the check needs no wait.
         try bench.escape()
-        try await Task.sleep(for: .milliseconds(50))
         #expect(bench.tour.at == .layout && bench.tour.status == .done && bench.tour.isActive, "Esc does nothing on the last step")
         try bench.left()
         try await bench.done(.palette)
@@ -226,7 +229,7 @@ struct A962TourTests {
         #expect(bench.tour.at == .changes, "the arrows move in the bar's field")
         try bench.escape()
         #expect(!bench.scene.controller.palette.isOpen, "Esc closed the bar")
-        try await Task.sleep(for: .milliseconds(50))
+        // A skip would have put the step back to running at once: the check needs no wait.
         #expect(bench.tour.at == .changes && bench.tour.status == .done, "and only the bar")
     }
 
@@ -323,7 +326,7 @@ struct A962TourTests {
 
 /// The view under `view` with this identifier.
 @MainActor
-private func a962Find(_ view: NSView, _ id: String) -> NSView? {
+func a962Find(_ view: NSView, _ id: String) -> NSView? {
     if view.identifier?.rawValue == id { return view }
     for child in view.subviews {
         if let found = a962Find(child, id) { return found }
@@ -333,7 +336,7 @@ private func a962Find(_ view: NSView, _ id: String) -> NSView? {
 
 /// The view under `view` with this identifier that is on the screen: one the person could click.
 @MainActor
-private func a962Shown(_ view: NSView, _ id: String) -> NSView? {
+func a962Shown(_ view: NSView, _ id: String) -> NSView? {
     if view.identifier?.rawValue == id, !view.isHiddenOrHasHiddenAncestor, view.window != nil, !view.frame.isEmpty { return view }
     for child in view.subviews {
         if let found = a962Shown(child, id) { return found }

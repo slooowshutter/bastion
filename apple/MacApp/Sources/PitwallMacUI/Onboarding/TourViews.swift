@@ -8,6 +8,38 @@ import PitwallKit
 // black and white. Each part draws its own state, so a picture of the window
 // (`Snapshotter`) shows it as the screen does.
 
+/// Card A962b. A timer at 60 Hz on the main run loop, for a glide, a travel or
+/// a shade. It stops with `stop()`, or with its owner (its `deinit`): a timer
+/// left behind would wake the app 60 times a second for nothing. `running`
+/// counts those that run, so a test sees that none is left.
+@MainActor
+final class FrameTimer {
+    nonisolated(unsafe) static private(set) var running = 0
+    nonisolated(unsafe) private var timer: Timer?
+
+    init(_ tick: @escaping @MainActor @Sendable () -> Void) {
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+            MainActor.assumeIsolated { tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        Self.running += 1
+    }
+
+    func stop() {
+        guard let timer else { return }
+        timer.invalidate()
+        self.timer = nil
+        Self.running -= 1
+    }
+
+    deinit {
+        guard let timer else { return }
+        timer.invalidate()
+        Self.running -= 1
+    }
+}
+
 /// A frame-by-frame glide of a value from 0 to 1 with the dock's ease, on the
 /// main run loop. With `moves` false it is at its end at once. A test drives
 /// it through `now` and `tick()`.
@@ -16,7 +48,7 @@ final class TourGlide {
     private let duration: TimeInterval
     private let step: (Double) -> Void
     private var start: TimeInterval = 0
-    private var timer: Timer?
+    private var frames: FrameTimer?
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var done: (() -> Void)?
 
@@ -25,7 +57,7 @@ final class TourGlide {
         self.step = step
     }
 
-    var isRunning: Bool { timer != nil }
+    var isRunning: Bool { frames != nil }
 
     func run(moves: Bool, then done: (() -> Void)? = nil) {
         stop()
@@ -37,15 +69,11 @@ final class TourGlide {
         self.done = done
         start = now()
         step(0)
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        frames = FrameTimer { [weak self] in self?.tick() }
     }
 
     func tick() {
-        guard timer != nil else { return }
+        guard frames != nil else { return }
         let t = min(1, (now() - start) / duration)
         step(DockEase.value(t))
         if t >= 1 {
@@ -58,8 +86,8 @@ final class TourGlide {
 
     /// Stops where it is; a glide stopped early does not call its end.
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        frames?.stop()
+        frames = nil
     }
 }
 
@@ -96,6 +124,8 @@ final class TourCardView: NSView {
     private(set) var index = 0
     private(set) var count = TourText.steps.count
     private(set) var status = Status.run
+    /// Said while the step waits, in place of the step's own words (`TourText.denied` after a Deny).
+    private(set) var waitText: String?
     private(set) var isEnd = false
     private(set) var destination: String?
     /// 0 to 1: the time gone of the wait before the tour goes on by itself, as a shade that fills Next.
@@ -140,15 +170,17 @@ final class TourCardView: NSView {
         self.index = index
         self.count = count
         self.status = status
+        waitText = nil
         self.isEnd = isEnd
         self.destination = destination
         setAccessibilityLabel("Tour, step \(index + 1) of \(count): \(step.title)")
         rebuild()
     }
 
-    func setStatus(_ status: Status) {
-        guard status != self.status else { return }
+    func setStatus(_ status: Status, saying: String? = nil) {
+        guard status != self.status || saying != waitText else { return }
         self.status = status
+        waitText = saying
         rebuild()
     }
 
@@ -189,7 +221,7 @@ final class TourCardView: NSView {
             }
         } else {
             _ = button(TourText.skip, .quiet, .small, id: Self.skipID) { [weak self] in self?.onSkip?() }
-            if status == .wait, let wait = step.wait {
+            if status == .wait, let wait = waitText ?? step.wait {
                 let spinner = GSSpinner(size: 12)
                 let label = gsLabel(wait, 12.5, color: GS.soft)
                 label.setAccessibilityRole(.staticText)
@@ -379,6 +411,9 @@ final class TourPointerView: NSView {
     private var pressed = false
     private var glide: TourGlide?
     private var rippleGlide: TourGlide?
+    /// Card A962b. The end of the travel under way: called once, on arrival, or when the travel is dropped (a new
+    /// move, `hide()`), so a step that waits on it never waits forever.
+    private var arrival: (() -> Void)?
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     override var isFlipped: Bool { true }
@@ -393,23 +428,35 @@ final class TourPointerView: NSView {
     required init?(coder: NSCoder) { nil }
 
     var isShown: Bool { tip != nil }
+    /// True while it travels.
+    var isTraveling: Bool { glide?.isRunning == true }
 
-    /// Hides the pointer, its ring and its ripple at once.
+    /// Hides the pointer, its ring and its ripple at once. A travel under way ends here: its end is called.
     func hide() {
         glide?.stop()
         rippleGlide?.stop()
         glide = nil
+        rippleGlide = nil
         tip = nil
         ring = nil
         ripple = nil
         needsDisplay = true
+        arrive()
+    }
+
+    /// Calls the end of the travel under way, once.
+    private func arrive() {
+        let arrival = self.arrival
+        self.arrival = nil
+        arrival?()
     }
 
     /// Travels to `point`, ringing `ring` once there. It comes in from a
     /// little below and to the right of its first place, never from a corner.
-    /// Calls `done` on arrival.
+    /// Calls `done` on arrival, or when the travel is dropped for another or for `hide()`.
     func move(to point: CGPoint, ring: CGRect?, moves: Bool, done: @escaping () -> Void) {
         glide?.stop()
+        arrive()
         self.ring = nil
         let from = tip ?? CGPoint(x: point.x + 150, y: point.y + 110)
         let distance = hypot(point.x - from.x, point.y - from.y)
@@ -429,10 +476,11 @@ final class TourPointerView: NSView {
         }
         glide.now = now
         self.glide = glide
+        arrival = done
         glide.run(moves: true) { [weak self] in
             self?.ring = ring
             self?.needsDisplay = true
-            done()
+            self?.arrive()
         }
     }
 
@@ -448,6 +496,7 @@ final class TourPointerView: NSView {
             }
         }
         guard moves else { return }
+        rippleGlide?.stop()
         let glide = TourGlide(duration: 0.62) { [weak self] share in
             self?.ripple = share >= 1 ? nil : (tip, share)
             self?.needsDisplay = true
@@ -634,6 +683,7 @@ final class TourLayerView: NSView, DockRootOverlay {
         image.addRepresentation(bitmap)
         fade = (image, 1)
         needsDisplay = true
+        fadeGlide?.stop()
         let glide = TourGlide(duration: 0.26) { [weak self] share in
             self?.fade?.share = CGFloat(1 - share)
             self?.needsDisplay = true

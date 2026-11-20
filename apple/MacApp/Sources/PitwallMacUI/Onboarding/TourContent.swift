@@ -55,6 +55,8 @@ public enum TourText {
 
     public static func step(_ id: TourStepID) -> TourStep { steps[id.rawValue] }
 
+    /// Step 1's wait after a Deny, in place of "Starting it on Home Mac": nothing starts.
+    public static let denied = "Telling the agent no"
     public static let skip = "Skip the tour"
     public static let next = "Next"
     public static let start = "Start your first agent"

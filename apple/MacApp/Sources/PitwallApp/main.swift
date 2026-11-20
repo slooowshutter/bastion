@@ -22,8 +22,8 @@ import PitwallMacUI
 //                                              in a try: adds that folder as a project at the start. With
 //                                              --new-workspace: also makes a workspace and opens a terminal in it
 //   PitwallApp --root <folder> --show-list     in a try: the list of workspaces is open at the start (in the dock: its tab in front)
-//   PitwallApp --fixture                       the dock window with sample panels, no engine. Its layout is saved in
-//                                              ~/Library/Application Support/Pitwall/dock/ (none with --screenshot)
+//   PitwallApp --fixture                       the dock window with sample panels, no engine. Its layout is never saved: the
+//                                              sample's scene and its tour write nothing into the owner's folder (card A962b)
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
 //   PitwallApp --fixture --theme <id>          that theme in front for this run only, in defaults of their own that the run clears
@@ -89,95 +89,19 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
-/// The menu items call this object. A menu holds its target weakly, so the
-/// program keeps it.
+/// The app's delegate and its window's. The menu's items that act on the
+/// model are `AppCommands`' (card A962b: off while the tour plays, or while
+/// another window has the keyboard). A menu holds its target weakly, so this
+/// object keeps them.
 @MainActor
-final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model: AppModel
+    let menu: AppCommands
 
     init(model: AppModel) {
         self.model = model
+        menu = AppCommands(model: model, style: styleModel)
     }
-
-    @objc func newTerminal(_ sender: Any?) { model.addTab() }
-    @objc func closeTerminal(_ sender: Any?) {
-        guard let id = model.selectedTerminalID else { return }
-        Task { await model.closeTerminal(id) }
-    }
-    // The Edit menu works on the text that has the keyboard (the composer
-    // of the chat, a field of a sheet), and on the terminal else.
-    @objc func copySelection(_ sender: Any?) {
-        if !inText(#selector(NSText.copy(_:)), sender) { model.copySelection() }
-    }
-    @objc func pasteText(_ sender: Any?) {
-        if !inText(#selector(NSText.paste(_:)), sender) { model.paste() }
-    }
-    @objc func selectEverything(_ sender: Any?) {
-        if !inText(#selector(NSText.selectAll(_:)), sender) { model.selectAll() }
-    }
-    @objc func newChat(_ sender: Any?) {
-        guard let selected = model.work.selected else {
-            NSSound.beep()
-            return
-        }
-        Task { await model.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID) }
-    }
-
-    // Part 6 (card A35).
-    @objc func nextUnread(_ sender: Any?) { model.showNextUnread() }
-    @objc func showUsage(_ sender: Any?) { model.usage.open() }
-    @objc func archiveWorkspace(_ sender: Any?) { model.archive.open() }
-    // Part 5 (card A42): the agents sheet (CONTRACTS-5.md 18.4).
-    @objc func showAgents(_ sender: Any?) { model.openAgentsSheet() }
-    // Card A940. The onboarding's tab comes back.
-    @objc func showGetStarted(_ sender: Any?) { model.showGetStarted() }
-    // Card A962. Help → Play the Tour, and the Dev menu's item.
-    @objc func playTour(_ sender: Any?) { startTour(handOff: false) }
-
-    /// The tour on the sample, in place of the window; from "Get started", its tab closes into the chat first.
-    /// "Start your first agent" puts the keyboard in the composer of the person's project, or opens the setup's
-    /// first project step when there is none yet.
-    func startTour(handOff: Bool) {
-        let project = model.work.selected?.project?.name
-        do {
-            try TourPresenter.play(
-                over: model.host.window, style: styleModel, destination: project.map { TourText.destination(project: $0, mac: nil) },
-                handOff: handOff
-            ) { [model] in
-                if model.work.selected != nil {
-                    model.chat.focusComposer()
-                } else {
-                    model.showGetStarted()
-                    model.getStarted.send(.open(.project))
-                }
-            }
-        } catch {
-            NSLog("Pitwall: the tour did not start: %@", "\(error)")
-        }
-    }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        switch item.action {
-        case #selector(nextUnread(_:)): return model.hasNextUnread
-        case #selector(showUsage(_:)): return AppModel.usageIsBuilt
-        case #selector(archiveWorkspace(_:)):
-            // Off for a workspace that cannot be archived now; the tooltip says why.
-            item.toolTip = model.archive.blocked
-            return model.archive.blocked == nil
-        default: return true
-        }
-    }
-
-    /// Sends an action of the Edit menu to the text view that has the
-    /// keyboard. False when the keyboard is somewhere else.
-    private func inText(_ action: Selector, _ sender: Any?) -> Bool {
-        guard let text = NSApp.keyWindow?.firstResponder as? NSText else { return false }
-        return text.tryToPerform(action, with: sender)
-    }
-    /// The list of the workspaces: its tab comes forward.
-    @objc func toggleWorkspaces(_ sender: Any?) { model.toggleWorkspaceList() }
-    @objc func nextTab(_ sender: Any?) { model.selectNeighbor(1) }
-    @objc func previousTab(_ sender: Any?) { model.selectNeighbor(-1) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -214,10 +138,9 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     func mainMenu() -> NSMenu {
-        func item(_ title: String, _ action: Selector?, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command, target: Bool = true) -> NSMenuItem {
+        func item(_ title: String, _ action: Selector?, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = modifiers
-            if target { item.target = self }
             return item
         }
         func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
@@ -227,46 +150,47 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             holder.submenu = menu
             return holder
         }
+        let commands = self.menu
         let main = NSMenu()
         main.addItem(
             menu(
                 "Pitwall",
                 [
                     SettingsWindowController.menuItem(style: styleModel),
-                    item("Agents…", #selector(showAgents(_:)), ""),
+                    commands.item(.agents),
                     .separator(),
-                    item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h", target: false),
+                    item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h"),
                     .separator(),
-                    item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q", target: false),
+                    item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q"),
                 ]))
         main.addItem(
             menu(
                 "Shell",
                 [
-                    item("Workspaces", #selector(toggleWorkspaces(_:)), "l", [.command, .shift]),
+                    commands.item(.workspaces),
                     // Card A955. The dock's other tab with an item here: the Dashboard.
                     DashboardMenu.makeItem(),
                     .separator(),
-                    item("New Chat", #selector(newChat(_:)), "n"),
-                    item("New Terminal", #selector(newTerminal(_:)), "t"),
-                    item("Close Terminal", #selector(closeTerminal(_:)), "w"),
+                    commands.item(.newChat),
+                    commands.item(.newTerminal),
+                    commands.item(.closeTerminal),
                     .separator(),
-                    NextUnreadMenu.makeItem(target: self, action: #selector(nextUnread(_:))),
+                    commands.item(.nextUnread),
                     .separator(),
-                    item("Usage", #selector(showUsage(_:)), "u", [.command, .shift]),
-                    item("Archive Workspace…", #selector(archiveWorkspace(_:)), ""),
+                    commands.item(.usage),
+                    commands.item(.archive),
                 ]))
         main.addItem(
             menu(
                 "Edit",
                 [
-                    item("Undo", Selector(("undo:")), "z", target: false),
-                    item("Redo", Selector(("redo:")), "z", [.command, .shift], target: false),
+                    item("Undo", Selector(("undo:")), "z"),
+                    item("Redo", Selector(("redo:")), "z", [.command, .shift]),
                     .separator(),
-                    item("Cut", #selector(NSText.cut(_:)), "x", target: false),
-                    item("Copy", #selector(copySelection(_:)), "c"),
-                    item("Paste", #selector(pasteText(_:)), "v"),
-                    item("Select All", #selector(selectEverything(_:)), "a"),
+                    item("Cut", #selector(NSText.cut(_:)), "x"),
+                    commands.item(.copy),
+                    commands.item(.paste),
+                    commands.item(.selectAll),
                     .separator(),
                     // Card A923. The tab Search, its field's text selected.
                     SearchMenu.makeItem(),
@@ -276,22 +200,22 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         let window = menu(
             "Window",
             [
-                item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", target: false),
+                item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
                 .separator(),
-                item("Next Terminal", #selector(nextTab(_:)), "]", [.command, .shift]),
-                item("Previous Terminal", #selector(previousTab(_:)), "[", [.command, .shift]),
+                commands.item(.nextTerminal),
+                commands.item(.previousTerminal),
             ])
         main.addItem(window)
         NSApplication.shared.windowsMenu = window.submenu
         // Card A940. Help → Get Started: the tab "Get started" in front again. Card A962: and the tour.
-        let help = menu("Help", [item("Get Started", #selector(showGetStarted(_:)), ""), item(TourText.menuItem, #selector(playTour(_:)), "")])
+        let help = menu("Help", [commands.item(.getStarted), commands.item(.playTour)])
         main.addItem(help)
         NSApplication.shared.helpMenu = help.submenu
         #if DEBUG
             let dev = DevMenu.make(style: styleModel)
             // Card A962. The tour, again, from the Dev menu.
             dev.submenu?.addItem(.separator())
-            dev.submenu?.addItem(item(TourText.menuItem, #selector(playTour(_:)), ""))
+            dev.submenu?.addItem(commands.item(.playTour))
             main.addItem(dev)
         #endif
         return main
@@ -368,7 +292,7 @@ guard arguments.contains("--fixture") else {
         }
         let commands = Commands(model: model)
         // Card A962. "Start the tour" of the tab "Get started".
-        model.getStarted.onStartTour = { [weak commands] in commands?.startTour(handOff: true) }
+        model.getStarted.onStartTour = { [weak commands] in commands?.menu.startTour(handOff: true) }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         app.delegate = commands
@@ -525,7 +449,8 @@ MainActor.assumeIsolated {
                     try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
                     exit(0)
                 }
-                dock.keepLayout(in: DockStore(directory: URL.applicationSupportDirectory.appending(path: "Pitwall/dock", directoryHint: .isDirectory)))
+                // Card A962b: no `keepLayout` here. The sample's layouts, and the tour's that plays on it from the Dev
+                // menu, never go into the owner's ~/Library/Application Support/Pitwall/dock/.
             }
             controller = dock
             kept = [dock, tour, playTour]

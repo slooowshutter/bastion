@@ -46,7 +46,8 @@ final class DockTravel {
     /// Where each group (by its id in the new layout) comes from and goes to.
     private(set) var moves: [String: (from: CGRect, to: CGRect)] = [:]
     private var start: TimeInterval = 0
-    private var timer: Timer?
+    /// Card A962b: stops with the travel, or with this object.
+    private var frames: FrameTimer?
     private var wasClipping = false
 
     init(dock: DockView) {
@@ -83,11 +84,7 @@ final class DockTravel {
         // A group that comes from outside is not drawn over the title bar or the status bar.
         dock.clipsToBounds = true
         apply()
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        frames = FrameTimer { [weak self] in self?.tick() }
     }
 
     /// The place of a group that arrives from `side`: its own size, just past that edge of the dock.
@@ -132,8 +129,8 @@ final class DockTravel {
 
     /// Ends a travel at once: every group at its place.
     func finish() {
-        timer?.invalidate()
-        timer = nil
+        frames?.stop()
+        frames = nil
         guard isMoving else { return }
         isMoving = false
         moves = [:]
@@ -162,7 +159,8 @@ final class DockDimView: NSView, DockRootOverlay {
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var from: (hole: CGRect?, level: CGFloat) = (nil, 0)
     private var start: TimeInterval = 0
-    private var timer: Timer?
+    /// Card A962b: stops at the end of the glide, or with this view.
+    private var frames: FrameTimer?
 
     init() {
         super.init(frame: .zero)
@@ -181,11 +179,11 @@ final class DockDimView: NSView, DockRootOverlay {
 
     /// The hole goes to `rect` (in this view), the rest shaded; `nil` lifts the shade.
     func show(_ rect: CGRect?, animated: Bool) {
-        guard rect != target || (rect == nil && level > 0 && timer == nil) else { return }
+        guard rect != target || (rect == nil && level > 0 && frames == nil) else { return }
         target = rect
         guard animated else {
-            timer?.invalidate()
-            timer = nil
+            frames?.stop()
+            frames = nil
             hole = rect ?? hole
             level = rect == nil ? 0 : 1
             needsDisplay = true
@@ -193,13 +191,7 @@ final class DockDimView: NSView, DockRootOverlay {
         }
         from = (hole ?? rect, level)
         start = now()
-        if timer == nil {
-            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
-        }
+        if frames == nil { frames = FrameTimer { [weak self] in self?.tick() } }
         tick()
     }
 
@@ -214,8 +206,8 @@ final class DockDimView: NSView, DockRootOverlay {
         }
         needsDisplay = true
         if t >= 1 {
-            timer?.invalidate()
-            timer = nil
+            frames?.stop()
+            frames = nil
         }
     }
 

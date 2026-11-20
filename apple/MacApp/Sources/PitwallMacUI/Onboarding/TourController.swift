@@ -61,6 +61,11 @@ public final class TourController {
     private(set) var answer: (allow: Bool, byPerson: Bool)?
     /// The person pressed something in the window during this step: the keys are then where they put them.
     private var touched = false
+    /// Card A962b. The person clicked in the sample since the tour started: a text they put the keyboard in (the
+    /// chat's composer, a field) keeps it from step to step.
+    private(set) var clickedIn = false
+    /// Card A962b. The command bar is open because the tour opened it (step 5): Esc and the arrows stay the tour's.
+    private var ownsBar = false
     private var token = 0
     private var run: Task<Void, Never>?
     /// The step whose end the window shows now: the next one goes on from it with no rebuild.
@@ -72,7 +77,11 @@ public final class TourController {
     private var hiddenDiff: NSView?
     private var insetBase: CGFloat?
     private var terminal: DockTerminalView?
-    private var mouseMonitor: Any?
+    nonisolated(unsafe) private var mouseMonitor: Any?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    /// Card A962b. Where the window's keyboard goes: a chat that comes in front gives its composer the keyboard by
+    /// itself, and the tour takes it back unless the person put it there.
+    private var keyboardWatch: NSKeyValueObservation?
     private var cardGlide: TourGlide?
     private var diffGlide: TourGlide?
     private let title: (title: String, branch: String, detail: String)
@@ -109,6 +118,11 @@ public final class TourController {
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
 
+    // Card A962b: a tour that goes while it plays takes its monitors with it.
+    deinit {
+        for monitor in [mouseMonitor, keyMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
+    }
+
     private var dock: DockView { window.dock }
     private var root: DockRootView { window.root }
     private var animated: Bool { pace > 0 && moves() }
@@ -128,6 +142,7 @@ public final class TourController {
     /// closes into the chat first, as when its "Start the tour" opened it.
     public func start(at step: TourStepID = .chat, handOff: Bool = false) {
         attach()
+        clickedIn = false
         isActive = true
         self.handOff = handOff
         warm = nil
@@ -175,6 +190,9 @@ public final class TourController {
     private func go(_ step: TourStepID, fast: Bool) {
         token += 1
         run?.cancel()
+        // The run before may wait on the pointer's travel: it ends here, and that run stops at its next check.
+        pointerOff()
+        ownsBar = false
         let continuing = !fast && warm.map { $0.rawValue == step.rawValue - 1 } == true && !touched
         warm = nil
         at = step
@@ -356,7 +374,8 @@ public final class TourController {
         }
         // The person's own Allow (or Deny) may have come at any moment: the turn is answered either way.
         if answer == nil { answered(allow: true, byPerson: false) }
-        setStatus(.wait)
+        // Nothing starts after a Deny: the card says what happens instead.
+        setStatus(.wait, saying: answer?.allow == false ? TourText.denied : nil)
         try await run.wait(1800)
         if let answer { states[TourSample.chatID] = TourSample.answered(allow: answer.allow, ran: true) }
         renderChat()
@@ -463,6 +482,7 @@ public final class TourController {
             try await run.wait(620)
         }
         window.openPalette("", animated: run.animated)
+        ownsBar = true
         raise()
         try await run.wait(240)
         layer.keys.show([], at: .zero)
@@ -587,9 +607,9 @@ public final class TourController {
 
     // MARK: The card and the light
 
-    private func setStatus(_ status: TourCardView.Status) {
+    private func setStatus(_ status: TourCardView.Status, saying: String? = nil) {
         self.status = status
-        layer.card.setStatus(status)
+        layer.card.setStatus(status, saying: saying)
         refresh()
     }
 
@@ -730,21 +750,32 @@ public final class TourController {
         dim.place(in: root.bounds)
         layer.place(in: root.bounds)
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self, event.window === self.window.window else { return }
-                let point = self.layer.card.convert(event.locationInWindow, from: nil)
-                if !self.layer.card.isHidden, self.layer.card.cardRect.contains(point) { return }
-                self.touched = true
-            }
+            MainActor.assumeIsolated { self?.noticeClick(event) }
             return event
+        }
+        keyboardWatch = window.window?.observe(\.firstResponder) { [weak self] _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.keepKeys() } }
+        }
+        // Card A962b. In the command bar the tour opened (step 5), Esc and the arrows stay the tour's, as the web's
+        // README says: the bar's own field would take them first. This monitor comes before the bar's.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let taken = MainActor.assumeIsolated {
+                guard let self, event.window === self.window.window, self.ownsBar, self.window.palette.isOpen,
+                    [123, 124, 53].contains(event.keyCode)
+                else { return false }
+                return self.handleKey(event)
+            }
+            return taken ? nil : event
         }
     }
 
     private func detach() {
         dim.removeFromSuperview()
         layer.removeFromSuperview()
-        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        for monitor in [mouseMonitor, keyMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
         mouseMonitor = nil
+        keyMonitor = nil
+        keyboardWatch = nil
     }
 
     /// The tour's layer goes over the command bar the tour opened; the shade stays under it, so the bar is lit.
@@ -753,13 +784,33 @@ public final class TourController {
         layer.place(in: root.bounds)
     }
 
-    /// The tour has the keys while nothing the person chose has them.
+    /// The tour has the keys while nothing the person chose has them: a text the person clicked into (the chat's
+    /// composer, a field of the sample) keeps the keyboard from step to step.
     private func takeKeys() {
         guard !touched, let window = window.window else { return }
+        if clickedIn, let text = window.firstResponder as? NSTextView, text.isEditable { return }
         window.makeFirstResponder(layer)
     }
 
+    /// A click of the person in the window, but on the card: the keys are where they put them from now.
+    func noticeClick(_ event: NSEvent) {
+        guard event.window === window.window else { return }
+        let point = layer.card.convert(event.locationInWindow, from: nil)
+        if !layer.card.isHidden, layer.card.cardRect.contains(point) { return }
+        touched = true
+        clickedIn = true
+    }
+
+    /// The sample chat's composer took the keyboard, not from the person: the tour takes it back.
+    private func keepKeys() {
+        guard isActive, !clickedIn, let composer = window.chat?.slots[TourSample.chatID]?.pane.composerText,
+            window.window?.firstResponder === composer
+        else { return }
+        takeKeys()
+    }
+
     private func closeBar() {
+        ownsBar = false
         if window.palette.isOpen { window.palette.close() }
     }
 
@@ -828,6 +879,7 @@ public final class TourController {
         scroll.isHidden = false
         guard animated else { return }
         scroll.alphaValue = 0
+        diffGlide?.stop()
         let glide = TourGlide(duration: 0.42) { [weak scroll] share in scroll?.alphaValue = CGFloat(share) }
         diffGlide = glide
         glide.run(moves: true)
@@ -847,9 +899,14 @@ public final class TourController {
 
     // MARK: Keys
 
-    /// → and ← move between steps, Esc skips to the end (and does nothing on the last step).
+    /// → and ← move between steps, Esc skips to the end (and does nothing on the last step). Card A962b: while the
+    /// sample's approval asks, Return and Esc are the person's Allow and Deny, as in a chat.
     func handleKey(_ event: NSEvent) -> Bool {
         guard isActive, event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        if at == .chat, answer == nil, [36, 76, 53].contains(event.keyCode), states[TourSample.chatID]?.approvals.isEmpty == false {
+            answered(allow: event.keyCode != 53, byPerson: true)
+            return true
+        }
         switch event.keyCode {
         case 124: next()
         case 123: back()
@@ -912,21 +969,48 @@ func descendant<T: NSView>(_ type: T.Type, of view: NSView?) -> T? {
 /// tab "Get started": the tour plays on the sample in a dock window that
 /// takes the place of the app's window (its frame, in front, the app's window
 /// out of the way until the end), so nothing of the person's workspaces is
-/// touched and no command reaches a host. At the end the app's window comes
-/// back, in its default layout, and "Start your first agent" goes on there.
+/// touched and no command reaches a host (`AppCommands` turns the menu's
+/// items off meanwhile). At the end the app's window comes back, and "Start
+/// your first agent" goes on there.
+///
+/// Card A962b. A full-screen app's window stays where it is: the tour's
+/// window plays over it, in its Space. The app's window becoming key (a
+/// notification's click) ends the tour. The app's window takes the tour
+/// window's frame back only when the person moved or resized it.
 @MainActor
 public final class TourPresenter {
     /// The tour on the screen, for the life of its window.
     public private(set) static var current: TourPresenter?
+    /// How the tour's window comes on the screen over the app's, and goes. A test gives its own: no window is shown.
+    static var presentation = Presentation.screen
+
+    struct Presentation {
+        var show: @MainActor (_ tour: NSWindow, _ app: NSWindow?) -> Void
+        var hide: @MainActor (_ tour: NSWindow, _ app: NSWindow?) -> Void
+
+        static let screen = Presentation(
+            show: { tour, app in
+                tour.makeKeyAndOrderFront(nil)
+                // A full-screen window keeps its Space: the tour plays over it there.
+                if app?.styleMask.contains(.fullScreen) != true { app?.orderOut(nil) }
+            },
+            hide: { tour, app in
+                app?.makeKeyAndOrderFront(nil)
+                tour.orderOut(nil)
+            })
+    }
 
     public let tour: TourController
     private weak var app: NSWindow?
-    private var closing: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    /// The tour window's frame as it came: the app's window takes it back only if it changed.
+    private var shownFrame: NSRect?
+    private var closed = false
 
     /// Plays the tour over `app`. `startAgent`: what "Start your first agent" does in the app, once its window is back.
     @discardableResult
     public static func play(over app: NSWindow?, style: StyleModel, destination: String?, handOff: Bool, startAgent: @escaping @MainActor () -> Void) throws -> TourPresenter {
-        current?.tour.stop()
+        current?.end()
         let window = try Fixture.dockWindow(style: style)
         let presenter = TourPresenter(window: window, style: style, app: app)
         presenter.tour.destination = destination
@@ -935,10 +1019,15 @@ public final class TourPresenter {
             if ending == .startAgent { startAgent() }
         }
         current = presenter
-        if let frame = app?.frame { window.window?.setFrame(frame, display: false) }
-        window.showWindow(nil)
-        window.window?.makeKeyAndOrderFront(nil)
-        app?.orderOut(nil)
+        if let sample = window.window {
+            if let app {
+                sample.setFrame(app.frame, display: false)
+                if app.styleMask.contains(.fullScreen) { sample.collectionBehavior.insert(.fullScreenAuxiliary) }
+            }
+            presenter.shownFrame = sample.frame
+            presentation.show(sample, app)
+        }
+        presenter.watch()
         presenter.tour.start(at: .chat, handOff: handOff)
         return presenter
     }
@@ -946,22 +1035,42 @@ public final class TourPresenter {
     private init(window: DockWindowController, style: StyleModel, app: NSWindow?) {
         tour = TourController(window: window, style: style)
         self.app = app
-        closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window.window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tour.stop() }
+    }
+
+    /// The tour's window closes, or the app's window takes the keyboard (a notification's click): the tour ends.
+    private func watch() {
+        let center = NotificationCenter.default
+        observers.append(
+            center.addObserver(forName: NSWindow.willCloseNotification, object: tour.window.window, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.end() }
+            })
+        if let app {
+            observers.append(
+                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: app, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.end() }
+                })
         }
     }
 
-    /// The sample's window goes and the app's comes back where it was.
-    private func close() {
-        if let closing { NotificationCenter.default.removeObserver(closing) }
-        closing = nil
-        let sample = tour.window.window
-        if let app {
-            if let frame = sample?.frame { app.setFrame(frame, display: false) }
-            app.makeKeyAndOrderFront(nil)
+    /// Ends the tour now: its window goes and the app's comes back (⌘W, a notification's click, another tour).
+    public func end() {
+        if tour.isActive {
+            tour.stop()
+        } else {
+            close()
         }
-        sample?.orderOut(nil)
+    }
+
+    /// The sample's window goes and the app's comes back, where the person put the tour's window.
+    private func close() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        guard !closed else { return }
+        closed = true
         if Self.current === self { Self.current = nil }
+        guard let sample = tour.window.window else { return }
+        if let app, sample.frame != shownFrame, !app.styleMask.contains(.fullScreen) { app.setFrame(sample.frame, display: false) }
+        Self.presentation.hide(sample, app)
     }
 }
 
