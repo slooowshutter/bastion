@@ -210,10 +210,39 @@ func a959Front(_ window: FixtureDock, _ dashboard: DashboardController, _ box: A
     let key = try #require(item.frontKey)
     try await waitUntil("\(chatID) is drawn in front", seconds: 30) {
         window.root.layoutSubtreeIfNeeded()
-        return dashboard.model.needsYou.shownSince[key] != nil
+        let model = dashboard.model
+        return model.needsYou.shownSince[key] != nil && model.needsYou.seen[key]?.count == 2 && model.needsYou.viewport != .zero
     }
+    // Card A959g: brought wholly into view, as the owner scrolls to it (a card too tall for the tab never is).
+    try await a959ScrollIntoView(window, dashboard, key)
     box.advance(1)
     return try a959Item(dashboard, chatID)
+}
+
+/// The scroll view of the page that holds the card in front: the one whose content is the tallest.
+@MainActor
+func a959ScrollView(_ dashboard: DashboardController) throws -> NSScrollView {
+    func scrollViews(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews) }
+    return try #require(scrollViews(dashboard.view).max { $0.documentView?.frame.height ?? 0 < $1.documentView?.frame.height ?? 0 })
+}
+
+/// Card A959g. Scrolls the page so the card `key`'s request box and buttons are wholly in view, its top 8 points
+/// under the top of the view, and waits until the page says so.
+@MainActor
+func a959ScrollIntoView(_ window: FixtureDock, _ dashboard: DashboardController, _ key: String) async throws {
+    let model = dashboard.model
+    guard !model.needsYou.inView.contains(key), !model.needsYou.tooTall.contains(key) else { return }
+    let parts = try #require(model.needsYou.seen[key]?.values)
+    let watched = parts.dropFirst().reduce(try #require(parts.first)) { $0.union($1) }
+    let scroll = try a959ScrollView(dashboard)
+    let clip = scroll.contentView
+    let room = max(0, (scroll.documentView?.frame.height ?? 0) - clip.bounds.height)
+    clip.scroll(to: NSPoint(x: 0, y: min(room, max(0, clip.bounds.origin.y + watched.minY - 8))))
+    scroll.reflectScrolledClipView(clip)
+    try await waitUntil("the card is wholly in view", seconds: 30) {
+        window.root.layoutSubtreeIfNeeded()
+        return model.needsYou.inView.contains(key)
+    }
 }
 
 /// The `answer_approval`s the host got: chat, request, decision, choice.
@@ -498,8 +527,9 @@ private func a959Session(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
         model.pickNeedsYou(NeedsYouKey.item(Fixture.workHostID, live.chatID))
         try await a35Until("the card is drawn in front") {
             bench.layout()
-            return model.needsYou.shownSince[key] != nil
+            return model.needsYou.shownSince[key] != nil && model.needsYou.seen[key]?.count == 2 && model.needsYou.viewport != .zero
         }
+        try await a959ScrollIntoView(window, dashboard, key)
         box.advance(1)
 
         // "Allow" here: the card shows "Sending…" at once; the host gets the chat's own answer.

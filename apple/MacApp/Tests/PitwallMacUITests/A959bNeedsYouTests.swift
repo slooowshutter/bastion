@@ -324,15 +324,26 @@ private func a959bHosts(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
         #expect(try a959Button(drawn, "Deny").isOn)
         #expect(!model.perform(try a959Button(drawn, "Allow").action, for: drawn))
         _ = try a959Draw(dashboard, "too-long")
-        // Just under the limit, it is drawn whole and takes its "Allow".
+        // Just under the limit, it is drawn whole; taller than this tab with its buttons (card A959g), it is answered in
+        // the chat.
         let fits = (1...NeedsYouItem.wholeLines).map { "echo \($0)" }.joined(separator: "\\n")
         box.states["c-ask"]?.approvals = [ChatApproval(itemID: "tool-req-b", request: a959Request("req-b", input: #"{"command":""# + fits + #""}"#))]
         model.refresh()
         let whole = try await a959Front(window, dashboard, box, "c-ask")
+        let keyB = NeedsYouKey.request(whole.agent.hostID, "c-ask", "req-b")
         #expect(NeedsYouItem.whole(try #require(whole.approval))?.first?.split(separator: "\n").count == NeedsYouItem.wholeLines)
-        #expect(model.perform(try a959Button(whole, "Allow").action, for: whole))
+        try await waitUntil("too tall for the tab", seconds: 30) {
+            window.root.layoutSubtreeIfNeeded()
+            return model.needsYou.tooTall.contains(keyB)
+        }
+        #expect(!model.perform(try a959Button(whole, "Allow").action, for: whole))
+        // A short command, drawn whole and wholly in view, takes its "Allow".
+        box.states["c-ask"]?.approvals = [ChatApproval(itemID: "tool-req-c", request: a959Request("req-c", input: #"{"command":"echo 1\necho 2"}"#))]
+        model.refresh()
+        let short = try await a959Front(window, dashboard, box, "c-ask")
+        #expect(model.perform(try a959Button(short, "Allow").action, for: short))
         try await a35Until("the allow") { await a959Answers(host).count == 1 }
-        #expect(await a959Answers(host) == ["c-ask req-b allowOnce"])
+        #expect(await a959Answers(host) == ["c-ask req-c allowOnce"])
     } catch {
         await host.stop()
         throw error

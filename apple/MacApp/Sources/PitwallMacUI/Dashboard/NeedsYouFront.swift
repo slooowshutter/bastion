@@ -109,8 +109,14 @@ extension EnvironmentValues {
 /// Card A959d. A scroll view of the page whose content is the space a card's place is read in, and which tells its
 /// content where it is in the window.
 struct NeedsYouScroll<Content: View>: View {
+    /// The space of the scroll view's visible part, its top left at zero (card A959g): a card is in view when its
+    /// request box and its buttons are wholly in it.
+    static var viewport: String { "needs-you-viewport" }
+
     /// Card A959e. Its frame in the window changed (not at its first drawing): the page moved as a whole.
     var onMove: () -> Void = {}
+    /// Card A959g. The size of its visible part.
+    var onViewport: (CGSize) -> Void = { _ in }
     @ViewBuilder let content: Content
     @State private var origin: CGPoint = .zero
 
@@ -120,16 +126,71 @@ struct NeedsYouScroll<Content: View>: View {
                 .coordinateSpace(.named(NeedsYouPlace.space))
                 .environment(\.needsYouScroll, origin)
         }
+        .coordinateSpace(.named(Self.viewport))
         .background(
             GeometryReader { proxy in
                 let frame = proxy.frame(in: .global)
                 Color.clear
-                    .onAppear { origin = frame.origin }
+                    .onAppear {
+                        origin = frame.origin
+                        onViewport(frame.size)
+                    }
                     .onChange(of: frame) { _, frame in
                         origin = frame.origin
+                        onViewport(frame.size)
                         onMove()
                     }
             })
+    }
+}
+
+/// Card A959g. Tells the model where a part of a card (its request box, its buttons) is in the visible part of its
+/// scroll view: the card takes a click only while both are wholly in it.
+private struct NeedsYouSeen: View {
+    let model: DashboardModel
+    let key: String
+    let token: UUID
+    let part: NeedsYouPart
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .named(NeedsYouScroll<EmptyView>.viewport))
+            Color.clear
+                .onAppear { model.noteNeedsYouSeen(key, part: part, frame: frame, token: token) }
+                .onChange(of: frame) { _, frame in model.noteNeedsYouSeen(key, part: part, frame: frame, token: token) }
+        }
+    }
+}
+
+/// Card A959g. Why a card's buttons take no click yet ("Ready in a moment.", "Scroll so all of the request
+/// shows."), quiet under them.
+private struct NeedsYouWait: View {
+    @ObservedObject var model: DashboardModel
+    let key: String
+
+    var body: some View {
+        if let note = model.needsYouWaitNote(key) {
+            Text(note).font(model.look.ui(12)).foregroundStyle(model.look.muted)
+                .accessibilityIdentifier(NeedsYouID.button("wait"))
+        }
+    }
+}
+
+/// Card A959g. In a tab too short to show the request box with its buttons: the way to the chat, in their place.
+private struct NeedsYouTooShort: View {
+    @ObservedObject var model: DashboardModel
+    let item: NeedsYouItem
+
+    var body: some View {
+        let look = model.look
+        HStack(spacing: 10) {
+            NeedsYouButtonView(
+                title: "Answer it in the chat", look: look, style: .solid, isOn: true, help: nil, id: NeedsYouID.button("answerInChat")
+            ) { model.openChat(item.agent) }
+            Text("This tab is too short to show the request with its buttons.")
+                .font(look.ui(12.5)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
     }
 }
 
@@ -286,6 +347,7 @@ private struct PermissionCard: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
+            .background(NeedsYouSeen(model: model, key: key, token: token, part: .request))
             .padding(.top, 16)
             VStack(alignment: .trailing, spacing: 8) {
                 ForEach(NeedsYouItem.notes(of: approval), id: \.self) { note in
@@ -295,8 +357,15 @@ private struct PermissionCard: View {
                     Text(off).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 NeedsYouStatus(model: model, key: key)
-                NeedsYouButtons(model: model, item: item, key: key, buttons: NeedsYouItem.buttons(of: approval, offReason: item.offReason), trailing: true)
-                    .background(NeedsYouPlace(model: model, key: key, token: token))
+                if model.needsYou.tooTall.contains(key) {
+                    NeedsYouTooShort(model: model, item: item)
+                        .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
+                } else {
+                    NeedsYouButtons(model: model, item: item, key: key, buttons: NeedsYouItem.buttons(of: approval, offReason: item.offReason), trailing: true)
+                        .background(NeedsYouPlace(model: model, key: key, token: token))
+                        .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
+                    NeedsYouWait(model: model, key: key).frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 if let note = approval.denyNote {
                     Text(note).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -366,15 +435,24 @@ private struct StoppedCard: View {
                     .font(look.ui(13)).foregroundStyle(look.body)
                     .lineSpacing(5)
                     .fixedSize(horizontal: false, vertical: true)
+                    .background { if let key = item.frontKey { NeedsYouSeen(model: model, key: key, token: token, part: .request) } }
                     .padding(.top, 10)
                 if let off = item.offReason {
                     Text(off).font(look.ui(12)).foregroundStyle(look.muted).padding(.top, 8)
                 }
                 if let key = item.frontKey {
                     NeedsYouStatus(model: model, key: key).padding(.top, 8)
-                    NeedsYouButtons(model: model, item: item, key: key, buttons: item.buttons, trailing: false)
-                        .background(NeedsYouPlace(model: model, key: key, token: token))
-                        .padding(.top, 12)
+                    if model.needsYou.tooTall.contains(key) {
+                        NeedsYouTooShort(model: model, item: item)
+                            .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
+                            .padding(.top, 12)
+                    } else {
+                        NeedsYouButtons(model: model, item: item, key: key, buttons: item.buttons, trailing: false)
+                            .background(NeedsYouPlace(model: model, key: key, token: token))
+                            .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
+                            .padding(.top, 12)
+                        NeedsYouWait(model: model, key: key).padding(.top, 6)
+                    }
                 }
             }
             HStack {

@@ -61,6 +61,9 @@ private func a959dUntil(_ window: FixtureDock, _ what: String, _ done: @MainActo
         }
         let under = try a959Item(dashboard, "c-engine")
         #expect(!model.perform(try a959Button(under, "Deny").action, for: under))
+        // Under the list it may be below the fold (card A959g): the owner scrolls to it.
+        try await a959dUntil(window, "its parts seen") { model.needsYou.seen[engineKey]?.count == 2 }
+        try await a959ScrollIntoView(window, dashboard, engineKey)
         box.advance(1)
         #expect(model.perform(try a959Button(under, "Deny").action, for: under))
         #expect(sends.count == 2)
@@ -103,7 +106,7 @@ private func a959dUntil(_ window: FixtureDock, _ what: String, _ done: @MainActo
     #expect(sends.count == 0)
 }
 
-@MainActor @Test func a959d_theOwnersOwnScrollMovesNoCard() async throws {
+@MainActor @Test func a959d_theOwnersOwnScrollKeepsTheCardsPlaceInItsContentAndWaitsTheDelayAgain() async throws {
     let box = A959States()
     let (window, dashboard) = try a959Window(box)
     let model = dashboard.model
@@ -113,16 +116,20 @@ private func a959dUntil(_ window: FixtureDock, _ what: String, _ done: @MainActo
     let key = NeedsYouKey.request(ask.agent.hostID, "c-ask", "req-a")
     try await a959dUntil(window, "its buttons' place is known") { model.needsYou.places[key] != nil }
     let before = try #require(model.needsYou.places[key])
-    // The owner scrolls the page down.
-    func scrollViews(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews) }
-    let scroll = try #require(scrollViews(dashboard.view).max { $0.documentView?.frame.height ?? 0 < $1.documentView?.frame.height ?? 0 })
+    // The owner scrolls the page a little, the card staying wholly in view (card A959g).
+    let scroll = try a959ScrollView(dashboard)
     let clip = scroll.contentView
-    clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y + 120))
+    let start = clip.bounds.origin.y
+    clip.scroll(to: NSPoint(x: 0, y: max(0, start - 20)))
     scroll.reflectScrolledClipView(clip)
-    try await a959dUntil(window, "scrolled") { clip.bounds.origin.y > 0 }
+    try await a959dUntil(window, "scrolled") { clip.bounds.origin.y != start }
+    #expect(model.needsYou.inView.contains(key))
     window.root.layoutSubtreeIfNeeded()
-    // In the scrolled content the buttons did not move: the card is still armed and takes the click.
+    // In the scrolled content the buttons did not move, but on the screen they did (card A959g, as the Agents
+    // page): the card waits its delay again, then takes the click.
     #expect(model.needsYou.places[key] == before)
+    try await a959dUntil(window, "the delay starts again") { !model.needsYouArmed(key) }
+    box.advance(1)
     #expect(model.needsYouArmed(key))
     let drawn = try a959Item(dashboard, "c-ask")
     #expect(model.perform(try a959Button(drawn, "Deny").action, for: drawn))

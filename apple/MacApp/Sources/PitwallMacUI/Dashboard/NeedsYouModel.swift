@@ -41,6 +41,12 @@ struct NeedsYouDone: Equatable, Identifiable, Sendable {
     let at: Date
 }
 
+/// Card A959g. The parts of a card that must be wholly in view: the request box ("What will happen", or a notice)
+/// and its buttons.
+enum NeedsYouPart: Hashable, Sendable {
+    case request, buttons
+}
+
 /// The page's own state. `DashboardModel` holds it and changes it.
 @MainActor
 final class NeedsYouModel {
@@ -96,6 +102,16 @@ final class NeedsYouModel {
     /// Card A959e. The window is not visible (occluded, minimized, the app hidden): its cards count as off the screen,
     /// and take no click; visible again, each waits its delay anew.
     var windowHidden = false
+    /// Card A959g. Each card's request box and its buttons, in the visible space of the scroll view that holds them
+    /// (its top left at zero), as last drawn.
+    var seen: [String: [NeedsYouPart: CGRect]] = [:]
+    /// The size of that scroll view's visible part.
+    var viewport: CGSize = .zero
+    /// The cards whose request box and buttons are wholly in the visible part, and those taller than it.
+    var inView: Set<String> = []
+    var tooTall: Set<String> = []
+    /// Where each card's request box and buttons (their union) were last seen in the visible part.
+    var watched: [String: CGRect] = [:]
     /// The tag of the next send.
     var nextTag = 0
     /// The answers sent from here, by host, chat and request.
@@ -177,7 +193,9 @@ extension DashboardModel {
     /// True once the card `key` has been in front for the delay, showing `card` (the one drawn now, when nil), and
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
-        guard !needsYou.windowHidden, let shown = needsYou.shown[key], card == nil || card == shown.card else { return false }
+        // Card A959g: and only while its request box and its buttons are wholly in view.
+        guard !needsYou.windowHidden, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
+        else { return false }
         if needsYouAnswer(key).sending { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
         return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
@@ -199,7 +217,13 @@ extension DashboardModel {
     /// words under the same key start the delay again.
     func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID) {
         if let shown = needsYou.shown[key], shown.card == card, shown.token == token { return }
-        if needsYou.shown[key]?.token != token { needsYou.places[key] = nil }
+        if needsYou.shown[key]?.token != token {
+            needsYou.places[key] = nil
+            // A card drawn anew is seen anew: in view once its parts are.
+            needsYou.seen[key] = nil
+            needsYou.watched[key] = nil
+            needsYou.inView.remove(key)
+        }
         restartNeedsYouDelay(key, card: card, token: token)
     }
 
@@ -228,6 +252,58 @@ extension DashboardModel {
         for (key, shown) in needsYou.shown { restartNeedsYouDelay(key, card: shown.card, token: shown.token) }
     }
 
+    /// Card A959g. A part of the card `key` (drawn with `token`) is at `frame` in the visible space of its scroll view.
+    func noteNeedsYouSeen(_ key: String, part: NeedsYouPart, frame: CGRect, token: UUID) {
+        guard needsYou.shown[key]?.token == token else { return }
+        needsYou.seen[key, default: [:]][part] = frame
+        judgeNeedsYouView(key)
+    }
+
+    /// Card A959g. The scroll view that holds the cards shows `size` of them.
+    func noteNeedsYouViewport(_ size: CGSize) {
+        guard needsYou.viewport != size else { return }
+        needsYou.viewport = size
+        for key in needsYou.seen.keys { judgeNeedsYouView(key) }
+    }
+
+    /// Whether the card's request box and buttons are wholly in view (half a point of room: a frame laid out on the
+    /// edge is in view), and whether they are taller than the view. Coming into view starts the delay; leaving it,
+    /// the card is off.
+    private func judgeNeedsYouView(_ key: String) {
+        guard let parts = needsYou.seen[key], let first = parts.values.first, needsYou.viewport != .zero else { return }
+        let watched = parts.values.reduce(first) { $0.union($1) }
+        let visible = CGRect(origin: .zero, size: needsYou.viewport).insetBy(dx: -0.5, dy: -0.5)
+        let inView = !watched.isEmpty && visible.contains(watched)
+        let tooTall = watched.height > needsYou.viewport.height + 0.5
+        let was = needsYou.inView.contains(key)
+        // Still in view, but moved in it (a scroll, an item above it joined or left): the delay starts again, as the
+        // Agents page's (`ArmedWhileStill`).
+        let moved = needsYou.watched[key].map { abs($0.minX - watched.minX) > 0.5 || abs($0.minY - watched.minY) > 0.5 } ?? false
+        needsYou.watched[key] = watched
+        if inView, was, moved, let shown = needsYou.shown[key] { restartNeedsYouDelay(key, card: shown.card, token: shown.token) }
+        if tooTall != needsYou.tooTall.contains(key) {
+            if tooTall { needsYou.tooTall.insert(key) } else { needsYou.tooTall.remove(key) }
+            Task { [weak self] in self?.objectWillChange.send() }
+        }
+        guard inView != was else { return }
+        if inView {
+            needsYou.inView.insert(key)
+            if let shown = needsYou.shown[key] { restartNeedsYouDelay(key, card: shown.card, token: shown.token) }
+        } else {
+            needsYou.inView.remove(key)
+            Task { [weak self] in self?.objectWillChange.send() }
+        }
+    }
+
+    /// Card A959g. The words under a card's buttons while they take no click yet: it waits its delay in view, or it
+    /// is not wholly in view; nil when it takes a click, sends, or cannot be shown whole (it is answered in the chat).
+    func needsYouWaitNote(_ key: String) -> String? {
+        guard !needsYouArmed(key), !needsYouAnswer(key).sending, !needsYou.tooTall.contains(key), needsYou.shown[key] != nil else { return nil }
+        // Not judged yet (its place not known): it is coming, not out of view.
+        let out = needsYou.watched[key] != nil && !needsYou.inView.contains(key)
+        return out ? "Scroll so all of the request shows." : "Ready in a moment."
+    }
+
     /// Card A959e. The window became visible or not: not visible, its cards take no click; visible again, each waits
     /// its delay anew.
     func noteNeedsYouWindow(visible: Bool) {
@@ -245,6 +321,10 @@ extension DashboardModel {
         guard needsYou.shown[key]?.token == token else { return }
         needsYou.shown[key] = nil
         needsYou.places[key] = nil
+        needsYou.seen[key] = nil
+        needsYou.watched[key] = nil
+        needsYou.inView.remove(key)
+        needsYou.tooTall.remove(key)
     }
 
     /// "Later": the item goes to the end of the list, and the next one comes in front.
@@ -340,6 +420,10 @@ extension DashboardModel {
         needsYou.later = needsYou.later.filter(items.contains)
         needsYou.shown = needsYou.shown.filter { keys.contains($0.key) }
         needsYou.places = needsYou.places.filter { keys.contains($0.key) }
+        needsYou.seen = needsYou.seen.filter { keys.contains($0.key) }
+        needsYou.watched = needsYou.watched.filter { keys.contains($0.key) }
+        needsYou.inView = needsYou.inView.filter(keys.contains)
+        needsYou.tooTall = needsYou.tooTall.filter(keys.contains)
     }
 
     /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order, 50 ms past it so the

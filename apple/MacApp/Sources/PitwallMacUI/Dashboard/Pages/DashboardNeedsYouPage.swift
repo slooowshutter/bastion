@@ -61,7 +61,9 @@ struct DashboardNeedsYouPage: View {
                             if model.needsYouFront == nil {
                                 NeedsYouPane(model: model)
                             } else {
-                                NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }) { NeedsYouPane(model: model) }
+                                NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
+                                    NeedsYouPane(model: model)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -73,7 +75,7 @@ struct DashboardNeedsYouPage: View {
                     .dashboardColumn()
                 } else {
                     // A narrow tab: the item under the list, the page scrolling.
-                    NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }) {
+                    NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                         VStack(spacing: NeedsYouMetrics.gap) {
                             NeedsYouList(model: model).needsYouSurface(model.look)
                             NeedsYouPane(model: model).needsYouSurface(model.look)
