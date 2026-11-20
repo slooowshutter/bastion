@@ -145,6 +145,22 @@ private func a926Texts(_ root: NSView) -> [String] {
     return texts + root.subviews.flatMap(a926Texts)
 }
 
+/// Waits for `done`, as `a35Until` does, but up to two minutes: the tool is
+/// a process, and its lines reach the sheet through the main actor, which
+/// the whole suite shares (in a run of the whole MacApp suite, waits of 30
+/// seconds ran out here while the main actor was busy for others).
+@MainActor
+private func a926Until(_ what: String, _ done: @MainActor () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(120)
+    while !(await done()) {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("not in 120 seconds: \(what)")
+            throw CancellationError()
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
 @MainActor @Test func a926_theTokenOfAddAMachineIsInNoViewNoLogLineAndNoModel() async throws {
     let folder = URL(fileURLWithPath: "/tmp/pw-a926t-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -180,11 +196,11 @@ private func a926Texts(_ root: NSView) -> [String] {
         let sheet = try #require((dock.shownSheet as? SheetOverlay)?.content as? AddMachineSheet)
         sheet.onAction?(.typed("newbox"))
         sheet.onAction?(.check)
-        try await a35Until("the check ends") { sheet.model.phase == .checked }
+        try await a926Until("the check ends") { sheet.model.phase == .checked }
         sheet.onAction?(.install)
-        try await a35Until("the install ends") { sheet.model.phase == .installed }
+        try await a926Until("the install ends") { sheet.model.phase == .installed }
         let added = try #require(try HostRecordFile(url: hostsFile).load().first)
-        try await a35Until("the app connects to the new machine") { app.moveHosts.entries.contains { $0.record.id == added.id && $0.connected } }
+        try await a926Until("the app connects to the new machine") { app.moveHosts.entries.contains { $0.record.id == added.id && $0.connected } }
         dock.rootView.layoutSubtreeIfNeeded()
 
         // The token is where it belongs, and only there.

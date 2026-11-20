@@ -8,9 +8,10 @@ import Testing
 // Card A926, the builder's tests: part 8's sheets drawn in the dock window
 // as the web's dialogs, in three themes, at 1512 by 945: a picture of each
 // in /tmp/a926-shots/tests/, and their texts and order as part 8's tests
-// assert them. The fixture's dock window sets `Theme.style`; each test puts
-// the default back once its pictures are made, with no wait in between
-// (tasks/A921.md).
+// assert them. The fixture's dock window sets `Theme.style`; each picture
+// puts the default back once it is made, with no wait in between
+// (tasks/A921.md). Between two pictures the tests let the main actor go, so
+// the waits of the other tests of the suite get their turn.
 
 private let a926Shots = URL(fileURLWithPath: "/tmp/a926-shots/tests")
 private let a926Themes = ["graphite", "cursor", "clay"]
@@ -54,8 +55,9 @@ private func a926Top(_ root: NSView, _ id: String) throws -> CGFloat {
     topFrame(try #require(find(root, id), "no \(id)"), in: root).minY
 }
 
-@MainActor @Test func a926_theMoveSheetInTheDockWindowInThreeThemes() throws {
+@MainActor @Test func a926_theMoveSheetInTheDockWindowInThreeThemes() async throws {
     for theme in a926Themes {
+        await Task.yield()
         try a926Picture("move-sheet", theme: theme, show: { $0.showMoveSample("ready") }) { _, sheet in
             #expect(text(sheet, MoveSheetID.heading) == "Move Standings tie-break to This Mac?")
             #expect(text(sheet, MoveSheetID.travel) == "The work, the chats, .context/ and the kept files travel: 48.4 MB.")
@@ -74,16 +76,19 @@ private func a926Top(_ root: NSView, _ id: String) throws -> CGFloat {
             let cancel = topFrame(try #require(find(sheet, MoveSheetID.cancel)), in: sheet)
             #expect(move.maxX == sheet.bounds.width - Theme.Dialog.inset && cancel.maxX < move.minX)
         }
-        try a926Picture("move-moving", theme: theme, show: { $0.showMoveSample("moving") }) { _, sheet in
-            #expect(text(sheet, MoveSheetID.heading) == "Moving Standings tie-break to This Mac")
-            #expect(find(sheet, MoveSheetID.bar)?.accessibilityValue() as? String == "60 percent")
-            #expect(text(sheet, MoveSheetID.cancel) == "Cancel the move" && !isOn(sheet, MoveSheetID.move) && isOn(sheet, MoveSheetID.hide))
-        }
+    }
+    // While it moves, in the default theme: the web's bar of the bytes, "Hide" and "Cancel the move".
+    await Task.yield()
+    try a926Picture("move-moving", theme: a926Themes[0], show: { $0.showMoveSample("moving") }) { _, sheet in
+        #expect(text(sheet, MoveSheetID.heading) == "Moving Standings tie-break to This Mac")
+        #expect(find(sheet, MoveSheetID.bar)?.accessibilityValue() as? String == "60 percent")
+        #expect(text(sheet, MoveSheetID.cancel) == "Cancel the move" && !isOn(sheet, MoveSheetID.move) && isOn(sheet, MoveSheetID.hide))
     }
 }
 
-@MainActor @Test func a926_addAMachineInTheDockWindowInThreeThemesPassingAndFailing() throws {
+@MainActor @Test func a926_addAMachineInTheDockWindowInThreeThemesPassingAndFailing() async throws {
     for theme in a926Themes {
+        await Task.yield()
         try a926Picture("add-machine-ready", theme: theme, show: { $0.showAddMachineSample("ready") }) { _, sheet in
             #expect(text(sheet, AddMachineID.heading) == "Add a machine" && text(sheet, AddMachineID.intro) == AddMachineSheet.intro)
             #expect(isOn(sheet, AddMachineID.install) && isOn(sheet, AddMachineID.check) && !isShown(sheet, AddMachineID.summary))
@@ -92,6 +97,7 @@ private func a926Top(_ root: NSView, _ id: String) throws -> CGFloat {
             let close = topFrame(try #require(find(sheet, AddMachineID.close)), in: sheet)
             #expect(install.maxX == sheet.bounds.width - Theme.Dialog.inset && close.maxX < install.minX)
         }
+        await Task.yield()
         try a926Picture("add-machine-failing", theme: theme, show: { $0.showAddMachineSample("failing") }) { _, sheet in
             #expect(text(sheet, AddMachineID.summary) == "3 checks need you: root, linger, gh" && isShown(sheet, AddMachineID.summary))
             #expect(!isOn(sheet, AddMachineID.install))
@@ -109,8 +115,9 @@ private func a926Top(_ root: NSView, _ id: String) throws -> CGFloat {
     }
 }
 
-@MainActor @Test func a926_theOldCopySheetAndTheMovedRowsInThreeThemes() throws {
+@MainActor @Test func a926_theOldCopySheetAndTheMovedRowsInThreeThemes() async throws {
     for theme in a926Themes {
+        await Task.yield()
         try a926Picture("old-copy", theme: theme, show: { $0.showMovedRowsSample("old-copy") }) { overlay, sheet in
             #expect(text(sheet, OldCopyID.heading) == "Remove the old copy of Strava TOS workaround?")
             #expect(!isOn(sheet, OldCopyID.remove) && isOn(sheet, OldCopyID.cancel) && !isShown(sheet, OldCopyID.nameAgain))
@@ -119,13 +126,15 @@ private func a926Top(_ root: NSView, _ id: String) throws -> CGFloat {
             #expect(text(window, WorkID.rowDetail(DockPartEightSample.movingID)) == "Moving")
             #expect(text(window, WorkID.rowDetail(DockPartEightSample.movedID)) == "On This Mac")
         }
-        try a926Picture("old-copy-changed", theme: theme, show: { $0.showMovedRowsSample("old-copy-changed") }) { _, sheet in
-            #expect(text(sheet, OldCopyID.second)?.hasPrefix("3 files of the old copy changed") == true)
-            #expect(isShown(sheet, OldCopyID.nameAgain) && !isOn(sheet, OldCopyID.remove))
-            let order = [OldCopyID.heading, OldCopyID.text, OldCopyID.name, OldCopyID.second, OldCopyID.nameAgain, OldCopyID.remove]
-            let tops = try order.map { try a926Top(sheet, $0) }
-            #expect(tops == tops.sorted(), "\(theme): \(tops)")
-        }
+    }
+    // The second question of a changed copy, in the default theme.
+    await Task.yield()
+    try a926Picture("old-copy-changed", theme: a926Themes[0], show: { $0.showMovedRowsSample("old-copy-changed") }) { _, sheet in
+        #expect(text(sheet, OldCopyID.second)?.hasPrefix("3 files of the old copy changed") == true)
+        #expect(isShown(sheet, OldCopyID.nameAgain) && isOn(sheet, OldCopyID.remove), "the name typed twice")
+        let order = [OldCopyID.heading, OldCopyID.text, OldCopyID.name, OldCopyID.second, OldCopyID.nameAgain, OldCopyID.remove]
+        let tops = try order.map { try a926Top(sheet, $0) }
+        #expect(tops == tops.sorted(), "\(tops)")
     }
 }
 

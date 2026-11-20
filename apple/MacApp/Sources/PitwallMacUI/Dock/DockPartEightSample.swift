@@ -34,7 +34,8 @@ extension DockWindowController {
 
     /// The list with "Conductor IDE rebuild" moving to This Mac and "Strava
     /// TOS workaround" moved there. `sheet`: "old-copy" opens "Remove the old
-    /// copy…" of the moved one, "old-copy-changed" its second question.
+    /// copy…" of the moved one, "old-copy-changed" its second question with
+    /// the name typed twice ("Remove" on).
     public func showMovedRowsSample(_ sheet: String?) {
         guard let work else { return }
         let hosts = work.hosts
@@ -65,7 +66,7 @@ extension DockWindowController {
         if sheet == "old-copy-changed" {
             model.typed = model.workspaceName
             model.refused(CommandError(code: .failedPrecondition, message: "the old copy changed after the move: 3 files"))
-            model.typedAgain = "Strava"
+            model.typedAgain = model.workspaceName
         }
         let view = OldCopyView(model: model)
         view.onAction = { [weak self, weak view] action in
