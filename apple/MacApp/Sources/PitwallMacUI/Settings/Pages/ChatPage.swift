@@ -1,9 +1,247 @@
+import AppKit
+import Combine
+import OSLog
 import SwiftUI
 
-// Card A931. The Chat page, the web's `Rows` of the section `chat` (v11-palette.tsx). Not built
-// yet: the card of this page builds it in this file, with the built `SettingsPage` init (as
-// `ThemePage.swift` and `ShortcutsPage.swift` do), and the sidebar shows it.
+// Card A939. The Chat page of the Settings window: the web's rows of the
+// section `chat` (testing-ui/app/variants/v11-settings.ts, drawn by `Rows` and
+// `SettingRow` of v11-palette.tsx), and `ChatSettings`, the store of their
+// values that the chat reads: the key that sends a message (`ComposerView`),
+// the thought line, the tool groups open or closed, and the times
+// (`ChatListView`).
+//
+// Left out, as the card says for a setting whose behavior the app does not
+// have and this card cannot add in its files: "Model" and "Effort" (a new
+// chat is made by `ChatController.newChat`, the file of card A935, which
+// passes no model and no effort to `create_chat`), and "Credit the agent in
+// commits" (neither the app nor the engine adds or removes that line: Claude
+// Code itself does).
 
 extension SettingsPage {
-    static let chat = SettingsPage(id: .chat, label: "Chat", glyph: .messageSquare, category: "Chat")
+    static let chat = chatPage(settings: nil)
+
+    /// The Chat page on `settings`; nil: the app's (`ChatSettings.shared`). A test gives a store of its own.
+    static func chatPage(settings: ChatSettings?) -> SettingsPage {
+        SettingsPage(
+            id: .chat, label: "Chat", glyph: .messageSquare, category: "Chat",
+            rows: { _ in ChatSetting.all.map(\.row) },
+            view: { model in AnyView(ChatPageView(model: model, settings: settings ?? .shared)) },
+            results: { model, found in
+                let ids = Set(found.map(\.id))
+                return AnyView(ChatRowList(model: model, settings: settings ?? .shared, rows: ChatSetting.all.filter { ids.contains($0.id) }, headings: false))
+            })
+    }
+}
+
+/// One row of the Chat page: the web's `Setting` of the section `chat`.
+struct ChatSetting: Identifiable, Hashable, Sendable {
+    enum Control: Hashable, Sendable {
+        /// Two choices side by side (the web's `Segmented`).
+        case segmented
+        /// On or off (the web's `Switch`): the value is "true" or "false".
+        case toggle
+    }
+
+    /// The web's id, as `chat.times`.
+    let id: String
+    /// The heading it sits under.
+    let group: String
+    let label: String
+    var description: String?
+    /// More words that find it.
+    var keywords = ""
+    let control: Control
+    /// The choices of a segmented row.
+    var choices: [ThemeChoice] = []
+    /// The web's initial value.
+    let initial: String
+
+    /// Where its value is saved: `settings.chat.<name>`.
+    var key: String { "settings.\(id)" }
+
+    var row: SettingsPage.Row {
+        SettingsPage.Row(id: id, label: label, description: description, keywords: keywords)
+    }
+
+    /// True for a value the row can hold.
+    func takes(_ value: String) -> Bool {
+        switch control {
+        case .segmented: return choices.contains { $0.value == value }
+        case .toggle: return value == "true" || value == "false"
+        }
+    }
+
+    static let send = ChatSetting(
+        id: "chat.send", group: "New messages", label: "Send with", keywords: "enter return keyboard", control: .segmented,
+        choices: [ThemeChoice(value: "enter", label: "Return"), ThemeChoice(value: "cmd", label: "⌘ Return")], initial: "enter")
+    // The web's line reads "Thought for 12s."; the Mac's reads "Thought.", with no time: the words say what it shows.
+    static let thinking = ChatSetting(
+        id: "chat.thinking", group: "What a chat shows", label: "What the agent thought", description: "The short line that starts with “Thought”.",
+        keywords: "thinking reasoning", control: .toggle, initial: "true")
+    static let toolsOpen = ChatSetting(
+        id: "chat.toolsOpen", group: "What a chat shows", label: "Open tool groups",
+        description: "Show each file read, search and command without a click.", control: .toggle, initial: "false")
+    static let times = ChatSetting(id: "chat.times", group: "What a chat shows", label: "Times and durations", control: .toggle, initial: "true")
+
+    /// Every row, in the web's order.
+    static let all = [send, thinking, toolsOpen, times]
+}
+
+private let chatSettingsLogger = Logger(subsystem: "pitwall", category: "settings.chat")
+
+/// The values of the Chat page, saved in `UserDefaults` under `settings.chat.<name>`, the web's initial
+/// values when nothing is saved. Read from memory: a change is seen at once by what reads it, and posts
+/// `didChange` with the store as its object.
+@MainActor
+final class ChatSettings: ObservableObject {
+    static let didChange = Notification.Name("pitwall.chatSettings.didChange")
+
+    /// The app's: the person's defaults in the app bundle; anywhere else (a test, a run of the fixture from the
+    /// build folder) a store of its own, so nothing is read from or left in the person's defaults.
+    static let shared = ChatSettings(defaults: appDefaults())
+
+    private static func appDefaults() -> UserDefaults {
+        if Bundle.main.bundlePath.hasSuffix(".app") { return .standard }
+        let suite = "pitwall.chat.\(UUID().uuidString)"
+        let fresh = UserDefaults(suiteName: suite) ?? .standard
+        fresh.removePersistentDomain(forName: suite)
+        return fresh
+    }
+
+    private let defaults: UserDefaults
+    private var values: [String: String] = [:]
+
+    /// A saved value that the row cannot hold (a choice no longer offered) is logged, and the initial one is used.
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        for setting in ChatSetting.all {
+            values[setting.id] = Self.saved(setting, in: defaults) ?? setting.initial
+        }
+    }
+
+    private static func saved(_ setting: ChatSetting, in defaults: UserDefaults) -> String? {
+        guard let object = defaults.object(forKey: setting.key) else { return nil }
+        let value: String? =
+            switch setting.control {
+            case .toggle: (object as? Bool).map { $0 ? "true" : "false" }
+            case .segmented: (object as? String).flatMap { setting.takes($0) ? $0 : nil }
+            }
+        if value == nil { chatSettingsLogger.error("\(setting.key, privacy: .public) holds \(String(describing: object), privacy: .public): the initial value is used") }
+        return value
+    }
+
+    /// The value of a row: a choice's value, or "true" or "false".
+    func value(of setting: ChatSetting) -> String {
+        values[setting.id] ?? setting.initial
+    }
+
+    /// Sets and saves a row's value. False, and nothing changes, for a value the row cannot hold.
+    @discardableResult
+    func set(_ setting: ChatSetting, to value: String) -> Bool {
+        guard setting.takes(value) else { return false }
+        guard value != self.value(of: setting) else { return true }
+        objectWillChange.send()
+        values[setting.id] = value
+        switch setting.control {
+        case .toggle: defaults.set(value == "true", forKey: setting.key)
+        case .segmented: defaults.set(value, forKey: setting.key)
+        }
+        NotificationCenter.default.post(name: Self.didChange, object: self)
+        return true
+    }
+
+    /// ⌘ Return sends a message, and Return adds a line.
+    var sendsWithCommand: Bool { value(of: .send) == "cmd" }
+    /// The line of what the agent thought is in the chat.
+    var showsThinking: Bool { value(of: .thinking) == "true" }
+    /// A group of tool calls is open until a click closes it.
+    var opensTools: Bool { value(of: .toolsOpen) == "true" }
+    /// The time under a message and the line of the model, time and duration under an answer.
+    var showsTimes: Bool { value(of: .times) == "true" }
+}
+
+/// The page: its title, then its rows under their headings (the web's `Rows` with `top`: no space above the first).
+private struct ChatPageView: View {
+    @ObservedObject var model: SettingsModel
+    let settings: ChatSettings
+
+    var body: some View {
+        SettingsPane(model: model, title: "Chat") {
+            ChatRowList(model: model, settings: settings, rows: ChatSetting.all, headings: true)
+        }
+    }
+}
+
+/// Rows, under the headings of their groups when `headings`.
+private struct ChatRowList: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var settings: ChatSettings
+    let rows: [ChatSetting]
+    let headings: Bool
+
+    /// The rows in runs of one group, in order.
+    private var groups: [(name: String, rows: [ChatSetting])] {
+        var groups: [(name: String, rows: [ChatSetting])] = []
+        for row in rows {
+            if let last = groups.indices.last, groups[last].name == row.group {
+                groups[last].rows.append(row)
+            } else {
+                groups.append((row.group, [row]))
+            }
+        }
+        return groups
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                if headings {
+                    SettingsHeading(title: group.name, tokens: model.tokens, first: index == 0) { EmptyView() }
+                }
+                ForEach(group.rows) { row in
+                    ChatRowView(model: model, settings: settings, row: row)
+                }
+            }
+        }
+    }
+}
+
+/// One row (`SettingRow`): its name and what it does on the left, its control on the right.
+private struct ChatRowView: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var settings: ChatSettings
+    let row: ChatSetting
+
+    var body: some View {
+        let tokens = model.tokens
+        HStack(spacing: SettingsMetrics.rowSpacing) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.label)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
+                if let description = row.description {
+                    Text(description)
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                        .padding(.top, SettingsMetrics.descriptionGap)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            control
+        }
+        .padding(.vertical, SettingsMetrics.rowPadding)
+    }
+
+    @ViewBuilder private var control: some View {
+        let value = settings.value(of: row)
+        switch row.control {
+        case .segmented:
+            SegmentedControl(choices: row.choices, value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
+        case .toggle:
+            SettingsSwitch(on: value == "true", label: row.label) { settings.set(row, to: $0 ? "true" : "false") }
+        }
+    }
 }

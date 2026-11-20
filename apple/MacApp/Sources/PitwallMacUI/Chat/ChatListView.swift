@@ -238,6 +238,19 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `ChatBlockViews` gives for the row, the content width, `expanded` and
 ///   `host`. Its actions go to `onAction` as they are.
 ///
+/// **The Chat page (card A939).** `settings` changes the rows: with "What
+/// the agent thought" off, no `.reasoning` row is in the table; with "Open
+/// tool groups" on, a group is open unless `expanded` holds its ID (a
+/// click closes it, as the web's `openTools.has(id) !== toolsOpen`); with
+/// "Times and durations" off, a `.user` row has no time (its line stays
+/// for "Restore to here", at the right, when it has one), and a
+/// `.turnEnd` row shows its status alone, or is not in the table when it
+/// has none. A row that is not in the table gives its gap to the next one
+/// when that is larger (`.none` the largest, then `.message`, `.block`,
+/// `.paragraph`, `.listItem`), so the rows keep their spaces. A change of
+/// `settings` measures and draws the rows again once, at once, and keeps
+/// the place of the scroll as `applyPending` does.
+///
 /// **A stream.** `setRows` only keeps the rows. `applyPending` puts them in
 /// the table, and the list calls it one time for each display frame while
 /// rows wait. So a text that changes many times in one frame is drawn one
@@ -318,7 +331,8 @@ public final class ChatListView: NSView {
         }
     }
 
-    /// What is open. The keys: the ID of a `.tools` row (the group is open),
+    /// What is open. The keys: the ID of a `.tools` row (the group is open;
+    /// closed while `settings` opens tool groups, card A939),
     /// `<item id>#output` (the output of that tool line is open),
     /// `<item id>#all` (that output shows all its lines), the ID of a
     /// `.reasoning` row (its text is open). The list never changes the set:
@@ -333,6 +347,17 @@ public final class ChatListView: NSView {
             guard newValue != currentExpanded else { return }
             expandDirty.formUnion(newValue.symmetricDifference(currentExpanded))
             currentExpanded = newValue
+        }
+    }
+
+    /// Card A939. The values of the Chat page that change the rows (see "The
+    /// Chat page" above). A test gives a store of its own.
+    var settings: ChatSettings {
+        didSet {
+            guard settings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: ChatSettings.didChange, object: oldValue)
+            NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: ChatSettings.didChange, object: settings)
+            applySettings()
         }
     }
 
@@ -378,9 +403,16 @@ public final class ChatListView: NSView {
     private var keptDirty: Set<String> = []
     private var currentWidth: CGFloat = 0
     private var displayLink: CADisplayLink?
+    /// Card A939. What `settings` said at its last change: read here, never at each draw.
+    private var look: RowLook
+    /// The rows that stay are drawn again at the next `applyPending`: `look` changed.
+    private var lookDirty = false
 
     public init() {
+        settings = .shared
+        look = RowLook(.shared)
         super.init(frame: .zero)
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: ChatSettings.didChange, object: settings)
         scroll.drawsBackground = true
         scroll.backgroundColor = Theme.Color.bg
         scroll.borderType = .noBorder
@@ -484,9 +516,25 @@ public final class ChatListView: NSView {
     public func setRows(_ rows: [ChatRow], hasOlder: Bool) {
         pendingRows = rows
         pendingHasOlder = hasOlder
-        if rows.map(\.id) != tableRows.map(\.id) {
+        if shown(rows).map(\.id) != tableRows.map(\.id) {
             scheduleFrame()
         }
+    }
+
+    /// Card A939. A change of the Chat page: the rows that it hides or shows
+    /// go out or come in, and every row is measured and drawn again, now.
+    @objc private func settingsChanged(_ note: Notification) {
+        applySettings()
+    }
+
+    private func applySettings() {
+        let now = RowLook(settings)
+        guard now != look else { return }
+        look = now
+        heightCache.removeAll()
+        lookDirty = true
+        guard didReload else { return }
+        applyPending()
     }
 
     /// Puts the rows of the last `setRows` in the table now, and reloads
@@ -503,7 +551,7 @@ public final class ChatListView: NSView {
         invalidateFrame()
 
         let oldRows = tableRows
-        let newRows = pendingRows
+        let newRows = shown(pendingRows)
         let wasAtBottom = isAtBottom
         let anchor = currentAnchor()
 
@@ -531,6 +579,7 @@ public final class ChatListView: NSView {
             if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
 
             var reloadIDs = Set<String>()
+            if lookDirty { reloadIDs.formUnion(newRows.map(\.id)) }
             for key in expandDirty { reloadIDs.formUnion(affectedIDs(for: key, in: newRows)) }
             if hostDirty {
                 for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
@@ -557,6 +606,7 @@ public final class ChatListView: NSView {
         }
 
         expandDirty.removeAll()
+        lookDirty = false
         hostDirty = false
         noticeDirty = false
         keptDirty.removeAll()
@@ -785,6 +835,66 @@ public final class ChatListView: NSView {
         return ids
     }
 
+    // MARK: - The Chat page (card A939)
+
+    /// The rows that the table shows: `rows` with those that `look` hides
+    /// left out, each giving its gap to the next shown row when larger, and
+    /// a turn's end with no times reduced to its status. `rows` itself when
+    /// nothing is hidden.
+    private func shown(_ rows: [ChatRow]) -> [ChatRow] {
+        guard !look.showsThinking || !look.showsTimes else { return rows }
+        var shown: [ChatRow] = []
+        shown.reserveCapacity(rows.count)
+        var carried: ChatGap?
+        for var row in rows {
+            switch row {
+            case .reasoning where !look.showsThinking:
+                carried = Self.larger(carried, row.gapAbove)
+                continue
+            case .turnEnd(var end) where !look.showsTimes:
+                guard let status = end.status, !status.isEmpty else {
+                    carried = Self.larger(carried, row.gapAbove)
+                    continue
+                }
+                end.model = ""
+                end.time = ""
+                end.duration = ""
+                row = .turnEnd(end)
+            default:
+                break
+            }
+            if let gap = carried {
+                carried = nil
+                if let larger = Self.larger(gap, row.gapAbove), larger != row.gapAbove { row = row.withGap(larger) }
+            }
+            shown.append(row)
+        }
+        return shown
+    }
+
+    /// The larger of two gaps: the first row of the chat has `.none`, which
+    /// stays the first row's when the rows before it are hidden.
+    private static func larger(_ a: ChatGap?, _ b: ChatGap) -> ChatGap? {
+        func rank(_ gap: ChatGap) -> Int {
+            switch gap {
+            case .none: return 4
+            case .message: return 3
+            case .block: return 2
+            case .paragraph: return 1
+            case .listItem: return 0
+            }
+        }
+        guard let a else { return b }
+        return rank(a) >= rank(b) ? a : b
+    }
+
+    /// What `ChatBlockViews` gets as open for a row: `expanded`, with the
+    /// key of a tool group turned over while groups open by default.
+    private func shownExpanded(for row: ChatRow) -> Set<String> {
+        guard look.opensTools, case .tools(let tools) = row else { return currentExpanded }
+        return currentExpanded.symmetricDifference([tools.id])
+    }
+
     // MARK: - The empty text
 
     private func updateEmptyVisibility() {
@@ -835,7 +945,7 @@ public final class ChatListView: NSView {
         case .user(let user): return userContentHeight(user, width: width)
         case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.height(for: row, width: width, expanded: currentExpanded)
+            return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row))
         case .turnEnd: return Theme.Chat.turnEndLineHeight
         case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
@@ -889,7 +999,7 @@ public final class ChatListView: NSView {
         case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.makeView(for: row, width: width, expanded: currentExpanded, host: currentHost) { [weak self] action in
+            return ChatBlockViews.makeView(for: row, width: width, expanded: shownExpanded(for: row), host: currentHost) { [weak self] action in
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
@@ -956,8 +1066,14 @@ public final class ChatListView: NSView {
             y += chipsHeight(user.attachments, width: layout.inner)
         }
         layout.bubble = NSSize(width: layout.inner + 2 * padX, height: y + padY)
-        layout.height = layout.bubble.height + Theme.Chat.userTimeTop + Theme.Chat.userTimeLineHeight
+        layout.height = layout.bubble.height + (hasTimeLine(user) ? Theme.Chat.userTimeTop + Theme.Chat.userTimeLineHeight : 0)
         return layout
+    }
+
+    /// Card A939. The line under the bubble holds the time, and "Restore to
+    /// here": with no times, only a message that can be restored keeps it.
+    private func hasTimeLine(_ user: UserRow) -> Bool {
+        look.showsTimes || user.restorePoint != nil
     }
 
     /// The width that the lines of a block use at `width`: a text is as wide
@@ -1000,14 +1116,19 @@ public final class ChatListView: NSView {
 
         let lineTop = layout.bubble.height + Theme.Chat.userTimeTop
         let lineHeight = Theme.Chat.userTimeLineHeight
-        let time = timeLabel(user.time, size: Theme.Chat.userTimeSize, color: Theme.Color.mute)
-        time.frame.origin = NSPoint(x: width - Theme.Chat.userTimeRight - time.frame.width, y: lineTop + (lineHeight - time.frame.height) / 2)
-        container.addSubview(time)
+        // Card A939: with no times, "Restore to here" takes the time's place at the right.
+        var restoreRight = width - Theme.Chat.userTimeRight
+        if look.showsTimes {
+            let time = timeLabel(user.time, size: Theme.Chat.userTimeSize, color: Theme.Color.mute)
+            time.frame.origin = NSPoint(x: width - Theme.Chat.userTimeRight - time.frame.width, y: lineTop + (lineHeight - time.frame.height) / 2)
+            container.addSubview(time)
+            restoreRight = time.frame.minX - Theme.Chat.turnEndGap
+        }
         if let restorePoint = user.restorePoint {
             let restore = ListButton(id: ChatListID.restore(rowID))
             restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(Theme.Chat.userTimeSize), .foregroundColor: Theme.Color.mute])
             restore.frame.size = restore.fittingSize
-            restore.frame.origin = NSPoint(x: time.frame.minX - Theme.Chat.turnEndGap - restore.frame.width, y: lineTop + (lineHeight - restore.frame.height) / 2)
+            restore.frame.origin = NSPoint(x: restoreRight - restore.frame.width, y: lineTop + (lineHeight - restore.frame.height) / 2)
             restore.alphaValue = 0
             restore.onClick = { [weak self] in self?.onAction?(.restore(n: restorePoint)) }
             container.addSubview(restore)
@@ -1713,6 +1834,39 @@ extension ChatListView: NSTextViewDelegate {
             onAction?(.openLink(url))
         }
         return true
+    }
+}
+
+// MARK: - The Chat page (card A939)
+
+/// What the Chat page changes in the rows, as `ChatSettings` said at its last change.
+private struct RowLook: Equatable {
+    var showsThinking: Bool
+    var opensTools: Bool
+    var showsTimes: Bool
+
+    @MainActor
+    init(_ settings: ChatSettings) {
+        showsThinking = settings.showsThinking
+        opensTools = settings.opensTools
+        showsTimes = settings.showsTimes
+    }
+}
+
+extension ChatRow {
+    /// The same row with another gap above it.
+    fileprivate func withGap(_ gap: ChatGap) -> ChatRow {
+        switch self {
+        case .user(var row): row.gapAbove = gap; return .user(row)
+        case .text(var row): row.gapAbove = gap; return .text(row)
+        case .reasoning(var row): row.gapAbove = gap; return .reasoning(row)
+        case .tools(var row): row.gapAbove = gap; return .tools(row)
+        case .approval(var row): row.gapAbove = gap; return .approval(row)
+        case .turnEnd(var row): row.gapAbove = gap; return .turnEnd(row)
+        case .notice(var row): row.gapAbove = gap; return .notice(row)
+        case .restored(var row): row.gapAbove = gap; return .restored(row)
+        case .working(var row): row.gapAbove = gap; return .working(row)
+        }
     }
 }
 

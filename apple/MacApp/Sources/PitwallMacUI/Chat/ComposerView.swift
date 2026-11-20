@@ -434,6 +434,10 @@ public final class ComposerView: NSView {
     /// Where a paste reads from. A test gives its own.
     public var pasteboard: NSPasteboard = .general
 
+    /// Card A939. The Chat page, read at each Return: "Send with". A test
+    /// gives a store of its own.
+    var settings: ChatSettings
+
     private var storedModel: ComposerModel
     private let box = NSView()
     private let textScroll = NSScrollView()
@@ -477,6 +481,7 @@ public final class ComposerView: NSView {
     /// The text of `model.draft` is in the box from the start.
     public init(model: ComposerModel) {
         self.storedModel = model
+        self.settings = .shared
         self.textView = ComposerTextView.make()
         super.init(frame: .zero)
 
@@ -550,7 +555,8 @@ public final class ComposerView: NSView {
     /// it made.
     ///
     /// Return and the Enter of the number pad (the key codes 36 and 76)
-    /// with none of Shift, Option and Control held:
+    /// with none of Shift, Option and Control held (card A939: and with
+    /// Command held, when `settings` sends with ⌘ Return):
     /// - While the text view has marked text (`hasMarkedText()`: an input
     ///   method, or the dictation of macOS, still composes): false. The
     ///   Return ends the marking and sends nothing.
@@ -559,11 +565,13 @@ public final class ComposerView: NSView {
     ///   added.
     ///
     /// Every other key, and Return with Shift, Option or Control: false.
-    /// (The text view then adds a line for Shift+Return.)
+    /// (The text view then adds a line for Shift+Return, and for Return
+    /// alone when ⌘ Return sends.)
     public func handleKey(_ event: NSEvent) -> Bool {
         guard event.keyCode == 36 || event.keyCode == 76 else { return false }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard held.intersection([.shift, .option, .control]).isEmpty else { return false }
+        if settings.sendsWithCommand, !held.contains(.command) { return false }
         guard !textView.hasMarkedText() else { return false }
         if isSendOn {
             sendCurrentText()
