@@ -112,6 +112,7 @@ final class DockRootView: NSView {
     /// dock. `nil` removes it: the dock goes down to the bottom again.
     func setStatusBar(_ source: (any StatusBarSource)?) {
         guard statusBar?.source !== source else { return }
+        statusBar?.source.changed = nil
         statusBar?.removeFromSuperview()
         statusBar = source.map(StatusBarView.init(source:))
         // Under the sheets and the command bar, which go on top of every view.

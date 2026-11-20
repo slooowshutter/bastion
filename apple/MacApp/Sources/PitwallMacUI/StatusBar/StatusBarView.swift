@@ -215,8 +215,8 @@ final class StatusBarItemView: NSView {
     private(set) var pressed = false {
         didSet { if pressed != oldValue { needsDisplay = true } }
     }
-    /// The words, measured once for each value and each theme.
-    private var cachedText: NSAttributedString?
+    /// The words and their size, made once for each value and each theme.
+    private var measured: (text: NSAttributedString, size: CGSize)?
 
     init(item: StatusBarItem) {
         self.item = item
@@ -242,24 +242,28 @@ final class StatusBarItemView: NSView {
 
     private var paddingX: CGFloat { isEdge ? StatusBarLook.edgePaddingX : StatusBarLook.paddingX }
 
-    var text: NSAttributedString {
-        if let cachedText { return cachedText }
+    var text: NSAttributedString { measure().text }
+
+    private func measure() -> (text: NSAttributedString, size: CGSize) {
+        if let measured { return measured }
         let text = NSAttributedString(
             string: item.text, attributes: [.font: StatusBarLook.font(loud: item.isLoud), .foregroundColor: StatusBarLook.ink])
-        cachedText = text
-        return text
+        let size = text.size()
+        let made = (text, CGSize(width: ceil(size.width), height: ceil(size.height)))
+        measured = made
+        return made
     }
 
     /// The words or the theme changed: measure and draw again.
     func invalidateText() {
-        cachedText = nil
+        measured = nil
         needsDisplay = true
         superview?.needsLayout = true
     }
 
     /// The width the item takes with its words whole.
     var naturalWidth: CGFloat {
-        2 * paddingX + iconWidth + StatusBarLook.gap + ceil(text.size().width)
+        2 * paddingX + iconWidth + StatusBarLook.gap + measure().size.width
     }
 
     /// The symbol of the item, in the template's black: `drawIcon` tints it.
@@ -286,10 +290,8 @@ final class StatusBarItemView: NSView {
     }
 
     var textRect: CGRect {
-        let size = text.size()
-        return CGRect(
-            x: paddingX + iconWidth + StatusBarLook.gap, y: ((bounds.height - size.height) / 2).rounded(), width: ceil(size.width),
-            height: ceil(size.height))
+        let size = measure().size
+        return CGRect(x: paddingX + iconWidth + StatusBarLook.gap, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
