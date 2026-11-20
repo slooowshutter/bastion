@@ -216,7 +216,7 @@ private struct PermissionCard: View {
                     (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
                         + Text(" wants to ").foregroundColor(look.muted)
                         + Text(Self.action(summary)).fontWeight(.medium).foregroundColor(look.strong)
-                        + Text(approval.engineQuestion.map { $0.server.isEmpty ? "" : " · \(NeedsYouItem.marked($0.server))" } ?? "").foregroundColor(look.muted))
+                        + Text(approval.engineQuestion.map { $0.server.isEmpty ? "" : " · \(ChatRows.mark($0.server))" } ?? "").foregroundColor(look.muted))
                         .font(look.ui(14))
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)

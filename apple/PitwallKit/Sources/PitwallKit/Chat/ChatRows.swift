@@ -966,10 +966,11 @@ public enum ChatRows {
         }
 
         let rawBody = body
-        let hasHiddenSpace = hiddenRuns(box) || (rawBody.map(hiddenRuns) ?? false)
+        let hasHiddenSpace = hiddenRuns(title) || hiddenRuns(box) || (rawBody.map(hiddenRuns) ?? false)
         let inputCut = request.inputCut || request.inputJson == #"{"cut":true}"#
+        // Card A975. The title too: an agent's title (ACP's carries the command) is drawn as the box is, marked.
         return ApprovalSummary(
-            title: title, box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut)
+            title: mark(title), box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut)
     }
 
     private static func prettyJSON(_ text: String) -> String {

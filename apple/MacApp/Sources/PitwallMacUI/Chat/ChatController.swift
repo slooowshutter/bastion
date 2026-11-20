@@ -993,13 +993,23 @@ public final class ChatController {
         // Card A42: a card answers with its own buttons. Return takes the
         // first that allows, Escape the first that denies; a card with no
         // usable choice has no answer for Return. Card A973: only a button
-        // that is on (none that allows when the host cut the input), and
-        // never "Always" of an engine question: a key does no more than a
-        // click on the card, and no key gives a lasting yes.
+        // that is on (none that allows when the host cut the input): a key
+        // does no more than a click on the card, and no key gives a lasting
+        // yes. Card A975: so Return takes a yes for this once alone, never an
+        // agent's "Always allow" (`ALLOW_SESSION`, which Gemini CLI and
+        // claude-code-acp list first) nor an engine question's "Always".
         let offered = Self.offeredAnswers(approval.request)
-        guard let pick = offered.first(where: { $0.isOn && $0.allows == isReturn && $0.answer != .decision(.allowAlways) }) else { return false }
+        guard let pick = offered.first(where: { $0.isOn && (isReturn ? Self.isOnce($0.answer) : !$0.allows) }) else { return false }
         answer(approval.id, with: pick.answer, in: front.chat)
         return true
+    }
+
+    /// Card A975. An answer that allows this once and no more: Return's only answer.
+    static func isOnce(_ answer: ApprovalAnswer) -> Bool {
+        switch answer {
+        case .decision(let option): option == .allowOnce
+        case .choice(_, let kind): kind == .allowOnce
+        }
     }
 
     // MARK: - Restore

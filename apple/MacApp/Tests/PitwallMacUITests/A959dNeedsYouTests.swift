@@ -131,9 +131,9 @@ private func a959dUntil(_ window: FixtureDock, _ what: String, _ done: @MainActo
 
 @MainActor @Test func a959d_theAgentsAndTheHostsWordsShowTheirHiddenCharacters() {
     // A choice's label and a server's name, as the chat's card shows them.
-    #expect(NeedsYouItem.marked("Allow\u{200B} once") == "Allow⟨U+200B⟩ once")
-    #expect(NeedsYouItem.marked("notion\u{202E}moc") == "notion⟨U+202E⟩moc")
-    #expect(NeedsYouItem.marked("line\none\ttab") == "line\none\ttab")
+    #expect(ChatRows.mark("Allow\u{200B} once") == "Allow⟨U+200B⟩ once")
+    #expect(ChatRows.mark("notion\u{202E}moc") == "notion⟨U+202E⟩moc")
+    #expect(ChatRows.mark("line\none\ttab") == "line\none\ttab")
     var request = a959Request("req-5", tool: "edit", input: #"{"path":"README.md"}"#, choices: [("c1", "Allow\u{200B} once", .allowOnce), ("c3", "Reject", .deny)])
     request.inputJson = #"{"path":"README.md"}"#
     var row = ApprovalRow(
