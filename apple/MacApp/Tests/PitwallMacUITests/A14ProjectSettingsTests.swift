@@ -107,11 +107,11 @@ private var project: PWProject {
     try await waitUntil("the host got the command", seconds: 30) { await host.updates.count == 1 }
     #expect(await host.updates == [try typed.update().get()])
 
-    // A form with a problem: the problem is named, and nothing can be saved. (Card A927b: the page's next change
-    // starts from the form it sent, until the host's update comes.)
+    // A form with a problem: the problem is named, and nothing can be saved. (Cards A927b and A927c: the page's
+    // next change starts from the form it sent, as the host has it once saved, until the host's update comes.)
     rig.actions = []
     #expect(type(page, ProjectSettingsID.copyList, "/abs"))
-    var broken = typed
+    var broken = typed.asSaved()
     broken.copyList = "/abs"
     #expect(rig.actions == [.change(broken, row: ProjectSettingsID.copyList)])
     #expect(rig.content.note(of: .copyList)?.contains("/abs") == true)

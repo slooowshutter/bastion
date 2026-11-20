@@ -82,3 +82,23 @@ New, prefix `a927b_` (A927bProjectsFixesTests):
 - `a927b_aSecondSaveBeforeTheHostsUpdateKeepsTheFirst` (and the switch waits for a command not saved or on its way)
 - `a927b_aRefusedSaveCanGoAgainAndItsErrorShowsOnce`
 - `a927b_spacesAroundABranchAreRefusedAsTheSheetRefusedThem`
+
+## Card A927c: what A927b's re-check found
+
+New, prefix `a927c_` (A927cProjectsFixesTests), each run first on A927b's code, where the first five failed:
+
+- `a927c_aSavesFormEndsWithTheHostsAnswerSoAHandEditStays` (a saved form stayed the base after the host's update
+  and a hand edit: the prefix alone sent the old command, approved)
+- `a927c_aValueChangedBackBeforeTheHostsUpdateGoesToo` (`develop` → `release` → `develop` sent no settings the
+  second time)
+- `a927c_afterAHostsErrorTheSwitchWaitsForTheCommandTheOwnerSees` (the switch approved the old command while the
+  field showed the refused new one); Escape then puts the host's command back and its error goes
+- `a927c_theSwitchAndTheMenuActOnTheProjectTheyWereDrawnFor` (they acted on the project shown at the click)
+- `a927c_aFieldThatClosesWithItsWindowSavesToItsOwnProject` (the save on close read the project once another
+  was shown)
+- `a927c_aProjectRemovedWhileTheOwnerTypesTakesItsTextWithIt` and
+  `a927c_twoFieldsInARowThenAnotherProjectEachSaveToFitfight`: the re-check's paths (the first passed already)
+
+Changed: `a14_thePageShowsTheFormAndSendsActions` (the refused form starts from the sent form as saved,
+`asSaved()`); `a927b_aSecondSaveBeforeTheHostsUpdateKeepsTheFirst` (it waits, counting its looks, for the switch
+to come on once the page has drawn the host's command).

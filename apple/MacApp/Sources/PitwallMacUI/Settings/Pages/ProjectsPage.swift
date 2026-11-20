@@ -74,8 +74,17 @@ struct ProjectsSource: Sendable {
     /// page's changes start from, with the row's new value, goes to the controller, which checks it and sends it.
     /// True when the row keeps the text it was given (it went to the host, or it was refused); false when it
     /// changed nothing or was not for the project shown, so the row shows the project's value again.
+    /// `leaving`: the field left the page with this text (card A927c): it goes, quietly, to `project`, the one it
+    /// was typed for, also when the page shows another one by then (its window closed, then another project).
     @discardableResult
-    func set(_ row: ProjectsRow, to text: String, for project: ProjectSettingsRef? = nil) -> Bool {
+    func set(_ row: ProjectsRow, to text: String, for project: ProjectSettingsRef? = nil, leaving: Bool = false) -> Bool {
+        if leaving, let project {
+            guard isConnected(project.hostID), let host = work.settingsHost(of: project)?.project, let base = work.settingsForm(of: project),
+                !(row.inFile && host.settingsSource == .fileBroken)
+            else { return false }
+            send(.leave(base.setting(row.id, to: text), row: row.id, hostID: project.hostID))
+            return false
+        }
         let content = ProjectsPageContent(self)
         guard let ref = content.ref, project == nil || project == ref, content.isEnabled(row), let base = work.settingsForm(of: ref) else {
             return false
@@ -254,7 +263,8 @@ struct ProjectsPageContent {
         notes = work.settingsNotes
         let base = ref.flatMap { work.settingsForm(of: $0) }
         let trimmed = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        setupInFlight = base.map { trimmed($0.setupCommand) != trimmed(found?.project.settings.setupCommand ?? "") } ?? false
+        let saving = ref.map { work.isSaving($0) } ?? false
+        setupInFlight = saving && base.map { trimmed($0.setupCommand) != trimmed(found?.project.settings.setupCommand ?? "") } == true
     }
 
     /// The line under "Saved in pitwall.json…": why the rows are off, or where the settings come from when the
@@ -302,11 +312,12 @@ struct ProjectsPageContent {
     }
 
     /// False while the host is not connected; for a setting of the file while it cannot be read; and for the
-    /// tick while there is no command to run, as the sheet had no tick then, or while a new command is on its way.
+    /// tick while there is no command to run, as the sheet had no tick then, while a new command is on its way,
+    /// or while the command's row says it was refused (card A927c: the field shows another command then).
     func isEnabled(_ row: ProjectsRow) -> Bool {
         guard let project, connected else { return false }
         if row.inFile, project.settingsSource == .fileBroken { return false }
-        if row == .approveSetup { return hasSetupCommand && !setupInFlight }
+        if row == .approveSetup { return hasSetupCommand && !setupInFlight && note(of: .setupCommand) == nil }
         return true
     }
 
@@ -548,8 +559,8 @@ private struct ProjectsRowView: View {
     }
 
     private var description: String {
-        if row == .approveSetup, content.isEnabled(row), dirty.contains(ProjectsRow.setupCommand.id) {
-            return "Press Return in the setup command first: it runs by itself once it is saved."
+        if row == .approveSetup, content.note(of: .setupCommand) != nil || dirty.contains(ProjectsRow.setupCommand.id) {
+            return "Save the setup command first: the switch is for the command that is saved."
         }
         return content.description(of: row)
     }
@@ -594,15 +605,18 @@ private struct ProjectsRowView: View {
                         if on { dirty.insert(row.id) } else { dirty.remove(row.id) }
                     }
                 },
-                onCommit: { text, project in source.set(row, to: text, for: project) })
+                onCommit: { text, project, leaving in source.set(row, to: text, for: project, leaving: leaving) })
         case .toggle:
-            ProjectsSwitch(id: row.id, on: value == "true", label: row.label, enabled: enabled) { source.set(row, to: $0 ? "true" : "false") }
+            // Card A927c: for the project it was drawn for, as a field's text.
+            ProjectsSwitch(id: row.id, on: value == "true", label: row.label, enabled: enabled) { [ref = content.ref] in
+                source.set(row, to: $0 ? "true" : "false", for: ref)
+            }
                 .frame(width: SettingsMetrics.switchWidth, height: SettingsMetrics.switchHeight)
         case .menu:
             ProjectMenuField(
                 id: row.id, choices: content.organizations.map { ProjectsMenuChoice(value: $0.organizationID, label: $0.name) }, value: value,
                 label: row.label, tokens: tokens
-            ) { source.set(row, to: $0) }
+            ) { [ref = content.ref] in source.set(row, to: $0, for: ref) }
             .disabled(!enabled)
         }
     }

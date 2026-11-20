@@ -47,9 +47,9 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// The five settings of the file as the host sent them. `update` leaves
     /// `settings` out of its command when the form still says the same, so
     /// that a new name alone never writes `pitwall.json`.
-    public let saved: PWProjectSettings
+    public private(set) var saved: PWProjectSettings
     /// True when the host has approved `saved.setupCommand` already.
-    private let savedApproved: Bool
+    private var savedApproved: Bool
 
     /// The form of a project as the host sent it. A list becomes its lines.
     /// `saved` is `project.settings`.
@@ -216,6 +216,10 @@ public enum ProjectSettingsAction: Equatable, Sendable {
     /// It is checked as the sheet checked it: a problem shows on its row and nothing is sent; else its command
     /// goes to the host when it changes anything, and the host's error shows on the row.
     case change(ProjectSettingsForm, row: String)
+    /// Card A927c. A row's field left the page (another page, its window closed) with this text, for the project
+    /// of `hostID` it was typed for, shown or not: it goes as `change` does, but a refusal or the host's error of
+    /// it is not shown, since that visit of the page is over.
+    case leave(ProjectSettingsForm, row: String, hostID: String)
     /// `update_project` to the host of the project shown. The host's error shows on the row whose value it
     /// changes, or under the page's title when it changes none or several.
     case save(PWUpdateProject)
@@ -297,6 +301,22 @@ extension ProjectSettingsForm {
         case ProjectSettingsID.rebuildable: form.rebuildable = text
         default: break
         }
+        return form
+    }
+
+    /// Card A927c. This form as the host has it once it is saved: its settings and its tick become what is
+    /// `saved`, so that a change made before the host's update is measured against them (a value changed back
+    /// goes too) and a new command text still takes the tick away.
+    public func asSaved() -> ProjectSettingsForm {
+        var form = self
+        var settings = PWProjectSettings()
+        settings.baseBranch = baseBranch
+        settings.copyList = Self.lines(copyList)
+        settings.sharedFolders = Self.lines(sharedFolders)
+        settings.setupCommand = trimmedSetupCommand
+        settings.rebuildable = Self.lines(rebuildable)
+        form.saved = settings
+        form.savedApproved = approveSetup && !trimmedSetupCommand.isEmpty
         return form
     }
 

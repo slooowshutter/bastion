@@ -138,11 +138,16 @@ private func bases(_ host: A927Host) async -> [String] {
     try await waitUntil("the host got the command", seconds: 30) { await host.updates.count == 3 }
     let command = try #require(await host.updates.last)
     #expect(command.settings.setupCommand == "npm ci" && !command.approveSetup && command.settings.baseBranch == "release")
-    // The host has it: the switch approves that command, the one the owner sees.
+    // The host has it: the switch approves that command, the one the owner sees. (The field tells the row once
+    // the page has drawn the host's value.)
     rig.apply(command)
-    window.layout()
     #expect(rig.content.isEnabled(.approveSetup))
-    #expect(try a927Switch(root, .approveSetup).accessibilityPerformPress())
+    let toggle = try a927Switch(root, .approveSetup)
+    try await waitUntil("the switch is on again", seconds: 30) {
+        window.layout()
+        return toggle.isEnabled
+    }
+    #expect(toggle.accessibilityPerformPress())
     try await waitUntil("the host got the approval", seconds: 30) { await host.updates.count == 4 }
     let approval = try #require(await host.updates.last)
     #expect(approval.approveSetup && approval.settings.setupCommand == "npm ci" && approval.settings.baseBranch == "release")

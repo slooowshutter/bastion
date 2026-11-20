@@ -15,7 +15,8 @@ import SwiftUI
 ///
 /// Card A927b. The text belongs to `project`, the project whose value it shows: the commit goes with it, and
 /// another project shown drops what was typed. `onCommit` gets the text, untrimmed, when it differs from the
-/// value, and says whether the field keeps it (it went out, or it was refused) or shows the value again.
+/// value, with its project and whether the field is leaving the page, and says whether the field keeps it (it
+/// went out, or it was refused) or shows the value again.
 struct ProjectsTextField: View {
     let id: String
     let project: ProjectSettingsRef?
@@ -29,9 +30,9 @@ struct ProjectsTextField: View {
     /// may be sent again (a host's error is worth a retry).
     let note: String?
     let tokens: StyleTokens
-    /// True while the field holds text that is not saved, false once it is sent or put back.
+    /// True while the field shows a text that is not the host's value: typed, refused, or on its way.
     let onDirty: (Bool) -> Void
-    let onCommit: (String, ProjectSettingsRef?) -> Bool
+    let onCommit: (_ text: String, _ project: ProjectSettingsRef?, _ leaving: Bool) -> Bool
 
     @State private var editing = false
     /// The text being typed, for the height of a list; nil when it is the value.
@@ -104,7 +105,7 @@ private struct ProjectsFieldView: NSViewRepresentable {
     @Binding var editing: Bool
     @Binding var draft: String?
     let onDirty: (Bool) -> Void
-    let onCommit: (String, ProjectSettingsRef?) -> Bool
+    let onCommit: (_ text: String, _ project: ProjectSettingsRef?, _ leaving: Bool) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -165,6 +166,7 @@ private struct ProjectsFieldView: NSViewRepresentable {
             coordinator.sent = nil
             coordinator.kept = false
             if field.currentEditor() == nil { field.stringValue = value }
+            coordinator.report(field, later: true)
         }
         if note != coordinator.note {
             coordinator.note = note
@@ -218,31 +220,36 @@ private struct ProjectsFieldView: NSViewRepresentable {
         /// whose last text was refused or is on its way.
         func commit(_ text: String, in field: NSTextField?) {
             typing = nil
+            defer { report(field) }
             guard text != parent.value || kept else {
                 if let field, field.stringValue != parent.value { field.stringValue = parent.value }
-                dirty(false)
                 return
             }
             guard text != sent || retry else { return }
             sent = text
             retry = false
-            dirty(false)
-            kept = parent.onCommit(text, project)
+            kept = parent.onCommit(text, project, false)
             if !kept {
                 sent = nil
                 if let field, field.currentEditor() == nil { field.stringValue = parent.value }
             }
         }
 
-        /// The field leaves its window, or its window closes, while the owner types: the text goes as when he
-        /// leaves the field, once the page is done drawing.
+        /// The field leaves its window, or its window closes, while the owner types: the text goes, for the
+        /// project it was typed for (card A927c: read now, not once the page has drawn another), once the page is
+        /// done drawing. The field shows the value after, with nothing kept: that visit is over.
         func leave(_ field: NSTextField) {
             guard let text = typing else { return }
+            let project = self.project
             typing = nil
             if field.currentEditor() != nil { field.abortEditing() }
+            sent = nil
+            kept = false
+            retry = false
             Task { @MainActor in
                 self.parent.editing = false
-                self.commit(text, in: nil)
+                if text != self.parent.value { _ = self.parent.onCommit(text, project, true) }
+                self.report(nil)
             }
         }
 
@@ -250,23 +257,33 @@ private struct ProjectsFieldView: NSViewRepresentable {
         func reset() {
             typing = nil
             Task { @MainActor in
-                self.parent.draft = nil
                 self.parent.editing = false
+                self.parent.draft = nil
                 self.parent.onDirty(false)
             }
         }
 
-        private func dirty(_ on: Bool) {
-            parent.onDirty(on)
-            if !on { parent.draft = nil }
+        /// Tells the row whether the field shows a text that is not the host's value (`onDirty`), and that text
+        /// for the height of a list. `later`: while the page draws, told once it is done.
+        func report(_ field: NSTextField?, later: Bool = false) {
+            let text = field?.stringValue ?? parent.value
+            let on = text != parent.value
+            let tell = { @MainActor [weak self] in
+                guard let self else { return }
+                self.parent.draft = on ? text : nil
+                self.parent.onDirty(on)
+            }
+            if later {
+                Task { @MainActor in tell() }
+            } else {
+                tell()
+            }
         }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
-            let text = field.stringValue
-            typing = text
-            parent.draft = text
-            parent.onDirty(text != parent.value)
+            typing = field.stringValue
+            report(field)
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -283,11 +300,20 @@ private struct ProjectsFieldView: NSViewRepresentable {
                 field.window?.makeFirstResponder(nil)
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                // Escape: the value as it is, and nothing sent.
+                // Escape sends nothing. A text on its way stays, since it goes anyway; a refused one gives way to
+                // the value, and its row's note goes; else the value as it is.
                 typing = nil
-                field.stringValue = parent.value
-                dirty(false)
-                field.window?.makeFirstResponder(nil)
+                field.abortEditing()
+                parent.editing = false
+                if kept, note == nil, let sent {
+                    field.stringValue = sent
+                } else if kept {
+                    field.stringValue = parent.value
+                    commit(parent.value, in: field)
+                } else {
+                    field.stringValue = parent.value
+                }
+                report(field)
                 return true
             default:
                 return false
