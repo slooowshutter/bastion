@@ -24,10 +24,7 @@ final class A09UnreachableHostTests: XCTestCase {
         let app = AppModel(config: config, tokens: tokens, dock: dockHost())
         app.unreachableNoticeAfter = 0.5
         try await app.start()
-        let deadline = ContinuousClock.now + .seconds(10)
-        while app.lastNotice == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try? await waitUntil("a notice", seconds: 10, every: .milliseconds(50)) { app.lastNotice != nil }
         await app.stop()
         let notice = try XCTUnwrap(app.lastNotice, "no notice for a host that does not answer")
         XCTAssertTrue(notice.hasPrefix("14 does not answer"), notice)

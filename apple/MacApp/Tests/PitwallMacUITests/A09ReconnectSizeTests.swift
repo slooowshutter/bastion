@@ -35,18 +35,10 @@ private func appConfig() throws -> AppConfig {
     return AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
 }
 
-/// Waits until `condition` holds. Records an issue after `seconds` and goes on.
+/// Waits until `condition` holds. Records an issue after `seconds` and 200 looks, and goes on.
 @MainActor
-private func eventually(_ what: @autoclosure () -> String, seconds: Double = 30, _ condition: @MainActor () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(seconds)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in \(seconds) seconds: \(what())")
-            return false
-        }
-        try? await Task.sleep(for: .milliseconds(20))
-    }
-    return true
+private func eventually(_ what: @autoclosure () -> String, seconds: Int = 30, _ condition: @MainActor () -> Bool) async -> Bool {
+    (try? await waitUntil(what(), seconds: seconds, every: .milliseconds(20), condition)) != nil
 }
 
 /// Runs a program to its end. Returns its status and what it printed.

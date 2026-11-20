@@ -38,17 +38,10 @@ private func a918Run(_ program: String, _ arguments: [String], in folder: URL) t
     try #require(process.terminationStatus == 0, "\(program) \(arguments.joined(separator: " ")): \(text)")
 }
 
-/// Waits until `condition` holds. Fails after 90 seconds, with `what`.
+/// Waits until `condition` holds. Fails after 90 seconds and 200 looks, with `what`.
 @MainActor
 private func a918Eventually(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(90)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 90 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    try await waitUntil(what, seconds: 90, every: .milliseconds(20), condition)
 }
 
 /// The folder of one test: a git repository with one commit, the folder of

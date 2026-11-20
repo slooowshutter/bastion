@@ -151,14 +151,7 @@ private func a926Texts(_ root: NSView) -> [String] {
 /// seconds ran out here while the main actor was busy for others).
 @MainActor
 private func a926Until(_ what: String, _ done: @MainActor () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(120)
-    while !(await done()) {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 120 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    try await waitUntil(what, seconds: 120, done)
 }
 
 @MainActor @Test func a926_theTokenOfAddAMachineIsInNoViewNoLogLineAndNoModel() async throws {

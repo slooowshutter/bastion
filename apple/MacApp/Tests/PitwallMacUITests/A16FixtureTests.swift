@@ -128,11 +128,8 @@ private func shot(_ window: FixtureDock, _ name: String) throws -> Data {
     let root = window.root
     #expect(press(root, OrganizationSettingsID.save))
     // The answer comes in a task of its own. Ten seconds are far more than it needs.
-    let deadline = ContinuousClock.now + .seconds(10)
-    while window.work.sheet == .organizationSettings(OrganizationForm(organization: Fixture.workState().organizations[1]), error: nil),
-        ContinuousClock.now < deadline
-    {
-        try await Task.sleep(for: .milliseconds(10))
+    try? await waitUntil("the answer comes", seconds: 10, every: .milliseconds(10)) {
+        window.work.sheet != .organizationSettings(OrganizationForm(organization: Fixture.workState().organizations[1]), error: nil)
     }
     guard case .organizationSettings(_, let error?) = window.work.sheet else {
         Issue.record("no error in the sheet: \(String(describing: window.work.sheet))")

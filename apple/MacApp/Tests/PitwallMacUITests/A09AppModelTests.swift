@@ -36,17 +36,10 @@ private func appConfig() throws -> AppConfig {
     return AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
 }
 
-/// Waits until `condition` holds. Fails after 30 seconds, with `what`.
+/// Waits until `condition` holds. Fails after 30 seconds and 200 looks, with `what`.
 @MainActor
 private func eventually(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 30 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    try await waitUntil(what, seconds: 30, every: .milliseconds(20), condition)
 }
 
 @MainActor

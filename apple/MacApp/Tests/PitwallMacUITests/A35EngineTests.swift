@@ -35,14 +35,7 @@ private final class FakePoster: NotificationPoster {
 
 @MainActor
 private func eventually(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(60)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 60 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    try await waitUntil(what, seconds: 60, every: .milliseconds(20), condition)
 }
 
 private func git(_ folder: URL, _ arguments: [String]) throws {

@@ -273,27 +273,11 @@ private actor A804Host: MoveHost {
     #expect(controller.sheet == nil)
 }
 
-/// Waits for `condition`, looking every 5 ms; gives up after 30 seconds and
-/// 200 looks, never on the clock alone. Card A943: in the whole suite,
-/// hundreds of tests share the main actor, and a look of these tests came
-/// back from its 5 ms sleep only 34 to 68 seconds later. The controller's
-/// work waits in that same queue: it had no turn yet, so the 30 seconds ran
-/// out after one or two looks, with nothing sent to the hosts. Each look is
-/// a turn of the main actor, so the controller has had its turns too by the
-/// 200th; alone, the 30 seconds come first.
+/// Waits for `condition` (`waitUntil`, card A943): gives up after 30
+/// seconds and 200 looks, records it, and goes on.
 @MainActor
 func a804Until(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-    let start = ContinuousClock.now
-    var looks = 0
-    while !(await condition()) {
-        looks += 1
-        let waited = ContinuousClock.now - start
-        guard waited < .seconds(30) || looks < 200 else {
-            Issue.record("never: \(what) (\(looks) looks in \(waited))")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    try? await waitUntil(what, seconds: 30, condition)
 }
 
 @MainActor @Test func a804_theSheetFollowsTheModel() throws {

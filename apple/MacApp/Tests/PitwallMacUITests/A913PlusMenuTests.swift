@@ -220,14 +220,7 @@ private func a913Run(_ program: String, _ arguments: [String], in folder: URL) t
 
 @MainActor
 private func a913Eventually(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(90)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 90 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    try await waitUntil(what, seconds: 90, every: .milliseconds(20), condition)
 }
 
 /// An app on its own Local engine in /tmp, with the dock as its window and

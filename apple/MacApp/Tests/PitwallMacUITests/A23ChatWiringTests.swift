@@ -136,14 +136,7 @@ private struct ScriptedTransport: Transport {
 private func until(_ what: String, _ done: @MainActor () async -> Bool) async throws {
     // The lead (18 Nov): 30 seconds, as `a35Until`: a wait of 10 ran out
     // now and then under the whole suite.
-    let deadline = ContinuousClock.now + .seconds(30)
-    while !(await done()) {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 30 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    try await waitUntil(what, seconds: 30, done)
 }
 
 /// The fixture window of design 15's sample on the dock (card A920:
@@ -740,10 +733,7 @@ private func terminalSurface(in view: NSView?) -> SwiftTermSurface? {
     view.string = "Keep this text"
     view.didChangeText()
     #expect(press(root, ComposerID.send))
-    let deadline = ContinuousClock.now + .seconds(10)
-    while window.chat.lastError?.hasPrefix("The prompt was not sent") != true, ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    try? await waitUntil("the prompt was not sent", seconds: 10) { window.chat.lastError?.hasPrefix("The prompt was not sent") == true }
     #expect(window.chat.lastError == "The prompt was not sent: no connection to this host")
     #expect(view.string == "Keep this text")
 }

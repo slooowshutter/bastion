@@ -82,17 +82,10 @@ private func a940Defaults() throws -> (UserDefaults, String) {
     return (defaults, suite)
 }
 
-/// Waits until `condition` holds; fails after `seconds`.
+/// Waits until `condition` holds; fails after `seconds` and 200 looks.
 @MainActor
 private func a940Until(_ what: String, seconds: Int = 5, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(seconds)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in \(seconds) seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(10))
-    }
+    try await waitUntil(what, seconds: seconds, every: .milliseconds(10), condition)
 }
 
 private func a940Workspace(_ id: String) -> PWWorkspace {

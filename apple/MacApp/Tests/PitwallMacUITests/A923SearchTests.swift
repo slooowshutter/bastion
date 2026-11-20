@@ -148,14 +148,7 @@ func a923Connect(_ host: A923Host) async throws -> Connection {
 
 @MainActor
 func a923Until(_ what: String, seconds: Int = 10, _ done: @MainActor () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(seconds)
-    while !(await done()) {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in \(seconds) seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    try await waitUntil(what, seconds: seconds, done)
 }
 
 // MARK: - Answers
