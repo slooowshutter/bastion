@@ -178,7 +178,11 @@ extension PaletteController {
         }
         guard !query.isEmpty else {
             let known = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-            let recent = (recentFiles[Self.recentKey(key)] ?? []).compactMap { known[$0] }
+            let id = Self.recentKey(key)
+            // A file the workspace no longer has leaves the list.
+            let kept = (recentFiles[id] ?? []).filter { known[$0] != nil }
+            if kept != (recentFiles[id] ?? []) { recentFiles[id] = kept }
+            let recent = kept.compactMap { known[$0] }
             let shown = Set(recent.map(\.path))
             let rest = files.filter { !shown.contains($0.path) }.sorted { $0.path.localizedCompare($1.path) == .orderedAscending }
             return (recent.map { row($0, group: "Recently opened") } + rest.map { row($0, group: "Files") }, nil)

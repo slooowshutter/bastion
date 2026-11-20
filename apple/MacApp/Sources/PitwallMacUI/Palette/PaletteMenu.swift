@@ -46,6 +46,11 @@ public enum PaletteMenu {
         }
 
         /// Off while no dock window is open, or while a sheet covers it.
-        func validateMenuItem(_ item: NSMenuItem) -> Bool { dockWindow.map { !$0.root.hasSheet } ?? false }
+        /// "Go to Line…" (⌃G) is off while a terminal has the keyboard: there the key is the terminal's.
+        func validateMenuItem(_ item: NSMenuItem) -> Bool {
+            guard let dockWindow, !dockWindow.root.hasSheet else { return false }
+            if item.action == #selector(goToLine(_:)) { return !PaletteController.terminalHasKeyboard(dockWindow.window) }
+            return true
+        }
     }
 }

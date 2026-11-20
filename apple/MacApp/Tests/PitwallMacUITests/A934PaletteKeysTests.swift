@@ -8,10 +8,15 @@ import Testing
 // runs ("Recently used", "Recently opened"). The defaults are a suite of
 // their own, never the user's.
 
+/// A suite of the test's own; `a934Remove` takes it away again, with its file.
 private func a934Defaults(_ name: String) -> UserDefaults {
     let suite = "pitwall.a934.\(name)"
     UserDefaults().removePersistentDomain(forName: suite)
     return UserDefaults(suiteName: suite) ?? .standard
+}
+
+private func a934Remove(_ names: String...) {
+    for name in names { UserDefaults().removePersistentDomain(forName: "pitwall.a934.\(name)") }
 }
 
 @MainActor
@@ -63,6 +68,7 @@ private func key(_ window: NSWindow, _ characters: String, code: UInt16, flags: 
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let defaults = a934Defaults("commands")
+    defer { a934Remove("commands") }
     let first = PaletteController(owner: scene.controller, style: scene.controller.palette.style, defaults: defaults)
     for id in ["a", "b", "c", "d", "e", "f", "g", "chat.new"] { first.remember(id) }
     #expect(first.recentCommands == ["chat.new", "g", "f", "e", "d", "c"])
@@ -77,6 +83,7 @@ private func key(_ window: NSWindow, _ characters: String, code: UInt16, flags: 
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
     let defaults = a934Defaults("files")
+    defer { a934Remove("files", "other") }
     let first = PaletteController(owner: scene.controller, style: scene.controller.palette.style, defaults: defaults)
     try #require(scene.controller.review).openFile(Fixture.reviewFile, line: nil)
     first.fileShown(Fixture.reviewFile)

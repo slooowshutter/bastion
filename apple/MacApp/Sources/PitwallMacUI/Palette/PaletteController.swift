@@ -27,13 +27,18 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private(set) var items: [PaletteItem] = []
     private(set) var note: String?
     /// The commands used last, newest first: "Recently used" (this run).
-    var recentCommands: [String] { didSet { defaults.set(recentCommands, forKey: Self.commandsKey) } }
+    var recentCommands: [String] { didSet { defaults?.set(recentCommands, forKey: Self.commandsKey) } }
     /// The files opened in each workspace (`recentKey`), newest first.
-    var recentFiles: [String: [String]] { didSet { defaults.set(recentFiles, forKey: Self.filesKey) } }
+    var recentFiles: [String: [String]] { didSet { defaults?.set(recentFiles, forKey: Self.filesKey) } }
+    /// The workspaces of `recentFiles`, newest first: the oldest go when there are more than `recentWorkspaces`.
+    private var workspaceOrder: [String] { didSet { defaults?.set(workspaceOrder, forKey: Self.orderKey) } }
+    static let recentFilesPerWorkspace = 10
+    static let recentWorkspaces = 20
     /// Where "Recently used" and "Recently opened" are kept across runs (the web keeps them in its settings store).
-    private let defaults: UserDefaults
+    private let defaults: UserDefaults?
     static let commandsKey = "pitwall.palette.recentCommands"
     static let filesKey = "pitwall.palette.recentFiles"
+    static let orderKey = "pitwall.palette.recentWorkspaces"
     /// The theme in front before a preview: it comes back unless a choice is made.
     var themeBefore: String?
     /// The rows asked the review for the list of the files: they are made again when it comes.
@@ -51,23 +56,22 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     private(set) var card: PaletteCardView?
     private var toast: PaletteToastView?
 
-    /// The person's defaults in the app bundle. Anywhere else (a test, a run
-    /// of the fixture from the build folder) a fresh store, so that nothing
-    /// is read from or left in the person's defaults.
-    static func appDefaults() -> UserDefaults {
-        if Bundle.main.bundlePath.hasSuffix(".app") { return .standard }
-        let suite = "pitwall.palette.\(UUID().uuidString)"
-        let fresh = UserDefaults(suiteName: suite) ?? .standard
-        fresh.removePersistentDomain(forName: suite)
-        return fresh
+    /// The app's defaults in the app bundle. Anywhere else (a test, `swift
+    /// run`, `--fixture`, a try with `--root`) nil: the memory is kept in
+    /// the run only, and nothing is written to the person's settings.
+    static func appDefaults() -> UserDefaults? {
+        Bundle.main.bundlePath.hasSuffix(".app") ? .standard : nil
     }
 
-    init(owner: DockWindowController, style: StyleModel, defaults: UserDefaults = PaletteController.appDefaults()) {
+    init(owner: DockWindowController, style: StyleModel, defaults: UserDefaults? = PaletteController.appDefaults()) {
         self.owner = owner
         self.style = style
         self.defaults = defaults
-        recentCommands = defaults.stringArray(forKey: Self.commandsKey) ?? []
-        recentFiles = defaults.dictionary(forKey: Self.filesKey) as? [String: [String]] ?? [:]
+        recentCommands = defaults?.stringArray(forKey: Self.commandsKey) ?? []
+        let files = defaults?.dictionary(forKey: Self.filesKey) as? [String: [String]] ?? [:]
+        recentFiles = files
+        let order = defaults?.stringArray(forKey: Self.orderKey) ?? []
+        workspaceOrder = order.filter { files[$0] != nil } + files.keys.filter { !order.contains($0) }.sorted()
         super.init()
     }
 
@@ -171,12 +175,25 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         switch (key, flags) {
         case ("p", .command): text = ""
         case ("p", [.command, .shift]): text = ">"
-        case ("g", .control): text = ":"
+        case ("g", .control):
+            // ⌃G is the abort key of a terminal's programs: it goes there.
+            if Self.terminalHasKeyboard(owner?.window) { return false }
+            text = ":"
         case ("o", [.command, .shift]): text = "@"
         default: return false
         }
         open(text)
         return true
+    }
+
+    /// True while the keyboard is in a terminal (its view or one inside it).
+    static func terminalHasKeyboard(_ window: NSWindow?) -> Bool {
+        var view = window?.firstResponder as? NSView
+        while let current = view {
+            if current is SwiftTermSurface { return true }
+            view = current.superview
+        }
+        return false
     }
 
     // MARK: The rows
@@ -261,8 +278,13 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     /// A file showed in its tab: it goes first in "Recently opened" of its workspace.
     func fileShown(_ path: String) {
         guard let key = owner?.review?.key else { return }
-        let id = Self.recentKey(key)
-        recentFiles[id] = [path] + (recentFiles[id] ?? []).filter { $0 != path }
+        recordShown(path, workspace: Self.recentKey(key))
+    }
+
+    func recordShown(_ path: String, workspace id: String) {
+        recentFiles[id] = Array(([path] + (recentFiles[id] ?? []).filter { $0 != path }).prefix(Self.recentFilesPerWorkspace))
+        workspaceOrder = Array(([id] + workspaceOrder.filter { $0 != id }).prefix(Self.recentWorkspaces))
+        for gone in recentFiles.keys where !workspaceOrder.contains(gone) { recentFiles[gone] = nil }
     }
 
     /// The review drew again: the list of the files the bar waited for may be there.
