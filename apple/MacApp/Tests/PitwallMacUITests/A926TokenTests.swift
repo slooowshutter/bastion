@@ -309,7 +309,7 @@ private final class A935LogTap: Sendable {
         let pid = ProcessInfo.processInfo.processIdentifier
         process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
         process.arguments = [
-            "stream", "--timeout", "5m", "--level", "debug", "--style", "compact", "--predicate",
+            "stream", "--timeout", "30m", "--level", "debug", "--style", "compact", "--predicate",
             "processIdentifier == \(pid) AND subsystem == \"pitwall\"",
         ]
         process.standardOutput = out
@@ -343,9 +343,20 @@ private final class A935LogTap: Sendable {
     /// The `log stream` of the tap still runs.
     var isRunning: Bool { process.isRunning }
 
+    /// Why the tap could not read the log: the test records it in its own task, so the issue is the test's
+    /// (an issue recorded in a detached task belongs to no test).
+    struct Failure: Error, CustomStringConvertible {
+        let description: String
+    }
+
     /// Returns once the stream runs: a line of the test's own came through.
     func start() async throws {
-        try await Task.detached { try await self.waitFor("a935 start of the run \(UUID().uuidString)") }.value
+        do {
+            try await Task.detached { try await self.waitFor("a935 start of the run \(UUID().uuidString)") }.value
+        } catch let failure as Failure {
+            Issue.record(Comment(rawValue: failure.description))
+            throw failure
+        }
     }
 
     /// The messages of the run. A line of the test's own comes last: once
@@ -353,25 +364,32 @@ private final class A935LogTap: Sendable {
     /// and its output read to its end (card A945d: a notice of dropped
     /// lines can come last) before its pipes are let go.
     func finish() async throws -> [String] {
-        try await Task.detached {
-            try await self.waitFor("a935 end of the run \(UUID().uuidString)")
-            self.process.terminate()
-            let deadline = ContinuousClock.now + .seconds(30)
-            while self.process.isRunning || !self.ended.withLock({ $0 }), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            self.out.fileHandleForReading.readabilityHandler = nil
-            try? self.out.fileHandleForReading.close()
-            try? self.err.fileHandleForReading.close()
-            #expect(!self.process.isRunning, "the log stream ended")
-            #expect(self.ended.withLock { $0 }, "its output was read to its end")
-            do {
-                return try Self.messages(in: self.output.withLock { $0 })
-            } catch let dropped as Dropped {
-                Issue.record("the log stream dropped lines: \(dropped.line)")
-                throw dropped
-            }
-        }.value
+        let end: (running: Bool, ended: Bool, output: String)
+        do {
+            end = try await Task.detached {
+                try await self.waitFor("a935 end of the run \(UUID().uuidString)")
+                self.process.terminate()
+                let deadline = ContinuousClock.now + .seconds(30)
+                while self.process.isRunning || !self.ended.withLock({ $0 }), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                self.out.fileHandleForReading.readabilityHandler = nil
+                try? self.out.fileHandleForReading.close()
+                try? self.err.fileHandleForReading.close()
+                return (self.process.isRunning, self.ended.withLock { $0 }, self.output.withLock { $0 })
+            }.value
+        } catch let failure as Failure {
+            Issue.record(Comment(rawValue: failure.description))
+            throw failure
+        }
+        #expect(!end.running, "the log stream ended")
+        #expect(end.ended, "its output was read to its end")
+        do {
+            return try Self.messages(in: end.output)
+        } catch let dropped as Dropped {
+            Issue.record(Comment(rawValue: "the log stream dropped lines: \(dropped.line)"))
+            throw dropped
+        }
     }
 
     private func waitFor(_ marker: String) async throws {
@@ -382,12 +400,10 @@ private final class A935LogTap: Sendable {
             if output.withLock({ $0.contains(marker) }) { return }
             guard process.isRunning else {
                 let said = String(decoding: (try? err.fileHandleForReading.readToEnd()) ?? Data(), as: UTF8.self)
-                Issue.record("the log stream ended (status \(process.terminationStatus)) before \(marker): \(said)")
-                throw CancellationError()
+                throw Failure(description: "the log stream ended (status \(process.terminationStatus)) before \(marker): \(said)")
             }
             guard ContinuousClock.now < deadline else {
-                Issue.record("the log stream did not show \(marker) in 120 seconds")
-                throw CancellationError()
+                throw Failure(description: "the log stream did not show \(marker) in 120 seconds")
             }
             // Again until the stream shows it: it may not have begun yet.
             log.error("\(marker, privacy: .public)")
