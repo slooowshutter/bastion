@@ -111,6 +111,15 @@ final class StatusBarMenuView: NSView, DockRootOverlay {
         }
     }
 
+    /// The colors of a new theme, which `Theme.style` holds already.
+    func applyColors() {
+        func redraw(_ view: NSView) {
+            view.needsDisplay = true
+            view.subviews.forEach(redraw)
+        }
+        redraw(panel)
+    }
+
     /// New rows: the open menu follows the newest values.
     func update(_ lines: [StatusBarMenuLine]) {
         panel.lines = lines

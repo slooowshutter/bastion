@@ -224,6 +224,7 @@ final class StatusBarView: NSView {
         for view in shown { view.invalidateText() }
         left.applyColors()
         right.applyColors()
+        shownMenu?.applyColors()
         needsLayout = true
         needsDisplay = true
     }
