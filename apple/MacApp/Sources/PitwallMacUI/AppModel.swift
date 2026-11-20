@@ -3190,6 +3190,29 @@ extension AppModel {
         getStarted.show()
     }
 
+    /// Card A940b. "Log in" of Get started: `open_agent_login` for the
+    /// account that its check asked about, and the terminal shows with its
+    /// line, as the agent menu does it (`ChatController.openAgentTerminal`).
+    /// The menu takes the account of a workspace; the tab has none, so it
+    /// names the account itself. The terminal is a login of the chat's
+    /// wiring: when it closes, the chat checks that account again too.
+    fileprivate func openGetStartedLogin(_ agentID: String, account: String, onHost hostID: String) async -> GetStartedFailure? {
+        guard let connection = hosts[hostID]?.connection else {
+            return GetStartedFailure(code: .unspecified, message: "no connection to this host")
+        }
+        do {
+            let terminal = try await connection.openAgentLogin(agentID, account: account)
+            let line = NoticeActions.loginLine(agent: chat.agentEntry(agentID, onHost: hostID), status: chat.part5.statuses[hostID]?[agentID])
+            chat.part5.logins[terminal.terminalID] = AgentTerminal(hostID: hostID, agentID: agentID, account: account, line: line, chatID: nil, isLogin: true)
+            chat.showTerminal(hostID, terminal.terminalID)
+            return nil
+        } catch {
+            let failure = GetStartedFailure(code: (error as? CommandError)?.code ?? .unspecified, message: GetStartedController.text(of: error))
+            notice("The login of \(agentID) did not open: \(failure.message)")
+            return failure
+        }
+    }
+
     /// The tab reads the hosts of the app and uses its own flows: "Add a
     /// machine…", the agent's login as the agent menu does it, a GitHub
     /// login, and the sheet "Add a project".
@@ -3233,8 +3256,9 @@ extension AppModel {
         }
         source.agentTerminals = { [weak self] in Set(self?.chat.part5.logins.keys.map { $0 } ?? []) }
         source.addMachine = { [weak self] in self?.openAddMachine() }
-        source.logIn = { [weak self] hostID, agentID in
-            self?.chat.send(AgentMenuAction.line(agentID: agentID, .logIn), hostID: hostID, workspaceID: "")
+        source.logIn = { [weak self] hostID, agentID, account in
+            guard let self else { return GetStartedFailure(code: .unspecified, message: "the app is gone") }
+            return await self.openGetStartedLogin(agentID, account: account, onHost: hostID)
         }
         source.showTerminal = { [weak self] terminalID in self?.work.showTerminal(terminalID) }
         source.addProject = { [weak self] hostID, clone in

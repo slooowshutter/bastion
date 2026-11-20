@@ -286,7 +286,8 @@ final class GSDone: NSView {
 }
 
 /// The web's `Spinner`: a ring at 28 percent with a quarter in `soft` that
-/// turns; still when the person asked for less motion.
+/// turns; still when nothing moves (`Motion.moves`: Motion "Less", or
+/// "System" with the Mac's Reduce motion).
 @MainActor
 final class GSSpinner: NSView {
     init(size: CGFloat) {
@@ -309,7 +310,8 @@ final class GSSpinner: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.progressIndicator)
         setAccessibilityLabel("Working")
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // Card A940b: the owner's Motion over the Mac's Reduce motion (A941).
+        guard Motion.moves else { return }
         let turn = CABasicAnimation(keyPath: "transform.rotation.z")
         turn.fromValue = 0
         turn.toValue = -2 * CGFloat.pi

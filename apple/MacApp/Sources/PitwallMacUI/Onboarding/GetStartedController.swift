@@ -42,8 +42,9 @@ public struct GetStartedSource {
     public var agentTerminals: @MainActor () -> Set<String> = { [] }
     /// Part 8's "Add a machine…" (card A926's dialog).
     public var addMachine: @MainActor () -> Void = {}
-    /// The agent's login, as the agent menu does it: `open_agent_login`, and its terminal shows.
-    public var logIn: @MainActor (_ hostID: String, _ agentID: String) -> Void = { _, _ in }
+    /// The agent's login for `account`, the account that the step checked: `open_agent_login`, and its
+    /// terminal shows with its line, as the agent menu does it. `nil` once it is open, else why not.
+    public var logIn: @MainActor (_ hostID: String, _ agentID: String, _ account: String) async -> GetStartedFailure? = { _, _, _ in nil }
     /// Shows a terminal of the app (the one of a GitHub login).
     public var showTerminal: @MainActor (_ terminalID: String) -> Void = { _ in }
     /// The sheet "Add a project" of a Mac, on "Open a folder" or "Clone from GitHub".
@@ -90,6 +91,8 @@ public final class GetStartedController {
     public var opensAtFirstStart = true
     /// The answers of `check_agent`, by Mac and tool.
     private var statuses: [String: [GetStartedToolID: PWAgentStatus]] = [:]
+    /// The account that each check asked about, by Mac and tool: "Log in" logs in that one (card A940b).
+    private var checkedAccounts: [String: [GetStartedToolID: String]] = [:]
     /// Why a check failed, by Mac and tool.
     private var failures: [String: [GetStartedToolID: String]] = [:]
     /// The checks asked and not answered, as "<host>/<tool>".
@@ -209,6 +212,7 @@ public final class GetStartedController {
             guard statuses[hostID]?[tool] == nil, failures[hostID]?[tool] == nil, waiting[hostID]?.contains(tool) != true, !asking.contains(key) else { continue }
             asking.insert(key)
             let account = Self.account(of: tool.rawValue, in: work)
+            checkedAccounts[hostID, default: [:]][tool] = account
             Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -309,7 +313,7 @@ public final class GetStartedController {
             guard let hostID else { return }
             waiting[hostID, default: []].insert(tool)
             if tool.isAgent {
-                source.logIn(hostID, tool.rawValue)
+                logIn(tool, on: hostID)
             } else {
                 logInGitHub(on: hostID)
             }
@@ -333,6 +337,20 @@ public final class GetStartedController {
             dock?.closeGetStarted()
         }
         refresh()
+    }
+
+    /// The login terminal of an agent for the account its check asked about,
+    /// so the check after the login asks about the account that logged in.
+    private func logIn(_ tool: GetStartedToolID, on hostID: String) {
+        let account = checkedAccounts[hostID]?[tool] ?? Self.account(of: tool.rawValue, in: source.work(hostID))
+        Task { [weak self] in
+            guard let self else { return }
+            if let failure = await self.source.logIn(hostID, tool.rawValue, account) {
+                getStartedLogger.error("open_agent_login \(tool.rawValue, privacy: .public) on \(hostID, privacy: .public): \(failure.message, privacy: .public)")
+                self.waiting[hostID]?.remove(tool)
+                self.refresh()
+            }
+        }
     }
 
     /// `create_git_login`: the host opens the terminal "GitHub login", where

@@ -64,7 +64,10 @@ private final class A940Script {
         }
         source.agentTerminals = { [unowned self] in self.agentTerminals }
         source.addMachine = { [unowned self] in self.addMachines += 1 }
-        source.logIn = { [unowned self] hostID, agentID in self.logIns.append("\(hostID)/\(agentID)") }
+        source.logIn = { [unowned self] hostID, agentID, account in
+            self.logIns.append("\(hostID)/\(agentID)/\(account)")
+            return nil
+        }
         source.showTerminal = { [unowned self] in self.shownTerminals.append($0) }
         source.addProject = { [unowned self] hostID, clone in self.addProjects.append("\(hostID)/\(clone ? "clone" : "open")") }
         source.copy = { [unowned self] in self.copies.append($0) }
@@ -328,7 +331,8 @@ struct A940GetStartedTests {
         #expect(bench.model.progress.current == .tools)
         let logIn = try #require(bench.button(GetStartedID.logIn(.codex)))
         logIn.press()
-        #expect(bench.script.logIns == ["rec-local/codex"], "the app's login of the agent menu: open_agent_login, and its terminal shows")
+        try await a940Until("the app was asked for the login") { !bench.script.logIns.isEmpty }
+        #expect(bench.script.logIns == ["rec-local/codex/a"], "the app's login of the agent menu, for the account that was checked")
         #expect(bench.model.facts.tools[.codex] == .inTerminal)
 
         // The login terminal opens, the owner logs in, the terminal closes.
