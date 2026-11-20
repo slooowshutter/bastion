@@ -70,6 +70,32 @@ fn c_env() -> Vec<(String, String)> {
     env
 }
 
+/// `tools::command` keeps the environment of the runner, and a runner may
+/// set `LC_ALL` or `LC_CTYPE` (SSH and terminal sessions do), which would
+/// make git fold without the engine's own `LC_CTYPE`. The test runs again
+/// as a child of its own binary, with both removed; returns true in the
+/// parent, which has then only to return. Not `remove_var`: that is unsafe
+/// beside the threads of the test runner.
+fn run_in_clean_child(test: &str) -> bool {
+    const MARK: &str = "E902_CLEAN_CHILD";
+    if std::env::var_os(MARK).is_some() {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("this test binary");
+    let done = std::process::Command::new(exe)
+        .args(["--exact", test, "--test-threads=1"])
+        .env_remove("LC_ALL")
+        .env_remove("LC_CTYPE")
+        .env(MARK, "1")
+        .output()
+        .expect("the test child starts");
+    let said = String::from_utf8_lossy(&done.stdout);
+    // A filter that matches nothing also ends well: the child must have run
+    // the test.
+    assert!(done.status.success() && said.contains("1 passed"), "the test child failed: {said}");
+    true
+}
+
 fn path_text(path: &Path) -> String {
     path.to_str().expect("utf-8").to_string()
 }
@@ -86,6 +112,9 @@ fn hits(results: &pb::SearchResults) -> Vec<(u32, Vec<(u32, u32)>)> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_a_lowercase_search_finds_the_capital_and_the_other_way() {
+    if run_in_clean_child("e902_a_lowercase_search_finds_the_capital_and_the_other_way") {
+        return;
+    }
     let w = World::new();
     let env = c_env();
     // é and É are two bytes each: the range of "élan" is 5 bytes.
@@ -95,6 +124,9 @@ async fn e902_a_lowercase_search_finds_the_capital_and_the_other_way() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_one_capital_letter_finds_both_lines() {
+    if run_in_clean_child("e902_one_capital_letter_finds_both_lines") {
+        return;
+    }
     let w = World::new();
     let found = w.found(&c_env(), "Él").await;
     assert_eq!(hits(&found), [(1, vec![(0, 3)]), (2, vec![(0, 3)])]);
@@ -102,6 +134,9 @@ async fn e902_one_capital_letter_finds_both_lines() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_an_ascii_search_is_as_before() {
+    if run_in_clean_child("e902_an_ascii_search_is_as_before") {
+        return;
+    }
     let w = World::new();
     let found = w.found(&c_env(), "elan").await;
     assert_eq!(hits(&found), [(3, vec![(6, 10)])]);
@@ -109,6 +144,9 @@ async fn e902_an_ascii_search_is_as_before() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e902_an_environment_with_lc_all_c_keeps_it() {
+    if run_in_clean_child("e902_an_environment_with_lc_all_c_keeps_it") {
+        return;
+    }
     let w = World::new();
     let mut env = c_env();
     env.push(("LC_ALL".into(), "C".into()));
