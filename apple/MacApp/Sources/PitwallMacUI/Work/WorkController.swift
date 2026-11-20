@@ -93,6 +93,10 @@ public final class WorkController {
     /// Card A806. The name of the record whose `Welcome.host_id` is this
     /// one, for the line of a `MOVED` row.
     var hostName: @MainActor (_ hostID: String) -> String? = { _ in nil }
+    /// Card A926. The menu of a machine at the top of the list (its right
+    /// click), and of a row of the list: part 8's items. `nil`: none.
+    var hostMenu: @MainActor (_ hostID: String) -> NSMenu? = { _ in nil }
+    var rowMenu: @MainActor (_ workspaceID: String, _ hostID: String) -> NSMenu? = { _, _ in nil }
 
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
@@ -235,9 +239,19 @@ public final class WorkController {
             view = WorkPanelView()
             view.onSelectHost = { [weak self] id in self?.selectHost(id) }
             view.list.onAction = { [weak self] action in self?.send(action) }
+            view.hostMenu = { [weak self] id in self?.hostMenu(id) }
+            view.list.rowMenu = { [weak self] id in
+                guard let self, let hostID = self.currentHostID else { return nil }
+                return self.rowMenu(id, hostID)
+            }
             panel = view
         }
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        // Card A926. The rows of part 8 in the web's list: a workspace that
+        // moves or moved is read-only, one that moves has the turning arc.
+        let workspaces = work(of: currentHostID)?.workspaces ?? []
+        view.list.moveStates = Dictionary(
+            workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
@@ -811,6 +825,8 @@ public final class WorkController {
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
     var onSelectHost: (@MainActor (String) -> Void)?
+    /// Card A926. The menu of a machine's chip, on its right click.
+    var hostMenu: (@MainActor (String) -> NSMenu?)?
 
     private var chips: [HostChipButton] = []
     private var shownHosts: [HostChip] = []
@@ -898,6 +914,7 @@ final class WorkPanelView: FlippedView {
             ? shownHosts.map { host in
                 let chip = HostChipButton(host: host, selected: host.id == shownHostID)
                 chip.onClick = { [weak self] in self?.onSelectHost?(host.id) }
+                chip.contextMenu = { [weak self] in self?.hostMenu?(host.id) }
                 addSubview(chip)
                 return chip
             }
@@ -1026,6 +1043,15 @@ private final class ListFooterView: FlippedView {
 private final class HostChipButton: ShellButton {
     private let label: NSTextField
     private let selected: Bool
+    /// Card A926. The machine's menu (part 8's items), on a right click.
+    var contextMenu: (@MainActor () -> NSMenu?)?
+    /// The menu while it is open: a menu keeps its targets weakly.
+    private var shownMenu: NSMenu?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        shownMenu = contextMenu?()
+        return shownMenu
+    }
 
     init(host: HostChip, selected: Bool) {
         self.selected = selected
@@ -1107,24 +1133,65 @@ final class SheetOverlay: FlippedView {
         }
     }
 
+    /// Card A926. A dialog in the web's look (`Theme.Dialog`): its corners,
+    /// its ring and its shadow; as high as it says (`DialogSizing`), up to
+    /// the height of `size`, its top where the tallest would have it.
+    private let isDialog: Bool
+
     init(content: NSView, size: NSSize) {
         self.content = content
         self.size = size
+        isDialog = false
         super.init(frame: .zero)
+        build(radius: WorkMetric.sheetRadius, ring: Theme.Color.lineStrong)
+    }
+
+    /// Card A926. The overlay of a dialog of part 8: the scrim of the
+    /// dock's other sheets, and the dialog drawn as the web's (1840).
+    init(dialog content: NSView, size: NSSize) {
+        self.content = content
+        self.size = size
+        isDialog = true
+        super.init(frame: .zero)
+        build(radius: Theme.Dialog.radius, ring: Theme.Dialog.white(Theme.Dialog.ringAlpha))
+    }
+
+    private func build(radius: CGFloat, ring: NSColor) {
         identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheet)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
 
         content.wantsLayer = true
-        content.layer?.cornerRadius = WorkMetric.sheetRadius
+        content.layer?.cornerRadius = radius
         content.layer?.masksToBounds = true
         content.layer?.borderWidth = 1
-        content.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        content.layer?.borderColor = ring.cgColor
         addSubview(content)
 
         errorField.identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheetError)
         errorField.isHidden = true
         addSubview(errorField)
+    }
+
+    /// The shadow under a dialog, drawn on the scrim (a picture of the
+    /// window draws it too).
+    override func draw(_ dirtyRect: NSRect) {
+        guard isDialog else { return }
+        Depth.outer([Theme.Dialog.shadow], of: content.frame, radius: Theme.Dialog.radius, fill: Theme.Dialog.ground)
+    }
+
+    /// The frame of the content: in the middle, or for a dialog with its
+    /// top where the tallest one would have it, so it grows downwards.
+    private func contentFrame() -> NSRect {
+        let width = min(size.width, bounds.width)
+        let tallest = min(size.height, bounds.height)
+        guard isDialog, let sizing = content as? DialogSizing else {
+            return NSRect(x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - tallest) / 2).rounded(), width: width, height: tallest)
+        }
+        let room = max(0, min(tallest, bounds.height - 2 * Theme.Dialog.margin))
+        let height = min(room, ceil(sizing.dialogHeight))
+        let top = max(0, ((bounds.height - room) / 2).rounded())
+        return NSRect(x: ((bounds.width - width) / 2).rounded(), y: top, width: width, height: height)
     }
 
     @available(*, unavailable)
@@ -1153,10 +1220,11 @@ final class SheetOverlay: FlippedView {
 
     override func layout() {
         super.layout()
-        let width = min(size.width, bounds.width)
-        let height = min(size.height, bounds.height)
-        content.frame = NSRect(
-            x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
+        let frame = contentFrame()
+        if content.frame != frame {
+            content.frame = frame
+            needsDisplay = true
+        }
         guard let errorAnchor else {
             errorField.frame = .zero
             return

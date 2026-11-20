@@ -38,6 +38,13 @@ import PitwallMacUI
 //                                              the Edit menu) brings the tab forward in every window
 //   PitwallApp --fixture --split-chats         the dock window with two chats side by side (card A924): the second chat in a
 //                                              group of its own at the right of the first, each with its own pane
+//   PitwallApp --fixture --move-sheet [state]  the dock window with part 8's move sheet over it (card A926): ready (the default),
+//                                              looking, organization, moving, done or failed
+//   PitwallApp --fixture --add-machine [state] the dock window with "Add a machine" over it (card A926): start, ready (the default,
+//                                              a probe that passed), failing (checks that need you), installing or installed
+//   PitwallApp --fixture --moved-rows [sheet]  the dock window with a workspace that moves and one that moved in its list (card
+//                                              A926); old-copy opens "Remove the old copy…" of the moved one, old-copy-changed
+//                                              its second question
 
 let arguments = CommandLine.arguments
 
@@ -47,6 +54,11 @@ let styleModel = MainActor.assumeIsolated { StyleModel(defaults: .standard) }
 func value(after flag: String) -> String? {
     guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
     return arguments[index + 1]
+}
+
+/// The word after `flag` when it is not another flag: the state of a picture (card A926).
+func choice(after flag: String) -> String? {
+    value(after: flag).flatMap { $0.hasPrefix("--") ? nil : $0 }
 }
 
 func fail(_ message: String) -> Never {
@@ -400,6 +412,10 @@ MainActor.assumeIsolated {
                 dock.showSearch()
                 dock.search?.find(text)
             }
+            // Card A926. Part 8's screens on the dock window.
+            if arguments.contains("--moved-rows") { dock.showMovedRowsSample(choice(after: "--moved-rows")) }
+            if arguments.contains("--move-sheet") { dock.showMoveSample(choice(after: "--move-sheet")) }
+            if arguments.contains("--add-machine") { dock.showAddMachineSample(choice(after: "--add-machine")) }
             if let path = value(after: "--screenshot") {
                 guard let content = dock.window?.contentView else { fail("the dock window has no content") }
                 try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))

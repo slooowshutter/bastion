@@ -1852,8 +1852,12 @@ extension AppModel {
     /// tailnet, "MCP servers…", and the two switches of the device tool for
     /// a host on the tailnet (14.2 rule 1). Card A806: the move items of
     /// the selected workspace, or the items of a `MOVED` one.
-    func fullHostChipMenu() -> NSMenu? {
-        guard let hostID = host.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+    ///
+    /// Card A926. `hostID`: the machine of a chip at the top of the tab
+    /// Workspaces, whose menu is this one too; `nil`, the host of the title
+    /// bar's chip.
+    func fullHostChipMenu(forHost chosen: String? = nil) -> NSMenu? {
+        guard let hostID = chosen ?? host.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
         var menu = HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
         menu = HostChipMenu.addServersItem(to: menu) { [weak self] in self?.openServersSheet(onHost: hostID) }
         if !record.isLocal {
@@ -2600,6 +2604,9 @@ extension AppModel {
         work.moveBar = { [weak self] selection in self?.moveBar(selection) }
         work.moveBarAction = { [weak self] button, selection in self?.moveBarAction(button, selection) }
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
+        work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
+        work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
     }
 
     /// The connection of a record for a move, or `nil` when it is not ready.
@@ -2644,7 +2651,32 @@ extension AppModel {
     /// "Move to ▸", "Take offline" and "Send back to <host>".
     fileprivate func addMoveItems(to menu: NSMenu?, hostID: String) -> NSMenu? {
         guard let selected = work.selected, selected.hostID == hostID else { return menu }
+        return addMoveItems(to: menu, workspace: selected.workspace, hostID: hostID)
+    }
+
+    /// Card A926. The menu of a row of the tab Workspaces: the move items of
+    /// its workspace, as the machine's menu has them for the selected one.
+    /// `nil` when it has none.
+    fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String) -> NSMenu? {
+        guard let workspace = hosts[hostID]?.work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
+        let menu = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
+        return menu?.items.isEmpty == false ? menu : nil
+    }
+
+    /// Card A926. The places that the selected workspace can move to now,
+    /// for the command bar: the items of the machine's menu that are on,
+    /// in their order, each opening the move sheet as its pick does.
+    func moveTargets() -> [PaletteActions.Target] {
+        guard let selected = work.selected, !aMoveRuns, !moveSheetIsOpen else { return [] }
         let workspace = selected.workspace
+        let hostID = selected.hostID
+        return WorkspaceMoveMenu.items(for: workspace, on: hostID, hosts: moveHosts.menuHosts, moveRuns: aMoveRuns).filter(\.isOn).map { item in
+            PaletteActions.Target(title: item.title) { [weak self] in self?.openMove(item, workspace, from: hostID) }
+        }
+    }
+
+    /// The move items of `workspace` on `hostID`, added to `menu`.
+    private func addMoveItems(to menu: NSMenu?, workspace: PWWorkspace, hostID: String) -> NSMenu? {
         let all = moveHosts
         guard workspace.state == .moved else {
             let items = WorkspaceMoveMenu.items(for: workspace, on: hostID, hosts: all.menuHosts, moveRuns: aMoveRuns)
@@ -2988,7 +3020,8 @@ extension AppModel {
     }
 
     private func presentMoveSheet(_ content: NSView, size: NSSize, cancel: @escaping @MainActor () -> Void) {
-        let view = SheetOverlay(content: content, size: size)
+        // Card A926: a dialog in the web's look, over the scrim of the dock's other sheets.
+        let view = SheetOverlay(dialog: content, size: size)
         view.onCancel = cancel
         moveOverlay = (view, size.height)
         host.setSheet(view)
@@ -3031,7 +3064,8 @@ extension AppModel {
             return self.startMachineRun(command)
         }
         let view = AddMachineSheet(model: controller.model)
-        let overlay = SheetOverlay(content: view, size: AddMachineSheet.size)
+        // Card A926: a dialog in the web's look, as high as what it shows.
+        let overlay = SheetOverlay(dialog: view, size: AddMachineSheet.size)
         overlay.onCancel = { [weak self] in self?.closeAddMachine() }
         view.onAction = { [weak self, weak controller] action in
             switch action {

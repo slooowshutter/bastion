@@ -126,9 +126,10 @@ enum PaletteGlyph {
     }
 }
 
-/// A path on Lucide's grid of 24, placed at `origin` and scaled.
+/// A path on Lucide's grid of 24, placed at `origin` and scaled. Card A926:
+/// the dialogs of part 8 draw their glyphs with it too (`DialogGlyph`).
 @MainActor
-private final class Pen {
+final class Pen {
     let path = NSBezierPath()
     let origin: CGPoint
     let scale: CGFloat

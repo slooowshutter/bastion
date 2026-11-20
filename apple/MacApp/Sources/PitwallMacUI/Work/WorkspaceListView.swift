@@ -108,6 +108,16 @@ public final class WorkspaceListView: NSView {
     }
     var onArchivedAction: ((ArchivedListAction) -> Void)?
 
+    /// Card A926. The state of each workspace of the list that moves or
+    /// moved (`MOVING`, `MOVED`): its row is read-only, its name in
+    /// `faint`; one that moves has the turning arc in its mark's slot.
+    var moveStates: [String: PWWorkspaceState] = [:] {
+        didSet { if moveStates != oldValue { rebuild() } }
+    }
+    /// Card A926. The menu of a row, on its right click: part 8's items for
+    /// its workspace. `nil`: none.
+    var rowMenu: ((String) -> NSMenu?)?
+
     /// Card A914. The groups folded by their heading, in the web's look:
     /// "o:" or "p:" and the ID of the organization or the project.
     private var folded: Set<String> = []
@@ -227,8 +237,12 @@ public final class WorkspaceListView: NSView {
                 guard open else { continue }
 
                 for row in project.rows {
-                    let view = ListRow(row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id]), machine: machine)
+                    let moving = moveStates[row.id]
+                    let view = ListRow(
+                        row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id], moving: moving == .moving),
+                        machine: machine, readOnly: moving != nil)
                     view.onClick = { [weak self] in self?.send(.select(workspaceID: row.id)) }
+                    view.contextMenu = { [weak self] in self?.rowMenu?(row.id) }
                     view.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
                     view.onDiscard = { [weak self] in self?.send(.discard(workspaceID: row.id)) }
                     addWeb(view, key: "r:" + row.id, height: ListRow.height(for: row), gap: Theme.List.rowGap)
@@ -298,11 +312,13 @@ public final class WorkspaceListView: NSView {
 
     /// The mark of a row: its own state while it is setting up or failed,
     /// else the state of its agent, as design 15's rail chooses its dot.
-    static func mark(of row: WorkspaceRow, dot: AgentDot?) -> AgentDot {
+    /// Card A926: a workspace that moves (`moving`) has the turning arc.
+    static func mark(of row: WorkspaceRow, dot: AgentDot?, moving: Bool = false) -> AgentDot {
+        if moving { return .working }
         switch row.status {
-        case .failed: .error
-        case .settingUp: .working
-        case .ready, .other: dot ?? .idle
+        case .failed: return .error
+        case .settingUp: return .working
+        case .ready, .other: return dot ?? .idle
         }
     }
 }
@@ -503,6 +519,10 @@ private final class ListRow: HoverButton {
 
     var onRetry: (() -> Void)?
     var onDiscard: (() -> Void)?
+    /// Card A926. The menu of the row, on its right click.
+    var contextMenu: (() -> NSMenu?)?
+    /// The menu while it is open: a menu keeps its targets weakly.
+    private var shownMenu: NSMenu?
 
     private let selected: Bool
     private let markView: MarkView?
@@ -512,13 +532,15 @@ private final class ListRow: HoverButton {
     private let chipField: NSTextField?
     private var actions: [QuietButton] = []
 
-    init(row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?) {
+    /// `readOnly`: card A926, a workspace that moves or moved (part 8,
+    /// 7.12): its name is in `faint`, selected or not.
+    init(row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false) {
         self.selected = selected
         // The web's `speaks`: an agent that waits, failed or wrote unseen.
         let speaks = mark == .needsYou || mark == .error || mark == .unread
         nameField = FadingLabel.make(
             row.name, font: Theme.Font.ui(Theme.List.nameSize, selected ? .medium : .regular),
-            color: selected || speaks ? Theme.Color.text : Theme.Color.soft)
+            color: readOnly ? Theme.List.faint : (selected || speaks ? Theme.Color.text : Theme.Color.soft))
         nameField.identifier = NSUserInterfaceItemIdentifier(WorkID.rowName(row.id))
         detailField = row.detail.isEmpty ? nil : FadingLabel.make(row.detail, font: Theme.Font.ui(Theme.List.detailSize), color: Theme.List.mute)
         detailField?.identifier = NSUserInterfaceItemIdentifier(WorkID.rowDetail(row.id))
@@ -561,6 +583,11 @@ private final class ListRow: HoverButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("ListRow is made in code")
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        shownMenu = contextMenu?()
+        return shownMenu
     }
 
     override func hoverChanged() {

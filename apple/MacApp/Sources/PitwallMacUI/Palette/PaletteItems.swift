@@ -81,16 +81,39 @@ public struct PaletteActions {
         }
     }
 
+    /// Card A926. One place that the selected workspace can move to (an
+    /// item of part 8's menu, with its title), and what its pick does.
+    public struct Target {
+        public var title: String
+        public var run: @MainActor () -> Void
+
+        public init(title: String, run: @escaping @MainActor () -> Void) {
+            self.title = title
+            self.run = run
+        }
+    }
+
     public var usage: Action?
     public var archive: Action?
     public var agents: Action?
     public var nextUnread: Action?
+    /// Card A926. "Machines: Add a machine…": the sheet of part 8.
+    public var addMachine: Action?
+    /// Card A926. "Workspace: Move to another machine…": the places that
+    /// the selected workspace can move to now, in the order of part 8's
+    /// menu. None: no move can start, and the command is not offered.
+    public var moveTargets: (@MainActor () -> [Target])?
 
-    public init(usage: Action? = nil, archive: Action? = nil, agents: Action? = nil, nextUnread: Action? = nil) {
+    public init(
+        usage: Action? = nil, archive: Action? = nil, agents: Action? = nil, nextUnread: Action? = nil, addMachine: Action? = nil,
+        moveTargets: (@MainActor () -> [Target])? = nil
+    ) {
         self.usage = usage
         self.archive = archive
         self.agents = agents
         self.nextUnread = nextUnread
+        self.addMachine = addMachine
+        self.moveTargets = moveTargets
     }
 }
 
@@ -310,7 +333,42 @@ extension PaletteController {
         if let next = actions.nextUnread, next.isOn() {
             list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: ["⌘", "J"], run: next.run))
         }
+        // Card A926. Part 8's sheets: "Add a machine…" always, and the move
+        // while one can start; with more than one place, they are a second step.
+        if let add = actions.addMachine, add.isOn() {
+            list.append(PaletteCommand(id: "machines.add", title: "Machines: Add a machine…", run: add.run))
+        }
+        if let targets = actions.moveTargets?(), !targets.isEmpty {
+            list.append(
+                PaletteCommand(id: "workspace.move", title: "Workspace: Move to another machine…", keepOpen: targets.count > 1) { [weak self] in
+                    if targets.count == 1 {
+                        targets[0].run()
+                    } else {
+                        self?.pickMoveTarget(targets)
+                    }
+                })
+        }
         return list
+    }
+
+    /// Card A926. The second step of "Workspace: Move to another
+    /// machine…": the places of part 8's menu, by their titles, in its order.
+    private func pickMoveTarget(_ targets: [PaletteActions.Target]) {
+        let pick = PalettePick(
+            title: "Workspace: Move to another machine…", placeholder: "Choose the machine",
+            items: { [weak self] query in
+                targets.enumerated().compactMap { index, target in
+                    PaletteMatch.fuzzy(query, target.title).map { match in
+                        PaletteItem(
+                            key: "move:\(index)", label: target.title, hits: match.hits,
+                            run: { [weak self] in
+                                self?.close()
+                                target.run()
+                            })
+                    }
+                }
+            }, onLeave: nil)
+        enter(.pick(pick), text: "")
     }
 
     // MARK: Settings

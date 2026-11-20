@@ -40,6 +40,8 @@ public enum Theme {
         let approvalWarm, approvalWarmSoft: NSColor
         /// Card A914. The web's `mute` and `faint` (`Theme.List`).
         let listMute, listFaint: NSColor
+        /// Card A926. The ground of a dialog (`Theme.Dialog`).
+        let dialog: NSColor
     }
 
     /// Card A912. `a` at the share `t` over `b`, in sRGB.
@@ -1215,6 +1217,165 @@ public enum Theme {
         public static let machineSize: CGFloat = 12.5
     }
 
+    /// Card A926. The dialogs of part 8 over the dock window (the move, the
+    /// old copy, "Add a machine"). The web draws none of them: they speak
+    /// the language of its Settings window (`SettingsDialog` and its parts
+    /// in `testing-ui/app/variants/v11-palette.tsx`; the number after a
+    /// value is its line there), as the Mac's Settings window of card A906
+    /// does (`SettingsMetrics`, whose values are taken where it has them).
+    /// "Ours" marks a part that the web does not draw. The web's `mute` and
+    /// `soft` are both the theme's `soft` (`--theme-mute`, theme-explorer
+    /// 316), its `faint` the theme's `faint`; "white" is the theme's `text`.
+    public enum Dialog {
+        // MARK: The card (1840)
+
+        /// `rounded-[14px]`, a ring of white at 9 percent, and the shadow
+        /// `0 40px 90px -20px` of black at 75 percent.
+        public static let radius: CGFloat = 14
+        public static let ringAlpha: CGFloat = 0.09
+        static let shadow = Shadow(inset: false, x: 0, y: 40, blur: 90, spread: -20, color: RGB(red: 0, green: 0, blue: 0), alpha: 0.75)
+        /// Ours: the room kept around a dialog in a small window.
+        public static let margin: CGFloat = 24
+
+        // MARK: The header (1845)
+
+        /// `h-[46px] px-4`, its line under it, the title 14.5 medium.
+        public static let header = SettingsMetrics.header
+        public static let headerPadding: CGFloat = 16
+        public static let titleSize = SettingsMetrics.titleFont
+        /// The close button (1847): `size-7 rounded-lg`, an X of 17 in
+        /// `soft`; under the pointer `text` on `tint`.
+        public static let close: CGFloat = 28
+        public static let closeRadius: CGFloat = 8
+        public static let closeGlyph: CGFloat = 17
+
+        // MARK: The page (1910)
+
+        /// `px-6 pt-[18px]`.
+        public static let inset = SettingsMetrics.pageInset
+        public static let top = SettingsMetrics.pageTop
+        /// Ours: a paragraph of the dialog, 13 in `soft`, lines of 20.
+        public static let textSize: CGFloat = 13
+        public static let textLine: CGFloat = 20
+
+        // MARK: A heading (1259) and a row (1203)
+
+        /// `text-[14px] font-medium`, `mt-7 pb-1`; its aside 12.5 in `mute`.
+        public static let headingSize = SettingsMetrics.headingFont
+        public static let headingLine: CGFloat = 20
+        public static let headingTop = SettingsMetrics.headingTop
+        public static let headingBottom = SettingsMetrics.headingBottom
+        public static let asideSize = SettingsMetrics.noteFont
+        /// `py-3 gap-6`: the label 13.5 with lines of 20 in `text`, what it
+        /// does 12.5 with lines of 1.5 in `mute`, `mt-0.5`.
+        public static let rowPadding = SettingsMetrics.rowPadding
+        public static let rowGap = SettingsMetrics.rowSpacing
+        public static let labelSize = SettingsMetrics.labelFont
+        public static let labelLine = SettingsMetrics.labelLeading
+        public static let detailSize = SettingsMetrics.descriptionFont
+        public static let detailLine: CGFloat = 19
+        public static let detailGap = SettingsMetrics.descriptionGap
+        /// Code in a row (a path, a check's name), as the web's code
+        /// colors' rows: 12.5.
+        public static let codeSize: CGFloat = 12.5
+        /// The machine of a row (`MachinesSection`, 1550): `gap-3.5 py-3`,
+        /// the tile `size-9 rounded-[10px]` on `press` with a glyph of 17 in
+        /// `soft`; the model `ml-2` after the name.
+        public static let tile: CGFloat = 36
+        public static let tileRadius: CGFloat = 10
+        public static let tileGlyph: CGFloat = 17
+        public static let tileGap: CGFloat = 14
+        public static let modelGap: CGFloat = 8
+        /// A state's dot (`size-[7px]`, 1566) and its words `gap-2`.
+        public static let dot: CGFloat = 7
+        public static let dotGap: CGFloat = 8
+        /// Ours: the mark of a check or a step, a line glyph of 15 in a slot
+        /// of 16, 10 before its name; the name's column 92 wide.
+        public static let mark: CGFloat = 15
+        public static let markSlot: CGFloat = 16
+        public static let markGap: CGFloat = 10
+        public static let nameWidth: CGFloat = 92
+        /// The line between rows (`Divider`, 1303).
+        public static let line = SettingsMetrics.line
+
+        // MARK: The controls
+
+        /// `Button` (1003): `h-[30px] rounded-[8px] px-3 text-[13px]` on
+        /// white at 8 percent, 12 under the pointer. Ours, as card A906's
+        /// question: the main button in the blue of the switches with its
+        /// words white and medium, a button that destroys in `del` with its
+        /// words in the window's color; a button that is off at 40 percent.
+        public static let buttonHeight = SettingsMetrics.buttonHeight
+        public static let buttonRadius = SettingsMetrics.buttonRadius
+        public static let buttonPadding = SettingsMetrics.buttonPadding
+        public static let buttonSize: CGFloat = 13
+        public static let buttonAlpha: CGFloat = 0.08
+        public static let buttonHoverAlpha: CGFloat = 0.12
+        public static let buttonGap = SettingsMetrics.buttonSpacing
+        public static let offAlpha = SettingsMetrics.offAlpha
+        /// The one blue of the Claude app's settings (44), and the web's
+        /// own white and black (a knob, the main button's words, shadows).
+        public static let blue = SettingsMetrics.blue
+        public static let light = SettingsMetrics.white
+        public static let dark = SettingsMetrics.black
+        /// Ours: under the pointer, the main button is white at this share over its color.
+        public static let mainHoverShare: CGFloat = 0.1
+        /// `TextField` (980): `h-8 w-[264px] rounded-[8px] px-3`, 13 (code
+        /// 12.5) in `text` on `tint`, an inner ring of `line`, and of white
+        /// at 22 percent while it has the keyboard; the placeholder `mute`.
+        public static let fieldHeight: CGFloat = 32
+        public static let fieldWidth: CGFloat = 264
+        public static let fieldRadius: CGFloat = 8
+        public static let fieldPadding: CGFloat = 12
+        public static let fieldSize: CGFloat = 13
+        public static let focusAlpha = SettingsMetrics.focusAlpha
+        /// `Select` (902): `h-8 min-w-[132px] rounded-[8px] pl-3 pr-2 gap-2`,
+        /// 13, on white at 6 percent, the arrows 14 in `mute`.
+        public static let menuHeight = SettingsMetrics.menuHeight
+        public static let menuWidth: CGFloat = 220
+        public static let menuRadius = SettingsMetrics.menuRadius
+        public static let menuLeading = SettingsMetrics.menuLeading
+        public static let menuTrailing = SettingsMetrics.menuTrailing
+        public static let menuGlyph = SettingsMetrics.menuGlyph
+        public static let menuAlpha = SettingsMetrics.menuAlpha
+        /// `Switch` (861): 34 by 20, blue when on, white at 16 percent when
+        /// off, its knob 16 white with a shadow; off and still at 50 percent.
+        public static let switchWidth = SettingsMetrics.switchWidth
+        public static let switchHeight = SettingsMetrics.switchHeight
+        public static let switchKnob = SettingsMetrics.switchKnob
+        public static let switchInset = SettingsMetrics.switchInset
+        public static let switchOffAlpha = SettingsMetrics.switchOffAlpha
+        public static let switchShadowAlpha = SettingsMetrics.switchShadowAlpha
+        public static let switchDisabledAlpha: CGFloat = 0.5
+        /// `Bar` (1011): `h-[5px] rounded-full` on white at 8 percent, the
+        /// blue at least 1.5 percent wide once it moved.
+        public static let barHeight: CGFloat = 5
+        public static let barTrackAlpha: CGFloat = 0.08
+        public static let barLeast: CGFloat = 0.015
+        /// Ours: a list that scrolls inside the page (what stays in the old
+        /// copy) sits on `tint`, `rounded-[10px]`, 12 at its sides.
+        public static let boxRadius: CGFloat = 10
+        public static let boxPadding: CGFloat = 12
+        /// Ours: the "Copy" of a command, in the approval card's box (A912):
+        /// 12 in `soft` on white at 6 percent, `h-[22px] rounded-[6px] px-2`.
+        public static let copyHeight: CGFloat = 22
+        public static let copyRadius: CGFloat = 6
+        public static let copyPadding: CGFloat = 8
+        public static let copySize: CGFloat = 12
+
+        // MARK: The buttons at the foot (ours)
+
+        /// The buttons' row, at the right, `inset` from the edges, 16 under
+        /// the page; a line over it while the page scrolls under it.
+        public static let footTop: CGFloat = 16
+        public static let footBottom = SettingsMetrics.pageInset
+
+        /// The ground of a dialog: the web's `--theme-sheet`.
+        public static var ground: NSColor { palette.dialog }
+        /// "White" at `alpha`: the theme's text.
+        public static func white(_ alpha: CGFloat) -> NSColor { Color.text.withAlphaComponent(alpha) }
+    }
+
     /// Card A922. The command bar (⌘P, ⇧⌘P): the web's `CommandPalette`
     /// and its `Keys`, `Marked` and `FileMark`; the number after a value is
     /// its line in `testing-ui/app/variants/v11-palette.tsx`. Its colors
@@ -1481,6 +1642,8 @@ extension Theme.Palette {
             // Card A914. The web's `mute` (#908F89) and `faint` (#63625E)
             // are Graphite's `soft` at 83 and 52 percent over its `window`.
             listMute: RGB.mix(tokens.soft, tokens.window, 0.83).color(),
-            listFaint: RGB.mix(tokens.soft, tokens.window, 0.52).color())
+            listFaint: RGB.mix(tokens.soft, tokens.window, 0.52).color(),
+            // Card A926. The web's dialog sits on `--theme-sheet` (44).
+            dialog: tokens.sheet.color())
     }
 }
