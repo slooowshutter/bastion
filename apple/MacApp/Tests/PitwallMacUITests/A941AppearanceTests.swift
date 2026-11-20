@@ -288,10 +288,10 @@ private final class A941Window {
 
     // Its rows, in the web's order and words.
     let rows = model.pageRows.filter { $0.page.id == .appearance }.map(\.row)
-    #expect(rows.map(\.id) == ["appearance.tabCounts", "appearance.motion"])
-    #expect(rows.map(\.label) == ["Counts on tabs", "Motion"])
+    #expect(rows.map(\.id) == ["appearance.chatSize", "appearance.tabCounts", "appearance.motion"])
+    #expect(rows.map(\.label) == ["Chat text size", "Counts on tabs", "Motion"])
     #expect(rows.map(\.description) == [
-        "The number of changed files and passed checks, beside the name of their tab.", "Menus and folding groups move for a moment when they open.",
+        nil, "The number of changed files and passed checks, beside the name of their tab.", "Menus and folding groups move for a moment when they open.",
     ])
     // The search finds each by its label, and Motion by the web's keywords.
     for row in rows {

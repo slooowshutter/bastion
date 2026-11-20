@@ -183,19 +183,23 @@ private func referenceRows() -> [ChatRow] {
 
 @MainActor @Test func a939_theStoreHoldsTheWebsRowsWithTheirInitialValuesAndSavesEachChange() throws {
     // The web's rows of `chat` that the Mac has, in its order, with its words, groups and controls.
-    #expect(ChatSetting.all.map(\.id) == ["chat.send", "chat.thinking", "chat.toolsOpen", "chat.times"])
-    #expect(ChatSetting.all.map(\.label) == ["Send with", "What the agent thought", "Open tool groups", "Times and durations"])
-    #expect(ChatSetting.all.map(\.group) == ["New messages", "What a chat shows", "What a chat shows", "What a chat shows"])
-    #expect(ChatSetting.all.map(\.key) == ["settings.chat.send", "settings.chat.thinking", "settings.chat.toolsOpen", "settings.chat.times"])
+    #expect(ChatSetting.all.map(\.id) == ["chat.model", "chat.effort", "chat.send", "chat.thinking", "chat.toolsOpen", "chat.times"])
+    #expect(ChatSetting.all.map(\.label) == ["Model", "Effort", "Send with", "What the agent thought", "Open tool groups", "Times and durations"])
+    #expect(
+        ChatSetting.all.map(\.group) == ["New messages", "New messages", "New messages", "What a chat shows", "What a chat shows", "What a chat shows"])
+    #expect(
+        ChatSetting.all.map(\.key) == [
+            "settings.chat.model", "settings.chat.effort", "settings.chat.send", "settings.chat.thinking", "settings.chat.toolsOpen", "settings.chat.times",
+        ])
     #expect(ChatSetting.send.control == .segmented && ChatSetting.send.choices.map(\.label) == ["Return", "⌘ Return"])
-    #expect(ChatSetting.all.dropFirst().allSatisfy { $0.control == .toggle })
+    #expect(ChatSetting.all.dropFirst(3).allSatisfy { $0.control == .toggle })
     #expect(ChatSetting.toolsOpen.description == "Show each file read, search and command without a click.")
 
     let store = try A939Store()
     defer { store.finish() }
     let settings = store.settings
     // Nothing saved: the web's initial values.
-    #expect(ChatSetting.all.map { settings.value(of: $0) } == ["enter", "true", "false", "true"])
+    #expect(ChatSetting.all.map { settings.value(of: $0) } == ["", "", "enter", "true", "false", "true"])
     #expect(!settings.sendsWithCommand && settings.showsThinking && !settings.opensTools && settings.showsTimes)
 
     let posts = Posts(settings)
@@ -213,7 +217,7 @@ private func referenceRows() -> [ChatRow] {
     store.defaults.set("open", forKey: ChatSetting.toolsOpen.key)
     store.defaults.set(false, forKey: ChatSetting.times.key)
     let again = ChatSettings(defaults: store.defaults)
-    #expect(ChatSetting.all.map { again.value(of: $0) } == ["cmd", "false", "false", "false"])
+    #expect(ChatSetting.all.map { again.value(of: $0) } == ["", "", "cmd", "false", "false", "false"])
     store.defaults.set("both", forKey: ChatSetting.send.key)
     #expect(ChatSettings(defaults: store.defaults).value(of: .send) == "enter")
 }
