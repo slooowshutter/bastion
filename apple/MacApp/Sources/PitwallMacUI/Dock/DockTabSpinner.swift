@@ -36,7 +36,7 @@ final class DockTabSpinner: NSView {
         head.strokeStart = 0
         head.strokeEnd = 0.25
         head.lineCap = .round
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if Motion.moves {
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0
             turn.toValue = -2 * CGFloat.pi

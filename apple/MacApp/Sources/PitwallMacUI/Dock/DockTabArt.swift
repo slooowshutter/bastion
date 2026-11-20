@@ -13,8 +13,12 @@ struct DockTabArt {
         return NSAttributedString(string: panel.title, attributes: [.font: font, .foregroundColor: (lit ? tokens.text : tokens.soft).color()])
     }
 
+    /// Card A941. The tabs whose aside is a count, which "Counts on tabs" (Settings, Appearance) shows or not: the
+    /// changed files and the passed checks. A terminal keeps its machine's name.
+    static let counted: Set<String> = [DockReviewHost.panelID(.changes), DockReviewHost.panelID(.checks)]
+
     private func aside(_ panel: DockPanel) -> NSAttributedString? {
-        guard let aside = panel.aside else { return nil }
+        guard let aside = panel.aside, AppearanceSettings.current.tabCounts || !Self.counted.contains(panel.id) else { return nil }
         // `tabular-nums`: a count that changes keeps its width.
         let font = NSFont.monospacedDigitSystemFont(ofSize: DockMetrics.asideFont, weight: .regular)
         return NSAttributedString(string: aside, attributes: [.font: font, .foregroundColor: tokens.soft.color()])

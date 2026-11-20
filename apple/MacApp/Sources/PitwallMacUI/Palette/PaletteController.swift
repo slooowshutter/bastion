@@ -89,7 +89,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// Opens the bar with `initial` in its field ("" finds a file, ">" lists
     /// the commands), or puts that text in the open one. `animated`: it comes
-    /// in as the web's (not with "Reduce motion", nor for a picture).
+    /// in as the web's (not when nothing moves, `Motion`, nor for a picture).
     public func open(_ initial: String = "", animated: Bool = true) {
         guard let owner, let window = owner.window, !owner.root.hasSheet else { return }
         let root = owner.root
@@ -114,7 +114,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         update(scrollToTop: true)
         root.layoutSubtreeIfNeeded()
         card.moveCursorToEnd()
-        if isNew, animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { card.appear() }
+        if isNew, animated, Motion.moves { card.appear() }
     }
 
     /// Closes the bar: a theme shown live goes back, and the keyboard goes

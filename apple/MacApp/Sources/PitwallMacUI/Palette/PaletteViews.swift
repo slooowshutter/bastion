@@ -741,9 +741,9 @@ final class PaletteToastView: NSView, DockRootOverlay {
         PaletteText.draw(line, x: x, midY: pill.midY, width: pill.maxX - Theme.Bar.toastPaddingX - x)
     }
 
-    /// In from 6 lower and clear, in 0.16 s; at once with "Reduce motion".
+    /// In from 6 lower and clear, in 0.16 s; at once when nothing moves (`Motion`: "Less", or the Mac's "Reduce motion").
     func appear() {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard Motion.moves else { return }
         wantsLayer = true
         let final = frame.origin
         alphaValue = 0
@@ -761,7 +761,7 @@ final class PaletteToastView: NSView, DockRootOverlay {
 
     /// Out in 0.12 s, then gone.
     func disappear() {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard Motion.moves else {
             removeFromSuperview()
             return
         }

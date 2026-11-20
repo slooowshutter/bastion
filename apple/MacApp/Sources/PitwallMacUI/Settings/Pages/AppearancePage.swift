@@ -1,9 +1,174 @@
+import AppKit
+import PitwallKit
 import SwiftUI
 
-// Card A931. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx). Not built
-// yet: the card of this page builds it in this file, with the built `SettingsPage` init (as
-// `ThemePage.swift` and `ShortcutsPage.swift` do), and the sidebar shows it.
+// Card A941. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx, with
+// `SettingRow`; the rows in v11-settings.ts), with the rows the Mac can do: "Counts on tabs", which the dock's tab
+// art reads (`DockTabArt`), and "Motion", which every place that moves reads (`Motion`). The web's other rows are
+// left out: every theme is dark ("Light or dark"), only SF Pro ships ("Interface font"), and the chat's views are
+// another card's ("Chat text size").
 
 extension SettingsPage {
-    static let appearance = SettingsPage(id: .appearance, label: "Appearance", glyph: .palette, category: "Appearance")
+    static let appearance = appearance(settings: nil)
+
+    /// The page on these values; nil: the app's (`AppearanceSettings.current`). A test gives its own.
+    static func appearance(settings: AppearanceSettings?) -> SettingsPage {
+        SettingsPage(
+            id: .appearance, label: "Appearance", glyph: .palette, category: "Appearance",
+            rows: { _ in AppearanceRow.all.map(\.row) },
+            view: { model in AnyView(AppearancePageView(model: model, settings: settings ?? .current)) },
+            results: { model, found in
+                let ids = Set(found.map(\.id))
+                return AnyView(AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) }))
+            })
+    }
+}
+
+/// The values of the Appearance page, in `UserDefaults` under `settings.appearance.<id>`, the web's initial values
+/// while none is saved. Each read goes to the defaults, so what reads a value sees a change at once.
+@MainActor
+final class AppearanceSettings: ObservableObject {
+    /// The values the app reads, in the standard defaults. A test puts its own in front, and these back, with no
+    /// wait in between.
+    static var current = AppearanceSettings(defaults: .standard)
+
+    /// A value of the page, by the web's id after "appearance.".
+    enum Key: String, CaseIterable, Sendable {
+        case tabCounts, motion
+
+        var defaultsKey: String { "settings.appearance.\(rawValue)" }
+    }
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    /// "Counts on tabs": the changed files on the tab of Changes, the passed checks on the tab of Checks. A change
+    /// lays the docks out again, so their tabs take it at once.
+    var tabCounts: Bool {
+        get { defaults.object(forKey: Key.tabCounts.defaultsKey) as? Bool ?? true }
+        set {
+            write(newValue, .tabCounts)
+            for window in NSApp?.windows ?? [] { window.contentView.map(Self.layOutDocks) }
+        }
+    }
+
+    /// "Motion". A saved value the page does not know reads as the web's.
+    var motion: Motion.Choice {
+        get { defaults.string(forKey: Key.motion.defaultsKey).flatMap(Motion.Choice.init(rawValue:)) ?? .system }
+        set { write(newValue.rawValue, .motion) }
+    }
+
+    private func write(_ value: Any, _ key: Key) {
+        objectWillChange.send()
+        defaults.set(value, forKey: key.defaultsKey)
+    }
+
+    /// A dock lays out its groups again, which measure their tabs again (`DockGroupView.update`).
+    private static func layOutDocks(_ view: NSView) {
+        if let dock = view as? DockView {
+            dock.needsLayout = true
+            return
+        }
+        view.subviews.forEach(layOutDocks)
+    }
+}
+
+/// One row of the page: the web's `Setting`, in its words and order.
+struct AppearanceRow: Identifiable, Sendable {
+    enum Control: Sendable {
+        case toggle, motion
+    }
+
+    let key: AppearanceSettings.Key
+    let label: String
+    let description: String
+    /// More words that find it.
+    var keywords = ""
+    let control: Control
+
+    /// The web's id, as `appearance.motion`.
+    var id: String { "appearance.\(key.rawValue)" }
+
+    var row: SettingsPage.Row {
+        SettingsPage.Row(id: id, label: label, description: description, keywords: keywords)
+    }
+
+    /// The choices of "Motion", as the web names them.
+    static let motions = [
+        ThemeChoice(value: Motion.Choice.system.rawValue, label: "System"), ThemeChoice(value: Motion.Choice.less.rawValue, label: "Less"),
+        ThemeChoice(value: Motion.Choice.full.rawValue, label: "Full"),
+    ]
+
+    static let all: [AppearanceRow] = [
+        AppearanceRow(
+            key: .tabCounts, label: "Counts on tabs", description: "The number of changed files and passed checks, beside the name of their tab.",
+            control: .toggle),
+        AppearanceRow(
+            key: .motion, label: "Motion", description: "Menus and folding groups move for a moment when they open.", keywords: "animation reduce",
+            control: .motion),
+    ]
+}
+
+/// The page: its title, then its rows. They have no group, so no heading.
+private struct AppearancePageView: View {
+    @ObservedObject var model: SettingsModel
+    let settings: AppearanceSettings
+
+    var body: some View {
+        SettingsPane(model: model, title: SettingsPage.appearance.label) {
+            AppearanceRowList(model: model, settings: settings, rows: AppearanceRow.all)
+        }
+    }
+}
+
+private struct AppearanceRowList: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var settings: AppearanceSettings
+    let rows: [AppearanceRow]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                AppearanceRowView(model: model, settings: settings, row: row)
+            }
+        }
+    }
+}
+
+/// One row (the web's `SettingRow`): its name and what it does on the left, its control on the right.
+private struct AppearanceRowView: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var settings: AppearanceSettings
+    let row: AppearanceRow
+
+    var body: some View {
+        let tokens = model.tokens
+        HStack(spacing: SettingsMetrics.rowSpacing) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.label)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
+                Text(row.description)
+                    .foregroundStyle(Color(tokens.soft))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .text(tokens, SettingsMetrics.descriptionFont)
+                    .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                    .padding(.top, SettingsMetrics.descriptionGap)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            switch row.control {
+            case .toggle:
+                SettingsSwitch(on: settings.tabCounts, label: row.label) { settings.tabCounts = $0 }
+            case .motion:
+                SegmentedControl(choices: AppearanceRow.motions, value: settings.motion.rawValue, label: row.label, tokens: tokens) { value in
+                    if let choice = Motion.Choice(rawValue: value) { settings.motion = choice }
+                }
+            }
+        }
+        .padding(.vertical, SettingsMetrics.rowPadding)
+    }
 }
