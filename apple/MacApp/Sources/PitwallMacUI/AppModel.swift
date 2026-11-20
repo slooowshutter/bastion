@@ -382,10 +382,18 @@ public final class AppModel {
 
     private func wireNotifier() {
         notifier.onOpen = { [weak self] chatID, workspaceID in
-            self?.showChat(chatID, inWorkspace: workspaceID)
-            NSApp?.activate(ignoringOtherApps: true)
-            self?.host.window?.makeKeyAndOrderFront(nil)
+            guard let self else { return }
+            self.showChat(chatID, inWorkspace: workspaceID)
+            self.bringAppForward(self.host.window)
         }
+    }
+
+    /// Card A963. Brings the app in front with its window, after a click on
+    /// a notification: the app takes the focus and its window comes in
+    /// front. A test gives its own: it must never take the owner's focus.
+    public var bringAppForward: @MainActor (NSWindow?) -> Void = { window in
+        NSApp?.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 
     /// Shows a chat: its workspace is selected, and the chat in it.
@@ -559,6 +567,35 @@ public final class AppModel {
         }
     }
 
+    /// Card A963. Asks the owner about the editors whose text cannot be
+    /// saved here, when the app quits: their workspace moves or moved, so a
+    /// save is refused (card A945c). Two answers: "Keep editing" (that
+    /// editor shows, read-only, with its text to copy) or "Quit without
+    /// saving" (`.discard`). A test sets its own.
+    public var confirmQuitMoved: @MainActor (_ files: [(path: String, workspace: String, reason: String)]) -> QuitChoice = { files in
+        let names = files.map { ($0.path as NSString).lastPathComponent }
+        let alert = NSAlert()
+        alert.messageText = files.count == 1 ? "Quit without saving \(names[0])?" : "Quit without saving \(files.count) files?"
+        alert.informativeText = files.map { AppModel.cannotBeSaved($0.path, reason: $0.reason) }.joined(separator: "\n")
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Quit without saving")
+        return alert.runModal() == .alertSecondButtonReturn ? .discard : .keepEditing
+    }
+
+    /// Card A963. Why the text of an editor cannot be saved at a quit, in the
+    /// move's words: "notes.txt cannot be saved here: the workspace moved to
+    /// Studio. Copy its text first."
+    static func cannotBeSaved(_ path: String, reason: String) -> String {
+        let lower = reason.prefix(1).lowercased() + reason.dropFirst()
+        let move = reason.hasPrefix("Moving") ? "is \(lower)" : lower
+        return "\((path as NSString).lastPathComponent) cannot be saved here: the workspace \(move). Copy its text first."
+    }
+
+    /// Card A963. The editors of a moving or moved workspace that the owner
+    /// chose to quit without, while the saves of the others run: the quit
+    /// that the saves ask for again does not ask about them a second time.
+    private var quitLeaves: Set<String> = []
+
     /// The saves of "Save and quit", until their answers came.
     private var quitSaves: Task<Void, Never>?
 
@@ -577,12 +614,28 @@ public final class AppModel {
         let unsaved = review.unsavedEditors
         guard !unsaved.isEmpty else { return true }
         let workspaces = work.hosts().flatMap { host in host.work.workspaces.map { (host.chip.id, $0) } }
-        let files = unsaved.map { item in
-            let workspace = workspaces.first { $0.0 == item.key.hostID && $0.1.workspaceID == item.key.workspaceID }?.1
-            return (path: item.path, workspace: workspace.map(WorkspaceHeader.title) ?? "another workspace")
+        func title(_ key: ReviewController.Key) -> String {
+            let workspace = workspaces.first { $0.0 == key.hostID && $0.1.workspaceID == key.workspaceID }?.1
+            return workspace.map(WorkspaceHeader.title) ?? "another workspace"
         }
-        switch confirmQuit(files) {
+        func identity(_ item: (key: ReviewController.Key, path: String)) -> String { "\(item.key.hostID)/\(item.key.workspaceID)/\(item.path)" }
+        // Card A963: the text of an editor of a workspace that moves or moved cannot be saved here (A945c). The
+        // owner keeps editing (that editor shows, read-only, to copy its text), or quits without it.
+        let moved = unsaved.compactMap { item in review.movedReason(item.key).map { (item: item, reason: $0) } }
+        let asked = moved.filter { !quitLeaves.contains(identity($0.item)) }
+        if !asked.isEmpty {
+            guard confirmQuitMoved(asked.map { (path: $0.item.path, workspace: title($0.item.key), reason: $0.reason) }) == .discard else {
+                quitLeaves = []
+                work.show(workspaceID: asked[0].item.key.workspaceID, onHost: asked[0].item.key.hostID)
+                return false
+            }
+            quitLeaves.formUnion(asked.map { identity($0.item) })
+        }
+        let rest = unsaved.filter { review.movedReason($0.key) == nil }
+        guard !rest.isEmpty else { return true }
+        switch confirmQuit(rest.map { (path: $0.path, workspace: title($0.key)) }) {
         case .keepEditing:
+            quitLeaves = []
             return false
         case .discard:
             return true
@@ -592,12 +645,16 @@ public final class AppModel {
             quitSaves = Task {
                 let failed = await review.saveUnsavedEditors()
                 quitSaves = nil
-                guard let failed else {
+                // An editor of a workspace that moves or moved is no failure: the owner chose to quit without it.
+                let left = failed.flatMap { review.movedReason($0.key) == nil ? $0 : nil }
+                    ?? review.unsavedEditors.first { review.movedReason($0.key) == nil }
+                guard let left else {
                     quitAgain()
                     return
                 }
-                notice("Pitwall did not quit: \((failed.path as NSString).lastPathComponent) was not saved")
-                work.show(workspaceID: failed.key.workspaceID, onHost: failed.key.hostID)
+                quitLeaves = []
+                notice("Pitwall did not quit: \((left.path as NSString).lastPathComponent) was not saved")
+                work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
             }
             return false
         }

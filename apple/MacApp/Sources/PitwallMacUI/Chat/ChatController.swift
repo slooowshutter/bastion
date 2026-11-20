@@ -511,13 +511,9 @@ public final class ChatController {
 
     func movedReason(ofWorkspace workspaceID: String, onHost hostID: String) -> String? {
         let work = hosts().first { $0.chip.id == hostID }?.work
-        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == workspaceID }), WorkspaceMoveRows.isReadOnly(workspace)
-        else { return nil }
-        if workspace.state == .moving, workspace.step == .moveIn {
-            return nameOfHostID(workspace.cameFromHostID).map { "Moving here from \($0)" } ?? "Moving here"
-        }
-        let name = nameOfHostID(workspace.movedToHostID) ?? "another host"
-        return workspace.state == .moving ? "Moving to \(name)" : "Moved to \(name)"
+        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
+        // Card A963: the header's words, from one source.
+        return WorkspaceHeader.movedReason(workspace, nameOfHostID: nameOfHostID)
     }
 
     /// The nested runs of a chat that its state does not hold: for each
