@@ -89,6 +89,10 @@ public final class GetStartedController {
     public private(set) var decided = false
     /// A first start with no workspace opens the tab (`AppConfig.opensGetStarted`).
     public var opensAtFirstStart = true
+    /// Card A962. Plays the one-minute tour: "Start the tour" is on while it is set.
+    public var onStartTour: (@MainActor () -> Void)? {
+        didSet { view.tourIsBuilt = onStartTour != nil }
+    }
     /// The answers of `check_agent`, by Mac and tool.
     private var statuses: [String: [GetStartedToolID: PWAgentStatus]] = [:]
     /// The account that each check asked about, by Mac and tool: "Log in" logs in that one (card A940b).
@@ -335,6 +339,11 @@ public final class GetStartedController {
         case .skipTour:
             defaults?.set(true, forKey: Self.doneKey)
             dock?.closeGetStarted()
+        case .startTour:
+            // Card A962. The setup is seen through; its tab closes into the tour's chat.
+            defaults?.set(true, forKey: Self.doneKey)
+            dock?.closeGetStarted()
+            onStartTour?()
         }
         refresh()
     }

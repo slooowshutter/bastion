@@ -52,6 +52,10 @@ import PitwallMacUI
 //                                              overview (the default), needs-you, agents, machines, tools, habits, usage or
 //                                              memory, at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
+//   PitwallApp --fixture --tour [step]         the one-minute tour on the sample (card A962), from that step: 1 to 6, or
+//                                              handoff (the default: the tab "Get started" closes into the chat, then step 1).
+//                                              With --screenshot: drawn into the PNG at the step's picture moment, and ends.
+//                                              Help → Play the Tour plays it in the app, on the sample, in place of the window
 
 let arguments = CommandLine.arguments
 
@@ -66,6 +70,18 @@ func value(after flag: String) -> String? {
 /// The word after `flag` when it is not another flag: the state of a picture (card A926).
 func choice(after flag: String) -> String? {
     value(after: flag).flatMap { $0.hasPrefix("--") ? nil : $0 }
+}
+
+/// Card A962. A menu item of the fixture that runs a closure.
+@MainActor
+final class MenuAction: NSObject {
+    let run: @MainActor () -> Void
+
+    init(_ run: @escaping @MainActor () -> Void) {
+        self.run = run
+    }
+
+    @objc func fire(_ sender: Any?) { run() }
 }
 
 func fail(_ message: String) -> Never {
@@ -115,6 +131,30 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     @objc func showAgents(_ sender: Any?) { model.openAgentsSheet() }
     // Card A940. The onboarding's tab comes back.
     @objc func showGetStarted(_ sender: Any?) { model.showGetStarted() }
+    // Card A962. Help → Play the Tour, and the Dev menu's item.
+    @objc func playTour(_ sender: Any?) { startTour(handOff: false) }
+
+    /// The tour on the sample, in place of the window; from "Get started", its tab closes into the chat first.
+    /// "Start your first agent" puts the keyboard in the composer of the person's project, or opens the setup's
+    /// first project step when there is none yet.
+    func startTour(handOff: Bool) {
+        let project = model.work.selected?.project?.name
+        do {
+            try TourPresenter.play(
+                over: model.host.window, style: styleModel, destination: project.map { TourText.destination(project: $0, mac: nil) },
+                handOff: handOff
+            ) { [model] in
+                if model.work.selected != nil {
+                    model.chat.focusComposer()
+                } else {
+                    model.showGetStarted()
+                    model.getStarted.send(.open(.project))
+                }
+            }
+        } catch {
+            NSLog("Pitwall: the tour did not start: %@", "\(error)")
+        }
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
@@ -243,12 +283,16 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             ])
         main.addItem(window)
         NSApplication.shared.windowsMenu = window.submenu
-        // Card A940. Help → Get Started: the tab "Get started" in front again.
-        let help = menu("Help", [item("Get Started", #selector(showGetStarted(_:)), "")])
+        // Card A940. Help → Get Started: the tab "Get started" in front again. Card A962: and the tour.
+        let help = menu("Help", [item("Get Started", #selector(showGetStarted(_:)), ""), item(TourText.menuItem, #selector(playTour(_:)), "")])
         main.addItem(help)
         NSApplication.shared.helpMenu = help.submenu
         #if DEBUG
-            main.addItem(DevMenu.make(style: styleModel))
+            let dev = DevMenu.make(style: styleModel)
+            // Card A962. The tour, again, from the Dev menu.
+            dev.submenu?.addItem(.separator())
+            dev.submenu?.addItem(item(TourText.menuItem, #selector(playTour(_:)), ""))
+            main.addItem(dev)
         #endif
         return main
     }
@@ -323,6 +367,8 @@ guard arguments.contains("--fixture") else {
             pictures = source
         }
         let commands = Commands(model: model)
+        // Card A962. "Start the tour" of the tab "Get started".
+        model.getStarted.onStartTour = { [weak commands] in commands?.startTour(handOff: true) }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         app.delegate = commands
@@ -399,7 +445,9 @@ MainActor.assumeIsolated {
         }
 
         let controller: NSWindowController
-        let kept: AnyObject
+        let kept: [AnyObject]
+        // Card A962. The Dev menu's "Play the Tour" of the fixture's window.
+        var playTourItem: MenuAction?
         if arguments.contains("--settings") {
             // The Settings window alone, card A906.
             if let path = value(after: "--screenshot") {
@@ -407,7 +455,7 @@ MainActor.assumeIsolated {
                 exit(0)
             }
             controller = SettingsWindowController.shared(style: style)
-            kept = controller
+            kept = [controller]
         } else {
             // The window of Graphite Dock (v11), card A905; the only one since card A920.
             let dock = try Fixture.dockWindow(style: style)
@@ -442,14 +490,46 @@ MainActor.assumeIsolated {
                 dock.window?.setContentSize(size)
                 dock.showDashboardSample(choice(after: "--dashboard"))
             }
-            if let path = value(after: "--screenshot") {
-                guard let content = dock.window?.contentView else { fail("the dock window has no content") }
-                try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
-                exit(0)
+            // Card A962. The tour on the sample: from `--tour`, from "Start the tour" of the sample's tab "Get started",
+            // and from the Dev menu. Its layouts are never saved.
+            let tourWord = choice(after: "--tour")
+            let tour = TourController(window: dock, style: style)
+            tour.destination = TourText.destination(project: "fitfight", mac: "Home Mac")
+            dock.playTourFromGetStartedSample { tour.start(at: .chat, handOff: true) }
+            let playTour = MenuAction { tour.start(at: .chat, handOff: false) }
+            if arguments.contains("--tour") {
+                let step = tourWord.flatMap(Int.init).flatMap(TourStepID.init(number:))
+                if let path = value(after: "--screenshot") {
+                    // The picture is taken at the step's moment, with the window never on the screen.
+                    tour.mark = tourWord == "handoff" ? "handoff" : "shot"
+                    tour.onHold = { settle in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+                            MainActor.assumeIsolated {
+                                guard let content = dock.window?.contentView else { fail("the dock window has no content") }
+                                do {
+                                    try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
+                                } catch {
+                                    fail("the picture was not written: \(error)")
+                                }
+                                exit(0)
+                            }
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { fail("the tour did not reach its picture in 90 seconds") }
+                    dock.window?.setContentSize(size)
+                }
+                tour.start(at: step ?? .chat, handOff: step == nil || step == .chat)
+            } else {
+                if let path = value(after: "--screenshot") {
+                    guard let content = dock.window?.contentView else { fail("the dock window has no content") }
+                    try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
+                    exit(0)
+                }
+                dock.keepLayout(in: DockStore(directory: URL.applicationSupportDirectory.appending(path: "Pitwall/dock", directoryHint: .isDirectory)))
             }
-            dock.keepLayout(in: DockStore(directory: URL.applicationSupportDirectory.appending(path: "Pitwall/dock", directoryHint: .isDirectory)))
             controller = dock
-            kept = dock
+            kept = [dock, tour, playTour]
+            playTourItem = playTour
         }
 
         let app = NSApplication.shared
@@ -473,10 +553,20 @@ MainActor.assumeIsolated {
         windowItem.submenu = NSMenu(title: "Window")
         menu.addItem(windowItem)
         #if DEBUG
-            menu.addItem(DevMenu.make(style: style))
+            let dev = DevMenu.make(style: style)
+            if let playTour = playTourItem {
+                // Card A962. The tour, again, from the Dev menu.
+                let item = NSMenuItem(title: TourText.menuItem, action: #selector(MenuAction.fire(_:)), keyEquivalent: "")
+                item.target = playTour
+                dev.submenu?.addItem(.separator())
+                dev.submenu?.addItem(item)
+            }
+            menu.addItem(dev)
         #endif
         app.mainMenu = menu
-        if arguments.contains("--background") {
+        if arguments.contains("--tour"), value(after: "--screenshot") != nil {
+            // A picture of the tour: the window stays off the screen, and the run loop plays the steps.
+        } else if arguments.contains("--background") {
             // For a look by a script: the window opens behind the other
             // apps and does not take the keyboard from the person.
             // Ordered once the app runs: a window ordered back before that

@@ -23,6 +23,8 @@ public enum GetStartedAction: Equatable, Sendable {
     case clone
     /// "Skip the tour": the tab closes.
     case skipTour
+    /// Card A962. "Start the tour": the one-minute tour plays.
+    case startTour
 }
 
 /// The identifiers of the tab's parts, for VoiceOver and the tests.
@@ -52,6 +54,11 @@ public enum GetStartedID {
 public final class GetStartedView: NSView {
     public var onAction: (@MainActor (GetStartedAction) -> Void)?
     public private(set) var model = GetStartedModel()
+    /// Card A962. The tour can play here: "Start the tour" is on. Off, it
+    /// says the tour comes later (card A940's tab, with no one to play it).
+    public var tourIsBuilt = false {
+        didSet { if tourIsBuilt != oldValue { show(model) } }
+    }
     private let column = FlippedView()
     private let scroll = NSScrollView()
     private let page = FlippedView()
@@ -212,9 +219,11 @@ public final class GetStartedView: NSView {
             line.toolTip = GetStartedText.tourLater
             return GSStack(spacing: 0, [line]).padded(NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 14))
         }
-        let start = button(GetStartedText.tourStart, .primary, id: GetStartedID.tourStart, .next)
-        start.isOff = true
-        start.toolTip = GetStartedText.tourLater
+        let start = button(GetStartedText.tourStart, .primary, id: GetStartedID.tourStart, tourIsBuilt ? .startTour : .next)
+        if !tourIsBuilt {
+            start.isOff = true
+            start.toolTip = GetStartedText.tourLater
+        }
         let skip = button(GetStartedText.tourSkip, .quiet, id: GetStartedID.tourSkip, .skipTour)
         let buttons = GSRowOfButtons(buttons: [start, skip])
         let block = GSFinishedBlock(line: line, actions: buttons)

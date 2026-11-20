@@ -22,6 +22,11 @@ extension DockWindowController {
         root.show(title: "Pitwall", branch: "", isBranch: false)
         root.setHeaderRight(nil, width: 0)
     }
+
+    /// Card A962. "Start the tour" of the sample tab plays the tour on this window, from the tab's hand-off.
+    public func playTourFromGetStartedSample(_ play: @escaping @MainActor () -> Void) {
+        GetStartedSampleHolder.kept?.onStartTour = play
+    }
 }
 
 /// The sample's view and its model, kept for the life of the fixture.
@@ -30,6 +35,10 @@ final class GetStartedSampleHolder: NSObject {
     static var kept: GetStartedSampleHolder?
     let view = GetStartedView()
     private var model: GetStartedModel
+    /// Card A962. "Start the tour" of the sample: the tour plays on the fixture's window.
+    var onStartTour: (@MainActor () -> Void)? {
+        didSet { view.tourIsBuilt = onStartTour != nil }
+    }
 
     init(model: GetStartedModel) {
         self.model = model
@@ -55,6 +64,9 @@ final class GetStartedSampleHolder: NSObject {
         case .copy(let text):
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
+        case .startTour:
+            onStartTour?()
+            return
         case .addMachine, .logIn, .checkAgain, .openFolder, .clone, .skipTour: return
         }
         view.show(model)
