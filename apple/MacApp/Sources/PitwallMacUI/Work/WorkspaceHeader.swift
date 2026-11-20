@@ -117,17 +117,18 @@ public enum WorkspaceBarID {
     public static let discard = "bar.discard"
 }
 
-/// A bar of `WorkspaceBarView.height` points: a dot in the color of the
-/// status (`RailBuilder.colorHex`), the text, and the two buttons when
-/// `canRetry` is true.
+/// A bar of `WorkspaceBarView.height` points. Card A926b, the dock's look:
+/// the quiet card of the tab Workspaces (A914, which the dock draws under
+/// it) holds the mark of the state in the slot of the rows' marks (the
+/// web's turning arc while it sets up or archives, the red dot once it
+/// failed), the text where the rows' names start, and "Try again" and
+/// "Discard" at the right, the rows' own quiet buttons, when `canRetry` is
+/// true. Alone (a picture, a test) it sits on `surface`.
 @MainActor
 public final class WorkspaceBarView: NSView {
     public static let height: CGFloat = 36
 
-    private let dotView = NSView()
-    private let textField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.body)
-    private var retryButton: NSButton?
-    private var discardButton: NSButton?
+    private let parts = WorkBarParts()
 
     public var model: WorkspaceBarModel {
         didSet { rebuild() }
@@ -152,108 +153,226 @@ public final class WorkspaceBarView: NSView {
 
     override public func layout() {
         super.layout()
-        let padding = Theme.Metric.headerPadding
-        let dot = Theme.Metric.railDot
-        let gap: CGFloat = 8
-
-        var right = bounds.width - padding
-        if let discardButton {
-            let size = buttonSize(discardButton)
-            discardButton.frame = NSRect(
-                x: right - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-            right -= size.width + 6
-        }
-        if let retryButton {
-            let size = buttonSize(retryButton)
-            retryButton.frame = NSRect(
-                x: right - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-            right -= size.width + 6
-        }
-
-        let textLeft = padding + dot + gap
-        let textRight = max(textLeft, right - gap)
-        let textSize = fittedSize(textField)
-        textField.frame = NSRect(
-            x: textLeft, y: (bounds.height - textSize.height) / 2, width: textRight - textLeft, height: textSize.height)
-        dotView.frame = NSRect(x: padding, y: (bounds.height - dot) / 2, width: dot, height: dot)
+        parts.layout(in: self)
     }
 
     private func rebuild() {
-        for view in subviews {
-            view.removeFromSuperview()
-        }
-        retryButton = nil
-        discardButton = nil
-
-        dotView.wantsLayer = true
-        dotView.layer?.backgroundColor = (NSColor(hexString: RailBuilder.colorHex(model.status)) ?? Theme.Color.mute).cgColor
-        dotView.layer?.cornerRadius = Theme.Metric.railDot / 2
-        addSubview(dotView)
-
-        textField.stringValue = model.text
-        textField.identifier = NSUserInterfaceItemIdentifier(WorkspaceBarID.text)
-        addSubview(textField)
-
+        var buttons: [(title: String, id: String, action: @MainActor () -> Void)] = []
         if model.canRetry {
-            let retry = BarButton(title: "Try again", identifier: WorkspaceBarID.retry)
-            retry.onClick = { [weak self] in
+            buttons.append(("Try again", WorkspaceBarID.retry, { [weak self] in
                 guard let self else { return }
                 self.onAction?(.retry(workspaceID: self.model.workspaceID))
+            }))
+            if model.canDiscard {
+                buttons.append(("Discard", WorkspaceBarID.discard, { [weak self] in
+                    guard let self else { return }
+                    self.onAction?(.discard(workspaceID: self.model.workspaceID))
+                }))
             }
-            addSubview(retry)
-            retryButton = retry
-
-            guard model.canDiscard else {
-                needsLayout = true
-                return
-            }
-            let discard = BarButton(title: "Discard", identifier: WorkspaceBarID.discard)
-            discard.onClick = { [weak self] in
-                guard let self else { return }
-                self.onAction?(.discard(workspaceID: self.model.workspaceID))
-            }
-            addSubview(discard)
-            discardButton = discard
         }
-
-        needsLayout = true
-    }
-
-    private func buttonSize(_ button: NSButton) -> NSSize {
-        let width = shellTextSize(button.title, font: Theme.Font.ui(Theme.Metric.headerMetaSize)).width
-        return NSSize(width: width + 16, height: 22)
+        parts.show(
+            in: self, mark: model.status == .failed ? .error : .working, text: model.text, textID: WorkspaceBarID.text, needsOwner: model.status == .failed,
+            fraction: nil, barID: nil, buttons: buttons)
     }
 }
 
-/// A plain button of the bar. A click reports through `onClick` and changes
-/// nothing.
+/// Card A926b. The parts of a bar of the tab Workspaces, in the dock's
+/// look: what `WorkspaceBarView` and `MoveBarView` show, made and placed in
+/// one way. Every number is the list's (`Theme.List`, A914), or the web's
+/// bar of a dialog (`Theme.Dialog`, A926).
 @MainActor
-private final class BarButton: NSButton {
-    var onClick: (() -> Void)?
+private final class WorkBarParts {
+    /// The card that the dock draws under a bar (`DockWorkView`) is 2
+    /// points in from its top and bottom: the buttons have the same room
+    /// above, under and at their right.
+    private static let cardInset: CGFloat = 2
+    private static var buttonMargin: CGFloat { (WorkspaceBarView.height - 2 * cardInset - Theme.List.buttonHeight) / 2 }
+    /// The text: the size of the list's headings.
+    private static var textSize: CGFloat { Theme.List.headingSize }
+    /// The bar of the bytes of a move is at most a third of the room after
+    /// the text, and at most 160 wide, as part 8 drew it.
+    private static let barShare: CGFloat = 1.0 / 3
+    private static let barMost: CGFloat = 160
 
-    init(title: String, identifier: String) {
-        super.init(frame: .zero)
-        self.identifier = NSUserInterfaceItemIdentifier(identifier)
-        isBordered = false
+    private var mark: WorkBarMark?
+    private let textField = shellLabel("", font: Theme.Font.ui(Theme.List.headingSize), color: Theme.Color.soft)
+    private var bar: DialogBar?
+    private var buttons: [WorkBarButton] = []
+
+    /// Makes the parts again in `view`: the mark, the text (in `text` when
+    /// it needs the owner, else `soft`), the bar of the bytes at `fraction`
+    /// when there is one, and the buttons in their order.
+    func show(
+        in view: NSView, mark state: AgentDot, text: String, textID: String, needsOwner: Bool, fraction: Double?, barID: String?,
+        buttons list: [(title: String, id: String, action: @MainActor () -> Void)]
+    ) {
+        for subview in view.subviews { subview.removeFromSuperview() }
+        let mark = WorkBarMark(state)
+        view.addSubview(mark)
+        self.mark = mark
+
+        textField.font = Theme.Font.ui(Self.textSize)
+        textField.textColor = needsOwner ? Theme.Color.text : Theme.Color.soft
+        textField.stringValue = text
+        // A long text is cut with "…": its whole is the tooltip.
+        textField.toolTip = text
+        textField.identifier = NSUserInterfaceItemIdentifier(textID)
+        view.addSubview(textField)
+
+        bar = nil
+        if let fraction {
+            let bar = DialogBar()
+            bar.identifier = barID.map { NSUserInterfaceItemIdentifier($0) }
+            bar.fraction = fraction
+            bar.setAccessibilityLabel(text)
+            view.addSubview(bar)
+            self.bar = bar
+        }
+
+        buttons = list.map { item in
+            let button = WorkBarButton(title: item.title, identifier: item.id)
+            button.onPress = item.action
+            view.addSubview(button)
+            return button
+        }
+        view.needsLayout = true
+    }
+
+    /// Places the parts in `view`: the mark in the slot of the rows' marks,
+    /// the text where the rows' names start, the buttons at the right, the
+    /// bar of the bytes between the text and them. In a narrow tab, when the
+    /// buttons leave the text too little room and the mark's room would make
+    /// it whole (a short "Moving" beside "Go on" and "Cancel the move"), the
+    /// text takes the mark's place.
+    func layout(in view: NSView) {
+        let bounds = view.bounds
+        let middle = bounds.height / 2
+        let markX = Theme.List.inset + Theme.List.rowPaddingX
+        var textX = markX + Theme.List.markSlot + Theme.List.rowInnerGap
+        var right = bounds.width - (buttons.isEmpty ? Theme.List.inset + Theme.List.rowPaddingX : Theme.List.inset + Self.buttonMargin)
+        for button in buttons.reversed() {
+            let width = button.measuredWidth()
+            button.frame = NSRect(
+                x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
+            right = button.frame.minX - Theme.List.buttonGap
+        }
+        if !buttons.isEmpty { right += Theme.List.buttonGap - Theme.List.rowInnerGap }
+        let text = fittedSize(textField)
+        let markRoom = textX - markX
+        let givesWay = bar == nil && text.width > right - textX && text.width <= right - markX
+        if let mark {
+            mark.isHidden = givesWay
+            mark.frame = NSRect(x: markX + (Theme.List.markSlot - mark.side) / 2, y: (middle - mark.side / 2).rounded(), width: mark.side, height: mark.side)
+        }
+        if givesWay { textX -= markRoom }
+        var textRight = max(textX, right)
+        if let bar {
+            // The text keeps what it needs; the bar has the rest, a third at most.
+            let room = max(0, right - textX)
+            let width = min(Self.barMost, room * Self.barShare, max(0, room - text.width - Theme.List.rowInnerGap))
+            bar.frame = NSRect(x: right - width, y: (middle - Theme.Dialog.barHeight / 2).rounded(), width: width, height: Theme.Dialog.barHeight)
+            textRight = max(textX, bar.frame.minX - Theme.List.rowInnerGap)
+        }
+        textField.frame = NSRect(x: textX, y: (middle - text.height / 2).rounded(), width: textRight - textX, height: text.height)
+    }
+}
+
+/// The mark of a bar, as the marks of the list's rows (`StateMark`, A914):
+/// the web's turning arc (`Working`), or the red dot of a failure. Its
+/// tooltip and its words for VoiceOver say which.
+@MainActor
+private final class WorkBarMark: NSView {
+    let side: CGFloat
+    private let state: AgentDot
+
+    init(_ state: AgentDot) {
+        self.state = state
+        side = state == .working ? Theme.List.arc : Theme.List.dot
+        super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
         wantsLayer = true
-        focusRingType = .none
-        attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: Theme.Font.ui(Theme.Metric.headerMetaSize),
-            .foregroundColor: Theme.Color.soft,
-        ])
-        layer?.backgroundColor = Theme.Color.raised.cgColor
-        layer?.cornerRadius = 6
-        target = self
-        action = #selector(fire)
+        toolTip = state.label
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel(state.label)
+        if state == .working { addArc() }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("BarButton is made in code")
+        fatalError("WorkBarMark is made in code")
     }
 
-    @objc private func fire() {
-        onClick?()
+    override var isFlipped: Bool { true }
+
+    /// A ring at 28 percent with a quarter in `soft` that turns, still when
+    /// the person asked for less motion.
+    private func addArc() {
+        let line = Theme.List.arcLine
+        let path = CGPath(ellipseIn: bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
+        let track = CAShapeLayer()
+        let head = CAShapeLayer()
+        for (shape, color) in [(track, Theme.Color.soft.withAlphaComponent(Theme.List.arcTrackAlpha)), (head, Theme.Color.soft)] {
+            shape.frame = bounds
+            shape.path = path
+            shape.fillColor = nil
+            shape.lineWidth = line
+            shape.strokeColor = color.cgColor
+            layer?.addSublayer(shape)
+        }
+        head.strokeEnd = 0.25
+        head.lineCap = .round
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = 0
+        turn.toValue = -2 * CGFloat.pi
+        turn.duration = Theme.List.arcTurn
+        turn.repeatCount = .infinity
+        head.add(turn, forKey: "turn")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard state != .working else { return }
+        Theme.Color.del.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+}
+
+/// A button of a bar, as the quiet buttons of a failed row of the list
+/// (A914): 12 in `soft` on `tint`, `text` on `press` under the pointer. A
+/// click reports through `onPress` and changes nothing.
+@MainActor
+private final class WorkBarButton: HoverControl {
+    init(title: String, identifier: String) {
+        super.init()
+        self.identifier = NSUserInterfaceItemIdentifier(identifier)
+        self.title = title
+        refresh()
+    }
+
+    func measuredWidth() -> CGFloat {
+        shellTextSize(title, font: Theme.Font.ui(Theme.List.buttonSize)).width + 2 * Theme.List.buttonPaddingX
+    }
+
+    private func refresh() {
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [.font: Theme.Font.ui(Theme.List.buttonSize), .foregroundColor: isHovered ? Theme.Color.text : Theme.Color.soft])
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        refresh()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        refresh()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (isHovered ? Theme.Color.hover : Theme.Color.hoverWash).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: Theme.List.buttonRadius, yRadius: Theme.List.buttonRadius).fill()
+        super.draw(dirtyRect)
     }
 }
 
@@ -507,10 +626,12 @@ public enum MoveBarID {
 }
 
 /// The bar of a workspace in `MOVING`, in the place and the look of
-/// `WorkspaceBarView` (`WorkspaceBarView.height`): a dot, the text, the
-/// bar of the bytes when `fraction` is there, and the buttons of `buttons`
-/// in their order, each an `NSControl` with its `MoveBarID`. A click sends
-/// its button through `onAction` and changes nothing.
+/// `WorkspaceBarView` (`WorkspaceBarView.height`; card A926b, the dock's
+/// look): the mark (the turning arc while it moves, the red dot when the
+/// move stopped), the text, the web's bar of the bytes when `fraction` is
+/// there, and the buttons of `buttons` in their order, each an `NSControl`
+/// with its `MoveBarID`. A click sends its button through `onAction` and
+/// changes nothing.
 @MainActor
 public final class MoveBarView: NSView {
     public var model: MoveBarModel {
@@ -518,14 +639,7 @@ public final class MoveBarView: NSView {
     }
     public var onAction: ((MoveBarButton) -> Void)?
 
-    private let dotView = NSView()
-    private let textField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.body)
-    private let track = NSView()
-    private let fill = NSView()
-    private var buttons: [NSButton] = []
-
-    private static let barWidth: CGFloat = 160
-    private static let barHeight: CGFloat = 6
+    private let parts = WorkBarParts()
 
     public init(model: MoveBarModel) {
         self.model = model
@@ -544,66 +658,13 @@ public final class MoveBarView: NSView {
 
     override public func layout() {
         super.layout()
-        let padding = Theme.Metric.headerPadding
-        let dot = Theme.Metric.railDot
-        let gap: CGFloat = 8
-
-        var right = bounds.width - padding
-        for button in buttons.reversed() {
-            let width = shellTextSize(button.title, font: Theme.Font.ui(Theme.Metric.headerMetaSize)).width + 16
-            button.frame = NSRect(x: right - width, y: (bounds.height - 22) / 2, width: width, height: 22)
-            right -= width + 6
-        }
-
-        dotView.frame = NSRect(x: padding, y: (bounds.height - dot) / 2, width: dot, height: dot)
-        let textLeft = padding + dot + gap
-        var textRight = max(textLeft, right - gap)
-        if model.fraction != nil {
-            // The bar of the bytes sits after the text, and gives way when it is narrow.
-            let barWidth = min(Self.barWidth, max(0, (textRight - textLeft) / 3))
-            textRight -= barWidth + gap
-            track.frame = NSRect(
-                x: textRight + gap, y: (bounds.height - Self.barHeight) / 2, width: barWidth, height: Self.barHeight)
-            fill.frame = NSRect(x: 0, y: 0, width: barWidth * CGFloat(model.fraction ?? 0), height: Self.barHeight)
-        }
-        let textSize = fittedSize(textField)
-        textField.frame = NSRect(
-            x: textLeft, y: (bounds.height - textSize.height) / 2, width: max(0, textRight - textLeft), height: textSize.height)
+        parts.layout(in: self)
     }
 
     private func rebuild() {
-        for view in subviews { view.removeFromSuperview() }
-        buttons = []
-
-        // The status colors of the rail: setting up while it runs, failed when it stopped.
+        // A target that stopped needs the owner: the red dot and the text in `text`.
         let stopped = model.buttons.contains(.tryAgain)
-        dotView.wantsLayer = true
-        dotView.layer?.backgroundColor =
-            (NSColor(hexString: RailBuilder.colorHex(stopped ? .failed : .settingUp)) ?? Theme.Color.mute).cgColor
-        dotView.layer?.cornerRadius = Theme.Metric.railDot / 2
-        addSubview(dotView)
-
-        textField.stringValue = model.text
-        textField.identifier = NSUserInterfaceItemIdentifier(MoveBarID.text)
-        addSubview(textField)
-
-        if model.fraction != nil {
-            track.wantsLayer = true
-            track.layer?.backgroundColor = Theme.Color.lineStrong.cgColor
-            track.layer?.cornerRadius = Self.barHeight / 2
-            track.identifier = NSUserInterfaceItemIdentifier(MoveBarID.bar)
-            track.setAccessibilityElement(true)
-            track.setAccessibilityRole(.progressIndicator)
-            track.setAccessibilityLabel(model.text)
-            track.setAccessibilityValue("\(Int(((model.fraction ?? 0) * 100).rounded())) percent")
-            fill.wantsLayer = true
-            fill.layer?.backgroundColor = Theme.Color.blue.cgColor
-            fill.layer?.cornerRadius = Self.barHeight / 2
-            track.addSubview(fill)
-            addSubview(track)
-        }
-
-        for kind in model.buttons {
+        let buttons = model.buttons.map { kind -> (title: String, id: String, action: @MainActor () -> Void) in
             let (title, id): (String, String) =
                 switch kind {
                 case .goOn: ("Go on", MoveBarID.goOn)
@@ -611,11 +672,10 @@ public final class MoveBarView: NSView {
                 case .tryAgain: ("Try again", MoveBarID.tryAgain)
                 case .removeHalfMade: ("Remove the half-made copy…", MoveBarID.removeHalfMade)
                 }
-            let button = BarButton(title: title, identifier: id)
-            button.onClick = { [weak self] in self?.onAction?(kind) }
-            addSubview(button)
-            buttons.append(button)
+            return (title, id, { [weak self] in self?.onAction?(kind) })
         }
-        needsLayout = true
+        parts.show(
+            in: self, mark: stopped ? .error : .working, text: model.text, textID: MoveBarID.text, needsOwner: stopped, fraction: model.fraction,
+            barID: MoveBarID.bar, buttons: buttons)
     }
 }
