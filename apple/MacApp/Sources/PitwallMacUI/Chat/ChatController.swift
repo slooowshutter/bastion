@@ -1319,18 +1319,43 @@ public final class ChatController {
     /// Sends a command of a chat. An error of the host shows above the
     /// composer of `chat` when it has a pane, else of the chat in front,
     /// with its text.
-    func command(_ what: String, onHost hostID: String, in chat: ShownChat? = nil, _ run: @escaping @Sendable (Connection) async throws -> Void) {
+    ///
+    /// Card A929: the commands of a host leave in the order of the calls,
+    /// so a "deny" given after an "allow" never reaches the host first
+    /// (CONTRACTS.md 8.1: the host runs them in their order of arrival).
+    /// Each one waits for the one before it to be sent, not answered.
+    /// `run` runs on the connection: its first call on it puts the frame in
+    /// the connection's queue before the connection does anything else.
+    func command(_ what: String, onHost hostID: String, in chat: ShownChat? = nil, _ run: @escaping @Sendable (isolated Connection) async throws -> Void) {
         guard let connection = connection(hostID) else {
             fail(what, "no connection to this host", in: chat)
             return
         }
+        let before = sending[hostID]
+        let (sent, signal) = AsyncStream<Never>.makeStream()
+        sending[hostID] = sent
         Task {
+            if let before { for await _ in before {} }
             do {
-                try await run(connection)
+                try await Self.send(on: connection, run, sent: signal)
             } catch {
                 self.fail(what, error, in: chat)
             }
         }
+    }
+
+    /// Card A929. For each host, the command given last: its stream ends
+    /// once it is sent.
+    private var sending: [String: AsyncStream<Never>] = [:]
+
+    /// Tells the next command that this one is sent, then sends it. Both on
+    /// the connection, with no wait between: the next one cannot reach the
+    /// connection before `run` has put its frame in the queue.
+    private static func send(
+        on connection: isolated Connection, _ run: @Sendable (isolated Connection) async throws -> Void, sent: AsyncStream<Never>.Continuation
+    ) async throws {
+        sent.finish()
+        try await run(connection)
     }
 
     /// A notice of the app that is not about one chat (a host that does
