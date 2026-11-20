@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import OSLog
 import PitwallKit
 import Testing
 import os
@@ -219,4 +220,171 @@ private func a926Until(_ what: String, _ done: @MainActor () async -> Bool) asyn
         throw error
     }
     await app.stop()
+}
+
+// MARK: - Card A935: what the test above does not reach
+
+// The check of A926 (item 2 of card A935): the test above would miss the
+// token in a line of the controller's own `os.Logger`, on a pasteboard, and
+// on the two paths where the install fails with a credential in hand: a
+// credential for another address, and a token store that fails. Each test
+// below runs the controller of "Add a machine" with its sheet and a tool
+// that gives the lines of 4.5, presses every "Copy" the sheet shows, and
+// then finds the token nowhere but where it belongs.
+
+private let a935Address = "100.64.0.9"
+
+/// The tool: a probe that is ready with a failing check that has a command
+/// to copy, and an install whose credential names `address`.
+@MainActor
+private func a935Tool(credentialAddress address: String) -> AddMachineController.Run {
+    let check = #"{"kind":"check","name":"git","ok":false,"required":true,"value":"","text":"git 2.30 or later is needed on newbox.","command":"sudo apt install git"}"#
+    let end = #"{"kind":"end","ready":true,"os":"linux","arch":"arm64","host_name":"newbox","address":"100.64.0.9","engine":""}"#
+    let credential =
+        "{\"kind\":\"credential\",\"name\":\"newbox\",\"url\":\"ws://\(address):7433/v1/socket\",\"device_id\":\"\(a926Device)\",\"token\":\"\(a926Token)\"}"
+    let install = [
+        #"{"kind":"step","name":"root","state":"ok","text":"","command":""}"#, credential,
+        #"{"kind":"step","name":"credential","state":"ok","text":"","command":""}"#,
+    ]
+    return { command in
+        let lines: [String]
+        switch command {
+        case .probe: lines = [check, end]
+        case .install: lines = install
+        case .remove: lines = []
+        }
+        return AsyncThrowingStream { continuation in
+            for line in lines.compactMap(MachineLines.parse) { continuation.yield(line) }
+            continuation.finish()
+        }
+    }
+}
+
+/// A token store in memory that keeps every token it was given, or, with
+/// `fails`, refuses each one (a keychain that is locked).
+private final class A935Tokens: TokenStore, Sendable {
+    struct Refused: Error {}
+    private let fails: Bool
+    private let stored = OSAllocatedUnfairLock(initialState: [String: String]())
+
+    init(fails: Bool = false) { self.fails = fails }
+
+    var all: [String: String] { stored.withLock { $0 } }
+    func token(forHost hostID: String) throws -> String? { stored.withLock { $0[hostID] } }
+
+    func setToken(_ token: String?, forHost hostID: String) throws {
+        if fails { throw Refused() }
+        stored.withLock { $0[hostID] = token }
+    }
+}
+
+/// The messages of the log of this process from the subsystem of the app
+/// since `start`. A line of the test's own comes last: once the store has
+/// it, it has every line before it.
+@MainActor
+private func a935LogMessages(since start: Date) async throws -> [String] {
+    let marker = "a935 end of the run \(UUID().uuidString)"
+    Logger(subsystem: "pitwall", category: "a935").error("\(marker, privacy: .public)")
+    var messages: [String] = []
+    try await a926Until("the log holds the end of the run") {
+        guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
+            let entries = try? store.getEntries(at: store.position(date: start), matching: NSPredicate(format: "subsystem == %@", "pitwall"))
+        else { return false }
+        messages = entries.compactMap { ($0 as? OSLogEntryLog)?.composedMessage }
+        return messages.contains(marker)
+    }
+    return messages
+}
+
+/// What one run of "Add a machine" left: every text that could hold the
+/// token, the records of the hosts file, the error of the sheet, and the
+/// lines of the log of the app.
+private struct A935Run {
+    var held: [String]
+    var records: [HostRecord]
+    var error: String
+    var log: [String]
+}
+
+/// Runs "Add a machine" from the name to the end of the install (`ends`),
+/// with `tokens` and a credential that names `credentialAddress`, pressing
+/// every "Copy" the sheet shows after the check and after the install.
+/// `held`: the sheet's views, the model, what "Copy" copied and the
+/// pasteboard it wrote, the general pasteboard (only read, never written),
+/// the log of the app, and the hosts file.
+@MainActor
+private func a935AddMachine(_ name: String, tokens: any TokenStore, credentialAddress: String, ends: AddMachineModel.Phase) async throws -> A935Run {
+    let folder = URL(fileURLWithPath: "/tmp/pw-a935-\(name)-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let hostsFile = folder.appendingPathComponent("hosts.json")
+    let start = Date()
+    let controller = AddMachineController(
+        hostsFile: hostsFile, tokens: tokens, deviceName: "Marc's MacBook", run: a935Tool(credentialAddress: credentialAddress))
+    let sheet = AddMachineSheet(model: controller.model)
+    sheet.frame = NSRect(origin: .zero, size: AddMachineSheet.size)
+    sheet.onAction = { controller.send($0) }
+    controller.changed = { sheet.model = controller.model }
+    let board = testPasteboard("a935.\(name)")
+    var copies: [String] = []
+    controller.copy = { text in
+        copies.append(text)
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+    // Each "Copy" that the sheet shows now: a check's, a failed step's.
+    func copyAll() {
+        sheet.layoutSubtreeIfNeeded()
+        for id in controller.model.rows.map(\.id) + controller.model.steps.map(\.name) { _ = press(sheet, AddMachineID.copy(id)) }
+    }
+
+    sheet.onAction?(.typed("newbox"))
+    sheet.onAction?(.check)
+    try await a926Until("the check ends") { controller.model.phase == .checked }
+    copyAll()
+    sheet.onAction?(.install)
+    try await a926Until("the install ends") { controller.model.phase == ends }
+    copyAll()
+    #expect(copies.contains("sudo apt install git"), "the sheet's Copy was pressed")
+
+    var held = a926Texts(sheet) + [String(reflecting: controller.model), String(describing: controller.model)]
+    held += copies + [board.string(forType: .string) ?? "", NSPasteboard.general.string(forType: .string) ?? ""]
+    let log = try await a935LogMessages(since: start)
+    #expect(log.contains { $0.hasPrefix("a935 end of the run") }, "the log was read")
+    held += log
+    held.append((try? String(contentsOf: hostsFile, encoding: .utf8)) ?? "")
+    let records = (try? HostRecordFile(url: hostsFile).load()) ?? []
+    return A935Run(held: held, records: records, error: controller.model.error, log: log)
+}
+
+private func a935ExpectNoToken(in held: [String]) {
+    for text in held where text.contains(a926Token) {
+        Issue.record("the token is in: \(text.prefix(80))")
+    }
+}
+
+@MainActor @Test func a935_theTokenIsInNoLogLineAndOnNoPasteboard() async throws {
+    let tokens = A935Tokens()
+    let run = try await a935AddMachine("added", tokens: tokens, credentialAddress: a935Address, ends: .installed)
+    // The token is in the token store, for the new record, and nowhere else.
+    let record = try #require(run.records.first)
+    #expect(tokens.all == [record.id: a926Token])
+    a935ExpectNoToken(in: run.held)
+}
+
+@MainActor @Test func a935_aCredentialForAnotherAddressLeavesTheTokenNowhere() async throws {
+    let tokens = A935Tokens()
+    let run = try await a935AddMachine("elsewhere", tokens: tokens, credentialAddress: "100.64.0.10", ends: .failed)
+    #expect(run.error == "The machine gave a credential for another address. Nothing was changed.")
+    #expect(run.log.contains("a credential named another address than the probe"), "the controller's own log was read")
+    #expect(run.records.isEmpty && tokens.all.isEmpty, "nothing was changed")
+    a935ExpectNoToken(in: run.held)
+}
+
+@MainActor @Test func a935_aTokenStoreThatFailsLeavesTheTokenNowhere() async throws {
+    let run = try await a935AddMachine("refused", tokens: A935Tokens(fails: true), credentialAddress: a935Address, ends: .failed)
+    #expect(run.error == "The machine was installed, but Pitwall could not save its record. Install again to retry.")
+    #expect(run.log.contains { $0.hasPrefix("the install stopped: ") }, "the controller's own log was read")
+    #expect(run.records.isEmpty, "no record without its token")
+    a935ExpectNoToken(in: run.held)
 }
