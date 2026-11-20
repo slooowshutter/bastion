@@ -38,8 +38,18 @@ private actor A952Host {
         guard let device else { return }
         var message = PWHostMessage()
         message.deviceEvent.handle = device.handle
-        message.deviceEvent.request = request
+        message.deviceEvent.request = Self.handedOver(request)
         if let frame = try? FrameCodec.encode(message) { push(device.link, frame) }
+    }
+
+    /// A request as this host hands it over: its agent asked just now and waits 10 minutes. Card A952c: the
+    /// bench makes its requests when it starts, and in the whole suite the main thread can take that long to
+    /// get the hosts ready; a wait counted from then had passed at the click, and the app rightly answered
+    /// "The request expired." (14.4 rule 10).
+    private static func handedOver(_ request: PWDeviceRunRequest) -> PWDeviceRunRequest {
+        var request = request
+        request.expiresMs = UInt64((Date().timeIntervalSince1970 + 600) * 1000)
+        return request
     }
 
     init(hostID: String, pending: [PWDeviceRunRequest] = []) {
@@ -93,7 +103,7 @@ private actor A952Host {
                 reply.resumeReset.host.snapshot = PWHostSnapshot()
             } else if subscribe.stream == "device" {
                 device = (link, subscribe.handle)
-                reply.resumeReset.device.pending = pending
+                reply.resumeReset.device.pending = pending.map(Self.handedOver)
             } else {
                 return
             }
@@ -150,7 +160,6 @@ private func a952Request(_ id: String, _ command: String) -> PWDeviceRunRequest 
     request.command = command
     request.cwd = NSHomeDirectory() + "/Code/standings-tie-break"
     request.timeoutS = 30
-    request.expiresMs = UInt64((Date().timeIntervalSince1970 + 600) * 1000)
     request.agentName = "Claude Code"
     return request
 }
@@ -341,7 +350,14 @@ private final class A952Window {
 
         // On: "Always" adds the command to the list of Home Mac, runs it on this Mac, and answers ALWAYS.
         bench.feed.setAllowAlways(true, ofHost: "rec-home")
-        try #require(bench.panel("req-home")).onDecision?(.always)
+        // Card A952c: the card shows again, so its "Always" waits `DEVICE_CARD_ARM` before a click counts
+        // (14.4 rule 8). The click is a real one, on the armed button.
+        let shownAgain = try #require(bench.panel("req-home")?.contentView)
+        #expect(isShown(shownAgain, DeviceCardID.always) && !isOn(shownAgain, DeviceCardID.always), "not armed at once")
+        try await waitUntil("Home Mac's card, shown again, with its Always armed", seconds: 30) {
+            bench.panel("req-home")?.contentView.map { isOn($0, DeviceCardID.always) } == true
+        }
+        #expect(press(try #require(bench.panel("req-home")?.contentView), DeviceCardID.always))
         #expect(bench.host("rec-home")?.entries.map(\.command) == ["pnpm lint --fix", "git fetch origin develop", "npm test -- lib/scoring"])
         try await waitUntil("the answer of Home Mac", seconds: 30) { await bench.count(bench.home) { if case .answerDeviceRun = $0 { true } else { false } } == 1 }
         let answer = await bench.home.commands.compactMap { command -> PWAnswerDeviceRun? in if case .answerDeviceRun(let answer)? = command.body { answer } else { nil } }.first
