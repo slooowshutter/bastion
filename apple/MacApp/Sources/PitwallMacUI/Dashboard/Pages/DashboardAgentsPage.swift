@@ -42,35 +42,27 @@ enum AgentsMetrics {
     static let toolWidth: CGFloat = 150
     static let toolGap: CGFloat = 12
     static let toolCenter: CGFloat = 184
-}
-
-/// The agent in front of each Dashboard, kept while its tab lives, as the web's `dash.selected`: the page shows it
-/// again when it comes back. A picture puts its own in front.
-@MainActor
-enum AgentsFront {
-    private static var chosen: [ObjectIdentifier: String] = [:]
-
-    static func of(_ model: DashboardModel) -> String? { chosen[ObjectIdentifier(model)] }
-
-    static func set(_ id: String, for model: DashboardModel) { chosen[ObjectIdentifier(model)] = id }
+    /// The least width of the agent's card in the tool graph: a narrower graph takes from the tools' tiles.
+    static let centerLeast: CGFloat = 120
 }
 
 /// The page: the tree, and the agent in front at its right (or under it).
 struct DashboardAgentsPage: View {
     @ObservedObject var model: DashboardModel
-    /// A test gives its own; else the page finds its window's.
-    var link: AgentsLink?
-    @StateObject private var found = AgentsLink()
-    /// The agent put in front by a click here: kept in `AgentsFront`, and drawn again.
-    @State private var selected: String?
+    /// The tab's: the agent in front, pinned while the tab lives, and its window's chats.
+    @ObservedObject private var link: AgentsLink
+    /// Each click that puts an agent in front: a narrow tab scrolls to it.
+    @State private var clicks = 0
     @State private var folded: Set<String>?
 
-    private var chats: AgentsLink { link ?? found }
+    init(model: DashboardModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _link = ObservedObject(wrappedValue: AgentsLink.of(model))
+    }
 
     var body: some View {
         let state = model.state
-        let chosen = selected ?? AgentsFront.of(model)
-        let front = AgentsData.agent(chosen, in: state) ?? AgentsData.agent(AgentsData.firstSelected(state), in: state)
+        let front = link.front(in: state)
         GeometryReader { proxy in
             let stacked = proxy.size.width < AgentsMetrics.sideFrom
             ScrollViewReader { scroller in
@@ -94,20 +86,20 @@ struct DashboardAgentsPage: View {
                     .dashboardColumn()
                 }
                 // Stacked (a narrow tab): the agent a click puts in front is under the tree, so it comes into view.
-                .onChange(of: selected) {
-                    guard stacked, selected != nil else { return }
+                .onChange(of: clicks) {
+                    guard stacked else { return }
                     withAnimation(Motion.moves ? .easeOut(duration: 0.3) : nil) { scroller.scrollTo(AgentsID.monitor, anchor: .top) }
                 }
             }
         }
-        .background(AgentsWindowReader { chat in if link == nil, found.chat !== chat { found.chat = chat } })
+        .background(AgentsWindowReader { [link] chat in if link.chat !== chat { link.chat = chat } })
         .accessibilityIdentifier(AgentsID.page)
     }
 
-    /// Puts an agent in front, here and for the next showing of the page.
+    /// Puts an agent in front.
     private func choose(_ id: String) {
-        AgentsFront.set(id, for: model)
-        selected = id
+        link.pin(id)
+        clicks += 1
     }
 
     private func tree(_ front: DashboardAgent?) -> some View {
@@ -125,10 +117,10 @@ struct DashboardAgentsPage: View {
     @ViewBuilder
     private func side(_ front: DashboardAgent?) -> some View {
         if let front {
-            let detail = chats.detail(of: front, timeZone: model.timeZone, locale: model.locale)
+            let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                AgentsMonitor(model: model, link: chats, detail: detail)
-                AgentsTools(model: model, link: chats, front: front, detail: detail) { choose($0) }
+                AgentsMonitor(model: model, link: link, detail: detail)
+                AgentsTools(model: model, link: link, front: front, detail: detail) { choose($0) }
             }
         }
     }

@@ -24,7 +24,8 @@ struct AgentsHead: View {
             Spacer(minLength: 8)
             Text(all.count == 1 ? "1 agent" : "\(all.count) agents").foregroundStyle(look.muted)
             Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
-            chip(all.filter { $0.status == .needsYou }, word: "needs you", status: .needsYou, look: look)
+            let waiting = all.filter { $0.status == .needsYou }
+            chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
             chip(all.filter { $0.status == .failed }, word: "failed", status: .failed, look: look)
         }
         .font(look.ui(DashboardMetrics.bodyFont))
@@ -181,8 +182,8 @@ struct AgentsCard: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.openChat(agent) }
-        .onTapGesture { select(agent.id) }
+        // The first click puts it in front at once (no wait for a second); a second opens its chat.
+        .gesture(TapGesture(count: 2).onEnded { model.openChat(agent) }.simultaneously(with: TapGesture().onEnded { select(agent.id) }))
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isFront ? [.isButton, .isSelected] : .isButton)
@@ -229,13 +230,16 @@ struct AgentsMonitor: View {
                         DashboardSmallButton(title: "Answer it in the chat", look: look, primary: true) { model.openChat(agent) }
                             .accessibilityIdentifier("\(AgentsID.monitor).answerInChat")
                     } else {
-                        let armed = link.isArmed(request.requestID, of: agent)
+                        let armed = link.isArmed(request, of: agent)
                         ForEach(request.buttons) { button in
                             AgentsAnswerButton(button: button, armed: armed, look: look) { link.answer(button, request: request, of: agent) }
                         }
                     }
                     if let why = request.why {
                         Text(why).font(look.ui(12.5)).foregroundStyle(look.amber).lineLimit(2)
+                    } else if let failure = link.failure(of: request.requestID, of: agent) {
+                        Text(failure).font(look.ui(12.5)).foregroundStyle(look.red).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("\(AgentsID.monitor).failure")
                     }
                 } else if agent.status.needsOwner {
                     DashboardSmallButton(title: agent.status == .needsYou ? "Answer in its chat" : "Open its chat", look: look) { model.openChat(agent) }
@@ -273,8 +277,11 @@ struct AgentsMonitor: View {
 
     @ViewBuilder
     private func steps(_ look: DashboardLook) -> some View {
-        if !detail.known {
-            Text("Its steps show here while its chat is open in a tab: the app follows only those.")
+        if link.chat == nil {
+            // Before the page finds its window's chats (its first drawing): no word that may not hold.
+            EmptyView()
+        } else if !detail.known {
+            Text("Its steps show here while its chat shows in a group beside this tab: the app follows only those.")
                 .font(look.ui(12.5))
                 .foregroundStyle(look.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -507,8 +514,10 @@ struct AgentsTools: View {
                 }
             }
             family(look)
-            if !detail.known {
-                Text("The tools it used show here while its chat is open in a tab.").font(look.ui(12.5)).foregroundStyle(look.muted)
+            if link.chat == nil {
+                EmptyView()
+            } else if !detail.known {
+                Text("The tools it used show here while its chat shows in a group beside this tab.").font(look.ui(12.5)).foregroundStyle(look.muted)
             } else if detail.tools.isEmpty {
                 Text("No tool call yet.").font(look.ui(12.5)).foregroundStyle(look.muted)
             } else {
@@ -561,14 +570,16 @@ private struct AgentsGraph: View {
         let height = CGFloat(rows) * AgentsMetrics.toolTile + CGFloat(rows - 1) * AgentsMetrics.toolGap
         GeometryReader { room in
             let width = room.size.width
-            let center = min(AgentsMetrics.toolCenter, width - 2 * AgentsMetrics.toolWidth - 2 * 24)
+            // Below about 400 wide the agent's card keeps `centerLeast`, and the tools' tiles give way.
+            let center = max(AgentsMetrics.centerLeast, min(AgentsMetrics.toolCenter, width - 2 * AgentsMetrics.toolWidth - 2 * 24))
+            let tile = max(0, min(AgentsMetrics.toolWidth, (width - center - 2 * 24) / 2))
             let centerX = (width - center) / 2
             ZStack(alignment: .topLeading) {
-                lines(left: left.count, right: right.count, width: width, center: center, height: height)
+                lines(left: left.count, right: right.count, width: width, center: center, tile: tile, height: height)
                     .stroke(Color(look.tokens.accent, alpha: 0.55), lineWidth: 1.5)
-                column(left, height: height, look: look).frame(width: AgentsMetrics.toolWidth).position(x: AgentsMetrics.toolWidth / 2, y: height / 2)
+                column(left, height: height, look: look).frame(width: tile).position(x: tile / 2, y: height / 2)
                 if !right.isEmpty {
-                    column(right, height: height, look: look).frame(width: AgentsMetrics.toolWidth).position(x: width - AgentsMetrics.toolWidth / 2, y: height / 2)
+                    column(right, height: height, look: look).frame(width: tile).position(x: width - tile / 2, y: height / 2)
                 }
                 middle(look).frame(width: center).position(x: centerX + center / 2, y: height / 2)
             }
@@ -616,7 +627,7 @@ private struct AgentsGraph: View {
     }
 
     /// From each tile to a bus beside the middle card, and the bus into it.
-    private func lines(left: Int, right: Int, width: CGFloat, center: CGFloat, height: CGFloat) -> Path {
+    private func lines(left: Int, right: Int, width: CGFloat, center: CGFloat, tile: CGFloat, height: CGFloat) -> Path {
         Path { path in
             let midY = height / 2
             let centerX = (width - center) / 2
@@ -624,9 +635,9 @@ private struct AgentsGraph: View {
                 let column = CGFloat(count) * AgentsMetrics.toolTile + CGFloat(max(0, count - 1)) * AgentsMetrics.toolGap
                 return (height - column) / 2 + CGFloat(index) * (AgentsMetrics.toolTile + AgentsMetrics.toolGap) + AgentsMetrics.toolTile / 2
             }
-            let leftBus = (AgentsMetrics.toolWidth + centerX) / 2
+            let leftBus = (tile + centerX) / 2
             for index in 0..<left {
-                path.move(to: CGPoint(x: AgentsMetrics.toolWidth, y: y(index, of: left)))
+                path.move(to: CGPoint(x: tile, y: y(index, of: left)))
                 path.addLine(to: CGPoint(x: leftBus, y: y(index, of: left)))
                 path.addLine(to: CGPoint(x: leftBus, y: midY))
             }
@@ -634,7 +645,7 @@ private struct AgentsGraph: View {
                 path.move(to: CGPoint(x: leftBus, y: midY))
                 path.addLine(to: CGPoint(x: centerX, y: midY))
             }
-            let rightEdge = width - AgentsMetrics.toolWidth
+            let rightEdge = width - tile
             let rightBus = (centerX + center + rightEdge) / 2
             for index in 0..<right {
                 path.move(to: CGPoint(x: rightEdge, y: y(index, of: right)))

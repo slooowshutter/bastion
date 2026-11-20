@@ -268,14 +268,20 @@ enum AgentsData {
     }
 }
 
-/// Card A964. The chats of the window the page is in: the agent's state, and the answer of its request. The page
-/// finds its window's controllers (`DockWindowController.chat`); a test gives its own.
+/// Card A964. The chats of the window the page is in: the agent in front, its state, and the answer of its
+/// request. One for each Dashboard tab (`of(_:)`): the page finds its window's controllers
+/// (`DockWindowController.chat`); a test gives its own.
 ///
-/// An answer is guarded as Needs you's (A959's check): a request is known by its host, its chat and its id (an id
-/// such as Codex's "1:0" comes again in another chat); it takes a button only once it has been on the screen for
-/// `armDelay`, so a double click never allows the request that comes in the place of the one answered; the one
-/// answered shows "Sending…" until its host resolves it, and takes no second answer; and the request is answered
-/// only while its words are still those that were drawn.
+/// An answer is guarded as Needs you's (A959's check, A964c):
+/// - the agent in front is pinned when first drawn, so it never jumps to another under the pointer;
+/// - one request is in front at a time: its buttons answer only once it has been drawn there `armDelay`, with
+///   these very words. Another request, the same one coming back in front, or new words under its id, start the
+///   delay again; so a double click never answers what came in the place of what was clicked;
+/// - a request is known by its host, its chat and its id (an id such as Codex's "1:0" comes again in another chat),
+///   and read only from a chat of that host (`held`);
+/// - the one answered shows "Sending…" until its host resolves it, and takes no second answer; an answer that
+///   fails says so on the block, and its request starts its delay again;
+/// - the request is answered only while all of it is still what was drawn.
 @MainActor
 final class AgentsLink: ObservableObject {
     /// Found or given: the page draws again with it.
@@ -284,15 +290,64 @@ final class AgentsLink: ObservableObject {
     }
     /// The clock of the guard; a test gives its own.
     var clock: @MainActor () -> Date = { Date() }
-    /// How long a request is on the screen before a button answers it.
+    /// Runs its work after a delay in seconds: the block draws again when its buttons answer. A test gives its own.
+    var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            work()
+        }
+    }
+    /// How long a request is in front before a button answers it.
     var armDelay: TimeInterval = 0.8
-    /// When each request was first drawn, by its key.
-    private var seen: [String: Date] = [:]
+    /// The agent in front: pinned when first drawn, or by a click.
+    private(set) var pinned: String?
+    /// The request drawn in front, as drawn, and since when.
+    private var front: (key: String, request: AgentsRequest, since: Date)?
     /// The requests answered that their host has not resolved yet, by key.
     private var sending: Set<String> = []
+    /// The last answer that failed: its request's key, and the words of the failure.
+    private var failure: (key: String, text: String)?
+    /// The block of the agent in front, kept while its chat does not change.
+    private var kept: (agent: String, stamp: Stamp, detail: AgentsDetail)?
 
     init(chat: ChatController? = nil) {
         self.chat = chat
+    }
+
+    // MARK: - One for each Dashboard tab
+
+    private struct Held {
+        weak var model: DashboardModel?
+        let link: AgentsLink
+    }
+
+    private static var links: [ObjectIdentifier: Held] = [:]
+
+    /// The link of the Dashboard tab of `model`, made at its first showing. Those of closed tabs go.
+    static func of(_ model: DashboardModel) -> AgentsLink {
+        links = links.filter { $0.value.model != nil }
+        if let held = links[ObjectIdentifier(model)] { return held.link }
+        let link = AgentsLink()
+        links[ObjectIdentifier(model)] = Held(model: model, link: link)
+        return link
+    }
+
+    // MARK: - The agent in front
+
+    /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on.
+    func front(in state: DashboardState) -> DashboardAgent? {
+        if let agent = AgentsData.agent(pinned, in: state) { return agent }
+        let first = AgentsData.agent(AgentsData.firstSelected(state), in: state)
+        // Drawn now: no other drawing to ask for.
+        pinned = first?.id
+        return first
+    }
+
+    /// Puts an agent in front.
+    func pin(_ id: String) {
+        guard pinned != id else { return }
+        pinned = id
+        objectWillChange.send()
     }
 
     /// The chat of `agent`.
@@ -305,42 +360,64 @@ final class AgentsLink: ObservableObject {
         "\(agent.hostID)/\(agent.id)/\(requestID)"
     }
 
-    /// What the app knows of `agent` now. Its request counts as drawn from here: its buttons answer `armDelay` later.
+    /// The state of `agent`'s chat that the app holds: a chat of the fixture, or a chat with a pane that shows that
+    /// very chat of that host (a chat with the same id on another host is another chat).
+    private func held(_ agent: DashboardAgent, in chat: ChatController) -> ChatState? {
+        if let sample = chat.sampleState(agent.id) { return sample }
+        guard let slot = chat.slots[agent.id], slot.chat == Self.shown(agent), let state = slot.model?.state, state.chat.chatID == agent.id
+        else { return nil }
+        return state
+    }
+
+    /// What says that the block of a chat is still the one kept: its last event, its entries, its requests, and
+    /// what the block is read with.
+    // ponytail: a sample of the fixture (no events) that changes a call in place keeps the old block; the stream's
+    // states move `lastSeq` on each event.
+    private struct Stamp: Equatable {
+        let lastSeq: UInt64
+        let entries: Int
+        let approvals: [ChatApproval]
+        let moved: String?
+        let timeZone: TimeZone
+        let locale: Locale
+    }
+
+    /// What the app knows of `agent` now: the block in front. Its request is drawn from here: its buttons answer
+    /// `armDelay` later, while it stays in front with these words.
     func detail(of agent: DashboardAgent, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
-        guard let chat else { return AgentsData.detail(of: agent, state: ChatState(), moved: nil, timeZone: timeZone, locale: locale) }
-        let shown = Self.shown(agent)
-        let state = chat.state(in: shown)
-        let detail = AgentsData.detail(of: agent, state: state, moved: chat.movedReason(of: shown), timeZone: timeZone, locale: locale)
+        var detail = AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: [])
+        if let chat, let state = held(agent, in: chat) {
+            let moved = chat.movedReason(of: Self.shown(agent))
+            let stamp = Stamp(lastSeq: state.lastSeq, entries: state.entries.count, approvals: state.approvals, moved: moved, timeZone: timeZone, locale: locale)
+            if let kept, kept.agent == Self.key("", of: agent), kept.stamp == stamp {
+                detail = AgentsDetail(agent: agent, known: true, request: kept.detail.request, steps: kept.detail.steps, tools: kept.detail.tools)
+            } else {
+                detail = AgentsData.detail(of: agent, state: state, moved: moved, timeZone: timeZone, locale: locale)
+                kept = (Self.key("", of: agent), stamp, detail)
+            }
+            // An answered request that its host resolved: forgotten, so the same id may come again.
+            let waiting = Set(state.approvals.map { Self.key($0.id, of: agent) })
+            sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || waiting.contains($0) }
+        }
         if let request = detail.request {
             let key = Self.key(request.requestID, of: agent)
-            if seen[key] == nil {
-                seen[key] = clock()
-                // Drawn again once its buttons answer.
-                let delay = armDelay
-                Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(delay))
-                    self?.objectWillChange.send()
-                }
-            }
-        }
-        // An answered request that its host resolved: forgotten after this drawing, so the same id may come again.
-        let waiting = Set(state.approvals.map { Self.key($0.id, of: agent) })
-        let resolved = sending.filter { $0.hasPrefix("\(agent.hostID)/\(agent.id)/") && !waiting.contains($0) }
-        if !resolved.isEmpty {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.sending.subtract(resolved)
-                for key in resolved { self.seen[key] = nil }
-                self.objectWillChange.send()
-            }
+            if front?.key != key || front?.request != request { arm(key, request) }
+        } else {
+            front = nil
         }
         return detail
     }
 
-    /// True once the request has been on the screen for `armDelay`.
-    func isArmed(_ requestID: String, of agent: DashboardAgent) -> Bool {
-        guard let first = seen[Self.key(requestID, of: agent)] else { return false }
-        return clock().timeIntervalSince(first) >= armDelay
+    /// Puts `request` in front from now: its buttons answer `armDelay` later, and the block draws again then.
+    private func arm(_ key: String, _ request: AgentsRequest) {
+        front = (key, request, clock())
+        after(armDelay) { [weak self] in self?.objectWillChange.send() }
+    }
+
+    /// True once `request`, as drawn, has been in front for `armDelay`.
+    func isArmed(_ request: AgentsRequest, of agent: DashboardAgent) -> Bool {
+        guard let front, front.key == Self.key(request.requestID, of: agent), front.request == request else { return false }
+        return clock().timeIntervalSince(front.since) >= armDelay
     }
 
     /// True while the answer of the request is on its way.
@@ -348,31 +425,66 @@ final class AgentsLink: ObservableObject {
         sending.contains(Self.key(requestID, of: agent))
     }
 
+    /// Why the last answer of the request failed, in the chat's words; nil when it did not.
+    func failure(of requestID: String, of agent: DashboardAgent) -> String? {
+        failure?.key == Self.key(requestID, of: agent) ? failure?.text : nil
+    }
+
     /// A button of `drawn`, the request of `agent` as the block drew it, sent as the chat's card sends it, to that
-    /// agent's chat only. Sent only while that request still waits in its chat with the words drawn, once it has
-    /// been on the screen for `armDelay`, never twice, while its workspace does not move, and while the button is
-    /// on. True when it was sent.
+    /// agent's chat only, in the order of its host's calls. Sent only while that request is in front with these very
+    /// words since `armDelay`, still waits in its chat as drawn, has no answer on its way, while its workspace does
+    /// not move, and while the button is on. True when it was sent.
     @discardableResult
     func answer(_ button: AgentsButton, request drawn: AgentsRequest, of agent: DashboardAgent) -> Bool {
         guard let chat, button.enabled, drawn.buttons.contains(button) else { return false }
         let key = Self.key(drawn.requestID, of: agent)
-        guard !sending.contains(key), isArmed(drawn.requestID, of: agent) else { return false }
+        guard !sending.contains(key), isArmed(drawn, of: agent) else { return false }
         let shown = Self.shown(agent)
-        guard chat.movedReason(of: shown) == nil else { return false }
+        guard chat.movedReason(of: shown) == nil, var state = held(agent, in: chat) else { return false }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
-        var state = chat.state(in: shown)
         guard let live = state.approvals.first(where: { $0.id == drawn.requestID }) else { return false }
         state.approvals = [live]
-        guard let now = AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request,
-            now == drawn
+        guard AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request == drawn
         else { return false }
+        guard let connection = chat.connection(agent.hostID) else {
+            chat.fail("The answer was not sent", "no connection to this host", in: shown)
+            failed(key, "no connection to this host")
+            return false
+        }
         sending.insert(key)
+        failure = nil
         objectWillChange.send()
-        switch button.answer {
-        case .decision(let decision): chat.answer(drawn.requestID, decision: decision, in: shown)
-        case .choice(let answer): chat.answer(drawn.requestID, with: answer, in: shown)
+        // As the chat's card sends it (`ChatController.answer(_:decision:in:)`, `answer(_:with:in:)`), through the
+        // host's queue of calls; the page learns when it fails.
+        let requestID = drawn.requestID
+        let chatID = agent.id
+        let answer = button.answer
+        let call = chat.enqueue(on: connection, ofHost: agent.hostID) { connection in
+            switch answer {
+            case .decision(let decision), .choice(.decision(let decision)):
+                try await connection.answerApproval(requestID, in: chatID, decision: decision)
+            case .choice(.choice(let id, let kind)):
+                try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
+            }
+        }
+        Task { [weak self, weak chat] in
+            do {
+                try await call.value
+            } catch {
+                chat?.fail("The answer was not sent", error, in: shown)
+                self?.failed(key, ChatController.text(of: error))
+            }
         }
         return true
+    }
+
+    /// The answer of the request `key` failed: it takes an answer again, after its delay when it is in front (else
+    /// when it comes back in front), and the block says why.
+    private func failed(_ key: String, _ text: String) {
+        sending.remove(key)
+        failure = (key, "The answer was not sent: \(text)")
+        if let front, front.key == key { arm(key, front.request) }
+        objectWillChange.send()
     }
 }

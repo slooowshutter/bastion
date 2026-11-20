@@ -119,7 +119,10 @@ private final class A964Scene {
         chat.hosts = { hosts }
         work.hosts = { hosts }
         model.refresh()
-        AgentsFront.set("c-lead", for: model)
+        let link = AgentsLink.of(model)
+        link.pin("c-lead")
+        // The pictures show the block as it is once its delay is over.
+        link.armDelay = 0
         scene.root.layoutSubtreeIfNeeded()
     }
 
@@ -128,10 +131,12 @@ private final class A964Scene {
     /// The tab drawn at `width` by `height`, kept in /tmp/a964-shots/ as `name`.
     @discardableResult
     func shot(_ name: String, width: CGFloat, height: CGFloat) async throws -> Data {
+        // The page finds its window's chats after its first drawing.
+        try await waitUntil("the page finds its window's chats", seconds: 10) { AgentsLink.of(model).chat != nil }
         dashboard.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        // Off the screen, the page draws again only when it is laid out.
+        dashboard.view.needsLayout = true
         dashboard.view.layoutSubtreeIfNeeded()
-        // The page finds its window's chats at the next turn.
-        try await Task.sleep(for: .milliseconds(80))
         let png = try Snapshotter.png(of: dashboard.view, size: NSSize(width: width, height: height))
         try FileManager.default.createDirectory(at: a964Shots, withIntermediateDirectories: true)
         try png.write(to: a964Shots.appending(path: name))
@@ -199,6 +204,60 @@ private final class A964Held {
     init(_ state: ChatState) { self.state = state }
 }
 
+/// The clock of a link and its timer: the delay passes when the test says so.
+@MainActor
+private final class A964Clock {
+    var now = Date(timeIntervalSince1970: 1_794_493_380)
+    private var due: [(at: Date, work: @MainActor () -> Void)] = []
+
+    init(_ link: AgentsLink) {
+        link.clock = { [unowned self] in now }
+        link.after = { [unowned self] delay, work in due.append((now + delay, work)) }
+    }
+
+    /// `seconds` pass: what was due by then runs.
+    func pass(_ seconds: TimeInterval) {
+        now += seconds
+        let ready = due.filter { $0.at <= now }
+        due.removeAll { $0.at <= now }
+        for item in ready { item.work() }
+    }
+}
+
+/// The lead and its reviewer as the page knows them.
+private let a964LeadAgent = DashboardAgent(
+    id: "c-lead", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Conductor IDE rebuild", model: "Opus 5.5",
+    task: "Rank tied members 1, 1, 3", status: .needsYou)
+private let a964ReviewAgent = DashboardAgent(
+    id: "c-review", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Reviewer", model: "Sonnet 4.6", task: "Reviewer",
+    status: .needsYou)
+
+/// The block of `agent` drawn in front now.
+@MainActor
+private func a964Drawn(_ link: AgentsLink, _ agent: DashboardAgent) throws -> AgentsRequest {
+    try #require(link.detail(of: agent, timeZone: TimeZone(identifier: "UTC") ?? .gmt, locale: Locale(identifier: "en_US")).request)
+}
+
+/// The answers the bench's host got.
+@MainActor
+private func a964Answers(_ bench: A35Bench) async -> [PWAnswerApproval] {
+    await bench.commands { if case .answerApproval(let answer) = $0 { answer } else { nil } }
+}
+
+/// What the chat's card sends for `decision` on `requestID` of `chatID`.
+private func a964Sent(_ chatID: String, _ requestID: String, _ decision: PWApprovalOption) -> PWAnswerApproval {
+    var answer = PWAnswerApproval()
+    answer.chatID = chatID
+    answer.requestID = requestID
+    answer.decision = decision
+    return answer
+}
+
+/// The button titled `title` of `request`.
+private func a964Button(_ request: AgentsRequest, _ title: String) throws -> AgentsButton {
+    try #require(request.buttons.first { $0.title == title })
+}
+
 @MainActor @Test func a964_aButtonSendsWhatTheChatsCardSendsToItsAgentOnly() async throws {
     try await withA35 { bench in
         // The lead's chat and its reviewer's, held as the fixture holds a sample; the chat in front is another one.
@@ -208,91 +267,67 @@ private final class A964Held {
         review.approvals = [a964Ask("r-dev", "git push --force")]
         bench.chat.sampleState = { [review] id in id == "c-lead" ? lead.state : id == "c-review" ? review : nil }
         let link = AgentsLink(chat: bench.chat)
-        var now = Date(timeIntervalSince1970: 1_794_493_380)
-        link.clock = { now }
-        let leadAgent = DashboardAgent(
-            id: "c-lead", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Conductor IDE rebuild", model: "Opus 5.5",
-            task: "Rank tied members 1, 1, 3", status: .needsYou)
-        let reviewAgent = DashboardAgent(
-            id: "c-review", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Reviewer", model: "Sonnet 4.6",
-            task: "Reviewer", status: .needsYou)
+        let clock = A964Clock(link)
         #expect(bench.chat.shown?.chatID != "c-lead")
-        @MainActor func drawn(_ agent: DashboardAgent) throws -> AgentsRequest {
-            try #require(link.detail(of: agent, timeZone: TimeZone(identifier: "UTC") ?? .gmt, locale: Locale(identifier: "en_US")).request)
-        }
-        @MainActor func answers() async -> [PWAnswerApproval] {
-            await bench.commands { if case .answerApproval(let answer) = $0 { answer } else { nil } }
-        }
-        func sent(_ chatID: String, _ requestID: String, _ decision: PWApprovalOption) -> PWAnswerApproval {
-            var answer = PWAnswerApproval()
-            answer.chatID = chatID
-            answer.requestID = requestID
-            answer.decision = decision
-            return answer
-        }
 
         // A request just drawn takes no button: a double click must not allow the one that comes in place of another.
         // The block draws again once it does.
         var redrawn = 0
         let watch = link.objectWillChange.sink { redrawn += 1 }
         defer { watch.cancel() }
-        let request = try drawn(leadAgent)
-        let allow = try #require(request.buttons.first { $0.title == "Allow" })
-        let deny = try #require(request.buttons.first { $0.title == "Deny" })
-        #expect(!link.isArmed("r-dev", of: leadAgent))
-        #expect(!link.answer(allow, request: request, of: leadAgent))
-        now += 0.5
-        #expect(!link.answer(allow, request: request, of: leadAgent))
-        now += 0.4
-        #expect(link.isArmed("r-dev", of: leadAgent))
-        try await waitUntil("the block draws again when its buttons answer", seconds: 5) { redrawn > 0 }
+        let request = try a964Drawn(link, a964LeadAgent)
+        let allow = try a964Button(request, "Allow")
+        let deny = try a964Button(request, "Deny")
+        #expect(!link.isArmed(request, of: a964LeadAgent))
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent))
+        clock.pass(0.5)
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent) && redrawn == 0)
+        clock.pass(0.4)
+        #expect(link.isArmed(request, of: a964LeadAgent) && redrawn == 1)
 
         // "Allow" sends what the card's "Allow" sends (`ChatListAction.answer(allow: true)`), to the lead's chat: ALLOW_ONCE,
-        // no choice, no message. Once: a second click, or "Deny" after it, sends nothing; the request shows "Sending…".
-        #expect(link.answer(allow, request: request, of: leadAgent))
-        #expect(!link.answer(allow, request: request, of: leadAgent))
-        #expect(!link.answer(deny, request: request, of: leadAgent))
-        #expect(link.isSending("r-dev", of: leadAgent))
-        try await a35Until("the answer is sent") { await answers().count == 1 }
-        #expect(await answers() == [sent("c-lead", "r-dev", .allowOnce)])
-        // Until its host resolves it, even drawn again.
-        _ = try drawn(leadAgent)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(link.isSending("r-dev", of: leadAgent))
+        // no choice, no message. Once: a second click, or "Deny" after it, sends nothing; the request shows "Sending…",
+        // drawn again too, until its host resolves it.
+        #expect(link.answer(allow, request: request, of: a964LeadAgent))
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent))
+        #expect(!link.answer(deny, request: request, of: a964LeadAgent))
+        #expect(link.isSending("r-dev", of: a964LeadAgent))
+        _ = try a964Drawn(link, a964LeadAgent)
+        #expect(link.isSending("r-dev", of: a964LeadAgent))
+        try await a35Until("the answer is sent") { await a964Answers(bench).count == 1 }
+        #expect(await a964Answers(bench) == [a964Sent("c-lead", "r-dev", .allowOnce)])
 
-        // The reviewer's "r-dev" is another request: not sending, and drawn only now, so not armed yet.
-        let reviewRequest = try drawn(reviewAgent)
-        #expect(!link.isSending("r-dev", of: reviewAgent))
-        #expect(!link.answer(deny, request: reviewRequest, of: reviewAgent))
-        now += 0.9
-        #expect(link.answer(deny, request: reviewRequest, of: reviewAgent))
-        try await a35Until("the reviewer's answer is sent") { await answers().count == 2 }
-        #expect(await answers().last == sent("c-review", "r-dev", .deny))
+        // The reviewer's "r-dev" is another request: not sending, and in front only now, so not armed yet.
+        let reviewRequest = try a964Drawn(link, a964ReviewAgent)
+        #expect(!link.isSending("r-dev", of: a964ReviewAgent))
+        #expect(!link.answer(deny, request: reviewRequest, of: a964ReviewAgent))
+        clock.pass(0.9)
+        #expect(link.answer(deny, request: reviewRequest, of: a964ReviewAgent))
+        try await a35Until("the reviewer's answer is sent") { await a964Answers(bench).count == 2 }
+        #expect(await a964Answers(bench).last == a964Sent("c-review", "r-dev", .deny))
 
         // The host resolves the lead's request and the lead asks another: "Sending…" goes, and the new one arms in its turn.
         lead.state.approvals = [a964Ask("r-build", "npm run build")]
-        let next = try drawn(leadAgent)
-        try await waitUntil("the answered request is forgotten", seconds: 5) { !link.isSending("r-dev", of: leadAgent) }
+        let next = try a964Drawn(link, a964LeadAgent)
+        #expect(!link.isSending("r-dev", of: a964LeadAgent))
         #expect(next.box == "npm run build")
-        #expect(!link.answer(deny, request: next, of: leadAgent))
-        now += 0.9
+        #expect(!link.answer(deny, request: next, of: a964LeadAgent))
+        clock.pass(0.9)
 
-        // Its words changed under the click: nothing is sent. Nor for a request that no longer waits.
+        // Its words changed under the click: nothing is sent. Nor for a request that no longer waits, nor a button
+        // drawn for another request.
         lead.state.approvals = [a964Ask("r-build", "npm run build && rm -rf dist")]
-        #expect(!link.answer(deny, request: next, of: leadAgent))
+        #expect(!link.answer(deny, request: next, of: a964LeadAgent))
         lead.state.approvals = []
-        #expect(!link.answer(deny, request: next, of: leadAgent))
-        // A button drawn for another request is not one of this one's.
+        #expect(!link.answer(deny, request: next, of: a964LeadAgent))
         lead.state.approvals = [a964Ask("r-build", "npm run build")]
         let other = AgentsButton(id: "deny-all", title: "Deny all", allows: false, enabled: true, answer: .decision(.deny))
-        #expect(!link.answer(other, request: next, of: leadAgent))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await answers().count == 2)
+        #expect(!link.answer(other, request: next, of: a964LeadAgent))
 
-        // As drawn: "Deny" sends DENY, to the lead's chat.
-        #expect(link.answer(deny, request: next, of: leadAgent))
-        try await a35Until("the third answer is sent") { await answers().count == 3 }
-        #expect(await answers().last == sent("c-lead", "r-build", .deny))
+        // As drawn: "Deny" sends DENY, to the lead's chat; and it is the only answer since the reviewer's.
+        #expect(link.answer(deny, request: next, of: a964LeadAgent))
+        try await a35Until("the third answer is sent") { await a964Answers(bench).count == 3 }
+        #expect(await a964Answers(bench).last == a964Sent("c-lead", "r-build", .deny))
     }
 }
 
@@ -344,14 +379,10 @@ private final class A964Held {
 func a964_picturesOfThePage(_ theme: String) async throws {
     let scene = try A964Scene(theme: theme)
     defer { scene.finish() }
-    // As a person sees it: the request on the screen long enough (`AgentsLink.armDelay`) for its buttons to answer.
-    // Off the screen, the page draws again only when its size changes: each picture below changes it.
     try await scene.shot("agents-\(theme)-1512.png", width: 1512, height: 945)
-    try await Task.sleep(for: .seconds(1))
     try await scene.shot("agents-\(theme)-900.png", width: 900, height: 900)
     // The page under the fold at 900: the agent in front, under the tree.
     try await scene.shot("agents-\(theme)-900-tall.png", width: 900, height: 2200)
-    try await scene.shot("agents-\(theme)-1512.png", width: 1512, height: 945)
     #expect(scene.controller.window?.isVisible == false)
 }
 
@@ -431,44 +462,33 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
         let lead = A964Held(a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean"))
         bench.chat.sampleState = { $0 == "c-lead" ? lead.state : nil }
         let link = AgentsLink(chat: bench.chat)
-        var now = Date(timeIntervalSince1970: 1_794_493_380)
-        link.clock = { now }
-        let agent = DashboardAgent(
-            id: "c-lead", hostID: Fixture.workHostID, workspaceID: a964Workspace, name: "Conductor IDE rebuild", model: "Opus 5.5",
-            task: "Rank tied members 1, 1, 3", status: .needsYou)
-        @MainActor func drawn() throws -> AgentsRequest {
-            try #require(link.detail(of: agent, timeZone: .gmt, locale: Locale(identifier: "en_US")).request)
-        }
-        @MainActor func answers() async -> [PWAnswerApproval] {
-            await bench.commands { if case .answerApproval(let answer) = $0 { answer } else { nil } }
-        }
-        let request = try drawn()
-        let allow = try #require(request.buttons.first { $0.title == "Allow" })
-        now += 0.9
+        let clock = A964Clock(link)
+        let request = try a964Drawn(link, a964LeadAgent)
+        let allow = try a964Button(request, "Allow")
+        clock.pass(0.9)
         // Its second line changed after it was drawn: nothing is sent.
         lead.state = a964bLead(command: "npm test\nrm -rf ~", description: "Test and clean")
-        #expect(!link.answer(allow, request: request, of: agent))
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent))
         // Nor when the agent's words about it changed.
         lead.state = a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean everything")
-        #expect(!link.answer(allow, request: request, of: agent))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await answers().isEmpty)
-        // As drawn again: sent.
-        lead.state = a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean")
-        #expect(link.answer(allow, request: request, of: agent))
-        try await a35Until("the answer is sent") { await answers().count == 1 }
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent))
 
         // An input too long for the page: not drawn, no button; an "Allow" sends nothing.
         lead.state = a964bLead(write: String(repeating: "export const a = 1\n", count: 2_000))
-        lead.state.approvals[0].request.requestID = "r-big"
-        let big = try drawn()
-        #expect(big.readOnly)
-        #expect(big.buttons.isEmpty)
-        now += 0.9
+        let big = try a964Drawn(link, a964LeadAgent)
+        #expect(big.readOnly && big.buttons.isEmpty)
+        clock.pass(0.9)
         let offered = AgentsButton(id: "allowOnce", title: "Allow", allows: true, enabled: true, answer: .decision(.allowOnce))
-        #expect(!link.answer(offered, request: big, of: agent))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await answers().count == 1)
+        #expect(!link.answer(offered, request: big, of: a964LeadAgent))
+
+        // As drawn again, after its delay: sent, and the only answer the host got.
+        lead.state = a964bLead(command: "npm test\nrm -rf ./dist", description: "Test and clean")
+        #expect(try a964Drawn(link, a964LeadAgent) == request)
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent), "back in front: its delay again")
+        clock.pass(0.9)
+        #expect(link.answer(allow, request: request, of: a964LeadAgent))
+        try await a35Until("the answer is sent") { await a964Answers(bench).count == 1 }
+        #expect(await a964Answers(bench) == [a964Sent("c-lead", "r-dev", .allowOnce)])
     }
 }
 
@@ -485,4 +505,199 @@ private func a964bRequest(_ state: ChatState) throws -> AgentsRequest {
     defer { scene.finish() }
     #expect(try await a964bHeight(of: request, model: scene.model) < AgentsMetrics.boxMost)
     try await scene.shot("agents-graphite-1512-too-long.png", width: 1512, height: 945)
+}
+
+// MARK: - Card A964c: the agent in front, and its request's delay
+
+@MainActor @Test func a964c_theFrontIsPinnedWhenFirstDrawn() throws {
+    func lead(_ id: String, _ status: DashboardAgent.Status) -> DashboardAgent {
+        DashboardAgent(id: id, hostID: "h", workspaceID: "w", name: id, model: "Opus 5.5", task: id, status: status)
+    }
+    let link = AgentsLink()
+    // First drawn: the web's first choice, the first lead that needs the owner, pinned.
+    #expect(link.front(in: DashboardState(leads: [lead("a", .running), lead("b", .needsYou)]))?.id == "b")
+    #expect(link.pinned == "b")
+    // Another lead comes to need the owner first (a reconnect, a new request): the front does not jump.
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou), lead("a", .running), lead("b", .running)]))?.id == "b")
+    // A click moves it.
+    link.pin("a")
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou), lead("a", .running)]))?.id == "a")
+    // Its chat gone: the first choice again, pinned.
+    #expect(link.front(in: DashboardState(leads: [lead("c", .needsYou)]))?.id == "c" && link.pinned == "c")
+}
+
+@MainActor @Test func a964c_aRequestWaitsItsDelayEachTimeItComesInFrontOrChangesItsWords() async throws {
+    try await withA35 { bench in
+        let lead = A964Held(a964LeadState())
+        let review = A964Held(a964ReviewerState())
+        review.state.approvals = [a964Ask("r-push", "git push")]
+        bench.chat.sampleState = { id in id == "c-lead" ? lead.state : id == "c-review" ? review.state : nil }
+        let link = AgentsLink(chat: bench.chat)
+        let clock = A964Clock(link)
+
+        // The reviewer's request in front long enough; then the lead's (the front jumped away); then the reviewer's
+        // back in front: it waits its whole delay again.
+        let push = try a964Drawn(link, a964ReviewAgent)
+        clock.pass(0.9)
+        #expect(link.isArmed(push, of: a964ReviewAgent))
+        _ = try a964Drawn(link, a964LeadAgent)
+        #expect(!link.isArmed(push, of: a964ReviewAgent), "not in front")
+        #expect(try a964Drawn(link, a964ReviewAgent) == push)
+        #expect(!link.answer(try a964Button(push, "Allow"), request: push, of: a964ReviewAgent))
+        clock.pass(0.5)
+        #expect(!link.answer(try a964Button(push, "Allow"), request: push, of: a964ReviewAgent))
+        clock.pass(0.4)
+
+        // New words under the same id (the host replaces a request in place): the block draws them, and they wait
+        // their own delay; the old words answer nothing.
+        review.state.approvals = [a964Ask("r-push", "git push --force")]
+        let forced = try a964Drawn(link, a964ReviewAgent)
+        #expect(forced.requestID == "r-push" && forced.box == "git push --force")
+        #expect(!link.answer(try a964Button(push, "Allow"), request: push, of: a964ReviewAgent))
+        #expect(!link.answer(try a964Button(forced, "Allow"), request: forced, of: a964ReviewAgent))
+        clock.pass(0.9)
+        #expect(link.answer(try a964Button(forced, "Deny"), request: forced, of: a964ReviewAgent))
+        try await a35Until("the reviewer's answer is sent") { await a964Answers(bench).count == 1 }
+
+        // A double click on a chat with two requests: the first click answers the first; the host resolves it and
+        // the second comes in its place, under the pointer: the second click answers nothing.
+        lead.state.approvals = [a964Ask("r-one", "npm run lint"), a964Ask("r-two", "rm -rf node_modules", item: "i-two")]
+        let one = try a964Drawn(link, a964LeadAgent)
+        #expect(one.requestID == "r-one")
+        clock.pass(0.9)
+        #expect(link.answer(try a964Button(one, "Allow"), request: one, of: a964LeadAgent))
+        #expect(!link.answer(try a964Button(one, "Allow"), request: one, of: a964LeadAgent), "the second click on the first")
+        lead.state.approvals.removeFirst()
+        let two = try a964Drawn(link, a964LeadAgent)
+        #expect(two.requestID == "r-two")
+        #expect(!link.answer(try a964Button(two, "Allow"), request: two, of: a964LeadAgent), "the second click on the second")
+        clock.pass(0.9)
+        #expect(link.answer(try a964Button(two, "Deny"), request: two, of: a964LeadAgent))
+        try await a35Until("both answers are sent") { await a964Answers(bench).count == 3 }
+        #expect(await a964Answers(bench) == [
+            a964Sent("c-review", "r-push", .deny), a964Sent("c-lead", "r-one", .allowOnce), a964Sent("c-lead", "r-two", .deny),
+        ])
+    }
+}
+
+@MainActor @Test func a964c_aFailedAnswerSaysSoAndWaitsItsDelayAgain() async throws {
+    // The host refuses every answer to "r-fail".
+    let refuse: @Sendable (PWCommand) -> PWCommandResult.OneOf_Result? = { command in
+        if case .answerApproval(let answer)? = command.body, answer.requestID == "r-fail" { return a35Error(.notFound, "No such request") }
+        return nil
+    }
+    try await withA35(answer: refuse) { bench in
+        let lead = A964Held(a964LeadState())
+        lead.state.approvals = [a964Ask("r-fail", "npm publish")]
+        bench.chat.sampleState = { id in id == "c-lead" ? lead.state : id == "c-review" ? a964ReviewerState() : nil }
+        let link = AgentsLink(chat: bench.chat)
+        let clock = A964Clock(link)
+        let request = try a964Drawn(link, a964LeadAgent)
+        let allow = try a964Button(request, "Allow")
+        clock.pass(0.9)
+
+        // In front: "Sending…", then the failure on the block, and the request waits its delay again.
+        #expect(link.answer(allow, request: request, of: a964LeadAgent))
+        #expect(link.isSending("r-fail", of: a964LeadAgent))
+        try await a35Until("the failure comes back") { link.failure(of: "r-fail", of: a964LeadAgent) != nil }
+        #expect(link.failure(of: "r-fail", of: a964LeadAgent) == "The answer was not sent: No such request")
+        #expect(!link.isSending("r-fail", of: a964LeadAgent))
+        #expect(!link.answer(allow, request: request, of: a964LeadAgent), "its delay again")
+        clock.pass(0.9)
+
+        // Not in front when it fails: the failure arms nothing; back in front, the request waits its whole delay.
+        #expect(link.answer(allow, request: request, of: a964LeadAgent))
+        #expect(link.failure(of: "r-fail", of: a964LeadAgent) == nil)
+        _ = link.detail(of: a964ReviewAgent, timeZone: .gmt, locale: Locale(identifier: "en_US"))
+        try await a35Until("the second failure comes back") { link.failure(of: "r-fail", of: a964LeadAgent) != nil }
+        clock.pass(0.9)
+        #expect(try a964Drawn(link, a964LeadAgent) == request)
+        #expect(!link.isArmed(request, of: a964LeadAgent))
+        clock.pass(0.9)
+        #expect(link.isArmed(request, of: a964LeadAgent))
+        #expect(await a964Answers(bench) == [a964Sent("c-lead", "r-fail", .allowOnce), a964Sent("c-lead", "r-fail", .allowOnce)])
+    }
+}
+
+@MainActor @Test func a964c_aMovedWorkspaceOrAnotherHostsChatAnswersNothing() async throws {
+    try await withA35 { bench in
+        // A chat of the bench's host, live from its stream, waiting on a request.
+        var live = PWChat()
+        live.chatID = "chat-live"
+        live.workspaceID = Fixture.chatWorkspaceID
+        live.agent = "claude"
+        live.model = "opus"
+        live.title = "Live chat"
+        live.createdMs = 1_794_493_390_000
+        live.activeMs = live.createdMs
+        live.state = .requiresAction
+        a35ChangeWork(bench) { $0.chats.append(live) }
+        bench.chat.send(ChatTabsAction.select(live.chatID))
+        bench.layout()
+        let shown = try #require(bench.chat.shown)
+        #expect(shown.chatID == live.chatID)
+        try await a35Until("the chat is watched") { await bench.host.subscribed.contains("session:\(live.chatID)") }
+        await bench.host.resetSession(live)
+        var event = PWAgentEvent()
+        event.seq = 1
+        event.tsMs = 1_794_493_391_000
+        event.body = .approvalRequested(a964Ask("r-live", "npm test").request)
+        await bench.host.sendSession(event, of: live.chatID)
+        let link = AgentsLink(chat: bench.chat)
+        let clock = A964Clock(link)
+        let agent = DashboardAgent(
+            id: live.chatID, hostID: shown.hostID, workspaceID: shown.workspaceID, name: "Live chat", model: "Opus 5.5", task: "Live chat",
+            status: .needsYou)
+        try await a35Until("the request comes") { link.detail(of: agent, timeZone: .gmt, locale: Locale(identifier: "en_US")).request != nil }
+
+        // The same chat id on another host is another chat: the app holds nothing of it.
+        let elsewhere = DashboardAgent(
+            id: live.chatID, hostID: "elsewhere", workspaceID: shown.workspaceID, name: "Live chat", model: "Opus 5.5", task: "Live chat",
+            status: .needsYou)
+        let other = link.detail(of: elsewhere, timeZone: .gmt, locale: Locale(identifier: "en_US"))
+        #expect(!other.known && other.request == nil && other.steps.isEmpty)
+
+        // Its workspace moves: no button, the reason instead; an answer drawn before sends nothing.
+        let request = try a964Drawn(link, agent)
+        let allow = try a964Button(request, "Allow")
+        clock.pass(0.9)
+        let hosts = bench.chat.hosts
+        bench.chat.hosts = {
+            hosts().map { host in
+                var host = host
+                for index in host.work.workspaces.indices where host.work.workspaces[index].workspaceID == shown.workspaceID {
+                    host.work.workspaces[index].state = .moving
+                }
+                return host
+            }
+        }
+        let moved = try a964Drawn(link, agent)
+        #expect(moved.buttons.isEmpty && moved.why?.hasPrefix("Moving to") == true)
+        #expect(!link.answer(allow, request: request, of: agent))
+
+        // Back where it was: the request waits its delay, then sends, and only that answer reaches the host.
+        bench.chat.hosts = hosts
+        #expect(try a964Drawn(link, agent) == request)
+        clock.pass(0.9)
+        #expect(link.answer(allow, request: request, of: agent))
+        try await a35Until("the answer is sent") { await a964Answers(bench).count == 1 }
+        #expect(await a964Answers(bench) == [a964Sent(live.chatID, "r-live", .allowOnce)])
+    }
+}
+
+@Test func a964c_aCodexCommandShowsAsTheChatsCardShowsIt() async throws {
+    // Codex asks with `shell` and `{"command", "cwd"}`: the card shows "$ <script>" with its folder on the detail line.
+    var request = PWApprovalRequested()
+    request.requestID = "1:0"
+    request.toolName = "shell"
+    request.inputJson = #"{"command":"/bin/zsh -lc 'npm test && rm -rf dist'","cwd":"/Users/me/app"}"#
+    request.options = [.allowOnce, .deny]
+    var state = a964LeadState()
+    state.approvals = [ChatApproval(itemID: "i-dev", request: request)]
+    let shown = try await a964bRequest(state)
+    #expect(shown.requestID == "1:0")
+    #expect(shown.box == "npm test && rm -rf dist" && shown.boxIsCommand)
+    #expect(shown.summary.detail == "in /Users/me/app")
+    #expect(await AgentsRequestBox.plain(of: shown.summary) == "$ npm test && rm -rf dist")
+    #expect(shown.buttons.map(\.title) == ["Deny", "Allow"])
 }
