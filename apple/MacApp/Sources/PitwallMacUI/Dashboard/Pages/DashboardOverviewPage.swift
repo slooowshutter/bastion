@@ -137,10 +137,13 @@ private struct SinceYouLooked: View {
 
     var body: some View {
         let look = model.look
-        let shown = model.state.all.filter { model.filter.matches($0.status) }
-        let done = shown.filter { $0.status == .done }.count
-        let needs = shown.filter { $0.status == .needsYou }.count
-        let failed = shown.filter { $0.status == .failed }.count
+        // Card A955c. What the curve draws, counted: the changes of the last three hours whose time is known. The
+        // rest is said under it.
+        let events = model.events
+        let done = events.filter { $0.kind == .done }.count
+        let needs = events.filter { $0.kind == .needs }.count
+        let failed = events.filter { $0.kind == .failed }.count
+        let left = model.notOnTheCurve
         VStack(alignment: .leading, spacing: 0) {
             let heading = VStack(alignment: .leading, spacing: 2) {
                 Text("Since you looked").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong).fixedSize()
@@ -152,6 +155,10 @@ private struct SinceYouLooked: View {
                 summary(.person, needs, needs == 1 ? "needs you" : "need you", look)
                 summary(.alert, failed, "failed", look)
             }
+            let leftOut = left > 0
+                ? Text(left == 1 ? "1 more is not on the curve: when it changed is not known, or was over 3 hours ago."
+                    : "\(left) more are not on the curve: when they changed is not known, or was over 3 hours ago.")
+                : nil
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 16) {
                     heading.fixedSize()
@@ -166,6 +173,10 @@ private struct SinceYouLooked: View {
                         summary(.alert, failed, "failed", look)
                     }
                 }
+            }
+            if let leftOut {
+                leftOut.font(look.ui(12)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                    .accessibilityIdentifier("dashboard.since.left")
             }
             Curve(model: model)
                 .frame(height: DashboardMetrics.sincePlot)
@@ -282,13 +293,14 @@ private struct Fleet: View {
         let look = model.look
         let leads = model.shownLeads
         let open = model.openLead
-        let everyone = model.state.all
-        let subs = leads.flatMap { model.subAgents(of: $0) }.count
+        let subs = leads.flatMap { model.subAgents(of: $0) }
+        // Card A955c. One kind of count: the agents this view shows.
+        let shown = leads + subs
         let side = width >= DashboardMetrics.treeFrom
         VStack(alignment: .leading, spacing: 0) {
             let counts = [
-                "\(leads.count) \(leads.count == 1 ? "agent" : "agents") / \(subs) \(subs == 1 ? "sub-agent" : "sub-agents")",
-                "\(everyone.filter { $0.status == .running }.count) running", "\(everyone.filter { $0.status == .needsYou }.count) needs you",
+                "\(leads.count) \(leads.count == 1 ? "agent" : "agents") / \(subs.count) \(subs.count == 1 ? "sub-agent" : "sub-agents")",
+                "\(shown.filter { $0.status == .running }.count) running", DashboardModel.needYou(shown.filter { $0.status == .needsYou }.count),
             ]
             let head = HStack(spacing: 10) {
                 DashboardGlyph(icon: .sparkle, size: 14, color: look.accent)
@@ -425,12 +437,19 @@ private struct AgentBody: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 9) {
                 DashboardAgentMark(id: agent.id, look: look)
+                // Card A955c. The name keeps its room; in a narrow card the badge gives way to a dot of its color.
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
                     Text(agent.model).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted).lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                DashboardBadge(status: agent.status, look: look).frame(maxHeight: .infinity, alignment: .top)
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    DashboardBadge(status: agent.status, look: look)
+                    Circle().fill(look.tone(agent.status).text).frame(width: 7, height: 7).padding(.horizontal, 4)
+                        .help(agent.status.word).accessibilityLabel(agent.status.word)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
             }
             .fixedSize(horizontal: false, vertical: true)
             Text(agent.task)
@@ -445,7 +464,8 @@ private struct AgentBody: View {
     }
 }
 
-/// A lead: a click shows its sub-agents at its right; a double click opens its chat.
+/// A lead: a click shows its sub-agents at its right, at once; "Open" opens its chat (card A955c: no double click,
+/// so a single click waits for nothing).
 private struct LeadCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
@@ -463,6 +483,8 @@ private struct LeadCard: View {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
                 }
+                DashboardSmallButton(title: "Open", look: look) { model.openChat(agent) }
+                    .accessibilityIdentifier("dashboard.lead.open.\(agent.id)")
             }
             .padding(.leading, 10)
             .padding(.trailing, 8)
@@ -472,7 +494,6 @@ private struct LeadCard: View {
         .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
         .opacity(isOpen || hovering ? 1 : 0.76)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.openChat(agent) }
         .onTapGesture { model.chosenLead = agent.id }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
@@ -490,7 +511,7 @@ private struct LeadCard: View {
                 Text("No sub-agents")
             } else if needs > 0 {
                 DashboardGlyph(icon: .clock, size: 14, color: look.muted)
-                Text("\(needs) needs you")
+                Text(DashboardModel.needYou(needs))
             } else if fails > 0 {
                 DashboardGlyph(icon: .stop, size: 14, color: look.muted)
                 Text("\(fails) failed")
@@ -541,21 +562,12 @@ private struct Inbox: View {
     var body: some View {
         let look = model.look
         let items = model.inbox
+        // Card A955c. One kind of count per head: those that need you, as the status bar counts them, then those
+        // that failed.
+        let waiting = items.filter { $0.status == .needsYou }
+        let failed = items.filter { $0.status == .failed }
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                DashboardGlyph(icon: .sparkle, size: 14, color: look.accent)
-                Text("Needs you").font(look.ui(12, .medium)).foregroundStyle(look.muted)
-                Text("\(items.count)")
-                    .font(look.ui(12)).monospacedDigit().foregroundStyle(look.ink)
-                    .padding(.horizontal, 5)
-                    .frame(minWidth: 18, minHeight: 18)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
-                    .padding(.leading, -4)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 12)
-            .frame(minHeight: 40)
+            head("Needs you", waiting.count, look)
             if items.isEmpty {
                 HStack(spacing: 8) {
                     DashboardGlyph(icon: .check, size: 14, color: look.muted)
@@ -564,7 +576,13 @@ private struct Inbox: View {
                 .frame(maxWidth: .infinity, minHeight: 96)
             } else {
                 VStack(spacing: 4) {
-                    ForEach(items) { agent in InboxItem(model: model, agent: agent) }
+                    ForEach(waiting) { agent in InboxItem(model: model, agent: agent) }
+                }
+                if !failed.isEmpty {
+                    head("Failed", failed.count, look).padding(.top, waiting.isEmpty ? 0 : 4)
+                    VStack(spacing: 4) {
+                        ForEach(failed) { agent in InboxItem(model: model, agent: agent) }
+                    }
                 }
             }
         }
@@ -572,6 +590,23 @@ private struct Inbox: View {
         .padding(.bottom, 4)
         .background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(look.well))
         .accessibilityIdentifier("dashboard.inbox")
+    }
+
+    private func head(_ title: String, _ count: Int, _ look: DashboardLook) -> some View {
+        HStack(spacing: 10) {
+            DashboardGlyph(icon: .sparkle, size: 14, color: look.accent)
+            Text(title).font(look.ui(12, .medium)).foregroundStyle(look.muted)
+            Text("\(count)")
+                .font(look.ui(12)).monospacedDigit().foregroundStyle(look.ink)
+                .padding(.horizontal, 5)
+                .frame(minWidth: 18, minHeight: 18)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(look.wash))
+                .padding(.leading, -4)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .frame(minHeight: 40)
     }
 }
 
@@ -601,7 +636,8 @@ private struct InboxItem: View {
                         DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber, mark: look.onStatus)
                         if failed {
                             Text("Failed")
-                        } else if let at = agent.changedMs {
+                        } else if let at = agent.waitsSinceMs {
+                            // Card A955c: only when the app knows when the wait began.
                             Text("Waiting for you · \(DashboardModel.span(Double(model.nowMs) / 1000 - Double(at) / 1000))")
                         } else {
                             Text("Waiting for you")
@@ -635,8 +671,10 @@ private struct Timeline: View {
     var body: some View {
         let look = model.look
         let leads = model.shownLeads
-        let running = model.state.running.count
-        let needs = model.state.all.filter { $0.status == .needsYou }.count
+        // Card A955c. The agents this view shows, as the Agents block counts them.
+        let shown = leads + leads.flatMap { model.subAgents(of: $0) }
+        let running = shown.filter { $0.status == .running }.count
+        let needs = shown.filter { $0.status == .needsYou }.count
         // The names take 248, or less of a narrow block, as the web's lanes do under 560.
         let names = min(DashboardMetrics.laneNames, max(136, (width - 32) * 0.42))
         let lane = max(60, width - names - 32)
@@ -662,7 +700,7 @@ private struct Timeline: View {
                 if needs > 0 {
                     HStack(spacing: 6) {
                         Circle().fill(look.amber).frame(width: 6, height: 6)
-                        Text("\(needs) needs you").foregroundStyle(look.amber)
+                        Text(DashboardModel.needYou(needs)).foregroundStyle(look.amber)
                     }
                 }
                 Spacer(minLength: 0)

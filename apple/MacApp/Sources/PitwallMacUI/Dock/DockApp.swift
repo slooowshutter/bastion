@@ -269,6 +269,8 @@ public final class DockAppHost: AppHost {
     /// one's, in the layout saved for it, else the standard one, and each
     /// change of the layout is saved for it from now on.
     private func enter(_ key: String, added: [DockPanel], removed: [String]) {
+        // Card A955c. An open Dashboard follows across workspaces, as the Search tab is always there: where it is now.
+        let dashboard = controller.dashboard.flatMap { _ in DashboardController.place(in: dock.model) }
         dock.onChange = nil
         reviewHost.leaveWorkspace()
         for id in removed { dock.forget(id) }
@@ -284,7 +286,9 @@ public final class DockAppHost: AppHost {
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
         let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
-        dock.use(saved ?? fronted(standardLayout()))
+        var next = saved ?? fronted(standardLayout())
+        if let dashboard { controller.dashboard?.carry(dashboard, into: &next) }
+        dock.use(next)
         guard let store else { return }
         dock.onChange = { layout in
             do {

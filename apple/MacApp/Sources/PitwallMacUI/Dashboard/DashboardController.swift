@@ -59,6 +59,19 @@ final class DashboardController {
         let hosts = work?.hosts() ?? chat.hosts()
         var state = DashboardState.make(hosts: hosts, dots: chat.railDots())
         state.asks = NeedsYouItem.items(of: state, chat: chat, hosts: hosts, reader: reader)
+        // Card A955c. Since when each agent waits, where the app holds its chat's state: the time of the tool call
+        // that waits for the owner (its first approval's).
+        func since(_ agent: DashboardAgent) -> DashboardAgent {
+            var agent = agent
+            agent.children = agent.children.map(since)
+            guard agent.status == .needsYou,
+                let held = NeedsYouItem.heldState(ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id), in: chat),
+                let approval = held.approvals.first, let entry = held.entries.last(where: { $0.id == approval.itemID }), entry.tsMs >= DashboardState.knownFrom
+            else { return agent }
+            agent.waitsSinceMs = entry.tsMs
+            return agent
+        }
+        state.leads = state.leads.map(since)
         return state
     }
 
@@ -130,10 +143,93 @@ final class DashboardController {
         dock.window?.contentView?.layoutSubtreeIfNeeded()
     }
 
-    /// Reads the app again while the tab is open: after each change of the app, and each half minute (its clock).
+    /// Reads the app again while the tab is in front (card A955c: not while another tab of its group hides it):
+    /// after each change of the app, and each half minute (its clock). It comes in front read again (`onUse`).
     func refresh() {
-        guard isOpen else { return }
+        guard isInFront else { return }
         model.refresh()
+    }
+
+    /// Card A955c. True while the tab is the one in front of its group, and that group shows.
+    var isInFront: Bool {
+        guard let layout = owner?.dock.model, let group = layout.group(holding: Self.panelID), group.active == Self.panelID else { return false }
+        return layout.maximized == nil || layout.maximized == group.id
+    }
+
+    /// Card A955c. Where the open tab is in a layout, to carry it into the next workspace's (an open Dashboard follows
+    /// across workspaces, as the Search tab is always there).
+    struct Place: Equatable {
+        /// Its group, or the group it sits beside, holds the chats.
+        var besideChats: Bool
+        /// That group's place among the groups.
+        var groupIndex: Int
+        /// Its place among the tabs of its group, when it shares one.
+        var tabIndex: Int
+        /// Alone in a group, on this side of the group of the chats (or of the first other group).
+        var alone: DockEdge?
+        var active: Bool
+        var maximized: Bool
+    }
+
+    /// Where the tab is in `layout`; `nil` when it is not open there.
+    static func place(in layout: DockLayout) -> Place? {
+        guard let group = layout.group(holding: panelID), let tabIndex = group.tabs.firstIndex(of: panelID) else { return nil }
+        let groups = layout.groups
+        let isChats: (DockGroup) -> Bool = { $0.tabs.contains { $0.hasPrefix("chat:") } }
+        let maximized = layout.maximized == group.id
+        guard group.tabs.count == 1 else {
+            return Place(
+                besideChats: isChats(group), groupIndex: groups.firstIndex { $0.id == group.id } ?? 0, tabIndex: tabIndex, alone: nil,
+                active: group.active == panelID, maximized: maximized)
+        }
+        guard let anchor = groups.first(where: { $0.id != group.id && isChats($0) }) ?? groups.first(where: { $0.id != group.id }) else {
+            return Place(besideChats: false, groupIndex: 0, tabIndex: 0, alone: nil, active: true, maximized: maximized)
+        }
+        let placed = layout.placement(in: CGRect(x: 0, y: 0, width: 1000, height: 1000), gap: 0)
+        let edge: DockEdge
+        if let mine = placed.rect(of: group.id), let other = placed.rect(of: anchor.id) {
+            if mine.minX >= other.maxX - 0.5 {
+                edge = .right
+            } else if mine.maxX <= other.minX + 0.5 {
+                edge = .left
+            } else {
+                edge = mine.minY >= other.maxY - 0.5 ? .bottom : .top
+            }
+        } else {
+            edge = .right
+        }
+        return Place(
+            besideChats: isChats(anchor), groupIndex: groups.firstIndex { $0.id == anchor.id } ?? 0, tabIndex: 0, alone: edge, active: true,
+            maximized: maximized)
+    }
+
+    /// Puts the tab into `layout` at `place`: in the group of the chats (or at the same place among the groups), at
+    /// the same index of its tabs; or alone, on the same side of that group. A tab that was not in front stays behind.
+    static func carry(_ place: Place, into layout: inout DockLayout) {
+        let groups = layout.groups
+        guard !groups.isEmpty else {
+            layout.add(panelID)
+            return
+        }
+        let target = (place.besideChats ? groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } } : nil)
+            ?? groups[min(place.groupIndex, groups.count - 1)]
+        let before = target.active
+        layout.add(panelID, to: target.id)
+        if let edge = place.alone {
+            layout.move(panelID, to: target.id, edge: edge)
+        } else {
+            layout.move(panelID, to: target.id, at: place.tabIndex)
+            if !place.active { layout.activate(before) }
+        }
+        if place.maximized, let group = layout.group(holding: panelID) { layout.maximize(group.id) }
+    }
+
+    /// Card A955c. The next workspace's layout gets the open tab, where it was in the last one's.
+    func carry(_ place: Place, into layout: inout DockLayout) {
+        guard !layout.panels.contains(Self.panelID), let dock = owner?.dock else { return }
+        dock.register(panel)
+        Self.carry(place, into: &layout)
+        startTicking()
     }
 
     /// A saved layout holds the tab: its panel is kept again before that layout shows.

@@ -21,12 +21,13 @@ enum DashboardFilter: String, CaseIterable, Sendable {
         }
     }
 
-    /// The web's `matches`: "Needs you" holds the agents that wait and those that failed.
+    /// Card A955c. "Needs you" holds the agents that wait for an answer, as the status bar counts them (the web's
+    /// also held the failed ones, which have their own filter): every count of "need you" on one screen agrees.
     func matches(_ status: DashboardAgent.Status) -> Bool {
         switch self {
         case .all: true
         case .running: status == .running
-        case .needsYou: status.needsOwner
+        case .needsYou: status == .needsYou
         case .failed: status == .failed
         }
     }
@@ -123,6 +124,12 @@ final class DashboardModel: ObservableObject {
         state.needsYou.filter { filter.matches($0.status) }
     }
 
+    /// Card A955c. How many agents need you, as the status bar counts them: the page list, the pill and every block.
+    var waitingCount: Int { state.waiting.count }
+
+    /// Card A955c. "1 needs you", "2 need you".
+    static func needYou(_ count: Int) -> String { count == 1 ? "1 needs you" : "\(count) need you" }
+
     /// The window of the curve and the lanes: the last three hours.
     var spanStartMs: UInt64 {
         let span = UInt64(DashboardMetrics.laneSpan * 1000)
@@ -141,6 +148,13 @@ final class DashboardModel: ObservableObject {
             case .running, .idle: return nil
             }
         }
+    }
+
+    /// Card A955c. The agents with news that the curve of "Since you looked" leaves out: their change is not known in
+    /// time, or is older than its three hours. Its counts are the curve's; this says what it leaves.
+    var notOnTheCurve: Int {
+        let news = state.all.filter { filter.matches($0.status) && [.done, .needsYou, .failed].contains($0.status) }.count
+        return max(0, news - events.count)
     }
 
     // MARK: Words of time

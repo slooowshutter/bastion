@@ -56,6 +56,9 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     var ask = ""
     /// When the chat last changed (`active_ms`). `nil` when the app does not know it.
     var changedMs: UInt64?
+    /// Card A955c. Since when it waits for the owner: the time of the tool call that waits, where the app holds the
+    /// chat's state. `nil`: the app does not know when the wait began.
+    var waitsSinceMs: UInt64?
     var children: [DashboardAgent] = []
 }
 
@@ -71,8 +74,11 @@ struct DashboardState: Equatable, Sendable {
     /// Every agent, each lead followed by its sub-agents.
     var all: [DashboardAgent] { leads.flatMap { [$0] + $0.children } }
     var running: [DashboardAgent] { all.filter { $0.status == .running } }
-    /// What the page list counts beside "Needs you", as the web's `needsYou`: the agents that wait and those that failed.
+    /// The agents that wait for the owner and those that failed: what the "Needs you" page and block list.
     var needsYou: [DashboardAgent] { all.filter(\.status.needsOwner) }
+    /// Card A955c. The agents that need you, counted as the status bar counts them (its "1 needs you"): the ones that
+    /// wait for an answer, not the ones that failed. Every count of "need you" on the Dashboard is this one.
+    var waiting: [DashboardAgent] { all.filter { $0.status == .needsYou } }
 
     /// The earliest time the app can mean: a smaller `active_ms` (0, or a sample's 1) says nothing of when the
     /// chat changed. 1 January 2020.
@@ -81,26 +87,41 @@ struct DashboardState: Equatable, Sendable {
     /// The state of the chats of `hosts`, each with its rail dot from `dots` (the rail's order, the chats of the
     /// archived workspaces left out). A workspace that moved lives on another host: its chats are left out, and a
     /// chat that two hosts list counts once.
+    ///
+    /// Card A955c. After a move both hosts list the same chats (CONTRACTS-8.md 7.11), and the rail gives each copy
+    /// its own dot, the hosts in their order: the k-th dot of a chat is of the k-th host whose rail lists it. The copy
+    /// kept is the first whose workspace did not move away, with its own dot: the live chat on the target host.
+    @MainActor
     static func make(hosts: [WorkHost], dots: [ChatDotInfo]) -> DashboardState {
-        var records: [String: (host: WorkHost, chat: PWChat)] = [:]
-        for host in hosts {
-            for chat in host.work.chats where records[chat.chatID] == nil {
-                records[chat.chatID] = (host, chat)
-            }
+        var listing: [String: [Int]] = [:]
+        for (index, host) in hosts.enumerated() {
+            let rows = Set(WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows).map(\.id))
+            for chat in host.work.chats where rows.contains(chat.workspaceID) { listing[chat.chatID, default: []].append(index) }
         }
-        var seen: Set<String> = []
+        var copies: [String: Int] = [:]
+        var kept: [(dot: ChatDotInfo, host: WorkHost, chat: PWChat, workspace: PWWorkspace?)] = []
+        var keptIDs: Set<String> = []
+        for dot in dots {
+            let copy = copies[dot.id, default: 0]
+            copies[dot.id] = copy + 1
+            guard !keptIDs.contains(dot.id), let indexes = listing[dot.id], let index = copy < indexes.count ? indexes[copy] : indexes.first else { continue }
+            let host = hosts[index]
+            guard let chat = host.work.chats.first(where: { $0.chatID == dot.id }) else { continue }
+            let workspace = host.work.workspaces.first { $0.workspaceID == chat.workspaceID }
+            if workspace?.state == .moved { continue }
+            keptIDs.insert(dot.id)
+            kept.append((dot, host, chat, workspace))
+        }
         var agents: [DashboardAgent] = []
         var parents: [String: String] = [:]
         var titles: [String: String] = [:]
-        for dot in dots where !seen.contains(dot.id) {
-            guard let (host, chat) = records[dot.id] else { continue }
-            let workspace = host.work.workspaces.first { $0.workspaceID == chat.workspaceID }
-            if workspace?.state == .moved { continue }
-            seen.insert(dot.id)
+        var places: [String: (name: String, branch: String)] = [:]
+        for (dot, host, chat, workspace) in kept {
             if !chat.parentChatID.isEmpty { parents[chat.chatID] = chat.parentChatID }
             let name = dot.workspaceName.isEmpty ? "New workspace" : dot.workspaceName
             let title = dot.chatTitle.isEmpty ? "New chat" : dot.chatTitle
             titles[chat.chatID] = title
+            places[chat.chatID] = (name, workspace?.branch ?? "")
             var agent = DashboardAgent(
                 id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents),
                 task: title, status: DashboardAgent.Status(dot.dot), changedMs: chat.activeMs >= knownFrom ? chat.activeMs : nil)
@@ -137,6 +158,16 @@ struct DashboardState: Equatable, Sendable {
             var lead = agent
             lead.children = children[agent.id] ?? []
             state.leads.append(lead)
+        }
+        // Card A955c. Leads that would share a name (two chats of one workspace) are named by their chat's title;
+        // what they work on is then their workspace: its branch, else its name.
+        let names = Dictionary(grouping: state.leads, by: \.name).filter { $0.value.count > 1 }.keys
+        for index in state.leads.indices where names.contains(state.leads[index].name) {
+            let id = state.leads[index].id
+            let place = places[id] ?? (state.leads[index].name, "")
+            state.leads[index].name = titles[id] ?? state.leads[index].name
+            state.leads[index].task = place.branch.isEmpty ? place.name : place.branch
+            state.leads[index].taskIsCode = !place.branch.isEmpty
         }
         return state
     }

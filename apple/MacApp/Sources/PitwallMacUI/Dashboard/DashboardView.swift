@@ -38,7 +38,7 @@ private struct DashboardHeader: View {
                 HStack(spacing: 2) {
                     ForEach(DashboardPage.all) { page in
                         PageWord(
-                            title: page.title, count: page.id == .needsYou ? model.needsYouCount : 0, isOn: page.id == model.page, look: look
+                            title: page.title, count: page.id == .needsYou ? model.waitingCount : 0, isOn: page.id == model.page, look: look
                         ) { model.page = page.id }
                     }
                 }
@@ -99,14 +99,23 @@ private struct PageWord: View {
 private struct AtWorkPill: View {
     @ObservedObject var model: DashboardModel
     @State private var hovering = false
+    /// Card A955c. The pill's view: its menu opens under it.
+    @State private var anchor = DashboardAnchor.Box()
 
     var body: some View {
         let look = model.look
         let running = model.state.running.count
-        // Card A959: an answer from "Needs you" lowers it at once.
-        let waiting = model.needsYouCount
+        // Card A955c: as the status bar counts it.
+        let waiting = model.waitingCount
         Button {
-            menu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            // Card A955c: under the pill, its right edges aligned, as the web's.
+            let menu = menu()
+            if let view = anchor.view {
+                let x = view.bounds.maxX - menu.size.width
+                menu.popUp(positioning: nil, at: NSPoint(x: x, y: view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4), in: view)
+            } else {
+                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            }
         } label: {
             HStack(spacing: 7) {
                 if running == 0 && waiting == 0 {
@@ -119,7 +128,7 @@ private struct AtWorkPill: View {
                     if running > 0 && waiting > 0 { Text("·").font(look.ui(12.5)).foregroundStyle(look.faint) }
                     if waiting > 0 {
                         Circle().fill(look.amber).frame(width: 6, height: 6)
-                        number(waiting, "need you", look)
+                        number(waiting, waiting == 1 ? "needs you" : "need you", look)
                     }
                 }
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(look.muted)
@@ -128,6 +137,7 @@ private struct AtWorkPill: View {
             .frame(height: DashboardMetrics.atWorkHeight)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? look.card.opacity(0.9) : look.card.opacity(0.7)))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+            .background(DashboardAnchor(box: anchor))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -159,8 +169,8 @@ private struct AtWorkPill: View {
                 menu.addItem(item)
             }
         }
-        // Card A959b: the same list as its count.
-        section("Needs you", model.needsYouItems.map(\.agent))
+        // Card A955c: the same list as its count, the status bar's.
+        section("Needs you", model.state.waiting)
         section("Running", model.state.running)
         if menu.items.isEmpty {
             let none = NSMenuItem(title: "No agent works right now.", action: nil, keyEquivalent: "")
@@ -168,5 +178,25 @@ private struct AtWorkPill: View {
             menu.addItem(none)
         }
         return menu
+    }
+}
+
+/// Card A955c. The view under a SwiftUI view, for a menu that opens under it.
+struct DashboardAnchor: NSViewRepresentable {
+    @MainActor
+    final class Box {
+        weak var view: NSView?
+    }
+
+    let box: Box
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        box.view = view
     }
 }

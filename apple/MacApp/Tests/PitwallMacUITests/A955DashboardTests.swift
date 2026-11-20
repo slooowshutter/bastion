@@ -218,9 +218,11 @@ private let tab = DashboardController.panelID
     let failed = try #require(state.leads.first { $0.id == "c-fail" })
     #expect(failed.status == .failed && failed.hostID == window.shown.hosts[1].id && failed.ask == "The last turn failed")
 
-    // Mission Control's counts, the page list's and "Needs you": what waits and what failed.
+    // Mission Control's counts, the page list's and "Needs you": what waits and what failed. Card A955c: "Needs you"
+    // counts as the status bar does, the ones that wait; the one that failed is "Failed".
     #expect(dashboard.model.count(.all) == 5 && dashboard.model.count(.running) == 2)
-    #expect(dashboard.model.count(.needsYou) == 2 && dashboard.model.count(.failed) == 1)
+    #expect(dashboard.model.count(.needsYou) == 1 && dashboard.model.count(.failed) == 1)
+    #expect(dashboard.model.waitingCount == 1)
     #expect(dashboard.model.inbox.map(\.id) == ["c-ask", "c-fail"] || dashboard.model.inbox.map(\.id) == ["c-fail", "c-ask"])
     #expect(state.needsYou.count == 2)
     // The filter narrows the leads, the curve and the list.

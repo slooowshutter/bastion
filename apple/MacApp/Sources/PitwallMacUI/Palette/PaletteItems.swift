@@ -247,8 +247,7 @@ extension PaletteController {
         for row in ThemeRow.all {
             let title = "\(Self.settingsCategory): \(row.label)"
             let more = "\(row.keywords) \(row.description ?? "")"
-            guard let match = PaletteMatch.fuzzy(query, title) ?? (!query.isEmpty && PaletteMatch.fuzzy(query, more) != nil ? .init(score: 1, hits: []) : nil)
-            else { continue }
+            guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let item = PaletteItem(
                 key: "set:\(row.id)", label: title, hits: match.hits, aside: Self.aside(of: row, value: values.value(of: row.field)),
                 gear: { [weak self] in self?.openInSettings(row) }, run: { [weak self] in self?.choose(row) })
@@ -261,8 +260,7 @@ extension PaletteController {
             let title = "\(page.category): \(row.label)"
             guard !titles.contains(Self.sameTitle(title)) else { continue }
             let more = "\(row.keywords) \(row.description ?? "") \(page.label)"
-            guard let match = PaletteMatch.fuzzy(query, title) ?? (!query.isEmpty && PaletteMatch.fuzzy(query, more) != nil ? .init(score: 1, hits: []) : nil)
-            else { continue }
+            guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let open: @MainActor () -> Void = { [weak self] in self?.openInSettings(page.id, row: row.id) }
             all.append((PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, gear: open, run: open), match.score, all.count))
         }
@@ -281,6 +279,15 @@ extension PaletteController {
                 item.group = recent.isEmpty ? nil : "All commands"
                 return item
             }
+    }
+
+    /// Card A955c. A setting's row matches its title (whose letters light up), else its title and its words read as
+    /// one text, as the window's search reads a row: "theme dark" finds a row titled "Theme" whose keywords say
+    /// "dark".
+    static func settingMatch(_ query: String, title: String, more: String) -> PaletteMatch.Match? {
+        if let match = PaletteMatch.fuzzy(query, title) { return match }
+        guard !query.isEmpty, PaletteMatch.fuzzy(query, "\(title) \(more)") != nil else { return nil }
+        return PaletteMatch.Match(score: 1, hits: [])
     }
 
     /// Puts a command first in "Recently used".
@@ -477,15 +484,26 @@ extension PaletteController {
         commit(row, typed)
     }
 
-    /// The gear of a row: the Settings window, searching for this row.
-    /// Card A956. The rows of the built pages (`SettingsModel.pageRows`), read now: the one source of the window's
-    /// search and of the bar. A page that shows the app (projects, machines, agents) reads the registered one.
+    /// Card A956. The rows of the built pages (`SettingsModel.pageRows`): the one source of the window's search and of
+    /// the bar. A page that shows the app (projects, machines, agents) reads the registered one. Card A955c: made
+    /// once for each opening of the bar (its card), not at each key.
     var pageRows: [(page: SettingsPage, row: SettingsPage.Row)] {
         let model = pageModel ?? SettingsModel(style: style, groups: settingsGroups)
         pageModel = model
         if model.app == nil { model.app = SettingsWindowController.app }
-        return model.pageRows
+        let key = ObjectIdentifier(self)
+        let opening = card.map(ObjectIdentifier.init)
+        if let opening, let known = Self.openedRows[key], known.card == opening, known.model == ObjectIdentifier(model) { return known.rows }
+        let rows = model.pageRows
+        Self.pageRowsMade += 1
+        if let opening { Self.openedRows[key] = (opening, ObjectIdentifier(model), rows) }
+        return rows
     }
+
+    /// Card A955c. The pages' rows of each bar's opening: its card, the model they came from, the rows.
+    private static var openedRows: [ObjectIdentifier: (card: ObjectIdentifier, model: ObjectIdentifier, rows: [(page: SettingsPage, row: SettingsPage.Row)])] = [:]
+    /// How many times the pages' rows were made: a test reads it.
+    static var pageRowsMade = 0
 
     /// Card A956. A title as a command and a row are compared: no case, and no "…" at its end.
     static func sameTitle(_ title: String) -> String {
@@ -505,6 +523,7 @@ extension PaletteController {
         }
     }
 
+    /// The gear of a row: the Settings window, searching for this row.
     private func openInSettings(_ row: ThemeRow) {
         close()
         SettingsWindowController.show(style: style)
@@ -528,9 +547,37 @@ extension PaletteController {
     /// The workspaces of every machine but the archived ones: the machine's name, the workspace, its host.
     private func workspaces() -> [(hostID: String, machine: String, workspace: PWWorkspace)] {
         guard let work = owner?.work else { return [] }
-        return work.hosts().flatMap { host in
-            host.work.workspaces.filter { !WorkController.isArchived($0) }.map { (host.chip.id, host.chip.name, $0) }
+        let hosts = work.hosts()
+        let labels = Self.machineLabels(hosts.map { ($0.chip.id, $0.chip.name) }, local: Self.localMachines())
+        return hosts.flatMap { host in
+            host.work.workspaces.filter { !WorkController.isArchived($0) }.map { (host.chip.id, labels[host.chip.id] ?? host.chip.name, $0) }
         }
+    }
+
+    /// Card A955c. The machines that are this Mac, as the app knows them (none without the app).
+    static func localMachines() -> Set<String> {
+        Set((SettingsWindowController.app?.machineFacts ?? []).filter(\.isLocal).map(\.id))
+    }
+
+    /// Card A955c. Each machine's name as a row shows it: two with the same name say which is which, by their kind
+    /// ("this Mac", "over Tailscale") where that tells them apart, else by their place in the chip menu's order.
+    static func machineLabels(_ machines: [(id: String, name: String)], local: Set<String>) -> [String: String] {
+        var labels: [String: String] = [:]
+        for (name, same) in Dictionary(grouping: machines, by: \.name) {
+            guard same.count > 1 else {
+                labels[same[0].id] = name
+                continue
+            }
+            let kinds = same.map { local.isEmpty ? nil : (local.contains($0.id) ? "this Mac" : "over Tailscale") }
+            for (index, machine) in same.enumerated() {
+                if let kind = kinds[index], kinds.filter({ $0 == kind }).count == 1 {
+                    labels[machine.id] = "\(name) (\(kind))"
+                } else {
+                    labels[machine.id] = "\(name) (\(index + 1))"
+                }
+            }
+        }
+        return labels
     }
 
     private func pickWorkspace() {
@@ -558,13 +605,15 @@ extension PaletteController {
     }
 
     private func pickMachine(_ machines: [DockPlusSource.Machine], plus: DockPlusSource) {
+        let labels = Self.machineLabels(machines.map { ($0.id, $0.name) }, local: Self.localMachines())
         let pick = PalettePick(
             title: "Terminal: New terminal", placeholder: "Choose the machine",
             items: { [weak self] query in
                 machines.compactMap { machine in
-                    PaletteMatch.fuzzy(query, machine.name).map { match in
+                    let label = labels[machine.id] ?? machine.name
+                    return PaletteMatch.fuzzy(query, label).map { match in
                         PaletteItem(
-                            key: machine.id, label: machine.name, hits: match.hits,
+                            key: machine.id, label: label, hits: match.hits,
                             run: { [weak self] in
                                 self?.close()
                                 plus.newTerminal(machine.id)
