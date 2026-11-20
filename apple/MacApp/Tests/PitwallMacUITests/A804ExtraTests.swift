@@ -241,7 +241,9 @@ private actor XHost: MoveHost {
 
 @MainActor
 private func xUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-    let end = ContinuousClock.now + .seconds(10)
+    // The lead (20 Nov): 30 seconds, as `a35Until`: the whole suite runs to
+    // its end on this branch, and under its load 10 ran out (A926's runs).
+    let end = ContinuousClock.now + .seconds(30)
     while !(await condition()) {
         guard ContinuousClock.now < end else {
             Issue.record("never: \(what)")
