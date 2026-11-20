@@ -353,11 +353,8 @@ struct A953Known {
     var reason: String
 }
 
-let a953ScreensToFix: [A953Known] = [
-    A953Known(
-        key: "Get started | GSMiniWindow in getStarted.page | #d95",
-        reason: "to fix (A940, Onboarding/): the welcome's small window marks its first line in GS.apricot, #f2a65a written by hand (GetStartedParts.swift:31)"),
-]
+/// Card A958 drew the last one, the small window's apricot, from the theme.
+let a953ScreensToFix: [A953Known] = []
 
 /// A color written in a view's source, found today: its file (under Sources/PitwallMacUI), what the scan
 /// matched, how many times, and why.
@@ -373,27 +370,8 @@ let a953SourcesKnown: [A953SourceKnown] = [
         file: "Work/WorkspaceListView.swift", match: "NSColor.black", count: 2,
         reason: "allowed: the alpha mask that fades the end of a long name (black at 0 to 1): its colors are never seen"),
     A953SourceKnown(
-        file: "Onboarding/GetStartedView.swift", match: "NSColor(srgbRed:", count: 2,
-        reason:
-            "one allowed: the lights of the small window, a picture of the window's lights; one to fix (A940): a wash of removed lines, #e5857b at 12 percent, where Theme.Color.del is the theme's"),
-    A953SourceKnown(
-        file: "Onboarding/GetStartedView.swift", match: "NSColor(white:", count: 1,
-        reason: "to fix (A940): a field of the small window, black at 25 percent"),
-    A953SourceKnown(
-        file: "Onboarding/GetStartedParts.swift", match: "NSColor(srgbRed:", count: 3,
-        reason: "to fix (A940): GS.green #7bc58f, GS.warm #e9c29c and GS.apricot #f2a65a, the Get started tab's own colors"),
-    A953SourceKnown(
-        file: "Onboarding/GetStartedParts.swift", match: "NSColor.white", count: 1,
-        reason: "to fix (A940): the main button's hover, the text mixed with white"),
-    A953SourceKnown(
-        file: "Pairing/PairingController.swift", match: "NSColor.black", count: 1,
-        reason: "to fix (A911): a sheet's scrim, black at 60 percent, written by hand here and in WorkController (no token holds it)"),
-    A953SourceKnown(
         file: "Work/WorkController.swift", match: "NSColor.black", count: 1,
-        reason: "to fix (A926, A927): the scrim of SheetOverlay, black at 60 percent (see PairingController)"),
-    A953SourceKnown(
-        file: "Chat/ComposerView.swift", match: "NSColor.black", count: 1,
-        reason: "to fix (A951): the shadow of the composer's menu, black, where the theme has its shadows (StyleTokens.cardShadow)"),
+        reason: "to fix (A926, A927): the scrim of SheetOverlay, black at 60 percent, where Theme.Dialog.scrim is the theme's (A958)"),
 ]
 
 // MARK: - The checks

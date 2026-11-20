@@ -20,36 +20,25 @@ Each finding below is in a named list of the test, with its reason. A new one fa
 
 ## To fix, by the card that holds the file
 
-### A940 (the Get started tab; A940b and A944 list the folder too)
-
-| File | Line | Color | Screen |
-|---|---|---|---|
-| Onboarding/GetStartedParts.swift | 28 | `GS.green`, #7bc58f | Get started (source) |
-| Onboarding/GetStartedParts.swift | 30 | `GS.warm`, #e9c29c | Get started (source) |
-| Onboarding/GetStartedParts.swift | 31 | `GS.apricot`, #f2a65a: drawn as #db9652, the first line of the small window | Get started (seen on the screen, and source) |
-| Onboarding/GetStartedParts.swift | 212 | the main button's hover, the text mixed with `NSColor.white` | Get started (source) |
-| Onboarding/GetStartedView.swift | 986 | `NSColor(white: 0, alpha: 0.25)`, a field of the small window | Get started (source) |
-| Onboarding/GetStartedView.swift | 1005 | #e5857b at 12 percent, a wash of removed lines (`Theme.Color.del` is the theme's) | Get started (source) |
-
-Allowed in the same file: `GetStartedView.swift` 945, the lights of the small window (a picture of the window's lights).
-
-### A911 (pairing)
-
-| File | Line | Color | Screen |
-|---|---|---|---|
-| Pairing/PairingController.swift | 536 | a sheet's scrim, `NSColor.black` at 60 percent, written by hand here and in WorkController (no token holds it) | the pairing sheet (source) |
-
 ### A926, A927 (the work shell)
 
 | File | Line | Color | Screen |
 |---|---|---|---|
-| Work/WorkController.swift | 1162 | the scrim of `SheetOverlay`, `NSColor.black` at 60 percent | every sheet of the dock window (source) |
+| Work/WorkController.swift | 1162 | the scrim of `SheetOverlay`, `NSColor.black` at 60 percent; `Theme.Dialog.scrim` now holds it (A958) | every sheet of the dock window (source) |
 
-### A951 (the chat; my own file)
+## Fixed by A958 (each from the theme now)
 
-| File | Line | Color | Screen |
-|---|---|---|---|
-| Chat/ComposerView.swift | 1612 | the shadow of the composer's menu, `NSColor.black`, where the theme has its shadows (`StyleTokens.cardShadow`) | an open menu of the composer (source) |
+| File | Was | Now |
+|---|---|---|
+| Onboarding/GetStartedParts.swift | `GS.green`, #7bc58f | `Theme.Color.add` (#74d39a in Graphite) |
+| Onboarding/GetStartedParts.swift | `GS.warm`, #e9c29c | `Theme.GetStarted.warm`: apricot (`Theme.Chat.approvalWarm`) at half over the theme's `text` |
+| Onboarding/GetStartedParts.swift | `GS.apricot`, #f2a65a, the first line of the small window (seen on the screen) | `Theme.Chat.approvalWarm` (#f39f49), the web's apricot |
+| Onboarding/GetStartedParts.swift | the main button's hover, the text mixed with `NSColor.white` | `GS.primaryHover`: the theme's `text` brighter by 8 percent, the web's `hover:brightness-[1.08]` |
+| Onboarding/GetStartedView.swift | `NSColor(white: 0, alpha: 0.25)`, a field of the small window | `Theme.Chat.approvalBoxFill`, the theme's `window` at 50 percent |
+| Onboarding/GetStartedView.swift | #e5857b at 12 percent, a wash of removed lines | `Theme.Color.del` at 12 percent |
+| Onboarding/GetStartedView.swift | the lights of the small window, written by hand (allowed) | `DockMetrics.lights` |
+| Pairing/PairingController.swift | a sheet's scrim, `NSColor.black` at 60 percent | `Theme.Dialog.scrim`: the web's dark (`Theme.Dialog.dark`) at 60 percent |
+| Chat/ComposerView.swift | the shadow of the composer's menu, `NSColor.black` | the deepest layer of the theme's `panelShadow` (its color and alpha) |
 
 ## Allowed in the source list (`a953SourcesKnown`)
 
@@ -57,5 +46,5 @@ Allowed in the same file: `GetStartedView.swift` 945, the lights of the small wi
 
 ## Counts
 
-- On the screens: 1 region to fix (Get started's small window), none elsewhere.
-- In the sources: 12 matches on 11 lines in 6 files: 9 to fix (6 in Onboarding/, 1 each in PairingController, WorkController and ComposerView), 3 allowed (the 2 of WorkspaceListView's mask, and the small window's lights).
+- On the screens: none to fix (A958 drew Get started's small window from the theme).
+- In the sources: 3 matches on 2 lines in 2 files: 1 to fix (WorkController's scrim, A926/A927), 2 allowed (WorkspaceListView's mask).

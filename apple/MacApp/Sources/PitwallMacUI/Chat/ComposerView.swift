@@ -1608,9 +1608,12 @@ final class ComposerMenuView: NSView {
         layer?.cornerRadius = Look.menuRadius
         layer?.borderWidth = 1
         layer?.borderColor = Theme.Color.line.cgColor
-        // The web's two shadows, as one: deep and soft, under the panel.
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.7
+        // The web's two shadows, as one: deep and soft, under the panel. Card A958: in the color and the
+        // strength of the theme's deep shadow under a panel, which its depth sets.
+        if let deep = Theme.style.panelShadow.last {
+            layer?.shadowColor = deep.color.color().cgColor
+            layer?.shadowOpacity = Float(deep.alpha)
+        }
         layer?.shadowRadius = 22
         layer?.shadowOffset = CGSize(width: 0, height: -14)
         setAccessibilityRole(.menu)

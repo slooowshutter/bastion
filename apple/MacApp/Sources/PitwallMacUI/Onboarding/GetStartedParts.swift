@@ -25,10 +25,25 @@ enum GS {
     static var group: NSColor { Theme.mix(tokens.raised.color(), tokens.work.color(), 0.38) }
     /// The right side's ground: `color-mix(window 45%, work)` is the web's
     /// well; the page sits on the work itself since the A930 review.
-    static var green: NSColor { NSColor(srgbRed: 0x7B / 255, green: 0xC5 / 255, blue: 0x8F / 255, alpha: 1) }
-    /// The words of a tool that waits for its login (the web's `#E9C29C`).
-    static var warm: NSColor { NSColor(srgbRed: 0xE9 / 255, green: 0xC2 / 255, blue: 0x9C / 255, alpha: 1) }
-    static var apricot: NSColor { NSColor(srgbRed: 0xF2 / 255, green: 0xA6 / 255, blue: 0x5A / 255, alpha: 1) }
+    /// Card A958: the web writes its three warm and green colors by hand (`o.green`, `o.apricot`,
+    /// `#E9C29C`); here each comes from the theme. The green of a step that is done: the app's green of what
+    /// is done and added (`Theme.Color.add`, the same in every theme as the states' colors are).
+    static var green: NSColor { Theme.Color.add }
+    /// The words of a tool that waits for its login (the web's `#E9C29C`): apricot over the text.
+    static var warm: NSColor { Theme.GetStarted.warm }
+    /// The web's one warm object (`o.apricot`): between the orange and the amber of the states, as the chat's.
+    static var apricot: NSColor { Theme.Chat.approvalWarm }
+    /// A dark field of the small window (the web's black at 25 percent): the theme's dark glass, its window
+    /// at half (`Theme.Chat.approvalBoxFill`).
+    static var glass: NSColor { Theme.Chat.approvalBoxFill }
+
+    /// The main button under the pointer: the theme's `text` brighter by 8 percent, as the web's
+    /// `hover:brightness-[1.08]` (parts.tsx 80), each channel at most full.
+    static var primaryHover: NSColor {
+        let text = tokens.text
+        func part(_ value: UInt8) -> UInt8 { UInt8(min(255, (Double(value) * 1.08).rounded())) }
+        return RGB(red: part(text.red), green: part(text.green), blue: part(text.blue)).color()
+    }
 
     /// `max(6px, --theme-panel-radius)`: a flush theme still has soft cards.
     static var groupRadius: CGFloat { max(6, CGFloat(tokens.panelRadius)) }
@@ -209,7 +224,7 @@ final class GSButton: HoverControl, GSSized {
         let radius = GS.buttonRadius(height: rect.height)
         let fill: NSColor?
         switch kind {
-        case .primary: fill = isHovered && !isOff ? Theme.mix(NSColor.white, GS.text, 0.25) : GS.text
+        case .primary: fill = isHovered && !isOff ? GS.primaryHover : GS.text
         case .secondary: fill = GS.tokens.text.color(isHovered && !isOff ? 0.14 : 0.09)
         case .quiet: fill = isHovered && !isOff ? GS.tint : nil
         }

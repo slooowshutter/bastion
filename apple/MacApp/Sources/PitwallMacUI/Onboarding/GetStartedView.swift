@@ -941,8 +941,8 @@ final class GSMiniWindow: FlippedView, GSSized {
         NSBezierPath(roundedRect: outer, xRadius: radius, yRadius: radius).fill()
         Depth.band(of: outer, radius: radius, inset: 1, color: GS.line)
         // The title bar: the lights, a title, the command center.
-        for (index, hex) in [(0xFF5F57), (0xFEBC2E), (0x28C840)].enumerated() {
-            NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1).setFill()
+        for (index, light) in DockMetrics.lights.enumerated() {
+            light.color().setFill()
             NSBezierPath(ovalIn: NSRect(x: 10 + CGFloat(index) * 10, y: 8, width: 6, height: 6)).fill()
         }
         bar(48, 9, 54, 0.55)
@@ -983,7 +983,7 @@ final class GSMiniWindow: FlippedView, GSSized {
         NSBezierPath(roundedRect: card, xRadius: 5, yRadius: 5).fill()
         Depth.band(of: card, radius: 5, inset: 1, color: GS.apricot.withAlphaComponent(0.22))
         bar(card.minX + 6, card.minY + 6, card.width * 0.4, 0.55)
-        NSColor(white: 0, alpha: 0.25).setFill()
+        GS.glass.setFill()
         NSBezierPath(roundedRect: NSRect(x: card.minX + 6, y: card.minY + 14, width: card.width - 12, height: 9), xRadius: 3, yRadius: 3).fill()
         GS.text.setFill()
         NSBezierPath(roundedRect: NSRect(x: card.minX + 6, y: card.minY + 27, width: 18, height: 7), xRadius: 2, yRadius: 2).fill()
@@ -1002,7 +1002,7 @@ final class GSMiniWindow: FlippedView, GSSized {
                 GS.green.withAlphaComponent(0.12).setFill()
                 row.fill()
             } else if index == 4 {
-                NSColor(srgbRed: 0xE5 / 255, green: 0x85 / 255, blue: 0x7B / 255, alpha: 0.12).setFill()
+                Theme.Color.del.withAlphaComponent(0.12).setFill()
                 row.fill()
             }
             bar(diff.minX, row.minY + 2, diff.width * share, 0.11)

@@ -533,7 +533,7 @@ private final class PairOverlay: NSView {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(PairingControllerID.sheet)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        layer?.backgroundColor = Theme.Dialog.scrim.cgColor
         box.wantsLayer = true
         box.layer?.backgroundColor = Theme.Color.surface.cgColor
         box.layer?.cornerRadius = WorkMetric.sheetRadius

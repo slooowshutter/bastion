@@ -614,6 +614,14 @@ public enum Theme {
     /// syntax are `codeTheme` of `design/explorer/app/test/ide/variants/v15-focus-peek.tsx`,
     /// lines 77 to 95, which the web's editor keeps; "Ours" marks a part
     /// that the web does not draw.
+    /// Card A958. The colors of the Get started tab (testing-ui/app/onboarding/parts.tsx) that the web
+    /// writes by hand, each from the theme. The others are the theme's tokens (`GS`).
+    public enum GetStarted {
+        /// The words of a tool that waits for its login (the web's #E9C29C, a warm light grey): the web's one
+        /// warm object, apricot (`Chat.approvalWarm`), at half over the theme's `text`.
+        public static var warm: NSColor { Theme.mix(Chat.approvalWarm, Color.text, 0.5) }
+    }
+
     public enum Code {
         /// Plain code. 78.
         public static let fg = NSColor(srgbHex: 0xd0d0d4)
@@ -1319,6 +1327,10 @@ public enum Theme {
         public static let dark = SettingsMetrics.black
         /// Ours: under the pointer, the main button is white at this share over its color.
         public static let mainHoverShare: CGFloat = 0.1
+        /// Card A958. The scrim of the dock's sheets, under a dialog: the web's own dark at 60 percent, as
+        /// `SheetOverlay` draws it (the web's dialog backdrop is a near black at 72 percent, 2028).
+        public static let scrimAlpha: CGFloat = 0.6
+        public static var scrim: NSColor { dark.color(scrimAlpha) }
         /// `TextField` (980): `h-8 w-[264px] rounded-[8px] px-3`, 13 (code
         /// 12.5) in `text` on `tint`, an inner ring of `line`, and of white
         /// at 22 percent while it has the keyboard; the placeholder `mute`.
