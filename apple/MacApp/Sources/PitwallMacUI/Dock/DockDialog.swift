@@ -37,6 +37,14 @@ enum DialogGlyph {
     /// Lucide's line of `DockMetrics.iconStroke` on its grid.
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor) {
+        color.setStroke()
+        line(in: box, size: size).stroke()
+    }
+
+    /// The line of the glyph `size` points wide in the middle of `box`, with
+    /// its width, its round caps and joins.
+    @MainActor
+    private func line(in box: CGRect, size: CGFloat) -> NSBezierPath {
         let scale = size / 24
         let pen = Pen(origin: CGPoint(x: box.midX - size / 2, y: box.midY - size / 2), scale: scale)
         switch self {
@@ -120,15 +128,30 @@ enum DialogGlyph {
         pen.path.lineWidth = DockMetrics.iconStroke * scale
         pen.path.lineCapStyle = .round
         pen.path.lineJoinStyle = .round
-        color.setStroke()
-        pen.path.stroke()
+        return pen.path
     }
 
-    /// The glyph as an image of `size` points, for an image view.
+    /// The glyph as an image of `size` points, for an image view. AppKit
+    /// may draw an image on any thread (card A935): its line and its color
+    /// are made here, on the main actor, and the drawing handler only
+    /// strokes these values, which do not change.
     @MainActor
     func image(size: CGFloat, color: NSColor) -> NSImage {
-        NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
-            MainActor.assumeIsolated { self.draw(in: rect, size: size, color: color) }
+        let line = line(in: CGRect(x: 0, y: 0, width: size, height: size), size: size)
+        // A `CGPath` made once and never changed: any thread may read it.
+        nonisolated(unsafe) let shape = line.cgPath
+        let width = line.lineWidth
+        let ink = color.cgColor
+        return NSImage(size: NSSize(width: size, height: size), flipped: true) { @Sendable _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState()
+            context.addPath(shape)
+            context.setStrokeColor(ink)
+            context.setLineWidth(width)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.strokePath()
+            context.restoreGState()
             return true
         }
     }
