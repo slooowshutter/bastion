@@ -87,9 +87,10 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
         choices: [agentsDefault] + AgentModels.models.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) },
         initial: "")
     /// Card A951. The effort of a new chat: the choices of the composer's effort menu (`AgentModels.efforts`).
+    /// The web's words also hold "reasoning", which finds "What the agent thought" alone here (card A939).
     static let effort = ChatSetting(
         id: "chat.effort", group: "New messages", label: "Effort", description: "More effort thinks longer before it acts.",
-        keywords: "thinking reasoning", control: .menu,
+        keywords: "thinking", control: .menu,
         choices: [agentsDefault] + AgentModels.efforts.filter { !$0.id.isEmpty }.map { ThemeChoice(value: $0.id, label: $0.name) }, initial: "")
 
     static let send = ChatSetting(
