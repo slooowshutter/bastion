@@ -1347,13 +1347,22 @@ public final class AppModel {
     /// The Keychain service of the tokens of the hosts.
     public static let keychainService = "dev.pitwall.hosts"
 
+    /// The looks a script's wait for a host makes before it may give up, as
+    /// well as its 60 seconds: 200 looks of 50 ms are 10 seconds on an idle
+    /// Mac, and more than the 60 seconds only on a loaded one.
+    static let scriptWaitLooks = 200
+
     /// For a try by a script: waits until the host of that name is ready (at
     /// most 60 seconds: the lead, train 4: 15 ran out under the whole test
     /// suite) and opens a terminal there.
     @discardableResult
     public func openTerminal(onHostNamed name: String) async throws -> String {
+        // The lead, 21 Nov: under a loaded suite 60 seconds pass in a few looks
+        // (card A946); the wait also gives the host `scriptWaitLooks` looks.
         let deadline = ContinuousClock.now + .seconds(60)
-        while ContinuousClock.now < deadline {
+        var looks = 0
+        while ContinuousClock.now < deadline || looks < Self.scriptWaitLooks {
+            looks += 1
             if let host = hosts.values.first(where: { $0.record.name == name }), host.connectionState == .ready, host.state.epoch != nil {
                 return try await newTerminal(onHost: host.record.id)
             }
@@ -1366,10 +1375,15 @@ public final class AppModel {
     /// Local engine. With `newWorkspace` it also makes one workspace there,
     /// waits until it is ready (at most 60 seconds) and opens a terminal in it.
     public func openProject(atPath path: String, newWorkspace: Bool) async throws {
-        // The lead, train 4: 15 seconds ran out under the whole test suite.
+        // The lead, train 4: 15 seconds ran out under the whole test suite;
+        // 21 Nov: 60 seconds too, at load 300, so the wait also counts looks.
         let deadline = ContinuousClock.now + .seconds(60)
+        var looks = 0
         while !hosts.values.contains(where: { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil }) {
-            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 60 seconds") }
+            looks += 1
+            guard ContinuousClock.now < deadline || looks < Self.scriptWaitLooks else {
+                throw AppError.host("the Local engine was not ready in 60 seconds")
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let hostID = hosts.values.first(where: { $0.record.isLocal })?.record.id else { return }
