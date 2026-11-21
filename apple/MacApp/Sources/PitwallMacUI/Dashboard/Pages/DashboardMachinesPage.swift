@@ -32,7 +32,7 @@ enum DashboardMachinesID {
 enum DashboardMachinesWords {
     /// What the page does not show, and why.
     static let leftOut =
-        "Pitwall does not time the round trip to a Mac, and an engine does not report its processor, memory or disk. This Mac's memory and disk are read here; nothing else is guessed."
+        "Bastion does not time the round trip to a Mac, and an engine does not report its processor, memory or disk. This Mac's memory and disk are read here; nothing else is guessed."
     static let notKnown = "Not known until it connects"
     static let notReported = "Not reported by its engine"
     static let phone = "A phone holds no workspace: it is a screen for a Mac that stays on."
@@ -513,7 +513,7 @@ private struct DashboardMachinesNone: View {
     var body: some View {
         VStack(spacing: 10) {
             Text("No Mac yet").font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
-            Text("Pitwall starts this Mac's engine at launch; another Mac joins with Add a machine.")
+            Text("Bastion starts this Mac's engine at launch; another Mac joins with Add a machine.")
                 .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted).multilineTextAlignment(.center)
                 .frame(maxWidth: DashboardMetrics.emptyText)
             if let addMachine = source.addMachine {
@@ -561,7 +561,7 @@ private struct DashboardMachinesFacts: View {
                 fact(
                     "Disk", room.map { "\(Int((Double($0.diskFree) / DashboardMachinesRoom.gigabyte).rounded())) of \(Int((Double($0.diskTotal) / DashboardMachinesRoom.gigabyte).rounded())) GB free" }
                         ?? DashboardMachinesWords.notReported, known: room != nil)
-                fact("Round trip", machine.isLocal ? "None: it runs here" : "Not timed by Pitwall", known: machine.isLocal)
+                fact("Round trip", machine.isLocal ? "None: it runs here" : "Not timed by Bastion", known: machine.isLocal)
             }
             HStack(spacing: 8) {
                 DashboardMachinesMenuButton(hostID: machine.id, name: machine.name, look: look, source: source)

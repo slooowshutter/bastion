@@ -25,9 +25,9 @@ enum DashboardToolsWords {
     static func settings(_ page: SettingsPageID) -> String { "dashboard.tools.settings.\(page.rawValue)" }
     static func servers(_ hostID: String) -> String { "dashboard.tools.servers.\(hostID)" }
     static let leftOut =
-        "Which command-line programs each Mac has installed is not something Pitwall knows, so they are not listed. The tools above come from the lists that the chats' agents report."
+        "Which command-line programs each Mac has installed is not something Bastion knows, so they are not listed. The tools above come from the lists that the chats' agents report."
     static let noSecret = "Names and addresses only. Never a token, a header or the value of a variable."
-    static let callsNote = "As far as Pitwall knows: the calls of the chat in front. Open a chat to count its calls here."
+    static let callsNote = "As far as Bastion knows: the calls of the chat in front. Open a chat to count its calls here."
     /// What the list is, for the Mac whose agents run its commands.
     static func allowedNote(_ name: String) -> String {
         "Agents on \(name) run these on this Mac without asking, since an \u{201C}Always\u{201D}. Remove one on the Approvals page."
@@ -232,7 +232,7 @@ private struct DashboardToolsBody: View {
                             }
                         }
                     } else {
-                        Text("No Mac yet: the tools of a Mac show once Pitwall knows one.")
+                        Text("No Mac yet: the tools of a Mac show once Bastion knows one.")
                             .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft).padding(.vertical, 40).frame(maxWidth: .infinity)
                     }
                     Text(DashboardToolsWords.leftOut)
@@ -393,7 +393,7 @@ private struct DashboardToolsAgentCard: View {
                         }
                     }
                 } else {
-                    Text("Not known yet: Pitwall learns them from a chat of \(agent.name).").font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.faint)
+                    Text("Not known yet: Bastion learns them from a chat of \(agent.name).").font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.faint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !agent.ownServers.isEmpty {

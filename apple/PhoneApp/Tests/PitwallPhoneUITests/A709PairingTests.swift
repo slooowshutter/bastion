@@ -75,46 +75,46 @@ private func a709_record(port: Int = 7433) throws -> HostRecord {
 @Test func a709_textsOfEveryRow() {
     let expected: [PairingRow: (String, [String])] = [
         .unreachable: ("Can't reach home-mac. Check that home-mac is awake, and that Tailscale is on, on this phone and on home-mac.", ["Try again", "Cancel"]),
-        .noTailnet: ("Pitwall reaches your Mac through Tailscale. Install or open the Tailscale app, turn it on, then try again.", ["Try again", "Cancel"]),
+        .noTailnet: ("Bastion reaches your Mac through Tailscale. Install or open the Tailscale app, turn it on, then try again.", ["Try again", "Cancel"]),
         .forbidden: ("home-mac did not let this phone in. Sign in to Tailscale on this phone with the same account as home-mac, then try again.", ["Try again", "Cancel"]),
-        .hostTooOld: ("home-mac runs an older Pitwall that cannot add a phone. Check the address, or update Pitwall on home-mac.", ["Try again"]),
-        .appTooOld: ("Update Pitwall on this phone.", ["Try again"]),
+        .hostTooOld: ("home-mac runs an older Bastion that cannot add a phone. Check the address, or update Bastion on home-mac.", ["Try again"]),
+        .appTooOld: ("Update Bastion on this phone.", ["Try again"]),
         .codeRefused: ("home-mac did not take this code. A code works once, and only for a few minutes: choose Add a phone on your Mac again and use the new code.", ["Enter the code again"]),
-        .notTheMac: ("The machine at 100.64.0.1 is not the Mac that shows this code. Pitwall did not pair.", ["Start over"]),
+        .notTheMac: ("The machine at 100.64.0.1 is not the Mac that shows this code. Bastion did not pair.", ["Start over"]),
         .denied: ("The request was denied on your Mac.", ["Start over"]),
         .expired: ("This request ran out before it was allowed on your Mac.", ["Start over"]),
         .stopped: ("Pairing was stopped on your Mac.", ["Start over"]),
         .codeGone: ("This code no longer works. Choose Add a phone on your Mac again.", ["Start over"]),
         .lastRoundUnanswered: ("Can't reach home-mac to finish pairing. Check that home-mac is awake and that Tailscale is on.", ["Try again", "Cancel"]),
-        .secureStorage: ("Pitwall could not use the secure storage of this phone. Unlock the phone, then try again. If this keeps happening, restart the phone.", ["Try again", "Cancel"]),
+        .secureStorage: ("Bastion could not use the secure storage of this phone. Unlock the phone, then try again. If this keeps happening, restart the phone.", ["Try again", "Cancel"]),
     ]
     for row in PairingRow.allCases {
         #expect(PairingTexts.text(row, name: "home-mac", address: "100.64.0.1") == expected[row]?.0, "row \(row.rawValue)")
         #expect(PairingTexts.buttons(row) == expected[row]?.1, "row \(row.rawValue)")
     }
     let host: [HostRow: (String, [String])] = [
-        .noTailnet: ("Pitwall reaches your Mac through Tailscale. Install or open the Tailscale app, turn it on, then try again.", ["Try again"]),
+        .noTailnet: ("Bastion reaches your Mac through Tailscale. Install or open the Tailscale app, turn it on, then try again.", ["Try again"]),
         .forbidden: ("Home Mac did not let this phone in. Sign in to Tailscale on this phone with the same account as Home Mac, then try again.", ["Try again"]),
-        .updateThisApp: ("Update Pitwall on this phone.", ["Try again"]),
-        .secureStorage: ("Pitwall could not use the secure storage of this phone. Unlock the phone, then try again. If this keeps happening, restart the phone.", ["Try again"]),
-        .refusedUnknownCode: ("Home Mac refused this phone for a reason that this Pitwall does not know. Update Pitwall on this phone.", ["Try again"]),
+        .updateThisApp: ("Update Bastion on this phone.", ["Try again"]),
+        .secureStorage: ("Bastion could not use the secure storage of this phone. Unlock the phone, then try again. If this keeps happening, restart the phone.", ["Try again"]),
+        .refusedUnknownCode: ("Home Mac refused this phone for a reason that this Bastion does not know. Update Bastion on this phone.", ["Try again"]),
         .unreachable: ("Can't reach Home Mac. Check that Home Mac is awake and on Tailscale.", ["Try again"]),
-        .unverified: ("Pitwall can't verify Home Mac, so it did not connect. If you set up Home Mac again, pair again. If you did not, do not pair again: something else answers at this address.", ["Try again", "Pair again"]),
+        .unverified: ("Bastion can't verify Home Mac, so it did not connect. If you set up Home Mac again, pair again. If you did not, do not pair again: something else answers at this address.", ["Try again", "Pair again"]),
         .unknownDevice: ("Home Mac does not know this phone any more.", ["Pair again"]),
         .revoked: ("Home Mac removed this phone.", ["Pair again"]),
         .keyMissing: ("This phone lost what it needs to connect to Home Mac.", ["Pair again"]),
-        .updateHost: ("Update Pitwall on Home Mac.", ["Try again"]),
+        .updateHost: ("Update Bastion on Home Mac.", ["Try again"]),
     ]
     for row in HostRow.allCases {
         #expect(PairingTexts.hostText(row, name: "Home Mac") == host[row]?.0, "row \(row.rawValue)")
         #expect(PairingTexts.hostButtons(row) == host[row]?.1, "row \(row.rawValue)")
     }
-    #expect(PairingTexts.notificationsOff == "Notifications are off for Pitwall. You will not hear when a chat needs you.")
+    #expect(PairingTexts.notificationsOff == "Notifications are off for Bastion. You will not hear when a chat needs you.")
     #expect(PairingTexts.rows[14] == PairingTexts.Row(
-        text: "Pitwall cannot use the camera. Turn on Camera for Pitwall in Settings, or type what your Mac shows below.", buttons: ["Open Settings"]))
+        text: "Bastion cannot use the camera. Turn on Camera for Bastion in Settings, or type what your Mac shows below.", buttons: ["Open Settings"]))
     #expect(PairingTexts.rows[16] == PairingTexts.Row(text: "This device has no camera. Type what your Mac shows below.", buttons: ["Type the code"]))
-    #expect(PairingTexts.rows[17] == PairingTexts.Row(text: "This link comes from a newer Pitwall. Update Pitwall on this phone.", buttons: ["Type the code"]))
-    #expect(PairingTexts.rows[18] == PairingTexts.Row(text: "This is not a Pitwall pairing link.", buttons: ["Type the code"]))
+    #expect(PairingTexts.rows[17] == PairingTexts.Row(text: "This link comes from a newer Bastion. Update Bastion on this phone.", buttons: ["Type the code"]))
+    #expect(PairingTexts.rows[18] == PairingTexts.Row(text: "This is not a Bastion pairing link.", buttons: ["Type the code"]))
     #expect(PairingTexts.groups("K7QDM2XR9FTP") == "K7QD-M2XR-9FTP")
     #expect(PairingTexts.minutes(0) == "Less than a minute left.")
     #expect(PairingTexts.minutes(1) == "1 minute left.")
@@ -282,7 +282,7 @@ private func a709_record(port: Int = 7433) throws -> HostRecord {
     ]
     let words = try Regex("(?i)\\b(key|keys|proof|host)\\b")
     // A command line names the tool in lower case ("pitwall pair new"); the
-    // product in a sentence is "Pitwall".
+    // product in a sentence is "Bastion".
     let commands = try Regex("(\\bpitwall [a-z]+|(?i:\\.sh\\b|\\.py\\b|xcrun|tailscale up)|\\$ )")
     for text in texts {
         #expect(text.firstMatch(of: words) == nil, "\(text)")

@@ -146,7 +146,7 @@ public struct GetStartedFacts: Equatable, Sendable {
 public struct GetStartedProgress: Equatable, Sendable {
     /// The step that is open, `nil` once the last one was passed.
     public var current: GetStartedStep? = .welcome
-    /// "Set up Pitwall" was pressed.
+    /// "Set up Bastion" was pressed.
     public var started = false
     /// The steps passed with "Skip for now".
     public var skipped: Set<GetStartedStep> = []
@@ -159,16 +159,16 @@ public struct GetStartedProgress: Equatable, Sendable {
 /// The words of the tab: the web's `content.ts`, with the lead's changes.
 public enum GetStartedText {
     public static let tabTitle = "Get started"
-    public static let title = "Set up Pitwall"
+    public static let title = "Set up Bastion"
     public static let length = "Four short steps, then a one-minute tour."
     public static let footNote = "This tab stays until you close it. It comes back from the Help menu."
-    public static let start = "Set up Pitwall"
+    public static let start = "Set up Bastion"
     public static let next = "Continue"
     public static let skip = "Skip for now"
     public static let back = "Back"
 
     public static let welcomeBody =
-        "Pitwall runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away."
+        "Bastion runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away."
     public static let windowTitle = "Your window after the tour"
     public static let windowAside = "Every panel is a tab you can move"
 
@@ -184,7 +184,7 @@ public enum GetStartedText {
 
     public static func toolsTitle(_ mac: String) -> String { "Agent tools on \(mac)" }
     public static let toolsReadyTitle = "Every tool is ready"
-    public static let toolsBody = "Pitwall drives the command-line agents you already use, on your own subscriptions. GitHub and one agent are enough to start."
+    public static let toolsBody = "Bastion drives the command-line agents you already use, on your own subscriptions. GitHub and one agent are enough to start."
     public static func never(_ mac: String) -> String { "A login is never copied between Macs. Each one opens in a terminal on \(mac)." }
     public static let checked = "Checked just now"
     public static let checking = "Checking…"
@@ -293,7 +293,7 @@ public struct GetStartedModel: Equatable, Sendable {
 
     // MARK: What the person does
 
-    /// "Set up Pitwall", and "Continue" of a step whose thing is done.
+    /// "Set up Bastion", and "Continue" of a step whose thing is done.
     public mutating func next() {
         guard let step = progress.current else { return }
         if step == .welcome { progress.started = true }

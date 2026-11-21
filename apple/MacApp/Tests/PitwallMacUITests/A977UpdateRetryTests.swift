@@ -277,7 +277,7 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
     try await withA977(["rec-work": work]) { bench in
         try await bench.add("rec-work", "Work Mac")
         try await waitUntil("Work Mac refused this app", seconds: 60) { bench.state("rec-work") == .rejected(.updateRequired) }
-        try await waitUntil("the chip says which side to update", seconds: 30) { bench.reason("rec-work") == "Update Pitwall on Work Mac." }
+        try await waitUntil("the chip says which side to update", seconds: 30) { bench.reason("rec-work") == "Update Bastion on Work Mac." }
         // One timer, of `Limits.updateRetry`, and one dial so far.
         try await waitUntil("the timer waits", seconds: 30) { bench.clock.pending == 1 }
         #expect(bench.clock.asked == [.seconds(Limits.updateRetry)])

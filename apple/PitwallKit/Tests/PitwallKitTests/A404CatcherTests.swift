@@ -89,7 +89,7 @@ private func status(_ reply: String?) -> Int? {
     let waiting = Task { try await catcher.redirect(forState: "s-123") }
     let reply = await get(port, "/callback?code=c%2F1%2B2&state=s-123")
     #expect(status(reply) == 200)
-    #expect(reply?.contains("You can close this tab and go back to Pitwall.") == true)
+    #expect(reply?.contains("You can close this tab and go back to Bastion.") == true)
     let redirect = try await waiting.value
     #expect(redirect == OAuthRedirect(code: "c/1+2", state: "s-123", error: ""))
     // The listener is closed: nothing answers any more.

@@ -618,7 +618,7 @@ async fn e714_allow_checks() {
     assert_eq!(error.code, ErrorCode::FailedPrecondition);
     assert_eq!(
         error.message,
-        "Marc\u{2019}s iPhone is not connected now. Open Pitwall on Marc\u{2019}s iPhone to allow it."
+        "Marc\u{2019}s iPhone is not connected now. Open Bastion on Marc\u{2019}s iPhone to allow it."
     );
     assert!(b.events.drain().is_empty());
     assert_eq!(b.snapshot_offer().and_then(|o| o.asker), Some(asker_info(&phone, T0 + 1, false)));

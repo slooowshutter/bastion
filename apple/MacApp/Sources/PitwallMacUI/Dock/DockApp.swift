@@ -112,7 +112,7 @@ public final class DockAppHost: AppHost {
         self.reviewHost = reviewHost
         chatHost = DockChatHost(chats: [], style: style)
         let model = ShellModel(
-            title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, tabs: [], selectedTabID: nil, drawer: nil)
+            title: "Bastion", subtitle: "", hosts: [], headerHostID: nil, tabs: [], selectedTabID: nil, drawer: nil)
         shown = model
         let search = SearchController()
         self.search = search

@@ -456,7 +456,7 @@ impl Engine {
             Ok(devices) => devices,
             Err(error) => {
                 tracing::error!(%error, chat = %chat.chat_id, "device_run: the devices cannot be read");
-                return refused("Pitwall could not read its devices. The command did not run.".to_string());
+                return refused("Bastion could not read its devices. The command did not run.".to_string());
             }
         };
         let wanted = asked.device.to_lowercase();
@@ -488,10 +488,10 @@ impl Engine {
         {
             let Ok(mut streams) = self.inner.devices.streams.lock() else {
                 tracing::error!(chat = %chat.chat_id, "device_run: the lock of the device streams is poisoned");
-                return refused("Pitwall could not reach its devices. The command did not run.".to_string());
+                return refused("Bastion could not reach its devices. The command did not run.".to_string());
             };
             if !DeviceTools::is_connected(&streams, &row.device_id) {
-                return refused(format!("{name} is not connected now. It must be awake, with Pitwall open."));
+                return refused(format!("{name} is not connected now. It must be awake, with Bastion open."));
             }
             let mut requests = self.inner.devices.requests();
             if requests.values().filter(|waiting| waiting.device_id == row.device_id).count() >= DEVICE_PENDING_MAX {
@@ -721,7 +721,7 @@ fn result_text(
             result.map(|result| result.error.as_str()).unwrap_or_default()
         )),
         // `check_answer` let no other pair through.
-        _ => error(format!("{name} gave an answer that Pitwall does not know.")),
+        _ => error(format!("{name} gave an answer that Bastion does not know.")),
     }
 }
 

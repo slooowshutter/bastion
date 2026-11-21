@@ -23,17 +23,17 @@ private func a713Reject(min: UInt32, max: UInt32) -> PWReject {
 /// Each case of 2.2, as the text alone.
 @MainActor @Test func a713_updateTextsOfEachCase() {
     // A host of protocol 1 sends no range (2.1 rule 3).
-    #expect(AppModel.updateText(a713Reject(min: 0, max: 0), hostName: "home-mac") == "Update Pitwall on home-mac.")
-    #expect(AppModel.updateText(nil, hostName: "home-mac") == "Update Pitwall on home-mac.")
+    #expect(AppModel.updateText(a713Reject(min: 0, max: 0), hostName: "home-mac") == "Update Bastion on home-mac.")
+    #expect(AppModel.updateText(nil, hostName: "home-mac") == "Update Bastion on home-mac.")
     // A host whose lowest version is above what this Mac speaks.
-    #expect(AppModel.updateText(a713Reject(min: 3, max: 4), hostName: "home-mac") == "Update Pitwall on this Mac.")
-    #expect(AppModel.updateText(a713Reject(min: 3, max: 3), hostName: "home-mac") == "Update Pitwall on this Mac.")
+    #expect(AppModel.updateText(a713Reject(min: 3, max: 4), hostName: "home-mac") == "Update Bastion on this Mac.")
+    #expect(AppModel.updateText(a713Reject(min: 3, max: 3), hostName: "home-mac") == "Update Bastion on this Mac.")
 }
 
 /// Through the app: the connection is refused, the text of the case is the
 /// notice of the app and the reason under the host in the "+" menu, and the
 /// Mac does not dial again by itself.
-@MainActor @Test(arguments: [(UInt32(0), UInt32(0), "Update Pitwall on home-mac."), (3, 4, "Update Pitwall on this Mac.")])
+@MainActor @Test(arguments: [(UInt32(0), UInt32(0), "Update Bastion on home-mac."), (3, 4, "Update Bastion on this Mac.")])
 func a713_updateTexts(_ min: UInt32, _ max: UInt32, _ text: String) async throws {
     let bench = try await A713Bench(reject: a713Reject(min: min, max: max))
     try await a35Until("the notice of the update") { bench.app.lastNotice == text }
@@ -51,5 +51,5 @@ func a713_updateTexts(_ min: UInt32, _ max: UInt32, _ text: String) async throws
     let input = HostTabsInput(
         chip: HostChip(id: "h", name: "home-mac", shortName: "home", colorHex: "#5b8def"), isLocal: false,
         connection: .rejected(.updateRequired), state: HostState(), catchingUp: [])
-    #expect(TerminalTabs.reason(for: input) == "Update Pitwall on home-mac.")
+    #expect(TerminalTabs.reason(for: input) == "Update Bastion on home-mac.")
 }

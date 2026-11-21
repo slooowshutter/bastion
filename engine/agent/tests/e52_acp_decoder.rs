@@ -655,7 +655,7 @@ fn e52_raw_frames() {
     assert_eq!(raw_type(&terminal[0]), "terminal/create");
     assert_eq!(
         notice(&terminal[1]).text,
-        "The agent asked for something that Pitwall does not support yet (terminal/create)."
+        "The agent asked for something that Bastion does not support yet (terminal/create)."
     );
     assert_eq!(raw_type(&live.agent(&json!({"jsonrpc":"2.0","id":77,"result":{}}))[0]), "response");
 }

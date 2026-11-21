@@ -61,7 +61,7 @@
 //!   `session/load` has no answer yet: none (the history).
 //! - `fs/write_text_file`, `fs/read_text_file`: none. Another agent
 //!   request: `raw` with the method, then `notice` level `WARNING` "The
-//!   agent asked for something that Pitwall does not support yet
+//!   agent asked for something that Bastion does not support yet
 //!   (<method>)." (7.6, 5.8). An error answer to one of the five
 //!   handshake requests: `notice` level `ERROR` with `error.message`.
 //!
@@ -862,7 +862,7 @@ impl Decoder {
                     raw_ref,
                     Body::Notice(pb::Notice {
                         level: pb::NoticeLevel::Warning as i32,
-                        text: format!("The agent asked for something that Pitwall does not support yet ({other})."),
+                        text: format!("The agent asked for something that Bastion does not support yet ({other})."),
                         ..Default::default()
                     }),
                 ));

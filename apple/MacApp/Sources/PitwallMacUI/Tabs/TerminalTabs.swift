@@ -33,7 +33,7 @@ public enum TerminalTabs {
         switch host.connection {
         case .ready: return ""
         // The text of CONTRACTS-7.md 2.2, which the app found in the reject.
-        case .rejected(.updateRequired): return host.failure ?? "Update Pitwall on \(host.chip.name)."
+        case .rejected(.updateRequired): return host.failure ?? "Update Bastion on \(host.chip.name)."
         case .rejected(let code): return "Refused by \(host.chip.name): \(code)"
         // Part 7: only a keyed connection reaches these, and the Mac is a
         // token device (CONTRACTS-7.md 15.2).

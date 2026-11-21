@@ -239,7 +239,7 @@ public struct PairSheetModel: Equatable, Sendable {
             : "\(name) (\(device)) asks to connect to \(host), from the Tailscale device \(machine)."
         lines = [Line(text: "Allow only if this is your phone and you just typed or scanned the code.", style: .small)]
         if !asker.connected {
-            lines.append(Line(text: "\(name) is not connected now. Open Pitwall on \(name) to allow it.", style: .warning))
+            lines.append(Line(text: "\(name) is not connected now. Open Bastion on \(name) to allow it.", style: .warning))
         }
         // "Allow" turns on late, so a click meant for something else does not
         // allow a phone (CONTRACTS-4.md 14.4 rule 8).

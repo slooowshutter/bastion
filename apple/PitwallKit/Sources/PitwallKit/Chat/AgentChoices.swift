@@ -87,7 +87,7 @@ public enum AgentChoices {
     ///    and the one button "Log in…" (with U+2026) with `.logIn`.
     /// 3. `tested` false, `version` not empty, and the agent is of the kind
     ///    `CODEX` or has the flavor `opencode`: the note "<name> <version>,
-    ///    not tested with Pitwall", not blocked, no button. (For Claude
+    ///    not tested with Bastion", not blocked, no button. (For Claude
     ///    Code and for a plain ACP agent the app does not show `tested`.)
     /// 4. Else: no note, not blocked, no button.
     ///
@@ -112,7 +112,7 @@ public enum AgentChoices {
         }
         let showsTested = agent.kind == .codex || agent.flavor == "opencode"
         if showsTested, !status.tested, !status.version.isEmpty {
-            return AgentMenuLine(id: agent.agentID, name: name, note: "\(name) \(status.version), not tested with Pitwall")
+            return AgentMenuLine(id: agent.agentID, name: name, note: "\(name) \(status.version), not tested with Bastion")
         }
         return AgentMenuLine(id: agent.agentID, name: name)
     }

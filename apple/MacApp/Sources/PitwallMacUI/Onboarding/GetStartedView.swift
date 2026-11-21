@@ -7,7 +7,7 @@ import PitwallKit
 
 /// What the person does in the tab.
 public enum GetStartedAction: Equatable, Sendable {
-    /// "Set up Pitwall", and "Continue".
+    /// "Set up Bastion", and "Continue".
     case next
     case skip
     case back

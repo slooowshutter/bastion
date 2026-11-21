@@ -232,7 +232,7 @@ extension AppModel {
             if work.selected == nil, getStarted.model.isDone(.machine) {
                 getStarted.send(.open(.project))
             } else if getStarted.model.progress.current == .welcome {
-                // "Set up Pitwall": the setup begins, at its machine step.
+                // "Set up Bastion": the setup begins, at its machine step.
                 getStarted.send(.next)
             } else {
                 getStarted.send(.open(.machine))

@@ -7,7 +7,7 @@ use pitwall_agent::tools::{HubTool, HubToolKind};
 use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, HUB_RESULT_MAX_BYTES};
 use serde_json::{Value, json};
 
-const OFF_TEXT: &str = "This tool is off in Pitwall.";
+const OFF_TEXT: &str = "This tool is off in Bastion.";
 
 fn context() -> HubContext {
     HubContext {
@@ -504,13 +504,13 @@ fn e404_reply_cuts_large_result() {
     assert_cut_line(&content[2], second.len() - kept.len());
 }
 
-/// The last block of a cut result: `[Pitwall cut this result: <n> bytes left out]`,
+/// The last block of a cut result: `[Bastion cut this result: <n> bytes left out]`,
 /// with `n` at least the text bytes that were left out.
 fn assert_cut_line(block: &Value, at_least: usize) {
     assert_eq!(block["type"], "text", "{block}");
     let text = block["text"].as_str().expect("a text");
     let n = text
-        .strip_prefix("[Pitwall cut this result: ")
+        .strip_prefix("[Bastion cut this result: ")
         .and_then(|rest| rest.strip_suffix(" bytes left out]"))
         .unwrap_or_else(|| panic!("the cut line: {text}"));
     let n: usize = n.parse().unwrap_or_else(|error| panic!("{text}: {error}"));

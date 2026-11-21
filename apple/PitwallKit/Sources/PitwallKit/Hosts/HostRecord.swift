@@ -92,7 +92,7 @@ public protocol TokenStore: Sendable {
 }
 
 /// Card A976. A serial queue of token reads and writes. The Keychain holds a
-/// call until the person answers its prompt ("Pitwall wants to use…"): the
+/// call until the person answers its prompt ("Bastion wants to use…"): the
 /// call waits here, never on the main thread nor on a thread of Swift's pool.
 public final class TokenQueue: Sendable {
     private let queue = DispatchQueue(label: "dev.pitwall.tokens")

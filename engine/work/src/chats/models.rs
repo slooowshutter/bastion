@@ -63,7 +63,7 @@ impl Engine {
             failed(
                 ErrorCode::FailedPrecondition,
                 format!(
-                    "Pitwall could not read the models of {}. The log of the engine has the cause.",
+                    "Bastion could not read the models of {}. The log of the engine has the cause.",
                     agent.name
                 ),
             )
