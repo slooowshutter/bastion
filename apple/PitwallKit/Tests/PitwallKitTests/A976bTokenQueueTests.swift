@@ -9,8 +9,9 @@ import Testing
 // held read stopped another test's read from ever starting.
 
 /// A store with a queue of its own whose reads of `held` wait until
-/// `release()`, bounded so a failed test never holds a thread for long. It
-/// notes when each read begins and ends.
+/// `release()`, which every test calls (also in a `defer`); 30 minutes is
+/// only a net (card A976d: under load a read can begin late). It notes when
+/// each read begins and ends.
 private final class A976bStore: TokenStore, @unchecked Sendable {
     let tokenQueue = TokenQueue()
     private let lock = NSLock()
@@ -28,7 +29,7 @@ private final class A976bStore: TokenStore, @unchecked Sendable {
 
     func token(forHost hostID: String) throws -> String? {
         lock.withLock { log.append("begin \(hostID)") }
-        if hostID == held { _ = gate.wait(timeout: .now() + 60) }
+        if hostID == held { _ = gate.wait(timeout: .now() + 1800) }
         lock.withLock { log.append("end \(hostID)") }
         return "token of \(hostID)"
     }
@@ -36,12 +37,16 @@ private final class A976bStore: TokenStore, @unchecked Sendable {
     func setToken(_ token: String?, forHost hostID: String) throws {}
 }
 
-/// Waits until `condition` holds, looking every 5 ms for at most `seconds`.
+/// Waits until `condition` holds, looking every 5 ms. Gives up only after
+/// `seconds` and 200 looks, as `waitUntil` of the Mac app's tests: under the
+/// load of a full run each look can come late.
 private func a976bUntil(_ what: String, seconds: Double = 30, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(seconds)
+    var looks = 0
     while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in \(seconds) seconds: \(what)")
+        looks += 1
+        guard ContinuousClock.now < deadline || looks < 200 else {
+            Issue.record("not in \(seconds) seconds and 200 looks: \(what)")
             throw CancellationError()
         }
         try await Task.sleep(for: .milliseconds(5))
@@ -54,7 +59,8 @@ private func a976bUntil(_ what: String, seconds: Double = 30, _ condition: () ->
     defer { held.release() }
 
     let waiting = Task { try await held.readToken(forHost: "h1") }
-    try await a976bUntil("the read of the first store waits") { held.events == ["begin h1"] }
+    try await a976bUntil("the read of the first store began") { held.events.contains("begin h1") }
+    #expect(held.events == ["begin h1"], "the read waits")
 
     // The other store reads at once, while the first one's read still waits.
     #expect(try await other.readToken(forHost: "h2") == "token of h2")
@@ -71,7 +77,8 @@ private func a976bUntil(_ what: String, seconds: Double = 30, _ condition: () ->
     defer { store.release() }
 
     let first = Task { try await store.readToken(forHost: "h1") }
-    try await a976bUntil("the first read waits") { store.events == ["begin h1"] }
+    try await a976bUntil("the first read began") { store.events.contains("begin h1") }
+    #expect(store.events == ["begin h1"], "the first read waits")
     let second = Task { try await store.readToken(forHost: "h2") }
     // A read of another store runs to its end in that time.
     #expect(try await other.readToken(forHost: "h3") == "token of h3")

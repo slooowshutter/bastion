@@ -30,12 +30,16 @@ private func a977Connection(_ dials: A977Dials) -> Connection {
         timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0, 3600]))
 }
 
-/// Waits until `condition` holds, looking every 5 ms for at most `seconds`.
+/// Waits until `condition` holds, looking every 5 ms. Gives up only after
+/// `seconds` and 200 looks, as `waitUntil` of the Mac app's tests: under the
+/// load of a full run each look can come late.
 private func a977Until(_ what: String, seconds: Double = 30, _ condition: () async -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(seconds)
+    var looks = 0
     while !(await condition()) {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in \(seconds) seconds: \(what)")
+        looks += 1
+        guard ContinuousClock.now < deadline || looks < 200 else {
+            Issue.record("not in \(seconds) seconds and 200 looks: \(what)")
             throw CancellationError()
         }
         try await Task.sleep(for: .milliseconds(5))

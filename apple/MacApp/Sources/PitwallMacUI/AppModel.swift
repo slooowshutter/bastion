@@ -513,8 +513,12 @@ public final class AppModel {
         var records = try file.load()
         startDeviceRequests()
         let local = try await startLocalEngine(records.first { $0.isLocal })
-        // Card A976c: that start may wait for a Keychain prompt while the app quits.
-        guard !stopping else { return }
+        // Card A976c: that start may wait for a Keychain prompt while the app
+        // quits; `stop` may have looked at the engine before it ran (A976d).
+        guard !stopping else {
+            await engine.stop()
+            return
+        }
         if let index = records.firstIndex(where: { $0.id == local.id }) {
             records[index] = local
         } else {
@@ -828,8 +832,9 @@ public final class AppModel {
         }
         hosts[id] = host
         await connection.start()
-        // Card A976c: another connect of this ID came while this one started.
-        if hosts[id]?.connection !== connection {
+        // Card A976c: another connect of this ID came while this one started,
+        // or the app quits (A976d).
+        if hosts[id]?.connection !== connection || stopping {
             await connection.stop()
             return
         }
@@ -929,9 +934,10 @@ public final class AppModel {
         hosts[hostID] = host
         let (connection, state) = (host.connection, host.connectionState)
         Task { [weak self] in
-            // Card A976c: the same host, on the same connection, still not connected.
+            // Card A976c: the same host, on the same connection, still not connected. A976d: and not one
+            // that the app ended in place (`rejected` renews the Local engine's token so).
             guard let self, !self.stopping, let current = self.hosts[hostID], current.connection === connection,
-                Self.canConnectAgain(current.connectionState)
+                !current.listener.isCancelled, Self.canConnectAgain(current.connectionState)
             else { return }
             switch state {
             case .rejected(.updateRequired), .keyMissing:
@@ -945,17 +951,23 @@ public final class AppModel {
                     return
                 }
                 // The read may have waited for a prompt: the host must still be the same.
-                guard let token, let now = self.hosts[hostID], now.connection === connection, Self.canConnectAgain(now.connectionState)
+                guard let token, let now = self.hosts[hostID], now.connection === connection, !now.listener.isCancelled,
+                    Self.canConnectAgain(now.connectionState)
                 else { return }
-                if token == now.token {
-                    await connection.start()
-                } else {
+                guard token == now.token else {
                     await self.attach(now.record, token: token)
+                    self.render()
+                    return
                 }
+                await connection.start()
                 self.render()
             default:
                 await connection.start()
                 await connection.dialNow()
+            }
+            // Card A976d: replaced while it started, or the app quits: this connection is nobody's now.
+            if self.hosts[hostID]?.connection !== connection || self.stopping {
+                await connection.stop()
             }
         }
     }

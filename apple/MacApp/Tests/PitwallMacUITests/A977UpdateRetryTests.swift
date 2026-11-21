@@ -137,6 +137,8 @@ private final class A977Tokens: TokenStore, @unchecked Sendable {
     private var current = a977Token
 
     var reads: Int { lock.withLock { count } }
+    /// The token that a read gives now.
+    var token: String { lock.withLock { current } }
 
     func pairAgain() { lock.withLock { current += "-paired-again" } }
 
@@ -390,6 +392,9 @@ private func withA977(_ hosts: [String: A977Host], _ test: @MainActor (A977Bench
         }
         #expect(bench.app.work.connection("rec-work") !== before)
         #expect(bench.app.tabInputs().filter { $0.chip.id == "rec-work" }.count == 1)
+        // A forward to the host carries the new token too.
+        #expect(bench.tokens.token != a977Token)
+        #expect(bench.app.review.forwardTarget("rec-work", "w1", 3000)?.token == bench.tokens.token)
     }
 }
 

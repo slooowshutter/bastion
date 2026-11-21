@@ -19,14 +19,17 @@ private struct A976Denied: Error, CustomStringConvertible {
     var description: String { "the Keychain answered with status -128" }
 }
 
-/// Tokens in memory. Each read waits until `open()` (bounded, so a failed
-/// test never holds the token queue for the next ones). `denied`: each read
-/// throws, as when the owner denies the prompt.
+/// Tokens in memory. Each read waits until `open()`, which every test calls
+/// (also in a `defer`). Card A976d: in the full suite a read can begin many
+/// minutes after its test asked for it, so the hold has no short timeout;
+/// 30 minutes is only a net. `denied`: each read throws, as when the owner
+/// denies the prompt.
 private final class A976GateTokens: TokenStore, @unchecked Sendable {
     private let lock = NSLock()
     private let gate = DispatchGroup()
     private var tokens: [String: String]
     private var waiting: [String] = []
+    private var started: [String] = []
     private var onMain = false
     private var opened = false
     private let denied: Bool
@@ -39,6 +42,8 @@ private final class A976GateTokens: TokenStore, @unchecked Sendable {
 
     /// The hosts whose read waits now.
     var waits: [String] { lock.withLock { waiting } }
+    /// The hosts whose read began, in that order, never cleared.
+    var began: [String] { lock.withLock { started } }
     /// True when a call ran on the main thread.
     var calledOnMain: Bool { lock.withLock { onMain } }
     var count: Int { lock.withLock { tokens.count } }
@@ -55,8 +60,9 @@ private final class A976GateTokens: TokenStore, @unchecked Sendable {
         lock.withLock {
             onMain = onMain || Thread.isMainThread
             waiting.append(hostID)
+            started.append(hostID)
         }
-        let result = gate.wait(timeout: .now() + 120)
+        let result = gate.wait(timeout: .now() + 1800)
         return try lock.withLock {
             waiting.removeAll { $0 == hostID }
             guard result == .success else { throw CancellationError() }
@@ -224,7 +230,8 @@ private func a976MainActorWorks(_ dock: DockAppHost) async {
     defer { tokens.open() }
 
     let adding = Task { try await app.addHost(record) }
-    try await waitUntil("the read of Work Mac's token waits", seconds: 30) { tokens.waits == [record.id] }
+    try await waitUntil("the read of Work Mac's token began", seconds: 30) { tokens.began.contains(record.id) }
+    #expect(tokens.waits == [record.id], "the read waits")
 
     // The read waits on the token queue; the main actor runs this test.
     await a976MainActorWorks(dock)
@@ -289,7 +296,8 @@ private func a976MainActorWorks(_ dock: DockAppHost) async {
 
     // The start that froze the app on 20 Nov: `LocalEngine.startEngine` reads the token of This Mac.
     let starting = Task { try await app.start() }
-    try await waitUntil("the Local engine's token read waits", seconds: 60) { tokens.waits.count == 1 }
+    try await waitUntil("the Local engine's token read began", seconds: 60) { tokens.began.count == 1 }
+    #expect(tokens.waits.count == 1, "the read waits")
     await a976MainActorWorks(dock)
     #expect(!tokens.calledOnMain, "a token read ran on the main thread")
     #expect(app.tabInputs().isEmpty, "This Mac waits for its token")
@@ -347,11 +355,13 @@ private func a976MainActorWorks(_ dock: DockAppHost) async {
     }
 
     let starting = Task { try await app.start() }
-    try await waitUntil("the Local engine's token read waits", seconds: 60) { tokens.waits.count == 1 }
+    try await waitUntil("the Local engine's token read began", seconds: 60) { tokens.began.count == 1 }
+    #expect(tokens.waits.count == 1, "the read waits")
     // While it waits, Work Mac (also in the host file) and Lab Mac are added.
     let addingWork = Task { try await app.addHost(work) }
     let addingLab = Task { try await app.addHost(lab) }
-    try await waitUntil("their reads wait too", seconds: 60) { tokens.waits.count == 3 }
+    try await waitUntil("their reads began too", seconds: 60) { tokens.began.contains(work.id) && tokens.began.contains(lab.id) }
+    #expect(tokens.waits.count == 3, "the three reads wait")
 
     tokens.open()
     do {

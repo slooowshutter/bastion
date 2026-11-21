@@ -9,10 +9,10 @@ import Testing
 // which other work can hold for minutes (the full suite did, and the read
 // never began). The proof holds no thread of anyone: the calls run in a task
 // whose preferred executor counts every job sent to it, where a step off the
-// caller's actor goes. Swift's runtime also sends there the start of the
-// task and the return of each continuation (measured: a bare continuation
-// made on the main actor costs one job), so the count is compared with two
-// bare continuations: the write and the read cost no more.
+// caller's actor goes. Card A976d: the count is noted just before each call,
+// and the store notes it when its work begins: no job may come between. (A
+// count of the whole task was flaky: the return of a continuation costs a
+// job, or none when the queue answers before the task reaches its `await`.)
 
 /// A task executor that counts its jobs and runs them on a queue of its own.
 @available(macOS 15.0, iOS 18.0, *)
@@ -31,13 +31,36 @@ private final class A976cCountingExecutor: TaskExecutor, @unchecked Sendable {
     }
 }
 
-/// Tokens in memory, with no queue of their own.
+/// Tokens in memory, with no queue of their own. Each call notes the count
+/// of `jobs` when its work begins.
 private final class A976cStore: TokenStore, @unchecked Sendable {
     private let lock = NSLock()
     private var tokens: [String: String] = [:]
+    private var noted: [Int] = []
+    private let jobs: @Sendable () -> Int
 
-    func token(forHost hostID: String) throws -> String? { lock.withLock { tokens[hostID] } }
-    func setToken(_ token: String?, forHost hostID: String) throws { lock.withLock { tokens[hostID] = token } }
+    init(jobs: @escaping @Sendable () -> Int) {
+        self.jobs = jobs
+    }
+
+    /// The count at the beginning of each call's work, in order.
+    var atWork: [Int] { lock.withLock { noted } }
+
+    func token(forHost hostID: String) throws -> String? {
+        let now = jobs()
+        return lock.withLock {
+            noted.append(now)
+            return tokens[hostID]
+        }
+    }
+
+    func setToken(_ token: String?, forHost hostID: String) throws {
+        let now = jobs()
+        lock.withLock {
+            noted.append(now)
+            tokens[hostID] = token
+        }
+    }
 }
 
 /// The write and the read, from a step off the caller's actor: the control.
@@ -49,29 +72,27 @@ private final class A976cStore: TokenStore, @unchecked Sendable {
 @MainActor
 @Test func a976c_aReadOnTheMainActorTakesNoStepOffIt() async throws {
     guard #available(macOS 15.0, iOS 18.0, *) else { return }
-    // Two bare continuations made on the main actor, resumed from another queue.
-    let baseline = A976cCountingExecutor()
-    await Task(executorPreference: baseline) { @Sendable @MainActor in
-        for _ in 0..<2 {
-            await withCheckedContinuation(isolation: MainActor.shared) { (done: CheckedContinuation<Void, Never>) in
-                DispatchQueue.global().async { done.resume() }
-            }
-        }
-    }.value
-
     // The write and the read of the app, on the main actor.
-    let store = A976cStore()
     let watched = A976cCountingExecutor()
-    let token = try await Task(executorPreference: watched) { @Sendable @MainActor in
+    let store = A976cStore { watched.jobs }
+    let (before, token) = try await Task(executorPreference: watched) { @Sendable @MainActor in
+        var before = [watched.jobs]
         try await store.writeToken("first", forHost: "h1")
-        return try await store.readToken(forHost: "h1")
+        before.append(watched.jobs)
+        let token = try await store.readToken(forHost: "h1")
+        return (before, token)
     }.value
     #expect(token == "first")
-    #expect(watched.jobs == baseline.jobs, "a step of the write or the read left the main actor: \(watched.jobs) jobs, \(baseline.jobs) for two continuations")
+    #expect(store.atWork == before, "a step of the write or the read left the main actor: \(store.atWork), before the calls \(before)")
 
-    // The control: the same calls from a step off the main actor cost more, so the count sees such a step.
+    // The control: the same calls, entered from a step off the main actor, see that step.
     let control = A976cCountingExecutor()
-    let again = try await Task(executorPreference: control) { @Sendable @MainActor in try await a976cElsewhere(A976cStore()) }.value
+    let elsewhere = A976cStore { control.jobs }
+    let (entered, again) = try await Task(executorPreference: control) { @Sendable @MainActor in
+        let entered = control.jobs
+        let again = try await a976cElsewhere(elsewhere)
+        return (entered, again)
+    }.value
     #expect(again == "first")
-    #expect(control.jobs > baseline.jobs, "the count sees a step off the main actor: \(control.jobs) jobs")
+    #expect((elsewhere.atWork.first ?? 0) > entered, "the count sees a step off the main actor: \(elsewhere.atWork), before the call \(entered)")
 }
