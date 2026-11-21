@@ -346,7 +346,8 @@ enum VoiceCommand {
         #[arg(long)]
         agent: String,
     },
-    /// Removes the ElevenLabs key: voice is off.
+    /// Removes the ElevenLabs key: voice is off. Refused once a key is set (an
+    /// agent can run this tool): then delete state/voice.json on the host.
     Off,
 }
 

@@ -85,6 +85,7 @@ Added to the engine tools of every chat (CONTRACTS-3.md 16.4, `engine/agent/src/
 - Rules: `title` trimmed, 1 to `FEEDBACK_TITLE_MAX_BYTES`; `details` at most `FEEDBACK_DETAILS_MAX_BYTES`; a bad argument is a tool error (`isError` true) with the reason. When the chat already sent `FEEDBACK_PER_HOUR` in the last 60 minutes: `isError` true, `Too much feedback from this chat. Try again in an hour.`, nothing stored.
 - Stored with `state` `new`, a new UUID, and the chat's `chat_id`, `workspace_id` (empty when none), `project_id`, `agent`, and `model` (the chat's, empty when none).
 - Answer: `Feedback saved. The owner reads it on the Feedback page.`
+- Listed in `hub_call` right after `workspace_info`, not in `tools::offered_hub_tools`: it is not in the tools panel, cannot be turned off, and is outside `HUB_TOOLS_MAX`. It carries `readOnlyHint`, an exception to CONTRACTS-4.md W2 decided by the lead: it is the only way a Codex chat runs it with no approval card, and it writes only a rate-limited row for the owner.
 
 ## 4. The voice key and `start_voice` (E1001)
 
