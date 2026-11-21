@@ -16,14 +16,21 @@ use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
 use pitwall_store::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
 
+use crate::decode::AgentKind;
+
 /// What the rows need and the events do not hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoldContext {
     pub chat_id: String,
     pub organization_id: String,
     pub workspace_id: String,
-    /// `claude` in part 3.
+    /// The ID of the agent entry of the chat: `usage_turn.agent`
+    /// (CONTRACTS-5.md 12.1).
     pub agent: String,
+    /// The kind of that agent: `limit_sample.agent`. A limit belongs to an
+    /// account of a vendor, and two entries of one kind share their
+    /// accounts (CONTRACTS-5.md 12.1, 12.3).
+    pub kind: AgentKind,
     /// The version of the agent before the first event of the list, or
     /// empty. Each `session_started` event of the list replaces it for the
     /// rows that follow.
@@ -74,6 +81,7 @@ pub struct FoldContext {
 ///   count bytes of what the event holds, after a cut.
 ///
 /// **`limit_sample`.** At each `ratelimit_updated`: one row for each window.
+/// - `agent`: the kind of `FoldContext`, never the agent ID.
 /// - `ts_ms`: the time of the event. `window`, `status`: of the window.
 /// - `used_percent`: of the window, `None` when it is not set.
 /// - `resets_at_ms`: of the window, `None` for 0.
@@ -132,7 +140,7 @@ fn limit_row(context: &FoldContext, event: &pb::AgentEvent, source: &str, window
     LimitSampleRow {
         ts_ms: event.ts_ms,
         account: context.account.clone(),
-        agent: context.agent.clone(),
+        agent: context.kind.name().to_string(),
         window: window.id.clone(),
         used_percent: window.used_percent,
         resets_at_ms: if window.resets_at_ms == 0 {
@@ -299,6 +307,7 @@ mod tests {
             organization_id: "org-1".into(),
             workspace_id: "ws-1".into(),
             agent: "claude".into(),
+            kind: AgentKind::Claude,
             agent_version: String::new(),
             account: "a".into(),
         }
@@ -387,6 +396,34 @@ mod tests {
                 by: pb::ApprovalBy::User as i32,
             }),
         )
+    }
+
+    /// CONTRACTS-5.md 12.1: the usage of a turn is of the agent entry, a
+    /// limit of the kind.
+    #[test]
+    fn s5e_usage_turn_holds_the_agent_and_limit_sample_the_kind() {
+        let local = FoldContext {
+            agent: "codex-local".into(),
+            kind: AgentKind::Codex,
+            ..context()
+        };
+        let limit = event(
+            12,
+            "t1",
+            "",
+            Body::RatelimitUpdated(pb::RateLimitUpdated {
+                windows: vec![pb::LimitWindow {
+                    id: "codex:primary:300".into(),
+                    ..Default::default()
+                }],
+                source: "event".into(),
+            }),
+        );
+        let rows = fold(&local, &[usage(10, "t1"), limit, completed(13, "t1")]);
+        assert_eq!(rows.turns.len(), 1);
+        assert_eq!(rows.turns[0].agent, "codex-local");
+        assert_eq!(rows.limits.len(), 1);
+        assert_eq!(rows.limits[0].agent, "codex");
     }
 
     #[test]

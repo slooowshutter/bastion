@@ -49,6 +49,17 @@ public struct ComposerModel: Equatable, Sendable {
     /// (`ChatAccounts.names`). With fewer than two the account picker is
     /// not shown.
     public var accounts: [String] = []
+    /// Card A37. The name of the agent of the chat, for the agent chip
+    /// (`AgentChoices.name(of:in:)`). Empty: no chip, as in part 3. Card
+    /// A39 also names the agent with it in the menu of the model picker.
+    public var agentName = ""
+    /// Card A39. `Chat.capabilities`. `nil`: the composer of part 3, with
+    /// every control as before. Not `nil`: the controls follow "The pickers
+    /// by capability".
+    public var capabilities: [String]?
+    /// Card A39. What the model picker knows of `list_models`. `nil`: not
+    /// asked yet. Read only with the capability `model_list`.
+    public var modelList: ModelPickerState?
     public var attachments: [ComposerAttachment] = []
     /// The prompts that wait, from `ChatRows.queue`.
     public var queue: [ChatQueueRow] = []
@@ -90,10 +101,19 @@ public enum ComposerAction: Equatable, Sendable {
     case send(String)
     /// Stop the turn that runs.
     case stop
-    /// A choice of the model picker: an `id` of `AgentModels.models`.
+    /// A choice of the model picker: an `id` of `AgentModels.models`, or
+    /// with the capability `model_list` an `id` of `ModelChoices.models`
+    /// or the name that the owner typed in the popover "Another model…"
+    /// (card A39).
     case pickModel(String)
-    /// A choice of the effort picker: an `id` of `AgentModels.efforts`.
+    /// A choice of the effort picker: an `id` of `AgentModels.efforts`, or
+    /// with the capability `effort` of `ModelChoices.efforts` (card A39).
     case pickEffort(String)
+    /// Card A39. The model picker of a chat with `model_list` opens: its
+    /// owner sets `modelList` to `.loading` and asks `list_models`.
+    case modelMenuOpened
+    /// Card A39. "Try again" of a model list that failed.
+    case retryModels
     /// Card A36a. A choice of the account picker: the name of an account.
     /// The owner of the view shows the confirmation (`AccountChangeSheet`)
     /// before it changes anything.
@@ -125,6 +145,14 @@ public enum ComposerID {
     public static let effort = "composer.effort"
     /// Card A36a. The account picker.
     public static let account = "composer.account"
+    /// Card A39. The field of the popover that "Another model…" opens: an
+    /// `NSTextField` in the view of `NSPopover.contentViewController`.
+    public static let modelField = "composer.modelField"
+    /// Card A39. The spinner of the menu of the model picker while the
+    /// list is on its way: an `NSProgressIndicator`, in the `view` of an item.
+    public static let modelSpinner = "composer.modelSpinner"
+    /// Card A39. The `representedObject` of "Try again" in that menu.
+    public static let retryModels = "composer.retryModels"
     public static let attach = "composer.attach"
     public static let dictate = "composer.dictate"
     public static let send = "composer.send"
@@ -136,6 +164,10 @@ public enum ComposerID {
     public static func removeAttachment(_ id: String) -> String { "composer.removeAttachment.\(id)" }
     /// The row of a prompt that waits, and its "x".
     public static func queueRow(_ id: String) -> String { "composer.queueRow.\(id)" }
+    /// Card A912. The open menu of a picker in the web's look, and its
+    /// item at `index` (the index of the item in the picker's `menu`).
+    public static let menu = "composer.menu"
+    public static func menuItem(_ index: Int) -> String { "composer.menuItem.\(index)" }
     public static func cancelQueued(_ id: String) -> String { "composer.cancelQueued.\(id)" }
 }
 
@@ -207,12 +239,20 @@ public enum ComposerID {
 ///    SF Symbol `mic` of `micIcon` in `mute`; it sends `.dictate`);
 ///    `micLeft`; and, when `model.hostName` is not empty, the label
 ///    `ComposerID.host` with the text "Runs on <hostName>" in
-///    `Theme.Font.ui(runsOnSize)`, `mute`, and before it, `runsOnGap` to its
-///    left, a round dot of `runsOnDot` in the color of the host.
+///    `Theme.Font.ui(runsOnSize)`, `mute`, with no dot (the web's, 729).
 ///
 ///    While the pointer is over a pill or a round button of the row,
 ///    `Theme.Color.hoverWash` is behind it. With `model.isEnabled` false,
 ///    no control of the row is enabled.
+///
+///    **A row that is too narrow (card A42).** The model pill is at most
+///    `modelPillMaxWidth` wide; a longer text is cut at its end with "…",
+///    and the whole text is the tooltip of the pill. When the two sides of
+///    the row still do not fit with `controlGap` between them, the controls
+///    go in this order: "Runs on <hostName>", the account, dictate,
+///    attach, the effort; then the model pill gets narrower, down to "…".
+///    Send always stays, no other control is cut, and no two controls of
+///    the row overlap.
 ///
 /// **The pickers.** Each is an `NSPopUpButton`, or a button with a `menu`
 /// that it opens. Beside what AppKit adds, the menu has one item for each
@@ -240,6 +280,81 @@ public enum ComposerID {
 /// names the pill is not in the view. With `model.isEnabled` false it is
 /// not enabled.
 ///
+/// **The agent (card A37).** The row has no agent chip (the web's, card
+/// A912): the agent heads the menu of the model picker.
+///
+/// **The pickers by capability (card A39).** When `model.capabilities` is
+/// not `nil`, the model picker, the effort picker and the account picker
+/// above are replaced by these, in this order, in the same places and
+/// looks (CONTRACTS-5.md 18.2). Let `c` be
+/// `ChatCapabilities(model.capabilities)`.
+/// - **The model picker** (`ComposerID.model`) is always shown.
+///   - Without `c.hasModelList`: the picker of part 3, as above.
+///   - With it: the text of the pill is `ModelChoices.label(modelID:list:)`
+///     with the list of `model.modelList` when it is `.loaded`, else `nil`.
+///     The menu has a delegate: when it opens (`menuWillOpen(_:)`) the view
+///     sends `.modelMenuOpened`. Its items, by `model.modelList`:
+///     - `nil` or `.loading`: one item that is not enabled, whose `view` is
+///       a row `pillHeight` high and `modelMenuWidth` wide with, from
+///       `pillPaddingX`, a spinner (`ComposerID.modelSpinner`, an
+///       `NSProgressIndicator` of the spinning style that runs, of
+///       `modelSpinnerSize`) and, `pillGap` after it, "Asking <agentName>
+///       for its models…" in `Theme.Font.ui(controlSize)`, `mute` (an
+///       empty `agentName` reads "the agent").
+///     - With `ModelChoices.problem(_:agentName:)` not `nil`: one item that
+///       is not enabled, with the problem as its `attributedTitle` in
+///       `Theme.Font.ui(controlSize)`, `del`; then "Try again", whose
+///       `representedObject` is `ComposerID.retryModels`, which sends
+///       `.retryModels`.
+///     - Else one item for each choice of `ModelChoices.models(list,
+///       current: model.modelID)`, as the items of part 3 are: the title is
+///       the name, the `representedObject` the `id`, the `state` `.on` for
+///       the `id` that is `model.modelID`, the `subtitle` the note on macOS
+///       14.4 and newer. A pick sends `.pickModel(id)`.
+///
+///     Then, in every state, a separator and a last item "Another model…"
+///     (`Theme.Font.ui(controlSize)` as the other items: no attributed
+///     title; no `representedObject`; it is always there). It is not a
+///     field in the menu: a text field in an open menu does not take keys
+///     reliably. Choosing it opens an `NSPopover` (behavior `.transient`)
+///     that is anchored at the place of the model pill (in the composer, so
+///     that a new `model` does not close it), `modelMenuWidth` wide, with, at
+///     `pillPaddingX` from the edges and `pillGap` apart: a field that can
+///     be edited (`ComposerID.modelField`, `Theme.Sheet.fieldHeight` high,
+///     the placeholder "Another model, by its name", the font
+///     `Theme.Font.ui(controlSize)`) that is the first responder as soon as
+///     the popover is shown, and a button "Use" (`Theme.Sheet.buttonHeight`
+///     high, `text` behind, its title in `bg`, `Theme.Sheet.buttonSize`
+///     medium; the key Return). The action of the field (Return) and "Use"
+///     send `.pickModel(text)` with the text without the white space at its
+///     two ends, when that is not empty, empty the field and close the
+///     popover. Escape closes it and sends nothing. So a model can always
+///     be named.
+///
+///     The menu is one `NSMenu` for the life of the view. When `modelList`
+///     changes, only the items of the models (the waiting row, the problem
+///     and "Try again", or the choices) are made again, in place, so that
+///     a list that comes while the menu is open shows in the open menu; the
+///     separator and "Another model…" stay.
+/// - **The effort picker** (`ComposerID.effort`) is shown only with
+///   `c.hasEffort`. Its text is `ModelChoices.effortName(model.effort)`.
+///   Its items, as the items of part 3 (title, `representedObject`,
+///   `state`, `subtitle`), are `ModelChoices.efforts(_:current:)` with
+///   `model.effort` and: with `c.hasModelList`, the `efforts` of
+///   `model.modelList` when it is `.loaded`, else none; without it, the
+///   `id`s of `AgentModels.efforts` other than "". A pick sends
+///   `.pickEffort(id)`.
+/// - **The account picker** (`ComposerID.account`): with
+///   `c.accountIsMenu`, as card A36a above (a menu with two names or more,
+///   no pill with fewer). Without it, nothing (the web's row, card A912).
+/// - **The attachments**: without `c.sendsPictures`, the chip of an
+///   attachment with `isImage` in the state `.ready` reads "<size> · sent
+///   as a file path" as its second text, in `mute`, where part 3 reads the
+///   size alone. The paperclip, a paste and a drop work for every chat.
+///
+/// With `model.isEnabled` false no picker is enabled, as above. A new
+/// `model` never sends an action.
+///
 /// **Send and stop.** One round button of `sendButton` is at that place:
 /// - The stop button (`ComposerID.stop`) while `model.isRunning` is true
 ///   and the box is empty: its text has only white space and it has no
@@ -257,7 +372,9 @@ public enum ComposerID {
 /// with the text without the white space and the line ends at its two
 /// ends, then the box is made empty and `.draftChanged("")` is sent. With
 /// text in the box while a turn runs, the button sends: the host puts the
-/// prompt in the queue.
+/// prompt in the queue. A text of more than `Limits.promptTextMaxBytes`
+/// UTF-8 bytes stays in the box after `.send`: the host refuses it, so the
+/// owner of the view does not send it and says why.
 ///
 /// **The text of the owner.** Every change of the text by the owner (a
 /// key, a paste of text, a cut, dictation) sends `.draftChanged` with the
@@ -317,6 +434,30 @@ public final class ComposerView: NSView {
     /// Where a paste reads from. A test gives its own.
     public var pasteboard: NSPasteboard = .general
 
+    /// Card A939. The Chat page, read at each Return: "Send with". A test
+    /// gives a store of its own.
+    var settings: ChatSettings
+
+    /// Card A951. The Appearance page, whose chat text size the text of the
+    /// box takes at its change (`AppearanceSettings.chatSizeDidChange`). A
+    /// test gives values of its own.
+    var appearanceSettings: AppearanceSettings {
+        didSet {
+            guard appearanceSettings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: AppearanceSettings.chatSizeDidChange, object: oldValue)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+            applyChatSize()
+        }
+    }
+
+    /// Card A951. The chat text size against the theme's (1 at the default
+    /// size, where nothing moves), read at its change, never at each layout.
+    private var chatScale: CGFloat
+    /// The size and the line height of the text of the box.
+    private var textSize: CGFloat { Look.composerTextSize * chatScale }
+    private var lineHeight: CGFloat { Look.composerLineHeight * chatScale }
+
     private var storedModel: ComposerModel
     private let box = NSView()
     private let textScroll = NSScrollView()
@@ -332,25 +473,48 @@ public final class ComposerView: NSView {
     private var attachButton: RoundButton?
     private var dictateButton: RoundButton?
     private var hostLabel: NSTextField?
-    private var hostDot: DotView?
     private var sendOrStop: RoundButton?
 
     /// True while the view puts text into the box, so that no `.draftChanged`
     /// goes out for a change that the owner did not make.
     private var isRendering = false
 
+    /// The menu of the model picker with the list of the engine (card A39).
+    /// It lives as long as the view: the items of the models change in
+    /// place, also while it is open. The separator and "Another model…"
+    /// are added once, after them.
+    private let listMenu = NSMenu()
+    private var listMenuKey: ListMenuKey?
+    private var listMenuModelItems: [NSMenuItem] = []
+    private var anotherModelItem: NSMenuItem?
+    /// The popover of "Another model…". Read by the tests.
+    private(set) var anotherModelPopover: NSPopover?
+    /// Card A912. The menu of a picker in the web's look, open in the
+    /// composer's superview above the box, and the identifier of its picker.
+    private(set) var webMenu: ComposerMenuView?
+    private var webMenuPicker: String?
+    private var webMenuMonitor: Any?
+    /// What had the keyboard before the menu took it.
+    private weak var webMenuPreviousResponder: NSResponder?
+    private var modelNameForm: ModelNameForm?
+
     /// The text of `model.draft` is in the box from the start.
     public init(model: ComposerModel) {
         self.storedModel = model
+        self.settings = .shared
+        self.appearanceSettings = .current
+        self.chatScale = AppearanceSettings.current.chatSize / Theme.Chat.textSize
         self.textView = ComposerTextView.make()
         super.init(frame: .zero)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
 
         box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
         box.wantsLayer = true
-        box.layer?.backgroundColor = Theme.Color.surface.cgColor
+        box.layer?.backgroundColor = Self.boxColor.cgColor
         box.layer?.cornerRadius = Look.composerRadius
         box.layer?.borderWidth = 1
-        box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        box.layer?.borderColor = Look.composerBorder.cgColor
         addSubview(box)
 
         textView.identifier = NSUserInterfaceItemIdentifier(ComposerID.text)
@@ -367,7 +531,7 @@ public final class ComposerView: NSView {
         box.addSubview(textScroll)
 
         placeholderLabel.identifier = NSUserInterfaceItemIdentifier(ComposerID.placeholder)
-        placeholderLabel.font = Theme.Font.ui(Look.composerTextSize)
+        placeholderLabel.font = Theme.Font.ui(textSize)
         placeholderLabel.textColor = Look.composerPlaceholder
         placeholderLabel.isEditable = false
         placeholderLabel.isBezeled = false
@@ -377,6 +541,7 @@ public final class ComposerView: NSView {
         placeholderLabel.maximumNumberOfLines = 1
         box.addSubview(placeholderLabel)
 
+        applyTextSize()
         setText(model.draft)
         render()
     }
@@ -384,6 +549,34 @@ public final class ComposerView: NSView {
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("ComposerView is made in code")
+    }
+
+    @objc private func chatSizeChanged(_ note: Notification) {
+        applyChatSize()
+    }
+
+    /// Card A951. The text of the box, its placeholder and its lines at the
+    /// chat text size, at once; what is typed stays, with its selection.
+    private func applyChatSize() {
+        let scale = appearanceSettings.chatSize / Theme.Chat.textSize
+        guard scale != chatScale else { return }
+        chatScale = scale
+        applyTextSize()
+        needsLayout = true
+        superview?.needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    private func applyTextSize() {
+        placeholderLabel.font = Theme.Font.ui(textSize)
+        let attributes = textAttributes()
+        textView.font = Theme.Font.ui(textSize)
+        if let style = attributes[.paragraphStyle] as? NSParagraphStyle { textView.defaultParagraphStyle = style }
+        textView.typingAttributes = attributes
+        if let storage = textView.textStorage, storage.length > 0 {
+            let all = NSRange(location: 0, length: storage.length)
+            storage.addAttributes([.font: Theme.Font.ui(textSize), .paragraphStyle: attributes[.paragraphStyle] ?? NSParagraphStyle()], range: all)
+        }
     }
 
     /// The height that the view needs, for the layout of its owner:
@@ -415,7 +608,8 @@ public final class ComposerView: NSView {
     /// it made.
     ///
     /// Return and the Enter of the number pad (the key codes 36 and 76)
-    /// with none of Shift, Option and Control held:
+    /// with none of Shift, Option and Control held (card A939: and with
+    /// Command held, when `settings` sends with ⌘ Return):
     /// - While the text view has marked text (`hasMarkedText()`: an input
     ///   method, or the dictation of macOS, still composes): false. The
     ///   Return ends the marking and sends nothing.
@@ -424,11 +618,13 @@ public final class ComposerView: NSView {
     ///   added.
     ///
     /// Every other key, and Return with Shift, Option or Control: false.
-    /// (The text view then adds a line for Shift+Return.)
+    /// (The text view then adds a line for Shift+Return, and for Return
+    /// alone when ⌘ Return sends.)
     public func handleKey(_ event: NSEvent) -> Bool {
         guard event.keyCode == 36 || event.keyCode == 76 else { return false }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard held.intersection([.shift, .option, .control]).isEmpty else { return false }
+        if settings.sendsWithCommand, !held.contains(.command) { return false }
         guard !textView.hasMarkedText() else { return false }
         if isSendOn {
             sendCurrentText()
@@ -439,7 +635,7 @@ public final class ComposerView: NSView {
     // MARK: - The model of the views
 
     private var boxHeight: CGFloat {
-        var height = 2 + Look.composerPaddingTop + CGFloat(lineCount) * Look.composerLineHeight
+        var height = 2 + Look.composerPaddingTop + CGFloat(lineCount) * lineHeight
         height += Look.controlRowTop + Look.controlRowHeight + Look.controlRowBottom
         if !storedModel.attachments.isEmpty {
             height += Look.chipHeight + Look.chipsSpace
@@ -460,7 +656,7 @@ public final class ComposerView: NSView {
     private var rawLineCount: Int {
         guard !textView.string.isEmpty else { return 1 }
         let height = measuredTextHeight(textWidth: textWidthForBounds)
-        return max(1, Int((height / Look.composerLineHeight).rounded()))
+        return max(1, Int((height / lineHeight).rounded()))
     }
 
     private var textWidthForBounds: CGFloat {
@@ -504,11 +700,35 @@ public final class ComposerView: NSView {
     private func sendCurrentText() {
         let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         onAction?(.send(text))
+        // A large paste above the prompt limit of the host is not sent: the
+        // text stays where the owner can shorten it (review finding 6).
+        guard text.utf8.count <= Limits.promptTextMaxBytes else { return }
         setText("")
         onAction?(.draftChanged(""))
     }
 
     // MARK: - Render
+
+    /// The box: the web's `raised` (A912, set by the lead).
+    private static var boxColor: NSColor { Theme.Color.raised }
+
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme: the box, the text (what is typed stays, with its selection),
+    /// and the chips, the controls and the queue, made again.
+    func applyColors() {
+        // An open menu of the web's look was drawn in the old colors.
+        closeWebMenu()
+        box.layer?.backgroundColor = Self.boxColor.cgColor
+        // The border of a box being typed into is the focus border.
+        let typing = textView.window?.firstResponder === textView
+        box.layer?.borderColor = (typing ? Look.composerFocusBorder : Look.composerBorder).cgColor
+        placeholderLabel.textColor = Look.composerPlaceholder
+        textView.typingAttributes = textAttributes()
+        if let storage = textView.textStorage {
+            storage.addAttribute(.foregroundColor, value: Theme.Color.text, range: NSRange(location: 0, length: storage.length))
+        }
+        render()
+    }
 
     private func render() {
         textView.isEditable = storedModel.isEnabled
@@ -534,18 +754,29 @@ public final class ComposerView: NSView {
 
     private func textAttributes() -> [NSAttributedString.Key: Any] {
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = Look.composerLineHeight
-        style.maximumLineHeight = Look.composerLineHeight
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
         return [
-            .font: Theme.Font.ui(Look.composerTextSize),
+            .font: Theme.Font.ui(textSize),
             .foregroundColor: Theme.Color.text,
             .paragraphStyle: style,
         ]
     }
 
+    /// Card A912. The web's placeholder (712), in place of the default one.
+    static let webPlaceholder = "Ask for a change"
+    private static let defaultPlaceholder = ComposerModel().placeholder
+
     private func updatePlaceholder() {
-        placeholderLabel.stringValue = storedModel.placeholder
+        let web = storedModel.placeholder == Self.defaultPlaceholder
+        placeholderLabel.stringValue = web ? Self.webPlaceholder : storedModel.placeholder
         placeholderLabel.isHidden = !textView.string.isEmpty
+    }
+
+    /// A chat with capabilities and no `images`: a picture goes as its path.
+    private var sendsPicturesAsPath: Bool {
+        guard let capabilities = storedModel.capabilities else { return false }
+        return !ChatCapabilities(capabilities).sendsPictures
     }
 
     private func buildChips() {
@@ -562,7 +793,7 @@ public final class ComposerView: NSView {
         let content = NSView()
         var x: CGFloat = 0
         for attachment in storedModel.attachments {
-            let chip = ChipView(attachment: attachment)
+            let chip = ChipView(attachment: attachment, sentAsPath: sendsPicturesAsPath && attachment.isImage)
             chip.closeButton.target = self
             chip.closeButton.action = #selector(removeAttachmentPressed(_:))
             chip.frame = NSRect(x: x, y: 0, width: chip.preferredWidth, height: Look.chipHeight)
@@ -575,22 +806,147 @@ public final class ComposerView: NSView {
         chipScroll = scroll
     }
 
-    private func buildControls() {
-        for view in controlViews { view.removeFromSuperview() }
-        controlViews.removeAll()
-        modelPill = nil
-        effortPill = nil
-        accountPill = nil
-        attachButton = nil
-        dictateButton = nil
-        hostLabel = nil
-        hostDot = nil
-        sendOrStop = nil
-
+    /// Card A39: adds the pickers of "The pickers by capability" to the row,
+    /// after the agent chip and before the attach button.
+    private func buildPickersByCapability(_ capabilities: ChatCapabilities) {
         let enabled = storedModel.isEnabled
 
+        let model: PickerPill
+        if capabilities.hasModelList {
+            var loaded: PWModelList?
+            if case .loaded(let list)? = storedModel.modelList { loaded = list }
+            model = PickerPill(
+                text: ModelChoices.label(modelID: storedModel.modelID, list: loaded), weight: Look.modelWeight, color: Theme.Color.text)
+            model.identifier = NSUserInterfaceItemIdentifier(ComposerID.model)
+            refreshListMenu()
+            model.menu = listMenu
+        } else {
+            model = makePickerPill(
+                id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
+                choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
+        }
+        model.isEnabled = enabled
+        modelPill = model
+        addControl(model)
+
+        if capabilities.hasEffort {
+            var efforts = AgentModels.efforts.map(\.id).filter { !$0.isEmpty }
+            if capabilities.hasModelList {
+                if case .loaded(let list)? = storedModel.modelList { efforts = list.efforts } else { efforts = [] }
+            }
+            let effort = makePickerPill(
+                id: ComposerID.effort, text: ModelChoices.effortName(storedModel.effort), weight: .regular, color: Theme.Color.soft,
+                choices: ModelChoices.efforts(efforts, current: storedModel.effort), current: storedModel.effort,
+                selector: #selector(effortItemPicked(_:)))
+            effort.isEnabled = enabled
+            effortPill = effort
+            addControl(effort)
+        }
+
+        if capabilities.accountIsMenu {
+            if storedModel.accounts.count >= 2 {
+                let account = makeAccountPill()
+                account.isEnabled = enabled
+                accountPill = account
+                addControl(account)
+            }
+        }
+    }
+
+    /// What the items of `listMenu` are made from.
+    private struct ListMenuKey: Equatable {
+        var state: ModelPickerState?
+        var modelID: String
+        var agentName: String
+    }
+
+    /// Makes the items of the models of `listMenu` again when what they
+    /// show changed. The separator and "Another model…" are not touched.
+    private func refreshListMenu() {
+        let key = ListMenuKey(state: storedModel.modelList, modelID: storedModel.modelID, agentName: storedModel.agentName)
+        listMenu.delegate = self
+        if anotherModelItem == nil {
+            // The items have no state of AppKit to check: each is set here.
+            listMenu.autoenablesItems = false
+            listMenu.addItem(.separator())
+            let other = NSMenuItem(title: "Another model…", action: #selector(anotherModelPicked(_:)), keyEquivalent: "")
+            other.target = self
+            listMenu.addItem(other)
+            anotherModelItem = other
+        }
+        guard key != listMenuKey else { return }
+        listMenuKey = key
+        for item in listMenuModelItems { listMenu.removeItem(item) }
+
+        var items: [NSMenuItem] = []
+        let waiting: Bool
+        switch key.state {
+        case nil, .loading?: waiting = true
+        default: waiting = false
+        }
+        if waiting {
+            let item = NSMenuItem()
+            item.view = makeSpinnerRow()
+            item.isEnabled = false
+            items.append(item)
+        } else if let state = key.state, let problem = ModelChoices.problem(state, agentName: key.agentName) {
+            let item = NSMenuItem(title: problem, action: nil, keyEquivalent: "")
+            item.attributedTitle = NSAttributedString(
+                string: problem, attributes: [.font: Theme.Font.ui(Look.controlSize), .foregroundColor: Theme.Color.del])
+            item.isEnabled = false
+            items.append(item)
+            let retry = NSMenuItem(title: "Try again", action: #selector(retryModelsPicked(_:)), keyEquivalent: "")
+            retry.target = self
+            retry.representedObject = ComposerID.retryModels
+            items.append(retry)
+        } else if case .loaded(let list)? = key.state {
+            for choice in ModelChoices.models(list, current: key.modelID) {
+                let item = NSMenuItem(title: choice.name, action: #selector(modelItemPicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = choice.id
+                item.state = choice.id == key.modelID ? .on : .off
+                if #available(macOS 14.4, *), !choice.note.isEmpty {
+                    item.subtitle = choice.note
+                }
+                items.append(item)
+            }
+        }
+        for (index, item) in items.enumerated() { listMenu.insertItem(item, at: index) }
+        listMenuModelItems = items
+        if let open = webMenu, open.source === listMenu {
+            open.reload()
+            placeWebMenu()
+        }
+    }
+
+    private func makeSpinnerRow() -> NSView {
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: Look.modelMenuWidth, height: Look.pillHeight))
+        let spinner = NSProgressIndicator()
+        spinner.identifier = NSUserInterfaceItemIdentifier(ComposerID.modelSpinner)
+        spinner.style = .spinning
+        spinner.isIndeterminate = true
+        spinner.controlSize = .small
+        spinner.frame = NSRect(
+            x: Look.pillPaddingX, y: (Look.pillHeight - Look.modelSpinnerSize) / 2,
+            width: Look.modelSpinnerSize, height: Look.modelSpinnerSize)
+        spinner.startAnimation(nil)
+        row.addSubview(spinner)
+        let name = storedModel.agentName.isEmpty ? "the agent" : storedModel.agentName
+        let label = makeLabel("Asking \(name) for its models…", font: Theme.Font.ui(Look.controlSize), color: Theme.Color.mute)
+        let size = fittedSize(label)
+        label.frame = NSRect(
+            x: spinner.frame.maxX + Look.pillGap, y: (Look.pillHeight - size.height) / 2,
+            width: min(size.width + 2, Look.modelMenuWidth - spinner.frame.maxX - Look.pillGap - Look.pillPaddingX),
+            height: size.height)
+        label.lineBreakMode = .byTruncatingTail
+        row.addSubview(label)
+        return row
+    }
+
+    /// The model, effort and account pickers of part 3 and card A36a.
+    private func buildPartThreePickers(enabled: Bool) {
         let model = makePickerPill(
-            id: ComposerID.model, text: storedModel.modelLabel, weight: .medium, color: Theme.Color.text,
+            id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
             choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
         model.isEnabled = enabled
         modelPill = model
@@ -608,6 +964,28 @@ public final class ComposerView: NSView {
             account.isEnabled = enabled
             accountPill = account
             addControl(account)
+        }
+    }
+
+    private func buildControls() {
+        for view in controlViews { view.removeFromSuperview() }
+        controlViews.removeAll()
+        modelPill = nil
+        effortPill = nil
+        accountPill = nil
+        attachButton = nil
+        dictateButton = nil
+        hostLabel = nil
+        sendOrStop = nil
+
+        let enabled = storedModel.isEnabled
+
+        // Card A912. The web's row has no agent chip: the agent heads the
+        // model's menu instead.
+        if let capabilities = storedModel.capabilities {
+            buildPickersByCapability(ChatCapabilities(capabilities))
+        } else {
+            buildPartThreePickers(enabled: enabled)
         }
 
         let attach = makeRoundButton(
@@ -628,7 +1006,7 @@ public final class ComposerView: NSView {
             let send = makeRoundButton(
                 id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
                 color: isSendOn ? Theme.Color.bg : Theme.Color.mute,
-                background: isSendOn ? Theme.Color.text : Theme.Color.raised,
+                background: isSendOn ? Theme.Color.text : Look.sendOff,
                 selector: #selector(sendPressed))
             send.isEnabled = isSendOn
             sendOrStop = send
@@ -648,9 +1026,7 @@ public final class ComposerView: NSView {
             hostLabel = label
             addControl(label)
 
-            let dot = DotView(color: NSColor(hexString: storedModel.hostColorHex) ?? Theme.Color.mute)
-            hostDot = dot
-            addControl(dot)
+            // The web writes "Runs on" with no dot (729).
         }
     }
 
@@ -669,6 +1045,95 @@ public final class ComposerView: NSView {
     private func addControl(_ view: NSView) {
         controlViews.append(view)
         box.addSubview(view)
+        if let pill = view as? PickerPill {
+            pill.onOpen = { [weak self] pill in self?.toggleWebMenu(from: pill) }
+            pill.showsOpen = pill.identifier?.rawValue == webMenuPicker
+        }
+    }
+
+    // MARK: - The web's menu (card A912)
+
+    /// Opens the menu of `pill` the way the web does (645 to 787): a panel
+    /// above the box, in the window, with the items of the pill's `menu`.
+    /// A pick does what the item of the `NSMenu` does. A second click on
+    /// the pill, a click elsewhere, or Escape closes it.
+    ///
+    /// The panel sits in the window's content view, outside the chat's
+    /// pane, and has the keyboard while it is open: so Return and Escape go
+    /// to the menu, as they go to a system menu, and never answer an
+    /// approval card (the chat answers only keys that the pane has).
+    func toggleWebMenu(from pill: NSView) {
+        let id = pill.identifier?.rawValue
+        let wasOpen = webMenuPicker != nil && webMenuPicker == id
+        closeWebMenu()
+        guard !wasOpen, let menu = pill.menu, let host = window?.contentView ?? superview else { return }
+        menu.delegate?.menuWillOpen?(menu)
+        var head: String?
+        if id == ComposerID.model, !storedModel.agentName.isEmpty { head = storedModel.agentName }
+        if id == ComposerID.effort { head = "Effort" }
+        let view = ComposerMenuView(menu: menu, head: head, width: id == ComposerID.model ? Look.modelMenuWebWidth : Look.menuWidth)
+        view.onPick = { [weak self] index in
+            self?.closeWebMenu()
+            menu.performActionForItem(at: index)
+        }
+        view.onClose = { [weak self] in self?.closeWebMenu() }
+        host.addSubview(view)
+        webMenu = view
+        webMenuPicker = id
+        for case let other as PickerPill in controlViews { other.showsOpen = other.identifier?.rawValue == id }
+        placeWebMenu()
+        webMenuPreviousResponder = window?.firstResponder
+        window?.makeFirstResponder(view)
+        webMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.closeWebMenuOnClickOutside(event) }
+            return event
+        }
+    }
+
+    func closeWebMenu() {
+        if let monitor = webMenuMonitor { NSEvent.removeMonitor(monitor) }
+        webMenuMonitor = nil
+        if let menu = webMenu, let window = menu.window, window.firstResponder === menu {
+            // The keyboard goes back where it was (the text of the box).
+            let previous = webMenuPreviousResponder
+            let stillThere = (previous as? NSView)?.window === window
+            window.makeFirstResponder(stillThere ? previous : nil)
+        }
+        webMenuPreviousResponder = nil
+        webMenu?.removeFromSuperview()
+        webMenu = nil
+        webMenuPicker = nil
+        for case let pill as PickerPill in controlViews { pill.showsOpen = false }
+    }
+
+    /// A click outside the menu and its picker closes it.
+    private func closeWebMenuOnClickOutside(_ event: NSEvent) {
+        guard let menu = webMenu, event.window === window else { return }
+        let inMenu = menu.bounds.contains(menu.convert(event.locationInWindow, from: nil))
+        let picker = controlViews.first { $0.identifier?.rawValue == webMenuPicker }
+        let inPicker = picker.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+        if !inMenu, !inPicker { closeWebMenu() }
+    }
+
+    /// The menu's bottom is `menuGap` above the box, and its text in line
+    /// with its picker's (683); it stays over the composer's superview (the
+    /// chat's pane).
+    private func placeWebMenu() {
+        guard let menu = webMenu, let host = menu.superview,
+            let picker = controlViews.first(where: { $0.identifier?.rawValue == webMenuPicker })
+        else { return }
+        let pill = picker.convert(picker.bounds, to: host)
+        let boxRect = box.convert(box.bounds, to: host)
+        let room = (superview ?? self).convert((superview ?? self).bounds, to: host)
+        let size = NSSize(width: min(menu.menuWidth, room.width - 2 * Look.menuGap), height: menu.preferredHeight)
+        let x = max(room.minX + Look.menuGap, min(pill.minX - Look.menuShift, room.maxX - Look.menuGap - size.width))
+        let y = host.isFlipped ? boxRect.minY - Look.menuGap - size.height : boxRect.maxY + Look.menuGap
+        menu.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        closeWebMenu()
     }
 
     // MARK: - Layout
@@ -685,7 +1150,7 @@ public final class ComposerView: NSView {
 
         let textWidth = boxWidth - 2 * Look.composerPaddingX
         let textBottom = 1 + Look.controlRowBottom + Look.controlRowHeight + Look.controlRowTop
-        let textHeight = CGFloat(lineCount) * Look.composerLineHeight
+        let textHeight = CGFloat(lineCount) * lineHeight
         textScroll.frame = NSRect(x: Look.composerPaddingX, y: textBottom, width: textWidth, height: textHeight)
         let used = measuredTextHeight(textWidth: textWidth)
         textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: max(used, textHeight))
@@ -707,45 +1172,70 @@ public final class ComposerView: NSView {
 
         layoutControls(boxWidth: boxWidth)
         layoutQueue(boxX: boxX, boxWidth: boxWidth, boxHeight: height)
+        placeWebMenu()
     }
 
+    /// Card A912. The web's row (717 to 745): the model, the effort (and the
+    /// account, which the web does not have) and attach at the left; "Runs
+    /// on", dictate and send at the right. When the box is too narrow for
+    /// all of them, they go in this order, so no two ever overlap: "Runs
+    /// on" (the web cuts it first), the account, dictate, attach, the
+    /// effort; then the model gets narrower, down to "…". Send always stays.
     private func layoutControls(boxWidth: CGFloat) {
         let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
-        var left = Look.controlRowPaddingX
-        if let pill = modelPill {
-            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
-            left = pill.frame.maxX + Look.controlGap
+        let gap = Look.controlGap
+        let hostWidth = hostLabel.map { ceil($0.fittingSize.width) + 2 } ?? 0
+        // Each control that can go, in the order it goes, with the room it takes.
+        var droppable: [(view: NSView, room: CGFloat)] = []
+        if let label = hostLabel { droppable.append((label, hostWidth + Look.micLeft - gap)) }
+        if let pill = accountPill { droppable.append((pill, pill.preferredWidth + gap)) }
+        if let button = dictateButton { droppable.append((button, Look.micButton + gap)) }
+        if let button = attachButton { droppable.append((button, Look.attachButton + gap)) }
+        if let pill = effortPill { droppable.append((pill, pill.preferredWidth + gap)) }
+
+        let room = boxWidth - 2 * Look.controlRowPaddingX
+        var need = droppable.reduce(0) { $0 + $1.room }
+        if let button = sendOrStop { need += button.diameter + Look.sendLeft + gap }
+        var modelWidth = modelPill.map { min($0.preferredWidth, Look.modelPillMaxWidth) } ?? 0
+        need += modelWidth
+        var hidden = Set<ObjectIdentifier>()
+        for item in droppable where need > room {
+            hidden.insert(ObjectIdentifier(item.view))
+            need -= item.room
         }
-        if let pill = effortPill {
-            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
-            left = pill.frame.maxX + Look.controlGap
+        if let pill = modelPill, need > room {
+            modelWidth = max(pill.minimumWidth, modelWidth - (need - room))
         }
-        if let pill = accountPill {
-            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
-            left = pill.frame.maxX + Look.controlGap
-        }
-        if let button = attachButton {
-            button.frame = NSRect(x: left, y: center - Look.attachButton / 2, width: Look.attachButton, height: Look.attachButton)
+        // Inside `layout`: a view that is hidden again marks the row for one
+        // more layout, so the value is set only when it changes.
+        for item in droppable {
+            let hide = hidden.contains(ObjectIdentifier(item.view))
+            if item.view.isHidden != hide { item.view.isHidden = hide }
         }
 
-        let rightEdge = boxWidth - Look.controlRowPaddingX
-        var right = rightEdge
-        if let button = sendOrStop {
-            button.frame = NSRect(x: rightEdge - button.diameter, y: center - button.diameter / 2, width: button.diameter, height: button.diameter)
-            right = button.frame.minX - Look.controlGap
+        var left = Look.controlRowPaddingX
+        func place(_ view: NSView?, width: CGFloat, height: CGFloat) {
+            guard let view, !view.isHidden else { return }
+            view.frame = NSRect(x: left, y: center - height / 2, width: width, height: height)
+            left = view.frame.maxX + gap
         }
-        if let button = dictateButton {
+        place(modelPill, width: modelWidth, height: Look.pillHeight)
+        place(effortPill, width: effortPill?.preferredWidth ?? 0, height: Look.pillHeight)
+        place(accountPill, width: accountPill?.preferredWidth ?? 0, height: Look.pillHeight)
+        place(attachButton, width: Look.attachButton, height: Look.attachButton)
+
+        var right = boxWidth - Look.controlRowPaddingX
+        if let button = sendOrStop {
+            button.frame = NSRect(x: right - button.diameter, y: center - button.diameter / 2, width: button.diameter, height: button.diameter)
+            right = button.frame.minX - Look.sendLeft - gap
+        }
+        if let button = dictateButton, !button.isHidden {
             button.frame = NSRect(x: right - Look.micButton, y: center - Look.micButton / 2, width: Look.micButton, height: Look.micButton)
             right = button.frame.minX - Look.micLeft
         }
-        if let label = hostLabel {
-            let labelWidth = ceil(label.fittingSize.width) + 2
-            let labelHeight = ceil(label.fittingSize.height)
-            label.frame = NSRect(x: right - labelWidth, y: center - labelHeight / 2, width: labelWidth, height: labelHeight)
-            right = label.frame.minX - Look.runsOnGap
-        }
-        if let dot = hostDot {
-            dot.frame = NSRect(x: right - Look.runsOnDot, y: center - Look.runsOnDot / 2, width: Look.runsOnDot, height: Look.runsOnDot)
+        if let label = hostLabel, !label.isHidden {
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: right - hostWidth, y: center - height / 2, width: hostWidth, height: height)
         }
     }
 
@@ -784,6 +1274,27 @@ public final class ComposerView: NSView {
     @objc private func effortItemPicked(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         onAction?(.pickEffort(id))
+    }
+
+    @objc private func retryModelsPicked(_ sender: NSMenuItem) {
+        onAction?(.retryModels)
+    }
+
+    /// "Another model…": the popover with the field, at the model pill.
+    @objc private func anotherModelPicked(_ sender: NSMenuItem) {
+        guard let pill = modelPill else { return }
+        makeModelNameForm().show(at: pill, in: self)
+    }
+
+    /// The form of "Another model…", made once and wired to `onAction`. Apart
+    /// from `anotherModelPicked` so that the tests can reach the popover
+    /// without showing it.
+    func makeModelNameForm() -> ModelNameForm {
+        let form = modelNameForm ?? ModelNameForm()
+        form.onUse = { [weak self] name in self?.onAction?(.pickModel(name)) }
+        modelNameForm = form
+        anotherModelPopover = form.popover
+        return form
     }
 
     @objc private func accountItemPicked(_ sender: NSMenuItem) {
@@ -876,7 +1387,9 @@ public final class ComposerView: NSView {
     }
 
     private func makeRoundButton(id: String, symbol: String, icon: CGFloat, diameter: CGFloat, color: NSColor, background: NSColor?, selector: Selector) -> RoundButton {
-        let button = RoundButton(diameter: diameter)
+        // Attach and dictate are the web's rounded squares (270); send stays round.
+        let square = background == nil ? Look.iconButtonRadius : .greatestFiniteMagnitude
+        let button = RoundButton(diameter: diameter, radius: min(diameter / 2, square))
         button.identifier = NSUserInterfaceItemIdentifier(id)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: icon, weight: .regular))
@@ -885,6 +1398,16 @@ public final class ComposerView: NSView {
         button.target = self
         button.action = selector
         return button
+    }
+}
+
+extension ComposerView: NSMenuDelegate {
+    /// The model menu of a chat with `model_list` opens: its owner asks the
+    /// engine for the list. A list that comes while it is open changes the
+    /// items of the same menu in place (`refreshListMenu`).
+    public func menuWillOpen(_ menu: NSMenu) {
+        guard menu === listMenu else { return }
+        onAction?(.modelMenuOpened)
     }
 }
 
@@ -903,7 +1426,7 @@ extension ComposerView: NSTextViewDelegate {
     }
 
     public func textDidEndEditing(_ notification: Notification) {
-        box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        box.layer?.borderColor = Look.composerBorder.cgColor
     }
 }
 
@@ -967,7 +1490,10 @@ final class ComposerTextView: NSTextView {
 /// can be clicked.
 @MainActor
 private final class PickerPill: NSControl {
+    /// As wide as the whole text.
     let preferredWidth: CGFloat
+    /// Card A42: the narrowest the pill can be, its text then "…".
+    let minimumWidth: CGFloat
     private let label: NSTextField
     private let chevron = NSImageView()
 
@@ -980,11 +1506,15 @@ private final class PickerPill: NSControl {
         label.drawsBackground = false
         label.isSelectable = false
         label.maximumNumberOfLines = 1
-        label.lineBreakMode = .byClipping
-        preferredWidth = Look.pillPaddingX * 2 + ceil(label.fittingSize.width) + 2 + Look.pillGap + Look.pillChevron
+        // Card A42: a pill narrower than its text cuts it at its end.
+        label.lineBreakMode = .byTruncatingTail
+        let chrome = Look.pillPaddingX + Look.pillPaddingRight + 2 + Look.pillGap + Look.pillChevron
+        preferredWidth = chrome + ceil(label.fittingSize.width)
+        minimumWidth = chrome + ceil(shellTextSize("…", font: Theme.Font.ui(Look.controlSize, weight)).width)
         super.init(frame: .zero)
         cell = NSCell()
         wantsLayer = true
+        layer?.cornerRadius = Look.pillRadius
         addSubview(label)
         chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.pillChevron, weight: .regular))
@@ -999,7 +1529,14 @@ private final class PickerPill: NSControl {
 
     override func layout() {
         super.layout()
-        let labelWidth = ceil(label.fittingSize.width) + 2
+        // Card A42: the text gets what the pill leaves it, and the whole
+        // text is the tooltip of a pill that cuts it.
+        let fullWidth = ceil(label.fittingSize.width) + 2
+        let room = max(0, bounds.width - Look.pillPaddingX - Look.pillPaddingRight - Look.pillGap - Look.pillChevron)
+        let labelWidth = min(fullWidth, room)
+        // Set only when it changes: a new tooltip is work for AppKit.
+        let tip = labelWidth < fullWidth ? label.stringValue : nil
+        if toolTip != tip { toolTip = tip }
         let labelHeight = ceil(label.fittingSize.height)
         label.frame = NSRect(x: Look.pillPaddingX, y: (bounds.height - labelHeight) / 2, width: labelWidth, height: labelHeight)
         chevron.frame = NSRect(
@@ -1015,17 +1552,344 @@ private final class PickerPill: NSControl {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
     }
 
+    /// Card A912. In the web's look a click calls this in place of the
+    /// system menu: the composer draws the menu.
+    var onOpen: ((PickerPill) -> Void)?
+    /// While its menu is open the pill keeps the wash behind it (686).
+    var showsOpen = false {
+        didSet { if showsOpen != oldValue { layer?.backgroundColor = (showsOpen ? Theme.Color.hoverWash : NSColor.clear).cgColor } }
+    }
+
     override func mouseEntered(with event: NSEvent) {
         layer?.backgroundColor = Theme.Color.hoverWash.cgColor
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.backgroundColor = (showsOpen ? Theme.Color.hoverWash : NSColor.clear).cgColor
     }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, let menu else { return }
+        if let onOpen {
+            onOpen(self)
+            return
+        }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.minY), in: self)
+    }
+}
+
+/// Card A912. The menu of a picker in the web's look (`Menu` and `MenuItem`,
+/// 636 to 662): a panel on `raised` with corners of `menuRadius`, a line of
+/// 1 in `line` and a deep shadow; the head of its group in `mute`; a row for
+/// each item of `menu`: its title in `text`, its note in `mute`, a check at
+/// the right end of the chosen one; a line for a separator. An item that is
+/// a view (the models that load) shows that view. The items stay those of
+/// the `NSMenu`: a pick is `performActionForItem(at:)` through `onPick`.
+@MainActor
+final class ComposerMenuView: NSView {
+    /// The menu whose items the view shows.
+    let source: NSMenu
+    let menuWidth: CGFloat
+    private let head: String?
+    var onPick: ((Int) -> Void)?
+    var onClose: (() -> Void)?
+    private(set) var preferredHeight: CGFloat = 0
+    private var rows: [ComposerMenuRow] = []
+    private var highlighted: Int?
+
+    init(menu: NSMenu, head: String?, width: CGFloat) {
+        source = menu
+        self.head = head
+        menuWidth = width
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ComposerID.menu)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = Look.menuRadius
+        layer?.borderWidth = 1
+        layer?.borderColor = Theme.Color.line.cgColor
+        // The web's two shadows, as one: deep and soft, under the panel. Card A958: in the color and the
+        // strength of the theme's deep shadow under a panel, which its depth sets.
+        if let deep = Theme.style.panelShadow.last {
+            layer?.shadowColor = deep.color.color().cgColor
+            layer?.shadowOpacity = Float(deep.alpha)
+        }
+        layer?.shadowRadius = 22
+        layer?.shadowOffset = CGSize(width: 0, height: -14)
+        setAccessibilityRole(.menu)
+        reload()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ComposerMenuView is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// Makes the rows again from the items of `source`.
+    func reload() {
+        subviews.forEach { $0.removeFromSuperview() }
+        rows = []
+        highlighted = nil
+        let pad = Look.menuPadding
+        let inner = menuWidth - 2 * pad
+        var y = pad
+        if let head {
+            let label = NSTextField(labelWithString: head)
+            label.font = Theme.Font.ui(Look.menuHeadSize)
+            label.textColor = Theme.Color.mute
+            let height = ceil(label.fittingSize.height)
+            y += Look.menuHeadTop
+            label.frame = NSRect(x: pad + Look.menuRowPaddingX, y: y, width: inner - 2 * Look.menuRowPaddingX, height: height)
+            addSubview(label)
+            y += height + Look.menuHeadBottom
+        }
+        for (index, item) in source.items.enumerated() {
+            if item.isSeparatorItem {
+                let line = NSView(frame: NSRect(x: pad + Look.menuRowPaddingX, y: y + Look.menuSeparatorSpace, width: inner - 2 * Look.menuRowPaddingX, height: 1))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = Theme.Color.line.cgColor
+                addSubview(line)
+                y += 2 * Look.menuSeparatorSpace + 1
+                continue
+            }
+            if let view = item.view {
+                // The row of the models that load: its text in line with the others'.
+                view.removeFromSuperview()
+                view.frame = NSRect(x: pad + Look.menuRowPaddingX - Look.pillPaddingX, y: y, width: inner, height: Look.menuRowHeight)
+                addSubview(view)
+                y += Look.menuRowHeight
+                continue
+            }
+            let row = ComposerMenuRow(item: item, index: index, width: inner)
+            row.frame = NSRect(x: pad, y: y, width: inner, height: Look.menuRowHeight)
+            row.onPick = { [weak self] in self?.onPick?(index) }
+            row.onHover = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.highlight(self.rows.firstIndex { $0 === row })
+            }
+            addSubview(row)
+            rows.append(row)
+            y += Look.menuRowHeight
+        }
+        preferredHeight = y + pad
+    }
+
+    private func highlight(_ index: Int?) {
+        highlighted = index
+        for (place, row) in rows.enumerated() { row.isHighlighted = place == index }
+    }
+
+    /// The arrows move the highlight over the items that can be picked.
+    func moveHighlight(by step: Int) {
+        let enabled = rows.indices.filter { rows[$0].item.isEnabled }
+        guard !enabled.isEmpty else { return }
+        let current = highlighted.flatMap { enabled.firstIndex(of: $0) }
+        let next = current.map { max(0, min(enabled.count - 1, $0 + step)) } ?? (step > 0 ? 0 : enabled.count - 1)
+        highlight(enabled[next])
+    }
+
+    func pickHighlighted() {
+        guard let highlighted, rows.indices.contains(highlighted), rows[highlighted].item.isEnabled else { return }
+        onPick?(rows[highlighted].index)
+    }
+
+    // The keyboard, as in a system menu: the arrows move, Return picks,
+    // Escape closes.
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: onClose?()
+        case 125: moveHighlight(by: 1)
+        case 126: moveHighlight(by: -1)
+        case 36, 76: pickHighlighted()
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+/// One item of a `ComposerMenuView`.
+@MainActor
+final class ComposerMenuRow: NSView {
+    let item: NSMenuItem
+    let index: Int
+    var onPick: (() -> Void)?
+    var onHover: (() -> Void)?
+    var isHighlighted = false {
+        didSet { layer?.backgroundColor = (isHighlighted ? Theme.Color.hoverWash : NSColor.clear).cgColor }
+    }
+
+    init(item: NSMenuItem, index: Int, width: CGFloat) {
+        self.item = item
+        self.index = index
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Look.menuRowHeight))
+        identifier = NSUserInterfaceItemIdentifier(ComposerID.menuItem(index))
+        wantsLayer = true
+        layer?.cornerRadius = Look.menuRowRadius
+        let height = Look.menuRowHeight
+        var x = Look.menuRowPaddingX
+        var right = width - Look.menuRowPaddingX
+        if item.state == .on {
+            let check = NSImageView(frame: NSRect(x: right - Look.menuCheck, y: (height - Look.menuCheck) / 2, width: Look.menuCheck, height: Look.menuCheck))
+            check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Chosen")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.menuCheck - 2, weight: .medium))
+            check.contentTintColor = Theme.Color.text
+            addSubview(check)
+            right = check.frame.minX - Look.menuRowGap
+        }
+        let title = NSTextField(labelWithString: "")
+        if item.attributedTitle != nil, let attributed = item.attributedTitle {
+            title.attributedStringValue = attributed
+        } else {
+            title.stringValue = item.title
+            title.font = Theme.Font.ui(Look.menuRowSize)
+            title.textColor = item.isEnabled ? Theme.Color.text : Theme.Color.mute
+        }
+        title.lineBreakMode = .byTruncatingTail
+        let titleSize = title.fittingSize
+        let titleWidth = min(ceil(titleSize.width), right - x)
+        title.frame = NSRect(x: x, y: ((height - titleSize.height) / 2).rounded(), width: titleWidth, height: titleSize.height)
+        addSubview(title)
+        x = title.frame.maxX + Look.menuRowGap
+        var note = ""
+        if #available(macOS 14.4, *) { note = item.subtitle ?? "" }
+        if !note.isEmpty, x < right {
+            let label = NSTextField(labelWithString: note)
+            label.font = Theme.Font.ui(Look.menuNoteSize)
+            label.textColor = Theme.Color.mute
+            label.lineBreakMode = .byTruncatingTail
+            let size = label.fittingSize
+            label.frame = NSRect(x: x, y: ((height - size.height) / 2).rounded(), width: min(ceil(size.width), right - x), height: size.height)
+            addSubview(label)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel(item.title)
+        setAccessibilityEnabled(item.isEnabled)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ComposerMenuRow is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// The labels take no click: the row does.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if item.isEnabled { onHover?() }
+    }
+
+    /// The press waits for its release, as a menu's does.
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard item.isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onPick?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard item.isEnabled else { return false }
+        onPick?()
+        return true
+    }
+}
+
+/// The popover of "Another model…" (card A39): a field for the name of a
+/// model and the button "Use". A text field in an open menu does not take
+/// keys reliably, so the field is here.
+@MainActor
+final class ModelNameForm: NSObject, NSPopoverDelegate, NSTextFieldDelegate {
+    let popover = NSPopover()
+    let field = NSTextField()
+    let useButton = NSButton()
+    var onUse: (@MainActor (String) -> Void)?
+
+    override init() {
+        super.init()
+        let pad = Look.pillPaddingX
+        let title = NSAttributedString(
+            string: "Use",
+            attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: Theme.Color.bg])
+        let buttonWidth = ceil(title.size().width) + 2 * Theme.Sheet.buttonPaddingX
+        let height = Theme.Sheet.fieldHeight
+
+        field.identifier = NSUserInterfaceItemIdentifier(ComposerID.modelField)
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.font = Theme.Font.ui(Look.controlSize)
+        field.placeholderString = "Another model, by its name"
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.target = self
+        field.action = #selector(use(_:))
+        field.delegate = self
+        let fieldWidth = Look.modelMenuWidth - 2 * pad - Look.pillGap - buttonWidth
+        field.frame = NSRect(x: pad, y: pad, width: fieldWidth, height: height)
+
+        useButton.isBordered = false
+        useButton.attributedTitle = title
+        useButton.keyEquivalent = "\r"
+        useButton.wantsLayer = true
+        useButton.layer?.backgroundColor = Theme.Color.text.cgColor
+        useButton.layer?.cornerRadius = Theme.Sheet.buttonRadius
+        useButton.target = self
+        useButton.action = #selector(use(_:))
+        useButton.frame = NSRect(
+            x: field.frame.maxX + Look.pillGap, y: pad + (height - Theme.Sheet.buttonHeight) / 2,
+            width: buttonWidth, height: Theme.Sheet.buttonHeight)
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: Look.modelMenuWidth, height: height + 2 * pad))
+        content.addSubview(field)
+        content.addSubview(useButton)
+        let controller = NSViewController()
+        controller.view = content
+        popover.contentViewController = controller
+        popover.contentSize = content.frame.size
+        popover.behavior = .transient
+        // A close is at once, so that a second "Another model…" does not meet a popover that is still closing.
+        popover.animates = false
+        popover.delegate = self
+    }
+
+    /// Shows the popover at the place of `pill` and puts the cursor in the
+    /// field. It is anchored at the composer, with the frame of the pill:
+    /// the pill is made again at each render, and a popover whose view
+    /// leaves the window closes.
+    func show(at pill: NSView, in composer: NSView) {
+        if popover.isShown { popover.close() }
+        field.stringValue = ""
+        popover.show(relativeTo: pill.convert(pill.bounds, to: composer), of: composer, preferredEdge: .maxY)
+        field.window?.makeFirstResponder(field)
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        field.window?.makeFirstResponder(field)
+    }
+
+    /// Escape closes the popover and sends nothing.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        popover.close()
+        return true
+    }
+
+    @objc func use(_ sender: Any?) {
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        field.stringValue = ""
+        popover.close()
+        onUse?(name)
     }
 }
 
@@ -1037,7 +1901,7 @@ private final class RoundButton: NSButton {
         didSet { applyBackground() }
     }
 
-    init(diameter: CGFloat) {
+    init(diameter: CGFloat, radius: CGFloat) {
         self.diameter = diameter
         super.init(frame: .zero)
         wantsLayer = true
@@ -1045,7 +1909,7 @@ private final class RoundButton: NSButton {
         bezelStyle = .regularSquare
         imagePosition = .imageOnly
         imageScaling = .scaleProportionallyDown
-        layer?.cornerRadius = diameter / 2
+        layer?.cornerRadius = radius
         applyBackground()
     }
 
@@ -1074,26 +1938,6 @@ private final class RoundButton: NSButton {
     }
 }
 
-/// A round dot: the color of the machine before "Runs on".
-@MainActor
-private final class DotView: NSView {
-    init(color: NSColor) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = color.cgColor
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("DotView is made in code")
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.cornerRadius = bounds.height / 2
-    }
-}
-
 /// The chip of an attachment.
 @MainActor
 private final class ChipView: NSView {
@@ -1103,7 +1947,7 @@ private final class ChipView: NSView {
     private let meta: NSTextField
     let closeButton = NSButton()
 
-    init(attachment: ComposerAttachment) {
+    init(attachment: ComposerAttachment, sentAsPath: Bool = false) {
         name = NSTextField(labelWithString: attachment.name)
         name.font = Theme.Font.ui(Look.chipNameSize)
         name.textColor = Theme.Color.body
@@ -1125,7 +1969,8 @@ private final class ChipView: NSView {
 
         switch attachment.state {
         case .ready:
-            meta.stringValue = ByteCountFormatter.string(fromByteCount: Int64(attachment.bytes), countStyle: .file)
+            let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.bytes), countStyle: .file)
+            meta.stringValue = sentAsPath ? "\(size) · sent as a file path" : size
             meta.textColor = Theme.Color.mute
         case .uploading(let progress):
             meta.stringValue = "\(min(100, max(0, Int((progress * 100).rounded()))))%"

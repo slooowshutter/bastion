@@ -1,5 +1,7 @@
 //! P3.6 (lead): when a limit probe runs, and its rows (CONTRACTS-3.md
-//! sections 17.3 and 17.4).
+//! sections 17.3 and 17.4). Card E59: the probe of a Codex account is a
+//! side process (CONTRACTS-5.md 12.3), and every lookup is by the kind and
+//! the account together.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -8,16 +10,20 @@ use std::time::{Duration, Instant};
 
 use pitwall_agent::claude::probe::{self, ProbeSpec};
 use pitwall_agent::claude::usage_text::{ProbeWindow, parse_usage};
+use pitwall_agent::codex::side::parse_rate_limits;
+use pitwall_agent::decode::AgentKind;
 use pitwall_core::limits::{PROBE_BACKOFF_FIRST, PROBE_BACKOFF_MAX, PROBE_MIN_INTERVAL, PROBE_WAIT};
 use pitwall_store::{LimitSampleRow, UsageRows};
 
 use super::{claude_program, config_dir};
 use crate::engine::{Engine, now_ms};
 
-/// The probes of each account.
+/// The probes of each account, by the kind and the account
+/// (CONTRACTS-5.md 12.3: account `a` of Claude and account `a` of Codex are
+/// two accounts).
 #[derive(Default)]
 pub(crate) struct Probes {
-    accounts: Mutex<HashMap<String, AccountProbe>>,
+    accounts: Mutex<HashMap<(AgentKind, String), AccountProbe>>,
 }
 
 #[derive(Default)]
@@ -50,19 +56,32 @@ impl AccountProbe {
 }
 
 impl Engine {
-    /// Asks for a probe of the limits of `account` (section 17.3). It runs
-    /// beside the caller, which never waits for it.
-    pub(crate) fn probe_limits(&self, account: &str, trigger: &'static str, chat_id: &str, turn_id: &str) {
+    /// Asks for a probe of the limits of `account` of the agent entry
+    /// `agent_id` (section 17.3). It runs beside the caller, which never
+    /// waits for it. No probe for an entry with a model provider and for an
+    /// ACP agent: no windows exist (CONTRACTS-5.md 12.3).
+    pub(crate) fn probe_limits(&self, agent_id: &str, account: &str, trigger: &'static str, chat_id: &str, turn_id: &str) {
         // A planned stop of the engine starts no probe: nothing would stop it.
         if self.chats_stopping() {
             return;
         }
+        let agent = match self.store(|s| s.agent(agent_id)) {
+            Ok(Some(agent)) => agent,
+            Ok(None) => return,
+            Err(error) => return tracing::error!(%error, agent_id, "the entry of a limit probe could not be read"),
+        };
+        let kind = match agent.kind() {
+            pitwall_protocol::pb::AgentKind::Claude => AgentKind::Claude,
+            pitwall_protocol::pb::AgentKind::Codex if agent.model_provider.is_none() => AgentKind::Codex,
+            _ => return,
+        };
+        let key = (kind, account.to_string());
         {
             let Ok(mut accounts) = self.chats().probes.accounts.lock() else {
                 tracing::error!("the lock of the limit probes is poisoned");
                 return;
             };
-            let entry = accounts.entry(account.to_string()).or_default();
+            let entry = accounts.entry(key.clone()).or_default();
             let now = Instant::now();
             if !entry.may_start(now) {
                 return;
@@ -73,9 +92,12 @@ impl Engine {
         let engine = self.clone();
         let (account, chat_id, turn_id) = (account.to_string(), chat_id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
-            let (ts_ms, windows, cause) = engine.run_probe(&account).await;
+            let (ts_ms, windows, cause) = match kind {
+                AgentKind::Codex => engine.run_codex_probe(&agent, &account).await,
+                _ => engine.run_probe(&account).await,
+            };
             let changed = match engine.chats().probes.accounts.lock() {
-                Ok(mut accounts) => accounts.entry(account.clone()).or_default().ended(!windows.is_empty()),
+                Ok(mut accounts) => accounts.entry(key).or_default().ended(!windows.is_empty()),
                 Err(_) => false,
             };
             if changed && windows.is_empty() {
@@ -89,7 +111,7 @@ impl Engine {
             let rows = UsageRows {
                 limits: windows
                     .into_iter()
-                    .map(|window| sample_row(ts_ms, &account, trigger, &chat_id, &turn_id, window))
+                    .map(|window| sample_row(ts_ms, kind, &account, trigger, &chat_id, &turn_id, window))
                     .collect(),
                 ..UsageRows::default()
             };
@@ -97,6 +119,24 @@ impl Engine {
                 tracing::error!(%error, account, "the samples of a limit probe could not be stored");
             }
         });
+    }
+
+    /// One probe of a Codex account (CONTRACTS-5.md 12.3): a side process
+    /// that sends `account/rateLimits/read`, with no model request and no
+    /// thread; the windows of `parse_rate_limits` (card E54). As `run_probe`.
+    async fn run_codex_probe(&self, agent: &pitwall_protocol::pb::Agent, account: &str) -> (u64, Vec<ProbeWindow>, String) {
+        let ts_ms = now_ms();
+        match self.side_ask(agent, account, super::codex::Ask::Limits).await {
+            Ok(answer) => {
+                let windows = parse_rate_limits(&answer);
+                let cause = match windows.is_empty() {
+                    true => "the answer of account/rateLimits/read holds no window".to_string(),
+                    false => String::new(),
+                };
+                (ts_ms, windows, cause)
+            }
+            Err(cause) => (ts_ms, Vec::new(), cause),
+        }
     }
 
     /// One probe: its start time, the windows that it gave, and why it gave
@@ -140,11 +180,20 @@ impl Engine {
     }
 }
 
-fn sample_row(ts_ms: u64, account: &str, trigger: &str, chat_id: &str, turn_id: &str, window: ProbeWindow) -> LimitSampleRow {
+/// One row of `limit_sample`: its `agent` is the kind (CONTRACTS-5.md 12.1).
+fn sample_row(
+    ts_ms: u64,
+    kind: AgentKind,
+    account: &str,
+    trigger: &str,
+    chat_id: &str,
+    turn_id: &str,
+    window: ProbeWindow,
+) -> LimitSampleRow {
     LimitSampleRow {
         ts_ms,
         account: account.to_string(),
-        agent: "claude".to_string(),
+        agent: kind.name().to_string(),
         window: window.name,
         used_percent: Some(window.used_percent),
         resets_at_ms: window.resets_at_ms,

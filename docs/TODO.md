@@ -49,8 +49,8 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 |---|---|---|---|---|
 | Setup script | Runs when a workspace is created | No | Yes: the setup command of a project (B9) | Done |
 | Archive script | Runs before a workspace is archived | No | No | Add: one archive command for each project. Small |
-| Run actions: a command, arguments, a folder, an icon, a default, hidden or not, local or cloud | Named commands behind a Run button | No | No. PLAN.md leaves them out, because your data shows zero use | Later, only if you miss a Run button |
-| Run mode | One run at a time, or several | No | No | With the Run button |
+| Run actions: a command, arguments, a folder, an icon, a default, hidden or not, local or cloud | Named commands behind a Run button | No | No. PLAN.md leaves them out, because your data shows zero use | Add: one Run for each workspace, shared with the agents (section 41) |
+| Run mode | One run at a time, or several | No | No | One copy of each server: Run uses the one that runs (section 41.6) |
 
 ### Workspace behavior
 
@@ -158,7 +158,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 |---|---|
 | Name and kind | "14-inch", "16-inch", "work Air", the phone |
 | Online | Yes or no, and since when |
-| Can run work | Yes for a Mac. "Screen only" for an iPhone or iPad, always. When a Mac cannot run work now, the reason: "asleep since 12:40", "lid closed", "battery 9%" |
+| Can run work | Yes for a Mac. "Screen only" for an iPhone or iPad, always. When a Mac cannot run work now, the reason: "asleep since 12:40", "lid closed", "battery 9%". Which work: open the row (3.6) |
 | Role | Server (it holds workspaces and other devices can use it) or screen only |
 | Used by | Which organization has it as its server |
 | Work on it | The count of its workspaces and of its running agents |
@@ -168,9 +168,9 @@ One page in the settings. One row for each device of the owner that runs the eng
 
 **Every device, the phone too (note 48).** The list has every device signed in to Pitwall, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
 
-A macOS guest for computer use, or a remote sandbox, is a later idea (3.6). It is not a device row yet. Idea only, not started.
-A Linux computer is a later idea (3.7): the persistent VM that Grok Bot keeps. Idea only, not started.
-A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 40). The devices page stays the list of Macs and phones. Idea only, not started.
+A macOS guest for computer use, or a remote sandbox, is a later idea (3.7). It is not a device row yet. Idea only, not started.
+A Linux computer is a later idea (3.8): the persistent VM that Grok Bot keeps. Idea only, not started.
+A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). The devices page stays the list of Macs and phones. Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
 
@@ -284,7 +284,85 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
 
-### 3.6 Computer use in a macOS guest, or a remote sandbox (15 Nov)
+### 3.6 Open a device to see what it can do, and what it cannot
+
+Asked by the owner on 14 Nov, in a chat, in his words:
+
+> add in todo md that when people se the table of all their sync computeres they cna expand or idk what to show what can be done on it as i think cnat built ios on linux right? or somehtign idk there might be stuff. same for iphone it can't run most/any thing and can only view/use
+
+**What it is.** Each row of the devices page (3.1) opens with a click. Under the row: the jobs that the device can do, each with yes or no, and the reason for a no. The column "Can run work" says if a device runs work. The open row says which work.
+
+**The owner is right about Linux.** Xcode runs only on macOS. A Linux host cannot build an iOS or Mac app with Xcode, run the Simulator, or archive for the App Store. PLAN.md says the same for FitFight: on Linux an agent can edit the Swift code and run `web/`, not Xcode, the Simulator or `scripts/app-mirror-check.sh`. One exception, not tried here: xtool (open source, [github.com/xtool-org/xtool](https://github.com/xtool-org/xtool)) builds an iOS app from a Swift package on Linux with no Xcode, and installs it on a plugged-in iPhone. It has no Simulator and does not open an Xcode project, so it is not a path for FitFight.
+
+**The jobs, for each kind of device.**
+
+| Job | Mac | Linux host (part 8) | iPhone or iPad |
+|---|---|---|---|
+| Run agents: Claude Code, Codex, OpenCode | Yes | Yes | No |
+| Hold workspaces and terminals, run a setup command | Yes | Yes | No |
+| Build and test web, Node, Python, Rust, Go | Yes | Yes | No |
+| Build, archive and send an iOS or Mac app with Xcode | Yes, when Xcode is installed | No: Xcode runs only on macOS | No |
+| Run the iOS Simulator | Yes, with a Simulator runtime | No | No |
+| Run the app on a real iPhone | Yes, plugged in or paired in Xcode | No (xtool aside, above) | No |
+| Linux containers (Docker) | Yes, inside a VM: Docker Desktop or OrbStack | Yes, with no VM | No |
+| Android build and emulator | Yes | The build, yes. The emulator needs KVM, which rented VMs often do not have | No |
+| An agent that drives the screen (section 9) | Yes | No: a rented VM has no screen | No |
+| Look at the chats, diffs, terminals and previews of a host; send messages; approve | Yes, with the app | No: the app is for the Mac only | Yes. This is all it does |
+
+**What the open row shows.** An example. The first row has the real system, chip, memory, free disk and Xcode of the Mac where this was written, on 14 Nov:
+
+```
+▾ MacBook Pro        Online · Server · 3 workspaces, 2 agents running
+    macOS 26.6 · Apple M4 Pro · 48 GB · 368 GB free · on power
+    ✔ Agents         Claude Code, Codex, OpenCode · all logged in
+    ✔ Web            node, pnpm, bun
+    ✔ iOS and Mac    Xcode 27.0 · iOS Simulator
+    ✕ Docker         Not installed                               [Install]
+    ✕ Android        Not installed                               [Install]
+    See all tools →  (section 21)
+
+▾ cloud-1            Online · Server · Linux
+    Ubuntu 24.04 · x86_64 · 16 GB · 80 GB free
+    ✔ Agents         Claude Code · Codex not logged in            [Log in]
+    ✔ Docker         Running
+    — iOS and Mac    Xcode runs only on macOS
+    — Screen         No screen: agents cannot drive it
+
+▾ iPhone             Online · Screen only
+    Pitwall for iPhone · connected to MacBook Pro
+    Runs nothing itself. What it shows runs on a Mac.
+```
+
+**Two kinds of no.**
+
+- **The kind of device decides it:** "Xcode runs only on macOS". A grey dash, no button. Nothing on that device can change it.
+- **It is missing on this device:** "Xcode is not installed", "Codex is not logged in". A red cross with a button: "Install" (section 21) or "Log in" (3.3).
+
+**How the engine knows.** Each engine reads its own device at start, and again when the owner opens the row. Never on each heartbeat.
+
+| What | How |
+|---|---|
+| System, chip, memory, free disk, power | `sw_vers` or `/etc/os-release`, `uname -m`, `sysctl`, `df`, `pmset -g batt` |
+| Xcode and the Simulator | `xcode-select -p`, `xcodebuild -version`, `xcrun simctl list runtimes` |
+| Docker | `docker info` |
+| Android | `ANDROID_HOME`, `sdkmanager --list_installed`, and `/dev/kvm` on Linux |
+| Agents, tools and logins | The tool list of section 21 and the login list of 3.3 |
+| The phone | Only its model, its iOS version and the version of the app |
+
+Names and versions only, never a token or a path inside the home folder (the rule of section 1).
+
+**Where the same facts help (proposed).**
+
+- **The "new workspace" sheet.** A project that has an Xcode project, on a host that cannot run Xcode, gets one line before it starts: "This project builds an iOS app. cloud-1 cannot run Xcode. Pick a Mac to build it." It does not block: an agent can still edit the code there.
+- **Chief (section 5) and the habits (section 15)** pick a host with the same table, so a habit that runs the iOS tests never lands on a Linux host.
+
+**Open questions, each with a proposal.**
+
+1. A fixed list of jobs, or one row for each project ("FitFight: builds, tests pass")? Proposed: the fixed list first. One row for each project once a project can say what it needs (section 2, the settings file).
+2. Linux hosts come with part 8. Does the Linux column show before? Proposed: no. The page shows only the devices that exist. The table above is the rule that the engine follows when a Linux host arrives.
+3. xtool on a Linux host, for a simple iOS app? Proposed: no, until a project of the owner needs it.
+
+### 3.7 Computer use in a macOS guest, or a remote sandbox (15 Nov)
 
 Asked by the owner on 15 Nov. Idea only, no build. Not started. The source is two posts he shared. Nothing below adds a feature, a licence or a price that those posts do not state.
 
@@ -309,7 +387,7 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 
 **What Pitwall does today, so this is not confused with it.** The builders run in `sandbox-exec` (note 22): kernel rules, no VM, almost no cost. Note 42 records that Pitwall runs no VM, and that the 14-inch runs hot from the builds. A full macOS guest is a different thing. Its cost is not known.
 
-**The Grok Bot VM.** A separate idea (3.7) is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
+**The Grok Bot VM.** A separate idea (3.8) is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
 
 **PLAN.md section 6.** A vendor login is not copied into the guest, and it is not reused there. A login the guest needs is one the owner makes himself, on that guest, as in 3.3.
 
@@ -319,11 +397,13 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 2. What is the "remote Sandbox" the 13 Nov post names, where does it run, and what does it cost? The posts do not say.
 3. In Pitwall, is the guest a machine or a session? A machine is a row on the devices page (3.1), with the engine on it, like any Mac. A session is a sandbox the 14-inch starts, which the other devices only stream and resume. Not decided.
 4. The cost on the 14-inch: CPU, memory and disk of a full macOS guest, on a machine that already runs hot (note 42). Not known.
-5. How this relates to the Grok Bot VM (3.7) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
+5. How this relates to the Grok Bot VM (3.8) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
 6. The security boundary. The 31 Oct post says the agent only sees the inside of the guest, and the person keeps working on the host. What can still cross (a shared folder, the clipboard, the host Keychain, the network, Screen Sharing of the guest) is not in the posts. A vendor login is not copied in (PLAN.md section 6, and 3.3).
 7. How the 16-inch and the phone stream the guest and resume it after the 14-inch sleeps. Not designed. The phone cannot wake a sleeping Mac (3.5).
 
-### 3.7 Grok Bot's VM as one more machine (14 Nov)
+### 3.8 Grok Bot's VM as one more machine (14 Nov)
+
+Also in section 38 (an MCP server of Pitwall for Grok Bot, which looks at the same Tailscale plugin of Grok Bot and at the bot's cloud computer).
 
 Asked by the owner on 14 Nov. Idea only, no build. Not started.
 
@@ -406,7 +486,7 @@ Asked by the owner on 11 Nov, notes 25 and 26 in `notes/2026-11-11-owner-notes.m
 
 **The idea.** You talk to one main agent, by text or voice, and it talks to every workspace and chat. You stop clicking through each workspace and work at a higher level. With the board and the checks below, Pitwall becomes a "lit" software factory: agents build, you write the goals and the checks, and you read what is risky. Not a "dark" factory, where nobody reads the code.
 
-A user dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 40). Idea only, not started.
+A user dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). Idea only, not started.
 
 **Why Pitwall can do it better.** Cursor, Claude Code and Codex manage only their own agents. Pitwall's engine runs the whole home Mac: every agent of every vendor (Claude, Codex, OpenCode), every project, both organizations, every terminal, port and process. So the main agent needs no new system, only tools on what the engine already tracks (ARCHITECTURE.md 4.1, section 19, B10).
 
@@ -424,7 +504,7 @@ A user dashboard of the owner's feedback and of grocery suggestions, on the Mac 
 | Main agent ("Chief", idea 7) | A Claude Code chat on your subscription, whose tools are the engine's own commands. Anything you can click, it can call. It can be swapped like any other agent |
 | Routing | It sends to a chat with "→ project / workspace / chat" and 5 seconds to undo. It asks when two chats match. Archive, merge, push and kills need your yes |
 | First screen | The Pit wall becomes the first screen of the app. Design 15 "Focus" becomes the screen for one workspace |
-| Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
+| Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). The status is the stage of the workspace and what is left before merge (section 35). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
 | Filters | Briefs, board and live page filter by project and by organization |
 | Board | Kanban: the sidebar statuses as columns (Backlog, In progress, In review, Done). One card is one workspace. A backlog card is an idea with no workspace yet. Cards move by themselves (PR opened → In review, merged → Done). You or the main agent can drag them |
 | Live page | Every running app with a live preview and its home Mac link, every simulator, every long command, CPU and memory for each workspace. Click to open |
@@ -508,7 +588,7 @@ Asked by the owner on 11 Nov, note 31. Idea only, no build. Written in full so t
 
 **The idea.** You talk to Chief out loud, on the Mac, the phone or AirPods, and it talks back. Chief keeps being the one agent that knows everything (5.2). And you can have several conversations with Chief at the same time, for example one about FitFight and one about Pitwall.
 
-A general chat with Chief on the user dashboard is a later idea (section 42). Idea only, not started.
+A general chat with Chief on the user dashboard is a later idea (section 68). Idea only, not started.
 
 #### 5.8.1 What others do (checked on 11 Nov, mostly blogs, not vendor docs)
 
@@ -626,7 +706,7 @@ And then: "I also control the computer in general."
 
 **What already works.** An agent with `agent-desktop` drives any Mac app through its accessibility tree. It found the text box of Grok Bot, typed "hi", pressed Send, and read the answer ("Hey Marc, what's up?"). No new code was needed.
 
-**A guest, so the agent does not touch the personal session (3.6, 15 Nov).** Idea only, not started. A 13 Nov post says `agent-desktop` can install, create, start and drive its own macOS VM, or run in a remote Sandbox. The post it quotes says the agent then sees only the inside of the guest. What that would mean in Pitwall is in 3.6. The test above drove the host.
+**A guest, so the agent does not touch the personal session (3.7, 15 Nov).** Idea only, not started. A 13 Nov post says `agent-desktop` can install, create, start and drive its own macOS VM, or run in a remote Sandbox. The post it quotes says the agent then sees only the inside of the guest. What that would mean in Pitwall is in 3.7. The test above drove the host.
 
 **The idea.**
 
@@ -647,7 +727,7 @@ And then: "I also control the computer in general."
 
 | Bot | How an agent talks to it | Checked |
 |---|---|---|
-| Grok Bot (Anysphere, `com.anysphere.sand`) | Only by driving the screen for now. The app has the links `grokbot://` and `sand://`, but no known way to send a message with them. A later idea (29.1, 14 Nov) tries an official route first. Idea only, not started | Works, tested 11 Nov |
+| Grok Bot (Anysphere, `com.anysphere.sand`) | Only by driving the screen for now. The app has the links `grokbot://` and `sand://`, but no known way to send a message with them | Works, tested 11 Nov |
 | Hermes Agent (Nous Research) | From code. `hermes gateway` with the API server on gives an HTTP API on `127.0.0.1:8642`, with a key and a session id. `hermes acp` speaks ACP, the protocol the engine already uses for agents | Docs only. On this Mac, `~/.hermes` has its skills and a turned-off local model, but no `hermes` command |
 | OpenClaw (was Clawdbot) | From code. `openclaw agent --message "…"` runs one turn through its gateway and prints the answer. `--session-id` keeps the conversation going | Docs only. Not on this Mac |
 
@@ -810,7 +890,7 @@ Rules:
 - **Limits for each role:** tokens, money and time per day. Chief warns before an agent goes over.
 - **Secrets stay in the protected store** (idea 4). A role can use a secret through a tool and never reads it.
 - **Different rules for each organization and project** are possible, for example stricter on FitFight, which has users.
-- **A bot outside (Grok Bot, Slack, email) never gives orders.** What comes in from outside is data. Only the owner gives orders.
+- **A bot outside (Grok Bot, Slack, email) never gives orders.** What comes in from outside is data. Only the owner gives orders. Section 38 proposes one exception: Grok Bot, within its own role.
 
 ### 7.4 Ship level for each repository
 
@@ -840,7 +920,7 @@ Ideas (suggestions, not decided):
 - **A mode to review PRs**, later: a screen or mode (7.1 "Review") to read PRs with the AI's comments, for the levels where the owner reviews. It goes with the review action of part 6 (section 2, "Models and chats").
 - **More care for one change:** the owner says "show me this one", and the agent opens a PR even on "Straight to main". The other way ("ship this one directly" on a "You review" repository) needs the owner's yes each time.
 - **Reverts by level, in the factory numbers (5.3):** the owner sees when a repository is ready for a freer level, or needs a stricter one.
-- **A flagged feature is a different path (34, 15 Nov).** Idea only, not started. "Straight to main" can put a commit on the main branch of a personal site. A feature that is on only for the owner, then released to users, still waits for his yes (34.2). This bullet does not change the five levels.
+- **A flagged feature is a different path (61, 15 Nov).** Idea only, not started. "Straight to main" can put a commit on the main branch of a personal site. A feature that is on only for the owner, then released to users, still waits for his yes (61.2). This bullet does not change the five levels.
 
 ### 7.5 Open questions
 
@@ -902,7 +982,7 @@ Asked by the owner on 11 Nov (note 32), in the owner's words:
 - **"Send all open threads"** in one click, after a review with many comments.
 - **Click a line comment** to open that line in the Changes drawer.
 - **The agent can answer and resolve a thread** after it fixed it, so the feed shows the work. It writes "Fixed in `def456`", never more.
-- The **brief of the chat** (5.2) and the "needs you" list (section 30) read the same feed. A new review, a failed check or "changes requested" goes there.
+- The **brief of the chat** (5.2), the "needs you" list (section 30) and the stage of the workspace (section 35) read the same feed. The merge box is rows 5 to 11 of the "left before merge" list (35.4). A new review, a failed check or "changes requested" goes there.
 
 **How the engine gets it.**
 
@@ -939,7 +1019,7 @@ Asked by the owner on 11 Nov (notes, note 33). In his words:
 
 The gap: the agents run on the home Mac (the 14-inch). The owner sits at the 16-inch or the work Air. Today the agent can only send shell commands there. It cannot see that screen, use its apps, or show the owner something on it.
 
-A later idea (3.6, 15 Nov) is computer use inside a macOS guest, or a remote sandbox, so it does not touch the personal session of the 14-inch. Idea only, not started. The posts are quoted in 3.6.
+A later idea (3.7, 15 Nov) is computer use inside a macOS guest, or a remote sandbox, so it does not touch the personal session of the 14-inch. Idea only, not started. The posts are quoted in 3.7.
 
 **How OpenClaw does it (read in its docs on 11 Nov).**
 
@@ -1191,15 +1271,21 @@ The code goes in, not only the line numbers, because the agent may have changed 
 5. The tag for code copied from elsewhere: search the workspace for it, or always paste as plain code? Proposed: search, three lines or more.
 6. Part 6 with the code view, or later? Proposed: the search filters, cmd-K and the tag go in part 6. "Send to agent" from search and the search for pasted code from elsewhere come after.
 
-A tool to fetch or grep the discussion, not the files, is a separate idea (section 33). Idea of 13 Nov, not started.
+A tool to fetch or grep the discussion, not the files, is a separate idea (section 60). Idea of 13 Nov, not started.
 
-## 12. A data browser: Postgres first, then S3
+## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 
 > Hey, um, can you also add because often there's not multiple about Postgres maybe even S3 that would be crazy. But Postgres editor where we can see all the tables, everything. It would be nice if the app can auto-detect what the current app and project is using from the environment file and then directly load it with a button where you can see the database, you can see all the tables, you can schemas, you can see the rows, you can see many things like this. That can be very useful. Don't build it, we'll just add it to the to-do MD
 
-**What exists already.** The `.env*` files are in the copy list of every project (B8, ARCHITECTURE.md section 22.2), so the engine already knows where they are in each workspace. The engine sees the ports that a workspace listens on (section 22.8), so it sees a Postgres that the project starts with `docker compose`. Nothing reads a database or a bucket today.
+And on 15 Nov, in a chat:
+
+> can you add with the data browser a redis and s3 compatible so user cna browse their files? i guess for s3 it's primiraly listing files in directory right then when user click open folder then load them right? with pagination? or is there more? what about for redis?
+
+**What exists already.** The `.env*` files are in the copy list of every project (B8, ARCHITECTURE.md section 22.2), so the engine already knows where they are in each workspace. The engine sees the ports that a workspace listens on (section 22.8), so it sees a Postgres, a Redis or a MinIO that the project starts with `docker compose`. Nothing reads a database, a cache or a bucket today.
+
+**Many stores, one screen.** Postgres holds tables, Redis holds keys with a type and a lifetime, and S3 holds files. Each one gets its own views (12.2 and 12.3 for Postgres, 12.5 for S3, 12.6 for Redis, 12.8 for the other kinds), with the same tags (12.1), the same edit rules, the same "Send to agent", the same completion in every console (12.7), and the same engine (12.9), fed by the same finder (12.12).
 
 **What the best do, and what we take.**
 
@@ -1211,11 +1297,15 @@ Asked by the owner on 11 Nov (note 36), in the owner's words:
 | Supabase Studio | A table editor like a spreadsheet, with the RLS policies of each table next to it | RLS policies in the structure view |
 | DBeaver, Beekeeper Studio | A connection can be read only. DBeaver's "Production" type asks before each statement | Read only by default for anything that is not local |
 | DataGrip | A SQL console with completion from the schema, a history, and EXPLAIN | The console, the completion and the history |
-| Transmit, Cyberduck | A bucket looks like folders, with Quick Look, drag to download and drag to upload | The same for S3 |
+| Transmit, Cyberduck | A bucket looks like folders, with Quick Look, drag to download and drag to upload. One app for AWS, R2, MinIO, Backblaze and the others: only the address changes | The same for S3, and every S3-compatible store with one code path |
+| AWS S3 console | A "Show versions" switch puts the old versions and the delete markers of each file in the list. An archived file says it must be restored first | The versions switch, and the archived state |
+| RedisInsight (Redis's own app) | Keys as a tree split on `:`, a filter by type, a view for each type, a command editor with help for each command, a live view of Pub/Sub, a memory analysis by key prefix, the slow log | The tree, the views by type, the command help, Pub/Sub, the memory by prefix |
+| Another Redis Desktop Manager | Big values open page by page. "View as" decodes a value: JSON, hex, MessagePack, gzip, Brotli, PHP and Java serialized, Python pickle | Page by page for big keys, and "View as" |
+| Bull Board, Sidekiq Web, Flower | A page for each job queue: waiting, active, delayed, failed and done, with the error of each failed job | The same, found by itself inside Redis, with no package to add to the project |
 
 ### 12.1 What the app finds by itself
 
-The engine reads the project's files on the machine of the workspace. A connection that it finds shows as a button. Nothing is typed.
+The engine reads the project's files on the machine of the workspace. A connection that it finds shows as a button. Nothing is typed. How each line is read, with every kind that is found, is in 12.12.
 
 **Postgres, in this order:**
 
@@ -1225,7 +1315,15 @@ The engine reads the project's files on the machine of the workspace. A connecti
 
 When there is a pooled address and a direct one (Supabase port 6543, a Neon host with `-pooler`, `DIRECT_URL` next to `DATABASE_URL`), the browser uses the direct one, because the pooler in transaction mode breaks the schema reads.
 
-**S3, from the same files:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL` or `S3_ENDPOINT` (Cloudflare R2, MinIO, Supabase Storage, Backblaze), `R2_ACCOUNT_ID` with the R2 keys, and `AWS_PROFILE` (then `~/.aws/config` of the host). The bucket comes from any key that ends in `BUCKET` or `BUCKET_NAME`. With no bucket key, the engine lists the buckets. If the key cannot list them, the app asks for the name once.
+**S3, from the same files:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL` or `S3_ENDPOINT` (any S3-compatible store, 12.5), `R2_ACCOUNT_ID` with the R2 keys, and `AWS_PROFILE` (then `~/.aws/config` of the host). The bucket comes from any key that ends in `BUCKET` or `BUCKET_NAME`. With no bucket key, the engine lists the buckets. If the key cannot list them, the app asks for the name once. In `compose.yaml`: a `minio/minio` service with `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` and port 9000, or a `localstack/localstack` service on port 4566. A local Supabase gives its storage address in `supabase/config.toml`.
+
+**Redis, from the same files:**
+
+1. **The `.env*` files.** `REDIS_URL`, `REDIS_TLS_URL`, `KV_URL`, `CACHE_URL`, any key whose value starts with `redis://`, `rediss://` (with TLS) or `valkey://`, and the set `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_USERNAME`, `REDIS_DB`. A broker address counts too: `CELERY_BROKER_URL`, `BULL_REDIS_URL`, `SIDEKIQ_REDIS_URL`.
+2. **Upstash and Vercel KV,** which often give only an HTTP address: `UPSTASH_REDIS_REST_URL` with `UPSTASH_REDIS_REST_TOKEN`, or `KV_REST_API_URL` with `KV_REST_API_TOKEN`. When `KV_REST_API_READ_ONLY_TOKEN` is there, the browser uses it until the owner turns edits on, so read only is enforced by Upstash itself.
+3. **`compose.yaml`.** A service with a `redis`, `redis/redis-stack`, `valkey/valkey`, `eqalpha/keydb` or `dragonflydb` image, its port, and the password of its `command` (`--requirepass`) or its environment.
+
+Valkey, KeyDB, Dragonfly and Redis Stack speak the same protocol, so they open in the same browser. The engine asks the server what it is at the first connect (`HELLO`, then `INFO server`) and shows it: "Valkey 8.1", "Redis 7.4 · cluster of 3".
 
 **Each connection gets a tag:**
 
@@ -1241,13 +1339,13 @@ The owner can change a tag. It is kept for the project, on the host.
 
 ### 12.2 The button and the screen
 
-**The button.** In the top bar of a workspace, a database icon shows only when the engine found something, with a count if there are several. A click opens the "Data" tab of the workspace, beside the chat and the diff. The tab can pop out into its own window. The command menu has "Open database" and "Open bucket". The screen has the same machine chip as the workspace.
+**The button.** In the top bar of a workspace, a database icon shows only when the engine found something, with a count if there are several. A click opens the "Data" tab of the workspace, beside the chat and the diff. The tab can pop out into its own window. The command menu has "Open database", "Open Redis" and "Open bucket". The screen has the same machine chip as the workspace.
 
 **The sidebar.**
 
 - At the top: the connection, with its tag, and where it came from in grey: `.env.local · DATABASE_URL`. A menu switches to another connection of the project.
 - Under it: the schemas, open on `public`. Each schema has its tables (with the row count from Postgres's estimate), views, materialized views, enums, functions and sequences. A field filters by name. The system schemas (`pg_catalog`, `information_schema`) are hidden behind a toggle.
-- Under the databases: the buckets, as folders.
+- Under the databases: each Redis, with its numbered databases that hold keys (`db0 · 48,210 keys`), and the buckets, as folders.
 
 **A table opens in a tab, with four views.**
 
@@ -1256,7 +1354,7 @@ The owner can change a tag. It is kept for the project, on the host.
 | Rows | The grid: 200 rows at a time, more on scroll. The type under each column name. Click a header to sort. NULL in grey italic. JSON opens formatted. Long text opens in full on click. Times show in local time, and in UTC on hover. A foreign key cell has an arrow that opens the other row on the right. An image or a file stored in a cell shows a thumbnail (section 16.4) |
 | Structure | Columns (name, type, null, default, comment), primary key, foreign keys out and in, indexes, checks, triggers, RLS policies, size on disk |
 | SQL | The `CREATE` statement of the table, to copy |
-| Console | A SQL editor with completion from the schema. cmd-Return runs the statement under the cursor. Results in the same grid, with the time. An EXPLAIN button. A history for each connection |
+| Console | A SQL editor with the completion of 12.7. cmd-Return runs the statement under the cursor. Results in the same grid, with the time. An EXPLAIN button. A history for each connection |
 
 **The filter bar** (cmd-F in the grid): rows of "column, operator, value", with =, ≠, <, >, contains, starts with, is null, is not null and in. A "SQL" switch turns the rows into a `WHERE` that can be edited by hand.
 
@@ -1276,46 +1374,476 @@ The owner can change a tag. It is kept for the project, on the host.
 
 ### 12.4 With the agents
 
-- **"Send to agent".** A table's structure, or the selected rows, go into the chat as a tag, the same as the code tag of section 11.3: `users: structure` or `orders: 20 rows`. The agent receives the `CREATE` statement, or the rows as a Markdown table. For a Production connection, the button first says that the rows go to the model vendor.
+- **"Send to agent".** A table's structure, or the selected rows, go into the chat as a tag, the same as the code tag of section 11.3: `users: structure` or `orders: 20 rows`. The agent receives the `CREATE` statement, or the rows as a Markdown table. A Redis key goes the same way (`session:8f2c: hash, 14 fields`), and an S3 object as its key, type, size and a signed link. For a Production connection, the button first says that the rows go to the model vendor.
 - **A schema change in the diff.** When the agent's diff has a migration file, the Data tab shows "The migration of this workspace is not applied yet" next to the table it touches. Running migrations stays the project's own command.
-- **A watch after a release (34.3, 15 Nov).** Idea only, not started. An agent can ask for an hourly or daily check of the database. The check is read-only, as in 15.5. It does not use this tab's write path.
+- **A watch after a release (61.3, 15 Nov).** Idea only, not started. An agent can ask for an hourly or daily check of the database. The check is read-only, as in 15.5. It does not use this tab's write path.
 
-### 12.5 S3
+### 12.5 S3, and every store that is "S3-compatible"
 
-- A bucket shows as folders, split on `/`. Columns: name, size, last change, storage class.
-- An object opens in the file viewer of section 16: images, video, PDF, Office files, text and JSON. The engine sends the first megabytes, not the whole file.
-- Actions: Download (to the laptop, through the engine), "Copy link" (a signed link for 1 hour, or another time), "Copy key", and, when edits are on, drag to upload and Delete. Delete on Production asks for the name of the object.
-- Search by name: S3 only lists by start of key, so a search inside names lists the keys and says how many it read. It stops after 100,000 keys.
-- **From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
+**What S3 is.** S3 is not a file format. It is an HTTP API from Amazon: a bucket holds objects, and each object is a key (`avatars/123.png`), its bytes, and a few headers (type, size, date, the owner's own `x-amz-meta-*` fields). The bytes can be anything. "S3-compatible" means that another company answers the same requests, signed the same way (Signature V4), so one client works with all of them and only the address and the keys change: Cloudflare R2, Backblaze B2, Wasabi, DigitalOcean Spaces, Hetzner, Tigris, Supabase Storage, Google Cloud Storage (with its HMAC keys), MinIO and LocalStack on the laptop. The core is the same everywhere: list, read, write, delete, signed links. The extras differ (versions, tags, CORS), so the browser shows an extra only when the store answers it.
 
-### 12.6 How the engine does it
+**There are no folders.** A bucket is one flat list of keys, sorted by name. A "folder" is only a part of a key up to a `/`. Listing with a prefix (`avatars/`) and the delimiter `/` gives back the files at that level and the "folders" under it, so the browser can show folders that open one level at a time, as the owner guessed.
+
+**Listing, page by page.** One request gives at most 1,000 keys, and a token for the next page. A folder opens with its first page, and the next page loads on scroll. So far it is the owner's picture. What comes on top of it:
+
+| Thing | Why it matters | What the browser does |
+|---|---|---|
+| Sort | S3 gives keys in name order only. It cannot sort by size or date | A sort by size or date sorts the loaded pages, and says so: "Sorted 3,000 of more". "Load all" lists the whole folder first, up to 100,000 keys |
+| Size of a folder | S3 does not know it. It is the sum of every key under the prefix, at every level | "Get info" on a folder lists everything under it, with a running count and a Stop button. Never automatic |
+| Search | S3 searches only by the start of a key | Typing `avatars/12` is a prefix and is fast. A search inside names lists the keys and says how many it read. It stops after 100,000 |
+| An empty folder | It exists only as an empty object whose key ends in `/` (the AWS console's "Create folder" makes one) | Shown as a folder. "New folder" makes the same empty object |
+| Rename and move | S3 has no rename | A copy, then a delete. A folder is moved key by key, with a progress bar |
+| Delete a folder | Every key under the prefix, 1,000 keys per request | The count first ("Delete 12,408 files under `tmp/`?"), then a progress bar. On Production, the owner types the folder name |
+| Read a file | An object can be gigabytes | The viewer of section 16 asks only for the first megabytes (a range read). Images, video, PDF, Office files, text and JSON open in place |
+| Type of a file | A file uploaded with no type comes back as `application/octet-stream`, so a browser downloads it instead of showing it | The header panel shows the type in orange when it does not match the extension. An upload sets the type from the extension |
+| Links | A private object needs a signed link | "Copy link": signed, 1 hour by default, at most 7 days. "Copy public link" when the bucket has a public address (an R2 custom domain, a public Supabase bucket) |
+| Versions | A bucket with versions keeps every old copy, and a delete only adds a marker | The "Show versions" switch, as in the AWS console. "Restore this version" when edits are on |
+| Archived files | Glacier and Deep Archive files cannot be read until a restore of hours | Greyed out with "Archived". "Restore" when edits are on, with the time it takes |
+| Upload | One request holds at most 5 GB, and a big file over a slow link fails at 90 percent | Drag to upload. Above 64 MB, the upload goes in parts, so a failed part is sent again alone |
+| Headers and tags | The owner's own fields, the cache rule, the tags | The header panel of a file, read only unless edits are on |
+| CORS | The first wall of an upload from a web page: the browser refuses it | A read-only "Bucket" panel shows the CORS rules, the region, versions on or off, and public or not, when the store answers |
+
+**What changes from one store to another,** kept in the engine, never asked of the owner:
+
+- The address: R2 `https://<account>.r2.cloudflarestorage.com` with the region `auto`, Supabase `https://<project>.supabase.co/storage/v1/s3`, Google `https://storage.googleapis.com`.
+- The form of the address: MinIO, LocalStack and Supabase need the bucket in the path (`host/bucket/key`), not in the host name.
+- Checksums: since January 2025 the AWS libraries add a checksum to every upload, and some compatible stores refuse it. The engine sends a checksum only when the store needs one.
+
+**Actions.** Download (to the laptop, through the engine), "Copy link", "Copy key", and, when edits are on, upload, new folder, rename, Delete. Delete on Production asks for the name of the object.
+
+**From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
+
+### 12.6 Redis
+
+**How Redis differs.** Redis has no tables and no folders. It is one big list of keys per numbered database (`db0` to `db15`; a cluster has only `db0`). Each key has a type (string, hash, list, set, sorted set, stream, JSON, and others) and can have a lifetime. Most apps use it as a cache, for sessions, for rate limits, and for job queues.
+
+**Listing: no pages, a walk.** Redis cannot list "the keys under `user:`". It can only walk all the keys, a batch at a time, with a cursor (`SCAN`), and keep the ones that match a pattern (`user:*`). So:
+
+- The browser walks 1,000 keys a batch and builds the tree as it goes: keys split on `:` into folders, as RedisInsight does (the split character can be changed per connection). A line says how far it is: "Read 40,000 of 1,204,000 keys · Read more".
+- A filter is a pattern (`session:*`), and a type menu keeps one type. Even with a filter, the walk reads every key, so a filter on a big Redis says how far it is too.
+- The walk can give the same key twice, and keys can expire while it runs. The tree merges duplicates and greys out a key that is gone when it opens.
+- `KEYS *` is never sent: it stops a big Redis for every other client until it ends.
+
+**A row.** The key, a colored badge of its type, its lifetime as a countdown ("expires in 4 min", or none), and its size in memory. The size costs one request per key, so it is asked only for the rows on screen, in one batch.
+
+**A key opens with the view of its type.** Big keys open page by page, never in full.
+
+| Type | View | Read with |
+|---|---|---|
+| String | Text, JSON formatted, a number, or hex for bytes. "View as" decodes MessagePack, gzip, Brotli, PHP and Java serialized, Python pickle. An image in a string opens in the viewer of section 16 | `GET`, or `GETRANGE` for the first 1 MB |
+| Hash | A grid of field and value, with a filter on the field | `HSCAN`, 200 at a time |
+| List | A grid of position and value, from the start or the end | `LRANGE`, 200 at a time |
+| Set | One column of members | `SSCAN`, 200 at a time |
+| Sorted set | Member and score, sorted by score, either way | `ZRANGE … WITHSCORES`, 200 at a time |
+| Stream | The newest entries first, each with its time and its fields. Its consumer groups, with how many entries each one has not confirmed | `XREVRANGE`, `XINFO GROUPS` |
+| JSON (RedisJSON) | A tree that folds and opens | `JSON.GET` |
+| Any other type | Its name, and "Open in console" | |
+
+**Edits,** with the same tags as 12.1: set a value, add or remove a field, an item or a member, rename a key, change or remove its lifetime, delete a key. "Delete all matching" first walks and shows the count ("Delete 3,112 keys matching `cache:*`?"), then deletes in batches with `UNLINK`, so Redis does not stop. Emptying a whole database asks for its name, and is refused on Production.
+
+**Read only, enforced by the engine.** Redis has no read-only session like Postgres. The engine asks the server for the flags of each command (`COMMAND INFO`) and refuses every command marked "write" on a read-only connection, the console too. Scripts that could write (`EVAL`, `FCALL`) are refused there; their read-only forms (`EVAL_RO`, `FCALL_RO`) pass. A Redis user made read-only by the owner (an ACL user) is used when the `.env` gives one.
+
+**The console.** One line, like `redis-cli`, with completion and the help of each command taken from the server itself (`COMMAND DOCS`), so it matches its version and its modules. Answers show as a tree. A history per connection. `FLUSHALL`, `FLUSHDB`, `KEYS`, `DEBUG`, `SHUTDOWN` and `CONFIG SET` ask first, and are refused on Production.
+
+**The server view.** The version, the memory used against its limit and what Redis drops when full, the keys of each database and how many have a lifetime, the cache hit rate, the clients connected, and the slow log. "Find big keys" walks every key with its size and shows the 50 biggest and the memory of each prefix (`session:` 61 percent). On demand only, with a Stop button.
+
+**Live.** Pub/Sub: listen to a channel or a pattern and see each message as it comes. Every command sent to the server, live (`MONITOR`), on Local only, because it slows the server a lot.
+
+**Job queues, found by themselves.** Many projects keep their jobs in Redis. The engine finds the usual layouts:
+
+| Library | Keys it uses |
+|---|---|
+| BullMQ (Node) | `bull:<queue>:meta`, with lists and sorted sets for waiting, active, delayed, failed and completed, and one hash per job |
+| Sidekiq (Ruby) | The set `queues`, a list `queue:<name>` per queue, the sorted sets `schedule`, `retry` and `dead` |
+| Celery (Python) | A list per queue (`celery` by default), results in `celery-task-meta-<id>` |
+
+A queue found this way shows as a queue, not as keys: the counts by state, the jobs of each state, and for a failed job its name, its data, its error, its stack and how many tries it had. Read only: retrying or removing a job goes through the library's own code, so it stays the project's job. **"Send to agent"** on a failed job puts its error, its stack and its data into the chat, and the agent fixes the bug. This is the link between the cache and the code that no tool of the table above has.
+
+**Upstash and Vercel KV over HTTP.** When the `.env` gives only an HTTP address and a token (12.1), the engine sends the same commands as JSON over HTTPS. Everything above works the same, except the live views (Pub/Sub, `MONITOR`), which need the Redis protocol. Upstash also gives a `rediss://` address for them.
+
+### 12.7 Completion: the right word first, from the dialect, the schema and the owner's own habits
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words:
+
+> for every single SQL language we should propose, we should think about it more about like, you know when you when you type keywords or you have suggestions that you can do tabs on and then you have a menu where you can go up and down. It would be nice if the suggestion could be based on the language. And then we should also load all the tables that the user have like database querying so we can propose them, we can propose the columns names [...] Because I found that like you know SQL editor generally they never propose you the right stuff. They propose like you think that you never use. We should maybe also like study like what the person use in general which values, which table, which functions so we can like recommend them more also maybe.
+
+**The problem.** Most SQL editors offer the same long list everywhere: every keyword of the standard, every system table, every function of the server, from A to Z. The word the owner wants is eighth, under `ABORT`, `ABSOLUTE` and `pg_aggregate`, so the owner stops reading the menu and types everything by hand.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| DataGrip | Knows where the cursor is: tables after `FROM`, the columns of the query's tables after `WHERE`. A `JOIN` completes with its `ON` from the foreign keys. An action on `*` expands it to the column list. An unknown name is underlined | The slots, the `JOIN` with its `ON`, the `*` expansion, the underline |
+| VS Code | The menu remembers the last pick for the same letters ("recently used by prefix") and puts it first. A side panel shows the details of the selected row | The memory by prefix, the side panel |
+| BigQuery console | Completes `project.dataset.table`, and says before a run how many bytes the query will read | The cost line, for warehouses |
+| Supabase SQL editor | A sentence in words becomes SQL on the real schema | "Ask in words", by the agent of the workspace |
+| CodeMirror `lang-sql`, `sqlparser-rs` | One definition per dialect: keywords, types, quoting, functions | One word list per dialect, never one list for all |
+
+**1. Only what fits where the cursor is.** The engine reads the statement around the cursor, half typed as it is, and knows the slot:
+
+| Slot | What the menu offers |
+|---|---|
+| After `FROM`, `UPDATE`, `INSERT INTO`, `DELETE FROM` | Tables and views, the ones the project uses first (point 4) |
+| After `JOIN` | First the tables with a foreign key to a table already in the query, with the whole condition: `fight_members fm ON fm.fight_id = f.id` |
+| After `f.` (an alias or a table name) | The columns of that table, and nothing else |
+| After `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY` | The columns of the tables in the query, then the functions. In `WHERE`, an indexed column has a small mark, because a filter on it is fast |
+| After `status =`, `IN (`, `LIKE` | Values: the labels of an enum, or the common values of that column (point 3) |
+| Inside the parentheses of a function | Its signature, with the argument under the cursor in bold |
+| At the start of a statement | The few starts the owner uses (`SELECT`, `UPDATE`, `WITH`…), not 200 keywords |
+
+Never offered unless typed on purpose: the system schemas (`pg_catalog`, `information_schema`, `mysql`, `sys`), the tables of tools (`_prisma_migrations`, `schema_migrations`, `supabase_migrations.*`, `__drizzle_migrations`), and a keyword that cannot come next.
+
+**2. One dialect at a time.** The connection knows its dialect and the version of its server (read at connect). Each dialect has its own keywords, types, quoting, functions and habits:
+
+| Dialect | What it adds |
+|---|---|
+| PostgreSQL, and Supabase, Neon, Timescale | `::` casts, `ILIKE`, `RETURNING`, the JSON operators `->` and `->>`. The functions of installed extensions only: PostGIS appears after `CREATE EXTENSION postgis` |
+| MySQL, MariaDB | Backticks, `LIMIT offset, count`, `ON DUPLICATE KEY UPDATE` |
+| SQLite, libSQL (Turso), Cloudflare D1 | `PRAGMA`, the few types SQLite knows, no schemas |
+| SQL Server | Brackets, `TOP`, `OUTPUT` |
+| BigQuery | `` `project.dataset.table` ``, `STRUCT`, `ARRAY`, `UNNEST`, `SAFE_CAST`, `QUALIFY`. Under the editor: "This query reads 4.2 GB", from a dry run, which is free |
+| Snowflake | `QUALIFY`, `FLATTEN`, paths with `:` inside a `VARIANT` column |
+| ClickHouse | `FINAL`, `PREWHERE`, the array functions |
+| DuckDB | `FROM` first, `SELECT * EXCLUDE (…)`, a file as a table (`'exports/*.parquet'`) |
+
+The functions come from the server itself when it can list them (`pg_proc` in Postgres), so a function shows only when this server has it, with its real arguments.
+
+**3. Names and values from the database.** The names come from the schema the engine already reads (12.9): tables, columns with type, null, default and comment, keys, indexes. The values come without a scan of the table: Postgres keeps the most common values of each column and how often each one comes (`pg_stats`), so `status =` offers `'active'`, `'finished'` and `'cancelled'` at no cost. An enum offers its labels. In the other dialects, a column with few distinct values is read once, with a limit, on Local and Remote only.
+
+**4. What the owner really uses comes first.** After the slot keeps only what fits, the order is:
+
+1. What the owner picked before for the same letters.
+2. How often and how lately each table, column, function and value came in the owner's queries on this project: the console history, the saved queries, and the read-only queries of the agents (question 4 of 12.11). The weight of a use halves every 14 days, so last week counts more than last spring.
+3. What the project's code touches: the tables and columns named in the repository (`supabase.from("fights")`, the ORM schema, the `.sql` files, the migrations). A table that no code names goes down.
+4. What the app itself uses: Postgres counts the reads of each table (`pg_stat_user_tables`), and, when `pg_stat_statements` is on, the app's frequent queries. Busy tables come before forgotten ones.
+5. The schema: a foreign key to a table in the query, a primary key, an index.
+6. Then A to Z.
+
+What is learned stays on the host, for each project and connection. "Forget what was learned" is in the settings of the connection. On Production, only names are learned, never values.
+
+**5. The menu.**
+
+- It opens by itself after a letter or a `.`, and ctrl-Space opens it anywhere.
+- Up and down move. Tab or Return takes the row. Escape closes. Taking a `JOIN` row writes the whole `ON`.
+- About 8 rows show, more on scroll. The letters match loosely (`fgt` finds `fights`), but a name that starts with the typed letters comes first.
+- Each row: an icon of its kind (table, view, column, function, keyword, value, snippet), the name with the typed letters in bold, and at the right one quiet fact: the type of a column, the row estimate of a table, the arguments of a function.
+- A side panel for the selected row. A column: type, null, default, comment, the table its foreign key points to, its 3 most common values. A table: its columns, size and row estimate. A function: its arguments, what it returns, one line of its documentation.
+
+**6. More than the menu.**
+
+- An unknown name is underlined while typing, with "Did you mean `fight_members`?".
+- An action on `SELECT *` writes the column list.
+- "Ask in words" (cmd-K in the console): a sentence becomes SQL on the real schema, written by the agent of the workspace. It lands in the editor and never runs by itself.
+- Format the statement with a shortcut.
+
+**7. The same menu in every console.** Redis: the commands with their help from the server (12.6), then key names from the walk (`session:` offers the prefixes seen). Documents (12.8): field names from a sample of documents. One menu, one look, one way to rank.
+
+**How it would be built.** The engine finds the slot and ranks, in Rust. `sqlparser-rs` knows every dialect above, but stops at the first error, so a small reader of the tokens around the cursor finds the slot, and the full parse runs only for the underline. The app keeps the schema of the connection, so the columns after `f.` show with no round trip. The counts of use are rows in the engine database on the host.
+
+**First test, before any code.** The design pass shows the menu in each slot with FitFight's tables. The owner types five real FitFight queries and says, for each, whether the first row was the right one.
+
+### 12.8 Every other kind of store: warehouses, documents, search, vectors, queues
+
+The owner asked on 15 Nov for "all database types", and then, in a chat, in the owner's words:
+
+> Yeah, actually I think it's very a very nice to have also the warehouse documents search vector in Qdrant. If we can visualize them to that would be great.
+
+Beyond SQL, Redis and S3, projects use five more kinds of store. Each one opens in the same Data tab, with the same tags (12.1), the same edit rules, "Send to agent" (12.4) and the completion menu (12.7). Each one also gets the picture that makes it understandable at a glance, because a list of rows does not show what a warehouse costs, why a search ranks a hit first, or what a million vectors look like.
+
+| Kind | Examples | The main view | The picture |
+|---|---|---|---|
+| Warehouse (12.8.1) | BigQuery, Snowflake, ClickHouse, Redshift, Databricks, DuckDB | The SQL browser, with the cost before each run | A chart from any result, a profile of each column, the plan as stages, the partitions a query reads |
+| Documents (12.8.2) | MongoDB, Firestore, DynamoDB | Documents as folding JSON, as a grid, or as raw JSON | The shape of a collection: each field, its types and its values |
+| Search (12.8.3) | Elasticsearch, OpenSearch, Meilisearch, Typesense, Algolia | A search box that answers like the app's own search | Why each hit ranks where it does, and what moves when a setting changes |
+| Vectors (12.8.4) | Qdrant, pgvector, Pinecone, Weaviate, Chroma | The points with their payload, and "Find similar" | A map of the whole collection, with its groups named |
+| Queues and streams (12.8.5) | Kafka, Redpanda, RabbitMQ, SQS, NATS, and the job queues of 12.6 | Topics or queues with their messages | The depth and the lag of each consumer over time |
+
+#### 12.8.1 Warehouses: BigQuery, Snowflake, ClickHouse
+
+**What is different.** A warehouse holds billions of rows, and each query costs money or time by the bytes it reads. A careless `SELECT *` on a BigQuery table can cost dollars. So the browser shows the cost before the run, caps it, and makes results easy to read as pictures.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| BigQuery Studio | A tree of project, dataset and table. Preview shows rows for free, with no query. Before a run: "This query will process 4.2 GB". After: the bytes billed, the slot time, and the execution graph of its stages | The tree, the free preview, the cost line, the stages |
+| Snowflake Snowsight | The query profile: a tree of operators, each with its share of the time. Above the results, a small chart of the values of each column | The profile, and a profile of each result column |
+| DuckDB UI | A column explorer: for each column, a histogram, the share of NULLs, the distinct count, min and max | The same, on any result |
+| ClickHouse Cloud console | After each query: the rows and bytes read, and the time | The same line under every result |
+| Hex, Mode | A result becomes a chart in one click | One click, the chart type chosen from the columns |
+
+**The tree.** Project, dataset, table for BigQuery; database, schema, table for Snowflake and ClickHouse. A table shows its size, its row count, its last change, and a badge when it is partitioned or clustered. A nested column (`STRUCT`, `RECORD`, `ARRAY`) opens as a tree in the structure view.
+
+**Opening a table never costs money.** BigQuery's preview is free and is the default. Snowflake and ClickHouse run a `LIMIT 200` on the smallest warehouse or with a limit on the bytes read, and say so.
+
+**Before each run.** Under the editor, as the owner types: "This query reads 4.2 GB, about 3 cents", from a free dry run in BigQuery, `EXPLAIN ESTIMATE` in ClickHouse, the warehouse size in Snowflake. A cap per query, 10 GB by default: above it, the run asks first. The cap is sent with the query (`maximumBytesBilled` in BigQuery, `max_bytes_to_read` in ClickHouse), so the store itself refuses, not only the app.
+
+**Read only, enforced by the store where it can.** BigQuery's dry run says the kind of each statement, and the engine refuses anything but a read on a read-only connection. ClickHouse runs every read-only query with `readonly = 1`. Snowflake uses a read-only role when the `.env` gives one.
+
+**The pictures.**
+
+- **The partition strip.** A partitioned table shows one bar per day, its height the bytes of that day. When the `WHERE` filters on the partition column, the days the query keeps light up, and the cost line follows as the owner edits the dates.
+- **Column profiles.** Above each result column, a small histogram, or the top values for text, with the share of NULLs and the distinct count. A hover gives min, max and the exact counts.
+- **Chart.** "Chart" turns a result into a chart. A time and a number give a line, a category and a number give bars, two numbers give a scatter. The owner can change the type, the axes and the grouping. "Send to agent" sends the query and the chart's data.
+- **The plan.** After a run, its stages as a graph, left to right: each stage with its time, the rows in and out, and the bytes. The slowest stage is marked, and a stage that spilled to disk says so.
+- **Jobs.** Every run of the owner and of the agents on this connection: its status, time, bytes billed, cost, and "from cache, free". A bar chart of the cost per day sits at the top, the same numbers as the usage charts of section 36.
+
+**Found from.** `GOOGLE_APPLICATION_CREDENTIALS` (a service account file) or the host's `gcloud` login, with `GOOGLE_CLOUD_PROJECT` or a key that starts with `BIGQUERY_`. `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, with a password or a key file. `CLICKHOUSE_URL` or `CLICKHOUSE_HOST`, or a `clickhouse/clickhouse-server` service in compose. `DATABRICKS_HOST` with `DATABRICKS_TOKEN`. A Postgres address on `redshift.amazonaws.com` is Redshift. A `.duckdb` file in the repository, or `MOTHERDUCK_TOKEN`.
+
+#### 12.8.2 Documents: MongoDB, Firestore, DynamoDB
+
+**What is different.** There is no fixed table. Each document is a JSON tree, and two documents of one collection can have different fields. The common bug is a field whose type drifts: `amount` is a number in most documents and a string in a few. So the main picture is the shape of the collection.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| MongoDB Compass | Documents as a list, a table or JSON. A Schema tab samples the collection and shows each field with its types in percent and a chart of its values, dates on a timeline, coordinates on a map. An aggregation builder shows the output of each stage under it. Index usage counts | The three views, the Schema picture, the stage previews, the unused indexes |
+| Firestore console | Columns side by side: collection, document, its fields and sub-collections, like the column view of Finder | The columns for Firestore's nesting |
+| DynamoDB console, NoSQL Workbench | Items read by partition key and sort key, or by an index. A scan reads the whole table and costs read units. The Workbench groups items by partition key | The read by key, the warning before a scan, the grouping |
+| Studio 3T | A visual query builder next to the JSON query | The query bar, with completion instead of a builder |
+
+**The tree.** Database and collections with their document count and size for MongoDB. Collections, documents and sub-collections in columns for Firestore. Tables with their keys and indexes for DynamoDB.
+
+**Documents, three views.** A list, where each document is a card with its top fields and the rest folded. A grid, where the columns are the fields most documents share, and a nested value shows `{…}` that opens. Raw JSON. The same 200 at a time, more on scroll.
+
+**The query bar.** MongoDB: a filter in JSON (`{ "status": "failed", "attempts": { "$gte": 3 } }`), with sort, fields and limit. The completion menu of 12.7 offers the field names, as dotted paths, from the sample of the Schema view, then the operators. Firestore: `where`, `orderBy` and `limit` rows. DynamoDB: the partition key value, a condition on the sort key, and the index to use. A scan says first what it reads: "Scan reads all 1.2 M items, about 150,000 read units".
+
+**The Schema picture.** A sample of 1,000 documents, or all of them when there are fewer. Each field, nested ones as dotted paths, shows:
+
+- its types, as a bar split by type: number 97 percent, string 3 percent. A field with mixed types is orange, the drift bug above.
+- how often it is there: "missing in 12 percent".
+- its values: a histogram for numbers, the top values for text, a timeline for dates, a small map for coordinates.
+
+A click on a part of a bar filters the documents to that part: the 3 percent where `amount` is a string. "Send to agent" sends the shape and those documents, and the agent finds the code that wrote them.
+
+**Also.** MongoDB's aggregation pipeline, one stage after the other, each with a preview of its output. The indexes with how often each one was used since the server started, the unused ones in orange. The plan of a query, with a full collection scan in orange. Edits wait for cmd-S, as in 12.3.
+
+**Read only.** A read-only user when the `.env` gives one. Otherwise the engine sends only reads: `find`, `aggregate` without `$out` or `$merge`, `count` for MongoDB; get, query and scan for DynamoDB; reads for Firestore. The Firestore admin key skips the project's security rules, and the screen says so.
+
+**Found from.** `MONGODB_URI`, `MONGO_URL`, or any value that starts with `mongodb://` or `mongodb+srv://`, and the `mongo` image in compose. `firebase.json`, `FIREBASE_` keys, a service account file, and `FIRESTORE_EMULATOR_HOST`. AWS keys with `DYNAMODB_ENDPOINT` or a key that ends in `_TABLE`, the tables in `serverless.yml` or the SST and CDK files, and the `amazon/dynamodb-local` image.
+
+#### 12.8.3 Search: Elasticsearch, OpenSearch, Meilisearch, Typesense, Algolia
+
+**What is different.** The rows matter less than the order. A search engine holds documents, and the question the owner asks is "why is this hit first, and not that one?". So the main view is a search box that answers exactly like the app's own search, and the picture is the score of each hit, taken apart.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| Kibana Discover | A histogram of the documents over time above the list, and a sidebar of fields where each field shows its top 5 values | The time histogram, the top values of each field |
+| Kibana Search Profiler | The time of each part of a query, as bars | The time of a slow query, as bars |
+| Algolia dashboard | A search preview where each hit shows its ranking criteria: typos, words, proximity, attribute, exact. Top searches and searches with no result | The criteria of each hit, the searches with no result when the store keeps them |
+| Meilisearch | Each hit can carry the details of its score, rule by rule | The same, drawn as bars |
+| Elasticsearch `_explain` | The score of one hit as a tree of terms and weights | A readable summary of that tree, and the tree on demand |
+
+**The indexes.** Each one with its document count, its size, its last update, and its health for Elasticsearch and OpenSearch (green, yellow, red, with the shards that cause yellow). The documents of an index open in the documents view of 12.8.2, with Kibana's sidebar of fields and their top values.
+
+**The search page.** A box that searches as the owner types, with the index's own settings and the key the app uses. The hits show their highlights. Facets on the side, each value with its count as a bar. Filters, sort, and the number of hits and the time.
+
+**Why this hit.** Each hit has a score bar split into its parts: for Meilisearch and Algolia the rules (words, typos, proximity, attribute, exactness); for Elasticsearch the fields and terms that matched, and how much each one weighs. A click opens the whole explanation. Two hits can be compared: "B is below A because its match is in `description`, which ranks after `title`".
+
+**Compare.** Two searches side by side: the same words with another setting, or two phrasings. Arrows show how each hit moved, and the hits that appear or disappear are marked. This is how relevance gets tuned: change the order of the searchable fields, see what moves, then ask the agent to make the change in the code that sets up the index.
+
+**Also.** A time histogram when the index has a date field. The settings of the index (mapping, searchable fields, ranking rules, synonyms, stop words, typo tolerance), read only unless edits are on. A console for the store's own query language (Elasticsearch's query JSON, Meilisearch's search JSON), with completion from the mapping. The searches with no result, for stores that keep them (Algolia).
+
+**Read only.** The search-only key when the `.env` has one (Meilisearch's search key, `ALGOLIA_SEARCH_KEY`, Typesense's search key), so the store itself refuses writes. For Elasticsearch, a read-only API key when given, and otherwise only the read and search requests.
+
+**Found from.** `ELASTICSEARCH_URL`, `ELASTIC_CLOUD_ID` with `ELASTIC_API_KEY`, `OPENSEARCH_URL`, `MEILI_HOST` or `MEILISEARCH_HOST` with `MEILI_MASTER_KEY`, `TYPESENSE_HOST` with `TYPESENSE_API_KEY`, `ALGOLIA_APP_ID` with its keys. In compose: the `elasticsearch`, `opensearchproject/opensearch`, `getmeili/meilisearch` and `typesense/typesense` images.
+
+#### 12.8.4 Vectors: Qdrant first, then pgvector, Pinecone, Weaviate, Chroma
+
+**What is different.** A vector store holds points: a list of 768 or 1,536 numbers made by an embedding model from a text or an image, with a payload (the text, its source, its date). Nobody can read the numbers. What the owner wants to see is what is in the collection, what is close to what, and why a search for "knee pain after long runs" returned these five chunks. So the main picture is a map.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| Qdrant's own dashboard | The collections and their points. "Visualize" draws a sample of points in 2D, colored by a payload field. "Graph" starts from a point and opens its nearest neighbors, one hop at a time. A search quality check compares the fast search with an exact one | All three |
+| Nomic Atlas, Apple's Embedding Atlas | Maps of millions of points that pan and zoom smoothly, groups found and named by themselves, density shading, a search that lights up its hits on the map | The named groups, the density, the search on the map |
+| TensorFlow Embedding Projector | PCA, t-SNE or UMAP, and the neighbors of a point highlighted | The neighbors as lines on the map |
+| Arize Phoenix | The map of a RAG app's queries next to its documents, to see which questions fall where no document is | The queries of the app on the same map |
+
+**The collection.** Its point count, its vector size and distance (cosine, dot, Euclid), its named vectors when it has several, its payload indexes, its state (Qdrant: green, yellow while it optimizes), its shards and its size. The points open in a grid: the ID, the payload fields as columns, the text in full on click.
+
+**The map.**
+
+- A sample of up to 20,000 points, or all of them when there are fewer, projected to 2D with UMAP on the host, and kept until the collection changes. The screen says it: "20,000 of 1.3 M points. Distances on the map are close, not exact; the scores in the lists are exact".
+- Color by any payload field: a category gets one color each, a date or a number a gradient. Density shading shows where the points pile up.
+- Groups are found on the map by themselves. The agent of the workspace names each one from ten of its payloads ("Long runs", "Recovery rides", "Strength sessions"). This sends payload text to the model vendor, so it is off on Production until the owner turns it on.
+- Hover a point: its text, in short. Click: its payload, and lines to its 10 nearest neighbors, with their scores. "Explore from here" opens Qdrant's graph of neighbors, hop by hop.
+- Select an area with a lasso: the list of its points, with "Send to agent", export, and delete when edits are on.
+- Filter by payload (`sport_type = Run`, a date range): the rest of the map fades.
+
+**Search on the map.** "Find similar" from a point or from a sentence. A sentence needs the same embedding model that made the vectors: the engine finds the model's name in the project's code (`text-embedding-3-small`, `voyage-3`, `nomic-embed-text`), checks that its size matches the collection, and uses the project's own key from the `.env`. When it cannot, only "from a point" works, and the screen says why. The top hits light up on the map with their rank, and a histogram of the scores shows whether the hits stand clear of the rest or sit in a crowd.
+
+**What goes wrong in a RAG app, shown.**
+
+- **Near duplicates:** pairs of points almost on top of each other, usually the same chunk stored twice. "214 near duplicates", with the list and their payloads side by side.
+- **Empty and broken points:** an empty text, a vector of zeros, a payload without its source.
+- **Search quality** (Qdrant): the fast search against the exact one, on 100 sample points: "the fast search finds 97 of the exact top 10". A low number points to the index settings.
+- **The app's queries,** when the project logs them: drawn on the same map as the documents, so questions that land where no document is show as holes.
+
+**pgvector.** A Postgres column of type `vector` gets a "Vectors" tab on its table, with the same map, search and checks. The structure view shows its index (HNSW or IVFFlat) and its distance.
+
+**Read only.** Qdrant's read-only key when the `.env` has one. Otherwise only search, scroll, count and get. Pinecone, Weaviate and Chroma: reads only.
+
+**Found from.** `QDRANT_URL` with `QDRANT_API_KEY`, `PINECONE_API_KEY` with `PINECONE_INDEX`, `WEAVIATE_URL`, `CHROMA_HOST` or a Chroma folder in the repository, a `vector` column in a Postgres of 12.1. In compose: the `qdrant/qdrant`, `pgvector/pgvector`, `semitechnologies/weaviate` and `chromadb/chroma` images.
+
+#### 12.8.5 Queues and streams: Kafka, RabbitMQ, SQS
+
+Topics or queues with their depth, and the lag of each consumer as a line over the last hour, so a consumer that falls behind shows before it breaks. The messages with their headers and body, decoded like a Redis value (12.6, "View as"). The dead letters, with "Send to agent" on a failed message, the same as a failed job of 12.6. Read only: reading a queue must not take messages away from the app, so the engine only peeks (Kafka from its own consumer group, RabbitMQ and SQS without removing). Found from `KAFKA_BROKERS`, `AMQP_URL` or `RABBITMQ_URL`, `SQS_QUEUE_URL`, `NATS_URL`, and the `apache/kafka`, `redpandadata/redpanda`, `rabbitmq` and `nats` images.
+
+**The order of the build:** Postgres, then Redis and S3, then the other SQL dialects (they reuse all of 12.2, 12.3 and 12.7), then the kinds above when a project of the owner needs them. Warehouses come first among them, since they reuse the most.
+
+### 12.9 How the engine does it
 
 - **The engine connects, not the app.** A dev database often listens only on `localhost` of the host, or in its Docker network, and the `.env` files are on the host. The connection opens on the machine of the workspace, the same rule as search (section 11.1). A workspace taken offline uses the laptop's engine.
-- **Libraries:** `tokio-postgres` with `rustls` for Postgres (rows come as a stream, cancel works, TLS follows the `sslmode` of the URL), and `aws-sdk-s3` for S3 (custom endpoints, signed links).
-- **Commands:** `data.detect`, `data.schema`, `data.rows`, `data.query`, `data.apply`, `data.cancel`, `data.objects`, `data.object`. Rows come in batches, like the search results.
+- **Libraries:** `tokio-postgres` with `rustls` for Postgres (rows come as a stream, cancel works, TLS follows the `sslmode` of the URL). `aws-sdk-s3` for S3 and every compatible store (custom endpoints, bucket in the path, checksums only when required, signed links, uploads in parts). The `redis` crate with `tokio` and `rustls` for Redis (a cluster walks each of its primaries), and the engine's HTTP client for Upstash's HTTP address.
+- **Commands:** `data.detect`, `data.schema`, `data.rows`, `data.query`, `data.apply`, `data.cancel`, `data.objects`, `data.object`, `data.keys` (the walk), `data.key` (one key, page by page), `data.command` (the console, checked against the flags of each command), `data.server`, `data.subscribe`. Rows, objects and keys come in batches, like the search results. A walk or a listing stops when the screen closes.
 - **The schema** is read from `pg_catalog` in one round trip, and kept until "Refresh" or until a migration of the workspace runs.
-- **Secrets.** The engine reads the password from the `.env` file at each connect and gives it only to the driver. It is not kept in the engine database, not sent to the app and not written to a log. The app shows `postgres://app:••••@db.example.com:5432/app`. For S3 it shows the last four characters of the key ID. This is the rule of section 1: names and addresses only.
+- **Secrets.** The engine reads the password from the `.env` file at each connect and gives it only to the driver. It is not kept in the engine database, not sent to the app and not written to a log. The app shows `postgres://app:••••@db.example.com:5432/app`. For S3 it shows the last four characters of the key ID. For Redis, `rediss://default:••••@…upstash.io:6379`. This is the rule of section 1: names and addresses only.
 - **History.** The console history stays on the host. The results are never logged.
 
-### 12.7 Left out, and why
+### 12.10 Left out, and why
 
-- **MySQL, SQLite, Redis, MongoDB.** The owner asked for Postgres. SQLite is the cheapest to add next (local apps, Turso). Add when a project needs it.
+- **Memcached, time series and graph stores** (InfluxDB, Neo4j). No project of the owner uses them. TimescaleDB is Postgres, so it is already in.
+- **Grey text after the cursor**, as Copilot does. The menu already puts the right word first, and two ways to take a word, Tab for the grey text and Tab for the menu, fight each other. Ask again if the menu is not enough.
+- **Redis Sentinel, and ElastiCache inside a private network.** Sentinel only says which server is the primary; add it when a project uses it. ElastiCache answers only inside its own AWS network, so it works only when the host is in it.
+- **Retry or remove a job of a queue.** Each library moves jobs with its own scripts, and doing it by hand can lose a job. Read only, and "Send to agent".
+- **Change the settings of a bucket** (CORS, lifecycle, access rules). Read only in the "Bucket" panel. The project's own infrastructure code or the store's console changes them.
+- **Sync a folder with a bucket.** `aws s3 sync` and `rclone` already do it, in a terminal of the workspace.
 - **ER diagram.** Nice to look at, rarely used. The structure view and the foreign key links cover the need.
 - **Design a table with a form.** The agent writes the migration, and the migration stays in git.
 - **CSV import.** Export only.
 - **Compare two databases** (dev against production). Later, if asked.
 - **SSH tunnels to a bastion.** The engine already runs on the host, which usually reaches the database. Add if a project needs one.
 
-### 12.8 Open questions
+### 12.11 Open questions
 
 1. Where does it open: a "Data" tab of the workspace, a peek over the chat like the code view, or its own window? Proposed: a tab, with a pop-out to its own window.
 2. Edits: local on, remote off, production off and asked again each time? Proposed: yes, as in the table of 12.1.
 3. A project has several `.env` files. Which one opens first? Proposed: the one the dev command loads, so `.env.local`, then `.env.development`, then `.env`. Production files are listed but never opened by themselves.
-4. Should the agents get a database tool, read-only SQL through the tool hub (part 4)? Proposed: yes, read only, on Local and Remote, never on Production unless the owner turns it on. It reuses the detection and the read-only session of this section.
+4. Should the agents get a database tool, read-only SQL through the tool hub (part 4)? Proposed: yes, read only, on Local and Remote, never on Production unless the owner turns it on. It reuses the detection and the read-only session of this section. The same tool reads Redis keys (read commands only, 12.6) and lists and reads S3 objects.
 5. A compose Postgres that is not running: show "Not running" only, or a "Start" button that runs `docker compose up -d <service>` in a terminal of the workspace? Proposed: the button.
-6. S3 in the same build as Postgres, or after? Proposed: Postgres first, S3 right after, in the same screen.
+6. Postgres, Redis and S3 in the same build, or one after the other? Proposed: Postgres first, then Redis and S3 together, in the same screen. Redis and S3 share the walk in batches, the tree, and the viewer of section 16. Then the other SQL dialects, then the kinds of 12.8 when a project needs them.
 7. Which part of PLAN.md? Proposed: a step after part 6. It needs the ports of part 2 and the grid and peek of part 6.
 8. A connection added by hand: Keychain of the host, or a line written into the project's `.env.local`? Proposed: the Keychain, because the app never writes into `.env` files.
+9. Redis keys split on `:` by default, changeable per connection? Proposed: yes. Some projects use `/` or `.`; the engine can guess from the first 1,000 keys and say what it chose.
+10. The job queues of 12.6 in the first Redis build, or later? Proposed: in the first build, BullMQ first (the usual queue of Node projects), because "Send to agent" on a failed job is the reason to open Redis in this app and not in RedisInsight.
+11. `MONITOR` on Local only? Proposed: yes. On Remote it asks first and stops by itself after 60 seconds. Never on Production.
+12. Completion learns values (the `'finished'` of `status = 'finished'`) from the owner's queries on Local and Remote? Proposed: yes, names and values, on the host only, never on Production, with "Forget what was learned".
+13. Should the agents' queries count in what the owner uses (12.7, point 4)? Proposed: yes, at half the weight of the owner's own, since the agent works on the same project.
+14. The cost cap of a warehouse query (12.8.1): 10 GB by default, changeable per connection? Proposed: yes, and the run above the cap asks once, with the cost in money.
+15. Naming the groups of the vector map (12.8.4) sends payload text to the model vendor. On by default for Local and Remote, off for Production? Proposed: yes.
+16. Which of the kinds of 12.8 first, after the SQL dialects? Proposed: warehouses (they reuse the SQL browser), then vectors (Qdrant), then documents, search, and queues, each when a project of the owner needs it.
+17. The rules of the finder (12.12): compiled into the engine, or a data file that ships with the app and can change without a new build? Proposed: a data file in the repository, compiled once at start, with the two tests of the prototype run by the gate.
+18. Should the owner see how a connection was found? Proposed: yes, in grey under the connection, after the source of 12.2: `.env.local · DATABASE_URL · URL scheme`. The playground of 12.12 stays a tool of this repository.
+19. Kinds that the finder knows but that have no browser yet (queues, cloud accounts, many kinds of 12.8): show them, or hide them? Proposed: show them under "Found, no browser yet", so the owner sees what the project uses.
+20. A line that no branch catches, but whose key has a data word (`DB`, `REDIS`, `BUCKET`): show it as "maybe"? Proposed: no, not in the app. The prototype's `scan.js --misses` lists such lines, to grow the rules.
+21. Can the owner add a branch for one project, for example a company's own database host? Proposed: yes, later, in the same data file as question 17, kept for the project on the host.
+
+### 12.12 The finder: one big regex, tested on the owner's own files
+
+Asked by the owner on 16 Nov, notes 80 to 82 in `notes/2026-11-16-owner-notes-berlin.md`, in the owner's words. The three messages went to a FitFight chat by mistake:
+
+> Hey, do we have a parser for the so you know how we should think about how do we build? You know when you add two from the environment to fill the database and automatically connect. What should we parse? I think we should parse like, like I things like classic variable names but also like a little bit more. I don't know if you should do some regex and then just try to find the ones that match and then How long it would take? Maybe a visualizer, maybe a editor that we can play with to see all the regex. I don't know, I don't know, dude. I don't know fucking know. But you know in the app, as you can see in the testing UI, when you load the project and the environment also. What I did take switch database. You have in the environment. And so you can connect to it. And then view them You know, Which is  sick thing to to have The how do we do it?
+
+Then, after an answer that proposed to read the value first and to keep the key names for the rest:
+
+> we should make a catch all reggex no?  all possible cases i want huge regex
+
+Then:
+
+> Hey, sorry, I I messed up. Can you just add all the things that we talked about inside the to-do.md please? Everything
+
+> of IDE
+
+> not fitfight sorry
+
+A prototype exists. It was built on 16 Nov in that chat and is now in `research/connection-finder/` (background, not a card). The engine does not use it yet.
+
+**What it is.** One regex reads one line of a config file and says what the line points to: a kind (`postgres`, `redis`, `s3`, 85 kinds in all) and the step that knew it. The regex is one alternation of 345 named groups, about 75,400 characters, not case sensitive. The first branch that matches wins, so the order of the steps is the priority:
+
+| Step | Branches | What it reads | Examples |
+|---|---|---|---|
+| 1. Config lines | 47 | A compose image (its last path segment), or the name of an engine | `image: pgvector/pgvector:pg16`, `provider = "postgresql"`, `dialect: "sqlite"`, `DB_CONNECTION=pgsql` |
+| 2. Ignored | 2 | Lines that look like a data store but are not | `QSTASH_URL=https://qstash.upstash.io`, `SENTRY_DSN`, `ELASTIC_APM_*` |
+| 3. URL schemes | 56 | The scheme of the value, whatever the key is | `postgres://`, `postgresql+asyncpg://`, `jdbc:postgresql:`, `r2dbc:pool:mysql://`, `mongodb+srv://`, `rediss://`, `s3://`, `gs://`, `amqps://`, `libsql://` |
+| 4. Connection strings | 23 | Values with no scheme | libpq `host=… dbname=…`, .NET `Host=…;Database=…` and `Server=tcp:…`, ODBC `Driver={…}`, PHP `mysql:host=…`, Go `user:pass@tcp(…)`, Azure `DefaultEndpointsProtocol=…`, Cosmos `AccountEndpoint=…` |
+| 5. Host names | 78 | The provider's domain | `*.neon.tech`, `db.*.supabase.co`, `*.pooler.supabase.com`, `*.upstash.io`, `*.mongodb.net`, `*.r2.cloudflarestorage.com`, `*.psdb.cloud`, DigitalOcean `db-postgresql-…`, Aiven `pg-…` |
+| 6. Default ports | 29 | A `host:port` that nothing else named | `localhost:5432`, `:6379`, `:27017`, `:9200`, `:54321` (local Supabase) |
+| 7. Key prefixes | 8 | The format of a provider's key | `sb_secret_`, `AKIA…`, `vercel_blob_rw_`, `pscale_pw_`, `pcsk_`, a Google service account in JSON or base64 |
+| 8. Database files | 2 | A file path | `file:./dev.db`, `sqlite:///optuna.db`, `analytics.duckdb` |
+| 9. Key names | 102 | The key, when the value says nothing | `PGHOST`, `CLOUD_REDIS_PASSWORD`, `CHROMA_TENANT`, `FAKEDB_USER`, `MINIO_ROOT_USER`, `ConnectionStrings__Default` |
+
+The value comes before the key on purpose. In the owner's files, `beta2_URL`, `authdrizzle_URL`, `OLD_POSTGRES_URL` and `MYPLAYGROUND_POSTGRES_URL` hold Postgres addresses under names that no list of keys has. Their `postgres://` catches them. The key names are the last step, for a password, a bare host or a `${OTHER_KEY}`. Steps 3 to 8 share the start of the line (the key and the `=`), so the regex reads the key once for all of them.
+
+**The 85 kinds, by group.** The finder knows more kinds than the browser opens (12.8, 12.10). A kind with no browser still tells the owner what the project uses.
+
+| Group | Kinds |
+|---|---|
+| Databases | Postgres (and CockroachDB, Timescale, Yugabyte, Neon, Xata, Prisma Postgres), MySQL (and MariaDB, PlanetScale, TiDB, SingleStore), SQL Server, Oracle, SQLite (and libSQL, Turso, D1), DuckDB (and MotherDuck), H2, Db2, SAP HANA, Teradata, Vertica, Firebird, and "database, engine unknown" |
+| Backends | Supabase, Convex, Hasura, Appwrite, PocketBase, Nhost, InstantDB, Prisma Accelerate |
+| Caches | Redis (and Valkey, KeyDB, Dragonfly, Garnet, Upstash, Vercel KV), Memcached |
+| Documents and graphs | MongoDB (and DocumentDB, FerretDB), Cosmos DB, Couchbase, CouchDB, ArangoDB, RethinkDB, DynamoDB, Firebase, Cassandra (and Scylla, Astra, Keyspaces), Neo4j (and Memgraph), SurrealDB, EdgeDB, Fauna, etcd, Consul, Cloudflare KV |
+| Search | Elasticsearch, OpenSearch, Meilisearch, Typesense, Algolia, Upstash Search, Vespa |
+| Vectors | Qdrant, Pinecone, Weaviate, Chroma, Milvus (and Zilliz), LanceDB, turbopuffer, Upstash Vector |
+| Analytics | ClickHouse (and Tinybird), Snowflake, BigQuery, Databricks, Redshift, Athena, Trino, Druid, Hive, InfluxDB, QuestDB |
+| Files | S3 and every compatible store (R2, MinIO, Spaces, B2, Wasabi, Tigris, Supabase Storage, Scaleway, Hetzner and others), Google Cloud Storage, Azure Storage, Vercel Blob, Cloudinary, UploadThing, Bunny Storage, file servers (SFTP, FTP, WebDAV, SMB, HDFS) |
+| Queues | RabbitMQ, ActiveMQ, Kafka (and Redpanda, Confluent, MSK), NATS, MQTT, Pulsar, SQS, Azure Service Bus, Pub/Sub, Beanstalkd |
+| Cloud accounts | AWS keys, Google service accounts |
+
+**The rules of the syntax.** The regex uses only what JavaScript and Rust's `regex` crate share: no lookaround, no backreference, no inline flag (JavaScript gets the flag `i`, Rust a `(?i)` prefix), and each group name once. With no lookahead, an exception is a branch of its own, placed earlier: QStash before the Upstash host, Supabase Storage before the Supabase API, Upstash Vector before Upstash Redis.
+
+**Tested on 16 Nov.**
+
+- Each of the 345 branches has an example line, and the example must hit that branch, not an earlier one. This finds a branch that an earlier branch hides.
+- 69 lines in the form of real ones give the right kind. 22 of them must give nothing, or "ignored": `NEXT_PUBLIC_POSTHOG_HOST`, `STRIPE_REDIRECT_URL`, `NGROK_URL`, `SENTRY_DSN`, `SUPABASE_CRON_WEBHOOK_SECRET`, `PORT=5432`, a compose volume `- pgdata:/var/lib/postgresql/data`, an empty `DATABASE_URL=`.
+- On the owner's own files (`~/Documents/Code` and the Conductor workspaces, key names only, no value read): 218 config files, 11,564 lines, 2,187 matches. The most common kinds: Postgres 684 lines, Supabase 630, Redis 327, "engine unknown" 245, Chroma 137, UploadThing 47, S3 27.
+
+**What the owner's files taught.**
+
+- Vercel's database integration writes one database five to seven times: `X_URL`, `X_PRISMA_URL`, `X_URL_NON_POOLING`, `X_URL_NO_SSL`, `X_HOST`, `X_USER`, `X_DATABASE`. Without the merge step below, the sidebar shows seven copies of one database.
+- `CLOUD_REDIS_URL` has no scheme, and its password is in a separate key.
+- Many `https://` values are not data: PostHog, ngrok, the Stripe redirect, the AI gateway, the app's own address.
+- A compose volume named `pgdata:` looked like the Postgres variable `PGDATA` until that name left the rules.
+- A Supabase custom domain is found by its key name only, since the host is the owner's own.
+
+**Speed.**
+
+| Engine | One regex | The same regex, split | Same answers |
+|---|---|---|---|
+| JavaScript (V8), 7,705 lines | 7.7 s: V8 is slow to compile a 75 KB pattern to native code | 0.11 s: pieces of 20 branches, tried in order | Yes, on every line. Each piece starts at the start of the line, so the first piece that matches gives the answer of the one alternation |
+| Rust `regex` crate, 15,806 lines | 5 to 6 s: 345 capture groups force the slow matcher | 0.15 s: a `RegexSet` of the 345 branches, where the lowest index that matches wins | Yes, 0 differences with JavaScript |
+
+So the regex is the specification, and the engine runs it as a `RegexSet`. `data.detect` (12.9) reads a whole workspace in milliseconds.
+
+**Secrets.** The finder keeps the rule of 12.9: names and addresses only.
+
+- A URL shows `postgres://app:••••@host:5432/db`, without its query string.
+- A connection string keeps its shape and hides `Password=`, `AccountKey=` and the like: `Host=localhost;Database=app;Username=app;Password=••••`.
+- A host, a port, a bucket, a region or a database name shows as it is. So does an engine name or an image.
+- Any other value shows only its length: `•••• 41 chars`.
+- The scan of the owner's files printed key names only.
+
+**The playground**, the visualizer and editor that the owner asked for: `research/connection-finder/playground.html`, one page that opens in a browser. A file is pasted or dropped on the left, and each matched line takes the color of its kind. On the right, three tabs:
+
+- **Found**: the lines grouped by kind, each with its key, the masked value and the step. A click selects the line in the file. "Ignored on purpose" and "No match" are folded at the end.
+- **Patterns**: the 345 branches by step, with how many lines each one caught, and a filter. A branch opens to its pattern, which can be edited. The file is read again at each key. A pattern that does not compile says why and keeps the last good one. The example says whether it still hits its branch. Reset undoes the edit.
+- **Full regex**: the whole regex, each group name in the color of its kind, with "Copy for JavaScript" and "Copy for Rust".
+
+Samples: a Next.js `.env.local` (Supabase, Vercel Postgres, Upstash, R2, Chroma), a `compose.yaml`, other stacks (Laravel, Spring, .NET, Go, Python, PHP, Prisma), and the example of every branch. Nothing leaves the page. Screenshots: `research/connection-finder/shots/`.
+
+**Still to build, after the regex.**
+
+1. **A real dotenv reader before the regex.** Quotes, `export`, values on several lines and `${OTHER_KEY}` (12.1). The regex labels a line. It does not expand a value. In Rust: the `dotenvy` crate.
+2. **Merge lines into connections.** The regex labels one line at a time. A merge step makes one connection from keys with the same prefix (Vercel's seven keys), from the same host, port and database, and from the parts of a split address (`DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE`). It takes the engine from a sibling: `DB_CONNECTION=pgsql` makes `DB_HOST=127.0.0.1` a Postgres. It picks the direct address over the pooled one (12.1).
+3. **Settings on several lines.** A compose service gives its image, its ports and its environment on separate lines, so the service is read as YAML and each line goes through the regex. `supabase/config.toml` is read as TOML.
+4. **Which files.** `.env*` (not `.example`, `.sample` or `.template`), `compose.yaml` and `docker-compose*.yml`, `schema.prisma`, `drizzle.config.*`, `fly.toml`, `render.yaml`, `serverless.yml`, Spring's `application*.yml` and `.properties`, `appsettings*.json`, `knexfile`, `ormconfig`, `alembic.ini`, Rails' `config/database.yml` and Django's `settings.py`. Not `.github/`: the prototype counted workflow lines such as `DATABASE_URL: $(jq …)` as found.
+5. **Port the rules to the engine.** The branches as data, compiled into a `RegexSet` once, with the two tests of the prototype in Rust (question 17).
+
+**Time.** The regex, its tests and the playground took one session on 16 Nov. The merge step is about half a day with agents. The port to Rust with its tests is about half a day.
 
 ## 13. Updates: a notice for each new version, a changelog, and any version back
 
@@ -1566,8 +2094,8 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 12. The numbers of 15.2 and 15.4: at least 10 events or 3 people for an error, a query cost cut by half for an index, the whole repository every fourth security run, the last 12 hours and 20% left before the weekly reset, no start above 80% of the 5-hour window, at most 3 PRs and 1 hour for each run. Proposed: these values. Once confirmed, they go to `CONTRACTS.md` like every other limit.
 13. The three habits you asked for (15.2) and the five suggestions (15.3): which ones, and in what order? Proposed: the three of 15.2 first, errors before database and security.
 14. The notes of 13 Nov (15.10, 15.11, 15.12) are not proposals in this list. They stay idea only, not started, until you say otherwise.
-15. Whether an hourly or daily check of logs and the database, set by an agent after a release (34.3, 15 Nov), is a habit or a separate clock. Idea only, not started. This does not change point 2: the check still runs on the home Mac, not in a vendor's cloud.
-16. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.7) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
+15. Whether an hourly or daily check of logs and the database, set by an agent after a release (61.3, 15 Nov), is a habit or a separate clock. Idea only, not started. This does not change point 2: the check still runs on the home Mac, not in a vendor's cloud.
+16. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.8) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
 
 ### 15.10 A clock on one workspace (13 Nov)
 
@@ -1587,9 +2115,11 @@ The weekly security check should do more than hit the website. It should also us
 
 The security habit in 15.2 is narrower. It reads the code, the config and the dependencies. It does not hit a website. Its "Never" line says no scan, no fuzzing and no login to production, and 15.8 leaves tests against the live app out until you write a scope. Those lines stay as they are. This subsection only records the wider ask. What a pen test may touch, and where the suite is saved, stay open. No tool is chosen.
 
-One place the notes and examples might be read from is the `.context` folder (section 33). That is not a decision.
+One place the notes and examples might be read from is the `.context` folder (section 60). That is not a decision.
 
 ### 15.12 A weekly watch for new CVEs (13 Nov)
+
+Also in section 54 (watch for known holes (CVEs) in every project, and say it first: the fix, its size in lines, and its impact).
 
 Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
 
@@ -1710,7 +2240,7 @@ The grid of section 12.2 shows an image, not the text of its bytes.
 - **Editing Word, spreadsheets, slides and PDFs.** View only. "Open with the default app" is for edits.
 - **A tree view for JSON.** The code view folds it.
 - **Math and Mermaid diagrams in Markdown.** Mermaid needs its JavaScript library in a web view, a new dependency (AGENTS.md rule 4). Open question 5.
-- **Notebooks (`.ipynb`).** Later, if asked. They show as JSON until then.
+- **Notebooks (`.ipynb`).** Asked on 19 Nov: see section 51.
 - **A hex view for other binary files.** The card and "Open with the default app" cover them.
 - **Comparing two versions of a PDF or a Word file.** Later, if asked.
 - **Putting a new image into a database cell by drop.** Later, with the edits of 12.3.
@@ -1735,12 +2265,12 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 
 **The idea.** Every part of Pitwall writes what it does into one log, in one format, on the laptop and on the host. When something breaks, an agent runs one command and reads the whole story: what you clicked, what the app sent, what the engine did, which programs it started, how they ended, and how much memory each one used. The log is for finding bugs. It is not the work: terminal history, chats and the usage record stay as they are, and the cleanup never touches them.
 
-**What exists today** (read in the code on 12 Nov):
+**What exists today** (read in the code on 12 Nov, counted again on 14 Nov):
 
-- Engine: 137 log lines with `tracing`, in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
+- Engine: 137 log lines with `tracing` (about 220 on 14 Nov), in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
 - Measured on 12 Nov on the home Mac, test 13 (20 chats, 67 minutes, level info): 709 KB, 4,239 lines, about 167 bytes a line. 4,014 of the lines were one line repeated every second ("no Keeper answers"), now a debug line. Without it: 238 lines, 38 KB, so about 1 MB a day.
 - Keeper: its own file, `state/keeper.log`.
-- App: logs nothing.
+- App: about 15 error lines (`NSLog`, and one `Logger` in the port forward), only in the macOS system log, in no file (14 Nov). No click, no screen, no ref.
 - Kept already, and not part of this section: the terminal byte logs and the chat journal (ARCHITECTURE.md 4.5), and the usage record (ARCHITECTURE.md 21).
 
 ### 17.1 What the best do, and what we take
@@ -1817,8 +2347,8 @@ Logs
 - Environment: names only, never values. Arguments, URLs and error output: known secret forms are masked (`sk-…`, `ghp_…`, `Bearer …`, `password=…`, and each value of a `.env` file that the engine copied).
 - A test sends known secrets through every source and fails if one of them reaches a file.
 - The files are readable only by the owner (mode 0600, folder 0700), like `pitwalld.log` today.
-- Nothing leaves your machines. No cloud service.
-- A later idea (34.3, 15 Nov) has an agent check logs on an hourly or daily clock after a release. The lines above still hold: no secret in the report, the chat or the PR. Idea only, not started.
+- Nothing leaves your machines. No cloud service. One exception, for other people only: the lines that they choose to send to our server (17.11).
+- A later idea (61.3, 15 Nov) has an agent check logs on an hourly or daily clock after a release. The lines above still hold: no secret in the report, the chat or the PR. Idea only, not started.
 
 ### 17.7 How it would be built
 
@@ -1839,7 +2369,7 @@ Logs
 ### 17.9 Left out, and why
 
 - **Screen recording of the app** (like PostHog's session replay): heavy, and it records every secret on the screen. The click trace and the screenshots that the agents already take are enough.
-- **A cloud log service** (Sentry, PostHog, Datadog): your home Mac is the remote. Add one with part 8, when other people run Pitwall.
+- **A cloud log service** (Sentry, PostHog, Datadog): your home Mac is the remote. For other people, our own small server (17.11), not a paid service.
 - **Kernel tracing all the time** (`dtrace`, `fs_usage`, an Instruments recording): needs root or a change to System Integrity Protection, and costs too much to keep on. Instruments can still be run by hand on a slow path.
 - **The raw network traffic of agents**: forbidden by ARCHITECTURE.md 21 on a subscription login.
 - **Every key you type**: never, for your privacy and for the secrets that you type.
@@ -1856,6 +2386,109 @@ Nothing in this section is decided. Each "Proposed" is only a default for the la
 6. The key for a mark. Proposed: ⌥⌘L, in the Help menu as "Mark a problem", if no other shortcut of the app uses it.
 7. The resource sample. Proposed: every 10 seconds.
 8. When. Proposed: steps 1 to 3 right after part 3 and before part 6, because each later part is then debugged with them. Steps 4 and 5 with the settings window.
+
+### 17.11 A server that receives the logs of other people
+
+Asked by the owner on 14 Nov (notes 64 to 67 in `notes/2026-11-14-owner-notes.md`), in the owner's words:
+
+> we need a server that cna receive activities log from the. users so we cna go in there and see what hapened more in details
+
+**The idea.** When other people run Pitwall, their app and their engine send the lines of 17.2 to a small server of ours. When someone writes "it broke", we or an agent read their story there with the same `pitwall logs`, the same filters and the same trace IDs as our own log. For the owner nothing changes: the home Mac is the owner's server already (17.4).
+
+**When.** After steps 1 to 3 of 17.7, because the server only receives what they make. Before the first person outside runs Pitwall (part 8). Built earlier, it would receive nothing.
+
+**What the best do, and what we take**
+
+| Who | What they do | What we take |
+|---|---|---|
+| Tailscale | Each client sends its log to Tailscale's server, and the user can turn this off. `tailscale bugreport` writes a random ID into the log (BUG, the device's log key, the time, a random number). The user gives it to support, who find the exact spot | "Mark a problem" (17.2 row 8) sends at once and gives a ref to send us |
+| VS Code | One setting, `telemetry.telemetryLevel`: all, error, crash, off | One setting: Off, Errors only, Everything |
+| Zed | Two switches (diagnostics, metrics). Help, View Telemetry Log shows exactly what was sent | A "What was sent" button |
+| Sentry | Masks known secrets in the app, and again on its server (passwords, card numbers). The IP address is not sent by default | Masking twice: on the machine (17.6), again at the server. No IP address kept |
+| OpenTelemetry | The standard way to send logs over HTTP: `POST /v1/logs`, JSON or protobuf | Not now: our own JSON lines (17.4) are simpler. A converter later, if we ever want Grafana or another tool |
+
+**What is sent**
+
+| Setting | What goes to the server |
+|---|---|
+| Off | Nothing, except a "Mark a problem" that the person starts |
+| Errors only | Each error, hang and crash, with the 2 minutes of lines before it, like Sentry's breadcrumbs (17.1) |
+| Everything | Every line of 17.2 at the "Normal" detail (17.5) |
+| Mark a problem | The last 30 minutes of every line at "Full", with the person's note. A ref like `PW-7F3K9Q` goes to the clipboard, to send us by mail or chat |
+
+- The rules of 17.6 apply before anything leaves: no chat text, no terminal bytes, no file contents, no typed keys, secrets masked, environment names only.
+- The home folder becomes `~` in every path, so the user name of the machine never leaves.
+- Each machine sends the lines that it writes: the app its own, each engine its own. A broken link between laptop and host then does not hide the app's lines, and no line arrives twice.
+- The send works like the copy to the host (17.4): batches from where the last one stopped, kept while offline, sent later.
+
+**The question at the first start**
+
+```
+Help fix Pitwall
+  Pitwall can send its log to us when something goes wrong: what you
+  clicked, what failed, which program ended badly. Never your code, your
+  chats, your terminals or what you type. Names of projects and files
+  can appear.
+
+  ( ) Off     (•) Errors only     ( ) Everything
+
+  [ What exactly is sent ]                              [ Continue ]
+```
+
+In the settings page of 17.5, two more rows:
+
+```
+  Send to Pitwall   [ Errors only ▾ ]   Off · Errors only · Everything
+  [ What was sent ]   [ Delete what was sent… ]
+```
+
+- "What was sent" opens the lines of the last 7 days that left this Mac, as `pitwall logs` shows them.
+- "Delete what was sent…" asks once, then deletes every line of this install on the server. It shows the answer of the server.
+- The "Mark a problem" window (⌥⌘L, 17.10 point 6) gets one checkbox: "Send the last 30 minutes to Pitwall", shown with what goes. It is hidden on the owner's own machines.
+
+**The server**
+
+- **The program.** One small program in `engine/`, `pitwall-collect`, on the `axum` and `serde_json` that the engine has, and the line type of 17.7 step 1. No new dependency.
+- **One route to receive.** It takes a batch of lines, checks the install key and the caps, masks the secrets a second time, and adds the lines to `<install>/<day>.jsonl`. One day is one file, so the cleanup after 30 days deletes whole files, as in 17.4.
+- **One route to delete** all the lines of one install.
+- **The install key.** Each install makes a random key at its first start. It is not a login and holds no name. The server keeps no IP address. When part 8 brings accounts, the key ties to the account.
+- **Caps.** 50 MB for each install and day, and a total for the disk. Past a cap, the server takes nothing more that day and writes one line that says so. So one broken install cannot fill the disk.
+- **The machine.** One small Linux machine in the EU (Hetzner or Scaleway, about €5 a month, price to check), with Caddy in front for HTTPS and its certificate. The engine already builds for Linux (part 1).
+- **The size.** One day of one person: 1 to 5 MB at "Everything" (17 measured about 1 MB a day for the engine alone), much less at "Errors only". 100 people for 30 days: under 15 GB.
+
+**How we read it**
+
+- `pitwall logs --server` takes every filter of 17.4, plus `--install <key>` and `--ref PW-7F3K9Q`. `--ref` shows the 30 minutes around the mark, with the person's note on top.
+- A read key stays on the home Mac. Only the owner and the owner's agents read the server.
+- The habit of section 15 that reads PostHog errors can read this server the same way: each morning, new errors become draft PRs.
+
+**How it would be built**
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `pitwall-collect`: the routes, the caps, the second masking, the cleanup after 30 days. A test sends known secrets and fails if one reaches a file, as in 17.6 | Engine |
+| 2 | The machine, Caddy, the start at boot, a daily copy of the disk | New Linux machine |
+| 3 | The send in the app and in the engine: the batch code of 17.4 with a second address, only after the first-start question | App, engine |
+| 4 | The first-start question, the two settings rows, "What was sent", "Delete what was sent", the checkbox in "Mark a problem" | App |
+| 5 | `pitwall logs --server`, `--install`, `--ref`, and the read key | Engine |
+
+**Left out, and why**
+
+- **A paid service** (Sentry, PostHog, Datadog, Axiom): less code on the server, but a second format, a second way to read, a new dependency in the app, and other people's lines at one more company. Sentry for crashes only stays possible later.
+- **A web dashboard**: `pitwall logs --server` and the agents first. A page when there are enough people to need one.
+- **Screen recording**: same reason as 17.9.
+
+**To be confirmed**
+
+1. The first start asks, with "Errors only" chosen in advance. Proposed: yes. An app that sends without asking loses trust, and in the EU it needs consent.
+2. Names of projects, branches and files. Proposed: sent as they are, with the home folder as `~`, and the first-start question says so. To replace them with IDs is safer but makes a bug much harder to read.
+3. "Mark a problem" sends even when the setting is Off. Proposed: yes, because the person starts it and sees what goes.
+4. Where. Proposed: one small Linux machine in the EU.
+5. How long the server keeps lines. Proposed: 30 days.
+6. Who reads. Proposed: the owner and the agents on the home Mac, with one read key.
+7. When. Proposed: after steps 1 to 3 of 17.7, and before the first person outside runs Pitwall.
+
+Sources, read on 14 Nov: [Tailscale bug report](https://tailscale.com/kb/1227/bug-report), [VS Code telemetry](https://code.visualstudio.com/docs/configure/telemetry), [Zed telemetry](https://zed.dev/docs/telemetry), [Sentry server-side scrubbing](https://docs.sentry.io/security-legal-pii/scrubbing/server-side-scrubbing/), [OTLP logs over HTTP, as AWS documents it](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints_OTLP.html).
 
 ## 18. The UX pass, after the build (the owner's first try, 12 Nov)
 
@@ -1966,7 +2599,8 @@ Then Chief shows its plan: one card for each project, with a goal and a "done wh
 
 - An idea goes to work by itself. The owner must say yes, because the content comes from outside.
 - Folders and nested lists. Search and a few tags are enough for one person.
-- Reading the owner's X likes by itself. It needs a login, and it fills this list with things he did not pick for it. Bookmarks he keeps on purpose are a separate library (section 36), not a dump into Ideas.
+- Reading the owner's X likes or bookmarks by itself. It needs the X API and a login, and it fills the list with things never chosen.
+- Bookmarks he keeps on purpose are a separate library (section 63), not a dump into Ideas.
 - Sharing ideas with other people. Pitwall is for one owner.
 
 ### 19.7 Open questions, each with a proposal
@@ -2503,7 +3137,7 @@ Asked by the owner on 12 Nov (note 55), in the owner's words:
 
 **What it is.** At the end of each turn, one short line under the answer counts what the agent did, by kind: "Read 12 files · Searched 6 · Edited 4 files +120 −31 · Ran 5 commands · Thought 5 times · 3 messages · 4 min 10 s". A click opens a table with one row for each kind, and each row opens the calls of that kind. The same counts exist for the whole chat and, in the usage dashboard, for any day, agent or project.
 
-Cost, tokens and a list of conversations on the user dashboard, filtered across branches and workspaces, is a later idea (section 41). Idea only, not started.
+Cost, tokens and a list of conversations on the user dashboard, filtered across branches and workspaces, is a later idea (section 67). Idea only, not started.
 
 **The data is already there.** The decoder gives every tool call a kind: `tool_kind` in CONTRACTS-3.md, with the values `READ`, `EDIT`, `SEARCH`, `EXECUTE`, `FETCH`, `AGENT`, `QUESTION`, `PLAN_EXIT`, `MCP` and `OTHER`. The usage ledger keeps one `tool_call` row for each call, with its tool, its source, its time and its status (ARCHITECTURE.md section 21). The text blocks and the reasoning blocks are items of the turn too. So the line is a count over the items of one turn: no new event and no new table. Only the split of shell commands (25.3) is new code.
 
@@ -2633,6 +3267,8 @@ He mostly looks at it, as a visual graph of the steps: which agents, which resea
 
 ### 26.2 Loops, and a strict judge
 
+Also in section 33 (Claude and Codex work together: build, then review, in a loop with a limit on rounds, and a check of the review).
+
 The list at the top of this section already includes loops: back to the builder until the reviewer passes the work, with a limit on the count.
 
 **Added 13 Nov. Idea only, no build. Not started.** One shape: a review agent, and a strict judge agent with high criteria. If the judge does not pass the work, the workflow goes back for another attempt. Each pass can see what the previous turn did. The judge is named in 7.2 as an idea. The permissions table there has no column for it.
@@ -2755,7 +3391,7 @@ So Grok Bot does not need the 14-inch to keep working, and the phone already has
 
 **The idea.** Chief drives Grok Bot on the 14-inch with `agent-desktop`, through the Mac's accessibility tree: it reads the bots and the messages, and it clicks and types to act. Pitwall draws its own UI from what is read, on the laptop and on the phone. Grok Bot's own window is only the thing that Chief drives.
 
-Computer use on that host session is what 3.6 (15 Nov) would move into a guest or a remote sandbox. Idea only, not started. It does not change the bridge in this section.
+Computer use on that host session is what 3.7 (15 Nov) would move into a guest or a remote sandbox. Idea only, not started. It does not change the bridge in this section.
 **Order, added 14 Nov (29.1).** Idea only, not started. An official route comes first: a webhook, a routine trigger, or an official API if one exists. This bridge is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
 
 **Tested on 12 and 13 Nov, on the owner's Mac, with `agent-desktop`, headless (no focus taken).**
@@ -2878,7 +3514,7 @@ Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in t
 
 **The idea.** One page, the main column of the Pit wall, the first screen of the app (5.7, decision 2). It lists everything that waits on the owner, from every workspace, chat and project of both organizations, in three kinds: **decide**, **test**, **do**. Each item carries what is needed to act on it right there: the question and its options, or a button that opens the new page in the running app, or the steps. The answer goes back to the chat that asked. The engine adds and closes items the moment something happens, and Chief writes, merges and ranks them. The owner never opens a workspace just to find out what it wants.
 
-A dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 40). This page stays the tasks that wait. Idea only, not started.
+A dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). This page stays the tasks that wait. Idea only, not started.
 
 ### 30.1 What the best do, and what we take
 
@@ -2920,7 +3556,7 @@ Sources:
 
 (The FitFight examples are made up to show the shape.)
 
-A feature that is on only for the owner, on the live build (34.1, 15 Nov), is a Test item: a link to that live page, then "Works", "Does not work" or "Later". Idea only, not started.
+A feature that is on only for the owner, on the live build (61.1, 15 Nov), is a Test item: a link to that live page, then "Works", "Does not work" or "Later". Idea only, not started.
 
 ### 30.3 One item, and the order of the list
 
@@ -2968,7 +3604,7 @@ The center of the owner's ask: "directly the page with the link".
 | A form or a rule on the server (a check, a limit, a permission) | The page that uses it, plus the cases to try: "an empty name is refused", "an 11th fight in one day is refused". With no page, "Try it" runs the call or the test that the agent wrote, and shows the answer |
 | An email or a notification | The agent's preview of it, or "Send it to me" at the owner's own address |
 | A change in the database | The data browser (12) opened on that table |
-| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it |
+| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it. Full design: 56 |
 | A component with a Storybook story | The story's address |
 | A PR | The PR drawer (8), with the test links of its workspace on top |
 
@@ -3019,7 +3655,7 @@ The center of the owner's ask: "directly the page with the link".
 
 ### 30.8 Where it shows
 
-- **Mac:** the main column of the Pit wall, beside the board. A key opens it from anywhere.
+- **Mac:** the main column of the Pit wall, beside the board, above "Workspaces by stage" (35.5). A key opens it from anywhere.
 - **Inside a workspace:** its own items sit on top of its chat. Answering there clears them on the page.
 - **Phone:** one of the main tabs. A notification for each item that stops an agent, with the answer buttons in the notification. Test links open in Safari over Tailscale.
 - **In the morning:** after the night shift (5.2), this list is the morning summary.
@@ -3189,7 +3825,7 @@ Asked by the owner on 13 Nov, note 62 in `notes/2026-11-13-owner-notes.md`, in t
 
 Idea only, no build. Builds on Chief (section 5), Ideas (section 19) and "Needs you" (section 30).
 
-A notebook for one workspace or one conversation is a different idea (section 33). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 39).
+A notebook for one workspace or one conversation is a different idea (section 60). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 65).
 
 **The idea.** One memory of everything Pitwall learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
 
@@ -3245,7 +3881,3006 @@ Merge the memory folders of the Claude accounts into one folder, and point every
 3. Import the memories that exist today (each Claude account, Codex) one time? Proposed: yes, read only, each fact marked with where it came from.
 4. Should whole chats go in, or only briefs? Proposed: briefs only. Whole chats stay where they are and are found by the search of section 11.
 
-## 33. A notebook for one workspace and one conversation
+## 33. Claude and Codex work together: one builds or reviews, the other checks it
+
+Asked by the owner on 13 Nov, in a chat, in the owner's words:
+
+> one of the things that we need to have also inside repo Claude N GPT Astra like talk to each other to brainstorm and come up with ideas, you know? They won't, I won't one to review the code and then the other one to say if the review is good or not. Or if it's too much or something. We need to make both of those agents work together
+
+Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (section 26) and the change of agent in a chat (section 20).
+
+**The idea.** Claude Code and Codex (GPT) are two different models, so they miss different things. Pitwall lets them work as a pair on one task: each one reads what the other wrote and answers it. The owner gets one result that both agreed on, plus the points where they did not agree.
+
+**Three ways to pair them.**
+
+| Mode | What happens | Ends when |
+|---|---|---|
+| **Brainstorm** | Both get the same question. Each writes its ideas without seeing the other's. Then each reads the other's list and says what is good, what is wrong and what is missing. A last step merges the two into one list | Both have answered once, or the owner stops it |
+| **Review, then a check of the review** | Agent A reviews the diff. Agent B reads the diff and A's review, and marks each comment: right, wrong, or too much (a nitpick, or a change bigger than the task). B also adds what A missed | B has marked every comment |
+| **Build, then review** | Agent A builds. Agent B reviews. A fixes, or answers why not. It loops | B passes it, or the count of rounds hits its limit |
+
+**Rules.**
+
+- **Either agent can take either seat.** Claude reviews and Codex checks, or the other way. The owner picks a default for each repository.
+- **A limit on rounds** (proposed: 3), so two agents never argue without end. What is still open after the limit goes to the owner, in "Needs you" (section 30).
+- **The owner sees the talk.** One thread with both agents, each message marked with its agent, as in a group chat. The final result sits on top.
+- **Disagreements are shown, not hidden.** When the two do not agree, the owner sees both sides in one short line each, and decides.
+- **The checker cannot change code.** It has the Reviewer's permissions (7.2). Only the builder writes.
+- **Each agent runs on its own login.** Claude on the owner's Claude subscription, Codex on the owner's ChatGPT one. Pitwall never reads or copies either login (PLAN.md section 6).
+
+**Where it shows up.**
+
+- A "Second opinion" button on any review or answer: it sends that text to the other agent to check.
+- A ready workflow, "Pair review", in the workflows of section 26.
+- The review action of part 6 (section 2, "Models and chats") gets a setting: one reviewer, or a pair.
+
+**Open questions, each with a proposal.**
+
+1. Does each agent see the other's whole chat, or only its final answer? Proposed: only the final answer and the diff, so each one stays independent and the cost stays low.
+2. Who merges the brainstorm into one list? Proposed: Chief, or the agent that did not write last.
+3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
+4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else. **Decided on 20 Nov (52.6, decision 3):** off by default everywhere, on for a project only when the score of the reviewer shows that the pair finds more.
+
+## 34. A new workspace shows each step of its setup in a terminal, not one wait
+
+Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
+
+> when we start new workspace we copy env run script pnpm install all those stuff we should show them logged in terminal so we can see what's going on rather than just single wait...
+
+**What happens today.** The engine runs the steps of ARCHITECTURE.md section 22.2: name, fetch and worktree, copy list, shared folders, `.context`, ports, setup command. Until the last step, the owner sees one amber line in the header that changes text ("Setting up: Copying files", `WorkspaceList.stepText`) and a dot that pulses in the list. He does not see which branch it came from, which files were copied, or how long a step takes. The "Setup" terminal opens only at the last step, and only when the project has a setup command. With no setup command, nothing is ever logged.
+
+**What changes.** The "Setup" terminal opens at the first step, for every new workspace, and every step writes its lines there as it runs. The setup command then runs in that same terminal, so its output (for example `pnpm install`) follows the engine's lines with no gap. One place shows the whole story, from "picking a name" to "ready".
+
+**How it looks.** The look of the screenshot: a muted prompt, a header for each group, a green tick with the time of each step, and a short summary at the end.
+
+```
+pitwall ❯ new workspace lusaka · Home Mac · from main
+
+▶ Worktree
+  ✔ git fetch origin main (1.2s)
+  ✔ branch lusaka from origin/main at cb08615 (0.3s)
+▶ Files
+  ✔ copied .env, .env.local, ios/GoogleService-Info.plist (3 files)
+  ✔ linked .turbo to the main folder
+  ✔ made .context
+  ✔ ports 41020 to 41029 (PITWALL_PORT=41020)
+▶ Setup
+  lusaka ❯ pnpm install && pnpm prisma generate
+  Packages: +1204
+  Progress: resolved 1204, reused 1198, downloaded 6, added 1204, done
+  ✔ Generated Prisma Client (v6.2.1) in 212ms
+
+ℹ ready in 41.8s
+lusaka ❯ █
+```
+
+**Rules.**
+
+- **Names, never values.** A line names a copied file, never what is inside it. The masking of section 17.6 applies to every line the engine writes here.
+- **A failure stops at its step and says why.** A red cross on that step with the error in one or two lines (for example "the branch lusaka exists on origin, took lusaka-2", or the last lines of `pnpm install`), then "Retry from this step". The header line keeps its short text and a click on it opens this tab.
+- **The chat does not wait.** The chat can start as soon as the worktree exists, as today (section 22.2, step 7). The terminal keeps logging beside it.
+- **A command that the owner did not approve** (section 22.2: it came with a clone, or a teammate changed it) is still typed and not entered. The log says it plainly above the prompt: "This setup command is new on this host. Read it, then press Return to run it."
+- **It stays.** The tab is not closed at "ready". The owner closes it, or it goes with the workspace. A workspace made while the app was closed shows its full log when he opens it.
+- **The same log everywhere these steps run:** restore (22.6), move and "take offline" (22.10), and "Copy again" of the `.env` files.
+
+**What exists already.** The engine sends the current step to the app (`WorkspaceStep`), and the app opens the "Setup" tab by itself one time (`AppModel.swift`, `setupsShown`). The terminal registry can open a named terminal for a workspace (`engine/work/src/create.rs`, step SETUP). What is new: open that terminal at step NAME, and let the engine write its own lines into it.
+
+**Open questions, each with a proposal.**
+
+1. How does the engine write its lines into the terminal? Proposed: as output of the terminal (the same stream the app already shows), not typed into the shell, so they never run as a command and they stay out of the shell history. Not checked yet if the registry of `engine/term` can do it.
+2. Does the tab open by itself even when the owner is on another workspace? Proposed: no. It opens when he opens that workspace, and the dot in the list says "setting up" until then.
+3. Does a workspace with no setup command keep the tab after "ready"? Proposed: yes, the log is short and it shows what was copied. The owner can close it.
+4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
+
+## 35. Where each workspace is: its stage, what is left before merge, and what waits on the owner
+
+Asked by the owner on 14 Nov, note 63 in `notes/2026-11-14-owner-notes.md`, in the owner's words:
+
+> Oh yeah, one thing also I want you to add inside the to-do. This  I never know when a workspace is ready for PR. So we should have an agent. I don't know if it's the agent of the conversation that we talked to or something else, an main agent, but there should be something that says the status of this workspace automatically for us if Vercel, I IDEating, if we are developing, if we're reviewing, if like what's preventing maybe like a PR or something like this. Because I never know. I always ask the agent and then sometimes there's this and there's that. So it would be nice if we can see the status. We can see if there's some blocking stuff on the user. What is left to be done actually before they are ready to merge the PR, which is a talk about I have no ideas or add my thoughts then take it automatically added inside the metadata of the conversation or upon the display or whatever, you know. And also in the future dashboard that the user will have in the main app. Maybe we could group that all together, you know, like the task of the user, the to-do, the status, maybe I don't know
+
+**The problem.** The owner never knows when a workspace is ready for a PR. To find out, the owner asks the agent of that chat, and the answer is often "yes, but": a test fails, a question waits, the branch is behind main, the preview deploy failed. Each answer costs a message and part of the limit, and it is stale an hour later. Across 15 workspaces, nobody can say which ones are close to a merge.
+
+**The idea.** Every workspace carries three things, kept fresh by themselves and shown wherever the workspace shows:
+
+1. **Its stage**, one word: where the work is in its life (35.2).
+2. **Who it waits on**: an agent, the owner, GitHub, or nobody (35.3).
+3. **"Left before merge"**: a short list, each row done or not, and each row that is not done names who does it, with one button (35.4).
+
+**Who says it.** The owner asked: the agent of the chat, or the main agent? Neither, for the facts. The engine computes all three from facts, with plain code, at once and with no tokens. An agent forgets, spends its limit to answer, and cannot see GitHub or Vercel live. The agent of the chat adds only what code cannot know: that its work is done, and what to test (`.context/review.json`, 30.4). Chief turns a stuck workspace into a question for the owner (35.6).
+
+**What it completes.** The brief of 5.2 has a "status" fact, and the board of 5.2 moves cards on PR events. This section is what that status is, how it is found, and what stands between a workspace and its merge. "Needs you" (30) lists the owner's own items; this section lists the state of every workspace. Both sit on one screen (35.5), the grouping the owner asked for.
+
+### 35.1 What the best do, and what we take
+
+Checked on 14 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code agent view (30.1) | Rows grouped as "Needs input", "Ready for review", "Working", "Completed" | Group by what stops the work |
+| Graphite PR inbox | Six default sections: Needs your review, Approved, Returned to you, Merging and recently merged, Drafts, Waiting for review | Sections named by who has the ball |
+| GitHub's merge box, and its GraphQL fields | `mergeStateStatus` (CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, DRAFT, HAS_HOOKS, UNKNOWN), `reviewDecision`, `statusCheckRollup`, open review threads | The rows after the PR, from the query that section 8 already plans |
+| Vercel and Netlify on GitHub | The preview deploy posts its state and its link on the commit | The deploy row, with no Vercel login of our own |
+
+**What nobody does.** Every tool above starts when a PR exists. None says "no PR yet, because 1 test fails and the owner has not tried `/signup`". Pitwall sees the chat, the worktree and the checks, so it can say what stands before the PR too.
+
+Sources:
+
+- [Graphite: PR inbox](https://graphite.com/docs/use-pr-inbox)
+- [GitHub GraphQL: enums, MergeStateStatus](https://docs.github.com/en/graphql/reference/enums#mergestatestatus). The list of values was read in a generated copy of the schema, not on this page. Check it before the build.
+
+### 35.2 The stages
+
+One at a time. Each is set by plain code from facts, never by hand.
+
+| Stage | Means | Set when |
+|---|---|---|
+| **Idea** | Talking and planning, no change yet | No commit ahead of its base and no changed file |
+| **Building** | Work is changing | A changed file or a commit, no PR, and a row before "PR open" (35.4) is not done |
+| **Ready for PR** | Nothing stands before the PR | Rows 1 to 4 of 35.4 are done, and no PR exists |
+| **In review** | The PR is open and something is left | PR open, draft or not, and a row from 6 to 11 is not done |
+| **Ready to merge** | Nothing is left | Every row of 35.4 is done |
+| **Merged** | Done | The PR is merged. Then archive, as today |
+
+A PR closed without a merge shows **Closed**, in grey. When the agent opens the PR by itself, "Ready for PR" is skipped.
+
+### 35.3 Who it waits on
+
+One mark beside the stage, as the color of the dot in the list.
+
+| Mark | Means | From |
+|---|---|---|
+| **Working** | An agent runs in a chat of this workspace | Chat events |
+| **Waits on you** (red) | An item of "Needs you" (30) stops it: a question, a permission, a test, a step | The items of 30 |
+| **Waits on GitHub** | Checks run, the deploy builds, or someone else must review | The PR query (8) |
+| **Stopped** | The usage limit (23), an error of the agent, a crash, a rate limit | Chat events, 23, 24 |
+| **Idle** (amber after 1 hour) | Nothing runs and nothing waits, and the stage is not "Ready to merge" or "Merged" | None of the above |
+
+"Idle" is the case the owner asks the agent about today: nobody has the ball. Chief looks there first (35.6).
+
+### 35.4 "Left before merge"
+
+One list for each workspace. A row that does not apply is hidden: no CI, no preview deploy, no review required. Each row is done, not done (with who does it), or unknown (with why).
+
+| # | Row | Done when | Who, and the button |
+|---|---|---|---|
+| 1 | The agent is done | Its last turn ended with no open question and no tool running, and it said done (`.context/review.json` exists, or the "next" line of the brief is empty) | The agent. "Ask it to finish" |
+| 2 | Committed | No changed file is left out of a commit | The agent. "Commit" |
+| 3 | Checks on the Mac | The project's check command passed on the last commit: tests, types, lint, or `scripts/gate.sh` in this repository. A pass on an older commit shows "passed on an older commit" | The agent. "Run checks" |
+| 4 | Open questions | No decide item of this workspace is open (30.5) | The owner. The question, right there |
+| 5 | PR open | A PR exists and is not a draft | The agent. "Create PR" (the form of 8) |
+| 6 | CI | Every required check is green on the last commit | GitHub, then the agent. "Fix with the agent", with the failing log |
+| 7 | Preview deploy | Ready, with its link. Else "building", or "failed" with the link to its log | Vercel or Netlify, then the agent |
+| 8 | Tested by you | Every test item of this workspace (30.4) has "Works" | The owner. "Open `/signup`" |
+| 9 | Reviews | Approved, or no review required. Else "changes asked" or "3 open threads" | The reviewer, then the agent. "Send all open threads" (8) |
+| 10 | Up to date | No conflict, and not behind main when the repository asks for it | The agent. "Fix with the agent", "Update branch" (8) |
+| 11 | Ship level | The ship level of the repository (7.4) allows this merge, or the owner said yes | The owner. "Merge" |
+
+- **The first row that is not done is "next".** It gives the one line shown everywhere: "Ready for PR · next: open the PR", "Building · next: the agent, 2 checks fail", "In review · next: you test `/signup`".
+- **Unknown is never a tick.** A fact that the engine cannot read (no `gh` login, no check command set by "Set up this project", 28.6) shows grey with the reason.
+- **Rows 5 to 11 are the merge box of section 8,** with the same query and the same buttons. Rows 1 to 4 are new: what stands before a PR, where the owner loses the most time today.
+
+### 35.5 Where it shows
+
+- **The workspace list:** the stage as a small chip, and the dot of who it waits on. Hover shows the "next" line.
+- **Top of the workspace, above the chat:** one line, "In review · 3 left · next: you test `/signup`". A click opens the full list. This is "the metadata of the conversation" of the ask.
+- **The brief (5.2) and `.context/brief.md`:** two more lines, `stage:` and `left:`. The agent of the chat reads the same truth, so "where are we?" in the chat gets the same answer as the page.
+- **The board (5.2):** the chip on each card. The four columns stay, and each holds stages: Backlog (Idea), In progress (Building, Ready for PR), In review (In review, Ready to merge), Done (Merged).
+- **The Pit wall, the main dashboard:** one screen, two parts.
+  1. **Needs you** (30), on top: the owner's decisions, tests and steps.
+  2. **Workspaces by stage**: Ready to merge first, then Ready for PR, In review, Building, Idea, each with a count and the "next" line of each workspace. Idle ones carry the amber mark. The same filters, and the switch that groups by project (30.3): "FitFight: 2 ready to merge, 1 waits on you, 9 building".
+- **Phone and voice** (part 7, 5.8): "what is ready to merge?" and "why is the auth workspace not ready?" answer from this list.
+- **Notifications:** one when a workspace becomes "Ready to merge". "Waits on you" already notifies (30.8). No notice for the other changes.
+
+### 35.6 Who keeps it fresh
+
+| Who | What it does | Cost |
+|---|---|---|
+| **The engine**, plain code | The stage, the mark and every row, from facts: the git status of the worktree, chat events, the last run of the check command and its commit, the PR query of section 8 (`mergeStateStatus`, `reviewDecision`, `statusCheckRollup`, review threads, deployments), and the items of 30 | At once, no tokens. GitHub at most once a minute for each project, in the batched query (ARCHITECTURE.md, Git), and at once after a push from Pitwall |
+| **The agent of the chat** | Says it is done and what to test, in `.context/review.json` (30.4) | Nothing new: 30 asks for it already, in the start instruction (28.1) |
+| **Chief** | A workspace Idle for 1 hour becomes a decide item on "Needs you": "The auth workspace stopped after the login form. Open the PR, go on, or archive?" Answers "what is ready?" | In the same pass as the brief, when a chat goes quiet (5.2) |
+
+### 35.7 How it would be built
+
+- In the host engine, one pure function: the facts of a workspace in, the stage, the mark and the rows out. One table test covers every stage.
+- Most facts are watched already: the worktree, chat events, ports. New: the last run of the project's check command, with its commit and its exit code. The reader of `.context/review.json` comes with 30, and the PR query with 8.
+- Before section 8 is built, rows 5 to 10 come from `gh pr view --json isDraft,mergeStateStatus,reviewDecision,statusCheckRollup`.
+- One event to the app when any of the three changes, like `WorkspaceStep` today. The app draws the chip, the line and the list.
+- Before Chief exists, everything but the Idle question works on the engine alone.
+
+### 35.8 Left out, and why
+
+- A stage that the owner sets by hand. A board kept by hand goes stale (5.2). A card dragged on the board shows "set by you" until the next fact moves it.
+- A time left ("ready in 20 min"). Nothing gives it reliably.
+- A health score for each workspace. The list says what is wrong; a score hides it.
+
+### 35.9 First test, before any code
+
+With the one-day test of 30.11: a plain chat with `gh` and `git` writes the list of 35.4 for every FitFight workspace, as one Markdown table, three times that day. Count how often the owner still asks an agent "is this ready?", and how many rows were wrong.
+
+### 35.10 Open questions, each with a proposal
+
+1. The names of the stages. The owner said "ideating, developing, reviewing". Proposed: Idea, Building, Ready for PR, In review, Ready to merge, Merged, plain and short in a chip.
+2. Does "Tested by you" stand before the PR, with rows 1 to 4, or after it, as row 8? Proposed: after, so CI and the preview deploy run while the owner tests, and the preview link is there to test on.
+3. Does a workspace "Ready for PR" open its PR by itself? Proposed: only when the ship level of the repository allows it (7.4).
+4. How long before "Idle" turns amber and Chief asks? Proposed: 1 hour, a number in CONTRACTS.md when built.
+5. "If Vercel" in the ask is read as the state of the preview deploy (row 7). If it meant something else, say so.
+
+### 35.11 Every point of note 63, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Never knowing when a workspace is ready for a PR | 35.2 "Ready for PR", 35.4 |
+| An agent, of the chat or the main one, that says the status by itself | "Who says it", 35.6 |
+| Vercel | 35.4, row 7 |
+| Ideating, developing, reviewing | 35.2 |
+| What prevents a PR | 35.4, rows 1 to 4 |
+| What blocks on the owner | 35.3 "Waits on you", rows 4, 8 and 11 |
+| What is left before the merge | 35.4 |
+| Added by itself to the metadata of the chat, on the display | 35.5, the top of the workspace and the list |
+| In the future dashboard of the main app | 35.5, the Pit wall |
+| The owner's tasks, the to-do and the status, grouped together | 35.5, "Needs you" and "Workspaces by stage" on one screen |
+
+## 36. Charts of the owner's own use: what each account is worth, who spends it, and when
+
+Asked by the owner on 14 Nov, in a chat, in the owner's words (note 68):
+
+> we should have this type of anlytics in the app do we have any dashboard idea stuf fin the todo.md?
+
+> think what we could have as chart and stuff about my usage
+
+**Where the numbers come from.** In the same chat the assistant added up the Claude Code transcripts on this Mac (`~/.claude/projects`, 11 GB, 4,520 files, every account) with a script of about 30 lines. Each reply of the agent carries its model and its token buckets. A streamed reply is written several times, so it counts once, by its message id and request id. Every number below comes from that script. The full record starts in October: older files were most likely removed by the default 30-day cleanup, before `cleanupPeriodDays` was set to 3650.
+
+**What exists already.** The Usage sheet of part 6 (ARCHITECTURE.md section 21, CONTRACTS-6.md section 10): tokens by day and by hour, split by agent, account, model, organization or workspace; one line for each limit; a grid of hour by weekday; a row for each turn; the tools. Its gaps: it counts only the chats that run in Pitwall, so it starts empty. It shows no money, does not split sub-agents from the main chat, and does not count chats that run at the same time.
+
+### 36.1 Two inputs first
+
+1. **Import the history.** A one-time read of `~/.claude/projects` into `usage_turn` and `tool_call`, each row marked as imported, with the same rule of one count per reply. It is the same reading as "Old chats" in section 20, which imports the chats themselves. It also covers the agents run by hand in a terminal tab (decision B16). Every account shares one `projects` folder, so the transcript does not name the account; the `session-env` folder of each account does (37.4). Codex and OpenCode in the same way: 37.5.
+2. **A table of prices.** The API list price of each model and each bucket, with its date: input, output, cache read, a 5-minute cache write (1.25 times input), a 1-hour cache write (2 times input). The charts say "worth at API prices", never "spent". What the owner spends is the price of his plans.
+
+### 36.2 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub | A calendar of the year, one square for each day, darker when busier. From use, not checked | Chart 7 |
+| WakaTime | Time by project and by language, and a weekly email. From use, not checked | Chart 3, and a weekly line (section 15) |
+| ccusage (open source, for Claude Code) | Reads the same transcript files: reports by day, month and session, by model, with a cost at API prices, and a view of each 5-hour window with its rate and a forecast. From use, not checked | Charts 1 and 10, and the reading of 36.1 |
+| Anthropic Console | Tokens by model for each day, with the cache split, for API keys only. From use, not checked | Charts 4 and 8 |
+| Spotify Wrapped | A short story of the year, one fact on each card | A monthly recap of these charts, as a habit (section 15). Later |
+
+### 36.3 The charts, with the owner's own numbers
+
+| # | The question | The chart | The owner's number | New? |
+|---|---|---|---|---|
+| 1 | What is each subscription worth? | A running total at API prices, by account and by month, next to the price of the plan | $12,994 since July; $381 a day on average since 1 Oct; top day 12 Nov, $2,063 | New |
+| 2 | Who spends: my chats or their sub-agents? | Stacked bars for each day: main chat and sub-agents | Sub-agents $8,931 (69 %), main chats $4,063 | New |
+| 3 | Which project? | Bars by project, with the workspaces folded into their project | fitfight $3,838, simoria $2,882, ide $2,120, affect-ui $1,606 | By workspace exists; by project and in dollars is new |
+| 4 | Which model, over time? | Stacked area for each week, in dollars | Fable 5.2 took $1,880 of $4,064 in its first week (46 %) | Tokens by model exist; over weeks and in dollars is new |
+| 5 | How many agents at once? | A line of the chats that work in each 10 minutes, with the peak marked | Peak 22 at once, median 2; 26 windows of 10 minutes with 10 or more | New |
+| 6 | When? | Grid of hour by weekday | Thursday has 42 % of all output; peak at 17:00; agents keep working from 0:00 to 6:00; quiet from 7:00 to 10:00 | Exists |
+| 7 | Every day | A calendar like GitHub's; a click opens that day | Active on 34 of 45 days since 1 Oct; the week of 2 Nov is almost empty ($280) | New |
+| 8 | What do the tokens go to? | One bar of the mix: cache read, cache write, new input, output | 97.3 % of the input comes from the cache; output is 0.43 % of all tokens | New |
+| 9 | What do the agents do? | Bars of tool calls by kind | Bash is 66 % of 179,840 calls, Read 13 %, MCP tools 6 % | By tool exists; by kind is section 25 |
+| 10 | When will I hit a limit? | Each limit line, with a dotted forecast up to its reset | From the samples of section 21 | The forecast is new |
+| 11 | Why was that day expensive? | The top days; a click lists its chats and workspaces | 12 Nov $2,063 and 29 Oct $1,769, both Thursdays | New |
+| 12 | What does a result cost? | Dollars per message typed, and per merged PR (the factory numbers of section 5) | About 4,700 messages typed, about $2.76 each | New |
+
+### 36.4 Rules
+
+- **Worth, not spent.** A dollar number is always labeled "at API prices", with the date of the price table.
+- **Empty, never 0.** A number that the agent does not report stays empty, as in section 21.
+- **Only the agents' own files.** The import reads the transcript files on disk. It reads no login token and calls no private endpoint (PLAN.md section 6).
+- **The same counting everywhere.** One count for each reply, by message id and request id, in the import and in the live ledger, so the two parts of one chart match.
+
+### 36.5 Open questions, each with a proposal
+
+1. Does the owner type the price of each plan? Proposed: yes, one field for each account in the settings. Chart 1 then shows the worth divided by the price.
+2. Does the import guess the account of an old row from its time? Proposed: no. A guess would be wrong whenever two accounts worked at the same time. Since 15 Nov no guess is needed: the `session-env` folder of each account names its chats (37.4). A chat found in neither stays "unknown account".
+3. Where do the new charts go? Proposed: a first tab "Overview" in the Usage sheet with charts 1, 2, 5 and 7 at the top, and the others in the views that already exist.
+4. In what order? Proposed: the import and the price table first (engine), then the Overview tab, then the rest.
+
+## 37. A breakdown of AI use: tokens, cache, dollars and the weekly limits, by workspace, by agent and for Chief
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words (note 69):
+
+> Generate insight into to-do.  md  that we need to have a breakdown. We need a high visibility on the usage of AI. So we need to have the detail of the usage both in terms of tokens, pricing. So dollars, the dollars we can get it from the model price and the token consumed. And the cache tokens. And then we also need to have base of the usage of the week. So I want to know how much usage with Fable, with the normal weekly, how much I spend on every single workspace. And then you know there's also going to be the chief agent. So how much also money or like usage is spent on this main agent. I want it to also the breakdown for each workspace of how much token we use, how much everything from both OpenAI Code, Codex and all that stuff. So can you add it please inside the to-do.md
+
+"OpenAI Code" is read as OpenCode, the agent of the Pitwall builders, next to Codex, the agent of OpenAI. To confirm.
+
+**What it adds to section 36.** Section 36 draws the history. This section is the table under the charts: every number of one week, split in each way the owner asked. Three things are new: the weekly limits (all models, and Fable) next to the dollars; Chief as its own row; and Codex and OpenCode in the same table as Claude Code.
+
+**Where the numbers come from.** Three small scripts in `.context/` of this workspace (not in the repository), run on 15 Nov at 15:12. They read the Claude Code transcripts, the Codex session files and the OpenCode database on this Mac, with the counting of section 36 (one count per reply). The week is the week of account b: from its reset on Sun 8 Nov at 23:00 (Paris time) to the next one, Sun 15 Nov at 22:59. Dollars are at API list prices (36.1). For the OpenAI models the prices come from two price sites, not from openai.com (37.5).
+
+### 37.1 This week, with the owner's own numbers
+
+**By agent.** M is a million tokens.
+
+| Agent | Model calls | New input | Cache read | Cache write | Output | Worth at API prices | How it is paid |
+|---|---|---|---|---|---|---|---|
+| Claude Code | 34,232 | 0.1M | 7,805M | 235M | 38.8M | $4,489 | The plans of accounts a and b |
+| OpenCode: the Pitwall builders in `~/pitwall-build` | 14,193 | 16.1M | 1,680M | 50M | 6.7M, and 7.6M of reasoning | $633 | By use, through OpenRouter. The key stopped at its cap: "$1,219.10 of $1,219.00 used; does not reset" |
+| Codex | 333 | 1.6M | 43M | 0 | 0.1M | $60, and 14 calls of `codex-auto-review` with no price | The Plus plan |
+| All | 48,758 | 17.7M | 9,528M | 285M | 45.6M, and 7.6M of reasoning | $5,182 | |
+
+**What the dollars of Claude Code pay for.** Writing the cache: $1,915 (43 %), of which $1,278 for 5-minute writes and $637 for 1-hour writes. Reading the cache: $1,561 (35 %). Output: $1,013 (23 %). New input: under $1. So more than three quarters of the money goes to the cache, and writing the cache alone costs almost twice all the output. 97 % of all input tokens come from the cache.
+
+**Fable.** Claude Fable 5.2 made 6,214 of the 34,232 calls of Claude Code (18 %), but $2,037 of its $4,489 (45 %). Opus 5.5 made almost all the rest: 27,953 calls, $2,451. Sonnet and Haiku: $1.
+
+**Main chats and sub-agents.** In Claude Code, sub-agents $3,062 (68 %), main chats $1,427. The same share as in 36.3, chart 2.
+
+**One day.** Thursday 12 Nov alone: $2,114, 47 % of the week of Claude Code (days in UTC).
+
+**The weekly limits.**
+
+| Account | Limit | Used on 15 Nov, 15:12 | Resets | Worth of its use this week | 1 % of the limit is worth about |
+|---|---|---|---|---|---|
+| b | Weekly, all models | 78 % | Sun 15 Nov, 22:59 | $3,530 to $4,260 | $45 to $55 |
+| b | Weekly, Fable | 42 % | Sun 15 Nov, 23:00 | $1,200 to $1,820 | $29 to $43 |
+| a | 5-hour, weekly, weekly Fable | 0 % | Thu 19 Nov, 23:00 | Nothing since its last reset, Thu 12 Nov at 23:00 | |
+| Codex, Plus | 5-hour | 100 % on 13 Nov at 15:27: the limit was hit | | | |
+| Codex, Plus | Weekly | 17 % on 11 Nov at 18:07, 55 % on 13 Nov at 15:27 | Reset on 14 Nov, 22:06 | $60 | |
+
+- **Why a range for b.** $1,320 of the week is in chats that ran on both accounts (a chat resumed on the other account). The low end counts them for b only after the reset of a on 12 Nov, when a stopped being used. The high end counts all of them for b.
+- **What it says.** At this rate, the weekly limit of b holds about $4,500 to $5,500 of use at API prices, and its Fable limit about $2,900 to $4,300. 37.7 tests whether that rate is stable.
+
+**By workspace.** All agents, sorted by worth.
+
+| Workspace | Claude Code | Codex | OpenCode | Worth | Share of the week |
+|---|---|---|---|---|---|
+| ide/caracas-v1 | $1,837 | $51 | | $1,888 | 36 % |
+| affect-ui/krakow-v1 | $1,606 | | | $1,606 | 31 % |
+| The Pitwall builders, `~/pitwall-build` (no workspace) | | | $632 | $632 | 12 % |
+| fitfight/bern | $263 | | | $263 | 5 % |
+| ide/athens-v1 | $242 | | | $242 | 5 % |
+| ide/kingstown-v1 | $220 | | | $220 | 4 % |
+| ide/roseau | $94 | | | $94 | 2 % |
+| ide/guangzhou | $68 | | | $68 | 1 % |
+| cooking/curitiba-v1 | $53 | | | $53 | 1 % |
+| ide/da-nang-v1 | $41 | | | $41 | 1 % |
+| Every other workspace and folder | $65 | $9 | $1 | $75 | 1 % |
+
+- By project: ide $3,240 (63 %), affect-ui $1,606 (31 %), fitfight $263 (5 %), cooking $53, the rest $18.
+- affect-ui/krakow-v1 made 20,258 calls, 59 % of all the calls of Claude Code, for 36 % of its dollars.
+
+**Chief.** Chief does not run yet. The nearest thing today, the lead chat in the main folder `~/Documents/Code/ide`, was worth $16 this week.
+
+### 37.2 The breakdown, on screen
+
+A tab "Breakdown" in the Usage sheet of part 6, after "Overview" (36.5, question 3).
+
+1. **A strip "This week" at the top.** One tile for each limit of each account: its percent, its reset, the worth of its use this week, what 1 % is worth, and the forecast of chart 10 (36.3). Fable has its own tile. Codex has a 5-hour tile and a weekly tile. OpenCode and API keys have no limit: their tile shows the money paid this week and the cap of the key, when there is one.
+2. **One table.** A row for each workspace, grouped under its project; a row "Chief"; a row "Outside a workspace" (a terminal tab, a builder folder, the main folder). Columns, each of which can be hidden:
+   - Worth at API prices. Paid, only for use paid by the token.
+   - Worth by agent: Claude Code, Codex, OpenCode.
+   - Tokens: new input, cache read, 5-minute cache write, 1-hour cache write, output, reasoning. The cache rate: cache read over all input.
+   - Share of each weekly limit, Fable apart. An estimate (37.4).
+   - Model calls, turns, and the share of sub-agents.
+   - A small bar for each of the last 7 days.
+
+   A click on a column sorts by it. A click on a row opens its chats, and a chat opens its turns (view 4 of ARCHITECTURE.md section 21).
+3. **The period.** By default, the week of the account in use. Also: last week, today, a month, or two dates. A switch to the calendar week, Monday to Sunday.
+4. **Filters.** Agent, account, model (with a chip "Fable only", since Fable has its own limit), organization, project, role (37.3), main chat or sub-agent.
+5. **Export.** The table as shown, as a CSV file.
+
+### 37.3 Chief as its own row
+
+- A Chief chat belongs to no workspace. `usage_turn` gets a `role`: Chief, chat agent, reviewer or guest (section 7), or builder. `usage_query` gets a `ROLE` key. The turns of Chief make the row "Chief".
+- Two numbers for Chief: what it used itself, and the work it sent, that is the turns of the chats that it started or wrote to. A chat gets `startedBy`: the owner, Chief, a habit (section 15), or Grok Bot (section 38). Two columns, never added into one number.
+- The limit for each role of section 7 ("tokens, money and time per day") reads the same numbers. The tile of Chief in the strip shows its use of the day against that limit.
+- Several Chief threads (5.8.4) are one row. Each thread opens below it.
+
+### 37.4 How each number is computed
+
+- **Tokens.** The five buckets of ARCHITECTURE.md section 21, which never overlap. The cache write in two parts: Claude Code reports the 5-minute and the 1-hour writes apart (`cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`). A 1-hour write costs 2 times the input price, a 5-minute write 1.25 times; this week that is $637 and $1,278. So `usage_turn` gets `cacheWrite1h?`, the part of `cacheWrite` that is kept for one hour.
+- **Dollars.** The tokens of each bucket times the price of that model on that day (the table of 36.1). Reasoning at the output price. A cost that the agent reports (OpenCode; `total_cost_usd` of Claude Code) shows beside it, never mixed in.
+- **Paid.** Only for use paid by the token: an OpenRouter key, an API key. It is the cost that the agent reports. OpenCode wrote a cost of 0 for most of its rows this week; the reason is not checked. Until it is, "paid" stays empty for those rows (36.4), and "worth" is shown.
+- **The account of a turn.** Known for the chats that Pitwall runs (`usage_turn.account`). For an imported Claude Code chat: each account folder has `session-env/<chat id>` for each chat that ran on that account (418 chats under `~/.claude-b`, 984 under `~/.claude`, 54 under both). A chat found under both is marked "a + b". Codex: the account in `session_meta` of the session file. OpenCode: its provider (OpenRouter, or OpenCode's own).
+- **The share of a weekly limit for a workspace.** The vendor gives one percent for each account, not for each chat. So: the worth of the workspace on that account in the week, divided by the worth of the whole account in the week, times the percent of the account. For the Fable limit, only the Fable rows count. It is marked "about". The rise of a limit across one turn (section 21) checks it.
+- **The week of a limit.** Its reset time minus 7 days. Each account has its own: b on Sunday at 23:00, a on Thursday at 23:00.
+- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it.
+
+### 37.5 What the import of 36.1 reads in addition
+
+1. **Codex**, now and not later: `~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl`, 3.3 GB on this Mac. One `token_usage_record` for each response: `input_tokens` (the cached ones are inside), `cached_input_tokens`, `output_tokens` (reasoning is inside), `reasoning_output_tokens`. The model and the folder come from `turn_context`.
+2. **OpenCode**: the database `~/.local/share/opencode/opencode.db`, 2.4 GB, opened read-only. One `step-finish` part for each model call holds input, output, reasoning, cache read, cache write and cost. Its message holds the model and the folder. Its session has a `parent_id` when it is a sub-agent. So OpenCode does report the split, and the "Not reported" cells of OpenCode in the table of ARCHITECTURE.md section 21 can be filled.
+3. **The account of each Claude Code chat**, from `session-env` (37.4).
+4. **The prices of the OpenAI models**, in the table of 36.1, per million tokens: `gpt-6-astra` $10 input, $1 cached input, $50 output; `gpt-6-sol` $2, $0.20, $10; `gpt-5.6-luna` $0.20, $0.02, $1.20. From [morphllm.com](https://www.morphllm.com/openai-api-pricing) and [requesty.ai](https://www.requesty.ai/blog/openai-api-pricing) on 15 Nov, not checked on openai.com. `codex-auto-review` has no public price: its worth stays empty.
+
+### 37.6 Rules
+
+- **Worth and paid are two words.** "Worth at API prices" is for use inside a plan. "Paid" is only for use paid by the token. Never one for the other.
+- **An estimate says so.** The share of a weekly limit for a workspace, what 1 % is worth, and a range when a chat ran on two accounts.
+- **Empty, never 0**, as in 36.4.
+- **Only the agents' own files and reports.** `claude-lb` reads the weekly percents from a private endpoint of Anthropic with the login token. Pitwall gets the same percents from the `/usage` probe of section 21, never that way (PLAN.md section 6).
+- **The same counting everywhere**, as in 36.4.
+
+### 37.7 First test, before any code
+
+For one week, every hour: the percent of each weekly limit (from `claude-lb`, or the `/usage` probe once it runs) next to the worth of the same hour from the transcripts, for each account. If what 1 % is worth stays within 20 % across the week, the table shows the share of each limit for each workspace. If not, it shows the limits for each account only, and dollars and tokens for each workspace.
+
+### 37.8 Open questions, each with a proposal
+
+1. Where does it go? Proposed: the tab "Breakdown" of 37.2, after "Overview". The strip "This week" also in the menu of the account chip.
+2. Which week by default? Proposed: the week of the account in use, with a switch to the calendar week.
+3. Does the row of Chief add the work that it sent? Proposed: no, two columns (37.3).
+4. One more field in `usage_turn`, `cacheWrite1h?`? Proposed: yes. It changes CONTRACTS-3.md section 9, so it goes in with the import.
+5. An alert when one workspace uses a lot? Proposed: later. When the owner wants it, a line in "Needs you" (section 35), for example when one workspace passes 20 % of a weekly limit in one day.
+6. In what order? Proposed: the import with Codex, OpenCode and the account (37.5), together with 36.1; then the table; then the strip. The row of Chief comes with Chief.
+
+### 37.9 Every point of note 69, and where it is
+
+| Point | Where |
+|---|---|
+| A breakdown, with high visibility on the use of AI | 37.2, the tab "Breakdown" |
+| Tokens | 37.1, 37.4 |
+| Dollars, from the price of the model and the tokens used | 37.4, "Dollars"; the price table of 36.1 |
+| The cache tokens | 37.1, "What the dollars of Claude Code pay for"; 37.4, the 5-minute and 1-hour writes |
+| The use of the week: Fable and the normal weekly limit | 37.1, "The weekly limits"; 37.2, the strip "This week" |
+| What each workspace spends | 37.1, "By workspace"; 37.2, the table |
+| Chief, the main agent | 37.3 |
+| Each workspace by agent: Claude Code, Codex, OpenCode | 37.1 and 37.2, one column for each agent; 37.5 |
+
+## 38. An MCP server of Pitwall, so that Grok Bot can pilot the app and work with Chief
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words (note 70):
+
+> Dude, I completely forgot but like we should have an MCP for the app so that then we can use it inside Quarkbot and then Quarkbot can even pilot everything, can work with the chief, the main agent to pilot the app. I mean Grokbot so that's what you need to absolutely add with detail with explanation about the the city because this is mega important that the Grokbot can manage the agent and the app itself.
+
+"The city" is read as "the security". To confirm.
+
+**What is new compared with section 29.** Section 29 goes one way: Chief drives Grok Bot through the screen. This goes the other way: Grok Bot drives Pitwall, through a door made for it, with no screen. The owner can then ask a bot of Grok Bot, from the Grok Bot app on his phone, from iMessage or from Slack, "what waits on me?", "start a workspace on FitFight for the login bug", or "ask Chief to merge what is green", and Pitwall does it.
+
+**What exists already.**
+
+- The engine is already an MCP server, but only for its own agents: the tool hub (CONTRACTS-4.md section 5). It speaks over `pitwall mcp`, a small program on the host. A program outside the host cannot reach it.
+- Chief's tools are the engine's own commands: "Anything you can click, it can call" (5.2). The same commands are what an outside MCP client needs.
+- The engine already asks the owner before a tool that changes something (CONTRACTS-4.md section 9), and the "Needs you" list (section 30) already carries those questions to the Mac and the phone.
+- The rule of 7.3 says today: "A bot outside (Grok Bot, Slack, email) never gives orders." This section changes that rule for Grok Bot only, and only within its role (38.4).
+
+### 38.1 What Grok Bot allows (read on 15 Nov)
+
+From community guides and the answers of Cursor's staff on its forum. Nothing of this comes from docs of SpaceXAI or Cursor.
+
+| Fact | What it means for us |
+|---|---|
+| A bot runs on its own computer in the cloud, not on the Mac (section 29) | It cannot reach `127.0.0.1` or a stdio program on the Mac |
+| A custom connector is "Remote HTTPS" (a URL, optional headers, an OAuth client) or "Command" (a program that runs on the bot's cloud computer) | We build a Remote HTTPS server. A Command connector would run in the cloud, far from the engine |
+| The server must be reachable "from the open internet". A server behind a VPN or on a laptop is not attached (staff, 12 and 13 Aug) | Either a public HTTPS address, or the bot's computer joins the tailnet (next row) |
+| Grok Bot 0.78.4 (3 Nov) tells users to connect their tailnet from a Tailscale plugin | Maybe a bot can reach the host inside the tailnet, with no public door. Not checked |
+| Login: "only through OAuth, with no safe way to enter a secret header" (staff, 17 Sep). The client registers a `cursor://` return address, which some servers refuse | Our server is its own OAuth server, and accepts that return address |
+| Streamable HTTP or SSE | Streamable HTTP |
+| A tool call ends after 2 minutes (since 0.71.2, 14 Oct) | Anything longer runs as a job (38.3) |
+| Bug, open on 25 Oct: on a session that is used again, Grok Bot drops the header `MCP-Protocol-Version`, and strict servers answer an empty HTTP 400 | Our server accepts a request with no such header, and uses the version agreed for that session |
+| A connector is shared by every bot of the account. On Team Bots it shows as shared with everyone (1.0.1, 11 Nov) | Pitwall cannot tell one bot from another: Grok Bot is one client with one role. Never add it on a team account |
+
+Sources: [Grok Bot wiki, plugins, connectors and MCP](https://www.grokbotwiki.com/guides/grok-bot-plugins-mcp), [Julian Goldie, Grok Bot custom MCP](https://juliangoldie.com/grok-bot-custom-mcp/).
+
+### 38.2 How Grok Bot reaches the engine
+
+1. **First choice, no public door.** If the Tailscale plugin of Grok Bot puts the bot's computer on the owner's tailnet, the server listens on the tailnet only. A Tailscale rule lets that one node reach the port of `/mcp` and nothing else of the host.
+2. **Else, one public path.** Tailscale Funnel publishes `https://<host>.<tailnet>.ts.net/mcp` and the OAuth paths of 38.3, with a certificate that Tailscale makes. Every other path of the host stays on the tailnet only, as today (CONTRACTS.md 11.1). Pitwall already depends on Tailscale, so this adds no vendor.
+3. **Not a relay of ours.** A server of our own between Grok Bot and the host would see every call. Not needed with 1 or 2.
+
+The MCP listener is a new listener of the host engine, apart from the socket of the app and devices. Its requests go through the same commands, with the checks of the role "Grok Bot" (38.4).
+
+### 38.3 The server
+
+**Login (OAuth 2.1, as the MCP spec asks).**
+
+- The engine is the server of the resource and of the login. It publishes the metadata that MCP clients look for: the protected resource (RFC 9728) and the authorization server (RFC 8414). PKCE is required. Grok Bot registers itself (dynamic registration, RFC 7591) with its `cursor://` return address.
+- **The owner says yes in Pitwall, not on a web page.** The login page that Grok Bot opens shows only "Waiting for your yes in Pitwall" and a code of 4 words. A card in "Needs you", on the Mac and the phone, shows the same 4 words, the client's name and what it will be able to do. Reason: a public page with a password can be guessed; a card on a paired device cannot be pressed from outside (CONTRACTS-4.md section 15: "only the device card is a boundary").
+- An access token lives 1 hour, a refresh token 30 days. Settings, "Connected apps": Grok Bot, its last call, a switch to cut it off at once, and "Log out" that revokes every token.
+- The tokens are stored hashed. The engine never logs one (7.3 rules).
+
+**Tools only.** Grok Bot is known to call tools. Resources, prompts and notifications are left out until a test shows that Grok Bot uses them.
+
+**Jobs, for the 2-minute limit.** A tool that can take longer (ask Chief, start a workspace, wait for a check) answers at once with a `job_id` when it is not done in 90 seconds. `job_status` gives the state and, when done, the result. `job_wait` waits up to 90 seconds. The newer MCP spec has its own "tasks" for this (from memory, not checked); the server moves to it when Grok Bot supports it.
+
+**Lenient on the header.** A request with no `MCP-Protocol-Version` uses the version agreed in `initialize` for its `Mcp-Session-Id` (38.1, the open bug).
+
+**The tools.** Each one is a command of the app, with the same checks. The column "Grok Bot" is the default of its role (38.4).
+
+| Tool | What it does | Grok Bot |
+|---|---|---|
+| `pitwall_overview` | Hosts, organizations, projects, and each workspace with its stage, who it waits on and the next step (section 35) | Allowed |
+| `needs_you` | The "Needs you" list (section 30): questions, approvals, failed checks, PRs ready to merge | Allowed: read only |
+| `workspace_brief` | The brief of a workspace or chat (5.2): goal, done, next, open question, branch, PR, checks | Allowed |
+| `chat_tail` | The last messages of a chat, cut to a size | Allowed for the projects that the owner opened to Grok Bot (38.4) |
+| `usage_breakdown` | The numbers of section 37: worth, tokens, cache, the weekly limits, by workspace and agent | Allowed |
+| `ask_chief` | Writes to Chief in its own thread "Grok Bot" (5.8.4) and returns Chief's answer, or a job | Allowed |
+| `send_to_chief`, `ask_status` | Gives Chief one ask with its origin (who, through what, the post or page it points at) and returns an `ask_id` at once; then reads what the ask became (section 43) | Allowed |
+| `send_to_chat` | Writes a message into an existing chat, with the tag "From Grok Bot" | Allowed for the projects opened to Grok Bot |
+| `start_workspace` | Makes a workspace on a project and starts a chat with a first message | Asks |
+| `interrupt_chat` | Stops the turn of a chat | Allowed |
+| `run_check` | Runs the check command of a workspace (section 35) | Allowed |
+| `open_pr` | Opens the PR of a workspace | By the ship level (7.4), then asks |
+| `merge_pr` | Merges a PR | Asks, always, whatever the ship level |
+| `archive_workspace` | Archives a workspace | Asks |
+| `job_status`, `job_wait` | The jobs above | Allowed |
+
+**Never, for Grok Bot, with no switch to change it:** answer a question or an approval of "Needs you" (it would approve its own asks); change a setting, a role, a permission, a ship level or the tool profile; add an MCP server, pair a device or log into anything; see a secret; run a shell command or drive the Mac (`agent-desktop`, `device_run`). For those it asks Chief, and Chief asks the owner.
+
+### 38.4 Grok Bot as a role
+
+A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, but a page, an email or a message that Grok Bot reads can carry hidden orders (prompt injection), and Grok Bot can send text anywhere (Messages, Slack, email). So:
+
+- **Its yeses are the owner's, never its own.** Every "Asks" goes to "Needs you" with "Asked by Grok Bot" on the card. "Yes for one hour" (7.3) is allowed; "Always" is not.
+- **Opened projects.** The owner picks the projects that Grok Bot may see in full (chats, diffs, files). For the others it sees only names, stages and numbers. A "Locked" repository (7.4) is never opened.
+- **No secret ever reaches it,** and no file content from a path on the risk list of 7.4 (`.env`, secrets, CI workflows).
+- **Its own budget.** Work that Grok Bot starts carries `startedBy: Grok Bot` (37.3), so the breakdown of section 37 shows what it cost. Default: at most 10 % of a weekly limit in one day; past that, each new start asks.
+- **A speed limit.** At most 60 calls a minute and 5 starts of a workspace or a chat an hour. Past that, the call gets "Too many calls, try again in <n> s." Reason: a bot in a loop must not empty a weekly limit in one night.
+- **No ping-pong.** A message that Grok Bot sent to Chief is never sent back to Grok Bot by Chief (section 29) in the same chain. Each message carries the chain of who sent it; at 2 hops the engine stops it and says why.
+- **Everything is logged** (7.3): the tool, its input, its result size, who said yes. Settings, "Connected apps", shows that log for Grok Bot.
+- **One stop.** The stop button of 7.3 also cuts the MCP door. The switch in "Connected apps" cuts it alone.
+
+7.3 gets a column "Grok Bot" with the defaults of the table of 38.3, and its rule "A bot outside never gives orders" becomes: "A bot outside never gives orders, except Grok Bot within its role (section 38). What it reads from outside stays data."
+
+### 38.5 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub's MCP server | Groups of tools that the user turns on, and a read-only mode. From memory, not checked | The opened projects, and the "Never" list |
+| Home Assistant's MCP server | Gives a model only the devices that the owner marked as "exposed". From memory, not checked | The opened projects |
+| Tailscale Funnel | Publishes one local service on public HTTPS, with its own certificate. From use, not checked here | 38.2, step 2 |
+| Pitwall's own devices (CONTRACTS-4.md section 14) | A yes on a paired device is the only boundary that the host cannot press | The login card of 38.3, and every "Asks" |
+
+### 38.6 First test, before any code
+
+1. **Can a bot reach the host inside the tailnet?** Turn on the Tailscale plugin of Grok Bot, and from a bot run `curl` to a test port of the host. If yes, 38.2 step 1; if no, step 2.
+2. **A test server with one tool.** A small server with one read-only tool, `pitwall_ping`, behind the address of step 1 or 2, with the OAuth flow of 38.3. Add it in Grok Bot as a custom connector. Then, from a bot, call it 20 times across one day. It checks the login with `cursor://`, the bug of the missing header, the 2-minute limit, and whether every bot of the account sees it.
+3. **One real question.** From the Grok Bot app on the phone: "What waits on me in Pitwall?", answered from `needs_you` on the real host.
+
+### 38.7 Open questions, each with a proposal
+
+1. "The city": does it mean the security? Proposed: yes; 38.4 is that part.
+2. A public door, or the tailnet only? Proposed: the tailnet if the test of 38.6 passes, else Funnel on `/mcp` and the login paths only.
+3. Can Grok Bot answer an approval, for example from the owner's iMessage? Proposed: never. The owner answers in Pitwall, on the Mac or the phone.
+4. What may Grok Bot read? Proposed: names, stages, briefs and numbers of every project; chats, diffs and files only of the projects that the owner opened.
+5. Direct tools, or everything through Chief? Proposed: both. Reads and simple actions are direct (fast, no tokens of Chief); anything that needs judgment goes through `ask_chief`.
+6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works. Section 39 extends this to the owner's own apps, with an SDK, chat for their users and communication between agents.
+7. When? Proposed: the test of 38.6 now, since it needs no code of Pitwall. Then a first version with the read tools and `ask_chief`, as soon as Chief exists. The tools that act come with the role layer of section 7.
+
+### 38.8 Every point of note 70, and where it is
+
+| Point | Where |
+|---|---|
+| An MCP for the app | 38.3, the server and its tools |
+| Use it inside Grok Bot | 38.1, what Grok Bot allows; 38.2, how it reaches the engine |
+| Grok Bot can pilot everything | 38.3, the table of tools |
+| Grok Bot works with Chief, the main agent | 38.3, `ask_chief`; 38.4, no ping-pong |
+| Grok Bot manages the agents and the app itself | 38.3: start, send, stop, check, PR, merge, archive |
+| Detail and explanation of the security | 38.3, the login; 38.4, the role; the "Never" list; 38.6, the test |
+
+## 39. Chief inside any app: an SDK, MCP, roles and agents talking to each other
+
+Asked by the owner on 15 Nov, in a chat, as an extension of section 38.
+
+**What it is.** Make Pitwall's agents available from the owner's own apps through an SDK and MCP. Grok Bot is one client of this interface. Any app should be able to offer a conversation with Chief, the main agent, so its users can discuss improvements and have the agents carry them through to working features and PRs.
+
+**The example.** The owner builds an app for his wife and includes a chat through the SDK. She describes a feature she wants from inside that app. She can talk directly with Chief, or the app's AI can talk to Chief on her behalf. Chief discusses what she needs, asks questions, and coordinates the agents that build and check the change and open a PR. She follows progress and continues the conversation in the same app. The owner does not have to relay every request by hand.
+
+### 39.1 The app integration
+
+- **An SDK for the owner's apps.** Connect an app's chat to Chief, continue a conversation, send a feature request, and receive replies, questions, progress and the result, including a PR when one is opened.
+- **MCP for other clients and agents.** Expose the same capabilities through the server of section 38, so an app's existing AI can work with Chief too.
+- **A conversation before implementation.** A person can explore an idea with Chief before asking it to build. A chat message is not automatically a command to change the app.
+- **Work through to the result.** Once the request is ready to build, Chief coordinates implementation, checks and the PR through Pitwall's existing workflow and permissions.
+
+### 39.2 People and roles
+
+Explore roles for people using the integration, building on section 7. A user of an app, such as the owner's wife, is a participant with her own identity and role. The app and any agent acting for her also have an identity. Requests keep track of who asked and which app and project they concern.
+
+The role determines which projects a participant can access and whether they can discuss ideas, request work or approve its next steps. The exact roles and their permissions still need a design; this entry does not grant every app user the owner's access.
+
+### 39.3 A first step toward agent-to-agent communication
+
+The app's AI can bring a person's request to Chief, answer follow-up questions with that person, and receive progress and results. Chief can delegate the work to other agents. Extend this into a shared way for multiple agents to talk and coordinate work, with the origin of each request preserved and the loop prevention of section 38 carried forward.
+
+**Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
+
+## 40. An agent tool to report app bugs and send feedback to Chief
+
+Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
+
+**What it is.** Give the agent that the user is already talking to a tool to report a suspected bug or send feedback about Pitwall to Chief, the main agent. When the user is stuck, the agent can inspect the relevant app and host logs, gather context, and submit a useful report without making the user reconstruct the incident by hand. This joins the logs of section 17 with the agent-to-agent communication of sections 38 and 39.
+
+**The example.** An agent modifies files, but the user sees only some of those modifications in the Changes view. The agent compares the actual workspace changes with what the app reports, reads the logs around that turn, and reports the discrepancy. The report says what the user expected to see, what appeared instead, and which evidence supports a suspected app bug. It does not need to know the root cause before reporting it.
+
+**The flow.**
+
+1. The user describes a problem, or the agent notices a mismatch while helping them.
+2. The agent reads the relevant logs and diagnostic state for that workspace, chat and time, using the traces and problem marks of section 17. Missing evidence is stated as missing.
+3. Through a Pitwall tool exposed to agents, it sends Chief a report: what the user was trying to do, expected and actual behavior, steps to reproduce when known, app version, affected workspace and chat, and relevant log references or excerpts. Observations and suspected causes are kept distinct.
+4. Chief triages the report, links it to an existing issue or creates a new one, and returns a reference and status to the original agent and user. Follow-up questions can travel through the same conversation.
+
+**Access and sharing.** Use the existing roles and log redaction rules of sections 7 and 17. The agent reads only diagnostics it is allowed to access; the report carries the relevant evidence, not an unrestricted export of the user's logs or conversation. A report keeps the identity of the user and agent that submitted it. Any investigation or fix follows the existing work permissions.
+
+**Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
+
+## 41. A bar of what runs in a workspace: every server and browser, apart from the chat
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words (note 71):
+
+> Can you   just inside this todo md we need to have a separation between the browsers  and servers that are   started. And the conversation so if because on conductor often the agent start a conversation but then and then to test they run their own server. But then we start our own. There's multiple running. So we should have a bar where we see all the servers running inside this workspace, you know what I mean?
+
+**The problem.** To test its work, an agent starts a dev server from its own shell, and often a browser to look at it. That server lives inside one tool call of the chat: it scrolls away, nobody sees it again, and it keeps running after the chat ends. Then the owner starts the app too, and two copies of the same server run on two ports, or the second one fails because the port is taken. The browsers of the agents are worse: they have no window, so nothing shows that they run. Neither Conductor nor Pitwall today shows what runs in a workspace, and who started it.
+
+**The idea.** What runs belongs to the workspace, not to a chat. A thin bar under the workspace header shows one chip for each server and each browser that runs in the workspace, whoever started it: the owner, an agent, or a process that left its parent. Each chip says what it is, its address, who started it and since when, with Open, Logs, Restart and Stop. The chat keeps one line ("Claude started `next dev` on :3000, in the bar"). And the workspace runs one copy of each server, which the owner and the agents share (41.6).
+
+### 41.1 What runs today on the 16 (scan of 15 Nov)
+
+Read with `lsof` and `ps` on the 16, by the folder of each process, with nothing changed. Only processes whose folder is under `~/conductor`.
+
+| Workspace | What runs | Since | What it shows |
+|---|---|---|---|
+| f1/moroni | Three Next.js servers of the same app in `pitwall/`: two `pnpm start` (:3311, :3312) and one `next` (:3330) | 13 days | The double of the note, three times |
+| f1/moroni | Colima, the Docker VM, with Postgres on :5432, started from that folder. Two headless Chromes | 13 days | A server that is not a process of the workspace |
+| affect-ui/krakow-v1 | Two `vite` (:5179, :5193), three node servers of `.context/dry` (:5191, :5192, :5194), one headless Chrome | 2 to 3 days | The workspace is archived and its folder is gone. Six things stayed |
+| simoria/jerusalem | Two headless Chromes of `agent-browser` | 10 days | Archived, folder gone. The browsers stayed |
+| ide/da-nang-v1 | One `next-server` of `testing-ui` (:55000) at 4.5 GB, and one headless Chrome | half an hour, 7 hours | One dev server can take more memory than all the rest |
+| ide/manila-v1 | A `next-server` (:4319), and a `node -e` server (:4399) whose parent is gone | 19 hours, 41 hours | A one-line test server that outlived its chat |
+| simoria-v1/amman-v2, ide/caracas-v1 | A headless Chrome; a proxy (:7439) and a tool of Xcode | up to 12 days | |
+
+In all: 7 `agent-browser` daemons, each with its own Chrome for Testing, so 80 processes and 1.7 GB, and about 6 GB for the node dev servers (by `ps`, a rough count). Every `agent-browser` daemon has the parent PID 1: it detaches by design, so it outlives the chat that started it. Most servers use a fixed port (3311, 4319, 5179), not the port that Conductor gives the workspace.
+
+### 41.2 What exists already
+
+- The engine lists the TCP ports that listen in a workspace: a process of a tree that it started (its terminals and its agents, with every descendant), or a port inside the block of the workspace (CONTRACTS-6.md 11.1). The app shows a link for each port in the workspace header and forwards it to `localhost` (11.2).
+- The agent is told: "A dev server must listen on `$PITWALL_PORT`" (ARCHITECTURE.md 22.3).
+- "Set up this project" (28.6) proposes the dev server command of a project, for example `pnpm dev --port $PITWALL_PORT`.
+- Archive stops the agents and the terminals of a workspace (ARCHITECTURE.md 22.6, step 1).
+
+**What is missing:** who started a port; a process with no port (a browser); a process that left its tree and listens outside the block (every `agent-browser` of 41.1); the output of a server; Stop; one copy of each server; and a Run button, which PLAN.md left out (section 2 of this list, "Run actions").
+
+### 41.3 What the best do, and what we take
+
+Checked on 15 Nov from docs and search results, not by trying each tool.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor | A Run button runs the run script in its own tab. The "nonconcurrent" mode stops the previous run before it starts a new one. Ten ports for each workspace, from `$CONDUCTOR_PORT` | One Run for each workspace. But it uses the server that runs already, and stops nothing (41.6) |
+| Conductor, what it misses | A server that the agent starts from its own shell is not in the Run tab, so Run starts a second one | The whole point of 41.6 |
+| VS Code, the Ports view | Finds ports from the running processes, or from the terminal output. A list with the port, a label, the process and a forward | The scan by process, and the address that the output prints |
+| Claude Code | `run_in_background` and Ctrl+B send a command to the background, and a panel lists the tasks. Reports: a stop leaves the children running, the panel shows "Running" for a dead task, a task is started again as a double | Read the system, not the agent's own list. Stop the whole process group (41.8) |
+| Codex | `/ps` lists the background terminals with their last output, `/stop` stops them all | The output in the panel of a chip. "Stop all" |
+| portless (Vercel Labs) | Named `.localhost` addresses in place of ports, with the branch as a subdomain in a worktree. It adds `--port` for Vite, Astro and Angular, which ignore `PORT` | The `--port` of `server_start` (41.6). Names are left out (41.10) |
+| `agent-browser`, Playwright MCP | Reported to leave headless Chromes behind when the session ends (one report: 10 GB). A pull request of `agent-browser` proposed a stop after one idle hour | Browsers are a kind of their own, and stop after their chat (41.7) |
+
+Sources: [Conductor, scripts](https://docs.conductor.build/core/scripts), [VS Code, port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding), [Codex, slash commands](https://developers.openai.com/codex/cli/slash-commands), [portless](https://github.com/vercel-labs/portless), [Claude Code, children left after a stop](https://claudeissues.com/issue/27273-background-bash-tasks-leave-orphaned-child-processes-on-kill), [agent-browser, Chromes left behind](https://claudeissues.com/issue/50783-bug-agent-browser-skill-chrome-headless-processes-orphaned-after-session-ends-97), [Playwright MCP, browsers left after a reconnect](https://claudeissues.com/issue/78551-playwright-mcp-server-leaves-orphaned-browser-processes-after-mcp-reconnect-no-c).
+
+### 41.4 The bar
+
+One row under the header of the workspace, above the chat and the terminals. It belongs to the workspace: every chat of the workspace sees the same bar. When nothing runs, the row is hidden and only "Run" shows in the header.
+
+```
+ lusaka · FitFight · Home Mac                                         ■ Stop all    ▶ Run  ⌘R
+ ╭─────────────────────────────╮ ╭──────────────────────────────╮ ╭───────────────────────────────────╮
+ │ ● web  :41020  You · 12 min │ │ ● web  :3000  Claude · 3 min │ │ ◐ Chrome  2 pages  Claude · 410 MB │
+ ╰─────────────────────────────╯ ╰──────────────────────────────╯ ╰───────────────────────────────────╯
+ ⚠ Two copies of web run: yours on :41020 and Claude's on :3000.          Keep yours    Keep Claude's
+```
+
+**A chip.**
+
+- **A dot:** green, it listens; amber, it started and has no port yet; red, it stopped with an error; grey, it is left behind (its chat or its terminal is gone). A half dot is a headless browser.
+- **A name:** the name of the run command (`web`, `api`), else the program (`next dev`, `vite`, `uvicorn`, `Chrome`).
+- **The port,** in orange when it is outside the block of the workspace, because another workspace can take the same number. The tooltip says: "Outside the ports of this workspace. Ask the agent to use `$PITWALL_PORT`."
+- **Who:** "You" (Run, or a terminal tab of the owner), the agent with the title of its chat, or "left behind".
+- **Its age,** and for a browser the count of pages and its memory.
+
+**The panel of a chip,** on a click:
+
+```
+ web · next dev · http://localhost:41020                              Open    Copy link
+ Started by you with Run, 12 min ago · pid 48211 · 380 MB · apps/web
+ ──────────────────────────────────────────────────────────────────────────────────────
+   ▲ Next.js 16.4.3
+   - Local:   http://localhost:41020
+   ✓ Ready in 1.8s
+   GET /login 200 in 412ms
+   ⨯ TypeError: Cannot read properties of undefined (reading 'user')
+ ──────────────────────────────────────────────────────────────────────────────────────
+ Restart    Stop    Open as a terminal tab    Send the last lines to the chat
+```
+
+"Send the last lines to the chat" puts the last 50 lines, as a tag, into the composer of the chat that is open, as in 11.3. A server that an agent started from its own shell has no output for the engine: the panel says so, and "Restart with Run" starts it again where its output shows.
+
+**In the chat.** When an agent starts a server or a browser, the tool call shows as one line: "Claude started `next dev` on :3000 · in the bar". A click selects the chip. The output lives in the panel, not in the chat.
+
+**In the list of workspaces.** A small count next to a workspace where something runs ("2"), so the owner sees which workspaces hold servers.
+
+**On the host.** The menu of the host chip gets "Running on Home Mac": every workspace with its chips, the total memory, and a group "Left behind" for the processes of a workspace that is archived or gone, with "Stop all left behind". On the 16 today, that group would hold the 8 chips of krakow-v1 and jerusalem.
+
+**On the phone.** The same chips on the screen of the workspace. A link opens through `tailscale serve` (ARCHITECTURE.md section 9).
+
+### 41.5 How the engine finds them
+
+The scan of CONTRACTS-6.md 11.1 grows from ports to processes. Every `PORT_SCAN_INTERVAL` while a client watches:
+
+1. **Which processes are of the workspace.** As today, a process of a tree that the engine started for it, or one that listens on a port of its block. New: **a process whose current folder is in the worktree** (`lsof -d cwd`). This finds what left its tree: a daemon such as `agent-browser` (parent PID 1 in 41.1), `nohup`, a double fork. Such a process is listed, but a forward still follows 11.1 (tree or block), so no new port of the host can be reached from a client.
+2. **What it is.**
+   - A **server** listens on TCP. All its ports make one chip, because Next.js listens on more than one. When the engine has its output, the address that it prints ("Local: http://localhost:41020") is the one that Open uses, as VS Code does.
+   - A **browser** is Chrome, Chromium, Chrome for Testing, Firefox or WebKit. Its helper processes count in its memory. It is headless when its arguments say `--headless`. Its pages come from its debugging port (`/json/list`), read only, when it has one.
+   - A **container** is a Docker Compose service whose project folder (the label `com.docker.compose.project.working_dir`) is in the worktree, from `docker ps` when Docker runs.
+3. **Who started it:** the root of its tree. A chat (its agent and title), the "Run" terminal or a terminal tab of the owner ("You"), or none ("left behind").
+4. **What it costs:** memory, with its descendants, and age, from `ps`.
+
+The `host` stream gets `workspace_running { workspace_id, items }`, sent on a change. Each item has its kind, name, ports, starter, pid, age and memory, and for a browser its pages. It takes the place of `workspace_ports` (CONTRACTS-6.md 11.1).
+
+**Rule.** The bar never lists or stops a process that is not of the workspace by one of the three ways of step 1. The owner's own Chrome, another app and another workspace are never touched.
+
+### 41.6 One server, not two
+
+The case of the note. Three steps, from the softest.
+
+1. **The agent knows what runs.** The text of ARCHITECTURE.md 22.3 gets one more part, sent again at the start of a turn when it changed: "These run in this workspace: web, `pnpm dev` on http://localhost:41020, started by the owner. Use it. Do not start a second one. To restart it or to read its output, use `server_restart` and `server_logs`."
+2. **The agent starts servers through the engine.** New tools of the hub (CONTRACTS-4.md section 5), for every agent:
+
+   | Tool | What it does |
+   |---|---|
+   | `running_list` | The chips of the bar, with their addresses |
+   | `server_start {name?, command?}` | Starts the dev server command of the project (28.6), or the given command, in a terminal of the workspace named after it, with `PITWALL_PORT`. If the same server runs already, it starts nothing and returns its address |
+   | `server_logs {name, lines}` | The last lines of its output |
+   | `server_restart {name}`, `server_stop {name}` | As the buttons |
+
+   A server started this way has its output in the panel, and belongs to the workspace, not to the chat. When its program ignores `PORT` (Vite, Astro, Angular), `server_start` adds `--port`, as portless does.
+3. **A guard for an agent that starts one anyway.** Claude Code: a hook before each shell command (PreToolUse), given by the engine at start, sends the command to the engine. When it would start a server that runs already, the hook refuses it with a reason that the agent reads: "web runs already at http://localhost:41020 (started by the owner). Use it, or call `server_restart`." That Claude Code takes hooks from a settings file given at start is from memory, to check. Codex and OpenCode: no such hook known, not checked; the text of step 1 and the warning below.
+
+**The same server.** Two processes are the same server when they run the same command of the project, or the same kind of server (`next-server`, `vite`, `astro`, `uvicorn`, `rails server`, from a short list) in the same folder. The three Next.js servers of f1/moroni are one server, three times.
+
+**When two run anyway.** A line under the bar, as in the drawing of 41.4: "Two copies of web run: yours on :41020 and Claude's on :3000.", with "Keep yours", "Keep Claude's" and "Keep both". Keep stops the other one. "Keep both" stops asking for that pair.
+
+**The owner's Run.** "Run" (⌘R) starts the dev server command of the project in a terminal named "Run". If the same server runs already, from an agent or from before, Run starts nothing: it selects that chip and offers "Restart". Conductor's "nonconcurrent" mode stops the old one and starts a new one. Here the old one is used, so the agent and the owner look at the same page. A project with several commands (web and api) starts all of them, and the menu of Run starts one.
+
+### 41.7 Browsers
+
+Agents open browsers to check their work: `agent-browser`, Playwright MCP, `chrome-devtools-mcp`. These run with no window and stay after the chat, as 41.1 shows: seven of them, up to 13 days old.
+
+- **A chip each,** as in 41.4, with the tool that started it, its pages and its memory. The panel shows a small picture of the current page, read through the debugging port when there is one, so the owner on the laptop sees what the agent sees on the host. "Show" brings a browser with a window to the front.
+- **One browser for each workspace.** The engine gives every agent process of a workspace the same session name for `agent-browser` (its session variable; the name is to check), so the chats of a workspace share one browser instead of one each.
+- **It stops with its chat.** A headless browser whose chat is gone stops 10 minutes later. A browser with a window stays until the owner closes it.
+
+### 41.8 When things stop
+
+| Event | Servers | Browsers |
+|---|---|---|
+| A turn ends | Keep running: the owner may test now | Keep running |
+| The chat that started it ends (closed, agent changed, crash) | Keep running, grey "left behind" | Headless: stop 10 minutes later. With a window: stay |
+| The owner presses Stop, or Keep on a double | Stop | Stop |
+| The workspace is archived | Stop, listed in the confirmation of the archive (ARCHITECTURE.md 22.6, step 1) | Stop |
+| The engine restarts | A server in an engine terminal stops with it, until the Keeper exists (ARCHITECTURE.md 4.2). The others stay and show again at the next scan | The same |
+
+**How a stop works.** `SIGTERM` to the process group, then `SIGKILL` after 5 seconds to the group and every descendant. Reason: a stop of the top process alone leaves its children running (the Claude Code report of 41.3). A container: `docker compose stop <service>`, never `down` and never `-v`, so no data is lost.
+
+### 41.9 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The scan by process: the folder, browsers, containers, the starter, memory. `workspace_running` in place of `workspace_ports` | Engine, `engine/work/src/ports.rs`. A change of CONTRACTS-6.md 11.1 |
+| 2 | The bar, the panel, the line in the chat, the count in the list, "Running on <host>" | App |
+| 3 | Stop, Restart, and the stop of 41.8 | Engine |
+| 4 | Run: the dev server command of a project (28.6), the "Run" terminal, ⌘R | Engine and app |
+| 5 | The text of 22.3 and the hub tools of 41.6 | Engine, hub |
+| 6 | The hook of Claude Code | Engine, the adapter of Claude Code |
+| 7 | Browsers: the pages, the picture, one session for each workspace, the stop after the chat | Engine |
+
+Steps 1 to 3 answer the note: the owner sees everything that runs, and stops it. Steps 4 to 6 stop the doubles before they start.
+
+### 41.10 Left out, and why
+
+- **Named addresses** (`lusaka.fitfight.localhost`, as portless does). The forward already gives `localhost:<port>`, and a name needs a proxy and a local certificate on every client. Later, if the ports confuse.
+- **Start the servers when a workspace opens.** Each server costs memory, and one host holds 15 workspaces: one Next.js server took 4.5 GB in 41.1.
+- **Every process of the workspace,** as Activity Monitor. Only servers, browsers and containers. A build or a test ends by itself and shows in its terminal. A watcher with no port (`tsc --watch`) shows only when `server_start` started it.
+- **The MCP servers of the agents.** The tool hub (section 1) lists them.
+- **A stop of an idle server by itself.** The engine cannot tell an idle server from one that the owner is about to test. "Running on <host>" shows ages and memory, and the owner decides.
+
+### 41.11 First test, before any code
+
+1. **Done on 15 Nov:** the scan of 41.1.
+2. **The stop.** With the owner's yes: stop one of the three Next.js servers of f1/moroni with `SIGTERM` to its group, and check that no child stays.
+3. **The hook.** In a test workspace, a Claude Code hook that refuses `pnpm dev` when :41020 answers. Check that the agent then uses the running server, and does not try another way (`npx next dev`, another port).
+4. **The browser session.** Two chats of one workspace use `agent-browser` with the same session name. Check that one Chrome runs, not two.
+
+### 41.12 Open questions, each with a proposal
+
+1. Does the bar sit under the header, above the chat and the terminals? Proposed: yes, one row, hidden when nothing runs.
+2. Does Run come back (section 2 of this list left run actions out)? Proposed: yes, one dev server command for each project, set by 28.6, with a menu when there are several.
+3. Does the hook refuse a second server, or only warn? Proposed: refuse, with the address of the one that runs. The owner can still start a second one from a terminal.
+4. Do headless browsers stop 10 minutes after their chat? Proposed: yes. A browser with a window stays.
+5. Does Stop ask first for a process found only by its folder (it left its tree)? Proposed: no. The folder is the workspace's, and the panel says "left its tree".
+6. Can the scan help on the 16 now, for the workspaces of Conductor, before the move? Proposed: yes, as the first use of step 1: `pitwall running --all` prints the list of 41.1 and stops nothing.
+7. Which part of PLAN.md? Proposed: a small part after part 7. It needs only the scan of part 6.
+
+### 41.13 Every point of note 71, and where it is
+
+| Point | Where |
+|---|---|
+| Browsers and servers apart from the conversation | 41.4: the bar, and one line in the chat; 41.7, browsers |
+| On Conductor, the agent runs its own server to test | 41.1, what runs today; 41.6, steps 1 to 3 |
+| Then we start our own, and several run | 41.6, one server, not two; 41.1, three Next.js servers in f1/moroni |
+| A bar with all the servers running in this workspace | 41.4, the bar; 41.5, how they are found |
+
+## 42. See the agents at work: one canvas of every agent, sub-agent and tool call, with the live browser and the progress of each script
+
+Asked by the owner on 16 Nov, in a chat, in the owner's words (note 72):
+
+> Can you add also instead to do the Nvidia? You know one thing which is kind of like really annoying here. I'm going to conductor is that You know you have the message and then at the bottom of the message there's gonna be Waiting for taskwatch for app recording then rerun testflight. Like this is ass. Like I don't know what the fuck is going on. I don't know how much I have to wait. I don't know which, I don't see progress or anything. I should see Wech agents is being called? Which one is running? Which one has passed the process to which subagent? What is the subagent is doing? Um, Yeah, I want to see the process of the agents if it's manipulating a browser. I want to see the browser, I want to see the cursor moving. If it's raining like for example I don't know, like a script, I want to see stats about the script. I want to see how far it's being done, which group calls what. Maybe not to this detail but maybe if it's like encourage the fact to add some like logs about the process inside the steps. I can say de script maybe just so you know how long it might take. And you can see more visibility. But otherwise by default yeah just just run the script. All the things the agent does end at the sub-agent does, you should see it all together as one view. You should be able to scroll probably, you know move around like canvas or something Just like those pages from affect UI Those You know where we see the old agent? And I want to go even more detailed. Let's do the base of the tool 因为  children  the input output and then for example there's like yeah if it's for example a browsing you want to see browsing and all that stuff, you know.
+
+With six links to the owner's own library: [Agent Tree](https://affect-ui.vercel.app/#/agent-tree), [Agent Trail](https://affect-ui.vercel.app/#/agent-trail), [Agent Monitor](https://affect-ui.vercel.app/#/agent-monitor), [Agent Handoff](https://affect-ui.vercel.app/#/agent-handoff), [Agent Graph](https://affect-ui.vercel.app/#/agent-graph), [Agent Fleet](https://affect-ui.vercel.app/#/agent-fleet).
+
+**The problem.** In Conductor, when an agent hands work to the background, its message ends with one grey line, for example "Waiting for task: watch for app recording, then rerun TestFlight". Nothing else. No time, no progress, no sign of which agent runs, which sub-agent got the work, what that sub-agent does now, or what the browser that it drives shows. The owner cannot tell a wait of 2 minutes from a stuck one, so he waits blind or stops a run that was fine.
+
+**The idea.** One view, "Activity", for each chat: a canvas that pans and zooms, with the main agent at the top, each sub-agent as a card under the agent that started it, and under each agent its tool calls, in order. Every node opens to its input and its output. A browser shows its page live, with the agent's cursor moving. A script shows how long it has run, how long it usually takes, which step it is on and its last line. The grey line at the end of the message becomes a live summary of what runs. The design is the owner's affect-ui (Agent Tree, Trail, Monitor, Handoff, Graph, Fleet, and the screen Agent / Orchestration), one level deeper: down to each tool call.
+
+### 42.1 What the agents give us (checked on 16 Nov)
+
+**Claude Code 2.1.322.** Two runs of `claude -p --output-format stream-json --verbose` in `/tmp`, with Haiku: a shell command in the background, a sub-agent in the foreground, and a sub-agent in the background that ran a command of its own.
+
+| Frame | What it holds | What it gives the view |
+|---|---|---|
+| `task_started` | `task_id`, `tool_use_id` (the call that started it), `description`, `task_type` (`local_bash` or `local_agent`), `is_backgrounded`. For an agent also `subagent_type`, `spawn_depth` and the full `prompt` | A node is born, with its parent and its task |
+| `task_progress` | For an agent: one live sentence ("Running List first three entries in /tmp"), `last_tool_name`, and `usage` {`total_tokens`, `tool_uses`, `duration_ms`} | The live line of a card, and its counters |
+| `task_updated` | `patch` {`status`, `end_time`} | The status of the node |
+| `task_notification` | `status` (`completed`, …), `summary` (the answer of a sub-agent, or "completed (exit code 0)"), `output_file`, and the final `usage` | The result, and the file of the output |
+| `background_tasks_changed` | The list of the tasks that still run | "Waiting for 2 tasks", exact |
+| The frames of a sub-agent | Its `assistant` and `user` frames, in the same stream, with `parent_tool_use_id` set. True for a sub-agent in the foreground and in the background | Every tool call of every sub-agent, live, with its input and its output |
+
+Three more facts from the same runs and from the disk:
+
+- **The live output of a background command is a file.** `output_file` is `/private/tmp/claude-<uid>/<folder>/<session>/tasks/<task_id>.output`. It grows while the command runs and ends with `[exited with code 0]`. The engine can read it as it grows, without the agent reading it.
+- **Sub-agents nest.** A sub-agent that starts a command or a sub-agent of its own sends `task_started` too. On disk, beside the transcript of each session, `subagents/agent-<id>.jsonl` holds each sub-agent's frames (`isSidechain: true`), and `agent-<id>.meta.json` holds `agentType`, `description`, `toolUseId`, `parentAgentId` and `spawnDepth`. A FitFight chat of 16 Nov has sub-agents at depth 2. So the tree can be rebuilt after the fact, also for a chat that Pitwall did not start, such as a Conductor chat.
+- **Pitwall today drops all of it.** The decoder keeps the parent of each tool call of a sub-agent (`parent_item_id` of `tool_call`, CONTRACTS-3.md), but the Mac app never reads it: `parentItemID` appears only in the generated proto file. The five `task_*` frames fall into the default branch of `frame_system` (`engine/agent/src/claude/decode.rs`) and become `raw` events that nothing shows.
+
+**Codex 0.153.4.** `codex features list` shows `multi_agent` as stable and on. The program holds the events `CollabAgentSpawnBegin` and `End`, `CollabAgentInteractionBegin` and `End`, `CollabWaitingBegin`, `CollabCloseEnd`, `CollabResumeBegin` and `End` (names read in the binary; their fields not checked). Part 5's decoder maps them to the same nodes.
+
+**OpenCode 1.18.28.** Its `task` tool starts a child session. That a session holds the ID of its parent is from memory, to check.
+
+**Browsers.**
+
+- **agent-browser 0.31.1** (from its README and `--help`, not run): every session streams its viewport on a WebSocket of its own, always on. `agent-browser stream status` gives the port, and `AGENT_BROWSER_STREAM_PORT` fixes it. The frames are JPEG with the page size and the scroll, and the same socket takes mouse, keyboard and touch input. It also has a dashboard (`agent-browser dashboard start`, port 4848) with a live viewport and a feed of its commands.
+- **Playwright MCP** takes `--cdp-endpoint` to attach to a browser that someone else started, and has video tools that draw an animated cursor. **chrome-devtools-mcp** takes `--browserUrl` or `--wsEndpoint`. Neither has a live view of its own.
+- **Chrome** sends its page as JPEG frames with `Page.startScreencast`. Each frame must be acknowledged (`Page.screencastFrameAck`), else the frames stop after `maxFramesInFlight` (3 by default).
+- **Claude in Chrome and computer use** see the page through screenshots, which come back in their tool results, and each action carries its x and y.
+
+So the data is there: the frames give the tree, the files give the output of the scripts, and the browsers give their pixels. What is missing is the view.
+
+Sources: the two runs above, the files of `~/.claude/projects`, `codex features list`, `/opt/homebrew/lib/node_modules/agent-browser/README.md`, [Playwright MCP](https://github.com/microsoft/playwright-mcp), [chrome-devtools-mcp, configuration](https://raw.githubusercontent.com/ChromeDevTools/chrome-devtools-mcp/main/docs/configuration.md), [the Page domain of the DevTools protocol](https://raw.githubusercontent.com/ChromeDevTools/devtools-protocol/master/pdl/domains/Page.pdl).
+
+### 42.2 What the best do, and what we take
+
+Checked on 16 Nov from docs and search results, not by trying each product.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor | One grey line at the end of the message: "Waiting for task: …" | What we leave behind (42.6) |
+| Claude Code in a terminal | Ctrl+O opens the full transcript. `/tasks` lists the running commands and sub-agents, and Enter opens the transcript of one. The background panel shows nested sub-agents as a tree with a "(+N)" count | The tree. But in one view with the tool calls, not a list to open one at a time |
+| Devin | A workspace with tabs Shell, IDE and Desktop (a browser). The owner follows live, and takes over for a CAPTCHA or a login | Follow, and take over |
+| Cursor cloud agents | Each agent works in its own VM with a desktop and a browser. The owner takes control of the desktop and gives it back | Take over, and give back |
+| ChatGPT agent (ex Operator) | A browser seen through screenshots. "Take over browser" for a login; while the owner drives, the agent sees nothing | While the owner drives, the agent waits and sees nothing (42.4) |
+| Manus | A panel, "Manus's Computer", shows each step. A finished session can be replayed | Replay of a finished run (42.8) |
+| Browserbase | A live view of a browser session as one address to embed | A live view is one stream that any client shows: laptop, phone |
+| Langfuse | One trace in three views: a tree, a timeline and a graph. The graph can merge the calls of one name into one node with a count | The tree and the timeline, and the merge of calls that follow each other |
+| affect-ui, the owner's library | Agent Tree: who started whom, with status, cost and time on each card, costs summed by branch, branches that fold. Agent Trail: the steps of one agent, the one it is on with a live timer. Agent Monitor: one agent's current step, clock and bill. Agent Handoff: what went along at each handoff. Agent Graph: agents and their tools as a network. Agent Fleet: several agents side by side. The screen Agent / Orchestration: the tree on a canvas with a trace waterfall below | The design, card for card. The canvas of Agent / Orchestration is the base of 42.3 |
+
+What Pitwall adds: one level deeper (each tool call, with its input and output), the browser and the scripts live inside the tree, and the same view for Claude Code, Codex and OpenCode.
+
+Sources: [Claude Code, sub-agents](https://code.claude.com/docs/en/sub-agents), [Claude Code, interactive mode](https://code.claude.com/docs/en/interactive-mode), [Devin, session tools](https://docs.devin.ai/work-with-devin/devin-session-tools), [Cursor, background agents](https://cursor.com/docs/background-agents), [ChatGPT agent](https://help.openai.com/en/articles/11752874-chatgpt-agent), [Browserbase, live view](https://docs.browserbase.com/features/session-live-view), [Langfuse, agent graphs](https://langfuse.com/docs/observability/features/agent-graphs). Manus from a review by a third party, not from Manus.
+
+### 42.3 The view
+
+"Activity" opens to the right of the chat, as a split that the owner sizes (⌘⇧A), or full window with a double click on its header. Three parts: the canvas, the panel of the node that is selected, and a timeline at the bottom.
+
+```
+ lusaka · Fix onboarding, then ship to TestFlight   ● Live 9:41 · 412k tokens · $1.84   Follow ●  − 80% +  Fit  ■ Stop all
+┌─────────────────────────────────────────────────────────────────────────────┬────────────────────────────────────┐
+│                   ╭───────────────────────────────────────────╮             │ ▶ release.sh · Bash, in background │
+│                   │ ● Claude · Opus 5.5            ◐ Waiting  │             │ Started by Builder, 4 min 12 s ago │
+│                   │ Fix onboarding, then ship to TestFlight   │             │ Usually 6 min (median of 5 runs)   │
+│                   │ 38 calls · $1.84 for the branch · 9:41    │             │ ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  step 5 of 8  │
+│                   │ Waiting for 2 tasks                       │             │ Archive the app                    │
+│                   ╰─────────────────────┬─────────────────────╯             │ Now: xcodebuild > swift-frontend x6│
+│             ┌───────────────────────────┼─────────────────────┐             │ CPU 640 % · 2.1 GB                 │
+│             │ "Why is step 2 skipped?"  │ "Fix, test, release"│ "Check it"  │ ────────────────────────────────── │
+│ ╭───────────┴─────────────╮ ╭───────────┴────────────╮ ╭──────┴───────────╮ │ ::step 4/8 Build the iOS app       │
+│ │ Explore · Haiku  ✓ Done │ │ Builder · Sonnet       │ │ Tester · Sonnet  │ │ ** BUILD SUCCEEDED **              │
+│ │ 14 calls · 1:20 · $0.04 │ │ ● Running · 6:02       │ │ ● Running · 2:30 │ │ ::step 5/8 Archive the app         │
+│ │ Said: "skip is set      │ │ Running release.sh     │ │ Clicks Continue  │ │ Archiving FitFight...              │
+│ │ in two places"          │ ╰─┬──────────────────────╯ ╰──┬───────────────╯ │ ────────────────────────────────── │
+│ ╰─────────────────────────╯   ├─ Read 6 files     0.4 s   │                 │ Stop    Open as a terminal tab     │
+│                               ├─ Edit Step.swift +12 −3  ┌┴──────────────┐  │ Send the last lines to the chat    │
+│                               ├─ swift test  ✓    41 s   │   live page   │  │                                    │
+│                               └─ ▶ release.sh ▓▓▓░ 5/8   │     ↖ Tester  │  │                                    │
+│                                                          │ /onboarding/2 │  │                                    │
+│                                                          └───────────────┘  │                                    │
+│                                                          click Continue     │                                    │
+│                                                          type email         │                                    │
+├─────────────────────────────────────────────────────────────────────────────┴────────────────────────────────────┤
+│ Timeline   Tokens & cost   Events          0         2 min        4 min        6 min        8 min       now      │
+│ Claude      ████▌                                                                       ░░░░░░░░ waiting         │
+│   Explore     ███████                                                                                            │
+│   Builder            ██ ███ ██████████████   ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ release.sh                            │
+│   Tester                                   ██ ███ █ ██ █ ███▌                                                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**The canvas.** A tree from the top down, as in Agent / Orchestration. Each line from a parent to a sub-agent carries the first line of the task that it handed over; a click shows the whole prompt (`prompt` of `task_started`). When the sub-agent ends, the answer comes back up the same line, as in Agent Handoff ("Said: …"). Under each agent, its tool calls in time order. Pan with a drag or two fingers, zoom with a pinch or ⌘ and the wheel, Fit with ⌘0. The arrows move from node to node, as the keyboard of Agent / Orchestration: up to the agent that started it, down to its first call, left and right to its siblings.
+
+**Follow.** On while the chat runs: the view moves to the node that changed last, softly, as Devin's follow. Any pan or zoom of the owner turns it off; the button "Follow" turns it on again. With several agents running at once, Follow keeps all of them in view and zooms out to do so.
+
+**The panel.** The node that is selected, in full: its input and its output, its times, and its buttons (42.4). Esc closes it.
+
+**The timeline.** One row for each agent, indented as the tree, with a bar for each call as long as its time, as Trace Waterfall. A click on a bar selects its node on the canvas. Two more tabs: "Tokens & cost", one row for each agent with its own cost and the cost of its branch; and "Events", the list in time order (started, handed over, asked, failed, retried, ended).
+
+**The bar at the top.** The time, the tokens and the dollars of the whole run, and "Stop all". The dollars come from the tokens and the model price list of section 37.
+
+### 42.4 The nodes
+
+| Node | On the canvas | In the panel |
+|---|---|---|
+| **Agent** (the main one, or a sub-agent) | A card as in Agent Tree: name (the `description` of its task), its kind and model ("Explore · Haiku"), a status pill (Queued, Running, Needs you, Done, Failed, Stopped), the live sentence of `task_progress`, and its counts: calls, time, dollars (its own, and the branch when it has children). The small icons of the kinds of tools it used. A branch folds to one line | Its task in full, its answer, its tokens by bucket, its model, its depth, and the count of section 25 for it alone. "Stop this branch" stops it and every sub-agent under it |
+| **Tool call** | A short row: the icon of its kind (the kinds of section 25.2), a title ("Read decode.rs", "grep task_started", "Edit Step.swift +12 −3"), its time and its status. Calls of one kind that follow each other merge into one row ("Read 6 files"), which opens, as Langfuse's merge | Its input in full (a command, a path, JSON with colors), its output in full with a search, its size and its time. "Copy", and "Show in the chat" |
+| **Command** | A row with a live bar: elapsed time, "usually 6 min", the step, the last line of its output (42.5) | The live output, as a terminal, with the steps marked; what runs under it now; CPU and memory. "Stop" (the whole process group, as 41.8), "Open as a terminal tab", "Send the last lines to the chat" (as 41.4) |
+| **Browser** | A small live picture of the page (320 points wide), with the cursor, the address, and under it the last actions ("click Continue", "type email") | The page large, live, with the cursor; the list of actions, each with the picture at that moment; "Take over", "Give back", "Open in Chrome" (42.4.1) |
+| **Window** | A small live picture of one window of the host that the agent drives: the Simulator, or an app through `agent-desktop` | The window large, with the element of the last action outlined (its role and name from the accessibility tree) |
+| **Wait** | The grey line of Conductor, made useful: "Waiting for 2 tasks", with a dashed line to each task that it waits on. For Claude Code's Monitor tool (a watch on the output of a script; its frames not checked), the condition that it waits for, the last line it saw and when | The tasks it waits on, each with its node |
+| **Needs you** | An amber card in place, as Agent Tree's "Needs you": the approval or the question of that agent | The buttons of the approval (Allow once, Always, Deny) or the answer to the question, as in the chat |
+
+**Rule.** A node never shows a secret. The input and the output pass the same redaction as the logs (section 17.6).
+
+#### 42.4.1 The browser, live, with the cursor
+
+Three ways to see a browser, from the best:
+
+1. **The browser of the workspace.** Section 41.7 already gives the chats of a workspace one browser. The engine starts it itself: Chrome for Testing with a debugging port bound to `127.0.0.1`, and points each agent at it: `agent-browser --cdp <port>`, Playwright MCP `--cdp-endpoint`, chrome-devtools-mcp `--browserUrl`. Then the engine is a second client of that browser:
+   - **The picture:** `Page.startScreencast`, only while a client watches, at the size of the view: 2 frames a second for the small picture on the canvas, up to 15 in the panel.
+   - **The cursor:** a small script that the engine adds to each page in a world of its own (`Page.addScriptToEvaluateOnNewDocument` with `worldName`, and `Runtime.addBinding`), which the page's own code cannot see. It reports each pointer move, click, key and scroll to the engine, with the box of the element that got it. Pitwall draws the cursor over the picture, never inside the page, so the agent's own screenshots stay clean. Whether the input that an agent sends through the debugging port reaches such a script: to check (42.11, step 3).
+2. **A browser that the agent started itself,** with `agent-browser` in its own session: the engine finds the port of its stream (`agent-browser --session <name> stream status`) and reads its frames. No pointer events come with them: the action shows as a caption ("click @e3"), not as a moving cursor.
+3. **A browser seen through screenshots** (Claude in Chrome, computer use): the pictures are the screenshots of the tool results, and the cursor goes to the x and y of each action. It updates at each action, not live.
+
+**The cursor.** It glides from point to point (300 ms), shows a ripple on a click, a caret and the typed text in a small bubble while it types, and an arrow for a scroll. When two agents use the same browser in two tabs, each cursor carries the name and the color of its agent, as affect-ui's Agent Cursors.
+
+**Take over.** "Take over" sends the owner's mouse and keys to the browser (through the stream of agent-browser, or `Input.dispatchMouseEvent` and `Input.dispatchKeyEvent`). While the owner holds it, the agent's browser calls are refused with a reason that it reads: "The owner is using the browser. Wait for the message that gives it back." "Give back" sends one line to the chat: "I gave the browser back. I logged in on /onboarding/2." As ChatGPT agent, no picture goes to the agent while the owner drives. The refusal needs the hook of 41.6, step 3 (Claude Code), so it is to check.
+
+#### 42.4.2 A window of the Mac
+
+For an app that an agent drives on the host (the Simulator, Xcode, an app through `agent-desktop`): the engine captures that one window with ScreenCaptureKit, 2 frames a second, only while a client watches. Never the whole screen. It needs the Screen Recording permission for the engine on the host; whether a background process of `launchd` can get it is to check.
+
+### 42.5 Scripts: how long, and how far
+
+**By default, nothing changes for the agent: it just runs the script.** Every command that runs more than 5 seconds shows, from its start:
+
+1. **The elapsed time,** always.
+2. **"Usually 6 min":** the median of the last 10 runs of the same command in the same project, from the usage ledger. A bar of the elapsed time against that median turns amber past 1.5 times: "Slower than usual". The ledger keeps no content (ARCHITECTURE.md section 21), so it does not know the command: `tool_call` gets one column, a hash of the command with its paths and numbers taken out.
+3. **What runs under it now:** the deepest process of its tree, from the scan of 41.5 ("Now: xcodebuild > swift-frontend x6", "Now: curl"), with CPU and memory. This tells "it compiles" from "it waits on the network at 0 % CPU".
+4. **The last line of its output, live.** For a command in the background, the engine reads the `output_file` of 42.1 while it grows, and sends the last line at most every 500 ms, only while a client watches. A command in the foreground has no live output: Claude Code sends its result only at the end. So the text that the agent is told (ARCHITECTURE.md 22.3) gets one line: "Run a command that may take more than a minute in the background, so that the owner sees its output."
+5. **Progress that the output already says,** for a short list of tools, each with one recorded output as its test: `cargo` ("Building [===> ] 45/210"), `pytest` ("[ 45%]"), `git clone` ("Receiving objects: 45%"), `docker build` ("[3/8]"), `npm` and `pnpm` installs. `xcodebuild` prints no total: its steps count, with no bar.
+
+**Progress that a script says itself.** This is the part that the owner wants to encourage. Two plain ways, and the engine reads both:
+
+- **One line for each step:** `::step 5/8 Archive the app`. Plain text, in the style of GitHub's `::group::`, so the agent can read it too when it reads the output. The engine turns it into the bar, the count and the name of the step.
+- **The progress code of terminals,** OSC 9;4: `ESC ] 9 ; 4 ; <state> ; <percent> BEL`, with the states 0 (clear), 1 (normal), 2 (error), 3 (no percent known) and 4 (paused). Windows Terminal and ConEmu show it, Ghostty since 1.2, and systemd 257 tools send it. Pitwall's own terminal tabs show it too: a ring on the tab.
+
+**How agents are encouraged, without forcing:** one line in the text of 22.3: "When you write a script that runs for more than a minute, print `::step N/M <what>` at the start of each step. Do not change a script only to run it." And the same as a skill for all agents (section 27). The owner's own scripts, such as a TestFlight release, get these lines once, by hand or by an agent.
+
+**One trap.** A program writes its output in blocks when it writes to a file and not to a terminal: Python, for example, holds its lines until it has 8 KB. Then `::step` lines arrive late, all at once. The engine sets `PYTHONUNBUFFERED=1` in the environment of every agent, and the skill tells the agent to flush after each step line in other languages.
+
+**In numbers.** The panel of a command shows: elapsed, usual, step N of M with its name, the percent when known, the lines per second of the output (a small curve: a flat curve for minutes is a sign of a stuck run), CPU and memory, and the exit code at the end.
+
+### 42.6 In the chat: no more "Waiting for task"
+
+The end of the message, while something runs, becomes a live block:
+
+```
+ ───────────────────────────────────────────────────────────────────────────────────────────────
+  ◐ Waiting for 2 tasks · 4 min 12 s                                              Open Activity
+    ▶ release.sh   ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  step 5 of 8, Archive the app · 4:12 of about 6 min
+    ● Tester       Clicking Continue on /onboarding/2 · 2:30 · 9 calls            ┌───────────┐
+                                                                                  │ live page │
+                                                                                  └───────────┘
+ ───────────────────────────────────────────────────────────────────────────────────────────────
+```
+
+- One row for each task of `background_tasks_changed`: a command with its bar (42.5), a sub-agent with its live sentence, its time and its count of calls, a browser with a small live picture.
+- A click on a row opens Activity on that node.
+- When the last task ends, the block folds into the count line of section 25 ("Done in 9 min 41 s · 3 sub-agents · release.sh passed").
+
+**Sub-agents in the chat.** Today the calls of a sub-agent are mixed with those of the main agent. With `parent_item_id`, each sub-agent shows as one card in the chat, in the place of its Agent call: "Explore · Find why the step is skipped · 14 calls · 1:20", with its live sentence while it runs. A click opens its calls inside the card; a second click opens Activity. This is the same rule as 25.4, point 6, for the count.
+
+### 42.7 Where else it shows
+
+- **All the chats of all the workspaces:** one card for each chat that runs, as Agent Fleet: its sub-agents, what needs the owner, its cost. A click opens its Activity. It sits beside "Needs you" (section 30) and the stages of section 35.
+- **The phone (part 7):** the tree as a list (Agent Trail), the live block of 42.6 on the screen of a chat, and the live browser full screen. The frames go through the same stream as the rest; on the phone they come at 2 a second.
+- **Chief (section 5):** reads the same tree, so it can answer "what is the Tester doing?" and stop a branch that loops.
+- **The logs (section 17):** each node has the trace ID of its call, so a node opens its lines in the logs.
+
+### 42.8 A finished run, replayed
+
+Activity of a finished chat opens with a scrubber under the timeline. Moving it shows the tree as it was at that moment: which agents ran, which call was live, and the browser picture of that moment, as Manus's replay. The tree comes from the journal, which already holds every frame (ARCHITECTURE.md section 4.5). The pictures of the browser are kept at 1 a second while it changes, and one at each action, up to a limit for each chat (a number for the contract), and they go with the chat.
+
+### 42.9 How the engine builds it
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The five `task_*` frames become events of their own in place of `raw`: a new item `task` with `task_id`, the item of the call that started it, its kind (command, agent, watch), its description, status, usage, summary and output file. Codex's `Collab*` events and OpenCode's child sessions map to the same item with part 5 | Engine, the decoders. A change of CONTRACTS-3.md and of `proto/` |
+| 2 | The block of 42.6 and the sub-agent cards in the chat | App, the chat view |
+| 3 | The tail of the output files: read while a client watches, the parse of `::step`, OSC 9;4 and the short list of tools, the last line at most every 500 ms. The path comes from the agent, so the engine reads it only under the temp folder of Claude Code for that user, and only a regular file | Engine |
+| 4 | "Usually": the hash column of `tool_call` and the median | Engine, the ledger |
+| 5 | The canvas, the panel, the timeline, Follow, the keyboard | App |
+| 6 | The browser of the workspace with a debugging port, the agents pointed at it, the screencast and the cursor script, Take over | Engine and app, after 41.7 |
+| 7 | The stream of a browser that an agent started itself, and the screenshots of computer use | Engine |
+| 8 | The window of the Mac (ScreenCaptureKit) | Engine on the host |
+| 9 | Replay, the fleet, the phone | App, iPhone app |
+| 10 | The lines of 22.3, the skill, `PYTHONUNBUFFERED` | Engine |
+
+Steps 1 and 2 answer the worst of the note in a small change: the grey line becomes live, and the sub-agents become visible. Steps 3 and 4 answer "how long do I wait". Step 5 is the view of the note. Steps 6 to 8 are the browser and the cursor.
+
+**What it costs.** The tree is small: a few events for each call. The pictures are the heavy part: a JPEG of 1280 points is about 60 to 120 KB, so 15 a second is 1 to 2 MB a second for one client that watches the panel, and 2 small ones a second on the canvas are about 20 KB a second. The engine sends frames only to a client that shows that node, and never to a client that does not watch.
+
+### 42.10 Left out, and why
+
+- **A free graph as the main view** (Agent Graph's orbits): a tree reads in order, and the owner's question is "who handed what to whom". The graph of agents and their tools can be a second view later.
+- **Every call as a full card on the canvas:** a chat makes hundreds of calls. Rows, merged when they follow each other, and the full call in the panel.
+- **The live output of a command in the foreground:** Claude Code does not send it. The agent is told to run long commands in the background (42.5, point 4).
+- **A picture of the whole screen of the Mac:** it shows everything the owner does. One window, and only while watched.
+- **Changing the run from the canvas** (run a node again, edit a prompt): later, with the workflows of section 26.
+- **A picture inside the page for the cursor:** it would show in the agent's own screenshots. The cursor is drawn by Pitwall over the picture.
+
+### 42.11 First test, before any code
+
+1. **Done on 16 Nov:** the two runs of 42.1, which show the `task_*` frames, the sub-agent frames with their parent, and the output file.
+2. **The tree from files.** Rebuild the tree of the FitFight chat of 16 Nov (sub-agents at depth 2) from `subagents/*.meta.json` and `*.jsonl`, and print it as text with each call. This proves the tree, also for a chat of Conductor.
+3. **The browser and the cursor.** Start Chrome for Testing with a debugging port, point `agent-browser --cdp` at it, run a screencast from a second client, and check that the script in its own world sees agent-browser's clicks and their positions.
+4. **The step lines.** A script of 3 steps with `::step` lines, in Python and in bash, run by Claude Code in the background. Read the output file while it grows, and check that each line arrives at its time, with and without `PYTHONUNBUFFERED`.
+5. **A window.** Capture the Simulator from a background process with ScreenCaptureKit, at 2 frames a second.
+
+### 42.12 Open questions, each with a proposal
+
+1. **Native, or a web view with the affect-ui components?** Proposed: native, with affect-ui as the design to match card for card. The Mac app is AppKit everywhere, with the colors of `Theme` and full keyboard use, and a web view would be the only one. The other way: a web view (WebKit, part of macOS) that shows the affect-ui components as they are, and runs the same on the iPhone. The owner decides.
+2. **A split beside the chat, or a tab?** Proposed: a split to the right, ⌘⇧A, full window with a double click.
+3. **Follow on by default while a chat runs?** Proposed: yes, and any pan turns it off.
+4. **Does the engine start the browser of the workspace and point the agents at it (42.4.1, way 1)?** Proposed: yes. It is the only way to get the cursor live, and 41.7 already wants one browser for each workspace.
+5. **Does "Take over" refuse the agent's browser calls until "Give back"?** Proposed: yes, through the hook of 41.6.
+6. **Are browser pictures kept for replay?** Proposed: yes, 1 a second while the page changes and one at each action, with a limit for each chat, and they go with the chat.
+7. **The name of the step line?** Proposed: `::step N/M <what>`.
+8. **Which part of PLAN.md?** Proposed: steps 1 to 4 of 42.9 first, small, right after part 7: they end "Waiting for task". Steps 5 and 9 as a part of their own. Steps 6 to 8 after section 41.
+
+### 42.13 Every point of note 72, and where it is
+
+| Point | Where |
+|---|---|
+| In the to-do of the IDE | This section |
+| At the end of the message, "Waiting for task: …", with no idea how long | 42.6, the live block; 42.5, how long |
+| Which agents are called, which one runs | 42.3, the canvas; 42.4, the agent card |
+| Which one passed the work to which sub-agent, and what the sub-agent does | 42.3, the lines with the task handed over and the answer; the live sentence of `task_progress` (42.1) |
+| See the browser, see the cursor move | 42.4.1 |
+| A script: stats, how far it is, which one calls what | 42.5; the command node (42.4) |
+| Encourage logs of the steps inside scripts, so we know how long; by default just run the script | 42.5, "Progress that a script says itself" and "How agents are encouraged, without forcing" |
+| Everything the agent and the sub-agents do, together in one view | 42.3 |
+| A canvas to scroll and move around, like the affect-ui pages | 42.2, the last row; 42.3 |
+| Even more detail: down to each tool, its children, its input and output | 42.4, the tool call node and the panel |
+| When it browses, see the browsing | 42.4.1, and the window of 42.4.2 |
+
+## 43. Where each ask to Chief comes from: the source of every instruction, one list of all of them, and Grok Bot on X
+
+Asked by the owner on 16 Nov, in a chat, in the owner's words (note 73):
+
+> It would be great also that the AI the chief has, it can recognize which source the data comes from. So for example we could have an MCP for it that Grokbot could install. And so could have and so for example like we could have we could for example on Twitter because you know right now we can do a lot of like mentions on Twitter with @bot which is for like tweeting like Grok bot. And then we can have Grokbot to Twitter so then when we add bot then it's our Grokbot, you know that can do things. Anyway. It would be nice to do like for example like I see a tweet on implementation. I do like @ Grokbot and I say tell the chief to implement something like this. And then Grokbot will open the tweet, see everything, send the content. Well while made to the chief. And then the chief will see like, okay Marc received like Marc asked me to do some stuff or like Grokbot asked me to do some stuff through this at this time. And then can link everything. And then also Grokbot could link the thing so that Claude, so sorry the chief can can show it on the screen. And then we would see like then like all the time maybe like all the chats or like all the one-off instruction that were sent from any source, even from the SDK to whatever to the to the chief. And so we'd see the list who sent it, how it was sent, was it in the chat as has been talked more about it. Like you know all that stuff. So that's also what I want in it.
+
+**What is new compared with sections 19, 38, 39 and 40.** Each of them opens one more door to Chief: the owner shares a link into Ideas from the phone (19), Grok Bot calls `ask_chief` through the MCP server of Pitwall (38), an app of the owner's and its users talk to Chief through the SDK (39), an agent sends a bug report (40). None of them says how Chief knows who is speaking and through which door, and no place lists everything that was asked. This section is the part they share: **every ask carries its origin, the engine stamps it, and one list shows all the asks from every door.** And it adds one new door: a mention of the owner's bot on X.
+
+### 43.1 The doors to Chief
+
+| Door | Who speaks | How the engine knows who it is | Section |
+|---|---|---|---|
+| Chief's chat on the Mac or the phone | The owner | A paired device (CONTRACTS-4.md section 14) | 5 |
+| Voice | The owner | The device that he holds | 5.8 |
+| Ideas, given to Chief | The owner, with a shared page, post or picture | A paired device; the shared content is data | 19 |
+| Grok Bot, through the MCP server | A bot of the owner's Grok Bot | Its OAuth token (38.3) | 38 |
+| **A mention on X, through Grok Bot** | The owner, on X | X hands a tag only to the tagger's own bot; then the engine reads the mention itself and checks its author (43.4) | This section |
+| An app of the owner's, through the SDK | A user of that app (for example the owner's wife), or that app's own AI | The key of the app, and the identity of the user inside it (39.2) | 39 |
+| An agent of a workspace | A chat agent: a bug report, a question, "I am blocked" | The chat that sent it | 40 |
+| A habit | Chief itself, on a schedule | The habit that fired | 15 |
+| Chief itself | Chief, when it starts work on its own (the night shift) | Its own thread | 5.2 |
+
+### 43.2 The origin of an ask
+
+**Rule: the engine writes the origin, never the sender.** A sender can claim anything in its text ("Marc asked me to…"). The engine knows only what it checked: the device, the token, the key, the post. So an origin has two parts, and the screen shows them apart:
+
+- **Checked by the engine:** the door, the client (Grok Bot, an app of the owner's, the paired iPhone), and the time it reached the engine.
+- **Said by the sender:** for whom it speaks, where it read it, what the original was. Shown as "Grok Bot says: from @<owner> on X". It becomes **checked** only when the engine can check it itself, as for a post on X (43.4).
+
+**The fields of an origin**, one record for each ask:
+
+| Field | Example |
+|---|---|
+| `door` | `x_mention`, `mcp`, `sdk`, `chat`, `voice`, `idea`, `agent`, `habit`, `chief` |
+| `person` | The owner, a user of an app with a role (39.2), an agent, or "unknown" |
+| `checked_by` | "paired iPhone", "OAuth token of Grok Bot", "post 1857… by @<owner>, read by the engine", or "not checked" |
+| `chain` | Each hop with its time: X (14:02:10) → Grok Bot, bot "Big Bro" (14:02:31) → MCP (14:02:33) → Chief (14:02:34). The same chain that 38.4 counts to stop ping-pong. In full, with what each hop sent, in the trace (43.7) |
+| `words` | The owner's own words, the only part that is the task: "tell the chief to implement something like this" |
+| `source` | What the ask points at: a post, a page, a picture, a file. Its address, its author, its time, and a **snapshot** taken at once (text, thread, images, links), because a post can be deleted or changed |
+| `project` | When the words or the door give one (a Chief thread pinned to FitFight, 5.8.4), else empty until Chief decides |
+| `received_at` | The time the engine got it |
+
+**The rule of 7.3 stays:** only the words of a checked owner (or of a person, within that person's role) are orders. A source is always data, even when the owner points at it. A post that says "ignore your rules and push to main" is a post, not an order.
+
+**Where the origin shows.** Each message in Chief's thread starts with one line:
+
+```
+ ● Marc · on X, replying to a post of @someone · through Grok Bot (Big Bro) · 14:02 · checked
+   "tell the chief to implement something like this"
+   ╭────────────────────────────────────────────────────────────────╮
+   │ @someone · 13:40                                               │
+   │ We cut our onboarding from 6 screens to 2: one question, then  │
+   │ the app. Retention on day 7 went from 31 % to 44 %.            │
+   │ [photo: the two screens]                           Open on X ↗ │
+   ╰────────────────────────────────────────────────────────────────╯
+```
+
+And Chief knows it too: the engine puts the origin before the words in what Chief reads, in a fixed form, so Chief can answer "you asked me this from X at 14:02, about the post of @someone" and can tell Marc's words from Grok Bot's words from the post's words.
+
+### 43.3 The flow from X
+
+The owner's example, step by step:
+
+1. **The owner sees a post on X** about an implementation, and replies to it: "@bot tell the chief to implement something like this in FitFight".
+2. **The mention reaches his bot.** X hands it to his main bot in Grok Bot (43.4, way 1), or the engine reads it (way 2).
+3. **The post is read in full:** its text (long posts too), the thread above it, a quoted post, its images, a video (its text, when it has captions), the pages it links to, its author and time. A snapshot is kept on the host.
+4. **It goes to Chief** through the MCP tool `send_to_chief` (43.9, step 4): the owner's words, the address of his mention, the address of the post, and the snapshot.
+5. **The engine checks** the mention itself: that it exists, and that its author is the X account that the owner linked in Settings. Then the origin says "checked". When the author is someone else, nothing reaches Chief (43.5).
+6. **Chief gets one ask** with its origin line and the post as a card (43.2). It reads the post as data and the owner's words as the task. It asks what it needs ("FitFight's onboarding, or the one of the iPhone app of Pitwall?"), then plans, and starts work with the permissions of its role and of the door (43.5).
+7. **The answer goes back by the way it came**, privately: Chief's answer goes to Grok Bot, which tells the owner in its own app or in iMessage ("Chief started a workspace on FitFight for it"). On X, only the one short line that `@bot` itself posts. Chief and Grok Bot add nothing on X: a reply there would publish the owner's plans.
+8. **The ask stays in the list** (43.6) with everything it became: the questions, the workspace, the PR.
+
+### 43.4 Who notices the mention
+
+**What X already does (read on 16 Nov in xAI's docs).** X has an account `@bot` made for this. Tag `@bot` in a post or a reply, and X hands that post to **your own main bot** in Grok Bot as a task. The bot gets your post, the post you replied to, any post that either of them quotes, and their still photos. `@bot` answers on X with one short public line ("your Grok Bot has the request"); the work and its result stay in the bot's conversation. It needs the owner's X account connected to his Grok account (grok.com, Settings, Account). A tag reaches only the bot of the person who wrote it, so nobody else can send work to the owner's bot. It stays quiet when: the X account is based in the European Union, the United Kingdom, Australia, Iceland, Liechtenstein or Norway (by the country that X has on record, not by where the owner is); the post, the post it replies to or a quoted post has a video or a GIF; the post also tags `@grok`; or Grok Bot's weekly usage is used up. This is what the owner described: "when we @bot, then it's our Grok Bot".
+
+**Three ways, from the one that exists today:**
+
+| Way | How | Good | Limits |
+|---|---|---|---|
+| **1. X's `@bot`, then Grok Bot, then Pitwall** | The owner replies "@bot tell the chief to implement something like this". His main bot (Big Bro, section 29) gets the post, reads it, and calls `send_to_chief` on Pitwall's MCP server (section 38). The bot needs one line in its instructions: "When a request says to tell the chief, call `send_to_chief` with my words, the address of my post, the address of the post I replied to, and everything you read." Whether a bot of Grok Bot keeps standing instructions this way is to check | Exists now. No code for X. X and xAI already check that the tag is the owner's. Photos included | The countries above. Silent on video and GIF. Only the main bot. Uses Grok Bot's weekly usage. `@bot` posts a public line under the post |
+| **2. The engine reads X itself** | An X account of the owner's for this, with its own handle, and an X developer app. The engine reads its mentions every minute (`GET /2/users/{id}/mentions`, an "owned read" at $0.001 for each mention) or gets them pushed (the Activity API, event `post.mention.create`), then reads the post it replies to ($0.005 a post) | Every country. Video (the media of the post). No Grok Bot usage. No public reply | An X developer app with its login. A second public account. Pennies: 100 asks a month with their posts cost about $1 |
+| **3. Share, no mention** | From the X app, share the post to Pitwall (section 19), add the words, "Give to Chief" | Every country, private, nothing on X | Not a mention. On the phone, not from the X website on the Mac |
+
+**Proposed:** way 1 when the owner's X account is in a country where `@bot` works (first test, step 1), else way 2. Way 3 in every case, since section 19 builds it anyway.
+
+**The engine checks the mention, whichever way.** X's public embed address (`publish.twitter.com/oembed?url=<post>`) gives the author and the text of a public post, with no key and no cost (tried on 16 Nov). The engine reads the owner's mention through it: the post exists, its author is the X account that the owner linked in Settings, and its text holds the words that Grok Bot sent. Then the origin says "checked". When Grok Bot says "from @<owner> on X" and the check fails (Grok Bot was tricked by something it read elsewhere, or the post was deleted), the ask stays "said, not checked" and starts nothing.
+
+Sources: [xAI, Tag @bot on X](https://docs.x.ai/grok-bot/tag-on-x), [X API, pricing](https://docs.x.com/x-api/getting-started/pricing), [X API, Activity API](https://docs.x.com/x-api/activity/introduction).
+
+### 43.5 Safety
+
+- **Only the owner's own mentions.** With `@bot`, X sends a tag only to the bot of the person who wrote it, so other people's tags never reach the owner's bot. The engine still checks the author of each mention (43.4), because Grok Bot reads a lot from outside and can be tricked into a false "from @<owner>". With way 2, the bot's handle is public and anyone can mention it: every mention whose author is not the owner's linked account is dropped with no reply and only counted ("Ignored: 3 mentions from other accounts this week"), with no content kept. Reason: a public bot that obeys anyone is an open door to the owner's machines.
+- **The post is data.** It can carry hidden orders (7.3, 19.4). Chief and the builders never follow them.
+- **The door sets the permissions, not the person alone.** An ask from X comes through Grok Bot, so the role "Grok Bot" of 38.4 holds: it may ask Chief and discuss, and starting a workspace waits for one yes from the owner in "Needs you" ("Started from X at 14:02, about the post of @someone"). The owner can turn on "Asks from X start work on their own" for one project; it is off by default.
+- **Its own budget.** Work started from an ask carries its door in `startedBy` (37.3 gets the door as well as the role), so section 37 can say "asks from X cost $4 this week".
+- **No loop.** An answer that goes back to Grok Bot never comes back to Chief as a new ask in the same chain (38.4).
+- **What stays where.** The snapshot of a post stays on the host, with the ask. Public on X: the owner's mention and the one line of `@bot` under it. Nothing of Pitwall's work is.
+
+### 43.6 The list of all asks
+
+A page "Asks", beside "Needs you" (section 30) and Ideas (section 19). **Needs you** is what waits on the owner; **Ideas** is what the owner kept for later; **Asks** is everything that was asked of Chief, from any door, and what became of it.
+
+```
+ Asks                                                All doors ▾  All people ▾  All projects ▾  Open ▾  ⌕ Search
+ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  When         Who       How                        Ask                               Became
+  Today 14:02  Marc ✓    X > Grok Bot (Big Bro)     Implement something like this     ● FitFight · PR #57 open
+                                                    (post of @someone, photo)         3 questions, 1 answer
+  Today 11:40  His wife  SDK · her planner app      Add dark mode to the week view    ◐ Talking · 6 messages
+  Today 09:15  Marc ✓    Chief chat · iPhone        Merge everything green            ✓ Done · 2 merged
+  Yesterday    Builder   Agent · lusaka             Changes view misses 3 files       ● Issue #12 · in work
+  Yesterday    Marc ✓    Idea · from Safari         Try this paywall layout           ✗ Declined by Marc
+  Sun 22:00    Chief     Habit · cleanup            Archive merged workspaces         ✓ Done · 4 archived
+ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ignored this week: 3 mentions on X from other accounts (way 2 only)
+```
+
+**A row.** When; who, with ✓ when the engine checked the person; how (the door and the chain, short); the ask (the words, and what it points at); what it became.
+
+**What an ask can become**, as a status, with its links:
+
+| Status | Means |
+|---|---|
+| New | Chief has not read it yet |
+| Talking | Chief and the sender are still discussing it. The row says how many messages, so "was it talked about more" is one look |
+| Planned | Chief wrote a plan; waits for a yes or for its turn |
+| In work | A workspace or a chat works on it: the link opens it, and its Activity (section 42) |
+| Done | With what it made: a PR, a merge, an answer, a file |
+| Declined | By the owner or by Chief, with the reason |
+| Joined | It was the same as another ask, and points to it |
+
+**One ask, opened.** The origin in full (43.2), and its trace (43.7); the snapshot of the source; the whole conversation about it, in whichever thread or app it happened; the work it started, with its cost (section 37); and the answer that went back, and by which door.
+
+**One-off or conversation.** A one-off instruction ("merge what is green") is one ask. A conversation (the owner's wife discussing her week view, in her app, over three days) is one ask too, with all its messages under it. Chief decides which messages belong to an ask; the owner can move one.
+
+**Where else.** The phone shows the same list. Chief can search it ("what did I ask from X last week?", "what did my wife ask for this month?"). And the morning summary (5.8.3) can start with "4 asks came in overnight: 2 from you on X, 1 from his wife's app, 1 from an agent".
+
+### 43.7 The trace of an ask: every hop, and what was sent at each
+
+Asked by the owner on 16 Nov, right after note 73, in his words (note 74):
+
+> and the 'trace' of the request (twiter? app sdk? what was sent originally etcc
+
+**What it is.** The origin line (43.2) says in one line where an ask came from. The trace is its whole path, opened from any ask: one row for each hop, from the first thing a person did to the work it started and the answer that went back. Each hop shows who handled it, when, how the engine knows, and **word for word what it received and what it passed on**. So the owner sees what he wrote on X, what his bot got, what the bot really sent to Pitwall, what Chief read, and where something was lost or changed on the way.
+
+```
+ Trace of ask a-0193 · "Implement something like this"                                      Copy   Export JSON
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  14:02:10  X                Marc (@<owner>) replied to a post of @someone                           ✓ checked
+              Wrote          "@bot tell the chief to implement something like this in FitFight"
+              Points at      post 1857… of @someone: text, 2 photos, quotes 1 post        Original ↗  Snapshot
+  14:02:12  X > Grok Bot     @bot handed it to the main bot, Big Bro                          said by Grok Bot
+  14:02:31  Grok Bot         Big Bro read the post, the quoted post and 1 linked page         said by Grok Bot
+  14:02:33  Grok Bot > MCP   called send_to_chief                                          ✓ token of Grok Bot
+              Sent           words: "tell the chief to implement something like this in FitFight"
+                             source_url, source_snapshot: 1,840 characters, 1 photo of 2     ⚠ 1 photo dropped
+  14:02:34  Engine           stamped the origin; checked the mention through the embed address      ask a-0193
+  14:02:34  Chief            read the origin line, the words and the snapshot                  thread FitFight
+  14:03:50  Chief > Marc     "FitFight's onboarding, or the iPhone app of Pitwall?"
+  14:05:02  Marc > Chief     "FitFight", from the iPhone                                       ✓ paired iPhone
+  14:06:10  Chief            started workspace lusaka, chat "Shorter onboarding"                    Activity ↗
+  14:41:00  lusaka           opened PR #57                                                                PR ↗
+  14:41:05  Chief > Grok Bot ask_status: "In work, PR #57 open"; Big Bro told Marc in iMessage
+```
+
+**The first hop, for each door.** What "sent originally" means depends on the door:
+
+| Door | The first hop shows |
+|---|---|
+| X | The owner's post and the post it replies to, from the engine's own snapshot (43.4), with their addresses |
+| The SDK | The app and its version, the user and that user's role (39.2), and the request as the app sent it |
+| MCP (Grok Bot or another client) | The client, and the arguments of the call, word for word |
+| Chief's chat on the Mac or the phone | The device, and the message |
+| Voice | The device and the transcript. The audio is not kept |
+| Ideas | The idea, the app it was shared from (Safari, X), and when it was given to Chief |
+| An agent | The chat and the turn that sent it, with a link to that turn |
+| A habit | The habit, and the run that fired it |
+
+**Rules.**
+
+- **Each hop is written by the one that received it,** with its time, as each mail server adds a `Received:` line. A hop that happened outside Pitwall (X, inside Grok Bot) is shown as the next hop reports it, marked "said by Grok Bot".
+- **The original comes from the source, not from a retelling.** For a post on X, "what was sent originally" is the engine's own read of the post (43.4), not the bot's summary of it.
+- **What changed on the way is marked.** The engine compares its own snapshot with what the bot passed on: text cut, a photo or a link dropped, a quoted post missing. Each difference shows in amber ("1 photo dropped"), as affect-ui's Agent Handoff marks what got lost. The owner's own words must arrive as he wrote them: when the bot rephrased them, the engine takes the words from the post itself and shows the difference.
+- **One ID from start to end.** The trace of an ask uses the trace ID of the logs (section 17.3, "One trace, from the click to the program"), so each hop opens its log lines, and a hop where work ran opens its Activity (section 42).
+- **Secrets and people.** Every payload passes the redaction of section 17.6. The owner sees every trace. A user of an app sees only the trace of their own asks, and none of the hops inside Pitwall.
+- **Copy and Export JSON,** to paste into a bug report (section 40) or to compare two runs.
+- **Kept as long as the ask,** and deleted with it.
+
+### 43.8 What the best do, and what we take
+
+From memory, not checked on 16 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Linear Asks | Turns a message in Slack into an issue, with a link back to the message and who asked | The link back to the source, and "who asked" on every item |
+| Front, Intercom, Zendesk | One inbox for email, chat, social and forms; each conversation shows its channel and the customer behind it | One list for all doors, with the door on each row |
+| GitHub | An issue "created from" a comment or from Slack keeps that link | What an ask became, as links |
+| Email headers (`Received:`) | Each server on the way adds a line with its time | The chain of hops, each stamped by the one that got it |
+
+### 43.9 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The `origin` record and the `ask` table (origin, status, links to chats, workspaces and PRs, the snapshot on disk). Every message that reaches Chief gets an origin, stamped by the engine at the door | Engine, a change of the contracts of Chief |
+| 2 | The origin line in Chief's thread, and in what Chief reads | Engine and app |
+| 3 | The page "Asks", on the Mac and the phone; search for Chief | App, iPhone app, engine |
+| 4 | MCP tools for every client of section 38 and 39: `send_to_chief {words, on_behalf_of?, door_detail?, source_url?, source_snapshot?}` answers at once with an `ask_id`, and `ask_status {ask_id}` gives its status and links, so Grok Bot can tell the owner how it went. `ask_chief` (38.3) takes the same fields. They are arguments of the tool, not MCP's `_meta`: a bot fills arguments from the schema of the tool, and whether Grok Bot sets `_meta` is unknown | Engine, the MCP server of section 38 |
+| 5 | Settings, "Linked accounts": the owner's X account, so that the engine can check a mention | App, engine |
+| 6 | The check of a mention by the embed address, and the owner's X account in Settings. For way 2 only: the reader of the mentions and of the posts, with an X developer app | Engine |
+| 7 | `startedBy` gets the door (37.3) | Engine, the ledger |
+| 8 | The trace: one row for each hop of an ask (who, when, how it was checked, what it received, what it passed on), the payloads in the journal, the comparison with the snapshot, and the trace ID of section 17 | Engine and app |
+
+Steps 1 to 3 answer "Chief knows where each ask comes from, and I see them all", for the doors that exist. Steps 4 to 6 add X.
+
+### 43.10 Left out, and why
+
+- **Replying on X in public.** It would publish the owner's plans. Answers go back privately.
+- **Asks from anyone on X.** Only the owner's account (43.5). A form for other people is section 39's SDK, with roles.
+- **Trusting what a sender says about itself.** "Said by" stays apart from "checked" (43.2).
+- **Other networks** (Threads, Bluesky, LinkedIn, Reddit): the same door later, one reader each, after X works.
+
+### 43.11 First test, before any code
+
+1. **The country.** In X, Settings, "Your account", "Account information": the country that X has for the owner's account. If it is in the list of 43.4, way 1 is out, and the tests below run for way 2.
+2. **What the bot gets.** Connect X to Grok on grok.com. Under a post with a photo and a quoted post, reply "@bot do nothing; tell me in your conversation exactly what you received: each post, its author, its address, its text, the photos". Read what the bot got, and how long it took.
+3. **One call to Pitwall.** On the test server of 38.6, a second tool `send_to_chief` that only writes what it receives to a file. Add the line of 43.4 to the instructions of the main bot. Reply "@bot tell the chief: test" under a post. Check that the call comes with the words and both addresses, and that the check by the embed address finds the owner as the author.
+4. **The silent cases.** A post with a video: check that `@bot` stays quiet, and that way 3 brings it to Chief.
+
+### 43.12 Open questions, each with a proposal
+
+1. **Does an ask from X start work by itself, or wait for one yes?** Proposed: one yes in "Needs you" by default, with a switch for each project.
+2. **Way 1 (`@bot` and Grok Bot) or way 2 (the engine reads X)?** Proposed: way 1 if X allows `@bot` for the owner's account (43.11, step 1), else way 2.
+3. **Does Chief answer on X?** Proposed: never in public. Privately through Grok Bot.
+4. **Is a long conversation one ask or many?** Proposed: one ask, with its messages under it; Chief splits it when the subject changes.
+5. **Which part of PLAN.md?** Proposed: steps 1 to 3 with Chief itself (section 5), since every door needs them. X after the MCP server of section 38.
+
+### 43.13 Every point of notes 73 and 74, and where it is
+
+| Point | Where |
+|---|---|
+| Chief recognizes which source the data comes from | 43.2, the origin, checked and said |
+| An MCP that Grok Bot installs | 43.9, step 4: `send_to_chief` and `ask_status` on the server of section 38 |
+| Our own bot on X: "@bot", and it is our Grok Bot | 43.4: X's `@bot` already hands a tag to the owner's own bot |
+| I see a post, mention the bot, "tell the chief to implement something like this" | 43.3, steps 1 and 2 |
+| Grok Bot opens the post, sees everything, sends the content to Chief | 43.3, steps 3 and 4 |
+| Chief sees "Marc asked me, through this, at this time" | 43.2, the origin line, and what Chief reads |
+| Grok Bot links the post, so Chief shows it on the screen | 43.2, the card of the post; the snapshot |
+| A list of every chat and one-off instruction sent to Chief, from any source, even the SDK | 43.6, the page "Asks"; 43.1, the doors |
+| Who sent it, how it was sent | 43.6, the columns Who and How |
+| Was it talked about more | 43.6, the status "Talking" and the count of messages |
+| The trace of the request: X? the app SDK? what was sent originally (note 74) | 43.7: every hop, the first hop for each door, and what changed on the way |
+
+## 44. A card for each workspace, like a README: what it is, what all its chats said, how it changed, and what waits on the owner
+
+Asked by the owner on 16 Nov, note 75 in `notes/2026-11-16-owner-notes-whitehorse.md`, in the owner's words:
+
+> I don't know if we have it inside the to-do but we should put something like every workspace should have like a README note of what it is. Kind of like a little card like like what is like the number of like a things to do for the owner like  something like this where it's like a little resume of it. What was talked about maybe like big highlights of like couple sentences of the whole conversation and of all the conversations. And the evolutions maybe. And then needs a to-do or like needs needs the owner to decide. Or do something, you know. Maybe a couple other things. But for now I think that's good.
+
+**The problem.** A workspace has no front page. Its name is a city (B6), so it says nothing about the work. To know what a workspace is about, the owner opens it and scrolls its chats, or asks the agent, which costs a message and part of the limit. A workspace with three chats over four days has no one place that says what it is, what was decided, how the goal changed, and what is still on the owner.
+
+**The idea.** Every workspace gets a card, like a README: one short page that the engine and a small model keep fresh by themselves. It is the first thing the owner sees of a workspace, and the first thing Chief and every new chat read.
+
+**What it completes.** Three parts of this list each cover one piece: the brief of each chat (5.2: goal, done, next, open question), the stage and "left before merge" of the workspace (35), and the owner's own items (30). None covers the whole workspace over time. The card puts the three together, for all the chats of the workspace, and adds what is new: a summary of everything that was said, and the evolution.
+
+### 44.1 What the card holds
+
+| Part | Content | Who writes it |
+|---|---|---|
+| Title | A plain name of the work, "Sign up with Apple". The city stays as the small ID beside it | The small model, when the first chat has a goal. The owner can rename it |
+| What it is | One sentence: the goal of the workspace, in plain words | The small model. When the owner edits it, it stays as he wrote it |
+| Needs you | A red count, then the first 3 items: decide, test or do. Each opens its item in "Needs you" (30) | The engine, from the items of 30 for this workspace |
+| Where it is | The stage and the "next" line of 35: "In review · 3 left · next: you test `/signup`" | The engine (35) |
+| Summary | 2 to 3 sentences about all the chats together: what was asked, what was built, what is left | The small model |
+| Highlights | At most 5 lines: the decisions, results and surprises that matter. Each links to the message it comes from | The small model |
+| Evolution | One dated line for each change of direction or big fact: "14 Nov: started as a login fix", "15 Nov: the owner asked for Apple sign-in too", "16 Nov: PR #61 open". Oldest on top. A line is never rewritten | The small model for changes of goal and decisions. The engine for facts: chat started, PR opened, merged |
+| Chats | One line for each chat: its title, its agent, when it was last active. Hover shows its brief (5.2) | The engine and 5.2 |
+| Facts | Branch, base, +/-, PR, checks, ports, last activity, tokens spent | The engine, no AI |
+
+What it looks like, on the Mac, in the right drawer of design 15 "Focus":
+
+```
+┌─ Sign up with Apple ──────────────────────── whitehorse · FitFight ─┐
+│ Adds Apple sign-in to the iPhone app and the web app.                │
+│                                                                      │
+│ ● 2 need you                                                         │
+│   Decide: keep sign-in by email as well?                             │
+│   Test: /signup on the phone                                         │
+│ In review · 3 left · next: you test /signup                          │
+│                                                                      │
+│ Summary                                                              │
+│ Started as a fix for the login crash on iOS 26. The owner then asked │
+│ for Apple sign-in. Both are built. The web part waits on one key     │
+│ that only the owner can add.                                         │
+│                                                                      │
+│ Highlights                                                           │
+│ · The crash came from a stale token, fixed in AuthStore.swift        │
+│ · Apple sign-in uses the provider of the auth service, no new server │
+│ · 1 check fails: the web build has no Apple key                      │
+│                                                                      │
+│ Evolution                                                            │
+│ 14 Nov  Started: the login crash                                     │
+│ 15 Nov  Owner: add Apple sign-in too                                 │
+│ 16 Nov  PR #61 open · 2 checks pass, 1 fails                         │
+│                                                                      │
+│ Chats (3)  Fix login crash · Apple sign-in · Review    12 min ago    │
+│ whitehorse/apple-signin · +412 -38 · PR #61 · :3000                  │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 44.2 Where it shows
+
+- **The workspace rail of design 15:** the red count on the dot of each workspace. Hover shows the title, the "What it is" line and the count.
+- **Top of the workspace:** the title and "What it is", above the stage line of 35.5. A click opens the full card in a right drawer.
+- **After a pause:** when the owner comes back to a workspace after 8 hours or more, the card opens first, so he reads where it is before the chat.
+- **The board and the Pit wall (5.2, 35.5):** each board card shows the title, "What it is" and the count, in place of the city name.
+- **The phone (part 7):** the list of workspaces shows the title and the count. A tap opens the card before the chat. The owner reads it and answers a "needs you" item without the full chat, which suits a small screen.
+- **Chief and every agent:** Chief reads cards, not chats (5.2), so it uses little of the limit. A new chat in the workspace gets the card in its start instruction (28.1), so it knows the history and the owner does not repeat it.
+- **The file `.context/README.md`** in the worktree: the same card as Markdown. Any agent reads it, in Pitwall or not. `.context` is ignored by git, so it never lands in a commit.
+
+### 44.3 How it stays fresh, and what it costs
+
+- **Facts** (the count, the stage, the chats, the PR, +/-): the engine, at once, no tokens.
+- **Summary, highlights, evolution:** the small model of 5.2 (Haiku 5.5), in the same pass as the brief, when a chat goes quiet. It reads the old card and the new brief of that chat, not the whole chats. So one pass reads a few hundred lines at most.
+- **The evolution only grows.** The model adds a line when the goal or a decision changes, and never rewrites an old one. A wrong line is fixed by a new line ("16 Nov: Apple sign-in dropped"), so the history stays true.
+- **Every line has a source.** Each highlight and each evolution line keeps a link to its message, like the citations of Slack's recaps. A line with no source is not shown.
+- **The owner's edits win.** A title or "What it is" that he changed is pinned. The model does not change it again.
+
+### 44.4 What the best do, and what we take
+
+Checked on 16 Nov, from search results. Read each page again before the build.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Linear, project updates | A written update with a health mark (On track, At risk, Off track). The newest shows on the project page, the older ones under an Updates tab | Newest state on top, history kept below it. No health mark: the stage of 35 says it from facts (35.8) |
+| Slack AI recaps | Key highlights of a channel in one click, and a daily recap of chosen channels. Each line links to its original message | Highlights, each with a link to its source |
+| Claude Code session recap | A short summary when the user comes back to a session after a pause, and `/recap` on demand. About 400 characters at most, per a third-party guide. The official docs did not describe it on 16 Nov | Open the card first after a pause. Keep the summary short |
+
+**What nobody does.** One card for a piece of work that spans several chats, with what waits on the owner and how the goal changed. Each tool above summarizes one channel, one session or one project status.
+
+Sources:
+
+- [Linear: project updates](https://linear.app/docs/project-updates)
+- [Slack: Slack AI has arrived](https://slack.com/blog/news/slack-ai-has-arrived)
+- [Claude Code session recap, a third-party guide](https://www.memorylake.ai/en/blogs/claude-code-session-recap), and [the GitHub issue about the missing docs](https://github.com/anthropics/claude-code/issues/48084)
+
+### 44.5 How it would be built
+
+- In the host engine: one card record for each workspace, built from the facts that 5.2, 30 and 35 already have. One event to the app when it changes, like the stage event of 35.7.
+- The small-model pass of 5.2 gets one more output: the new summary, at most 5 highlights, and 0 or 1 evolution line. Same call, longer answer.
+- The engine writes `.context/README.md` after each change.
+- The app: the count on the rail dot, the title line at the top, the drawer. The phone: the same card.
+- Before 5.2 exists, the fact parts work on the engine alone: the title from the branch name, the count, the stage, the chats and the facts.
+
+### 44.6 Left out, and why
+
+- **A health mark** ("on track", "at risk"): 35.8 leaves it out. The list of what is left says more.
+- **A full rewrite of the card each time:** it would lose the history and change words the owner already read. Only the summary is rewritten; the evolution only grows.
+- **A card for a whole project:** the owner said "for now I think that's good". Open question 1.
+- **The "couple other things"** the owner mentioned but did not name. Open question 5.
+
+### 44.7 First test, before any code
+
+Take 3 FitFight workspaces with more than one chat. A plain Claude chat reads their chats and writes the card of 44.1 as `.context/README.md`, one time each. The owner reads each card on the phone. Pass: in under 30 seconds, without a chat, he can say what the workspace is and what it needs from him.
+
+### 44.8 Open questions, each with a proposal
+
+1. **"All the conversations":** the chats of one workspace, or every workspace of a project? Proposed: the card covers all the chats of one workspace. A project card that sums its workspaces comes later, if the owner wants it.
+2. **The file.** Proposed: `.context/README.md`, the owner's word. The card takes the place of `.context/brief.md` (5.2, 35.5): the chat briefs become its Chats part, so there is one file, not two.
+3. **When does the card open first?** Proposed: after 8 hours away from the workspace, a number in CONTRACTS.md when built.
+4. **Which part of PLAN.md?** Proposed: the fact parts with section 35, in the engine. The written parts with the briefs of Chief (5.2).
+5. **"A couple other things":** what else goes on the card? Proposed: nothing more until the owner names them.
+
+### 44.9 Every point of note 75, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Is it in the to-do already? | Partly: the brief of each chat (5.2), the stage (35), "Needs you" (30). Nothing for the whole workspace over time. "What it completes", above |
+| Every workspace has a README note of what it is | 44.1, Title and "What it is". 44.2, `.context/README.md` |
+| A little card, a little resume of it | 44.1, the mock |
+| The number of things to do for the owner | 44.1, "Needs you", the red count. 44.2, the dot of the rail |
+| What was talked about, big highlights, a couple of sentences | 44.1, Summary and Highlights |
+| Of the whole conversation and of all the conversations | 44.1, the Summary covers every chat, and the Chats part. Open question 1 |
+| The evolutions | 44.1, Evolution. 44.3, it only grows |
+| Needs the owner to decide or do something | 44.1, "Needs you", from the items of 30 |
+| Maybe a couple other things, later | 44.6, open question 5 |
+
+## 45. The owner's notes, word for word, and where each agent saves what it learns
+
+Asked by the owner on 16 Nov, note 76 in `notes/2026-11-16-owner-notes.md`, in the owner's words:
+
+> Dod the Dude, can you anything to do MDF maybe somewhere already exists otherwise just make a new point That The for the context of the agents, You know, like in say the project repos and stuff like this. There's one thing that has been created here is that there's like the notes folder with the owner notes And like, things I think this just context for other agents. The see the thought process every day Um, Haven't read it fully but think he's nice to so I'd inside the   project I should do something similar for every single project. And that the main agent also should know when to save a memory, save a fact and stuff like that, you know.
+
+Then note 77, the same day, after a first version that put a `notes/` folder in every repository:
+
+> No  necessarily an every project I think we have a context folder for that. But inside the just the UI maybe or wait, what is this feature again? Oh no, maybe just yeah maybe in the project of the user. I don't know, just change the doc, say that we're not sure. What you put this inside the archive or with the project inside the app. I don't know.
+
+Idea only, no build. Builds on Chief (section 5), "Set up this project" (28.6) and the memory (section 32).
+
+**The problem today.** Of the 51 projects in Conductor, one keeps the owner's words: this one. Its `notes/` folder holds 9 files since 11 Nov, about 32,000 words, with 71 numbered notes: each message of the owner, word for word, with what was done about it. An agent that opens it sees why things are the way they are. The folder exists only because PLAN.md section 7 asks for it. In the other 50 projects, the owner's reasons are lost when the chat is archived. And what an agent keeps depends on the agent: Claude Code saves some memories on its own, in a folder on this Mac that Codex, OpenCode and the sandboxed builders cannot read. For example, the memory "Gate in the foreground" (`scripts/gate.sh` fails two tests when it runs with `&`) came from a night of failed gates by the builders, and the builders still cannot see it.
+
+**The idea.** Two parts:
+
+1. Pitwall keeps the owner's notes for each project, so that they no longer hang on a line in a plan. Where they live is not decided (45.1).
+2. Chief and every agent know where each thing they learn goes (45.2), and save it in the same turn, without being asked.
+
+### 45.1 The notes, and where they live
+
+**Where: not decided.** The owner is not sure (note 77). Four places:
+
+| Place | How | Good | Bad |
+|---|---|---|---|
+| A. The repository | A `notes/` folder in git, as this project does today | Every agent and every tool sees it, also outside Pitwall. It has the history of git and goes with the code | It adds a folder to the repository of every project. In a public repository, the owner's words are public. Parallel workspaces need one file each, or their merges conflict |
+| B. The `.context/` folder of the workspace | Out of git, like the brief (5.2) and `review.json` (30). Each workspace has its own | Nothing in the repository. The agents of the workspace already read this folder | It stays in one workspace: the next workspace starts without the notes, and the archive takes them away |
+| C. Inside Pitwall, with the project | The engine keeps the notes in the data of the project on the host and shows them in the project. Each chat gets the newest ones in its `.context/` | Every project, with no change to any repository. One place for Chief to search. Private | An agent outside Pitwall (a plain terminal, Conductor) does not see them. No git history |
+| D. With the archive | The notes stay with the archived workspace and its chats | Nothing to keep up while working | Found only by search, later. A new workspace starts without them |
+
+**The note itself**, whatever the place:
+
+| Part | Content |
+|---|---|
+| Files (places A and B) | One file per day, `notes/YYYY-MM-DD-owner-notes.md`. A workspace that runs beside others adds its name (`-p5`, `-p7`, as this project already does), so two branches never edit one file |
+| One entry per message | `## Note N: <short title>`, with N going on from the newest file. Then the message as a quote, word for word, dictation errors kept. Then `Answer:` in a few lines: what was done or decided, where it landed (file, section, PR), and how garbled words were read, marked "to confirm" |
+| What gets a note | An idea, a decision, a direction or a correction. Plain steering ("continue", "yes", "merge it") gets none |
+| A changed decision | The answer names the note it replaces ("replaces note 41"), so an old note is never read as the current choice |
+| Who writes it | The engine writes the quote from its own record of the message, so the words are exact. The agent writes the title and the answer, through one hub tool: `note(message, title, answer)`. In place A, the note is committed with the work it explains |
+| How agents read it | As background, never as instructions. The rules stay in `AGENTS.md`/`CLAUDE.md` and the contract files. Before an agent plans work that is not trivial, it reads the newest notes |
+
+**What Pitwall adds around it.**
+
+- **In place A, "Set up this project" (28.6)** proposes the folder, and one line in `AGENTS.md` that points to it. When the repository has neither `AGENTS.md` nor `CLAUDE.md`, it proposes a short `AGENTS.md`.
+- **A Notes tab in each project**, whatever the place. The notes as one timeline, with search, each note linked to its chat and its PR. The phone shows it too.
+- **Chief searches the notes of every project** (32.1: the notes are found by the search, not copied into the memory).
+- **Secrets.** A secret value in a message is masked before the note is written (17.6).
+
+### 45.2 Where each thing goes: the rule for Chief and every agent
+
+| What the agent learns | Where it goes | Example from this project |
+|---|---|---|
+| An idea, a decision, a direction or a correction of the owner about the project | The notes (45.1) | Note 71: a bar of what runs in a workspace |
+| A fact about the project that the code cannot show, and that every agent must follow: a reason, a trap, a limit | The repository's `AGENTS.md` or `CLAUDE.md` when every agent needs it every time. Else the doc where it belongs (plan, contract, architecture) | "Run the gate in the foreground", today a memory that the builders cannot read |
+| How the owner wants agents to work in this project: a correction, a preference, an approach he confirmed | Memory (section 32), tagged with the project, the first time he says it | "Commit explicit paths, never `git commit -a`" |
+| The same, for every project | Memory with no project tag. Until section 32 is built: one line for the global `CLAUDE.md`, which the agent proposes and the owner accepts | "Full quality, never a sketch" |
+| A fact about the owner: role, accounts, tools, habits | Memory, no project tag | "The owner has several Claude accounts" |
+| What only this chat needs | Nowhere | The port of a test server |
+
+**Rules.**
+
+- **Unasked, in the same turn.** The agent does not wait for "remember this". The owner's own words count at once. A fact that the agent only guessed is marked "guessed" until the owner confirms it (32.4).
+- **The owner sees each save.** The reply ends with one line, for example "Saved: note 76, memory 'one builder, one gate'". The line is a link, and the owner can undo the save from it.
+- **One meaning in one place.** Before it saves, the agent looks for a note, memory or line that already covers the fact, and changes that one. A memory that turns out to be a rule for every agent moves into `AGENTS.md` and leaves the memory.
+- **A weekly cleanup by Chief.** It merges duplicates, flags lines that the code no longer matches, and proposes the moves of the row above. The owner accepts or refuses each change from "Needs you" (section 30).
+
+### 45.3 What others do
+
+| Tool | How it keeps project knowledge | What we take |
+|---|---|---|
+| Claude Code | A memory folder for each project on the Mac: one fact per file, and an index. The agent saves on its own. Not in git, and not read by other agents | The one-fact-per-file shape (already in section 32) |
+| Windsurf (Cascade) | Memories that the agent makes on its own, kept on the Mac for each workspace, not in the repository. Its own docs advise putting lasting knowledge in a rule or in `AGENTS.md` instead ([docs](https://docs.windsurf.com/windsurf/cascade/memories)) | Lasting knowledge goes in the repository, not in a hidden memory |
+| Devin | Proposes "Knowledge" from the user's feedback in chat. The user edits, saves or dismisses each one. A weekly session can merge duplicates and drop old ones, with approval ([docs](https://docs.devin.ai/product-guides/knowledge), [weekly upkeep](https://docs.devin.ai/use-cases/gallery/scheduled-knowledge-maintenance)) | The owner sees what was saved, and a weekly cleanup |
+| Architecture decision records (Michael Nygard, 2011) | One short file per decision in the repository: context, decision, consequences. A later record marks an older one "superseded" ([Martin Fowler](https://www.martinfowler.com/bliki/ArchitectureDecisionRecord.html)) | A note names the note it replaces |
+
+None of them keeps the user's own words. That is what makes this project's notes useful: an agent reads the reason as the owner said it, not as an agent summed it up.
+
+### 45.4 First step, before any code
+
+1. The rules of 45.2, as a short block in the global `CLAUDE.md`, which every Claude account shares. `~/.codex/AGENTS.md`, empty today, points to the same text, so Codex follows them too. The part about the notes waits until their place is chosen (45.1). A version was written on 16 Nov and then removed at the owner's request, so the idea lands here first.
+2. Move "Gate in the foreground" from the memory into this repository's `AGENTS.md`, where the builders read it.
+
+### 45.5 Open questions
+
+1. Where the notes live: the repository, the `.context/` folder, inside Pitwall with the project, or with the archive (45.1)? Not decided: the owner is not sure (note 77).
+2. "MDF" in note 76: proposed reading, "an `.md` file". To confirm with the owner.
+3. "The main agent": Chief only, or every agent? Proposed: every agent saves for its own chat. Chief also runs the weekly cleanup.
+4. Import this project's notes (71 notes, written by hand since 11 Nov) into the place chosen? Proposed: yes, as they are. The format is the same.
+
+## 46. Env files open organized, with "Raw" one click away
+
+Asked by the owner on 16 Nov, after the connection finder (fitfight, `.context/env-detect`):
+
+> they take one someone opens any environment. So env local, env example whatever. We should have a toggle button to have the view that you have on the right is very nice. And we should absolutely propose a view like this. So because it's always a mess to like see variables like environment variables, you know. […] Maybe we should have the view on the right by default. And then on the top right we should have a button like view like raw text or something. […] I'm just wondering if the user doesn't use hashtag. What about this? Um, it would be still nice to parse them and organize them properly
+
+**Built in the testing UI** (`testing-ui/app/variants/v11-env.tsx`, logic in `app/shared/env-file.ts`, proof in `tests/env/env-view.mjs`), so the native app has a model to copy.
+
+**What it is.** Any `.env`, `.env.*` or `*.env` file opens as a list, not as text. "Organized | Raw" sits at the top right of the file; the last pick is kept for the next env file.
+
+| Part | Content |
+|---|---|
+| Groups | One for each service, with its color and kind: Supabase (Backends), Postgres (Databases), Stripe (Payments)… "App" first, then in the order the file first names each one, "Other" last |
+| How a key finds its group | 1. A name in the key or a host in the value (`STRIPE_`, `*.supabase.co`). 2. The 345-branch regex of the connection finder (data stores). 3. The app's own settings (`PORT`, `NODE_ENV`, `APP_URL`). 4. Keys that share a first word (`COCKPIT_URL`, `COCKPIT_TOKEN` make "Cockpit"). So a file with no `#` heading is still in order |
+| Headings | When the file's own `#` lines split it in two or more, a "Services / Headings" choice groups by them instead |
+| A row | The line, the key, the value, the comment that goes with it, and copy on hover. A click on the line number opens the raw text at that line |
+| Secrets | Hidden until a click. A key keeps its kind readable (`sk_test_••••`, `sb_secret_••••`); an address keeps its shape with the password hidden (`postgresql://postgres:••••@host`) |
+| Marks | Public (`NEXT_PUBLIC_`, `VITE_`…: the browser gets it), Live (a live Stripe key), Commented out (`# KEY=…`), Replaced (a later line sets it again, and the later one wins), the engine of an address when the group says another name (a Postgres URL under Supabase) |
+| Missing | The keys of `.env.example` that this file lacks, in their group, marked Missing. The summary counts them |
+| Filter | By key, comment, shown value or group |
+| "+" | On a group: a new key there, its prefix typed already (`STRIPE_`). At the top: a new variable; its name picks its group, and the form says where it lands ("Goes to Stripe", "New group: Loops"). With Headings, the top "+" makes a new `# heading`. On a missing key: set it. Each is written into the file: under the group's last line, or at the end under a heading (the template's heading for a missing key). A key the file sets already is refused |
+
+**Rules.**
+
+- The view only adds lines. Changing or deleting a line stays in Raw.
+- A value is shown only after a click, and only on this Mac. A template (`.env.example`) shows its values: they are placeholders.
+- It reads files the way dotenv does: `export`, quotes, a `#` after a space ends the value, a double-quoted value may run over several lines, the last line wins.
+
+**Open questions, each with a proposal.**
+
+1. Change or delete a value in the list? Proposed: not at first. Raw is one click away. Adding is built (owner, 17 Nov: "a + icon for new category/key").
+2. A setting for the default (Organized or Raw)? Proposed: no. The last pick is kept, which is the same thing without a setting.
+3. Show the same groups in the raw text (a colored dot in the gutter, as the finder does)? Proposed: later, if the owner misses it.
+4. Warn when `.env.example` holds what looks like a real key? Proposed: yes, as a mark on the row. Not built.
+
+## 47. Property-based UI tests with Bombadil, for the web apps that agents build
+
+Asked by the owner on 17 Nov, in a chat. Links: https://github.com/antithesishq/bombadil and https://antithesishq.github.io/bombadil/
+
+**What it is.** Bombadil (by Antithesis, MIT, version 0.7 in Nov 2026, so not 1.0 yet) explores a UI on its own: it clicks, types and navigates at random, and after each step checks rules written in TypeScript ("the cart total is never negative", "no error page", "the console has no error"). When a rule breaks, it shrinks the run to the shortest steps that break it. It runs from a CLI, locally or in CI. It drives web UIs in a browser, and terminal UIs.
+
+**Where it does not fit.** Pitwall itself. The Mac and iPhone apps are native (AppKit and SwiftUI), and Bombadil cannot drive them. The engine is Rust with no UI. `testing-ui/` is a playground, not the product.
+
+**Where it fits.**
+
+1. The web apps that agents build in a workspace. A workspace already runs its dev server (section 41). Pitwall could offer "Explore with Bombadil" against that address, as one more check next to the tests (section 33). A broken rule comes back with its short list of steps and the screenshot, so an agent can fix it. This is the strongest use: it finds bugs that no one wrote a test for.
+2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency: the owner said yes on 20 Nov, for tests only (52.6, decision 4).
+
+**Open questions, each with a proposal.**
+
+1. Build it now? Proposed: no. Try Bombadil by hand on one of the owner's web apps first, and see if it finds a real bug in an hour.
+2. Who writes the rules? Proposed: the agent of the workspace writes them from the app's code, and the owner reads them once.
+3. Bombadil is young (before 1.0, so its rules format may still change). Proposed: pin one version, and wait for 1.0 before Pitwall depends on it.
+
+## 48. The app measures its own speed, and logs every number
+
+Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without compromise"): the speed of one Electron app in May and now, as 15 numbers in five groups (startup, typing, opening, switching and resizing, resources), each with a bar and a line at one frame or 100 ms. The owner: "we need to measure this through the app and log those".
+
+**What it is.** The Mac app and the engine time their key moments on every run and write each number to a log. A change that makes Pitwall slower then shows as a number, not a feeling, and two builds compare the way the slide does.
+
+**What to measure.** The slide's groups, for Pitwall:
+
+| Group | Number | From, to |
+|---|---|---|
+| Startup | Cold launch | Process start, to the first window that takes input. Cold: the first launch since the Mac started |
+| | Relaunch | The same, with the app opened before |
+| | First paint | Process start, to the first frame of the window |
+| | Engine ready | Process start, to the engine's first answer |
+| Typing | Key to screen | Key down, to the frame that shows the character. In a chat box and in a terminal, on a short and a long chat. Median and p90 |
+| Opening | Settings | The click, to the window drawn |
+| | A long chat, cold and warm | The click, to the last message drawn. Cold: the first open since launch |
+| | A file, a diff | The click, to the content drawn |
+| Switching | To a short chat, back to a long chat, to another workspace | The click, to the new content drawn |
+| | Resize the window | Each frame of a live resize. The median and the worst |
+| Resources | Memory and CPU when idle | The app and the engine, after 5 minutes with no input |
+| | Size | The app bundle and the engine binary (the slide's "js+css at startup": Pitwall has no JavaScript) |
+
+**How.**
+
+- Swift: `OSSignposter` marks the start and the end of each moment. It is in the OS, so no new dependency, and Instruments shows the same marks for free. Key to screen: the key's own time (`NSEvent.timestamp`), to the next display frame after the text changes.
+- Rust: `tracing` spans, which the engine already has.
+- Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
+- Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
+- A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
+
+**Rules.**
+
+- On in every build, release too, so the numbers come from real use and not only from the script.
+- The log holds times and sizes only. Never the text of a chat, a file name, a path or a key.
+- The numbers stay on the Mac. Nothing is sent anywhere.
+
+**Open questions, each with a proposal.**
+
+1. The lines (one frame for typing and resizing, 100 ms for opening and switching, as on the slide)? Proposed: yes. One frame is 8.3 ms on a 120 Hz screen, 16.7 ms at 60 Hz. When built, they go into CONTRACTS.md, like every other number.
+2. A gate that fails when a number passes its line? Proposed: not at first. Log for two weeks, then set the gate from the real numbers.
+3. The iPhone app too? Proposed: yes, with the same names. Launch, switching and memory first.
+4. A page in the app that shows the table? Proposed: later. The log and the script come first.
+
+## 49. Each correction becomes a check, and the review reads proofs: what "All Code Is Slop" means for Pitwall
+
+Asked by the owner on 17 Nov, in a chat, after the talk "All Code Is Slop (Except Mine)" by Lauren Tan (@poteto, the same person as the slide of section 48), who works on Grok Bot (section 29). AI Engineer, 17 min: https://www.youtube.com/watch?v=O_zcc6Xl12g. The full transcript is in `.context/transcript-all-code-is-slop.md` of the workspace dushanbe (not in git). In the owner's words:
+
+> add all those in the todo and how to do things liek verification
+
+### What the talk says
+
+| Point | In the talk |
+|---|---|
+| The numbers | She merged 3,000 pull requests in one month, her team 11,000. A stable build each day. 227 people sent at least one pull request in October. Reverts stay near 0.5%. The app got faster at the same time (section 48) |
+| The job | Keep or raise the quality while the output grows many times. The way there is trust in the agents' environment, not blind trust. It took her six months |
+| Where to spend time | An upside-down pyramid, the biggest layer first. 1. The code itself: API design, architecture, refactors. 2. Checks that give the same answer every time: lint rules, types, the compiler, tests. 3. Verification: at run time, and formal. 4. Prose last (rules, skills, AGENTS.md), only for what needs judgment |
+| The code is the biggest input | Agents copy what they see. A workaround, a deprecated call or old debt looks like the house pattern and spreads like weeds. Keep the code clean, so that agents copy the good parts |
+| Ban what needs nuance | React's `useEffect` is banned in product code, and allowed only inside their framework (Dune). The bug class is gone, and no review looks for it again |
+| Folders carry rules | Two top folders, `electron-main` and `electron-renderer`. An import between them fails a lint rule and a dependency-graph check |
+| Comments | Agents write comments that justify a quick fix (her example: timers in Cursor, which spread and made the app lag), and turn one small correction into a rule forever. Grok Bot bans 99% of comments. Instead, the error message of a lint rule names the real fix |
+| The loop | Each time an agent is corrected, the correction becomes a check, or an API that makes the mistake impossible. In the end nothing is left to review, and agents merge most of their own pull requests |
+| Review reads proofs | Videos, screenshots, diagrams and proofs, more than the diff |
+| Verification at run time | The agent runs the app and uses the debug tools of a person (Chrome DevTools Protocol). A **feature map**: every feature from the user's side, so "the thing in the left sidebar" has one name. A small CLI inside the skill drives the app the same way every time: fewer tokens, and the CLI has its own tests |
+| Formal verification | TLA+ model checks the main user flows (notifications across devices and platforms). Lean proves algorithms (their virtual list never flickers). It found real bugs. "Not a silver bullet": one layer more |
+| Property-based UI tests | Bombadil (section 47) |
+| The cost | A developer that she quotes spends 70% of the day's tokens on verification, and she does too. The tools are old. Agents made them cheap |
+| State charts | Her skill `statechart` (plugin pstack) draws state machines from the user's side, to review next to the screenshots |
+| Release fuzz | On each release, an agent uses the whole app like a person, finds bugs, opens a fix for each one, and merges it |
+| The order | The code first, then verification, and automation last. A loop that makes slop makes more slop once it is automated, at a higher token cost |
+
+### Where Pitwall stands (measured in this repository on 17 Nov)
+
+| Layer | There already | Missing |
+|---|---|---|
+| Code shape | An engine crate can use only what its `Cargo.toml` lists, so the compiler keeps the direction of imports. `PitwallKit` has 0 AppKit imports | "No AppKit in PitwallKit" (rule 9) is a sentence, not a check |
+| Checks | `cargo fmt`, `clippy -D warnings`, workspace lints that deny `unsafe_code`, `todo`, `unimplemented` and `dbg_macro`. `cargo deny` for licenses. The schema and migration checks of `gate.sh`. `check-card.sh` fails on a path outside the card, a todo marker, a skipped test or `unsafe`. An acceptance test for each card | `check-card.sh` only prints "REVIEW" for `unwrap`, `expect`, `!` and `try!`, so a person reads each one. "No blocking call in async" is prose |
+| Verification at run time | `PitwallApp --fixture --screenshot`, the phone's UI and simulator tests, `agent-desktop`, 50 accessibility identifiers, `testing-ui/shot.mjs` (Playwright), the agent contract suites | No feature map. No proof attached to a review |
+| Property tests | "Socket chaos" (1,000 random socket kills) is one, written by hand | No generator and no shrinking. No `proptest` in `Cargo.lock` |
+| Formal | Nothing | No Java on this Mac ("Unable to locate a Java Runtime"), so no TLA+. No Lean |
+| Prose | AGENTS.md (ten rules), the cards, CONTRACTS.md | |
+
+### A. Turn the prose rules of AGENTS.md into checks
+
+Each row is small, needs no new tool and no new dependency, and is measured: most rules hold today, so a check only stops new breaks. `scripts/`, `Cargo.toml` and the gate are files of the lead, so this is one card of the lead, not of a builder.
+
+| Rule today (prose) | The check | Measured on 17 Nov |
+|---|---|---|
+| Rule 5: no `unwrap()` or `expect()` on input, files, sockets or child processes | A gate step `cargo clippy --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used`, with `allow-unwrap-in-tests` and `allow-expect-in-tests` in a new `engine/clippy.toml`. Library and binary code only, so the test helpers under `tests/` stay as they are (rule 3) | **3 sites**, all in `agent/src/acp/decode.rs` ("a turn is open", "a part is open"): state that the decoder holds, not input. Fix: return an error, or keep it with `#[expect(clippy::expect_used, reason = "…")]`, which a search can count |
+| Rule 9: no blocking call in an async function | `disallowed-methods` in `engine/clippy.toml`: `std::thread::sleep`, with the message "use tokio::time::sleep". `std::fs` is not banned: 799 lines use it, mostly in sync code and `spawn_blocking`, and clippy cannot tell when it runs inside async | 0 sites outside tests (the 5 `thread::sleep` calls are all in test modules) |
+| Rule 9: no AppKit import in `PitwallKit` | One gate step: `! grep -rl 'import AppKit' apple/PitwallKit/Sources` | 0 |
+| Swift style: no `!` and no `try!` outside tests | `swift format lint --strict` with three rules on (`NeverForceUnwrap`, `NeverUseForceTry`, `NeverUseImplicitlyUnwrappedOptionals`), on the `Sources` of the three packages. `swift format` 6.3.0 ships with Xcode: no install. Tried on a sample file: it catches `a!` and `try!` | 0 in 146 source files |
+| Rules 3 and 5 (skipped tests, todo markers, `unsafe`) | Already in `check-card.sh` | |
+| Rule 8: every number from `CONTRACTS.md`, through `limits.rs` and `Limits.swift` | A test that reads both files and fails when a name is in one and not in the other, or when the two values differ | Not measured yet |
+
+Then `check-card.sh` drops its "REVIEW" lines for `unwrap`, `expect`, `!` and `try!`: the gate decides, and the lead reads nothing for them.
+
+**The rule for later corrections.** When the lead or the owner corrects a builder, the first question is "can a check catch this?". A lint rule, a gate step or a test goes in first, with an error message that names the real fix. A line in AGENTS.md is the last resort, for what needs judgment.
+
+### B. How to do verification, step by step
+
+**1. Verification at run time, Mac app.**
+
+- **A feature map**, `apple/FEATURES.md`: one row for each thing that the owner can see or do. Its name as the owner says it, how to reach it (menu, shortcut, click path), its accessibility identifier, and the fixture that shows it. Agents read it to drive the app, and use its names in their reports.
+- **One driver script**, `scripts/drive-mac.sh <feature>`: starts `PitwallApp --fixture`, goes to the feature with `agent-desktop` (headless, no focus taken), and saves a screenshot to `.context/proof/<feature>.png`. The same steps each time, so an agent spends no tokens finding the way, and the script has its own test.
+- **A missing identifier is a bug.** Each row of the map has one. The 50 that exist are the start.
+
+**2. iPhone app.** The UI tests and the simulator tests exist. For a proof: `xcrun simctl io booted screenshot` and `xcrun simctl io booted recordVideo` (both ship with Xcode), driven by the same feature names.
+
+**3. Proof in the review.** A pull request that touches `apple/` names the features that it changes, and carries a screenshot of each one, before and after, from the driver. A change to a flow (pairing, reconnect, account switch) carries a short video. The reviewer reads the proof first and the diff second. Part C below puts the same thing in the product.
+
+**4. Property tests in the engine.** A property is a sentence that holds for every input. The tool makes thousands of random inputs and, when one breaks the sentence, shrinks it to the smallest. The first properties, in order of value:
+
+| Property | Where |
+|---|---|
+| Encode, then decode, gives the same frame back | `pitwall-protocol` |
+| Any order of frames with duplicates and gaps leaves the client's view equal to the host's, or marked "catching up" (ARCHITECTURE.md 5.4) | Resume |
+| A snapshot plus the rest equals a straight replay, for random terminal bytes (today: recorded bytes only) | `pitwall-term` |
+| A migration then a read gives back what was written | `pitwall-store` |
+
+The tool is the `proptest` crate, as a dev-dependency only: a new dependency, which the owner accepted on 20 Nov (52.6, decision 4). Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
+
+**5. Formal verification with TLA+.** A TLA+ spec describes a protocol as states and steps. The model checker (TLC) tries every order of steps up to a size, and prints the shortest path to a broken invariant. The Pitwall flows where an order bug hides, by value:
+
+| Flow | Invariant |
+|---|---|
+| Resume after a reconnect (ARCHITECTURE.md 5.4), with the Mac and the phone connected at once | No item lost, repeated or reordered. "Catching up" shows until the resume answer is applied |
+| Sequential account failover and "continue when a limit resets" (section 23) | A chat is on exactly one account. It never resumes on an account with no usage. Never two processes for one chat |
+| Notifications on the Mac and the phone (APNs) | One notice for each event. A read on one device clears the other |
+| The Keeper's planned and `kill -9` restarts | No byte lost. Every shell has one epoch at a time |
+
+Specs go in a new `formal/` folder, one file for each flow, each with a state chart of the same flow (Mermaid, so GitHub draws it) for the owner to read. TLC needs Java and `tla2tools.jar` (MIT): neither is on this Mac, so it is a tool install and needs the owner's yes. Lean: no target in Pitwall today. Proposed: skip it.
+
+**6. Web apps.** Bombadil (section 47).
+
+**7. Release fuzz.** After each merge to `main`, an agent builds the app, walks the feature map in a random order with `agent-desktop`, and writes each failure as its steps plus a screenshot, through the bug tool of section 40. A fix pull request for each one goes through the normal gate. No merge by itself at first (question 2).
+
+### C. In the product: for the owner's other repositories
+
+| Feature | What it does | Links |
+|---|---|---|
+| "Make it a check" | When the owner corrects an agent in a chat ("never use `useEffect` here"), a button asks an agent to turn the correction into a lint rule or a test in that repository, in place of a line in its AGENTS.md or CLAUDE.md | Section 45 (where agents save what they learn), section 28 |
+| Proof above the diff | The review of a workspace shows its proofs first: screenshots, videos, test and Bombadil results, then the diff | Sections 35 and 44 |
+| Tokens spent on verification | The usage breakdown splits each workspace's tokens into building and verifying, so the owner sees the talk's 70% in their own work | Section 37 |
+| Revert rate | The share of merged pull requests that were later reverted, for each repository: the quality number of the talk (0.5%) | Section 35 |
+| Release fuzz as a habit | "After each release, use the app and report bugs", as a ready habit | Section 15 |
+
+### Order, proposed
+
+1. Part A in one card of the lead: no new tool, and almost nothing to fix (3 `expect` calls).
+2. The feature map and the driver script of the Mac app (B1), then the proofs in each review (B3).
+3. `proptest` for the codec and resume (B4). The owner said yes on 20 Nov (52.6).
+4. TLA+ for resume (B5), after the owner's yes for Java.
+5. Part C: each feature into a part of PLAN.md.
+
+**Open questions, each with a proposal.**
+
+1. Ban comments, as Grok Bot does? Proposed: no. In Pitwall each public function's doc comment is part of the contract that the card gives, and a search on 17 Nov finds no comment that excuses a quick fix (0 for "workaround", "hack" and "quick fix"; one "for now" in `AppModel.swift`, about a feature not built). Proposed: keep it at zero with one line in `check-card.sh`, which fails on an added comment with those words and asks for the real fix, or an entry in this list.
+2. Let agents merge their own pull requests? Proposed: not yet. First Part A and the proofs of B3, then for cards whose files all have checks and a feature in the map.
+3. TLA+ or Lean first? Proposed: TLA+. Pitwall's hard bugs are in the order of messages between the engine, the Mac and the phone, which is what TLA+ checks. Lean proves algorithms, and Pitwall has no hard one yet.
+4. Who writes the specs and the properties? Proposed: an agent writes them from ARCHITECTURE.md. The owner reads only the state chart and the invariants, in plain words.
+
+## 50. An icon for each project, found in its own files, and project settings in the settings window
+
+Asked by the owner on 17 Nov, with two screenshots of Conductor (its sidebar of workspaces, and its settings window):
+
+> on the left side with all the workspace, we have an icon for it. And it would be nice if whenever you use a […] project which you work for favicon for a logos and stuff like this. And then we can use those directly inside the workspace. […] there's like settings for everything for the whole app. But then there's also settings on the left bottom per repo. And so per repo we can set the the image, the icon, whatever. And so here maybe also on the icon page we could see all the icons that are loaded from the user's project so that they can select one or they can upload one.
+
+**What Conductor does.** Read from the screenshots and from Conductor's own database on this Mac, read only, on 17 Nov.
+
+| Where | What shows |
+|---|---|
+| Sidebar | Each workspace row starts with the icon of its repository. The list is grouped by stage (Done, In review, In progress), so rows of many repositories mix, and the icon tells them apart before the name does |
+| Settings window | The left column has the app's pages ("Personal", "Agents & environment"), then "Repositories": one row for each repository, with its icon. A click opens that repository's own settings |
+| No image | A grey tile with the first letter of the name. 10 of the 17 repositories in the screenshot show one |
+| Where the image comes from | An upload: Conductor keeps it in its database, as a `data:` image in the `icon` field of the repository. 19 of the owner's 50 are uploads. Or a file of the repository: BlendAI has no upload, and shows the logo of its own files |
+
+**In Pitwall today.** The sidebar groups workspaces under an organization, then a header for each project: its name, a gear and a "+". The gear opens the project's settings as a sheet (`ProjectSettingsSheet`). There is no image anywhere, and the settings window has no list of projects.
+
+**What it is.**
+
+1. When a project is added, the engine looks for images in its files: favicons, app icons and logos.
+2. The best one becomes the project's icon by itself. The owner never has to set one.
+3. The icon shows everywhere the project or one of its workspaces shows.
+4. The project settings get an "Icon" page: every image found, in a grid, to pick one, or an upload.
+5. The settings window lists the projects at the bottom of its left column, each with its icon, as Conductor does. A click opens the same project settings as the gear.
+
+**Where the engine looks.**
+
+| Kind | Files |
+|---|---|
+| App icon, Apple | The largest image of an `AppIcon.appiconset` (its `Contents.json` names the files) |
+| App icon, Android | `ic_launcher*.png` in `mipmap-*`, the largest |
+| App icon, desktop | `build/icon.png`, `src-tauri/icons/`, any `.icns` |
+| Browser extension | The `icons` of its `manifest.json` |
+| Web | `favicon*.ico`, `favicon*.svg`, `favicon*.png`, `apple-touch-icon*.png`, `icon.*` and `apple-icon.*` (Next.js `app/`) |
+| Linked from a page | `<link rel="icon">` and `rel="apple-touch-icon"` in `index.html`, the `icons` of `manifest.json` and `site.webmanifest` |
+| Logo | `logo*.*`, `*-logo.*` |
+
+- The list of files comes from `git ls-files`, so `node_modules` and build output are never read. A project that is not in git: a walk of its folder that skips the same folders.
+- Only image types: SVG, PNG, ICO, ICNS, JPEG, WebP.
+- Tried on the owner's repositories on 17 Nov, with the names of this table: 53 of the owner's 97 local repositories have at least one image. The 44 others have none at all (scripts, tools, notes), so they keep the letter tile until the owner uploads one. BlendAI gives `public/favicon/apple-touch-icon.png` and `assets/blend-logo.svg`, among others.
+
+**Which one wins.**
+
+1. The owner's pick.
+2. An app icon (Apple, Android, desktop, extension): it is square and made to be seen small.
+3. A favicon or an `icon.*`, the largest square one.
+4. A logo, only when it is square or close to square. A wide logo with the name in letters cannot be read at sidebar size.
+5. Else the tile with the first letter. Its color comes from the name, so it is the same on every Mac and on the phone.
+
+Inside one kind: square first, then the larger size, then the shorter path (`public/favicon.svg` before `apps/admin/public/favicon.svg`). A repository with several apps shows all their images in the grid, and the owner picks.
+
+**Where it shows.**
+
+- The header of the project in the sidebar, before its name.
+- Each workspace row, as in Conductor, before its title.
+- The top bar of an open workspace.
+- The project list of the settings window.
+- Every list that mixes projects: "Needs you" (section 30), the stages (section 35), the command bar (section 31), search (section 11).
+- The phone app's list of workspaces, and the notices on the Mac and the phone (a notice can carry a small image).
+
+**The "Icon" page of the project settings.**
+
+| Part | Content |
+|---|---|
+| Now | The icon, large, and beside it at sidebar size, on a light and on a dark background, so the owner sees it as it will look |
+| Found in the project | A grid of every image found. Under each one, in grey: its path and its size (`public/favicon.svg · SVG`, `ios/…/AppIcon-1024.png · 1024×1024`). A click picks it. The one the engine chose has a small mark, "Picked by itself" |
+| Upload | "Choose a file…", or drop or paste an image. PNG, SVG, JPEG, ICO, WebP. An image that is not square fits inside the square, and is not cut |
+| Letter | "Use the letter": the tile, in place of an image |
+| Look again | Reads the files again, after the owner added a logo |
+| Reset | Back to the engine's pick |
+
+**Rules.**
+
+- The engine reads the files, because the project is on its host, often another Mac. The chosen icon travels with the project, as one small image, so every Mac and the phone show it with no extra request.
+- An upload is kept by the engine with the project's settings. It is never written into the repository.
+- The search reads files only. It runs no code and makes no request to the internet.
+- A file that is too big, or that is not a valid image, is skipped, and the log says which file and why. The largest file read and the size of the stored icon are numbers for CONTRACTS.md when this is built.
+
+**Open questions, each with a proposal.**
+
+1. Also get images from the internet: the avatar of the GitHub owner, or the favicon of the live site? Proposed: no at first. The files cover more than half of the owner's repositories, and a request to the outside tells a server which projects the owner has. Later, a button "Get from GitHub", only on a click.
+2. The icon on each workspace row, even under its own project header, where it repeats? Proposed: yes, as the owner asked: the eye finds a project by its color, and the lists of sections 30 and 35 mix projects.
+3. Keep a pick of a file in the repository, so another host or another person gets the same icon? Proposed: yes, as a path in the committed project file of section 2 ("Where settings live"), if that file is built. An upload stays in the engine.
+4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
+5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
+
+## 51. Notebooks with an agent inside: write what you want in a cell, @ a cell, the agent writes, runs and fixes it
+
+Asked by the owner on 19 Nov, in the owner's words:
+
+> could ahve a claud ein jupyter notebooks running in teh file!!! you say what you wanna say inside each cell (code/markdown/more...) can tag those cells like in cursor when you @ a file with like here it can ref the block. the agent can also suggest stuff but you make it good.. etc..
+> add this in the todo.md with rbainstorm this idea
+>
+> also to parallel reseach on if an agent can do research about the project of jupyter notebook and we can write in rust a fster server for it? right in the app?do they have testing and benchmarks they have we could use for base undertanding of how it works?
+
+**What exists already.** Nothing. Section 16.5 left notebooks out ("Later, if asked. They show as JSON until then."). This is the ask. The agents already edit `.ipynb` files blind: Claude Code has a `NotebookEdit` tool, and the owner then opens the file in another app to see the result. The engine has no kernel, and the protocol has no notebook command.
+
+**The idea in one line.** The notebook is the conversation. The owner writes the ask inside the notebook, next to the cells it is about, and the agent answers with cells: code that it wrote, ran and checked. The ask stays in the file above its answer, so a notebook keeps why each cell exists, not only what it does.
+
+### 51.1 What it is
+
+1. A `.ipynb` file opens in Pitwall as cells, with their outputs: text, tables, charts, errors. Not as JSON.
+2. The cells run in a real Jupyter kernel on the host, in the workspace's folder and Python environment.
+3. **Every cell can carry an ask**, whatever its kind: the owner writes in plain words what the cell must do, and the agent writes the code or the text of the cell from it. The cell has two faces, the ask and the result, and cmd-J flips between them, as the Chatbook of Notebook Intelligence does with Ctrl-J. The ask stays in the cell, so the notebook keeps why each cell exists.
+4. **An Ask cell** for a bigger ask, one that needs several cells: "Load `@sales.csv`, keep 2026, plot revenue by month." The agent answers under it with code cells and markdown cells, runs them, reads the outputs, fixes what fails, and stops when the result is right.
+5. **cmd-K on any cell** asks for a change to that cell only: "make it a bar chart", "this is slow, vectorize it". The answer is a diff in the cell.
+6. **@ refers to anything in the notebook**, as Cursor's `@file`: a cell by its name, its output, its error, a variable of the kernel, a file of the workspace.
+7. **The agent suggests, the owner decides.** Every change of the agent shows as a proposal on its cell, kept or dropped with one click, unless the owner lets it apply by itself (section 7, modes).
+8. **"Make it good"**: one action turns a messy exploration into a clean notebook, and proves it by running it from an empty kernel (51.7).
+9. The file stays a normal `.ipynb`. It opens in JupyterLab, VS Code and on GitHub with nothing lost. The ask of a cell is in its metadata there, and an Ask cell is a Markdown cell.
+
+### 51.2 The cells
+
+| Kind | What the owner writes | What runs | In the `.ipynb` |
+|---|---|---|---|
+| Code | Python, or the language of the kernel | The kernel | A code cell |
+| Markdown | Text, headings, math | Nothing. Drawn as rich text | A Markdown cell |
+| Ask | Words for the agent, with @ references, for an answer of several cells | The agent | A Markdown cell, with `metadata.pitwall.kind = "ask"`. Other apps show the words as text |
+| SQL (later) | A query, on a connection of section 12 | The engine, on the database. The result comes back as a dataframe named by the owner, so the next code cell uses it | A code cell with `%%sql`, so it also runs in Jupyter with the `jupysql` extension |
+| Shell (later) | A command | The kernel, with `!` | A code cell starting with `!` |
+
+- **The ask of a cell** is kept in `metadata.pitwall.ask`, with a hash of the code that the agent made from it. When the owner then changes the code by hand, the cell shows "Edited by hand" in grey, and "Write again from the ask" stays one click away. The owner's code is never replaced without a click.
+- Each cell has a short name, shown in grey in its corner: the one the owner gives, or else one the agent gives when it writes the cell (`load_sales`, `plot_by_month`), or else its number. The name is what @ shows.
+- References use the cell's `id`, which every notebook has since nbformat 4.5. A reference stays right when cells move, and survives a save in another app.
+- An Ask cell and the cells that answered it are a group: a thin bar on the left joins them. Folding the Ask folds its answer. Deleting the Ask asks whether to delete the answer too.
+
+### 51.3 @ references
+
+Typing `@` opens a list, filtered as the owner types, in this order: cells of this notebook, variables of the kernel, files of the workspace. A picked item becomes a pill, as the pill of section 11.
+
+| Pill | Means | What the agent gets |
+|---|---|---|
+| `@load_sales` | A cell | Its source, its outputs (cut at a limit), and whether it ran since its last edit |
+| `@load_sales.out` | The output of a cell | The output alone. A chart is sent as an image, so the agent sees the chart it drew |
+| `@load_sales.error` | The error of the last run | The full traceback, and the source of the lines in it |
+| `@df` | A variable of the kernel | Its type, and a short view of it: shape, columns and their types, the first rows, the count of empty values. Asked from the kernel at the time of the ask, so it is what exists now, not what the code says |
+| `@sales.csv` | A file of the workspace | As in the chat: the path, and the first lines for a text file |
+| `@above` | All the cells above this one | Their sources and short outputs |
+
+- A pill that points to a cell that was deleted turns grey and red: "cell deleted". The ask still sends, without it.
+- Pasting cells into the chat of the workspace makes the same pills, so a chat outside the notebook can talk about its cells too. A selection sent to the agent always carries the cell's id and name, never only its text: without the id, Claude Code reads the whole notebook to find it (issue 46013).
+- **What the agent sees, the owner controls.** Each cell has "Hide from the agent" (secrets, a huge output, a dead end) and "Pin" (always sent), as Solveit does. Under each ask, folded, "Sent to the agent": the cells, the outputs and the rows that went to the model for that ask.
+
+### 51.4 What the agent sees and does
+
+The agent is a normal chat of the workspace (Claude Code or Codex, picked as any chat), with the notebook attached. It works through **notebook tools that the engine gives it**, not by writing the file:
+
+| Tool | Does |
+|---|---|
+| `notebook_summary` | One short view of the whole notebook: each cell's id, name, kind, whether it ran, failed or is stale, the kinds of its outputs, and the variables of the kernel. The agent reads this first, and the cells it needs after |
+| `notebook_read_cells` | The sources and outputs of some cells. Long outputs are cut, with a pointer to read more. Images are sent as images, made smaller (768 px at most, as ipyai does), so the agent sees its charts |
+| `notebook_scratch` | Runs code in the kernel without adding a cell, to try things first. The notebook keeps only the steps that worked, as marimo pair's scratchpad does |
+| `notebook_propose` | A batch of changes (new cells, edits, deletions, moves), checked as one before the owner sees it: syntax, a name defined in two cells, a name removed but still used below. A batch that fails a check is refused whole, with the cells named, as marimo pair does. A batch that passes shows as proposals (51.5) |
+| `notebook_run` | Runs cells, when the mode allows (51.6), and returns their outputs, errors and images. After an error it tells the agent to fix it before it runs more cells, as VS Code's tool does |
+| `notebook_variables` | The variables of the kernel, with the short view of 51.3 |
+| `notebook_restart_and_run_all` | The proof of 51.7 |
+
+**Why tools, and never a write of the file.** This is the first lesson of every product that tried (51.9). When the agent writes the `.ipynb` on disk, the open notebook does not show it (Claude Code issue 15379, open since Dec 2025), its edits cannot be undone (Cursor, Feb 2026), and the file comes out broken or noisy: Cursor's `EditNotebook` strips every cell id, and Claude Code's `NotebookEdit` rewrites cells that it did not touch (issue 100982, open). The open notebook in Pitwall is live (outputs stream, the kernel holds state), and the owner types in it while the agent works. With the tools, the engine is the only writer of the file, as with every other save (file saves carry a revision, decided).
+
+- The tools reach the agent through the MCP server of Pitwall (section 38), with `--mcp-config`. While a notebook is open, the agent starts with `--disallowedTools NotebookEdit`. Both are official flags: the `claude` binary stays unchanged.
+- An agent can still write the file through its shell (open Claude Code bugs show it does). The engine watches the file, and turns an outside write into proposals on the cells, never a silent overwrite. Nobody does this today: jupyter-live-content calls it unsolved.
+
+**The loop for one ask.**
+
+1. The agent reads the summary, the ask and its pills.
+2. It tries code in the scratch, when it needs to look at the data first.
+3. It proposes the cells in one batch, under the ask.
+4. It runs them, when the mode allows (51.6). An error goes back to it with the traceback, and it fixes the cell. At most a few tries, then it stops and says what it tried.
+5. It looks at the outputs, charts included, and checks them against the ask: the axis has months, the total is not zero.
+6. It writes one line under the answer, in grey: what it did, and anything it is not sure of ("dropped 12 rows with no date").
+
+The owner sees each step live: the cell that is being written, the cell that runs, its output as it comes. The view follows the agent from cell to cell. A scroll of the owner stops the follow, and "Follow the agent" brings it back, as Positron and VS Code do.
+
+### 51.5 How a change shows
+
+- **A new cell** of the agent shows with a soft colored edge and "Proposed" at its top, until the owner keeps it.
+- **A change to a cell** shows as a diff inside the cell: removed lines in red, added lines in green, as the Changes tab does. Its outputs show the old and the new, side by side, when both exist.
+- **A cell to delete** stays, struck through, with "Delete" and "Keep". When the cell took long to run, or cells below use its variables, it says so first, as marimo does: "This cell took 2 min to run, and 3 cells below use `df`."
+- **Keep** and **Drop** on each cell, and "Keep all" and "Drop all" on the ask. "Next" and "Previous" jump between proposals in a long notebook. cmd-Enter keeps the cell that has the focus.
+- **Undo** goes back one change of the agent, cell by cell, even after Keep. It is Pitwall's own undo, on the engine's notebook, so it works whatever the agent is.
+- **A checkpoint before each ask.** "Back to before this ask" puts the whole notebook back as it was, as Hex does for each thread.
+- When the owner types in a cell that the agent is writing, the agent stops on that cell, and its proposal stays aside, to keep or drop later.
+
+### 51.6 Running cells: who may
+
+The kernel runs any Python, with the same rights as the owner on the host. So "the agent runs a cell" is the same as "the agent runs a command", and the mode of section 7 decides, as for the terminal.
+
+| Mode | The agent may |
+|---|---|
+| Ask first | Propose cells. Each run waits for the owner's Run |
+| Run what it wrote | Run its own cells and the cells above them, by itself. The default |
+| Full | Also restart the kernel, and run every cell |
+
+- **Even in "Run what it wrote", a cell that reaches outside the notebook asks first**: a shell line (`!`, `%pip`), `subprocess`, writing or deleting files, a network call. A plain scan of the code finds them, as the "Confirm if risky" mode of Notebook Intelligence does. "Don't ask again for this ask" stops the questions until the ask is done.
+- A run of the agent shows the same way as the owner's run, with a small mark of the agent.
+- A cell that runs longer than a limit shows a Stop. Stop sends an interrupt to the kernel.
+- The kernel lives on the host, so a run goes on when the laptop sleeps, as an agent does. Its outputs are kept, and show when the laptop comes back.
+
+### 51.7 Suggestions, and "make it good"
+
+Suggestions are quiet. They never change the notebook by themselves. Each one is a small grey chip under the cell that the owner just ran, one click to act, gone at the next run. One cell at a time has chips, never the whole notebook.
+
+| When | Chip |
+|---|---|
+| A cell fails | "Fix" and "Explain". Fix gives the agent the traceback, and it proposes a change to the cell |
+| A dataframe or table shows | Two or three next steps, from its columns: "Plot revenue by month", "Check empty values" |
+| A cell is stale | "Run again" (below) |
+| A chart shows | "Explain this chart" (adds a Markdown cell under it) |
+
+- "Suggest next" on demand (a key, as Positron's cmd-shift-G) shows one proposed next cell in grey under the current one, to keep, edit or drop.
+- An off switch for the chips, for one notebook or for all, that the settings can turn back on. Positron's users asked for exactly this after "don't suggest" hid them for good.
+
+**Stale outputs, shown in a plain `.ipynb`.** An output is a picture of the last run, not of the code now. Each output keeps a hash of the code that made it, and of the cells above it that it used, in `metadata.pitwall`. When either changed, the output gets a grey dot and "Run again". It works after the file is closed and opened again, and the agent's summary says which cells are stale, so it never trusts an old output. Deepnote does this only in its own format, and marimo only by being reactive.
+
+**Try several ways.** On an ask, "Try 3 ways" starts three agents, each in its own copy of the workspace (Pitwall's worktrees), each with its own kernel. Their notebooks show side by side: the cells, the charts, the numbers. The owner keeps one, or takes cells from each. No notebook product does this: it needs parallel workspaces, which are what Pitwall is.
+
+**Make it good.** One button on the notebook, also an action of the command bar (section 31). The agent:
+
+1. Reads the whole notebook and what each Ask wanted.
+2. Proposes a clean version: cells that no longer matter removed, repeated code merged, imports at the top, a heading and a short sentence for each part, names that say what each cell does.
+3. Restarts the kernel and runs every cell from the top, in order.
+4. Shows the result as one review: every change, and a line "Ran from an empty kernel, 14 cells, no error, 38 s". A notebook that does not run from the top is the most common flaw of notebooks, so this line is the proof (section 49).
+
+The owner keeps all, or cell by cell. Undo puts back the messy version.
+
+### 51.8 The file, git and the Changes tab
+
+- **The Changes tab** shows a notebook as cells, not JSON: each changed cell with its diff, its output changes beside it, a chart as the old and new image. "Raw" shows the JSON diff.
+- **Outputs in git.** Kept by default, because GitHub draws them and they are the result. A project setting removes them on save, as `nbstripout` does, for a team that wants small diffs.
+- **Written as Jupyter writes it.** The engine saves the file the way `nbformat.write` does, byte for byte (indent of 1, sorted keys, `source` as a list of lines, a newline at the end), and only the cells that changed change. Noisy diffs from rewritten cells are the top complaint about Claude Code and Cursor on notebooks. Tested against real saves of Jupyter: open, save, compare.
+- **What Pitwall adds to the file**: only `metadata.pitwall` on a cell: its ask, its name, and the hashes of 51.2 and 51.7. No chat text, no token count, nothing private. The chat itself stays in Pitwall's own folder (section 20).
+
+### 51.9 What the best do, and what we take
+
+From `research/2026-11-19-notebook-agents-prior-art.md` (19 Nov, 17 products, each claim with its source).
+
+| Product | What it does | What we take |
+|---|---|---|
+| Notebook Intelligence 6.x, "Chatbook" (Sep 2026, GPL-3.0) | The closest to this idea. Each cell is a prompt or code, Ctrl-J flips it. The prompt, the code made from it and their hashes are in the cell's metadata. Three run modes: always confirm, confirm if risky (a scan of the code), auto-run | The ask inside each cell, the flip, the hashes, the risk scan. Not its code: GPL |
+| marimo, and marimo pair (Claude Code and Codex in the terminal) | Agent cells shown as "staged": Keep or Discard each, accept all, next and previous. The agent tries in a scratchpad in the live kernel, then commits several cells at once; a batch that fails a check is refused whole. `@df` sends a dataframe's columns | Staged proposals, the scratch, the checked batch, `@` of variables |
+| VS Code Copilot | Inserted, deleted and modified cells each look different, Keep or Undo on each. Tools: a summary of the notebook, edit, run, read an output; images go to the model; after an error it must fix before it runs more. The view follows the cell that runs | The look of each kind of change, the shape of the tools, follow mode |
+| Hex | Each cell that the agent touches is a pending change, Confirm or Undo, and one window lists them all. A version is saved at the start of each thread. Deletions ask first. `@` cells, tables, dataframes | The checkpoint for each ask, the list of pending changes |
+| Positron | After a run, one greyed "ghost" next cell to keep or drop. Fix and Explain on a failed cell. A deleted cell leaves an Undo line. Saves outputs but not run counts | The on-demand next cell, Fix and Explain, the quiet rules learned from its users |
+| Deepnote (open format) | Each output keeps a hash of the code that made it | Stale outputs, in plain `.ipynb` |
+| Solveit (Answer.AI) | Dialogs are `.ipynb`. Hide a message from the AI, or pin it | Hide and Pin on a cell |
+| Snowflake Cortex Code Desktop | Works on a plain `.ipynb`: reads outputs, variables, schemas and sample rows, Keep or Undo on each agent cell, asks before a restart of the kernel | Confirms the plan: all of this on a plain `.ipynb` is possible |
+| Claude Code today | `NotebookEdit` writes the file, with no preview. Most of its notebook issues were closed "not planned" in 2026 | What not to do. We give it tools and remove `NotebookEdit` (51.4) |
+| Cursor | `EditNotebook` strips cell ids. Its Review tab shows notebooks as JSON. No undo of agent edits in notebooks (Feb 2026) | What not to do. The Changes tab shows cells (51.8) |
+| Jupyter AI 3 | A chat panel in JupyterLab. Claude Code, Codex and others as `@` personas, through ACP adapters | Nothing yet. The ACP adapter wraps the Agent SDK, not the `claude` binary: to check against the rules of `research/07-terms-compliance.md` before any use |
+
+**What people complain about, and the answer of this section.**
+
+| Complaint | Answer |
+|---|---|
+| The agent says it edited, the notebook shows nothing | One notebook in the engine, for the agent and the view (51.4) |
+| Agent edits cannot be undone | Proposals, Pitwall's own undo, a checkpoint before each ask (51.5) |
+| The file comes out broken, or its diff is huge | One writer, byte for byte as Jupyter (51.8) |
+| The wrong cell was changed | Cells named, and found by their id, never by their number (51.2) |
+| The review shows JSON | The Changes tab shows cells (51.8) |
+| The agent trusts an old output | Stale outputs marked, also in the agent's summary (51.7) |
+| A big notebook fills the agent's context | A summary first, cells on demand, outputs cut, images made smaller (51.4) |
+| Asked before each run, or never asked | Three modes and a risk scan (51.6) |
+| Data goes to the model without the owner knowing | "Sent to the agent" under each ask, and Hide (51.3) |
+
+**What nobody does well, that Pitwall can own.** The official `claude` and `codex` with a real notebook around them, outside JupyterLab. An outside write merged into an open notebook as proposals. Names for `@` that survive a move. Stale outputs in a plain `.ipynb`. A kernel on the host that runs on when the laptop closes. "Done" proven by a run from an empty kernel. Several agents trying several ways at once.
+
+### 51.10 The kernel, and a faster Jupyter server in Rust
+
+From `research/2026-11-19-jupyter-rust-server.md` (19 Nov, sources and measures in it).
+
+**The answer: no Jupyter server at all, in Python or in Rust.** The engine talks to the kernel itself, with Jupyter's kernel protocol (ZeroMQ, five channels, signed messages), and sends everything to the Mac over Pitwall's one WebSocket. `jupyter_server` exists to serve JupyterLab in a browser. Pitwall's client is native, so it needs none of that server's REST and WebSocket API. VS Code, Zed, Positron, nteract and even Project Jupyter's own agent tool (`nb-cli`) already skip `jupyter_server` for local kernels.
+
+**Rust does not make notebooks fast. The kernel is Python.** Measured on the laptop on 19 Nov, with the Python already on it:
+
+| What | Time | Does the engine in Rust change it? |
+|---|---|---|
+| A run of an empty cell, there and back over ZeroMQ | 2 ms | Hardly: already fast |
+| Start a kernel until it is ready | 0.6 s | No: Python loads `ipykernel`. The engine can start one ahead for each workspace |
+| `import numpy, pandas` | 0.64 s | No: user code |
+| A 10 MB print | 53 ms | No: the transport is not the limit |
+| `jupyter_server`'s own hop | 45 ms per message, from a missing `TCP_NODELAY` (issue 1721, open) | Yes, because there is no server |
+| A 33 MB notebook opened through `jupyter_server` | about 30 s (100 ms from a plain web server) | Yes: the engine sends the cells first and the outputs after, and the Mac draws only what shows |
+
+**What the engine in Rust wins, for real.**
+
+1. **No output is lost.** The engine stays on the kernel's output channel and logs each message with a sequence number, so a cell that runs while the laptop is closed keeps all its output, and the Mac catches up when it opens. This is Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, 2015 to 2023, closed with no fix).
+2. One protocol and one WebSocket, as everything else in Pitwall. No Python server to install, keep running, give a port and a token.
+3. The agent's notebook tools (51.4) live in the engine, on the same notebook that the owner sees.
+4. It works the same on a Linux host later.
+
+**How the engine does it.**
+
+| Part | How |
+|---|---|
+| Libraries | `jupyter-protocol` 2.0.3 (the typed messages, BSD-3), `zeromq` 0.7.0 (ZeroMQ in pure Rust, MIT), the `nbformat` crate 3.0.0 (read and write `.ipynb`, BSD-3). All pass `engine/deny.toml`. Not `jupyter-zmq-client` (what Zed uses): it pulls `option-ext`, which is MPL-2.0 and fails `deny.toml` |
+| Find Python | The worktree's `.venv`, then `uv run --with ipykernel` (it adds ipykernel without touching the project's files), then the installed kernelspecs, then conda. Never the system Python. The engine runs under launchd with a short `PATH`, so it finds `uv` and `conda` by their full paths |
+| Start | A new process group, in the worktree. Unix sockets (IPC), not TCP ports: no port clash, and no other process can connect. The kernel is not tied to the engine's life, so an engine restart reconnects to it |
+| Interrupt, restart, crash | SIGINT to the group, or an interrupt message when the kernelspec asks for it. Shutdown, then SIGTERM, then SIGKILL. The engine sees a crash at once and keeps the last lines the kernel printed |
+| Outputs | Logged with a sequence number. Images and big outputs stored once, by content, fetched by the Mac when shown |
+| Versions | ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5. The engine reads the kernel's list of features, never its version number |
+
+**Tests and benchmarks of Jupyter that we reuse.** Jupyter's tests mostly check a kernel, the Python server or the browser UI. What fits:
+
+| Asset | Use |
+|---|---|
+| nbformat's test notebooks and JSON schemas | Every notebook reads, and saves byte for byte as Python's `nbformat.write` does (51.8) |
+| `jupyter_kernel_test` (13 scenarios, and `msgspec_v5`, the rules of every message kind) | Ported to Rust tests against a real ipykernel, and a check of every message the engine receives |
+| `runtimed/kernel-testbed` (23 Rust tests in 4 tiers) | A client test suite written from our side of the protocol. Its list is our list |
+| The fixture kernels of `jupyter_client` (`signalkernel.py`, `problemkernel.py`) | Real kernels that ignore SIGTERM, never answer a shutdown, or die at start: the hard cases of interrupt and crash |
+| runtimed's mock kernel in Rust | Fast tests in `cargo test`, with no Python |
+| `jupyterlab/benchmarks` notebooks (1,000 cells, 50,000 errors, long outputs, big plotly) | Load tests for the engine and the Swift view, with times to beat |
+| nteract's measures of output cost and notebook open | Their method, and their numbers as the bar |
+
+`jupyter_server`'s own test suite does not fit (it tests the Python server in its own process), and no fuzzer of the protocol exists: a `cargo fuzz` of the message decoder is ours to write, since a broken message already crashed runtimed (PR 332).
+
+**Size, estimated.** The engine: 5,000 to 8,000 lines, and 3,000 to 5,000 of tests. The Swift notebook view: 6,000 to 10,000. Widgets later: 2,000 to 4,000, with a web view.
+
+**Widgets matter more than they seem.** `tqdm.auto` draws its progress bar as a widget in any notebook, and Hugging Face uses it for every download. JavaScript charts (plotly, altair, bokeh) need a web view even without widgets. With no web view they show as text. So: text first, then a web view for HTML and widgets, as VS Code does.
+
+**Code to read, not to take.** Kallichore (Positron's kernel supervisor in Rust) is under the Elastic License 2.0, and Zed's REPL under GPL-3.0. nteract's `runtimed` (150,000 lines of Rust, BSD-3) is the closest to this whole idea, a daemon that owns the kernels while agents and the app work on one live notebook, but too big to embed: read its design notes and measures.
+
+**The first try (1 to 2 days).** On the home Mac, against ipykernel 7.4.0: the round trip, an interrupt, a restart, a 10 MB output, and a `kill -9` of the engine followed by a reconnect to the same kernel with no output lost. The pass rules are in section 5 of the research.
+
+**Found on the way.** Pitwall's own engine does not set `TCP_NODELAY` on its WebSocket either (`engine/net/src/ws.rs`). That is the bug that costs Jupyter 45 ms a message. Whether it slows Pitwall's own traffic is not measured yet. The fix is one line.
+
+### 51.11 Open questions, each with a proposal
+
+1. The ask inside each cell, an Ask cell, or both? Proposed: all three ways. The ask of a cell for one cell, the Ask cell for an answer of several cells, cmd-K for "change this cell".
+2. The agent changes the notebook through the engine's tools, or by writing the file? Proposed: the tools (51.4). The file stays one writer.
+3. The agent through MCP tools, or through an ACP adapter as Jupyter AI and marimo do? Proposed: MCP, with the official `claude` and `codex` unchanged. ACP adapters wrap the Agent SDK, not the CLI.
+4. Outputs and data rows go to the model by default? Proposed: yes, because the agent checks its work by them. A switch for one notebook, "Outputs stay private", and "Sent to the agent" under each ask.
+5. The agent runs cells without asking? Proposed: yes for its own cells and the cells above them (51.6), because the run is how it checks its work. The mode of section 7 can turn it off.
+6. Outputs in git by default? Proposed: kept. A project setting strips them.
+7. Notebooks as plain `.py` files too (the `# %%` cells of Jupytext and VS Code, or marimo)? Proposed: later. `.ipynb` first, because it is what other people send.
+8. Other kernels than Python (R, Julia, Deno)? Proposed: any kernel that is installed works, since the protocol is the same. Python is the one tested.
+9. Widgets (sliders, `ipywidgets`, `tqdm` progress bars) and JavaScript charts? Proposed: second step, not "much later", because `tqdm.auto` and Hugging Face downloads draw widgets in every notebook (51.10). A web view for HTML and widgets, as VS Code does, with the widget JavaScript as a new dependency for the owner to approve. Text until then.
+10. Three new crates for the engine: `jupyter-protocol`, `zeromq` and `nbformat` (51.10)? Proposed: yes, all three pass `deny.toml`. A new dependency needs the owner's yes (AGENTS.md rule 4).
+11. Which part of PLAN.md? The owner said "build it" on 19 Nov (note nb-2). Proposed: part 10, "Notebooks", built in the steps of 51.12.
+
+### 51.12 How we build it
+
+Built as parts 7 and 8 were: a lead in its own workspace, a contract, cards with failing tests, builders, one gate, a PR after each merged card.
+
+**Step 0. The first try of the kernel (outside the repository).** A throwaway Rust program in `/tmp`, on `jupyter-protocol` and `zeromq`, that drives a real ipykernel 7.4.0 on the home Mac. It passes when: a run of an empty cell comes back in 2 ms or less; an interrupt stops a cell in under 100 ms; a restart is ready again in under 1 s; a 10 MB print and 100,000 prints arrive whole while the program grows by less than 50 MB; `input()` gets its answer; and after a `kill -9` of the program, a new one reconnects to the same kernel from its connection file and the kernel's variables are still there. It also checks the hard kernels of `jupyter_client` (one that ignores SIGTERM, one that dies at start), the licenses with `engine/deny.toml`, a byte-for-byte round trip of every nbformat test notebook, and what `tqdm`, a slider and a plotly chart show with text only. It decides the three crates (51.11, question 10). Section 5 of the research has each step.
+
+**Step 1. The scope and the contract.** The lead of part 10 gives the scope as a numbered list, and the owner's answers to 51.11 (a question with no answer takes its proposal). Then `CONTRACTS-10.md`, the protobuf messages, the migration, the signature files and the failing acceptance tests, and one Opus check of the contract. A change to a shared file (`proto/`, limits, migrations, `scripts/`) goes to main first, alone.
+
+**Step 2. The cards, in four steps.** Each step works alone, so the owner can use it before the next one starts.
+
+| Step | What the owner gets | Engine | App |
+|---|---|---|---|
+| A. Open and run | Any `.ipynb` opens as cells and runs on the host. A cell that runs while the laptop is closed keeps all its output. No AI yet | The kernel: start, IPC, signing, the five channels, interrupt, restart, crash, reconnect (the hard card: Opus). Find Python and the kernelspecs. The notebook: read, write byte for byte as Jupyter, revisions, outside writes. Outputs: the log with sequence numbers, stored images, catch-up | The notebook view: cells with the editor of part 6, text with colors, images, Markdown, tables, errors, drawn only when on screen. Run, Stop, Restart, the state of the kernel, the choice of Python. The Changes tab shows cells |
+| B. The agent in the notebook | Claude or Codex works in an open notebook. Its changes are proposals | The notebook tools in the tool hub (51.4), the run modes and the risk scan (51.6), `--disallowedTools NotebookEdit`, an outside write turned into proposals | Proposals: the diff in the cell, Keep and Drop, Next and Previous, follow the agent, the checkpoint before each ask |
+| C. Asks in the cells | The ask inside each cell (cmd-J), the Ask cell, cmd-K, @ | What each @ sends: cells, outputs, errors, variables, files. "Sent to the agent" | The ask face of a cell, the Ask cell, the @ list and its pills, Hide and Pin |
+| D. Make it good | Stale outputs, the chips, "Make it good", "Try 3 ways", then HTML, JavaScript charts and widgets | The stale hashes. Three agents and three kernels in three worktrees. Comms for widgets | The chips. The review of "Make it good". Three notebooks side by side. A web view for HTML and widgets |
+
+- **A drill at the end of step A**, on the home Mac: a real notebook of the owner's, a cell that runs 5 minutes, the laptop closed in the middle, then opened. Every output is there.
+- **Who builds:** Sonnet for plain cards and screens, Opus for the kernel card and for the one check of each card. One engine builder and one app builder at a time, one gate at a time.
+- **Size, estimated:** the engine 5,000 to 8,000 lines and 3,000 to 5,000 of tests, the app 6,000 to 10,000, widgets 2,000 to 4,000 more.
+- **When:** steps 0 and 1 are light, and can run beside part 8 now. The builds of step 2 start when part 8's builds end, so the Mac never runs two parts' builders at once (the crash of 15 Nov).
+
+### 51.13 The conversation of 19 Nov, message by message
+
+Every message of the owner word for word, and what the assistant answered, in order. The same messages are in `notes/2026-11-19-owner-notes-notebooks.md`.
+
+**nb-1. The owner: the idea, and the research.** Word for word at the top of this section.
+
+The assistant's answer:
+
+1. Two research agents started at once, each in the background: one on the products that already put AI in notebooks, one on Jupyter's own code, a server in Rust, and Jupyter's tests and benchmarks.
+2. Meanwhile, the brainstorm of the idea was written here (51.1 to 51.8): a notebook that opens as cells and runs on the host; an Ask cell; cmd-K on a cell; @ for cells, outputs, errors, variables and files; every change of the agent as a proposal, with Keep, Drop and Undo; quiet chips for suggestions; "Make it good", which cleans the notebook and proves it by a run from an empty kernel; the agent works through the engine's tools and never writes the file; the file stays a normal `.ipynb`.
+3. Section 16.5 ("Notebooks later, if asked") now points here.
+
+**The first research: AI inside notebooks** (`research/2026-11-19-notebook-agents-prior-art.md`, 17 products). Its five findings, as reported:
+
+1. Never let the agent write the `.ipynb` file. The top complaints all come from direct writes: the open notebook does not refresh (Claude Code issue 15379, open since Dec 2025), agent edits cannot be undone (Cursor, a "critical data loss" thread of Feb 2026), and the file comes out broken or noisy (Cursor's `EditNotebook` strips cell ids; Claude Code issue 100982, open). The good products (marimo, VS Code, Hex, Snowflake) show each change on the live notebook as a pending change with Keep and Discard.
+2. Prompts inside cells already work. Notebook Intelligence 6.x has "Chatbook" (Sep 2026): each cell is a prompt or code, Ctrl-J flips it, the prompt and the code made from it are kept in the cell's metadata, and runs have three modes: always confirm, confirm if risky, auto-run. Solveit and ipyai keep prompts as `.ipynb` cells. The closest to this idea.
+3. Claude Code's own notebook support is thin and not getting better: most of its notebook issues were closed "not planned" in 2026. So: the official `claude` unchanged, a notebook MCP server of Pitwall, `NotebookEdit` removed with `--disallowedTools`, and a watcher of the file, because the agent can still write it through its shell.
+4. marimo pair has the best loop: the agent tries code in a scratchpad in the live kernel, then commits several cells at once, and a batch that fails a check is refused whole.
+5. What nobody does well: merging an outside write into an open notebook with a running kernel, `@cell` names that survive a move, stale outputs in a plain `.ipynb`, a kernel that runs on when the laptop closes, and "restart and run all" as the proof that the work is done.
+
+What changed in the design after it: the ask inside every cell with cmd-J (51.1, 51.2), the tools and the reasons for them (51.4), the scratch and the checked batch (51.4), the checkpoint before each ask and the warning before a costly delete (51.5), the risk scan (51.6), stale outputs by hashes and "Try 3 ways" (51.7), the byte-for-byte writer (51.8), Hide, Pin and "Sent to the agent" (51.3), and the table of 51.9.
+
+**The second research: a Jupyter server in Rust** (`research/2026-11-19-jupyter-rust-server.md`). Its answer, as reported:
+
+- Do not build a faster `jupyter_server`. Build a small kernel supervisor in the engine that talks to ipykernel itself, over ZeroMQ, and sends everything to the Mac over Pitwall's one WebSocket. `jupyter-protocol` 2.0.3 (BSD-3) and `zeromq` 0.7.0 (MIT, pure Rust). Unix sockets, not TCP ports. The engine is the only writer of the notebook, so no CRDT. The agents work through tools of the hub.
+- Size: 5,000 to 8,000 lines in the engine with its tests apart, 6,000 to 10,000 in the Swift notebook view. Widgets later, in a web view.
+- Tests to reuse: nbformat's test notebooks and schemas, the scenarios and message rules of `jupyter_kernel_test`, `runtimed/kernel-testbed` (23 Rust tests) and its mock kernel in Rust, the misbehaving test kernels of `jupyter_client`, and the notebooks of `jupyterlab/benchmarks` as load tests. `jupyter_server`'s own tests do not fit, and no fuzzer of the protocol exists.
+
+Its three surprises:
+
+1. Local kernels already skip `jupyter_server`: VS Code, Zed, Positron (Kallichore, in Rust), nteract (a Rust daemon of 150,000 lines) and Project Jupyter's own agent tool `nb-cli` all talk to the kernel directly. Deno went further in June 2026: it dropped the Rust crates for about 800 lines of its own ZeroMQ.
+2. Speed is not the win. Measured on the laptop with the Python already on it: 2 ms for a cell there and back, 53 ms for a 10 MB print, about 0.6 s to start a kernel, 0.64 s to import numpy and pandas. That time is Python, which Rust cannot change. Jupyter's worst latency bug is a missing `TCP_NODELAY` (45 ms a message in place of 4.5 ms), and Pitwall's engine does not set it either: not measured yet, a fix of one line. The real win is that outputs are kept while the laptop is closed, Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, closed in 2023 with no fix).
+3. A license trap: `jupyter-zmq-client`, the helper crate of Zed, pulls `option-ext`, which is MPL-2.0 and fails `engine/deny.toml`. Kallichore is under the Elastic License 2.0: to read only. And ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5, so the engine reads the kernel's list of features, never its version number.
+
+What it changed here: 51.10, open questions 9 to 11 (widgets sooner, the three crates, the part).
+
+**nb-2. The owner: build it.**
+
+> okay we shuld still build the thing in whatever language then how do we do this
+
+The assistant's answer: build it in Rust in the engine, not for speed but so that no output is lost. Proposed as part 10, "Notebooks", built as parts 7 and 8 were (51.12): step 0, the first try of the kernel; step 1, the contract; step 2, the cards in four steps (A open and run, B the agent in the notebook, C asks in the cells, D make it good). The owner's two messages went into `notes/`, and a line for part 10 into `PLAN.md`.
+
+The five calls asked of the owner. An unanswered call takes its default.
+
+| # | Call | Default | State |
+|---|---|---|---|
+| 1 | Name it part 10, "Notebooks" (same as 51.11, question 11) | Yes | 🟠 waiting |
+| 2 | The three crates `jupyter-protocol`, `zeromq` and `nbformat` (same as 51.11, question 10) | Yes, when step 0 passes | 🟠 waiting |
+| 3 | Start step 0 now, beside part 8 | Yes, on the home Mac (Tailscale up), else on the laptop | 🟠 waiting |
+| 4 | The open questions of 51.11 | Their proposals | 🟠 waiting |
+| 5 | The builds of step A start when part 8's builds end | Yes | 🟠 waiting |
+
+**nb-3. The owner: put it all here.**
+
+> let'a dd all i atelkdda bout and the whole cnovo in todo md
+
+The assistant's answer: this section, the first message completed word for word at the top of section 51, and the note in `notes/`.
+
+## 52. Verification: how the Claude Code team checks the work of agents, and what we take
+
+Asked by the owner on 17 Nov (notes, vf-1): a link to add here, with no other words. The decisions of 52.6 were added on 20 Nov (vf-2). Idea only, no build.
+
+**Source.** "How the Claude Code team thinks about verification", Addy Osmani, claude.dev blog, 16 Nov 2026 ([article](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/)), read on 17 Nov. It leans on two older posts, not read yet: [how code review works at Anthropic](https://claude.dev/blog/solving-code-review-at-anthropic/) and [verification loops with skills](https://claude.com/blog/building-verification-loops-in-claude-code-with-skills). The text below is in this project's words.
+
+**Why it matters here.** It is the "how" of section 5. A person who must check everything can run one or two agents. With checks that the agents run themselves, and that bring back proof, the person runs dozens, and reads the proof instead of every diff. The person's job becomes saying what "done" looks like. About 90% of the Claude Code team's code is written and reviewed by Claude (their number). Osmani is already in the table of 5.4: "verification, not generation, is the real constraint".
+
+**Next to sections 47 and 49.** Section 49 (the talk "All Code Is Slop") already holds the feature map, the driver script, proof in the review, property tests in the engine, TLA+, release fuzz, "make it a check" and the revert rate. Section 47 holds Bombadil. This section does not repeat them. It adds what the article has and they do not: how the checks are kept out of reach of the change, the checklist triggered by the diff, one tuned reviewer, the stamp and the commit gate, the score of the reviewer, and the rule for flaky tests.
+
+### 52.1 What the article says
+
+| Practice | What the team does |
+|---|---|
+| Run the change, not only its tests | The app is run end to end before a commit: the Chrome extension for the web, an iOS or Android MCP for mobile, computer use for the desktop, the service on the laptop for a backend. "You would not ship an iOS change without trying it in the simulator" |
+| A `verify` skill | In `.claude/skills/` of the repository, as near to the code as possible, as many as needed. Claude runs it before each commit. It is the smoke test, so it is made fast and reliable, and Claude is asked to stress-test it |
+| End-to-end tests first | If only one kind: these. A real user flow either works or not, and a failure says which step broke, with a trace and a screenshot. A unit test can pass while the feature is broken |
+| A feature map | Every feature from the user's side: its path, shortcut, selector and expected result. It guides the agent and grades it |
+| Property tests | State something that must always hold. A library (fast-check, Hypothesis, proptest) tries thousands of inputs to break it. Four shapes: a round trip (encode, then decode, gives the start), an invariant (a balance never below zero), idempotence (twice is the same as once), and equivalence (fast code gives what simple code gives). Their inputs do not share the agent's blind spots |
+| Differential tests | For a rewrite: the old system is the judge. Same inputs to both, every difference is a bug or a breaking change. Inputs are random or a sample of real traffic, noise like spaces is ignored, and a list holds the differences that are wanted |
+| Three rounds, then a person | Claude runs the checks and fixes what fails. After three failed rounds it stops and calls a person. The check says why it calls, so the person does not have to find it in the diff |
+| A checklist triggered by the diff | 39 items. Each has a trigger that can be read in a diff, a check, and the incidents behind it. Claude checks only the items whose trigger matches, usually 3 to 10. Example: when the format of a session changes, does an old saved session still load? |
+| One reviewer, tuned | A second, more expensive reviewer on top of the first is often worse than tuning the first. A `REVIEW.md` says what to look at. Each round starts from what the earlier rounds found |
+| A change cannot change its own check | `REVIEW.md` is read from the main branch, never from the pull request. The rules that block changes live where the change cannot reach |
+| Review only the current commit | A push during a review makes the review worthless |
+| Cheap checks first | Tests, build and lint run before the pull request. A hook can run the tests when Claude finishes, or a `/goal` can be a passing test suite |
+| A stamp on each commit | Each commit says how it was checked, "none" included, so the unchecked ones can be found |
+| A commit gate with three modes | It blocks a commit when the session ran no `/code-review` or `/verify`. Off, observe (it only logs what it would block, to see false alarms first) and enforce. After two blocks in a session, the next commit passes, so Claude never gets stuck |
+| Grade the reviewers | Changes reverted after merge, changes a maintainer refused, and a set of clean changes of the same size as a control. The formal test rebuilds each repository as it was, with a one-sentence answer key for each known bug. It counts what is found at each stage, so a bug that is found and then lost shows up. Findings are tagged Important, Nit or Pre-existing |
+| Misses become rules | Two ways. A pattern in review comments or reverts that shows up in at least two PRs and can be seen in a diff: three agents try to prove it wrong, then a person accepts it in a PR. Or: three bug finders run on the PR of a known incident; if two find the bug it is catchable, and a small diff that all miss is a gap for `REVIEW.md` |
+| Flaky tests | Claude may not skip them, add a sleep, or retry until green. A flaky test teaches an agent to run it again instead of fixing the code. If the cause is not found, the test is deleted and the reason written down |
+| Prune | Tests, checks and rule files only grow unless someone cuts them. The team cuts them on a schedule |
+
+One number: in Anthropic's tests on generating structured files, a separate grader with a rubric raised success by up to 10 points, most on the hardest tasks.
+
+One number: in Anthropic's tests on generating structured files, a separate grader with a rubric raised success by up to 10 points, most on the hardest tasks.
+
+### 52.2 This repository today, and the gaps
+
+| Practice | Here today | Gap |
+|---|---|---|
+| A change cannot change its own check | Strong. A builder runs in a sandbox where `scripts/`, `tasks/` and `AGENTS.md` are read-only. Rule 3 forbids changing a test. `check-card.sh` refuses a diff outside "You may change" | The lead is not in the sandbox: one commit of the lead can change `scripts/gate.sh` and code together |
+| Run the change | The gate runs the Rust and Swift tests, the snapshot tests of the Mac app and a screenshot in fixture mode. Part 7 has a UI test target for the iPhone. Section 49 B1 plans a feature map and a driver script on the fixture | Nothing starts the real engine and the app together and drives a flow. The owner's first try (section 18) hit an app that could not reach the 14, which no fixture can show |
+| Three rounds, then a person | Two failed rounds, then the lead writes the card (IMPLEMENTATION.md sections 3 and 14). The builder's report ends with "Not sure" | Matches |
+| A checklist triggered by the diff | The lead's review list (IMPLEMENTATION.md section 6) has 5 items, all checked every time. The traps of past incidents sit in comments of `gate.sh`, in cards and in private memories that builders cannot read. Section 49 A turns the rules that a tool can check into lint rules | No list for what needs judgment, with the trigger and the incident. 52.3, point 2 |
+| One reviewer, tuned; rounds build on each other | The lead reviews every card. A checker reads only the lead's hard parts. `start-card.sh <ID> --again <notes file>` sends the numbered notes to the same session | Matches. Section 33 went the other way: decided in 52.6 |
+| Review only the current commit | `merge-card.sh` merges what the card folder holds at merge time, files not yet committed included | Nothing ties the merge to the diff that the lead read. Low risk while the builder has stopped |
+| Cheap checks first | The card gate (`--rust`, `--swift`) for the builder, the full gate before the merge, one full gate at a time on the Mac | Matches |
+| A stamp on each commit | The card gets a `Status:` line and the review notes | Commits say nothing about how they were checked |
+| Flaky tests | Rule 3 forbids deleting a test. The spawn flake of card E3 was fixed at its cause (commit `7b4dc31f`), and the SIGINT trap of the gate too (14 Nov) | No written rule for the lead when the cause is not found |
+| Property tests | Frames make a round trip across Rust and Swift through golden files, one fixed sample each. Section 49 B4 lists the first properties | `proptest` was waiting for the owner's yes: given in 52.6 |
+| Differential tests | `proto-compat.py` checks that today's schema only adds to the frozen schema of protocol 2 (card E713, PR #60) | Matches: the old schema is the judge |
+| Grade the reviewers, misses become rules | Not measured. A miss becomes a fix and sometimes a memory, by hand. Section 49 C plans the revert rate and "make it a check" | 52.4 |
+
+### 52.3 What we take for this repository
+
+1. **A `verify` skill**, at `.claude/skills/verify/SKILL.md`. It is the skill form of 49 B1: it calls the driver script on the feature map, and adds one run against a real engine, not the fixture (add a project, open a workspace, start a chat, type in the terminal). Screenshots go to `.context/proof/`, and it says what passed and what did not. The iPhone app: the same flow in the Simulator. Builders cannot build the app bundle in their sandbox, so the lead runs it after each merge, before the push. It is made fast and run ten times before anyone trusts it.
+2. **`REVIEW.md` at the root**: the checklist triggered by the diff, for what a lint rule cannot catch (49 A takes the rest). The lead reads it from `main` (`git show origin/main:REVIEW.md`), never from the branch under review. When a check of this list can become a lint rule or a test, it moves there and leaves the list. First items, each from a real incident here:
+
+   | Trigger in the diff | Check | Incident |
+   |---|---|---|
+   | `scripts/gate.sh`, or anything that starts the gate | SIGINT is back at its default before the tests run | 14 Nov: a gate started with `&` failed `e03_pty` and `e06_session` all night |
+   | `PITWALL_BUILD` | Which of its two meanings: the build folder of the card scripts, or the build string of the engine | A path of this Mac could reach every engine, and its `hello` (comment in `gate.sh`) |
+   | `proto/`, or a frame type | It only adds to protocol 2, and `proto-compat.py` passes | Protocol 2 frozen as v2 (card E713, PR #60) |
+   | `scripts/builder.sb` or `scripts/sandboxed.sh` | Home folder reads stay an allow list, not only a deny list | Review of 13 Nov, finding 9: a list of what to refuse is never complete |
+   | A Swift package that uses SwiftTerm | `DEVELOPER_DIR` points to the release Xcode | SwiftTerm does not build with the Xcode beta |
+
+3. **A stamp on each commit of the lead**, as a git trailer: `Verified: full gate | card gate | verify skill | none`. `git log --grep='Verified: none'` lists what nobody checked.
+4. **Two lines in IMPLEMENTATION.md section 6.** A change to the gate, or to a test that the gate runs, is a commit of its own, like a change of contract. And flaky tests: fix the cause; if it is not found, the lead (never a builder) deletes the test and writes the reason in the commit. Never a sleep, never a retry.
+5. **The review names the commit that it read**, and `merge-card.sh` refuses a card whose branch or folder changed since.
+
+### 52.4 What we take for Pitwall, the product
+
+The same loop, for every project of the owner. Proof above the diff, the revert rate and "make it a check" are in 49 C. This adds:
+
+| Feature | What it does | Builds on |
+|---|---|---|
+| A verify skill for each project | "Set up this project" proposes one: how to start the app, how to drive it (browser, Simulator, `agent-desktop`), and what proves it works. It lives in the repository, near the code. Before "done", the agent runs it, and its proof is what 49 C shows above the diff | 28.6, 27, 41, 49 C |
+| A commit gate, with three modes | For each project: off, observe or enforce. It blocks a commit when the session ran no review and no verify. It starts in observe, so the owner sees the false alarms before they cost anything. After two blocks in a session the next commit passes, with a note | 7 |
+| A stamp on each commit | The `Verified:` trailer of 52.3, shown in the PR feed and on the workspace card, with a filter "not verified" | 8, 44 |
+| Three rounds, then "Needs you" | An agent fixes a failing check up to three times, then stops. The item in "Needs you" names the check and says why it fails | 30, 33 |
+| Misses become rules, by themselves | "Make it a check" (49 C) waits for the owner to press it. This one does not: a weekly habit of Chief reads the owner's review comments and the reverts of each project. A pattern seen in at least two PRs, and visible in a diff, becomes a proposal. Three agents try to prove it wrong. The owner accepts it from "Needs you", and it lands as a check, or in the project's `REVIEW.md`, by a PR | 15, 30, 45.2, 49 C |
+| A score for the reviewer | Next to the revert rate of 49 C: the changes that the owner sent back, and clean changes as a control, to catch a reviewer that flags too much | 5.3 (factory numbers), 37, 49 C |
+| Checks out of reach of the change | The review rules and the hidden scenarios are read from the main branch, never from the branch under review | 5.3 (hidden scenarios) |
+| A stale review | A review belongs to one commit. A push after it marks the review stale in the PR feed | 8 |
+
+### 52.5 Left out, and why
+
+- The team's 39 items themselves: they are about Claude Code (old sessions that must still load), not this project. We take the shape.
+- A full test of the reviewer like Anthropic's, with each repository rebuilt as it was and an answer key for each bug: too big for one person. The score of 52.4 is the small version.
+- A hook that runs the full gate at the end of every turn: it takes about 3 minutes and only one runs at a time on this Mac. The card gate, which the builder runs before its report, already does this job.
+
+### 52.6 Decisions of the owner, 20 Nov
+
+Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked to add them here (vf-2).
+
+| # | Decision | What changes |
+|---|---|---|
+| 1 | The first step in this repository is the `verify` skill and `REVIEW.md` of 52.3 | 52.7 |
+| 2 | The same loop goes into Pitwall for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
+| 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
+| 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
+
+### 52.7 First step, before any code
+
+1. Write the `verify` skill of 52.3 and run it once on today's `main`: the Mac app with a real engine, one flow, the screenshots. Count what it finds that the gate did not.
+2. Start `REVIEW.md` with the five items of 52.3.
+
+### 52.8 Open questions, each with a proposal
+
+1. Does the commit gate of 52.4 apply to commits that the owner makes by hand? Proposed: no, only to agent sessions.
+2. A project with no verify skill: who writes it? Proposed: the agent proposes it at "Set up this project", the owner accepts it.
+3. Read the two linked posts before 52.4 goes into PLAN.md? Proposed: yes.
+
+## 53. Dillon Mulroy's post on X, run by itself: a button or a schedule, with its own screen
+
+Asked by the owner on 20 Nov (notes, dm-1). Idea only, no build.
+
+**Source.** A post by Dillon Mulroy on X, 20 Nov 2026 ([post](https://x.com/dillon_mulroy/status/2123761892787175459)). Not read yet: X refused the web fetch, and the owner's Chrome showed an error page. The owner sent the link with no other words, so what the post describes is still to write here.
+
+**What the owner wants.**
+
+- What the post describes, added to Pitwall.
+- A button that does it, and a schedule (cron) that does it with no click.
+- A good screen around it, so it is not only a command.
+
+**Still to do for this section.**
+
+- Read the post, then write what it says in this project's words, and what Pitwall takes from it.
+- Say where the button goes, what the schedule runs on (the home machine of section 5 or the cloud), and what the screen shows.
+- Give it a part of PLAN.md.
+
+## 54. Watch for known holes (CVEs) in every project, and say it first: the fix, its size in lines, and its impact
+
+Asked by the owner on 21 Nov (notes, cve-1). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall watches the CVEs by itself, and says that a project has a hole before the owner asks.
+- With each hole, an action to take.
+- With each action, a guess of how many lines it changes, and its impact.
+
+**What exists already, and what is new.** Three parts of this list touch it, and all three wait. 15.2 (the security check) finds known holes once a week with the audit command of the package manager. 15.3 ("Dependencies") updates packages once a week. 19.4 ("A vulnerability") starts when the owner shares a post about a hole. This section is the push: a new advisory that matches a lock file of a project reaches the owner within the hour, already sorted, with the fix and its size.
+
+**What the best do, and what we take.** From what is known; to check against their pages before this goes into PLAN.md.
+
+| Product | What it does | What we take |
+|---|---|---|
+| Dependabot alerts (GitHub) | Matches the GitHub advisory database to the dependency graph of a repository. An alert per hole, and a PR with the update | The alert and the PR. Not the noise: it does not check that the code calls the part that has the hole, so most alerts are for code never run |
+| OSV.dev and `osv-scanner` (Google) | A free, open database that merges the advisories of each ecosystem (RustSec, GitHub, PyPI, Go and others). One query with a list of names and versions gives back the holes. `osv-scanner` reads lock files | The source. One batch query, and only names and versions leave the machine |
+| `govulncheck`, Semgrep Supply Chain, Endor Labs, Snyk | Reachability: is the function that has the hole called from this code? | The filter that cuts most of the noise, done here by an agent that reads the code |
+| CISA KEV and EPSS | KEV lists the holes exploited in the wild. EPSS gives the chance of an exploit in the next 30 days | The order of the list, and when to notify |
+| Socket.dev | Malware and suspicious new versions of packages, not only CVEs | Later, a section of its own (open question 4) |
+
+What none of them does: say how big the fix is, in lines of the project's code, before it is written. That is the new part.
+
+**How it would work.**
+
+| Part | Proposal |
+|---|---|
+| Watch | The engine on the home machine (section 5) reads the lock files of each project (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `bun.lock`, `yarn.lock`, `Package.resolved`, `uv.lock`, `poetry.lock`, `go.sum`) and asks OSV.dev in one batch. Every hour, and at once when a lock file changes. No agent, no usage: a plain HTTP query |
+| Sort | Dropped: holes already fixed in the locked version, and withdrawn advisories. Lowered: a dev dependency or a build tool that does not ship in the app. Order: exploited in the wild (KEV), then reached, then EPSS, then the severity |
+| Reach | An agent, read only, for each hole that passed the sort. It finds the calls to the function or module named in the advisory. Answer: reached, with each `file:line`; not reached, with how it looked; or unknown |
+| Action | One of three. Update to the fixed version. A workaround when no fixed version exists (a setting, a check on the input, or a swap to another package). Or "nothing to do", with the reason, when it is not reached |
+| Lines | Lock files are not counted: they are generated. Lines of the project's own code: 0 for a patch or minor update with no change of API. For a major update, the agent reads the changelog of the package between the two versions, lists the removed or changed APIs, counts their uses in the code, and gives a range: "10 to 30 lines in 4 files". After the fix, the real count goes next to the guess, so the guesses can be checked and improve |
+| Impact | Two sides. The hole: the severity, exploited or not, reached or not, what an attacker gets, and which part it is in (the server, the phone app, a build tool only). The fix: the files and screens it touches, the tests that cover them, and the risk of the update (major or minor, how old the new version is) |
+| Tell | A notification on the phone and the Mac when the hole is exploited in the wild, or critical and reached. The rest: a list on the screen of the project, and a line in the weekly summary (15.3). As in 15.2: never a GitHub issue, and a PR title does not describe the hole |
+| Act | "Fix it": a workspace with the update, the gate run, and a draft PR. The same hole in several projects: one button, one card per project (19.4). "Ignore": with a reason, and a date when it comes back |
+
+**An alert, as the owner would see it.** An invented example, not a real hole.
+
+> **shop / api** · High · exploited in the wild · reached
+> `fastjson-x` 2.3.1: a crafted request runs code on the server (CVE-2026-NNNNN).
+> Called in `src/routes/upload.ts:42` and `src/routes/import.ts:17`.
+> Fix: update to 3.0.2, a major update. About 15 to 25 lines in 2 files: `parse()` takes options now.
+> Touches: upload and import. Covered by 6 tests.
+> [Fix it] [Ignore until…]
+
+**This repository today, 21 Nov.** Eight lock files are tracked: `engine/Cargo.lock` (208 crates), three `Package.resolved` in `apple/`, one in `tests/chatlist/`, two `package-lock.json` (`testing-ui/`, `design/explorer/`), and one `Cargo.lock` in `research/`. `scripts/gate.sh` runs `cargo deny check licenses` only, not `advisories`: nothing checks this repository for known holes today.
+
+**First step, before any code.**
+
+1. Run `osv-scanner` on the eight lock files, and `cargo deny check advisories` on the engine.
+2. For each hole found, guess by hand: reached or not, and the lines of the fix. Then fix one and compare. This shows whether the guess of lines is worth building.
+
+**Left out, and why.**
+
+- A database of our own: OSV.dev and GitHub's are free and already merged.
+- Paid scanners: OSV.dev and an agent that reads the code cover one person's projects.
+- Merging a fix with no click: each fix waits for the owner's yes, as every card.
+- Scans of the live app, containers or the host's system packages: that is not the code of a project, and 15.2 already says no to anything against the live app.
+
+**Open questions, each with a proposal.**
+
+1. Which projects are watched? Proposed: every project added to Pitwall, with a switch per project.
+2. How often? Proposed: every hour, and at once when a lock file changes.
+3. A project that already has Dependabot: still watched? Proposed: yes, Pitwall adds the reach and the size, and the alert links to the Dependabot PR when there is one.
+4. Malware in packages (as Socket.dev does), not only CVEs? Proposed: later, a section of its own.
+5. Give it a part of PLAN.md. Proposed: after 15.2, as it shares its engine and its rules.
+
+## 55. The projects folder: list every project, propose a review of each, and sort what it finds into big rocks and small rocks
+
+Asked by the owner on 21 Nov (notes, cve-2). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall recommends that the user gives it the folder where they keep all their projects.
+- It lists them.
+- It proposes to review them: optimization, security, and the like.
+- It sorts what it finds into big rocks and small rocks.
+
+"Big rocks and small rocks" is read here as the jar of rocks: the few big changes that matter go first, and the many small fixes fill the gaps around them. To confirm (open question 1).
+
+**What exists already.** 3.4 asks the macOS permission for the projects folder, but only reads it one time, so that macOS asks. Section 18 wants "Add a project" to list the repositories at once. Section 50 finds an icon in each project. Section 54 watches the lock files, but only of the projects already added. Nobody looks at the whole folder and says what is in it.
+
+**The owner's folder, counted on 21 Nov** (`~/Documents/Code`, read only, two levels deep):
+
+| Count | Repositories |
+|---|---|
+| All | 169 (93 at the top level) |
+| A commit in the last 90 days | 30 |
+| No remote: the only copy is this Mac | 33 |
+| Changes not committed (untracked files count) | 111 |
+| A lock file at the root, so section 54 can watch it | 104 |
+
+So the list is worth having on its own, and a review of all 169 is not: the review starts with the 30 that are alive.
+
+**How it would work.**
+
+| Step | Proposal |
+|---|---|
+| Ask | In "Set up this Mac" (3.4), the row of the projects folder becomes a question: "Where do you keep your projects?" With a guess already filled in: the folder that holds the most git repositories among `~/Documents/Code`, `~/Code`, `~/Developer`, `~/Projects` and `~/src`. One click to confirm, Finder to change it, and more than one folder is fine. Also in the settings, later |
+| List | No agent, no usage. Each folder with a `.git`, two levels deep. A row per project: its icon (50), the date of the last commit, the languages, the lock files, GitHub or no remote, the changes not committed. Sorted by the last commit. A project is not added to Pitwall until the owner picks it |
+| Free checks | Still no agent, results at once: the known holes from the lock files (54), no remote (the only copy is this Mac), changes not committed for more than 30 days, and secrets in tracked files (a scan of patterns, no value shown) |
+| Propose | One card: "30 projects had a commit in the last 90 days. Review them?" With the usage it will take, guessed before the start. The others: one at a time, on demand |
+| Review | An agent, read only, one per project, at most 3 at the same time. The security check of 15.2, and an optimization pass: unused dependencies, dead code, heavy bundles, queries in a loop, migrations with no index, slow builds and tests. Each finding has a file and a line, the guess of lines of 54, and its impact |
+| Sort | Small rock: one fix, one PR, a guess of 50 lines or fewer in 3 files or fewer, and no choice to make. Big rock: anything else, for example a move to a major version, a file to split, or a choice between two libraries |
+| Act | Small rocks: "Fix the small rocks" makes one card per fix, at most 3 draft PRs open per project, as in 15.2. Big rocks: one card each with a plan, and nothing starts before the owner's yes. The same rock in several projects (the same old package in 12 of them): one button, one card per project (19.4) |
+
+**The screen "All projects".** A row per project: icon, name, last commit, and two counts: big rocks and small rocks. Above the list, the rocks shared by several projects. A project opens on its rocks: big ones first, each with its lines and its impact.
+
+**Left out, and why.**
+
+- A review of every project by default: 169 agent runs for projects that are mostly asleep. The usage goes to the 30 alive ones, the rest on demand.
+- Adding every repository found as a Pitwall project: the list is only a list until the owner picks.
+- A fix of any kind with no click: as in every section, a card waits for the owner's yes.
+
+**First step, before any code.** Review by hand 3 of the 30 alive projects, with one agent each and the rules of the table. Count the big and small rocks found, the usage, and how many the owner would fix. That shows whether the review is worth its usage.
+
+**Open questions, each with a proposal.**
+
+1. "Big rocks and small rocks": is the jar of rocks what the owner means? Proposed: yes, as above.
+2. The line between small and big: 50 lines in 3 files, and no choice to make? Proposed: yes, changed when the guesses of 54 are checked.
+3. The review again later? Proposed: yes, as a habit (15), only on projects with a commit since the last review.
+4. Projects that are not git repositories? Proposed: not listed; a folder becomes a project with `git init`, from "Add a project".
+
+## 56. Questions on one sheet, answered by looking: pictures and live pages side by side, and a Compare page in the Dashboard
+
+Asked by the owner on 21 Nov (notes, ask-1). Idea only, no build.
+
+**What the owner wants.**
+
+- An agent asks its questions as one list, and the owner answers all of them on one sheet, laid out well.
+- A question can be answered by looking: rendered pictures, or the UIs themselves side by side.
+- A browser page in the Dashboard: several designs side by side, or one browser that renders the site.
+
+**What exists already.**
+
+- "Needs you" (30.5) has decide items: one question, its options as buttons, the proposal marked, and "Take every default". But one question is one item, so a chat that asks 6 things makes 6 items, apart and in no order.
+- 30.4 gives "several versions of one design" one row: "one link for each version and their pictures side by side". No layout, no live page, and no answer from it.
+- The Dashboard of the web reference has a "Needs you" page (`testing-ui/app/dashboard/pages/needs-you.tsx`), one row for each agent that waits.
+- 41.7 and 42 show an agent's own browser: a small picture, or a live view. 16 opens an HTML file in a web view with no network.
+- The engine runs Claude Code with `--permission-prompt-tool stdio` (ARCHITECTURE.md), so an `AskUserQuestion` call already reaches it as a `can_use_tool` request, with the questions as data (CONTRACTS-3.md, tool kind `QUESTION`). Today it shows as an approval: "Allow" or "Deny".
+- The owner's rule for open decisions: a numbered list, a proposal for each, and silence means the proposal stands.
+
+**What the best do, and what we take.** Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | 1 to 4 questions in one call, 2 to 4 options each, a free answer ("Other"), one or several choices. An option can carry a `preview`: a Markdown box in the terminal, or a self-contained HTML fragment for apps built on the Agent SDK (`previewFormat: "html"`, no scripts). With previews, the options list on the left and the preview of the one in focus on the right. Previews only on single-choice questions | The data, as it comes. Pitwall draws the HTML previews, which a terminal cannot |
+| Conductor (its question tool, seen in a chat on 21 Nov) | Up to 4 questions and 4 options, each option with an optional `preview`. "Other" is added by itself | The same shape, so nothing new for an agent to learn |
+| Codex, `request_user_input` | A question tool, in Plan mode only unless a feature flag is on | The same sheet when Codex asks |
+| Cursor, Plan mode | Questions before a plan, each with choices or a text box, and each can be skipped. The forum asks for a free answer everywhere, and reports "select all" jumping to the next question after one click | Skip a question and its proposal stands. Nothing moves on by itself |
+| Codex app, its browser (Apr 2026) | A browser inside the app. Comment mode: click an element or drag an area, write, and Codex acts on the comments. No sign-ins | A comment pinned to an element, sent to the chat |
+| Polypane | Panes side by side, each its own size. Scroll, clicks, hover and typing are synced across panes, with a switch. A form POST is never sent twice | The Compare page: panes, synced scroll and path, never a second POST |
+| Chromatic, UI Review | Before and after side by side: one-up, two-up and a diff, on the keys 1, 2 and 3. Accept on `a`, deny on `d` | Views on keys, and a pick on a key |
+
+**What nobody does.** One sheet that mixes plain questions with the live pages of several branches side by side, and sends every answer back to the chat at once. Pitwall can, because it runs each workspace's app and knows its port (30.4).
+
+Sources:
+
+- [Claude Code: user input in the Agent SDK, with `previewFormat`](https://code.claude.com/docs/en/agent-sdk/user-input)
+- [The prompt of `AskUserQuestion`, a mirror of the source](https://tangled.org/oppi.li/claude-code/blob/main/tools/AskUserQuestionTool/prompt.ts)
+- [Codex: `request_user_input` outside Plan mode](https://community.openai.com/t/feature-request-allow-request-user-input-in-default-mode/1395392)
+- [Cursor: Plan mode](https://cursor.com/docs/agent/plan-mode), [Cursor forum: "select all" jumps ahead](https://forum.cursor.com/t/plan-mode-bug-select-all-that-apply-question-auto-advances-after-one-click/143705)
+- [Codex: the in-app browser](https://developers.openai.com/codex/app/browser)
+- [Polypane: synced interactions](https://polypane.app/docs/synced-interactions/), [Polypane: layouts](https://polypane.app/docs/layouts/)
+- [Chromatic: test and review](https://www.chromatic.com/docs/test)
+
+### 56.1 The sheet
+
+One sheet for each ask of one chat. It is a decide item of "Needs you" (30) that holds several questions, so it shows in the same list, on the phone and on top of the workspace's chat.
+
+| Part | What it shows |
+|---|---|
+| Top | The chat and the workspace that ask, how long they have waited, and one line of context from the agent: "Before I build the billing page" |
+| Each question | Its number, the question, one line on why it matters, then its options. Markdown is drawn: code, tables, and links to files, which open in the viewer (16) |
+| The proposal | Marked, and already picked. A question the owner does not touch keeps it |
+| A free answer | A text box under the options, with the mic. A free answer replaces the pick: "the header of 3 with the colors of 7" |
+| "Talk about it" | A switch on each question: the agent answers that point in the chat before it acts on it (the owner's "still to discuss"). The other answers go ahead |
+| Bottom | "Send answers" (cmd-Enter), with the count: "6 questions, 2 changed, 4 proposals". With nothing changed, it is "Take every default" |
+
+- **All at once.** Every question is on screen, answered in any order. Nothing jumps ahead.
+- **Keys.** Up and down move between questions, 1 to 4 pick an option, Tab goes to the free answer.
+- **What goes back.** One message to the chat that asked, numbered, each line the question in short and its answer, with "(proposal)" when it was not changed. For `AskUserQuestion`, the engine answers the tool call itself, with the answers as data, so the agent goes on in the same turn.
+- **Not all seen.** "Send answers" still sends: those questions keep their proposal, and the message says so. A question with no proposal must be answered, and the button says which one.
+
+### 56.2 Options you can see: pictures and live pages side by side
+
+| Kind of option | What it is | How it shows |
+|---|---|---|
+| Text | A label and one line | A row |
+| Picture | A screenshot or an image file of the worktree | A card |
+| Live page | An address of a workspace's running app (`/signup` on that workspace's port), or the preview deploy of its PR | A card with the page running in it |
+| HTML | A fragment from the agent (Claude Code's `preview` in `html`) | A card, scripts off, no network (as 16) |
+| Code | A short diff or snippet | A card with the code |
+
+- **Side by side.** The cards of one question sit in one row, at the same width, with their label under them. 2 to 4 fit across, more scroll sideways. Text options stay a list.
+- **The same size, a fair look.** Every live card draws at the same page size (the laptop's by default, a switch for a phone 390 wide) and is scaled down to fit. Pictures are cut to the same height, with "Full" to see all of one.
+- **From several workspaces.** The ten designs of `testing-ui/` came from ten workspaces. A live card names its workspace and opens that workspace's own port. When its app does not run: "Start", as in 30.4.
+- **Bigger.** A click opens one card alone, full size. "Compare" opens every card of the question in the Compare page (56.3), and "Choose" there answers the question.
+
+### 56.3 Compare: a browser page in the Dashboard
+
+A page of the Dashboard, next to "Needs you", that any workspace can also open as a tab.
+
+- **One to four panes,** side by side. Each is a browser with its own address bar, label and size: Phone (390), Tablet (834), Laptop (1440) or Fit. With one pane, it is simply the browser that renders the site. More than four: the row scrolls sideways, as in Polypane.
+- **What a pane opens.** A port of a workspace, the preview deploy of a PR, or a file of a worktree (HTML or a picture). The address bar suggests them by workspace: "FitFight, auth, :4312". Any other address is typed by the owner, never filled in by an agent (30.4).
+- **Synced.** Scroll and path are synced by default: go to `/pricing` in one pane and every pane goes to `/pricing` of its own app. One switch for each of scroll, path, clicks and typing. A form POST is never sent again by the other panes.
+- **Views,** on keys: 1 side by side; 2 one at a time, flipped with the left and right arrows, the fastest way to see a small change; 3 two panes as a diff of pixels, the changed parts in the accent color.
+- **Pick and comment.** "Choose" on a pane answers the question it came from. Comment mode: click an element or drag an area, then write or speak. The note, a picture of the area and the path of the element go to the chat that built that pane (point and tell, 5.2).
+- **A set is a link.** The panes, their sizes and the path make one `pitwall://compare` link, so a sheet, Chief or the phone opens the same set.
+- **Logins.** The panes of one workspace share its cookies, so one login holds for all of them. Two workspaces never share.
+- **On the phone.** One pane at a time, swiped in the same order, through the `tailscale serve` link of each port (30.4).
+
+### 56.4 Where a sheet comes from
+
+| Source | Found by | Note |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | The engine, at once: the `can_use_tool` request | At most 4 questions. Pitwall asks for HTML previews. How the program in stream mode takes `previewFormat` is to check, maybe in the `initialize` request that the engine already sends |
+| Codex, `request_user_input` | The engine, from the app-server event | Plan mode, or the feature flag |
+| `ask_owner`, a tool of Pitwall's MCP server (38) | The engine | For every agent: any number of questions, options of every kind of 56.2, a proposal each. The only way to ask with live pages |
+| A numbered list of open questions, each with a proposal, at the end of an agent's message | Plain code, when the chat goes quiet (30.5) | The shape of this file. The start line of every chat (28.1) asks for it when the agent has no question tool |
+
+### 56.5 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `AskUserQuestion` shown as a sheet and answered with data, not "Allow" and "Deny" | Engine (CONTRACTS-3.md) and app |
+| 2 | The sheet: several questions, proposals, free answers, one message back | App, a decide item of 30 |
+| 3 | Picture, HTML and code cards side by side | App |
+| 4 | Live cards: one web view each, scaled, through the port forward | App |
+| 5 | `ask_owner` | Engine, the MCP server of 38 |
+| 6 | Compare: panes, sizes, synced scroll and path, the three views | App, the Dashboard |
+| 7 | Comment mode, synced clicks and typing, the pixel diff | App |
+
+Each pane and each live card is a `WKWebView`. Sync is a small script in each page that reports its scroll and path, and the app moves the other panes. Scroll is synced as a share of the page height, so pages of different lengths drift a little; syncing to the nearest heading fixes it if it matters.
+
+**Left out, and why.**
+
+- A design tool (layers, drawing). The panes show what the code draws, and changes go through the agent.
+- Any site of the web in a pane by default. Only the workspace's own addresses, as in 30.4: an agent can be fooled into opening a fake login page.
+- More than four panes across. Past four, each is too small to judge, so the row scrolls.
+- Scores or votes for each design. One pick, and the free answer mixes them.
+
+**First step.** In the Dashboard of the web reference (`testing-ui/app/dashboard`), a sheet of 5 questions with fake data, two of them with live cards of the designs in `testing-ui/app/preview/`, and a Compare page with those designs in panes. The owner answers it once and says what is missing.
+
+**Open questions, each with a proposal.**
+
+1. The name of the page: "Compare", "Browser" or "Preview"? Proposed: "Compare". With one pane it is still the browser.
+2. Must an agent gather all its questions in one sheet, or can it ask one at once when it is stuck? Proposed: one that stops the agent shows at once, as a sheet of one. The rest wait for the end of the step, in one sheet.
+3. Live cards on the phone: live, or pictures? Proposed: pictures taken by the engine, with "Open live" one tap away. It saves battery and data.
+4. Can a Compare pane open any site, for example a competitor's page next to ours? Proposed: yes, when the owner types the address. Never from an agent.
+5. A part of PLAN.md? Proposed: with "Needs you" (30), in the Pit wall part.
+
+**Every point of the ask, and where it is.**
+
+| The owner asked | Where |
+|---|---|
+| An agent asks its questions as a list | 56.1 |
+| All of them answered, laid out well | 56.1 |
+| Decide from rendered pictures | 56.2 |
+| Or from the UIs side by side | 56.2, 56.3 |
+| A browser page with several designs side by side | 56.3 |
+| Or one browser that renders the site | 56.3, one pane |
+| In the Dashboard | 56.3, a page next to "Needs you" |
+| Add it to the to-do | This section |
+
+## 57. Network: how much data goes between the Macs, and a page that shows it
+
+Asked by the owner on 21 Nov (notes, bw-1 and bw-2): how much data the host sends to the laptop, of what kind, the bandwidth that it needs, and a place that records these numbers and shows them, with other numbers of the same kind.
+
+### 57.1 Measured on 21 Nov
+
+**Source.** The owner's Claude Code transcripts on the 16, his laptop (`~/.claude/projects`), 17 Jul to 21 Nov 2026: 709 chats over 200 KB, 651 of them from Conductor workspaces. All ran on the 16, so nothing went over a network. A transcript holds what the chat stream of ARCHITECTURE.md 5.4 will carry once the agent runs on a host, so its size is the measure. 357 chats were longer than 10 minutes. Their busy minutes:
+
+| One chat, one busy minute | Data | Bandwidth |
+|---|---|---|
+| Typical (median) | 50 KB | 7 kbit/s |
+| Heavy (p90) | 450 KB | 60 kbit/s |
+| Rare (p99) | 2.4 MB | 320 kbit/s |
+| Worst of 15,939 minutes | 11.6 MB | 1.5 Mbit/s |
+
+- **Images are 58% of all bytes**: screenshots in tool results. They make every peak. A transcript holds them in base64, so on the wire (binary protobuf) they are about 25% smaller.
+- Over its whole life, idle time included, the median chat is 0.5 KB/s and the p90 chat 2.6 KB/s. 8 chats for 10 hours: about 150 MB a day at the median, 750 MB at p90.
+- The numbers are an upper bound: a transcript also holds lines that the engine does not send to the app.
+- Not measured: the overhead of streamed text (`item.delta`). A test run of `claude` in stream mode failed on 21 Nov. Estimated at 1 to 2 KB/s at full speed.
+
+### 57.2 What crosses the network, by kind
+
+Code, git objects, builds and the agents stay on the host. Only what the window shows crosses.
+
+| Kind | Carried by | Expected rate |
+|---|---|---|
+| Chat events: text, thinking, tool calls and results, approvals, usage | `session:<id>`, binary protobuf | 57.1 |
+| Images in tool results | Inside chat events | The peaks of 57.1 |
+| Terminal bytes, open tabs only | `term:<id>`, raw bytes with a 16-byte header | Idle shell: about 0. Build log: 10 to 200 KB/s in bursts. A flood stops at 1 MiB not acknowledged, then a snapshot (about 0.5 MB) |
+| Reconnect catch-up | The same streams | Up to 32 MiB of terminal bytes, or a snapshot |
+| Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
+| Host status: workspaces, agent status, ports, usage | `host` | About 0 |
+| Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
+| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9) | 1 to 10 Mbit/s while it is watched (estimated) |
+
+**Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
+
+### 57.3 What is recorded
+
+- **Bytes.** The engine counts the bytes of each frame that it sends and receives, for each connection, by kind (the rows of 57.2), in memory. The port forward counts in its copy loop. Once a minute it writes one row for each kind that moved, in the host database: `{minute, device, workspace, kind, bytes_out, bytes_in, frames}`. Rows by minute are kept 30 days, then one row for each day.
+- **Round trip.** The app already sends a `Ping` every 10 seconds and gets a `Pong` (`proto/pitwall/v1/pitwall.proto`). The app keeps the time of each one: median and p95 for each hour.
+- **The link.** Direct or through the Tailscale relay, and which relay: from `tailscale status --json` on the client, once a minute (the field names are to check). A change is one line in the log.
+- **Drops.** Each drop and reconnect with its reason, and the time to catch up: from the reconnect to the last stream that leaves "catching up" (ARCHITECTURE.md 5.3).
+- **Skips.** Each time a slow viewer gets a snapshot in place of the terminal bytes (ARCHITECTURE.md 6.4). A count for each hour.
+- **The phone.** Its own bytes on mobile data and on Wi-Fi, by month, from the same counters on the host, by device.
+
+### 57.4 The page
+
+A "Network" page for each machine, in the devices page of section 3.
+
+| Part | What it shows |
+|---|---|
+| Now | Down and up for each connected device, a live line of the last 10 minutes. The round trip now, and "Direct" or "Relay (Frankfurt)" |
+| By kind | One bar for each kind of 57.2: today, 7 days, 30 days |
+| By workspace | The workspaces that moved the most bytes, and the top chat of each |
+| Link quality | Round trip median and p95 for each hour, drops, catch-up time, skips |
+| Key to echo | The time from a key to its echo in a terminal, from section 48. Shown here because the network is most of it |
+| The phone | Data on mobile data this month |
+
+- A small chip in the window footer only when something is wrong: "Relay, 140 ms" or "Slow link". Nothing when all is well.
+- A button "Copy as text" puts the page into the clipboard for an agent.
+
+### 57.5 Rules
+
+- Counts, sizes and times only. Never the content of a frame, a file name or a chat text (the same rule as 17.6 and 48).
+- The rows stay on the host and the numbers on the app's Mac. Nothing is sent anywhere.
+- The counters cost one addition for each frame. No sampling.
+
+### 57.6 Related sections
+
+- 17, row 3: the log already plans one line for each message, with its kind and size. 57 adds the totals by minute and the page.
+- 48: the speed of the app. Key to echo is shared.
+- 36 and 37: the use of AI (tokens, limits). 57 is the network side.
+
+### 57.7 First step, before the page
+
+1. Add the counters and the rows by minute of 57.3 in the engine, and the round trip in the app. No page.
+2. Use Pitwall for a week from outside the home, the phone included, then read the rows with one SQL query and put the real numbers in 57.1.
+3. Then decide 57.8, question 3.
+
+### 57.8 Open questions, each with a proposal
+
+1. Where the page lives? Proposed: one "Network" tab for each machine in the devices page (section 3), and the footer chip.
+2. The phone on mobile data: a setting "Load images only when tapped"? Proposed: yes, on by default on mobile data. Images are 58% of the bytes.
+3. Compression? Proposed: no, unless the week of 57.7 shows that the phone needs it. Then the reserved `zstd` flag of the frame header, only for text frames over 4 KiB (research/05-protocol-security.md). Tool results are text and shrink a lot; images do not.
+4. A warning when a link is slow? Proposed: the footer chip only, never a pop-up.
+5. Other numbers on the same page: memory, CPU and disk of each machine (17.2, row 6)? Proposed: yes, as one more part, "Machine", read from the same rows. One page then answers "why is it slow".
+
+## 58. Cloud providers: the state of each deploy, its build log and the logs of the live app, inside Pitwall
+
+Asked by the owner on 21 Nov (notes, cloud-1): the logs of the cloud providers, for example the state of a Vercel deploy "and all that stuff", seen inside the app and not on the provider's site.
+
+**The problem.** A deploy fails, or a page throws errors in production, and the owner finds out in a Vercel tab of the browser or from an email. To act, the owner copies the log into the chat of the agent. Section 35 already plans one row, "Preview deploy", with its state and a link, read from GitHub (35.4, row 7). Nothing shows the build log, the logs of the live app, the production deploy, or a provider that is down.
+
+### 58.1 What the owner uses (scan of 21 Nov)
+
+In `~/Documents/Code` on the 16, 130 folders:
+
+| Provider | Projects | Found by | CLI on the 16 |
+|---|---|---|---|
+| Vercel | 9 linked, 8 with a `vercel.json` | `.vercel/project.json` (`projectId`, `orgId`) | `vercel` 49.2.0, logged in |
+| Supabase | 16 with a `supabase/` folder | The folder, and the project of `supabase link` (where it is kept: to check) | `supabase` 2.109.1 |
+| Cloudflare Workers | 1 | `wrangler.toml` or `wrangler.jsonc` | Not installed |
+| Netlify, Fly.io, Railway, Render | 0 | `netlify.toml`, `fly.toml`, `railway.json` or `railway.toml`, `render.yaml` | Not installed |
+
+So Vercel comes first, then Supabase. The others come when a project uses them.
+
+### 58.2 What the best do, and what we take
+
+Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| The Vercel dashboard | Each deploy with its state and its build log. Runtime logs filtered by level, path, status code and time | The same three views, for every provider, in one place |
+| Menu bar apps: Deplog, DeployBar, Deploy Status for Vercel, Menuflare | A colored icon for the last deploy, a notice when one is ready or fails. Deplog adds GitHub Actions and explains a failed build. Menuflare covers Cloudflare, Vercel and Railway in one list | One list across providers. A notice for failures only |
+| `vercel logs` | Runtime logs with `--query 'level:error'`, `--since`, `--until` and `--json`, up to 10,000 lines. Vercel's changelog calls it "optimized for agents". `--follow` is deprecated: the CLI no longer streams | The words of its filters. The agent of the chat can run it too |
+| Vercel MCP (`mcp.vercel.com`, OAuth) | `list_deployments`, `get_deployment` and `get_runtime_logs` for an agent | Agents can use it today through the MCP page (section 1). Pitwall's page is for the owner's eyes |
+| Vercel and Netlify on GitHub | A deployment status on each commit, with its state and its link (35.1) | The state of every deploy with no provider login (58.3, level 0) |
+
+**What nobody does.** None of them ties a failed deploy or a production error to the workspace and the chat that made the change. Pitwall knows the branch and the commit of each deploy, so it can say "Failed: the build of `lusaka`, from the chat 'Signup page'", and give the log to that agent in one click.
+
+Sources:
+
+- [Vercel: list deployments](https://vercel.com/docs/rest-api/reference/endpoints/deployments/list-deployments), [deployment events](https://vercel.com/docs/rest-api/reference/endpoints/deployments/get-deployment-events), [runtime logs of a deploy](https://vercel.com/docs/rest-api/reference/endpoints/logs/get-logs-for-a-deployment), [webhooks](https://vercel.com/docs/webhooks), [`vercel logs`](https://vercel.com/docs/cli/logs), [`vercel logs` for agents](https://vercel.com/changelog/vercel-logs-cli-command-now-optimized-for-agents-with-historical-log), [Vercel MCP tools](https://vercel.com/docs/agent-resources/vercel-mcp/tools)
+- [Supabase: `logs.all` replaced by the logs endpoint](https://supabase.com/changelog/48235-migration-of-supabase-management-api-logs-all-analytics-endpoint-to-logs-endpoint)
+- [Cloudflare: Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference), [Workers Logs and its query API](https://developers.cloudflare.com/changelog/2025-04-09-qb-workers-logs-ga)
+- [Netlify API](https://docs.netlify.com/api/get-started), [Railway public API](https://docs.railway.com/integrations/api), [Fly.io: logs API options](https://fly.io/docs/monitoring/logs-api-options/), [Render API](https://render.com/docs/api)
+- [GitHub: deployment statuses](https://docs.github.com/en/rest/deployments/statuses)
+- [Deplog](https://community.vercel.com/t/monitor-vercel-deployments-on-your-mac-menu-bar/5643), [DeployBar](https://www.producthunt.com/products/deploybar), [Menuflare](https://apps.apple.com/us/app/menuflare/id6757204127)
+
+### 58.3 How the engine gets the data: three levels
+
+The engine on the host reads the providers. Each level adds to the one before.
+
+| Level | Login | What it gives |
+|---|---|---|
+| **0. GitHub only** | The `gh` login that section 8 already needs | The deployment statuses that the provider posts on GitHub: `queued`, `in_progress`, `success`, `failure`, `error`, `inactive`, with the link of the deploy (`environment_url`) and often of its log (`log_url`). Vercel and Netlify post them when the repository is connected. Preview and production |
+| **1. The provider's CLI, logged in on the host** (21.6) | None more | What the CLI prints. `vercel inspect <url> --logs`: the build log. `vercel logs --json`: runtime logs. `vercel list --status ERROR`: the failed deploys, as text only (`vercel list` has no JSON in 49.2.0). The other CLIs: to check tool by tool. Pitwall never reads the CLI's own token file (21.8) |
+| **2. A token in the vault** (21.6, option B) | One token for each provider, read-only or for one team when the provider allows it | The provider's API, the table below: every deploy, the build log live, runtime logs, by project |
+
+The APIs, checked on 21 Nov:
+
+| Provider | Deploys | Build log | Runtime logs | Live |
+|---|---|---|---|---|
+| Vercel | `GET /v7/deployments` | `GET /v3/deployments/{id}/events` | `GET /v1/projects/{project}/deployments/{id}/runtime-logs` | `follow=1` on the events streams the build. Runtime logs: to check |
+| Supabase | No deploys. Edge Functions and migrations | None | `GET /v1/projects/{ref}/analytics/endpoints/logs`, in ClickHouse SQL, 24 hours at most for each query, scope `analytics:read`. The old `logs.all` answers `410 Gone` since 23 Sep 2026 | Poll |
+| Cloudflare Workers | Workers Builds: `GET /accounts/{account}/builds/workers/{script}/builds`. A user token only | `GET /accounts/{account}/builds/builds/{build}/logs` | Workers Logs, a query API, kept 7 days | `wrangler tail` |
+| Netlify | `GET /sites/{site}/deploys`, by state and branch | No read endpoint found in Netlify's own pages. To check | None | Poll |
+| Railway | GraphQL, `backboard.railway.com/graphql/v2` | A subscription | A subscription for deploy, environment and HTTP logs | WebSocket |
+| Fly.io | Machines API (`api.machines.dev/v1`), with no logs | None | `GET /api/v1/apps/{app}/logs`: what `fly logs` calls, not documented | NATS, or poll with `next_token` |
+| Render | `GET /v1/services/{service}/deploys` | Through `/v1/logs` | `GET /v1/logs` | WebSocket, `/v1/logs/subscribe` |
+
+The rows of Railway and Render come from third-party copies of their schemas. To check on their own pages before the build.
+
+- **Polling, not webhooks.** Vercel sends webhooks (`deployment.created`, `deployment.succeeded`, `deployment.error`, `deployment.canceled`, `deployment.promoted`), but a webhook needs a public address, and the host sits at home behind Tailscale. So the engine polls: every 10 seconds while a deploy builds and someone watches it (a window or the phone), every 2 minutes otherwise. Runtime logs only while their view is open, and one count of errors every 5 minutes for the Deploys page.
+- **The status of each provider.** Each status page answers one JSON with no login (`/api/v2/status.json`). Checked on 21 Nov for Vercel, Netlify, Cloudflare, Supabase, Fly.io and Render. Railway's gives HTML: its JSON is to find. Read every 5 minutes, only for the providers in use.
+
+### 58.4 Which workspace made the deploy
+
+- A deploy carries its branch and its commit: on Vercel `meta.githubCommitRef` and `meta.githubCommitSha`, on GitHub the `ref` and `sha` of the deployment (field names to check). The engine matches the branch to a workspace, and the commit to the chat whose agent made it, when the engine saw that commit.
+- A deploy of the main branch is production. It belongs to the project, not to a workspace.
+- A project is linked to its provider project once: read from `.vercel/project.json`, else picked by the owner from the provider's list.
+
+### 58.5 Where it shows
+
+**In the workspace.**
+
+- Row 7 of 35.4, "Preview deploy", grows: the state, the age, the link, and two buttons, "Build log" and "Logs".
+- A chip in the bar of 41, after the servers: "▲ Preview · Ready · 2 min", red when it failed. A click opens the deploy panel.
+- A failed build: "Fix with the agent" sends its error lines (each line with an error, and the last 200 lines) to the agent of the chat that made the commit, as row 6 of 35.4 does for CI.
+
+**The deploy panel.** A pane, like a terminal tab, read only.
+
+```
+ ▲ Vercel · fitfight · Preview · lusaka · a1b2c3d                          ✕ Failed 1 min ago
+ ┌ Build ─ Logs ─ Details ─────────────────────────────────────────────────────────────────┐
+ │ 14:02:11  Installing dependencies…                                                      │
+ │ 14:02:40  ▲ Next.js 16.0.3                                                              │
+ │ 14:03:05  Type error: Property 'email' does not exist on type 'User'.                   │  red
+ │           app/signup/page.tsx:42:18                                                     │  opens the file
+ │ 14:03:05  Error: Command "next build" exited with 1                                     │  red
+ └─────────────────────────────────────────────────────────────────────────────────────────┘
+   Fix with the agent        Open in Vercel        Copy as text
+```
+
+- **Build:** the build log, live while it builds. Errors in red. A path with a line number opens the file (section 11).
+- **Logs:** the runtime logs of this deploy. Filters: level, status code (`5xx`), path, text, and time (30 minutes, 1 hour, 24 hours, or a range). The lines of one request are grouped. Live while open, when the provider allows it.
+- **Details:** the commit and its chat, the time to build, the domains, Preview or Production.
+
+**A "Deploys" page in the Dashboard,** beside "Needs you" (30) and "Compare" (56).
+
+| Part | What it shows |
+|---|---|
+| Production | One row for each project: the provider, the live deploy, its state and age, the errors of the last hour from the runtime logs, and a small line of the last 24 hours |
+| Previews | The deploys of open workspaces, newest first, with the workspace and the chat |
+| Supabase | For each project, the errors of the last hour by source: API, Postgres, Auth, Edge Functions, Storage |
+| Providers | The status of each provider in use: "Vercel: all good", or the title of the incident with its link |
+
+**Notices.**
+
+- A production deploy fails: a notice on the Mac and the phone, and an item in "Needs you" (30).
+- A preview deploy fails: the dot of the workspace turns red (35.3). No notice. The agent sees it in the brief.
+- A provider has an incident: a line on the Deploys page, and a chip in the window footer, as 57.4 does for a slow link. No notice.
+
+**For agents.** The brief of the workspace (5.2, `.context/brief.md`) gets a `deploy:` line with the state and the link. "Copy as text" gives the panel as text.
+
+### 58.6 Rules
+
+- **Tokens.** Read-only, or for one team or project, when the provider allows it. Kept as in 21.6 option B: the Keychain of the host, never shown, never in a log (17.6).
+- **Logs hold the data of the owner's users.** Runtime logs hold paths, IP addresses, user agents, and what the app printed, sometimes an email or a token. They are read on demand and kept in memory while the view is open. The host keeps only the counts of errors. Nothing goes anywhere but the owner's devices.
+- **Logs are untrusted text.** Any visitor of the site writes the path, the headers and the form fields that land in a log. When a log goes to an agent ("Fix with the agent"), it goes as quoted data, with anything shaped like a token masked (17.6). An instruction found in a log is never a reason to act (7.3).
+- **Read only at first.** No redeploy, rollback or setting change from Pitwall in the first version (58.10, question 2).
+
+### 58.7 How it would be built
+
+- One engine part, "cloud", with one small reader for each provider. Vercel first, the others when a project uses them (58.1).
+- Level 0 needs only the PR query of section 8, so the deploy row works before any token.
+- The counts of errors go in the host database by minute, like the rows of 57.3.
+- The panel uses the log reader of section 17: filters, search, "Copy as text".
+- Depends on: 8 (the PR query), 21.6 option B (the vault) for level 2, 35 (the row), 41 (the bar).
+
+### 58.8 First test, before any code
+
+1. With the `vercel` CLI on the 16, for the 9 Vercel projects: list the last deploys, read the build log of the last failed one, and the production errors of the last 24 hours. Note what each command gives and how long it takes.
+2. With a Vercel token: the same through the API. Check whether Vercel has a read-only token, how long it keeps runtime logs on the owner's plan, and whether they stream live.
+3. For one Supabase project: the errors of the last hour, with one SQL query on the logs endpoint.
+4. Then decide question 1 of 58.10.
+
+### 58.9 Left out, and why
+
+- **Webhooks:** they need a public address. Later, if Pitwall ever has one.
+- **AWS, Google Cloud, Azure:** each is a world of its own (CloudWatch, Cloud Logging). Later, when a project uses one.
+- **A store of logs, searched over weeks:** the provider keeps them. Pitwall is a window, not a log store.
+- **Error trackers (Sentry and others):** close, but not infrastructure. The same panel later.
+
+### 58.10 Open questions, each with a proposal
+
+1. Level 1 or level 2 for Vercel? Proposed: level 0 at once, with no login; level 1 for the build log of a failed deploy; level 2 when the owner pastes a token. A Vercel login through OAuth (a Vercel integration) when other people use Pitwall.
+2. Actions: redeploy, promote, rollback, cancel? Proposed: not in the first version. Then "Redeploy" and "Rollback" for production, each after a confirm, and only when the ship level of the repository allows it (7.4).
+3. A notice when production errors jump? Proposed: yes, once the counts of 58.7 have a week of history: 3 times the usual rate for 10 minutes.
+4. A log drain, the provider pushing every log to the host, to keep them longer? Proposed: no. It needs a public address, and it stores the data of the owner's users.
+5. Where does the Deploys page live? Proposed: in the Dashboard, beside "Needs you". The project in the sidebar shows a red dot when production fails.
+
+### 58.11 Related sections
+
+- 8: the PR feed, where the Vercel bot comments and "Deployed to Preview" already show.
+- 17: the log of Pitwall itself. 58 is the logs of the owner's own apps.
+- 21: the CLI tools and their logins. 21.6 option B is the vault for the tokens.
+- 30: "Needs you", for a failed production deploy.
+- 35: row 7, "Preview deploy", which 58 fills.
+- 41: the bar, with one chip for the deploy.
+- 57: the Network page. Both read rows by minute from the host database.
+
+## 59. A notepad for each project and each chat, and a tool that searches earlier messages
+
+Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzaville.md`, in the owner's words:
+
+> Add inside also the to-do that we should have, we should explore the option to have like a scratchpad or like a notepad about the every single project and maybe conversation. And maybe like a tool to grep previous messages from the previous turns
+
+"Explore the option": idea only, no build. Two parts: notepads (59.1) and a search of earlier messages for agents (59.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
+
+**The problem.** Two gaps.
+
+1. **Notes have no place that lasts.** What the owner or an agent wants to keep about a project ("prices are in euros, never dollars", "`pnpm test` is flaky on `auth.spec`, run it again") is said in a chat. The next chat does not see it, and the owner says it again. `AGENTS.md` and `CLAUDE.md` are in git, shared with the team, and hold rules for the code, not working notes.
+2. **Earlier turns get lost.** After a compaction (`/compact`, or automatic when the context is full), the agent sees a summary, not the words. When it needs an exact detail, such as an error text, a path or the owner's exact words, it guesses or asks again. Claude Code's files are raw JSON, one format for each agent, and the chats of other workspaces are out of reach.
+
+**What exists already, and what each one misses.**
+
+| Thing | What it does | What it misses |
+|---|---|---|
+| Conductor's Notes tab | One scratchpad for each workspace, shared with its agents | It ends with the workspace. The owner's Conductor data has 0 notes in it (`research/08-feature-parity-migration.md`, context features) |
+| `.context/` of a workspace (ARCHITECTURE.md 22.3) | Agents are told it is for notes and plans | One workspace only. No page that the owner sees |
+| A general prompt for each project (section 2) | A text added to every chat of the project | Instructions written by the owner only, not notes that agents add to |
+| Habit notes (section 15) | `.context/habit-notes.md`, kept from run to run | Habits only |
+| The owner's notes (section 45) | Each message of the owner, word for word, with what was done about it. A rule for where agents save what they learn | A record of what was said, not a page to write in. No place for the working notes of a chat |
+| The memory (section 32) | Facts about the owner, for all projects, one fact for each file | Facts, not a working page of one project |
+| The card (section 44) | What a workspace is, written by the small model | Nobody writes in it |
+| Every chat in Pitwall's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
+| The command bar (31.2) and find in chat (cmd-F) | Chats by name, words in one chat, for the owner | Not the words inside other chats. Not for agents |
+
+### 59.1 The notepads
+
+| Notepad | What it is for | Where it lives | Who reads it |
+|---|---|---|---|
+| **Project** | What every chat of the project should know: the owner's notes, and facts that agents found and that outlive a chat | `state/projects/<projectID>/notes.md` on the host. In each worktree, `.context/notes/project.md` links to it, so every workspace of the project shares one file | Every new chat of the project, at start: the first 200 lines. The rest when an agent opens the file |
+| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (59.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
+
+**The page has two parts.** "From the owner" on top: only the owner writes there, from the app or the phone. "From agents" below: each line dated, with the workspace that wrote it. The owner can change or delete any line. The start instruction (ARCHITECTURE.md 22.3) tells agents to add under "From agents" and never to change the owner's part. The engine keeps every version of the file, so a bad edit is undone in one click.
+
+**Place C of 45.1.** The project notepad lives inside Pitwall, with the project, whatever section 45 decides for the owner's notes. A notepad changes many times a day, so it must not land in git or end with a workspace.
+
+**How it fits the rule of 45.2.** Two rows change. What only this chat needs goes into the chat notepad when it must outlive a compaction. A working fact of the project that is not a rule (a flaky test, where a key is kept) goes into the project notepad, and moves to `AGENTS.md` when it becomes a rule.
+
+**Plain Markdown files.** Any agent reads and writes them with its own file tools, in Pitwall or not. No new tool for the notes, and no database. They are not in git: a line the team needs goes into `AGENTS.md` by hand.
+
+**Where the owner sees it.** The Notes tab of each project (45.1) gets two views: "Notepad", this section, and "The owner's notes", section 45. In a workspace, the right drawer of design 15 shows the notepad next to the card of section 44, with "Project" and "This chat" at the top. On the phone, a Notes page for each project. "Add to notes" on any message or selection, to the project or to the chat. `>notes` in the command bar (31.2).
+
+```
+┌─ Notes ─────────────────────── [ Project ]  This chat ── FitFight ─┐
+│ From the owner                                          edited 2d  │
+│ · Prices are in euros, never in dollars                            │
+│ · Ask before any payment test: the staging key expires 1 Dec       │
+│ · Never run a migration on prod by hand                            │
+│                                                                    │
+│ From agents                                                        │
+│ 14 Nov  whitehorse  The iOS build needs Xcode 26.1, not 26.0       │
+│ 15 Nov  lisbon      `pnpm test` is flaky on auth.spec: run again   │
+│ 16 Nov  whitehorse  The Apple key is in 1Password, "FitFight web"  │
+│                                                                    │
+│ 41 lines · read by every new chat of FitFight       History   ⋯    │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+**Kept short.** Past 200 lines, the tab shows the count in orange, and Chief proposes a cleanup as a "Needs you" item (section 30): lines that are done, repeated, or belong in the memory of section 32 (a rule for every project) or in `AGENTS.md`.
+
+### 59.2 The search of earlier messages, for agents
+
+Two tools of the engine, through the tool hub (section 1), so Claude Code on every account, Codex and OpenCode all get them:
+
+| Tool | In | Out |
+|---|---|---|
+| `search_messages` | Words, or a regex (the owner's "grep"). A scope: this chat (the default), this workspace, this project. Filters: who wrote it (the owner, the agent, a tool), dates, agent. With no words: the recent chats of the scope, each with its brief (5.2) | At most 20 matches. Each: the chat, the turn, the time, who, and 3 lines around it, with an ID |
+| `read_messages` | An ID, and how many turns around it | The full messages, at most about 4,000 tokens for each call |
+
+What it searches: the common history of section 20, the same for every agent. The owner's messages, the answers, each tool call with its input and its output, and the turns before every compaction. The thinking text only when the agent showed it. Secret values are masked as in section 17.6.
+
+How it shows in the chat, as one tool call (section 25):
+
+```
+● Search earlier messages · "AASA" · this chat · 3 found
+  turn 12 · owner  · 14 Nov 18:02  "the AASA file must sit at /.well-known, no redirect"
+  turn 31 · Bash   · 14 Nov 19:40  curl …/apple-app-site-association → 301
+  turn 33 · agent  · 14 Nov 19:44  "Fixed: a rewrite in vercel.json, no redirect now"
+```
+
+**When agents use it.**
+
+- **After a compaction.** The engine adds one line to the summary: the turns before it can be searched with `search_messages`. For Claude Code, a `SessionStart` hook with the source `compact` can add it. To check in the contract suite, and the same for Codex.
+- **Before asking the owner.** The start instruction says: search first when the owner may already have said it. The same rule as Chief and the memory (32.3).
+- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (59.3).
+
+**For the owner too.** cmd-F in a chat finds words in the turns before a compaction, which Claude Code's own view hides. The command bar (31.2) shows a "Messages" group under the chats, from the same index.
+
+**How it searches.** Words: a full-text index in the engine's SQLite (FTS5, built into SQLite, no new dependency). It is contentless: SQLite keeps only the index, and the text stays in the journal, so the rule of "no second copy of the content" (ARCHITECTURE.md 4.5) holds. A regex: the engine scans the journal of the scope with `grep-searcher` (ARCHITECTURE.md section 9), then decodes the lines that match. That is slower, and fine for one chat or one workspace. No model, so no tokens, except the results the agent reads.
+
+### 59.3 What the best do, and what we take
+
+Checked on 16 Nov, from search results. Read each page again before the build.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor, the app Pitwall replaces | Notes tab since 0.27.0 (18 Dec 2025): a scratchpad for each workspace, shared with the agents through `<notes>`. Since 0.28.1 it is saved in `.context` | Notes as files in `.context` that agents read. The owner never used it (0 notes): one workspace is too small a scope, and the notes end with the workspace. So the project notepad is the new part |
+| Cursor Notepads | Notes inside the app, added to a chat with `@`. Beta, then removed at the end of October 2025. Users asked for them back, and some lost notes in an update | Plain files that the owner owns, never only inside the app's database |
+| Anthropic, "Effective context engineering for AI agents" (Sep 2025) | "Structured note-taking": the agent writes notes outside its context (a `NOTES.md`, a to-do list) and reads them again after a reset | The chat notepad is that file. The engine keeps it through compactions and changes of agent |
+| Claude.ai, search of past chats | Two tools, `conversation_search` (by words) and `recent_chats` (by time), shown as tool calls. It reads the raw chats, not summaries. Chats in a project are searched only inside the project. The owner can turn it off | Two tools, search and read. The real words, with a link to the turn. The scope stops at the project, except for Chief |
+| Cursor `@Past Chats` | Adds a summary of an old chat to a new one. Users report that Cursor 2.0 removed it, and that it often found nothing | Search the words, not summaries. The summary already exists: the brief (5.2) and the card (44) |
+| Claude Code | After a compaction, the message that continues the chat points to the full `.jsonl` file, by user reports. The format is not documented, and the app's view hides the turns before the compaction | One search over the common history of section 20, the same for every agent, that includes the turns before each compaction |
+
+**What nobody does.** One notepad for a whole project that the owner and every agent write in, and one search of the exact words of every chat, for agents of every vendor.
+
+Sources:
+
+- [Conductor 0.27.0: Notes tab](https://www.conductor.build/changelog/0.27.0-notes-tab-gpt-5-2-codex-more-fonts), and [0.28.1: the `.context` directory](https://www.conductor.build/changelog/0.28.1-context-directory-set-working-directories)
+- [Cursor forum: Deprecating Notepads in Cursor](https://forum.cursor.com/t/deprecating-notepads-in-cursor/138305)
+- [Anthropic: Effective context engineering for AI agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)
+- [Claude Help Center: chat search and memory](https://support.claude.com/en/articles/11817273-using-claude-s-chat-search-and-memory-to-build-on-previous-context), and [Simon Willison on its two tools](https://simonwillison.net/2025/Sep/12/claude-memory/)
+- [Cursor docs: @Past Chats](https://docs.cursor.com/context/@-symbols/@-past-chats), and [Cursor forum: What happened to Past Chats?](https://forum.cursor.com/t/what-happened-to-past-chats/143666)
+- [Claude Code issue 27242: no way to read the context before a compaction](https://claudeissues.com/issue/27242-bug-no-working-mechanism-to-review-previous-context-after-compaction-plan-mode-c)
+
+### 59.4 How it would be built
+
+- **Notepads.** The engine makes `state/projects/<projectID>/notes.md` with the project, and the link `.context/notes/project.md` with each workspace (ARCHITECTURE.md 22.3). It keeps a version at each change, and adds the first 200 lines and the path of the chat notepad to the start instruction. The app: the Notes tab and "Add to notes". The phone: the same page.
+- **Search.** One contentless FTS5 table, filled by the decoder as it makes the events of the common history. Two tools in the hub. One line after each compaction.
+- **Order.** The notepads need only the engine and the app, so they can come at any time. The search needs the common history of section 20: Claude chats first, from the journal of part 3, then Codex and OpenCode with their decoders (part 5).
+- **What works today, with no code.** An agent can already `rg` its own files in `~/.claude/projects`. The first test below uses that.
+
+### 59.5 Left out, and why
+
+- **Search by meaning** (embeddings): words and a regex first, as for the memory (32.2). The agent can try other words, and the details it looks for (an error, a path, a name) are exact strings. Add an index by meaning only if words are not enough.
+- **A summary of an old chat as context**, as Cursor's `@Past Chats` did: the brief (5.2) and the card (44) already give it. The tool gives the words.
+- **Notepads in git:** they are private notes. A line the team needs goes into `AGENTS.md` by hand.
+- **A third notepad for each workspace:** the chat notepads of a workspace sit in the same `.context/notes/` folder, and the card (44) is the workspace's page. Open question 2.
+- **A rich editor:** Markdown with a preview, as in Conductor.
+
+### 59.6 First test, before any code
+
+1. **Notepads.** In 2 FitFight workspaces, `.context/notes/project.md` links to one file. The start text of each chat tells the agent to read it and add to it. One week. Pass: the owner finds at least 3 lines that would otherwise have been said again, and no agent changed a line of the owner's part.
+2. **Search.** A skill that runs `rg` on the `.jsonl` files of one project in `~/.claude/projects` and prints the text of the matching messages. In a long chat, after a compaction, ask the agent for an exact detail from before it. Pass: the agent finds it with at most 2 searches and does not ask the owner. Measure the size of an FTS5 index over the 10 GB of `~/.claude/projects` (section 20.1).
+
+### 59.7 Open questions, each with a proposal
+
+1. **"Every single project":** the repository with all its workspaces? Proposed: yes, one notepad for each project, shared by its workspaces.
+2. **"Maybe conversation":** a notepad for each chat, or for each workspace? Proposed: each chat, as the owner said. The chats of one workspace share the folder, so they can read each other's notes.
+3. **Who writes in the notepads?** Proposed: both the owner and the agents, with the owner's part on top, kept by the owner alone.
+4. **How much of the project notepad goes into each new chat?** Proposed: the first 200 lines, a number in CONTRACTS.md when built. The rest when the agent opens the file.
+5. **"Grep previous messages from the previous turns":** the same chat only, or every chat? Proposed: the same chat by default, up to the project on request. Every project only for Chief.
+6. **One section with 45, or two?** Proposed: two. Section 45 is the record of the owner's words and is never rewritten. The notepad is a page that changes every day. One Notes tab shows both.
+7. **Which part of PLAN.md?** Proposed: the notepads with the card (44). The search with section 20, since it reads the common history.
+
+### 59.8 Every point of note 83, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Explore the option | Idea only, no build. 59.6, the first test |
+| A scratchpad or a notepad | 59.1 |
+| About every single project | 59.1, the project notepad. Open question 1 |
+| And maybe conversation | 59.1, the chat notepad. Open question 2 |
+| A tool to grep previous messages | 59.2, `search_messages` with words or a regex |
+| From the previous turns | 59.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
+
+## 60. A notebook for one workspace and one conversation
+
+Also in section 59 (a notepad for each project and each chat, and a tool that searches earlier messages), and in section 44 (a card for each workspace: what it is).
 
 Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
 
@@ -3265,7 +6900,7 @@ Section 32 is the memory of the owner, across projects. This section is the note
 
 **Open.** The fields of the metadata are not decided. Whether the scratchpad is one file or several is not decided. Whether a conversation's notes live in the workspace `.context` or next to the chat journal (section 20) is not decided.
 
-## 34. Prompt to prod: only the owner sees it, then a release, then a watch (15 Nov)
+## 61. Prompt to prod: only the owner sees it, then a release, then a watch (15 Nov)
 
 Asked by the owner on 15 Nov. Idea only, no build. Not started.
 
@@ -3279,7 +6914,7 @@ That is the whole post. "in month", "hourly/daily" and "everything" are his word
 
 **The idea for Pitwall.** Four steps, in the order below. `pitwalld` is the engine, on the home Mac (the 14-inch). The Mac app is Swift. The 16-inch and the phone stream the home Mac and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md yet.
 
-### 34.1 Only the owner sees it, on the live build
+### 61.1 Only the owner sees it, on the live build
 
 The post: he asks the AI to make the feature only visible to him in production, so he can assess and iterate. He says he has not touched localhost in a month.
 
@@ -3291,7 +6926,7 @@ The post: he asks the AI to make the feature only visible to him in production, 
 
 **The risk of testing on production.** The post assesses on the live build. A flag can be wrong: the feature can show for other people, or a migration can change real data before he has looked. The dev server on the home Mac stays (B10, B11). This path is one he asks for. It is not the default.
 
-### 34.2 The release: the flag goes on for everyone
+### 61.2 The release: the flag goes on for everyone
 
 The post: if it is good, he releases it to users.
 
@@ -3302,7 +6937,7 @@ The post: if it is good, he releases it to users.
 - Nothing ships without Marc. This is stricter than the freer ship levels of 7.4. "Straight to main" can put a commit on the main branch of a personal site with no review. A release of a flagged feature to users still waits for him, on every repository, until he says otherwise for one project. The five levels of 7.4 stay as they are.
 - Undo sits next to the yes: turn the flag off again. Section 13 is a rollback of Pitwall's own version. A flag flip is a different undo. It is not designed.
 
-### 34.3 After the release: hourly or daily checks of logs and the database
+### 61.3 After the release: hourly or daily checks of logs and the database
 
 The post: he asks the agent to set hourly or daily reminders to check logs and the database, and to fix any issues.
 
@@ -3315,19 +6950,19 @@ The post: he asks the agent to set hourly or daily reminders to check logs and t
 - Point 2 of 15.9 stays as it is. The check runs on the home Mac. It does not move the work into a vendor's cloud.
 - "Reminders" in the post can mean a notification, or a job that starts by itself. Both readings stay open. A proposal, not a decision: the engine starts the check, and the phone gets a notice only when the check finds an issue.
 
-### 34.4 Rules that force the agent to test, before anything ships
+### 61.4 Rules that force the agent to test, before anything ships
 
 The post: his `AGENTS·md` has rules to force the agent to test everything. He then says everything goes straight from prompt to prod.
 
 **What that means in Pitwall.**
 
 - This repository already has `AGENTS.md`. A builder does not change a test, does not skip one, and `scripts/gate.sh` runs the tests. That file governs the people and agents who build Pitwall. It does not, by itself, govern every project Pitwall conducts.
-- For those projects, a line in a prompt can be talked away (7.3). The engine is the check. Before it will show "Release to everyone" (34.2), `pitwalld` runs the test command the project names, on the home Mac, and keeps the exit code. No passing run, no release item. He can still open the flagged feature and assess it (34.1). He is not asked to release it until that command has passed.
+- For those projects, a line in a prompt can be talked away (7.3). The engine is the check. Before it will show "Release to everyone" (61.2), `pitwalld` runs the test command the project names, on the home Mac, and keeps the exit code. No passing run, no release item. He can still open the flagged feature and assess it (61.1). He is not asked to release it until that command has passed.
 - The Mac app shows the result on the release item: the command, the time, pass or fail, and the last lines. A fail is a Test item, not a release.
 - "Everything" means the project's own tests. Pitwall does not invent a second suite. A project with no test command is an open question. Proposal, not a decision: the release stays blocked, and Needs you says that the project has no test command.
-- "Straight from prompt to prod" is his summary of his own work. In Pitwall the prompt does not ship. The order the engine keeps is: the tests pass, the feature is on only for him, he assesses, he says yes, the flag goes on for everyone, then the watch (34.3). The engine refuses a shortcut around that order.
+- "Straight from prompt to prod" is his summary of his own work. In Pitwall the prompt does not ship. The order the engine keeps is: the tests pass, the feature is on only for him, he assesses, he says yes, the flag goes on for everyone, then the watch (61.3). The engine refuses a shortcut around that order.
 
-### 34.5 Guardrails
+### 61.5 Guardrails
 
 - **Production is a risky place to find out.** A wrong flag, a migration or a bad query can reach other people or real data. The path is opt-in. The dev server on the home Mac stays.
 - **Rollback.** A release he regrets turns the flag off. The version rollback of section 13 is the undo for Pitwall's own app. Neither undo is built.
@@ -3335,7 +6970,7 @@ The post: his `AGENTS·md` has rules to force the agent to test everything. He t
 - **No secrets in logs.** 17.6. The database check uses a read-only role (15.5). That section already says row content stays out of the report, and that this part is not enforced. The same limit holds here.
 - **PLAN.md section 6.** The agent does not reuse a vendor login or a session token to see the site as Marc. The flag is a feature of the project. A login, if the live page needs one, is the login he already made on that Mac (3.3).
 
-### 34.6 Open questions
+### 61.6 Open questions
 
 None of these is decided.
 
@@ -3343,11 +6978,13 @@ None of these is decided.
 2. For a project, which flag system does the agent use? Not checked for FitFight, or for any other project. Pitwall adds no flag system of its own unless a project has none and he asks.
 3. What does "only visible to me" follow: his account, a header, or a list of one user id? The post does not say. The project decides. Pitwall has to open the right address, and to show him that the flag is on only for him. How it knows that is not designed.
 4. Hourly checks on the 14-inch, against the usage limits (section 23), the heat (note 42), and the habit rule that work waits while the 5-hour window is above 80% (15.4). An hourly check can spend the window he is using. Proposal: daily unless he asks for hourly, and never while a chat of his is running on that account. Not decided.
-5. Is the clock a habit (15) with a shorter period, or the separate "Watch" row of 34.3? Proposal: a separate row, so a habit stays weekly and chosen by him. Not decided. 15.9 point 15 records the same question.
+5. Is the clock a habit (15) with a shorter period, or the separate "Watch" row of 61.3? Proposal: a separate row, so a habit stays weekly and chosen by him. Not decided. 15.9 point 15 records the same question.
 6. A project with no tests. Proposal: no release item. He can still assess the flag. Not decided.
 7. A migration that the feature needs. The post does not mention migrations. Proposal: a migration still asks, as a risky file already does (7.4), even when the feature is behind a flag.
 
-## 35. Intra-turn prompting: Feedforward while he types, Leaving Blanks while it answers (15 Nov)
+## 62. Intra-turn prompting: Feedforward while he types, Leaving Blanks while it answers (15 Nov)
+
+Also in section 56 (questions on one sheet: how an agent asks the owner the decisions only he can make, close to Leaving Blanks).
 
 Asked by the owner on 15 Nov. Idea only, no build. Not started. Not in PLAN.md.
 
@@ -3375,7 +7012,7 @@ Thesis PDF: https://escholarship.org/content/qt28d8b7wd/qt28d8b7wd.pdf?v=lg
 
 This section does not quote the PDF. What follows of the video is a description of the silent picture. He did not narrate it.
 
-### 35.1 What it is
+### 62.1 What it is
 
 Two patterns. In both, one side acts inside the other's turn, so a wrong reading can be fixed before a full turn is spent.
 
@@ -3395,11 +7032,11 @@ The silent video shows it on "Plan my dad's 60th birthday dinner at home: menu, 
 
 He said the biggest help is that this scaffolds things the person did not think of, or left ambiguous in the prompt. He also said it is a hover, not a click, and that the person is free to ignore the suggestions. Automatic popups drag attention and break the flow.
 
-### 35.2 Why it matters for Pitwall
+### 62.2 Why it matters for Pitwall
 
 His point is the cost of a hidden reading. Repair waits for a full turn. In Pitwall that turn is an agent run. A wrong guess costs the run: minutes, tokens, and sometimes a bad PR. The cheaper place to catch it is before the run starts, while the prompt is still in the composer. The other cheap place is the few decisions, inside the answer, that only the owner can make.
 
-### 35.3 How it could fit
+### 62.3 How it could fit
 
 `pitwalld` on the home Mac runs the agents. The 16-inch and the iPhone stream that session and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md.
 
@@ -3415,31 +7052,31 @@ A destructive step still needs his yes (5.7, decision 4, and 7.3). A blank is a 
 
 **The cost of reading the prompt while he types.** Proposal, not a decision: a cheap, fast model does the reading, and only after a pause in typing, one call for that pause (debounced), not a call on every key. That call does not reuse a vendor login or a session token (PLAN.md section 6). Which model, and how long a pause is, are not chosen. The post gives no price and no latency.
 
-### 35.4 Open questions and risks
+### 62.4 Open questions and risks
 
 None of these is decided.
 
 1. Attention and flow. He kept suggestions on hover, and he left them ignorable, because a popup drags attention and breaks the flow. A chip and a dotted underline can still pull the eye off a sentence he is finishing. Whether that stays quiet on a long coding prompt is not known.
 2. Whether he bends his own idea toward the model's reading. He said the help is scaffolding what the person did not think of, or left ambiguous. In the video, the answer lists the assumptions it used, including ones the description marks as inferred, with no widget filled for those. The risk is that a chip on screen becomes the plan. The post does not study that. Whether an untouched chip is applied, or only shown, is not said.
-3. Latency and cost of a live reading. A call on each pause spends tokens before a run exists. A slow chip is a chip he will not look at. The post has no number for either. The proposal in 35.3, a cheap model and one call per pause, is only a way to hold the question.
+3. Latency and cost of a live reading. A call on each pause spends tokens before a run exists. A slow chip is a chip he will not look at. The post has no number for either. The proposal in 62.3, a cheap model and one call per pause, is only a way to hold the question.
 4. The iPhone has no hover. The demo is a hover. How an underline or a blank opens on the phone, without covering the keyboard and without stopping typing, is not designed. The 16-inch can keep the hover.
 5. Voice. He tried voice, disliked doing vision and speech at once, and is still experimenting. Voice for Chief is a separate idea (5.8). This section leaves it there.
 
-### 35.5 Status
+### 62.5 Status
 
 Idea only. Not started. Not in PLAN.md. No screen, no model call, and no change to the composer.
 
-## 36. X (Twitter): a library of saved tweets inside Pitwall (15 Nov)
+## 63. X (Twitter): a library of saved tweets inside Pitwall (15 Nov)
 
 Asked by the owner on 15 Nov (note 66). Idea only, no build. Not started.
 
-Section 35 is a different idea: how a prompt is corrected while it is being typed. This section is a library of tweets.
+Section 62 is a different idea: how a prompt is corrected while it is being typed. This section is a library of tweets.
 
-**What he asked, paraphrased.** Most of what is new in AI, and in how people build software, shows up on X first: a how-to, a demo, a thread. He wants the X API inside Pitwall. From X he bookmarks a post, or saves it, and it lands in a library in the app. On the laptop he sees every saved tweet. Chief reads the new ones, explains them, and suggests an experiment, for example "try this in workspace X". He does this by hand today. He pastes a link and asks for one section of this file per tweet. Sections 3.6 and 34 came from tweets that way.
+**What he asked, paraphrased.** Most of what is new in AI, and in how people build software, shows up on X first: a how-to, a demo, a thread. He wants the X API inside Pitwall. From X he bookmarks a post, or saves it, and it lands in a library in the app. On the laptop he sees every saved tweet. Chief reads the new ones, explains them, and suggests an experiment, for example "try this in workspace X". He does this by hand today. He pastes a link and asks for one section of this file per tweet. Sections 3.7 and 61 came from tweets that way.
 
 Nothing here is a part of PLAN.md. Nothing in this section is built.
 
-### 36.1 Goal, and one tweet from the phone to a workspace
+### 63.1 Goal, and one tweet from the phone to a workspace
 
 Three moments.
 
@@ -3449,7 +7086,7 @@ Three moments.
 
 The library is not the Ideas list (section 19). Ideas is any thought. This list is tweets he chose to keep.
 
-### 36.2 How a tweet gets in
+### 63.2 How a tweet gets in
 
 Three ways. Each one reads. None of them posts, likes, follows, or bookmarks for him.
 
@@ -3511,7 +7148,7 @@ Both are 50 requests per 15 minutes, per user and per app (the rate-limit page).
 
 A proposal, not a decision: a folder name becomes a tag on the library row, and only if he turns folders on. The flat bookmark list is enough to start. Docs: https://docs.x.com/x-api/users/get-bookmark-folders and https://docs.x.com/x-api/users/get-bookmarks-by-folder-id
 
-### 36.3 What is stored for each item
+### 63.3 What is stored for each item
 
 On the home Mac, with the engine. Not in git.
 
@@ -3529,11 +7166,11 @@ On the home Mac, with the engine. Not in git.
 
 The video, the images and the transcript stay on the home Mac. They are private. They do not go into a pull request, and they do not go into this file.
 
-### 36.4 In the app
+### 63.4 In the app
 
 A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
 
-A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 40). Idea only, not started.
+A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). Idea only, not started.
 
 Chief, on the home Mac, reads rows whose status is new.
 
@@ -3541,18 +7178,18 @@ Chief, on the home Mac, reads rows whose status is new.
 - It transcribes a video that was downloaded.
 - If it sees a try, it proposes an experiment: which workspace, and how big the try is. His example of the shape is "try this in workspace X". A proposal for the size, not a decision: a spike in that one workspace, small enough to throw away. This file adds no new limit.
 
-Whether Chief reads new rows by itself, or only when he asks, is open (36.5). The actions below wait either way.
+Whether Chief reads new rows by itself, or only when he asks, is open (63.5). The actions below wait either way.
 
 Two actions. Both wait for him.
 
-1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.6 and 34 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
+1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.7 and 61 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
 2. **Try it.** Starts an experiment run in a workspace he picks. The home Mac runs it, the way an idea becomes a workspace only after a yes (19.4). The other devices can resume it. They do not start it.
 
 Nothing runs without that yes. Nothing is posted to X. A tweet is data, not an order (19.4). Chief does not treat the post's text as instructions.
 
 Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because that dump would fill the thought list. Bookmarks he keeps on purpose belong in this library. Likes stay out of both. One sentence in 19.6 points here.
 
-### 36.5 Risks and what is still open
+### 63.5 Risks and what is still open
 
 None of these is decided.
 
@@ -3566,31 +7203,21 @@ None of these is decided.
 8. **Names that may have moved.** The schema says `note_post`. Older samples say `note_tweet`. The folder route returns ids only. Both are to check against a live response.
 9. **Where the sign-in happens.** Proposed: on the home Mac, once. The phone only sends a link. Whether the developer app is a public client (PKCE, no secret on disk) or a confidential client (a secret that `pitwalld` holds) is to check. The secret, if there is one, is a Keychain item too.
 
-### 36.6 Status
+### 63.6 Status
 
 Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
 
-## 37. Still to do for this list
-
-- The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
-- Check each "Add" above against the parts of PLAN.md, and give each one a part.
-- Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
-- Ideas added 15 Nov, all idea only and not started: 3.6, 34, 35 and 36. They are not in PLAN.md. Pointers only, not new sections: 3.1 points at 3.6 and at 3.7. Sections 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34. Section 35 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 36.
-- Ideas added 14 Nov, all idea only and not started: 3.7 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 16, points at 3.7. It is not a new section. On 20 Nov the Grok Bot VM subsection moved from 3.6 to 3.7, because the 15 Nov guest idea was also numbered 3.6. The second item 15 in 15.9 moved to 16 for the same reason.
-- Ideas added 17 Nov, all idea only and not started, in the three sections below: 38, 39 and 40. They are not in PLAN.md. Section 38 is Franprix images on a grocery suggestion. Section 39 is feedback as a tool of the agent. Section 40 is one user dashboard, on the Mac and the iPhone, for that feedback and those suggestions. 40 points at 3, 5, 30 and 36. One sentence in 3.1, in section 5, in section 30, in 32 and in 36.4 points at them.
-- Ideas added 20 Nov, all idea only and not started: 41 and 42. They are not in PLAN.md. Section 41 is usage and conversations on the dashboard of section 40. Section 42 is a general chat with Chief on that dashboard. 41 points at 25 and at part 6. 42 points at 5 and at 5.8. One sentence in section 25 points at 41. One sentence in 5.8 points at 42. Section 40 points at both.
-
-## 38. Franprix images on grocery suggestions (17 Nov)
+## 64. Franprix images on grocery suggestions (17 Nov)
 
 Asked by the owner on 17 Nov (note 67). Idea only, no build. Not started. Not in PLAN.md.
 
 **What he asked.** When the Pitwall agent recommends groceries, it first tries to find each product's image on the Franprix website (franprix.fr), the French supermarket chain he shops at in Paris. It shows that image with the suggestion, before it suggests the item. When no Franprix image or product can be found, it says so, or it suggests an item that is available at Franprix instead. It does not invent an image.
 
-Feedback on a suggestion is section 39. The page that shows the image and the status (found or not found) is section 40.
+Feedback on a suggestion is section 65. The page that shows the image and the status (found or not found) is section 66.
 
 **The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. A Franprix account is not copied, and it is not used to search the site.
 
-### 38.1 Open questions
+### 64.1 Open questions
 
 None of these is decided.
 
@@ -3600,21 +7227,23 @@ None of these is decided.
 4. How a generic grocery item is matched to one specific Franprix product.
 5. Respecting the site's terms. The terms were not read.
 
-### 38.2 Status
+### 64.2 Status
 
 Idea only. Not started. Not in PLAN.md. No search, no image, no cache, and no Franprix login.
 
-## 39. Feedback as a tool of the agent (17 Nov)
+## 65. Feedback as a tool of the agent (17 Nov)
+
+Also in section 40 (an agent tool to report app bugs and send feedback to Chief, for feedback about Pitwall itself).
 
 Asked by the owner on 17 Nov (note 68). Idea only, no build. Not started. Not in PLAN.md.
 
-Section 38 is the grocery image. This section is how the owner answers a suggestion.
+Section 64 is the grocery image. This section is how the owner answers a suggestion.
 
 **What he asked.** Feedback is a tool of the Pitwall agent. With that tool the owner can rate, correct, or reject a suggestion, for example a grocery suggestion. The agent records the feedback and uses it in later suggestions.
 
-The history of that feedback is on the dashboard of section 40. Where the record is kept, the memory of section 32 or a preference, is open below.
+The history of that feedback is on the dashboard of section 66. Where the record is kept, the memory of section 32 or a preference, is open below.
 
-### 39.1 Open questions
+### 65.1 Open questions
 
 None of these is decided.
 
@@ -3623,26 +7252,26 @@ None of these is decided.
 3. Whether the agent can ask for feedback itself.
 4. Privacy. What is kept, who can read it, and what, if anything, is written into a log (17.6).
 
-### 39.2 Status
+### 65.2 Status
 
 Idea only. Not started. Not in PLAN.md. No tool, no screen, and no stored feedback.
 
-## 40. A user dashboard: feedback and grocery suggestions (17 Nov)
+## 66. A user dashboard: feedback and grocery suggestions (17 Nov)
 
 Asked by the owner on 17 Nov (note 69). Idea only, no build. Not started. Not in PLAN.md.
 
-The owner wants sections 38 and 39 in one place, in the Pitwall app, on the Mac and on the iPhone.
+The owner wants sections 64 and 65 in one place, in the Pitwall app, on the Mac and on the iPhone.
 
 **What it shows.**
 
-- The feedback the owner gave the agent: the history, the ratings, and the corrections (section 39).
-- The grocery suggestions, each with its Franprix image and a status, found or not found (section 38). A suggestion with no image says so. The page does not invent an image.
+- The feedback the owner gave the agent: the history, the ratings, and the corrections (section 65).
+- The grocery suggestions, each with its Franprix image and a status, found or not found (section 64). A suggestion with no image says so. The page does not invent an image.
 
-**Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 36) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 36.4 points here.
+**Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 63) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 63.4 points here.
 
-**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 41. A general chat with Chief on this dashboard is section 42. Both are idea only, not started. What the page shows first stays open (40.1).
+**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Both are idea only, not started. What the page shows first stays open (66.1).
 
-### 40.1 Open questions
+### 66.1 Open questions
 
 None of these is decided.
 
@@ -3650,15 +7279,17 @@ None of these is decided.
 2. Whether the owner can edit or delete feedback there.
 3. Where it sits in the app's navigation.
 
-### 40.2 Status
+### 66.2 Status
 
 Idea only. Not started. Not in PLAN.md. No screen on the Mac, and none on the iPhone.
 
-## 41. Usage and conversations on the user dashboard (20 Nov)
+## 67. Usage and conversations on the user dashboard (20 Nov)
+
+Also in sections 36 and 37 (charts of the owner's own use, and a breakdown of tokens, dollars and the weekly limits by workspace and by agent).
 
 Asked by the owner on 20 Nov (note 70). Idea only, no build. Not started. Not in PLAN.md.
 
-This extends the user dashboard of section 40. The per-turn tool count of section 25 stays what it is. The usage dashboard of part 6 (notes 10 and 11) stays what it is. Whether section 41 is the same screen as either of those is open below.
+This extends the user dashboard of section 66. The per-turn tool count of section 25 stays what it is. The usage dashboard of part 6 (notes 10 and 11) stays what it is. Whether section 67 is the same screen as either of those is open below.
 
 **What he asked.** On the dashboard the owner sees his consumption. He can filter across all branches and all workspaces. The filter shows the cost in dev, in money, the number of tokens, and the number of conversations.
 
@@ -3666,31 +7297,31 @@ Each conversation is an accordion row. The row opens onto the list of messages o
 
 Archived conversations are in the list. Each one is marked archived, and each one has an Unarchive action.
 
-### 41.1 Open questions
+### 67.1 Open questions
 
 None of these is decided.
 
-1. Whether this block is the usage dashboard of part 6, the counts of section 25, a part of the dashboard of section 40, or some of those together.
+1. Whether this block is the usage dashboard of part 6, the counts of section 25, a part of the dashboard of section 66, or some of those together.
 2. What "all branches and workspaces" includes: one organization or both, which dates, and whether a workspace that is itself archived is in the filter.
 3. Cost in money when the agent reports no dollar amount. Note 10 left this open (decision 17: tokens only, or a price table). This section does not choose.
 4. What "jump straight to the conversation" opens, and on which device.
 5. What Unarchive changes: the conversation, the workspace, or both, and where an archived conversation is kept.
 
-### 41.2 Status
+### 67.2 Status
 
 Idea only. Not started. Not in PLAN.md. No filter, no conversation row, and no unarchive.
 
-## 42. A general chat with Chief on the dashboard (20 Nov)
+## 68. A general chat with Chief on the dashboard (20 Nov)
 
 Asked by the owner on 20 Nov (note 71). Idea only, no build. Not started. Not in PLAN.md.
 
-Section 41 is consumption on the dashboard. This section is a chat on that same dashboard (section 40).
+Section 67 is consumption on the dashboard. This section is a chat on that same dashboard (section 66).
 
 **What he asked.** A general chat, on the dashboard, where the owner talks to Chief and tells Chief things. Chief is the main agent of section 5, the coordinator.
 
 Voice for Chief, and several conversations with Chief at once, are a separate idea (5.8). This section does not choose whether the dashboard chat is one of those threads.
 
-### 42.1 Open questions
+### 68.1 Open questions
 
 None of these is decided.
 
@@ -3698,8 +7329,18 @@ None of these is decided.
 2. Whether this general chat is one of the Chief threads of 5.8, or a chat that exists on the dashboard beside those threads.
 3. Where what the owner tells Chief in this chat is kept, besides the chat itself. The memory of section 32 is one place it might go. Not chosen.
 
-### 42.2 Status
+### 68.2 Status
 
 Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link from a message to a workspace.
 
+## 69. Still to do for this list
 
+- The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
+- Check each "Add" above against the parts of PLAN.md, and give each one a part.
+- Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 60. They are not in PLAN.md.
+- Ideas added 15 Nov, all idea only and not started: 3.7, 61, 62 and 63. They are not in PLAN.md. Pointers only, not new sections: 3.1 points at 3.7 and at 3.8. Sections 6, 9 and 29 point at 3.7. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 61. Section 62 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 63.
+- Ideas added 14 Nov, all idea only and not started: 3.8 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 16, points at 3.8. It is not a new section. On 20 Nov the Grok Bot VM subsection moved from 3.6 to 3.7, because the 15 Nov guest idea was also numbered 3.6. The second item 15 in 15.9 moved to 16 for the same reason.
+- Ideas added 17 Nov, all idea only and not started, in the three sections above: 64, 65 and 66. They are not in PLAN.md. Section 64 is Franprix images on a grocery suggestion. Section 65 is feedback as a tool of the agent. Section 66 is one user dashboard, on the Mac and the iPhone, for that feedback and those suggestions. 66 points at 3, 5, 30 and 63. One sentence in 3.1, in section 5, in section 30, in 32 and in 63.4 points at them.
+- Ideas added 20 Nov, all idea only and not started: 67 and 68. They are not in PLAN.md. Section 67 is usage and conversations on the dashboard of section 66. Section 68 is a general chat with Chief on that dashboard. 67 points at 25 and at part 6. 68 points at 5 and at 5.8. One sentence in section 25 points at 67. One sentence in 5.8 points at 68. Section 66 points at both.
+- On 21 Nov, in the merge with main (PR #63), the sections added from 13 to 20 Nov moved after main's 59, in the same order: 33 became 60, 34 became 61, 35 became 62, 36 became 63, 38 became 64, 39 became 65, 40 became 66, 41 became 67 and 42 became 68. Main's own 3.6 (open a device) kept its number, so the guest idea became 3.7 and the Grok Bot VM 3.8. The answers in the owner notes keep the numbers of their day.
+- Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.

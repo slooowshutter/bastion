@@ -298,6 +298,7 @@ impl World {
             account: account.to_string(),
             model: model.to_string(),
             effort: effort.to_string(),
+            ..Default::default()
         });
         match self.run(create).await {
             Ok(Outcome::Chat(chat)) => chat,
@@ -501,6 +502,7 @@ fn kind(event: &pb::AgentEvent) -> String {
         EventBody::Checkpoint(checkpoint) if checkpoint.restored => "restored".to_string(),
         EventBody::Checkpoint(checkpoint) => format!("checkpoint:{}", notes::kind_name(checkpoint.kind())),
         EventBody::Raw(raw) => format!("raw:{}", raw.native_type),
+        EventBody::NestedRun(_) => "nested_run".to_string(),
     }
 }
 
@@ -720,7 +722,7 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     assert_eq!(argv[10], "--mcp-config");
     let hub: Value = serde_json::from_str(argv[11]).expect("the hub entry is JSON");
     assert_eq!(hub["mcpServers"]["pitwall"]["type"], "stdio");
-    assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall__workspace_info"]);
+    assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall"]);
     assert!(argv[9].starts_with(&format!(
         "You work in a git worktree of the project \"alpha\", on the branch {}, made from origin/main.\n",
         workspace.branch
@@ -764,6 +766,7 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
             account: account.to_string(),
             model: model.to_string(),
             effort: String::new(),
+            ..Default::default()
         })
     };
     assert_eq!(w.refused(create(id, "codex one", "")).await, ErrorCode::NotFound as i32);
@@ -810,6 +813,7 @@ fn answer(chat_id: &str, request_id: &str, decision: pb::ApprovalOption, message
         request_id: request_id.to_string(),
         decision: decision as i32,
         message: message.to_string(),
+        ..Default::default()
     })
 }
 
@@ -887,9 +891,11 @@ async fn e37_an_approval_that_the_owner_allows() {
         .position(|record| record.source == Source::Sent && String::from_utf8_lossy(&record.payload).contains("updatedInput"))
         .expect("the line");
     let note: Value = serde_json::from_slice(&records[line - 1].payload).expect("JSON");
+    // With the key `choice`, empty, as for every kind (CONTRACTS-5.md 9.1
+    // rule 5, section 22; card E61).
     assert_eq!(
         note,
-        json!({ "pitwall": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user" })
+        json!({ "pitwall": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user", "choice": "" })
     );
     assert_eq!(
         kinds(&events)
@@ -2049,6 +2055,7 @@ fn update(chat_id: &str, title: Option<&str>, model: Option<&str>, effort: Optio
         model: model.map(str::to_string),
         effort: effort.map(str::to_string),
         account: None,
+        ..Default::default()
     })
 }
 
@@ -2413,6 +2420,7 @@ fn restore(workspace_id: &str, n: u32, chat_id: &str) -> Body {
         workspace_id: workspace_id.to_string(),
         n,
         chat_id: chat_id.to_string(),
+        ..Default::default()
     })
 }
 
@@ -2602,11 +2610,20 @@ async fn e37_an_error_answer_to_initialize_stops_the_process_and_nothing_hangs()
             "prompt:accepted",
             "state:starting",
             "notice:error",
+            "notice:error",
             "session_exited:stopped",
             "state:exited"
         ]
     );
-    assert_eq!(notices(&events, pb::NoticeLevel::Error), ["not today"]);
+    // The words of the agent, then the notice of the engine with its
+    // action (CONTRACTS-5.md 18.6; card E61, lead decision of round 2).
+    assert_eq!(
+        notices(&events, pb::NoticeLevel::Error),
+        [
+            "not today",
+            "The agent did not start: it refused the start request. The prompt waits in the queue."
+        ]
+    );
     assert_eq!(w.listed(&chat_id).queued, 1, "the prompt stays at the head of the queue");
     assert_eq!(
         w.stored(|s| s.chat_prompt(&chat_id, &prompt_id)).expect("the prompt").state,

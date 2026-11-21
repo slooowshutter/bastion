@@ -3,9 +3,14 @@
 //! and which account comes next at a limit (9.2).
 //!
 //! Every look at the accounts of an organization and at their limit
-//! samples is in this file: `Engine::claude_accounts` and
-//! `Engine::fresh_limits`. Part 5 keys the samples by the agent and the
-//! account: that change is here.
+//! samples is in this file: `Engine::kind_accounts_of` and
+//! `Engine::fresh_limits`.
+//!
+//! Card E64 (part 5) adds the public functions `kind_accounts`,
+//! `kind_samples` and `account_folder`: every lookup of a limit is by the
+//! kind and the account together (CONTRACTS-5.md 12.3, 13.1). Card E61
+//! uses them in the methods of `Engine` below, for the kind of the chat,
+//! and adds the change of account of Codex (13.2: `copy_codex_session`).
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -16,18 +21,24 @@ use pitwall_core::limits::LIMIT_SAMPLE_FRESH;
 use pitwall_store::LimitSampleRow;
 use pitwall_store::usage_query::standard_window;
 
-use super::{AGENT, config_dir};
+use pitwall_agent::decode::AgentKind;
+
+use super::config_dir;
 use crate::engine::{Engine, now_ms};
+
+/// The agent of the samples of the tests below.
+#[cfg(test)]
+use super::AGENT;
 
 /// The config folder of an account of `claude`, as a folder of the disk:
 /// the default folder `<home>/.claude` for the alias `a` (CONTRACTS-3.md 3.2).
-pub(super) fn config_folder(home: &Path, account: &str) -> PathBuf {
+pub(crate) fn config_folder(home: &Path, account: &str) -> PathBuf {
     config_dir(home, account).unwrap_or_else(|| home.join(".claude"))
 }
 
 /// The name that Claude gives the folder of the transcripts of a working
 /// folder: every character that is not an ASCII letter or digit is `-`.
-pub(super) fn encoded_folder(folder: &Path) -> String {
+pub(crate) fn encoded_folder(folder: &Path) -> String {
     folder
         .to_string_lossy()
         .chars()
@@ -213,47 +224,189 @@ pub(super) fn next_account(
         .cloned()
 }
 
+/// Card E64. The names of the accounts of `organization` whose `agent` is
+/// `kind` (`claude`, `codex` or `acp`: the kind of 13.1, never the ID of an
+/// agent entry), in their order. An account of another kind is never in
+/// the list, also with the same name.
+pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &str) -> Vec<String> {
+    organization
+        .accounts
+        .iter()
+        .filter(|account| account.agent == kind)
+        .map(|account| account.name.clone())
+        .collect()
+}
+
+/// Card E64. The fresh samples of one account of one kind (12.3,
+/// CONTRACTS-6.md 9.2): of `samples`, those whose `agent` is `kind` and
+/// whose `account` is `account` (both compared exactly), then
+/// `fresh_windows` of them at `now_ms`. So a full window of Claude `a`
+/// never counts against Codex `a`. The windows of Codex are grouped by
+/// `standard_window`, which knows their names (`codex:<slot>:300` and
+/// `codex:<slot>:10080`, 12.2).
+pub fn kind_samples(samples: Vec<LimitSampleRow>, kind: &str, account: &str, now_ms: u64) -> Vec<LimitSampleRow> {
+    let mine: Vec<LimitSampleRow> = samples
+        .into_iter()
+        .filter(|sample| sample.agent == kind && sample.account == account)
+        .collect();
+    fresh_windows(mine, now_ms)
+}
+
+/// Card E64. The config folder of an account of a kind on the disk (13.1),
+/// to know if the account ever logged in on this host (9.2: an account with
+/// no folder never takes a chat): `<home>/.claude-<account>` for `claude`,
+/// `<home>/.codex-<account>` for `codex`. `None` for the account `a` (its
+/// folder is the default, and it can always take a chat), for the kind
+/// `acp` (one login, 13.1), for an account `provider:<x>`, and for another
+/// kind. An account name with a `/`, or that is `.` or `..`, gives `None`
+/// too: it is a part of a path.
+pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf> {
+    if account == "a" || account.starts_with("provider:") || account.contains('/') || account == "." || account == ".." {
+        return None;
+    }
+    match kind {
+        "claude" => Some(home.join(format!(".claude-{account}"))),
+        "codex" => Some(home.join(format!(".codex-{account}"))),
+        _ => None,
+    }
+}
+
+/// The config folder of an account of `codex` on the disk (13.1): `a` is
+/// the default folder `<home>/.codex` (`CODEX_HOME` not set), `<x>` is
+/// `<home>/.codex-<x>`. `None` for a name that `account_folder` refuses.
+pub(crate) fn codex_folder(home: &Path, account: &str) -> Option<PathBuf> {
+    match account {
+        "a" => Some(home.join(".codex")),
+        _ => account_folder(home, "codex", account),
+    }
+}
+
+/// Step 1 of CONTRACTS-5.md 13.2: 36 characters, hex digits and `-` in the
+/// form 8-4-4-4-12.
+pub(crate) fn is_uuid(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    id.len() == 36
+        && parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12])
+        && parts.iter().all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// The names of the folders of `folder` whose name is digits only, sorted.
+/// A link is not followed: it is no folder of the agent.
+fn digit_folders(folder: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let digits = name
+            .to_str()
+            .is_some_and(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()));
+        if digits && entry.file_type()?.is_dir() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Step 2 of 13.2: the session file of a thread,
+/// `sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl` under the config
+/// folder `home` of an account, as a path relative to `home`. The folders
+/// under `sessions/` are read (three levels, names of digits only), and the
+/// end of each file name is compared with `-<id>.jsonl` as text: the ID is
+/// never put into a pattern or a shell line. `None` when there is none (or
+/// no `sessions` folder). Only a regular file counts. Blocking.
+pub(crate) fn find_codex_session(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+    let end = format!("-{id}.jsonl");
+    let sessions = Path::new("sessions");
+    let years = match digit_folders(&home.join(sessions)) {
+        Ok(years) => years,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    for year in years {
+        for month in digit_folders(&home.join(sessions).join(&year))? {
+            for day in digit_folders(&home.join(sessions).join(&year).join(&month))? {
+                let relative = sessions.join(&year).join(&month).join(&day);
+                for entry in std::fs::read_dir(home.join(&relative))? {
+                    let entry = entry?;
+                    let named = entry.file_name().to_str().is_some_and(|name| name.ends_with(&end));
+                    if named && entry.file_type()?.is_file() {
+                        return Ok(Some(relative.join(entry.file_name())));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Steps 1 to 3 of 13.2 for the session `id` of a Codex chat, from the
+/// config folder `from` to `to`: the file of step 2 is copied to the same
+/// relative path under `to`, as a new file and a rename over the old one.
+/// `Missing` when `from` has no such file; `Same` when both paths resolve
+/// to one file. `to` is never made: with none there, the copy fails. An ID
+/// that is no UUID is `InvalidInput`. Blocking.
+pub(super) fn copy_codex_session(from: &Path, to: &Path, id: &str) -> io::Result<Copied> {
+    if !is_uuid(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the session ID of the agent is no UUID",
+        ));
+    }
+    let Some(relative) = find_codex_session(from, id)? else {
+        return Ok(Copied::Missing);
+    };
+    let (source, target) = (from.join(&relative), to.join(&relative));
+    if same_place(&source, &target) {
+        return Ok(Copied::Same);
+    }
+    if !to.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
+    }
+    let folder = target.parent().ok_or_else(|| io::Error::other("a session file with no folder"))?;
+    std::fs::create_dir_all(folder)?;
+    let name = target.file_name().ok_or_else(|| io::Error::other("a session file with no name"))?;
+    let new_file = folder.join(format!(".pitwall-copy-{}", name.to_string_lossy()));
+    remove(&new_file)?;
+    std::fs::copy(&source, &new_file)?;
+    std::fs::rename(&new_file, &target)?;
+    Ok(Copied::Done)
+}
+
 impl Engine {
-    /// The names of the accounts of the organization of a workspace for
-    /// `claude`, in their order, and whether a chat changes its account by
-    /// itself at a limit (`Organization.account_change`: `automatic`, also
-    /// when empty).
-    pub(super) fn claude_accounts(&self, workspace_id: &str) -> Result<(Vec<String>, bool), EngineError> {
+    /// The names of the accounts of the organization of a workspace whose
+    /// `agent` is `kind` (13.1), in their order, and whether a chat changes
+    /// its account by itself at a limit (`Organization.account_change`:
+    /// `automatic`, also when empty).
+    pub(super) fn kind_accounts_of(&self, workspace_id: &str, kind: AgentKind) -> Result<(Vec<String>, bool), EngineError> {
         let workspace = self.workspace(workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         let Some(organization) = self.store(|s| s.organization(&project.organization_id))? else {
             return Ok((Vec::new(), true));
         };
         let automatic = organization.account_change != "manual";
-        let names = organization
-            .accounts
-            .into_iter()
-            .filter(|account| account.agent == AGENT)
-            .map(|account| account.name)
-            .collect();
-        Ok((names, automatic))
+        Ok((kind_accounts(&organization, kind.name()), automatic))
     }
 
-    /// An account can take a chat at a limit (9.2): its fresh samples
-    /// `qualify`, and it has a config folder. An account other than `a`
-    /// with no config folder never logged in on this host: the engine
-    /// never makes that folder to move a chat there.
-    pub(super) fn can_take(&self, account: &str) -> bool {
-        (account == "a" || config_folder(&self.inner.options.home, account).is_dir()) && qualifies(&self.fresh_limits(account))
+    /// An account of `kind` can take a chat at a limit (9.2): its fresh
+    /// samples of that kind `qualify`, and it has a config folder. An
+    /// account other than `a` with no config folder never logged in on
+    /// this host: the engine never makes that folder to move a chat there.
+    pub(super) fn can_take(&self, kind: AgentKind, account: &str) -> bool {
+        let folder = match kind {
+            AgentKind::Claude => Some(config_folder(&self.inner.options.home, account)),
+            _ => account_folder(&self.inner.options.home, kind.name(), account),
+        };
+        (account == "a" || folder.is_some_and(|folder| folder.is_dir())) && qualifies(&self.fresh_limits(kind, account))
     }
 
-    /// The fresh limit samples of one account of `claude`: `fresh_windows`
-    /// of what the store holds. A store that does not answer gives none,
-    /// with a line in the log: the account then counts as one with no sample.
-    pub(super) fn fresh_limits(&self, account: &str) -> Vec<LimitSampleRow> {
+    /// The fresh limit samples of one account of one kind (12.3): of what
+    /// the store holds, those of that kind and account (`kind_samples`). A
+    /// store that does not answer gives none, with a line in the log: the
+    /// account then counts as one with no sample.
+    pub(super) fn fresh_limits(&self, kind: AgentKind, account: &str) -> Vec<LimitSampleRow> {
         match self.store(|s| s.latest_limits()) {
-            Ok(samples) => fresh_windows(
-                samples
-                    .into_iter()
-                    .filter(|sample| sample.agent == AGENT && sample.account == account)
-                    .collect(),
-                now_ms(),
-            ),
+            Ok(samples) => kind_samples(samples, kind.name(), account, now_ms()),
             Err(error) => {
                 tracing::error!(%error, account, "the limit samples of an account could not be read");
                 Vec::new()
@@ -513,5 +666,173 @@ mod tests {
             !to.join("projects/-w/s-1/key.txt").exists(),
             "the folder that the link names was copied as the files of the session"
         );
+    }
+
+    const THREAD: &str = "01a1d054-29c4-76b3-ae9f-7d7e6775e80c";
+
+    #[test]
+    fn e61_a_session_of_codex_is_a_uuid() {
+        assert!(is_uuid(THREAD));
+        assert!(is_uuid("11111111-2222-4333-8444-555555555555"));
+        for bad in [
+            "",
+            "01a1d054-29c4-76b3-ae9f-7d7e6775e80",
+            "01a1d054-29c4-76b3-ae9f-7d7e6775e80cc",
+            "01a1d05429c4-76b3-ae9f-7d7e-6775e80c",
+            "01a1d054-29c4-76b3-ae9f-7d7e6775e80g",
+            "../../../etc/passwd-aaaa-bbbb-cccc-dd",
+            "01a1d054-29c4-76b3-ae9f-7d7e6775e8*c",
+        ] {
+            assert!(!is_uuid(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn e61_the_session_file_of_a_thread_is_found_by_the_end_of_its_name() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let home = temp.path().join(".codex");
+        // No `sessions` folder: none.
+        assert_eq!(find_codex_session(&home, THREAD).expect("read"), None);
+        let name = format!("rollout-2026-11-12T09-00-00-{THREAD}.jsonl");
+        // The ID in the middle of a name, a folder that is no digits, a
+        // fourth level, and a link: none of them is the file.
+        write(&home.join(format!("sessions/2026/11/12/rollout-x-{THREAD}-old.jsonl")), "middle");
+        write(&home.join(format!("sessions/2026/old/12/{name}")), "not digits");
+        write(&home.join(format!("sessions/2026/11/12/13/{name}")), "too deep");
+        std::os::unix::fs::symlink(
+            temp.path().join("elsewhere"),
+            home.join(format!("sessions/2026/11/12/link-{THREAD}.jsonl")),
+        )
+        .expect("a link");
+        assert_eq!(find_codex_session(&home, THREAD).expect("read"), None, "no match");
+        write(&home.join(format!("sessions/2026/11/13/{name}")), "the thread");
+        assert_eq!(
+            find_codex_session(&home, THREAD).expect("read"),
+            Some(PathBuf::from(format!("sessions/2026/11/13/{name}")))
+        );
+        assert_eq!(
+            find_codex_session(&home, "11111111-2222-4333-8444-555555555555").expect("read"),
+            None
+        );
+    }
+
+    #[test]
+    fn e61_the_session_file_is_copied_to_the_same_path_of_the_new_account() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (from, to) = (temp.path().join(".codex"), temp.path().join(".codex-b"));
+        let relative = format!("sessions/2026/11/12/rollout-t-{THREAD}.jsonl");
+        write(&from.join(&relative), "turn 1\nturn 2\n");
+        // The config folder of the new account is never made.
+        let refused = copy_codex_session(&from, &to, THREAD).expect_err("no folder of b");
+        assert_eq!(refused.kind(), io::ErrorKind::NotFound);
+        std::fs::create_dir(&to).expect("b logged in");
+        write(&to.join(&relative), "turn 1\n");
+        assert_eq!(copy_codex_session(&from, &to, THREAD).expect("copy"), Copied::Done);
+        assert_eq!(std::fs::read_to_string(to.join(&relative)).expect("read"), "turn 1\nturn 2\n");
+        let names: Vec<String> = std::fs::read_dir(to.join("sessions/2026/11/12"))
+            .expect("read")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [format!("rollout-t-{THREAD}.jsonl")], "no temporary name stays");
+        assert_eq!(
+            copy_codex_session(&from, &to, "11111111-2222-4333-8444-555555555555").expect("copy"),
+            Copied::Missing
+        );
+        let refused = copy_codex_session(&from, &to, "not-a-uuid").expect_err("no UUID");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(copy_codex_session(&from, &from, THREAD).expect("copy"), Copied::Same);
+        assert_eq!(codex_folder(Path::new("/h"), "a"), Some(PathBuf::from("/h/.codex")));
+        assert_eq!(codex_folder(Path::new("/h"), "b"), Some(PathBuf::from("/h/.codex-b")));
+        assert_eq!(codex_folder(Path::new("/h"), "../x"), None);
+    }
+
+    /// E61 round 2, item 14 (13.2: a new file and a rename): a session
+    /// file of the new account that is a link to another file, symbolic or
+    /// hard, is replaced by the copy; the file that it named stays as it
+    /// was. A copy in place would write through the link.
+    #[test]
+    fn e61_the_copy_never_writes_through_a_link_of_the_new_account() {
+        for hard in [false, true] {
+            let temp = tempfile::tempdir().expect("temp dir");
+            let (from, to) = (temp.path().join(".codex"), temp.path().join(".codex-b"));
+            let relative = format!("sessions/2026/11/12/rollout-t-{THREAD}.jsonl");
+            write(&from.join(&relative), "turn 1\nturn 2\n");
+            let sentinel = temp.path().join("sentinel.txt");
+            write(&sentinel, "keep me\n");
+            std::fs::create_dir_all(to.join("sessions/2026/11/12")).expect("folders");
+            match hard {
+                false => std::os::unix::fs::symlink(&sentinel, to.join(&relative)).expect("a link"),
+                true => std::fs::hard_link(&sentinel, to.join(&relative)).expect("a hard link"),
+            }
+            assert_eq!(copy_codex_session(&from, &to, THREAD).expect("copy"), Copied::Done);
+            assert_eq!(
+                std::fs::read_to_string(&sentinel).expect("read"),
+                "keep me\n",
+                "written through the link (hard: {hard})"
+            );
+            let meta = std::fs::symlink_metadata(to.join(&relative)).expect("the copy");
+            assert!(meta.is_file(), "the link is replaced by a file");
+            assert_eq!(std::fs::read_to_string(to.join(&relative)).expect("read"), "turn 1\nturn 2\n");
+        }
+    }
+
+    /// E61 round 2, item 14 (13.2: the walk follows no link): a link to a
+    /// real folder of digits, at each of the three levels, and a link to a
+    /// real file with the name of the session, are not the session file.
+    #[test]
+    fn e61_the_walk_of_the_sessions_follows_no_link() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let home = temp.path().join(".codex");
+        let name = format!("rollout-2026-11-12T09-00-00-{THREAD}.jsonl");
+        // Real folders and a real file outside `sessions`.
+        let elsewhere = temp.path().join("elsewhere");
+        write(&elsewhere.join(format!("2026/11/12/{name}")), "a year by a link");
+        write(&elsewhere.join("file.jsonl"), "a file by a link");
+        std::fs::create_dir_all(home.join("sessions/2025/01/02")).expect("folders");
+        std::os::unix::fs::symlink(elsewhere.join("2026"), home.join("sessions/2026")).expect("a year");
+        std::os::unix::fs::symlink(elsewhere.join("2026/11"), home.join("sessions/2025/11")).expect("a month");
+        std::os::unix::fs::symlink(elsewhere.join("2026/11/12"), home.join("sessions/2025/01/12")).expect("a day");
+        std::os::unix::fs::symlink(elsewhere.join("file.jsonl"), home.join(format!("sessions/2025/01/02/{name}"))).expect("a file");
+        assert_eq!(find_codex_session(&home, THREAD).expect("read"), None, "a link was followed");
+        assert!(matches!(
+            copy_codex_session(&home, &temp.path().join(".codex-b"), THREAD),
+            Ok(Copied::Missing)
+        ));
+    }
+
+    #[test]
+    fn e64_kind_samples_keeps_two_samples_of_one_window_at_the_same_moment() {
+        let mut one = sample("codex:primary:300", NOW - 1_000, Some(20.0), "allowed", None);
+        one.agent = "codex".to_string();
+        let mut two = sample("codex:primary:300", NOW - 1_000, Some(30.0), "allowed", None);
+        two.agent = "codex".to_string();
+        let kept = kind_samples(vec![one, two], "codex", "b", NOW);
+        assert_eq!(kept.len(), 2, "both of the same window and moment stay, as fresh_windows does");
+    }
+
+    #[test]
+    fn e64_account_folder_of_codex_and_an_account_with_a_space() {
+        assert_eq!(
+            account_folder(Path::new("/home/ana"), "codex", "my work"),
+            Some(PathBuf::from("/home/ana/.codex-my work"))
+        );
+    }
+
+    #[test]
+    fn e64_kind_accounts_keeps_a_repeated_name_in_its_order() {
+        let account = |agent: &str, name: &str, id: &str| pitwall_protocol::pb::AgentAccount {
+            account_id: id.to_string(),
+            agent: agent.to_string(),
+            name: name.to_string(),
+        };
+        let organization = pitwall_protocol::pb::Organization {
+            accounts: vec![
+                account("codex", "a", "one"),
+                account("codex", "a", "two"),
+                account("codex", "b", "three"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(kind_accounts(&organization, "codex"), ["a", "a", "b"]);
     }
 }

@@ -143,6 +143,7 @@ fn e40_tools_list_holds_workspace_info() {
                 "name": "workspace_info",
                 "description": "Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.",
                 "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"readOnlyHint": true},
             }],
         },
     });
@@ -152,6 +153,21 @@ fn e40_tools_list_holds_workspace_info() {
         reply(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"x"}}"#),
         expected
     );
+}
+
+#[test]
+fn e40_only_workspace_info_is_marked_read_only() {
+    let value = reply(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    let tools = value["result"]["tools"].as_array().expect("tools is an array");
+    assert!(tools.iter().any(|tool| tool["name"] == "workspace_info"));
+    for tool in tools {
+        if tool["name"] == "workspace_info" {
+            // A JSON boolean, with the MCP spelling.
+            assert_eq!(tool["annotations"], json!({"readOnlyHint": true}), "{tool}");
+        } else {
+            assert!(tool.get("annotations").is_none(), "{tool}");
+        }
+    }
 }
 
 #[test]
@@ -286,5 +302,5 @@ fn e40_mcp_config_is_json_with_the_args_in_order() {
 
 #[test]
 fn e40_allowed_tools_names_the_tool_as_the_agent_does() {
-    assert_eq!(allowed_tools(), "mcp__pitwall__workspace_info");
+    assert_eq!(allowed_tools(), "mcp__pitwall");
 }

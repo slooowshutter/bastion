@@ -109,7 +109,7 @@ enum Ending {
 enum ToWriter {
     Bytes(Vec<u8>),
     /// Change the size by one row and back.
-    Redraw(u16, u16),
+    Redraw,
 }
 
 struct Inner {
@@ -148,21 +148,28 @@ impl TerminalSession {
         options: SessionOptions,
     ) -> Result<TerminalSession, EngineError> {
         let log_error = |error: LogError| EngineError::internal("the terminal log", error);
-        let opened = ByteLog::open(log_dir, options.log).map_err(log_error)?;
-        let mut log = opened.log;
-        let mut screen = Screen::new(spec.cols, spec.rows);
-        if !opened.created {
-            if opened.clean {
-                // A start after a crash made a new epoch already.
-                log.begin_epoch().map_err(log_error)?;
+        let dir = log_dir.to_path_buf();
+        let line = format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell"));
+        let (cols, rows, limits) = (spec.cols, spec.rows, options.log);
+        let (log, screen) = on_disk(move || {
+            let opened = ByteLog::open(&dir, limits)?;
+            let mut log = opened.log;
+            let mut screen = Screen::new(cols, rows);
+            if !opened.created {
+                if opened.clean {
+                    // A start after a crash made a new epoch already.
+                    log.begin_epoch()?;
+                }
+                replay(&log.reader(), &mut screen);
+                let mut bytes = screen.restart_reset();
+                screen.process(line.as_bytes());
+                bytes.extend_from_slice(line.as_bytes());
+                log.append(&bytes, unix_seconds())?;
             }
-            replay(&log.reader(), &mut screen);
-            let mut bytes = screen.restart_reset();
-            let line = format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell"));
-            screen.process(line.as_bytes());
-            bytes.extend_from_slice(line.as_bytes());
-            log.append(&bytes, unix_seconds()).map_err(log_error)?;
-        }
+            Ok((log, screen))
+        })
+        .await
+        .map_err(log_error)?;
 
         let pty = Pty::spawn(&spec)
             .map_err(|e| EngineError::new(ErrorCode::SpawnFailed, format!("{} did not start: {e}", spec.argv.join(" "))))?;
@@ -195,18 +202,25 @@ impl TerminalSession {
     ) -> Result<TerminalSession, EngineError> {
         let log_error = |error: LogError| EngineError::internal("the terminal log", error);
         let pty = Pty::adopt(master, process).map_err(|error| EngineError::internal("the adopted terminal", error))?;
-        let opened = ByteLog::open(log_dir, options.log).map_err(log_error)?;
-        let mut log = opened.log;
-        let mut screen = Screen::new(cols, rows);
-        let crashed = !opened.created && !opened.clean;
-        if !opened.created {
-            replay(&log.reader(), &mut screen);
-        }
-        if crashed {
-            let line = "\r\n\x1b[2m[engine restarted: output may be missing here]\x1b[0m\r\n";
-            screen.process(line.as_bytes());
-            log.append(line.as_bytes(), unix_seconds()).map_err(log_error)?;
-        }
+        let dir = log_dir.to_path_buf();
+        let limits = options.log;
+        let (log, screen, crashed) = on_disk(move || {
+            let opened = ByteLog::open(&dir, limits)?;
+            let mut log = opened.log;
+            let mut screen = Screen::new(cols, rows);
+            let crashed = !opened.created && !opened.clean;
+            if !opened.created {
+                replay(&log.reader(), &mut screen);
+            }
+            if crashed {
+                let line = "\r\n\x1b[2m[engine restarted: output may be missing here]\x1b[0m\r\n";
+                screen.process(line.as_bytes());
+                log.append(line.as_bytes(), unix_seconds())?;
+            }
+            Ok((log, screen, crashed))
+        })
+        .await
+        .map_err(log_error)?;
         let session = TerminalSession::launch(pty, log, screen, cols, rows, options)?;
         if crashed {
             session.redraw().await;
@@ -246,7 +260,9 @@ impl TerminalSession {
         let (exit_tx, exit_rx) = oneshot::channel();
         let log_reader = log.reader();
 
-        tokio::spawn(write_loop(writer, writer_rx, waiting.clone()));
+        tokio::spawn(write_loop(writer, writer_rx, waiting.clone(), status_rx.clone(), || {
+            tokio::time::sleep(limits::REDRAW_PAUSE)
+        }));
         let step_wait = options.step_wait;
         tokio::spawn(async move {
             let status = tokio::select! {
@@ -454,7 +470,7 @@ impl Core {
                 _ = std::future::ready(()), if !self.backlog.is_empty() => {
                     let rest = self.backlog.split_off(self.backlog.len().min(limits::OUTPUT_SLICE_BYTES));
                     let piece = std::mem::replace(&mut self.backlog, rest);
-                    self.output(&piece);
+                    self.output(&piece).await;
                 }
                 read = reader.read(&mut buf), if reading && self.backlog.is_empty() => match read {
                     Ok(0) => reading = false,
@@ -466,7 +482,7 @@ impl Core {
                 },
                 status = &mut exit, if !exited => {
                     exited = true;
-                    self.flush_all();
+                    self.flush_all().await;
                     let status = status.unwrap_or(ExitStatus::Unknown);
                     self.status.send_modify(|s| {
                         s.state = State::Exited;
@@ -479,8 +495,8 @@ impl Core {
                         // Nothing more is read from here on. What the PTY
                         // still holds waits there for the next engine.
                         let rest = std::mem::take(&mut self.backlog);
-                        self.output(&rest);
-                        self.flush_all();
+                        self.output(&rest).await;
+                        self.flush_all().await;
                         if let Some(log) = self.log.take() {
                             match tokio::task::spawn_blocking(move || log.close_clean()).await {
                                 Ok(Ok(())) => {}
@@ -494,7 +510,7 @@ impl Core {
                         let _ = reply.send(());
                         return;
                     }
-                    Some(command) => self.command(command),
+                    Some(command) => self.command(command).await,
                     // Every handle is gone: stop the process and end.
                     None => {
                         self.stop.take();
@@ -524,7 +540,7 @@ impl Core {
                         }
                     }
                     if !self.pending.is_empty() && now >= self.last_flush + self.options.output_window {
-                        self.flush();
+                        self.flush().await;
                     }
                 }
             }
@@ -533,7 +549,7 @@ impl Core {
 
     /// Output of the PTY: answers go back at once, bytes for the log wait
     /// for the window, and the first bytes after an idle time go out at once.
-    fn output(&mut self, raw: &[u8]) {
+    async fn output(&mut self, raw: &[u8]) {
         let processed = self.screen.process(raw);
         if !processed.replies.is_empty() {
             // A program that asks and never reads gets no more answers.
@@ -544,7 +560,7 @@ impl Core {
         self.last_output = Instant::now();
         self.pending.extend_from_slice(&processed.log);
         if self.last_flush.elapsed() >= self.options.output_window {
-            self.flush();
+            self.flush().await;
         }
         if self.screen.title() != self.status.borrow().title {
             let title = self.screen.title().to_string();
@@ -560,40 +576,41 @@ impl Core {
         }
     }
 
-    /// Appends the waiting bytes to the log, then tells the senders.
-    // ponytail: the append is a short write to the page cache, done on the
-    // async thread. Move it to a blocking thread if a slow disk shows up in
-    // the latency of other terminals.
-    fn flush(&mut self) {
+    /// Appends the waiting bytes to the log, then tells the senders. The
+    /// append runs on a blocking thread, so a slow disk holds up only this
+    /// terminal. The core waits for it: one append at a time keeps the
+    /// order, and the end moves only after the bytes are in the log.
+    async fn flush(&mut self) {
         self.last_flush = Instant::now();
         if self.pending.is_empty() {
             return;
         }
-        let Some(log) = self.log.as_mut() else {
+        let Some(mut log) = self.log.take() else {
             self.pending.clear();
             return;
         };
-        match log.append(&self.pending, unix_seconds()) {
-            Ok(_) => {
+        let bytes = std::mem::take(&mut self.pending);
+        let now = unix_seconds();
+        match on_disk(move || log.append(&bytes, now).map(|_| log)).await {
+            Ok(log) => {
                 self.end.send_replace(log.end());
+                self.log = Some(log);
             }
             Err(error) => {
                 // A half-written append would shift every later offset. So the log ends here.
                 tracing::error!(%error, "the terminal log cannot be written. Output of this terminal is lost from here");
-                self.log = None;
             }
         }
-        self.pending.clear();
     }
 
     /// Everything to the log, held bytes included.
-    fn flush_all(&mut self) {
+    async fn flush_all(&mut self) {
         let held = self.screen.release_held();
         self.pending.extend_from_slice(&held);
-        self.flush();
+        self.flush().await;
     }
 
-    fn command(&mut self, command: Command) {
+    async fn command(&mut self, command: Command) {
         let exited = self.status.borrow().state == State::Exited;
         let ended = || EngineError::new(ErrorCode::TerminalExited, "the process of this terminal ended");
         match command {
@@ -641,7 +658,7 @@ impl Core {
             Command::Snapshot { reply } => {
                 // The log must hold everything that the screen saw, except
                 // the head of an unfinished sequence that is still held.
-                self.flush();
+                self.flush().await;
                 let snapshot = self.screen.snapshot();
                 let status = self.status.borrow();
                 let _ = reply.send(Ok(SnapshotAt {
@@ -654,8 +671,7 @@ impl Core {
             }
             Command::Redraw => {
                 if !exited {
-                    let (cols, rows) = self.screen.size();
-                    let _ = self.writer.send(ToWriter::Redraw(cols, rows));
+                    let _ = self.writer.send(ToWriter::Redraw);
                 }
             }
             // `run` handles it before it comes here.
@@ -681,8 +697,8 @@ impl Core {
     async fn close(&mut self) {
         // Output that was read and did not have its turn yet.
         let rest = std::mem::take(&mut self.backlog);
-        self.output(&rest);
-        self.flush_all();
+        self.output(&rest).await;
+        self.flush_all().await;
         if let Some(log) = self.log.take() {
             match tokio::task::spawn_blocking(move || log.close_clean()).await {
                 Ok(Ok(())) => {}
@@ -735,7 +751,20 @@ fn replay(reader: &LogReader, screen: &mut Screen) {
 /// The writer task: input, answers to queries, and size changes, in order.
 /// `waiting` counts the bytes in the queue: the session refuses input and
 /// drops answers when too much waits for a program that does not read.
-async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<ToWriter>, waiting: Arc<AtomicUsize>) {
+/// `status` gives the size of now: a redraw goes back to it, not to the size
+/// of the time when it was asked, so a resize from a viewer in the pause of
+/// the redraw stays (found with the second viewer, CONTRACTS-7.md 11.5).
+/// `pause` is the wait of a redraw: `REDRAW_PAUSE`, or a gate in a test.
+async fn write_loop<P, F>(
+    mut writer: PtyWriter,
+    mut queue: mpsc::UnboundedReceiver<ToWriter>,
+    waiting: Arc<AtomicUsize>,
+    status: watch::Receiver<Status>,
+    pause: P,
+) where
+    P: Fn() -> F,
+    F: std::future::Future<Output = ()>,
+{
     while let Some(message) = queue.recv().await {
         let result = match message {
             ToWriter::Bytes(bytes) => {
@@ -743,11 +772,24 @@ async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<To
                 waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
                 result
             }
-            ToWriter::Redraw(cols, rows) => {
+            ToWriter::Redraw => {
+                let size = || {
+                    let now = status.borrow();
+                    (now.cols, now.rows)
+                };
+                let (cols, rows) = size();
                 let other = if rows > limits::MIN_TERMINAL_SIZE { rows - 1 } else { rows + 1 };
                 let first = writer.resize(cols, other);
-                tokio::time::sleep(limits::REDRAW_PAUSE).await;
-                first.and(writer.resize(cols, rows))
+                pause().await;
+                let (mut cols, mut rows) = size();
+                let mut result = first.and(writer.resize(cols, rows));
+                // `Core` sets the status, then resizes: a resize between the
+                // read and the call above shows here, and goes last.
+                while size() != (cols, rows) {
+                    (cols, rows) = size();
+                    result = result.and(writer.resize(cols, rows));
+                }
+                result
             }
         };
         if let Err(error) = result {
@@ -755,6 +797,15 @@ async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<To
             tracing::debug!(%error, "writing to a terminal failed");
         }
     }
+}
+
+/// Runs work on the files of a log on a blocking thread: a slow disk, or
+/// the replay of a long history, must not hold up the async workers that
+/// serve the other terminals and connections.
+async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, LogError> + Send + 'static) -> Result<T, LogError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(LogError::Io(std::io::Error::other(error))))
 }
 
 async fn sleep_until(at: Option<Instant>) {
@@ -766,4 +817,137 @@ async fn sleep_until(at: Option<Instant>) {
 
 fn unix_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::OwnedFd;
+
+    use tokio::sync::Notify;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+    use crate::pty::PtyControl;
+
+    /// A writer task on a real PTY, whose redraw pause ends only when the
+    /// test says so. The test plays `Core`: it sets the status, then resizes.
+    struct Rig {
+        master: OwnedFd,
+        handle: PtyHandle,
+        control: PtyControl,
+        status: watch::Sender<Status>,
+        queue: mpsc::UnboundedSender<ToWriter>,
+        paused: mpsc::UnboundedReceiver<()>,
+        go: Arc<Notify>,
+        task: JoinHandle<()>,
+    }
+
+    impl Rig {
+        fn start() -> Rig {
+            let spec = SpawnSpec {
+                argv: vec!["/bin/sleep".into(), "30".into()],
+                cwd: std::env::temp_dir(),
+                env: Vec::new(),
+                cols: 80,
+                rows: 24,
+            };
+            let pty = Pty::spawn(&spec).expect("a PTY");
+            let master = pty.master().expect("the master");
+            let (_reader, writer, control) = pty.split();
+            let handle = control.handle().expect("a handle");
+            let (status, status_rx) = watch::channel(Status {
+                state: State::Running,
+                epoch: 1,
+                cols: 80,
+                rows: 24,
+                title: String::new(),
+                exit: None,
+            });
+            let (queue, queue_rx) = mpsc::unbounded_channel();
+            let (paused_tx, paused) = mpsc::unbounded_channel();
+            let go = Arc::new(Notify::new());
+            let gate = go.clone();
+            let pause = move || {
+                let (paused_tx, gate) = (paused_tx.clone(), gate.clone());
+                async move {
+                    let _ = paused_tx.send(());
+                    gate.notified().await;
+                }
+            };
+            let task = tokio::spawn(write_loop(writer, queue_rx, Arc::new(AtomicUsize::new(0)), status_rx, pause));
+            Rig {
+                master,
+                handle,
+                control,
+                status,
+                queue,
+                paused,
+                go,
+                task,
+            }
+        }
+
+        fn size(&self) -> (u16, u16) {
+            let size = rustix::termios::tcgetwinsize(&self.master).expect("the size");
+            (size.ws_col, size.ws_row)
+        }
+
+        /// What `Core` does for `resize_terminal`.
+        fn resize(&self, cols: u16, rows: u16) {
+            self.status.send_modify(|s| (s.cols, s.rows) = (cols, rows));
+            self.handle.resize(cols, rows).expect("resize");
+        }
+
+        /// Asks a redraw, and comes back in its pause.
+        async fn redraw(&mut self) {
+            self.queue.send(ToWriter::Redraw).expect("the writer runs");
+            self.paused.recv().await.expect("the pause starts");
+        }
+
+        /// Ends the pause and the writer, and gives the size it left.
+        async fn finish(self) -> (u16, u16) {
+            let Rig {
+                master,
+                mut control,
+                queue,
+                go,
+                task,
+                ..
+            } = self;
+            go.notify_one();
+            drop(queue);
+            task.await.expect("the writer ends");
+            let size = rustix::termios::tcgetwinsize(&master).expect("the size");
+            let _ = control.stop(Duration::from_millis(300)).await;
+            (size.ws_col, size.ws_row)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e712_unit_a_resize_in_the_pause_of_a_redraw_stays() {
+        let mut rig = Rig::start();
+        rig.redraw().await;
+        assert_eq!(rig.size(), (80, 23), "one row less in the pause");
+        rig.resize(100, 30);
+        assert_eq!(rig.finish().await, (100, 30));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e712_unit_two_resizes_in_the_pause_the_last_stays() {
+        let mut rig = Rig::start();
+        rig.redraw().await;
+        rig.resize(100, 30);
+        rig.resize(90, 40);
+        assert_eq!(rig.finish().await, (90, 40));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e712_unit_a_redraw_starts_from_the_size_of_now() {
+        let mut rig = Rig::start();
+        rig.resize(120, 50);
+        rig.redraw().await;
+        assert_eq!(rig.size(), (120, 49));
+        rig.resize(100, 30);
+        assert_eq!(rig.finish().await, (100, 30));
+    }
 }

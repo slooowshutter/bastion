@@ -1,6 +1,9 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
-//! CONTRACTS-3.md section 12 and of CONTRACTS-6.md section 14. Code never writes one of these numbers a
-//! second time. The Swift copy is `Limits.swift` in PitwallKit.
+//! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
+//! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
+//! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12 and of
+//! CONTRACTS-9.md section 5. Code never writes one of these numbers a second
+//! time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
 
@@ -346,6 +349,15 @@ pub const PROBE_WAIT: Duration = Duration::from_secs(30);
 /// 5.4): macOS can hold it behind a question on the screen of the host.
 pub const FOLDER_ACCESS_WAIT: Duration = Duration::from_secs(5);
 
+/// A look at a folder that has not ended is joined until it is this old;
+/// then a command looks again (CONTRACTS-2.md 5.3b): macOS can keep a read
+/// blocked after the owner allowed the engine.
+pub const FOLDER_LOOK_MAX_AGE: Duration = Duration::from_secs(30);
+
+/// Looks at folders of one engine that have not ended, past which no fresh
+/// look starts at a folder that has one (CONTRACTS-2.md 5.3b).
+pub const FOLDER_LOOKS_STUCK_MAX: usize = 8;
+
 // ------------------------------------------------ part 6 (CONTRACTS-6.md 14)
 
 /// Entries of one `list_files`.
@@ -466,3 +478,457 @@ pub const FORWARDS_MAX: usize = 20;
 
 /// Connections of one forward.
 pub const FORWARD_CONNECTIONS_MAX: usize = 64;
+
+// ------------------------------------------------ part 5 (CONTRACTS-5.md 20)
+
+/// Entries of the registry of agents.
+pub const AGENTS_MAX: usize = 32;
+
+/// Characters of an `agent_id`, and of the ID of a model provider.
+pub const AGENT_ID_MAX: usize = 32;
+
+/// Characters of the name of an agent.
+pub const AGENT_NAME_MAX: usize = 60;
+
+/// Entries of the `command` of an agent.
+pub const AGENT_ARGS_MAX: usize = 32;
+
+/// One entry of the `command` of an agent (1 KiB).
+pub const AGENT_ARG_MAX_BYTES: usize = 1_024;
+
+/// Variables of one agent entry.
+pub const AGENT_ENV_MAX: usize = 32;
+
+/// Characters of the name of a variable of an agent entry.
+pub const AGENT_ENV_NAME_MAX: usize = 128;
+
+/// The value of a variable of an agent entry (4 KiB).
+pub const AGENT_ENV_VALUE_MAX_BYTES: usize = 4_096;
+
+/// One encoded `Agent` (16 KiB). `AGENTS_MAX` of them are half of a message
+/// frame.
+pub const AGENT_ENTRY_MAX_BYTES: usize = 16_384;
+
+/// Models of one model provider.
+pub const AGENT_MODELS_MAX: usize = 100;
+
+/// For `<program> --version` and for `login status` of `check_agent`, and
+/// for `debug config` and `debug agent` of OpenCode (CONTRACTS-5.md 3.5, 7.1).
+pub const AGENT_STATUS_WAIT: Duration = Duration::from_secs(10);
+
+/// A status of `check_agent` is kept this long, for each agent and account.
+pub const AGENT_STATUS_FRESH: Duration = Duration::from_secs(60);
+
+/// For the answer to a host request after the handshake (`turn/start`,
+/// `turn/interrupt`). Not for `session/prompt`, which is open for the whole
+/// turn (CONTRACTS-5.md 5.2).
+pub const AGENT_REQUEST_WAIT: Duration = Duration::from_secs(60);
+
+/// For the start notification of the hub entry of Codex. Codex itself gives
+/// a server 30 seconds.
+pub const HUB_READY_WAIT: Duration = Duration::from_secs(45);
+
+/// The hashing of the objects of a checkpoint before `restore_checkpoint`
+/// (0.5 seconds for 50,502 objects, 25 MB). Over it: `check_needed`
+/// (CONTRACTS-5.md section 16 rule 5).
+pub const CHECKPOINT_CHECK_WAIT: Duration = Duration::from_secs(20);
+
+/// A config file of a project above this is not plain (64 KiB,
+/// CONTRACTS-5.md 5.10).
+pub const PROJECT_CONFIG_FILE_MAX_BYTES: u64 = 65_536;
+
+/// Entries of the places of CONTRACTS-5.md 5.10 that a digest covers. Above
+/// it: no digest.
+pub const PROJECT_CONFIG_FILES_MAX: usize = 500;
+
+/// Bytes of those entries (4 MiB). Above it: no digest.
+pub const PROJECT_CONFIG_TOTAL_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The start of one file in `read_project_config` (8 KiB). The whole answer
+/// is at most `FILE_READ_MAX_BYTES`.
+pub const PROJECT_CONFIG_SHOW_BYTES: usize = 8_192;
+
+/// Models of one `list_models` (OpenCode sent 401).
+pub const MODEL_LIST_MAX: usize = 2_000;
+
+/// Encoded models of one `list_models` (512 KiB).
+pub const MODEL_LIST_BYTES: usize = 524_288;
+
+/// A model list of Codex is kept this long for an agent and account (1 hour).
+pub const MODEL_LIST_FRESH: Duration = Duration::from_secs(3_600);
+
+/// Choices of one approval. The label and the ID are cut at
+/// `EVENT_NAME_MAX_BYTES`.
+pub const APPROVAL_CHOICES_MAX: usize = 8;
+
+/// The version of `codex` that the contract suite ran on (CONTRACTS-5.md 3.4).
+pub const CODEX_TESTED_VERSION: &str = "0.153.4";
+
+/// The version of `opencode` that the contract suite ran on (CONTRACTS-5.md 3.4).
+pub const OPENCODE_TESTED_VERSION: &str = "1.18.28";
+
+/// The `protocolVersion` of ACP that the engine speaks. An agent that
+/// answers `initialize` with another one does not start (CONTRACTS-5.md 3.4).
+pub const ACP_PROTOCOL_VERSION: u32 = 1;
+
+// ------------------------------------------------ part 4 (CONTRACTS-4.md 16)
+
+/// A hub name, in characters: 64 for a tool name at the model APIs, less
+/// `mcp__pitwall__` (5.1).
+pub const HUB_NAME_MAX: usize = 50;
+
+/// Hub tools in one `tools/list`. The OpenAI API took at most 128 tools (not
+/// checked); the agent adds its own.
+pub const HUB_TOOLS_MAX: usize = 100;
+
+/// The description of a hub tool for the agent. Each description costs
+/// context in every turn.
+pub const HUB_DESCRIPTION_MAX_BYTES: usize = 2_048;
+
+/// The result of an outside tool in a reply. Below `HUB_MESSAGE_MAX_BYTES`,
+/// with room for JSON escapes.
+pub const HUB_RESULT_MAX_BYTES: usize = 196_608;
+
+/// Calls of one `pitwall mcp` that wait at once. More parallel calls than an
+/// agent makes.
+pub const HUB_CALLS_MAX: usize = 8;
+
+/// An engine question waits. The owner may be in another room; a turn must
+/// not hang for ever.
+pub const HUB_APPROVAL_WAIT: Duration = Duration::from_secs(900);
+
+/// Outside servers of a host. Each one is a process or a connection.
+pub const MCP_SERVERS_MAX: usize = 32;
+
+/// A server name, in characters. Leaves 25 for the tool in a hub name.
+pub const MCP_SERVER_NAME_MAX: usize = 24;
+
+/// Tools kept for one server. Larger lists exist (GitHub's server has about
+/// 100; not checked).
+pub const MCP_SERVER_TOOLS_MAX: usize = 200;
+
+/// The input schema of one tool. Above it the tool costs too much context.
+pub const MCP_TOOL_SCHEMA_MAX_BYTES: usize = 32_768;
+
+/// Texts of the command of a stdio server. As `AGENT_ARGS_MAX` of part 5.
+pub const MCP_COMMAND_ARGS_MAX: usize = 64;
+
+/// One text of the command of a stdio server.
+pub const MCP_COMMAND_ARG_MAX_BYTES: usize = 4_096;
+
+/// Environment names of a stdio server.
+pub const MCP_ENV_MAX: usize = 32;
+
+/// One environment name of a stdio server, in characters.
+pub const MCP_ENV_NAME_MAX: usize = 64;
+
+/// The header name of an HTTP server with the login `HEADER`, in characters.
+pub const MCP_HEADER_NAME_MAX: usize = 64;
+
+/// The URL of an HTTP server.
+pub const MCP_URL_MAX_BYTES: usize = 2_048;
+
+/// One message from an outside server (4 MiB). A tool result with a picture;
+/// cut to `HUB_RESULT_MAX_BYTES` after.
+pub const MCP_MESSAGE_MAX_BYTES: usize = 4_194_304;
+
+/// A connect, TLS, one answer of the handshake, one request of OAuth. `npx`
+/// downloads a server at its first start.
+pub const MCP_CONNECT_WAIT: Duration = Duration::from_secs(30);
+
+/// The answer to one `tools/call`. A tool can run a long job.
+pub const MCP_CALL_MAX: Duration = Duration::from_secs(600);
+
+/// The first wait before a server is connected again.
+pub const MCP_RETRY_FIRST: Duration = Duration::from_secs(5);
+
+/// The longest wait before a server is connected again.
+pub const MCP_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// `stderr.log` of one server before it moves to `.1` (1 MiB).
+pub const MCP_STDERR_LOG_BYTES: usize = 1_048_576;
+
+/// One secret. A token with a long JWT fits.
+pub const SECRET_MAX_BYTES: usize = 16_384;
+
+/// A login flow, and the catcher. Time for a login with a second factor.
+pub const OAUTH_LOGIN_WAIT: Duration = Duration::from_secs(600);
+
+/// Flows of a host at once.
+pub const OAUTH_FLOWS_MAX: usize = 8;
+
+/// A token this close to its end is refreshed first.
+pub const OAUTH_REFRESH_EARLY: Duration = Duration::from_secs(60);
+
+/// One answer of discovery, registration or token.
+pub const OAUTH_BODY_MAX_BYTES: usize = 65_536;
+
+/// A key of the tool profile: `builtin:opencode:` and a Claude agent MCP name.
+pub const TOOL_KEY_MAX_BYTES: usize = 160;
+
+/// A description in the panel. One line, two at most.
+pub const TOOL_DESCRIPTION_SHOW_BYTES: usize = 512;
+
+/// An encoded `ChatTools` (768 KiB). Below `MAX_MESSAGE_FRAME`.
+pub const CHAT_TOOLS_MAX_BYTES: usize = 786_432;
+
+/// Sub-agents of one organization and family.
+pub const SUBAGENTS_MAX: usize = 16;
+
+/// The name of a sub-agent, in characters.
+pub const SUBAGENT_NAME_MAX: usize = 32;
+
+/// The description of a sub-agent.
+pub const SUBAGENT_DESCRIPTION_MAX_BYTES: usize = 1_024;
+
+/// The prompt of a sub-agent. 16 of them (98,304 bytes) stay below
+/// `SUBAGENTS_ARG_MAX_BYTES` with room for the other fields; JSON escapes can
+/// still pass it (12.3).
+pub const SUBAGENT_PROMPT_MAX_BYTES: usize = 6_144;
+
+/// A model name (of a sub-agent, of `run_agent`, of `create_chat`).
+pub const SUBAGENT_MODEL_MAX_BYTES: usize = 128;
+
+/// Tool names of one sub-agent.
+pub const SUBAGENT_TOOLS_MAX: usize = 64;
+
+/// The JSON of `--agents`, and the sub-agent part of
+/// `OPENCODE_CONFIG_CONTENT`. Linux refuses one argument or environment
+/// string above `MAX_ARG_STRLEN`, 131,072 bytes (from memory, not run); the
+/// same value on every host.
+pub const SUBAGENTS_ARG_MAX_BYTES: usize = 131_000;
+
+/// A nested run waits for its turn. A real coding task takes minutes.
+pub const RUN_AGENT_MAX: Duration = Duration::from_secs(1_800);
+
+/// The answer of a nested run for the calling agent.
+pub const RUN_AGENT_RESULT_MAX_BYTES: usize = 65_536;
+
+/// Devices of a host.
+pub const DEVICES_MAX: usize = 16;
+
+/// The name of a device, in characters.
+pub const DEVICE_NAME_MAX: usize = 40;
+
+/// A device command. The card must show all of it.
+pub const DEVICE_COMMAND_MAX_BYTES: usize = 8_192;
+
+/// The folder of a device command.
+pub const DEVICE_CWD_MAX_BYTES: usize = 1_024;
+
+/// The time limit of a device command when the agent gives none.
+pub const DEVICE_RUN_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest time limit of a device command.
+pub const DEVICE_RUN_MAX_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// A device card waits.
+pub const DEVICE_APPROVAL_WAIT: Duration = Duration::from_secs(300);
+
+/// Added to the host's wait for the answer; the app runs nothing with less
+/// time left (14.4 rule 10). The answer crosses two connections.
+pub const DEVICE_REPLY_MARGIN: Duration = Duration::from_secs(15);
+
+/// The time limit of the hub entry of an agent (CONTRACTS-4.md 5.4):
+/// `MCP_TOOL_TIMEOUT` of Claude, `tool_timeout_sec` of Codex. Derived, never
+/// written a second time: `RUN_AGENT_MAX + HUB_APPROVAL_WAIT +
+/// DEVICE_REPLY_MARGIN` (2,715 seconds), above the longest call of each kind
+/// with the margin for the interrupt and the reply (engine only).
+pub const HUB_CALL_MAX: Duration = RUN_AGENT_MAX.saturating_add(HUB_APPROVAL_WAIT).saturating_add(DEVICE_REPLY_MARGIN);
+
+/// Requests of one device that wait.
+pub const DEVICE_PENDING_MAX: usize = 4;
+
+/// The output of a device command. Goes to the agent's context.
+pub const DEVICE_OUTPUT_MAX_BYTES: usize = 65_536;
+
+// ------------------------------------------------ part 7 (CONTRACTS-7.md 14)
+// `PROTOCOL_VERSION` and `PROTOCOL_VERSION_MIN` stay in `pitwall_protocol`.
+// `DEVICE_NAME_MAX` and `PORT_STABLE` exist above. The names that are
+// "client only" are in `Limits.swift` alone.
+
+/// A nonce of the keyed handshake and of a pairing request: 256 random bits
+/// never repeat (CONTRACTS-7.md 3.1).
+pub const AUTH_NONCE_BYTES: usize = 32;
+
+/// A P-256 public key, SEC1 uncompressed: the form that `ring` and CryptoKit
+/// (`x963Representation`) both read.
+pub const P256_PUBLIC_KEY_BYTES: usize = 65;
+
+/// A P-256 signature in the fixed form `r ‖ s`.
+pub const P256_SIGNATURE_BYTES: usize = 64;
+
+/// An HMAC-SHA256 of CONTRACTS-7.md 3.3: its full output.
+pub const PAIR_PROOF_BYTES: usize = 32;
+
+/// Characters of a pairing code, 5 bits each: 60 random bits (the lead's
+/// number, CONTRACTS-7.md 4.2).
+pub const PAIR_CODE_CHARS: usize = 12;
+
+/// The life of a pairing offer; also how long a kept outcome lives after the
+/// end of its offer, and the longest time that a phone waits (the lead's
+/// number, CONTRACTS-7.md 4.2 to 4.6).
+pub const PAIR_OFFER_TTL: Duration = Duration::from_secs(600);
+
+/// Proofs that do not hold before an offer ends (the lead's number,
+/// CONTRACTS-7.md 4.3 step 8) (engine only).
+pub const PAIR_TRIES_MAX: u32 = 5;
+
+/// Failed tries of one peer address that count on one offer: a tailnet node
+/// has two addresses, so one device counts at most 4 (CONTRACTS-7.md 4.3
+/// step 8) (engine only).
+pub const PAIR_TRIES_PER_PEER_MAX: u32 = 2;
+
+/// Addresses in `pair_pending` and `key_challenge`. The count fits the one
+/// byte of CONTRACTS-7.md 3.3.
+pub const PAIR_ADDRESSES_MAX: usize = 8;
+
+/// A pair link `pitwall://pair?...`: fits a QR code of level M
+/// (CONTRACTS-7.md 5.1).
+pub const PAIR_LINK_MAX_BYTES: usize = 1_024;
+
+/// A push token of Apple in hex: 32 bytes today, and Apple says they can
+/// grow (CONTRACTS-7.md 7.3) (engine only).
+pub const PUSH_TOKEN_MAX_CHARS: usize = 200;
+
+/// `RegisterPush.topic`, in characters: a bundle ID (engine only).
+pub const PUSH_TOPIC_MAX: usize = 100;
+
+/// The title of a push, in characters: one line on a locked screen (engine
+/// only).
+pub const PUSH_TITLE_MAX: usize = 60;
+
+/// The body of a push, in characters: two lines on a locked screen (engine
+/// only).
+pub const PUSH_BODY_MAX: usize = 120;
+
+/// The body of one push: Apple's limit for an alert (engine only).
+pub const APNS_PAYLOAD_MAX_BYTES: usize = 4_096;
+
+/// The token of Apple is made again after this: Apple refuses one older
+/// than an hour, and one made again sooner than 20 minutes (engine only).
+pub const APNS_TOKEN_REFRESH: Duration = Duration::from_secs(3_000);
+
+/// One run of `curl` to Apple, as its `--max-time` (engine only).
+pub const APNS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `apns-expiration`: Apple drops a push that it could not deliver by then
+/// (engine only).
+pub const PUSH_EXPIRY: Duration = Duration::from_secs(3_600);
+
+// ------------------------------------------------ part 8 (CONTRACTS-8.md 12)
+// The names that are "client too" are also in `Limits.swift`.
+
+/// `data` of one `move_read` or `move_write`: far below `MAX_MESSAGE_FRAME`
+/// with its envelope (CONTRACTS-8.md 7.6) (client too).
+pub const MOVE_CHUNK_BYTES: usize = 524_288;
+
+/// The files of one package, shared folders included (4 GiB): about seven
+/// minutes through the app at 10 MB/s (CONTRACTS-8.md 7.3) (client too).
+pub const MOVE_PACKAGE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Free bytes that a target keeps above three times the package at
+/// `move_in_begin` (the package, what is unpacked, the checkout) and twice
+/// at `move_in_finish`, and that a source keeps above the package
+/// (CONTRACTS-8.md 7.3, 7.7, 7.8).
+pub const MOVE_DISK_SPARE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Entries of one pack; also where the count of the files of a shared folder
+/// stops in a preview (CONTRACTS-8.md 7.5). As `FILE_LIST_MAX`.
+pub const MOVE_PACK_ENTRIES_MAX: usize = 200_000;
+
+/// A path, or the target of a link, in a pack (CONTRACTS-8.md 7.5).
+pub const MOVE_PACK_PATH_MAX_BYTES: usize = 4_096;
+
+/// One encoded `MoveManifest`. It holds five files and the needs of the
+/// chats, and travels inside one `move_in_begin` (CONTRACTS-8.md 7.7).
+pub const MOVE_MANIFEST_MAX_BYTES: usize = 65_536;
+
+/// `rows.json` of a package, which a target reads whole (CONTRACTS-8.md 7.4).
+pub const MOVE_ROWS_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `origin_url` of a `MoveManifest`, in bytes (CONTRACTS-8.md 7.7 step 2).
+pub const MOVE_ORIGIN_MAX_BYTES: usize = 2_048;
+
+/// A project name, an organization name, an account name or a GitHub login
+/// (`check_name`, CONTRACTS-2.md 3.1), in characters.
+pub const NAME_MAX_CHARS: usize = 64;
+
+/// The longest suffix of a test label (CONTRACTS-8.md 4.1 rule 7), in
+/// characters.
+pub const LABEL_SUFFIX_MAX: usize = 16;
+
+/// Characters of an SSH name (CONTRACTS-8.md 4.1): the longest host name.
+pub const SSH_NAME_MAX: usize = 253;
+
+/// `ConnectTimeout` of ssh and scp (CONTRACTS-8.md 4.1).
+pub const MACHINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// One run of the probe on a machine (CONTRACTS-8.md 4.1).
+pub const MACHINE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One copy, or one run of the script, in `pitwall machine install`. It
+/// holds `MACHINE_TURN_WAIT` (CONTRACTS-8.md 4.1).
+pub const MACHINE_STEP_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// The wait for the turns of chats that run before the programs of a host
+/// are replaced (as step 4b of `deploy-host.sh`, CONTRACTS-8.md 4.3).
+pub const MACHINE_TURN_WAIT: Duration = Duration::from_secs(600);
+
+/// Between two looks at the turns that run (CONTRACTS-8.md 4.3).
+pub const MACHINE_TURN_STEP: Duration = Duration::from_secs(5);
+
+/// launchd forgets a job that stops: more than the `ExitTimeOut` of the
+/// LaunchAgent (CONTRACTS-8.md 4.3).
+pub const MACHINE_JOB_WAIT: Duration = Duration::from_secs(40);
+
+/// The new engine answers `doctor` after its start (CONTRACTS-8.md 4.3).
+pub const MACHINE_ENGINE_WAIT: Duration = Duration::from_secs(15);
+
+/// Free bytes on the volume of the root that a machine needs for an
+/// install (CONTRACTS-8.md 4.4). `DISK_LOW_BYTES` stays the warning.
+pub const MACHINE_DISK_MIN_BYTES: u64 = 10_000_000_000;
+
+/// What the tool reads of one run of the script on a machine
+/// (CONTRACTS-8.md 4.1).
+pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
+
+/// The lowest git of a host: the engine uses `rev-parse --path-format`
+/// (CONTRACTS-2.md 11, named in CONTRACTS-8.md 12).
+pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
+
+// ------------------------------------------------ search (CONTRACTS-9.md 5)
+// Each is also in `Limits.swift`.
+
+/// A query of `search_files`, in UTF-8 (CONTRACTS-9.md 1.1 rule 1).
+pub const SEARCH_QUERY_MAX_BYTES: usize = 1_024;
+
+/// Characters of a trimmed query before a search runs: a shorter one gives
+/// an empty result and runs nothing (the web's, CONTRACTS-9.md 1.1 rule 1).
+pub const SEARCH_QUERY_MIN_CHARS: usize = 2;
+
+/// Lines of one `search_results` (the web's, CONTRACTS-9.md 1.1 rule 3).
+pub const SEARCH_LINES_MAX: usize = 500;
+
+/// The text of one line in a result. A longer line is cut at a character
+/// boundary (CONTRACTS-9.md 1.1 rule 3).
+pub const SEARCH_LINE_MAX_BYTES: usize = 1_000;
+
+/// What of one line is scanned for matches: a minified file can have a line
+/// of megabytes (CONTRACTS-9.md 1.1 rule 6).
+pub const SEARCH_LINE_SCAN_MAX_BYTES: usize = 65_536;
+
+/// Encoded `files` of one result (768 KiB, as `FILE_LIST_PAGE_BYTES`): the
+/// result fits in a message frame (CONTRACTS-9.md 1.1 rules 3 and 8).
+pub const SEARCH_RESULT_BYTES: usize = 786_432;
+
+/// Matching lines counted before the count stops, and the result says that
+/// it is not complete (CONTRACTS-9.md 1.1 rule 3, section 2).
+pub const SEARCH_COUNT_MAX: usize = 50_000;
+
+/// One search. At its end the run stops, and what was found until then is
+/// the answer (CONTRACTS-9.md 1.1 rule 3, section 2).
+pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The app: from the last key to the search (app only, CONTRACTS-9.md 4.2).
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);

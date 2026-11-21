@@ -15,7 +15,9 @@ import PitwallKit
 
 @MainActor
 public final class ArchiveController {
-    private let shell: FocusShellView
+    /// The window of its sheets. Card A919: a `WorkShell`, so the dock of
+    /// the fixture, which has no `AppHost`, can host them too.
+    private let shell: any WorkShell
 
     // MARK: What the owner gives
 
@@ -30,6 +32,10 @@ public final class ArchiveController {
     var terminalTitle: @MainActor (_ hostID: String, _ terminalID: String) -> String = { _, _ in "" }
     /// Shows a workspace that was restored.
     var showWorkspace: @MainActor (_ workspaceID: String, _ hostID: String) -> Void = { _, _ in }
+    /// Card A945c. The name of the record whose `Welcome.host_id` is
+    /// `hostID`, as `ChatController.nameOfHostID`: for the reason of a
+    /// workspace that moves or moved. `nil`: no record has it.
+    var nameOfHostID: @MainActor (_ hostID: String) -> String? = { _ in nil }
     /// For the dates of the archived rows. The fixture mode pins them.
     public var now: @MainActor () -> Date = { Date() }
     public var timeZone = TimeZone.current
@@ -60,7 +66,7 @@ public final class ArchiveController {
 
     private var overlay: SheetOverlay?
 
-    public init(shell: FocusShellView) {
+    public init(shell: any WorkShell) {
         self.shell = shell
     }
 
@@ -76,6 +82,8 @@ public final class ArchiveController {
         switch selection.workspace.state {
         case .ready: return nil
         case .archiving: return selection.workspace.error.message.isEmpty ? "This workspace is being archived." : nil
+        // Card A945c: the reason of the move, as its other buttons give it.
+        case .moving, .moved: return WorkspaceHeader.movedReason(selection.workspace, nameOfHostID: nameOfHostID)
         default: return "This workspace is not ready."
         }
     }
@@ -143,7 +151,9 @@ public final class ArchiveController {
             sheet?.plan?.choose(choice, for: path)
             render()
         case .archive(let choices):
-            guard !model.isArchiving else { return }
+            // Card A945c: no archive of a workspace that moves or moved
+            // (CONTRACTS-8.md 7.12); "Archive" is off, with why.
+            guard !model.isArchiving, movedReason(target) == nil else { return }
             guard let connection = connection(target.hostID) else {
                 sheet?.error = "No connection to this host."
                 render()
@@ -182,6 +192,15 @@ public final class ArchiveController {
     /// The text of `archive_workspace` when a file came after the preview
     /// (CONTRACTS-6.md 7.4 step 4).
     static let filesChanged = "files changed since the preview"
+
+    /// Card A945c. Why the workspace of `target` takes no archive: it began
+    /// to move, or moved, after the sheet opened (CONTRACTS-8.md 7.12), in
+    /// the words of `WorkspaceHeader.movedReason`. `nil`: neither.
+    private func movedReason(_ target: Target) -> String? {
+        let work = hosts().first { $0.chip.id == target.hostID }?.work
+        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == target.workspaceID }) else { return nil }
+        return WorkspaceHeader.movedReason(workspace, nameOfHostID: nameOfHostID)
+    }
 
     private func close() {
         sheet = nil
@@ -340,7 +359,8 @@ public final class ArchiveController {
                 present(view, size: DeleteWorkspaceSheet.size) { [weak self] in self?.send(DeleteWorkspaceAction.cancel) }
                 if let field = Self.view(in: view, withID: DeleteWorkspaceID.name) { shell.window?.makeFirstResponder(field) }
             }
-        } else if let model = sheet {
+        } else if var model = sheet {
+            model.offReason = sheetTarget.flatMap(movedReason)
             if let view = overlay?.content as? ArchiveSheet {
                 if view.model != model { view.model = model }
             } else {

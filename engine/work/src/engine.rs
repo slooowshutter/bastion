@@ -4,29 +4,36 @@
 //! `create.rs` has the steps of `create_workspace`. `chats.rs` (card E37)
 //! has the chats of part 3 and their commands.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pitwall_core::limits::FOLDER_ACCESS_WAIT;
 use std::sync::{Arc, Mutex};
 
 use pitwall_core::{EngineError, Paths, limits};
+use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::{GitLoginRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use pitwall_term::registry::{OpenSpec, Registry, RestartPlace, Upper};
+use pitwall_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
+use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, Upper};
 use pitwall_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::add_open::AddContext;
+use crate::chats::hub_calls::HubCalls;
+use crate::device_tool::DeviceTools;
 use crate::folders::FolderTokens;
+use crate::mcp_servers::Servers;
+use crate::secrets::SecretStore;
+use crate::tool_memory::ToolMemory;
 use crate::tools::Tools;
-use crate::{add_clone, add_create, add_open, copy, folders, git, logins, project_file};
+use crate::{add_clone, add_create, add_open, copy, device_run, folders, git, logins, project_file};
 
 /// What an engine is made of.
 #[derive(Clone)]
@@ -42,6 +49,57 @@ pub struct EngineOptions {
     /// The two Finder settings of CONTRACTS-2.md 5.4.
     pub documents_synced: bool,
     pub desktop_synced: bool,
+}
+
+/// The waits of part 4 (CONTRACTS-4.md 16.1). `Waits::default()` takes each
+/// from `limits.rs`; a test passes short ones to `Engine::start_with_waits`.
+#[derive(Debug, Clone)]
+pub struct Waits {
+    /// `HUB_APPROVAL_WAIT`: an engine question waits.
+    pub hub_approval: Duration,
+    /// `RUN_AGENT_MAX`: a nested run waits for its turn.
+    pub run_agent: Duration,
+    /// `DEVICE_APPROVAL_WAIT`: a device card waits.
+    pub device_approval: Duration,
+    /// `DEVICE_REPLY_MARGIN`: added to the host's wait for a device answer.
+    pub device_reply_margin: Duration,
+    /// `MCP_CONNECT_WAIT`: a connect, one answer of the handshake, one request of OAuth.
+    pub mcp_connect: Duration,
+    /// `MCP_CALL_MAX`: the answer to one `tools/call`.
+    pub mcp_call: Duration,
+    /// `MCP_RETRY_FIRST`: the first wait before a server is connected again.
+    pub mcp_retry_first: Duration,
+    /// `MCP_RETRY_MAX`: the longest wait before a server is connected again.
+    pub mcp_retry_max: Duration,
+    /// `OAUTH_LOGIN_WAIT`: a login flow.
+    pub oauth_login: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            hub_approval: limits::HUB_APPROVAL_WAIT,
+            run_agent: limits::RUN_AGENT_MAX,
+            device_approval: limits::DEVICE_APPROVAL_WAIT,
+            device_reply_margin: limits::DEVICE_REPLY_MARGIN,
+            mcp_connect: limits::MCP_CONNECT_WAIT,
+            mcp_call: limits::MCP_CALL_MAX,
+            mcp_retry_first: limits::MCP_RETRY_FIRST,
+            mcp_retry_max: limits::MCP_RETRY_MAX,
+            oauth_login: limits::OAUTH_LOGIN_WAIT,
+        }
+    }
+}
+
+/// The role of the engine, as `pitwalld --role` says (CONTRACTS-4.md 14.5
+/// rule 1). Not a field of `EngineOptions`: four tests that exist build it
+/// with every field. `pitwalld` gives it to `Engine::start_with`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineRole {
+    /// The engine of a host (also every engine of a test that does not say).
+    Host,
+    /// The Local engine of the app on a Mac of the owner.
+    Local,
 }
 
 /// What the engine knows about a login beside its row: `gh` says the rest.
@@ -74,6 +132,35 @@ pub(crate) struct Inner {
     pub(crate) crash: crate::archive::CrashHook,
     /// Part 6: the scans of the ports that listen.
     pub(crate) ports: crate::ports::Scans,
+    /// Part 5: the statuses of `check_agent` that are kept (card E57).
+    pub(crate) agent_status: crate::agent_check::StatusCache,
+    /// Part 4: the role of the engine (14.5 rule 1).
+    pub(crate) role: EngineRole,
+    /// Part 4: the waits of the engine (CONTRACTS-4.md 16.1).
+    pub(crate) waits: Waits,
+    /// Part 4: the protected store, opened at its first use (`secrets`).
+    pub(crate) secrets: tokio::sync::OnceCell<SecretStore>,
+    /// Part 4: the memory copy of the tools, loaded at its first use (`tool_memory`).
+    pub(crate) tool_memory: tokio::sync::OnceCell<ToolMemory>,
+    /// Part 4: the calls of the hub that wait (5.3).
+    pub(crate) hub_calls: HubCalls,
+    /// Part 4: the engine questions that wait for the owner (section 9).
+    pub(crate) questions: crate::chats::hub_approval::Questions,
+    /// Part 4: the outside MCP servers (section 6).
+    pub(crate) servers: Servers,
+    /// Part 4: the devices of the device tool (section 14).
+    pub(crate) devices: DeviceTools,
+    /// Part 4: the workspaces where a nested run runs now (13.2 rule 4).
+    pub(crate) run_locks: Mutex<HashSet<String>>,
+    /// Part 7: what push keeps in memory (CONTRACTS-7.md 7.4, 12.3).
+    pub(crate) push: crate::push_rows::PushState,
+    /// Part 7: the sender to Apple, set once by the task of `push::start`;
+    /// `set_push_key` makes it read the key again (7.5). Empty until then.
+    pub(crate) apns: std::sync::OnceLock<crate::apns::ApnsSender>,
+    /// Part 7: true while the task of `push::start` holds its subscription
+    /// to the `host` stream. That task is no client: `host_clients` leaves
+    /// it out, so `ports::watch` does not scan the ports for it.
+    pub(crate) push_watches_host: std::sync::atomic::AtomicBool,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -89,32 +176,164 @@ pub struct Engine {
 /// command that reads or writes a folder of the owner looks at it first,
 /// with a time limit, and fails with a text that says what to click. A
 /// folder that does not exist yet is no problem here. The text holds no
-/// path of the host (CONTRACTS-2.md 5.3).
-pub(crate) async fn check_folder_access(folder: &Path) -> Result<(), EngineError> {
+/// path of the host (CONTRACTS-2.md 5.3). `home` is the home folder of the
+/// engine: the text names `Documents`, `Desktop` and `Downloads` in it.
+pub(crate) async fn check_folder_access(folder: &Path, home: &Path) -> Result<(), EngineError> {
     let probe = folder.to_path_buf();
-    let looked = tokio::time::timeout(
-        FOLDER_ACCESS_WAIT,
-        tokio::task::spawn_blocking(move || std::fs::read_dir(&probe).map(|_| ())),
-    )
-    .await;
-    match looked {
-        Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(failed(
+    look_at_folder(&LOOKS, FOLDER_LOOKS, folder, home, move || std::fs::read_dir(&probe).map(|_| ())).await
+}
+
+/// What a look at a folder found: `None` while macOS holds it back.
+type LookAnswer = Option<Result<(), std::io::ErrorKind>>;
+
+/// A look at a folder whose thread has not returned yet.
+#[derive(Clone)]
+struct Look {
+    id: u64,
+    started: tokio::time::Instant,
+    /// The end of the wait of the command that started the look.
+    until: tokio::time::Instant,
+    answer: watch::Receiver<LookAnswer>,
+}
+
+/// The looks of this process that have not ended. A thread that macOS
+/// holds back stays blocked until macOS answers, so a command on a folder
+/// joins its look and starts no thread, within limits (CONTRACTS-2.md 5.3b).
+struct Looks {
+    /// The newest look at each folder.
+    by_folder: BTreeMap<PathBuf, Look>,
+    /// Looks whose thread has not returned, also those a fresh look replaced.
+    threads: usize,
+    last_id: u64,
+}
+
+impl Looks {
+    const fn new() -> Looks {
+        Looks {
+            by_folder: BTreeMap::new(),
+            threads: 0,
+            last_id: 0,
+        }
+    }
+}
+
+static LOOKS: Mutex<Looks> = Mutex::new(Looks::new());
+
+/// The limits of the looks. A test gives shorter ones.
+#[derive(Clone, Copy)]
+struct LookLimits {
+    wait: Duration,
+    max_age: Duration,
+    stuck_max: usize,
+}
+
+const FOLDER_LOOKS: LookLimits = LookLimits {
+    wait: FOLDER_ACCESS_WAIT,
+    max_age: limits::FOLDER_LOOK_MAX_AGE,
+    stuck_max: limits::FOLDER_LOOKS_STUCK_MAX,
+};
+
+/// Held by the thread of a look. Dropped when the look returns (or panics):
+/// the folder leaves the table, so the next command looks again, unless a
+/// fresh look has replaced this one there.
+struct Ending {
+    table: &'static Mutex<Looks>,
+    folder: PathBuf,
+    id: u64,
+    answer: watch::Sender<LookAnswer>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut looks = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        looks.threads = looks.threads.saturating_sub(1);
+        if looks.by_folder.get(&self.folder).is_some_and(|look| look.id == self.id) {
+            looks.by_folder.remove(&self.folder);
+        }
+    }
+}
+
+/// `check_folder_access` with the table, the limits and the look given.
+async fn look_at_folder(
+    table: &'static Mutex<Looks>,
+    limits: LookLimits,
+    folder: &Path,
+    home: &Path,
+    look: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), EngineError> {
+    let (Look { until, mut answer, .. }, ending) = {
+        let mut looks = table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = tokio::time::Instant::now();
+        let joined = looks.by_folder.get(folder).filter(|waiting| {
+            // macOS can keep a read blocked after the owner allowed pitwalld:
+            // past its wait and its age, a look is not joined, while the
+            // threads that stay blocked are fewer than the limit.
+            let aged = now >= waiting.until && now.duration_since(waiting.started) >= limits.max_age;
+            !aged || looks.threads >= limits.stuck_max
+        });
+        match joined {
+            Some(waiting) => (waiting.clone(), None),
+            None => {
+                let (sender, answer) = watch::channel(None);
+                looks.last_id += 1;
+                looks.threads += 1;
+                let started = Look {
+                    id: looks.last_id,
+                    started: now,
+                    until: now + limits.wait,
+                    answer,
+                };
+                looks.by_folder.insert(folder.to_path_buf(), started.clone());
+                let ending = Ending {
+                    table,
+                    folder: folder.to_path_buf(),
+                    id: started.id,
+                    answer: sender,
+                };
+                (started, Some(ending))
+            }
+        }
+    };
+    // Spawned after the lock is let go: `Ending` takes it when it drops.
+    if let Some(ending) = ending {
+        tokio::task::spawn_blocking(move || {
+            let found = look().map_err(|error| error.kind());
+            ending.answer.send_replace(Some(found));
+        });
+    }
+    // A command that joined waits for the look until the same end: after
+    // that end it has the same answer at once.
+    let found = match tokio::time::timeout_at(until, answer.wait_for(Option::is_some)).await {
+        Ok(seen) => seen.map(|seen| *seen),
+        Err(_) => return Err(failed(ErrorCode::FailedPrecondition, held_back(folder, home))),
+    };
+    match found {
+        Ok(Some(Ok(()) | Err(std::io::ErrorKind::NotFound))) => Ok(()),
+        Ok(Some(Err(std::io::ErrorKind::PermissionDenied))) => Err(failed(
             ErrorCode::FailedPrecondition,
             "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow pitwalld",
         )),
-        Ok(Ok(Err(error))) => Err(failed(
-            ErrorCode::FailedPrecondition,
-            format!("the folder cannot be read: {}", error.kind()),
-        )),
-        Ok(Err(error)) => Err(EngineError::internal("the look at a folder", error)),
-        // The thread stays blocked until the owner answers macOS; that is accepted.
-        Err(_) => Err(failed(
-            ErrorCode::FailedPrecondition,
-            "macOS asks on the screen of the host for access to this folder (Documents). Click Allow there, then try again",
-        )),
+        Ok(Some(Err(kind))) => Err(failed(ErrorCode::FailedPrecondition, format!("the folder cannot be read: {kind}"))),
+        // `wait_for` gives an answer that is there, or a closed channel: the
+        // thread of the look panicked before it answered.
+        Ok(None) => Err(EngineError::internal("the look at a folder", "it ended with no answer")),
+        Err(closed) => Err(EngineError::internal("the look at a folder ended with no answer", closed)),
     }
+}
+
+/// The text when macOS holds a look back (CONTRACTS-2.md 5.3b). An engine
+/// signed ad hoc is a new program for macOS after each deploy: the grant of
+/// the one before does not hold, and macOS can hold the look back with no
+/// question on the screen (20 Nov). So the text says both ways. It names a
+/// folder that macOS protects as System Settings does, never by its path.
+fn held_back(folder: &Path, home: &Path) -> String {
+    let asked = ["Documents", "Desktop", "Downloads"]
+        .into_iter()
+        .find(|name| folder.starts_with(home.join(name)))
+        .map_or_else(|| "this folder".to_string(), |name| format!("the {name} folder"));
+    format!(
+        "macOS may ask on the screen of the host for access to {asked}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+    )
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -129,12 +348,13 @@ pub(crate) fn failed(code: ErrorCode, message: impl Into<String>) -> EngineError
 }
 
 /// The rule of a name of an organization, a login or a project (3.1).
-fn check_name(what: &str, name: &str) -> Result<String, EngineError> {
+pub(crate) fn check_name(what: &str, name: &str) -> Result<String, EngineError> {
     let name = name.trim();
     let count = name.chars().count();
-    if count == 0 || count > 64 || name.contains('/') || name.chars().any(char::is_control) {
+    if count == 0 || count > limits::NAME_MAX_CHARS || name.contains('/') || name.chars().any(char::is_control) {
         return Err(EngineError::invalid(format!(
-            "the name of {what} must have 1 to 64 characters, with no / and no control character"
+            "the name of {what} must have 1 to {} characters, with no / and no control character",
+            limits::NAME_MAX_CHARS
         )));
     }
     Ok(name.to_string())
@@ -237,6 +457,12 @@ pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_i
     env
 }
 
+/// The registry of agents for `run_agent` (CONTRACTS-4.md 13.1): id and
+/// name. Before part 5 only `claude`; part 5 gives its registry here.
+fn agents() -> Vec<(String, String)> {
+    vec![("claude".to_string(), "Claude Code".to_string())]
+}
+
 fn done(_: ()) -> Outcome {
     Outcome::Done(pb::Done {})
 }
@@ -251,10 +477,27 @@ fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
 impl Engine {
     /// Makes the engine, does the work of a start (CONTRACTS-2.md 6.6 and
     /// 7), and sets itself above the registry.
+    /// The role is `Host`.
     pub async fn start(options: EngineOptions) -> Result<Engine, EngineError> {
+        Engine::start_with(options, Waits::default(), EngineRole::Host).await
+    }
+
+    /// `start` with the waits of part 4 that a test sets short
+    /// (CONTRACTS-4.md 16.1). The role is `Host`.
+    #[doc(hidden)]
+    pub async fn start_with_waits(options: EngineOptions, waits: Waits) -> Result<Engine, EngineError> {
+        Engine::start_with(options, waits, EngineRole::Host).await
+    }
+
+    /// `start` with the waits and the role (CONTRACTS-4.md 14.5 rule 1, 16.1).
+    /// `pitwalld` calls it with `Waits::default()` and its `--role`; a test
+    /// with short waits and the role it checks. Card E419 adds the start of
+    /// part 4 (21.4).
+    pub async fn start_with(options: EngineOptions, waits: Waits, role: EngineRole) -> Result<Engine, EngineError> {
         let engine = Engine {
             inner: Arc::new(Inner {
                 options,
+                role,
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
                 lines: Mutex::new(HashMap::new()),
@@ -265,6 +508,18 @@ impl Engine {
                 #[cfg(test)]
                 crash: Default::default(),
                 ports: Default::default(),
+                agent_status: Default::default(),
+                waits,
+                secrets: tokio::sync::OnceCell::new(),
+                tool_memory: tokio::sync::OnceCell::new(),
+                hub_calls: HubCalls::new(),
+                questions: Default::default(),
+                servers: Servers::new(),
+                devices: DeviceTools::new(),
+                run_locks: Mutex::new(HashSet::new()),
+                push: crate::push_rows::PushState::default(),
+                apns: std::sync::OnceLock::new(),
+                push_watches_host: std::sync::atomic::AtomicBool::new(false),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -283,12 +538,16 @@ impl Engine {
         }
         // An archive, a restore or a delete that did not finish goes on
         // (CONTRACTS-6.md 7.1): the short part now, the long part beside
-        // the start, when the engine is whole. Every other intent is of a
-        // creation, which the owner tries again.
+        // the start, when the engine is whole. A move too, by its own rules
+        // (CONTRACTS-8.md 7.10). Every other intent is of a creation, which
+        // the owner tries again.
         let mut unfinished = Vec::new();
+        let mut moves_on = Vec::new();
         for intent in engine.store(|s| s.open_intents())? {
             if crate::archive::is_archive_intent(&intent.kind) {
                 unfinished.extend(engine.intent_at_start(intent).await);
+            } else if is_move_intent(&intent.kind) {
+                moves_on.extend(engine.move_intent_at_start(intent).await);
             } else {
                 engine.store(|s| s.close_intent(&intent.intent_id, now_ms()))?;
             }
@@ -305,11 +564,35 @@ impl Engine {
         }
         // Part 3: every chat is read from its journal (CONTRACTS-3.md 6.5).
         engine.load_chats().await?;
+        // Part 4: a device whose token was revoked loses its row before the
+        // snapshot is made (14.2 rule 4).
+        engine.forget_revoked_devices().await;
+        // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
+        // revoked or gone. Card E707b writes it; until then it does nothing.
+        engine.forget_push_of_revoked().await;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
+        engine.publish_agents()?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
+        // Part 7 (7.3): push, beside the engine. It spawns its task and
+        // returns; card E707a writes it, until then it does nothing.
+        crate::push::start(&engine);
+        // Part 4 (21.4), beside the rest: a slow server never holds the start.
+        let starting = engine.clone();
+        tokio::spawn(async move {
+            match starting.secrets().await {
+                // A `Corrupt` file was logged by `open`; the store holds no secret then (7.3).
+                // The snapshot was made before the store was open: the slots now, with their events.
+                Ok(_) => starting.publish_servers_with_slots().await,
+                Err(error) => tracing::error!(%error, "the protected store was not opened"),
+            }
+            starting.start_mcp_servers();
+        });
         for intent in unfinished {
             tokio::spawn(engine.clone().go_on(intent));
+        }
+        for intent in moves_on {
+            tokio::spawn(engine.clone().go_on_move(intent));
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
@@ -336,6 +619,30 @@ impl Engine {
 
     pub(crate) fn paths(&self) -> &Paths {
         &self.inner.options.paths
+    }
+
+    /// The protected store of part 4 (CONTRACTS-4.md section 7), opened at
+    /// its first use, so no engine of an older test reaches it.
+    pub(crate) async fn secrets(&self) -> Result<&SecretStore, EngineError> {
+        self.inner
+            .secrets
+            .get_or_try_init(|| async { SecretStore::open(self.paths()).await.map_err(EngineError::from) })
+            .await
+    }
+
+    /// The memory copy of the tools (CONTRACTS-4.md 4.2 rule 8), loaded
+    /// under the store lock at its first use, with the agents of the
+    /// registry. It takes the store lock: never call it inside
+    /// `self.store(|s| …)`, get it before.
+    pub(crate) async fn tool_memory(&self) -> Result<&ToolMemory, EngineError> {
+        self.inner
+            .tool_memory
+            .get_or_try_init(|| async {
+                let memory = self.store(ToolMemory::load)?;
+                memory.set_agents(agents());
+                Ok(memory)
+            })
+            .await
     }
 
     pub(crate) fn registry(&self) -> &Registry {
@@ -381,7 +688,7 @@ impl Engine {
         Ok(organization_env(self.paths(), &project.organization_id, &login))
     }
 
-    fn add_context(&self) -> Result<AddContext, EngineError> {
+    pub(crate) fn add_context(&self) -> Result<AddContext, EngineError> {
         Ok(AddContext {
             store: self.inner.options.store.clone(),
             tools: self.tools()?.clone(),
@@ -394,7 +701,7 @@ impl Engine {
     }
 
     /// The projects folder of this host (CONTRACTS-2.md 5.1).
-    fn projects_folder(&self) -> PathBuf {
+    pub(crate) fn projects_folder(&self) -> PathBuf {
         let named = std::fs::read(self.paths().settings_file())
             .ok()
             .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
@@ -412,9 +719,9 @@ impl Engine {
 
     /// The projects folder, after a look with a time limit
     /// (`check_folder_access`).
-    async fn checked_projects_folder(&self) -> Result<PathBuf, EngineError> {
+    pub(crate) async fn checked_projects_folder(&self) -> Result<PathBuf, EngineError> {
         let folder = self.projects_folder();
-        check_folder_access(&folder).await?;
+        check_folder_access(&folder, &self.inner.options.home).await?;
         Ok(folder)
     }
 
@@ -564,7 +871,14 @@ impl Engine {
         }
         let workspaces = self.store(|s| s.workspaces())?;
         let chats = self.chats_for_snapshot().await?;
+        // Part 4 (section 2): each list in its order.
+        let mcp_servers = self.mcp_server_snapshot();
+        let subagents = self.subagent_snapshot().await?;
+        let devices = self.device_snapshot().await?;
         self.registry().publish(|snapshot| {
+            snapshot.mcp_servers = mcp_servers;
+            snapshot.subagents = subagents;
+            snapshot.devices = devices;
             snapshot.chats = chats;
             snapshot.organizations = organizations;
             snapshot.git_logins = logins;
@@ -639,15 +953,84 @@ impl Engine {
 
     // ---------------------------------------------------------- commands
 
-    async fn run(&self, body: Body, local: bool) -> Result<Outcome, EngineError> {
+    /// The guards of part 4 (CONTRACTS-4.md section 2, "Where" and "Only the
+    /// app changes the tools"; 14.5 rule 1), and of part 8 (CONTRACTS-8.md
+    /// 3.2). `execute_command` runs them before `run`, so before the arm of
+    /// the command. `approver` is `DeviceStore::is_approver` of the caller,
+    /// read before (`is_approver`) for a command of a move only.
+    /// The texts are fixed: no field of the command goes into them.
+    fn guard(&self, body: &Body, caller: &Caller, approver: bool) -> Result<(), EngineError> {
+        let cli = caller.device_id == CLI_DEVICE_ID;
+        let refused = |text: &str| Err(EngineError::new(ErrorCode::FailedPrecondition, text));
+        match body {
+            // `pitwall chat allow` speaks as the device `cli`, and an agent on the host can run it.
+            Body::UpsertMcpServer(_)
+            | Body::RemoveMcpServer(_)
+            | Body::SetMcpSecret(_)
+            | Body::BeginMcpLogin(_)
+            | Body::FinishMcpLogin(_)
+            | Body::ReconnectMcpServer(_)
+            | Body::SetToolState(_)
+            | Body::UpsertSubagent(_)
+            | Body::RemoveSubagent(_)
+            // Part 5, by the same rule: an agent entry names the program that
+            // the engine starts, and an allowed project config runs programs
+            // outside the sandbox (CONTRACTS-5.md 3.1, 5.10; lead decision at
+            // the merge of part 4).
+            | Body::UpsertAgent(_)
+            | Body::RemoveAgent(_)
+            | Body::AllowProjectConfig(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
+            Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
+            // A device is a Mac in front of the owner that reaches the host over the tailnet.
+            Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
+                refused("the device tool is only for a device over the tailnet")
+            }
+            // Only the app shows the card, and it speaks to its Local engine on the local socket.
+            Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
+                refused("only the app runs a device command, on the local socket of its Local engine")
+            }
+            // Part 8: a move is the Mac app's. An agent on the host can speak as `cli`.
+            _ if needs_approver(body) && cli => refused("Use the app."),
+            // A keyed device, or any device when the file cannot be read.
+            _ if needs_approver(body) && !approver => refused("Move a workspace from a Mac."),
+            _ => Ok(()),
+        }
+    }
+
+    /// `DeviceStore::is_approver` of the caller (CONTRACTS-8.md 3.2), read
+    /// off the async threads. It fails closed: a device file that cannot be
+    /// read, or a read that did not end, is no approver, and the log says
+    /// why.
+    async fn is_approver(&self, caller: &Caller) -> bool {
+        let (file, device_id) = (self.paths().devices_file(), caller.device_id.clone());
+        let read = tokio::task::spawn_blocking(move || DeviceStore::open(&file).map(|devices| devices.is_approver(&device_id))).await;
+        match read {
+            Ok(Ok(approver)) => approver,
+            Ok(Err(error)) => {
+                tracing::error!(%error, "the device file cannot be read, no device moves a workspace");
+                false
+            }
+            Err(error) => {
+                tracing::error!(%error, "the read of the device file did not end, no device moves a workspace");
+                false
+            }
+        }
+    }
+
+    async fn run(&self, body: Body, caller: &Caller) -> Result<Outcome, EngineError> {
+        let local = caller.local;
         match body {
             Body::ListFolder(list) => {
-                check_folder_access(&self.folder_of(&list.folder_token)?).await?;
+                check_folder_access(&self.folder_of(&list.folder_token)?, &self.inner.options.home).await?;
                 self.list_folder(&list.folder_token).map(Outcome::Folder)
             }
             Body::OpenProject(open) => {
                 let folder = self.folder_of(&open.folder_token)?;
-                check_folder_access(&folder).await?;
+                check_folder_access(&folder, &self.inner.options.home).await?;
                 let context = self.add_context()?;
                 let env = organization_env(self.paths(), &self.organization_or_first(&open.organization_id)?, "");
                 let row = add_open::open_project(&context, &folder, &open.organization_id, &env).await?;
@@ -741,7 +1124,7 @@ impl Engine {
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
             Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
-            Body::RestoreCheckpoint(restore) => self.restore_checkpoint(restore).await.map(Outcome::Checkpoint),
+            Body::RestoreCheckpoint(restore) => self.restore_checkpoint_checked(restore).await,
             // The third version of CONTRACTS-3.md (sections 15 and 16).
             Body::UploadAttachment(part) => self.upload_attachment(part).await.map(Outcome::Upload),
             // The hub serves the agents of this host only: its replies hold
@@ -750,7 +1133,7 @@ impl Engine {
                 ErrorCode::FailedPrecondition,
                 "the tool hub answers only on the local socket of the host",
             )),
-            Body::HubCall(call) => self.hub_call(call).await.map(Outcome::HubReply),
+            Body::HubCall(call) => self.hub_call(call, caller).await.map(Outcome::HubReply),
             // Part 6 (CONTRACTS-6.md section 2). `review.rs` has the wiring
             // of the cards E42, E43 and E44; card E47 is in the store.
             Body::ListFiles(list) => self.list_files(list).await.map(Outcome::Files),
@@ -767,7 +1150,99 @@ impl Engine {
             Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
             Body::RestoreWorkspace(ask) => self.restore_workspace(ask).await.map(Outcome::Workspace),
             Body::DeleteWorkspace(ask) => self.delete_workspace(ask).await.map(done),
-            other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
+            // Part 5 (CONTRACTS-5.md section 2): each command to the one
+            // function of the card that owns it.
+            Body::UpsertAgent(upsert) => self.upsert_agent(upsert).await.map(Outcome::Agent),
+            Body::RemoveAgent(remove) => self.remove_agent(remove).await.map(done),
+            Body::CheckAgent(check) => self.check_agent(check).await.map(Outcome::AgentStatus),
+            Body::OpenAgentLogin(open) => self.open_agent_login(open).await.map(Outcome::Terminal),
+            Body::ReadProjectConfig(read) => self.read_project_config(read).await.map(Outcome::ProjectConfig),
+            Body::AllowProjectConfig(allow) => self.allow_project_config(allow).await.map(done),
+            Body::RemoveNestedRepo(remove) => self.remove_nested_repo(remove).await.map(done),
+            Body::ListModels(list) => self.list_models(list).await.map(Outcome::Models),
+            // Part 4 (CONTRACTS-4.md section 2). `guard` ran before these arms.
+            Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
+            Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
+            Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
+            Body::BeginMcpLogin(begin) => self.begin_mcp_login(begin).await.map(Outcome::McpLogin),
+            Body::FinishMcpLogin(finish) => self.finish_mcp_login(finish).await.map(Outcome::McpServer),
+            Body::ReconnectMcpServer(re) => self.reconnect_mcp_server(&re.server_id).await.map(Outcome::McpServer),
+            Body::ListChatTools(list) => self.list_chat_tools(&list.chat_id).await.map(Outcome::ChatTools),
+            Body::SetToolState(set) => self.set_tool_state(set).await.map(done),
+            Body::UpsertSubagent(up) => self.upsert_subagent(up).await.map(Outcome::Subagent),
+            Body::RemoveSubagent(rm) => self.remove_subagent(&rm.subagent_id).await.map(done),
+            Body::ReadSubagent(read) => self.read_subagent(&read.subagent_id).await.map(Outcome::Subagent),
+            Body::RegisterDevice(reg) => self.register_device(caller, reg).await.map(Outcome::Device),
+            Body::UnregisterDevice(_) => self.unregister_device(caller).await.map(done),
+            Body::AnswerDeviceRun(answer) => self.answer_device_run(caller, answer).await.map(done),
+            Body::RunDeviceCommand(run) => device_run::run(&run, &self.inner.options.home).await.map(Outcome::DeviceRunResult),
+            // Part 7 (CONTRACTS-7.md 8.1): the commands of push.
+            Body::RegisterPush(_) | Body::RemovePush(_) | Body::SetPresence(_) | Body::SetPushKey(_) => {
+                self.push_command(body, caller).await.map(done)
+            }
+            // Part 8 (CONTRACTS-8.md section 3). `guard` ran before these
+            // arms. Each runs as a task of its own (3.1), in the file of its
+            // card: `move_out.rs` (E806a), `move_out_end.rs` (E806c),
+            // `move_in.rs` (E808a), `move_in_write.rs` (E808b),
+            // `move_finish.rs` (E809a).
+            Body::PreviewMove(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.preview_move(ask).await })
+                    .await
+                    .map(Outcome::MovePreview)
+            }
+            Body::MoveOutPrepare(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_out_prepare(ask).await })
+                    .await
+                    .map(Outcome::MoveManifest)
+            }
+            Body::MoveRead(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_read(ask).await })
+                    .await
+                    .map(Outcome::MoveChunk)
+            }
+            Body::MoveOutFinish(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_out_finish(ask).await })
+                    .await
+                    .map(Outcome::Workspace)
+            }
+            Body::MoveCancel(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_cancel(ask).await }).await.map(done)
+            }
+            Body::MoveInBegin(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_in_begin(ask).await })
+                    .await
+                    .map(Outcome::MoveInStatus)
+            }
+            Body::MoveWrite(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_write(ask).await })
+                    .await
+                    .map(Outcome::MoveWritten)
+            }
+            Body::MoveInFinish(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_in_finish(ask).await })
+                    .await
+                    .map(Outcome::Workspace)
+            }
+            // Search (CONTRACTS-9.md section 1).
+            Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
+            // The connection layer answers these before the upper engine (8.1).
+            Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
+                "a command",
+                format!("{} is answered by the connection, not by this engine", body_name(&body)),
+            )),
+            // The name only: a field of a command can hold a secret.
+            other => Err(EngineError::internal(
+                "a command",
+                format!("{} is not a command of this engine", body_name(&other)),
+            )),
         }
     }
 
@@ -802,7 +1277,7 @@ impl Engine {
         })
     }
 
-    fn organization_or_first(&self, organization_id: &str) -> Result<String, EngineError> {
+    pub(crate) fn organization_or_first(&self, organization_id: &str) -> Result<String, EngineError> {
         if organization_id.is_empty() {
             self.store(|s| s.first_organization_id())
         } else {
@@ -812,7 +1287,7 @@ impl Engine {
 
     /// The environment of a login that works: `GH_CONFIG_DIR`. `NOT_FOUND`
     /// for no such login, `FAILED_PRECONDITION` when it is logged out.
-    async fn logged_in_env(&self, git_login_id: &str) -> Result<Vec<(String, String)>, EngineError> {
+    pub(crate) async fn logged_in_env(&self, git_login_id: &str) -> Result<Vec<(String, String)>, EngineError> {
         self.store(|s| s.git_login(git_login_id))?
             .ok_or_else(|| EngineError::not_found(format!("no GitHub login {git_login_id}")))?;
         let folder = self.paths().gh_login(git_login_id);
@@ -900,7 +1375,14 @@ impl Engine {
             for terminal in self.registry().terminals_of(&workspace.workspace_id) {
                 self.registry().close(&terminal).await;
             }
-            self.store(|s| s.remove_workspace(&workspace.workspace_id))?;
+            // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
+            let memory = self.tool_memory().await?;
+            self.store(|s| {
+                s.remove_workspace(&workspace.workspace_id)?;
+                // Its tool profile went with the row (4.2 rule 3).
+                memory.remove_workspace(&workspace.workspace_id);
+                Ok(())
+            })?;
             self.registry().publish(|snapshot| {
                 snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
                 Some(Event::WorkspaceRemoved(pb::Removed {
@@ -1161,10 +1643,19 @@ impl Engine {
                 | Body::ArchiveWorkspace(_)
                 | Body::RestoreWorkspace(_)
                 | Body::DeleteWorkspace(_)
+                // Part 5 (the table of CONTRACTS-5.md section 2).
+                | Body::OpenAgentLogin(_)
+                // Part 4 (the table of CONTRACTS-4.md section 2).
+                | Body::FinishMcpLogin(_)
+                | Body::RunDeviceCommand(_)
+                // Part 8 (the table of CONTRACTS-8.md 3.1).
+                | Body::MoveOutPrepare(_)
+                | Body::MoveOutFinish(_)
+                | Body::MoveInFinish(_)
         )
     }
 
-    async fn execute_command(&self, command: pb::Command, local: bool) -> pb::CommandResult {
+    async fn execute_command(&self, command: pb::Command, caller: &Caller) -> pb::CommandResult {
         let command_id = command.command_id.clone();
         let answer = |result: Result<Outcome, EngineError>| pb::CommandResult {
             command_id: command_id.clone(),
@@ -1180,6 +1671,13 @@ impl Engine {
         let Some(body) = command.body else {
             return answer(Err(EngineError::invalid("the command has no body")));
         };
+        // Before the guard, off the async threads: it reads `devices.json`
+        // (CONTRACTS-8.md 3.2).
+        let approver = needs_approver(&body) && self.is_approver(caller).await;
+        // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
+        if let Err(error) = self.guard(&body, caller, approver) {
+            return answer(Err(error));
+        }
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
         let stored_result = || {
@@ -1224,7 +1722,7 @@ impl Engine {
         let ran = again.is_none();
         let result = match again {
             Some(result) => result,
-            None => answer(self.run(body, local).await),
+            None => answer(self.run(body, caller).await),
         };
         if ran
             && stored
@@ -1276,12 +1774,69 @@ impl Upper for Engine {
                 | Some(Body::ArchiveWorkspace(_))
                 | Some(Body::RestoreWorkspace(_))
                 | Some(Body::DeleteWorkspace(_))
+                // Part 5 (the table of CONTRACTS-5.md section 2): a program
+                // of an agent, the files of a workspace, git, a side process.
+                | Some(Body::CheckAgent(_))
+                | Some(Body::ReadProjectConfig(_))
+                | Some(Body::RemoveNestedRepo(_))
+                | Some(Body::ListModels(_))
+                // Part 4 (the "yes" rows of CONTRACTS-4.md section 2): a
+                // call of the hub can wait many minutes, a login asks a
+                // server, a device command runs.
+                | Some(Body::HubCall(_))
+                | Some(Body::RemoveMcpServer(_))
+                | Some(Body::BeginMcpLogin(_))
+                | Some(Body::FinishMcpLogin(_))
+                | Some(Body::ReconnectMcpServer(_))
+                | Some(Body::ListChatTools(_))
+                | Some(Body::ReadSubagent(_))
+                | Some(Body::RunDeviceCommand(_))
+                // Part 8 (the table of CONTRACTS-8.md 3.1): a move stops
+                // agents, packs and unpacks files, and runs git; a chunk is
+                // a disk read or an `fsync`.
+                | Some(Body::PreviewMove(_))
+                | Some(Body::MoveOutPrepare(_))
+                | Some(Body::MoveRead(_))
+                | Some(Body::MoveOutFinish(_))
+                | Some(Body::MoveCancel(_))
+                | Some(Body::MoveInBegin(_))
+                | Some(Body::MoveWrite(_))
+                | Some(Body::MoveInFinish(_))
+                // Search (CONTRACTS-9.md section 1): git or a walk of the
+                // folder, up to `SEARCH_TIMEOUT`.
+                | Some(Body::SearchFiles(_))
         )
     }
 
     fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
-        let engine = self.clone();
-        Box::pin(async move { engine.execute_command(command, local).await })
+        let caller = Caller {
+            local,
+            ..Default::default()
+        };
+        self.execute_from(command, &caller)
+    }
+
+    fn execute_from(
+        &self,
+        command: pb::Command,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        Box::pin(async move { engine.execute_command(command, &caller).await })
+    }
+
+    fn watch_device(
+        &self,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        Box::pin(async move { engine.watch_device(&caller).await })
+    }
+
+    fn connection_closed(&self, caller: &Caller) {
+        self.hub_connection_closed(caller);
+        // Part 7 (7.4): its presence goes with it.
+        crate::push_rows::connection_closed(&self.inner.push, caller);
     }
 
     fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
@@ -1323,6 +1878,318 @@ impl Upper for Engine {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<pitwall_term::registry::SessionSubscription, EngineError>> + Send>> {
         let engine = self.clone();
         Box::pin(async move { engine.watch_session(&chat_id, position, lagged).await })
+    }
+}
+
+/// The commands of a move that only an approver that is not `cli` sends:
+/// every command of CONTRACTS-8.md 3.1 but `preview_move` (3.2).
+fn needs_approver(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::MoveOutPrepare(_)
+            | Body::MoveRead(_)
+            | Body::MoveOutFinish(_)
+            | Body::MoveCancel(_)
+            | Body::MoveInBegin(_)
+            | Body::MoveWrite(_)
+            | Body::MoveInFinish(_)
+    )
+}
+
+/// The kinds of the intents of a move (CONTRACTS-8.md 7.3, 7.8, 10.1).
+pub(crate) const MOVE_OUT: &str = "move_out";
+pub(crate) const MOVE_IN: &str = "move_in";
+
+/// True for an intent of a move, which a start of the engine leaves to
+/// the rules of CONTRACTS-8.md 7.10.
+fn is_move_intent(kind: &str) -> bool {
+    [MOVE_OUT, MOVE_IN].contains(&kind)
+}
+
+/// The snake-case name of a command, for an error that must not hold a field
+/// of the command (CONTRACTS-4.md 21.2: the value of `set_mcp_secret` is a
+/// secret).
+fn body_name(body: &Body) -> &'static str {
+    match body {
+        Body::OpenTerminal(_) => "open_terminal",
+        Body::ResizeTerminal(_) => "resize_terminal",
+        Body::CloseTerminal(_) => "close_terminal",
+        Body::ListTerminals(_) => "list_terminals",
+        Body::ListFolder(_) => "list_folder",
+        Body::OpenProject(_) => "open_project",
+        Body::ListRepos(_) => "list_repos",
+        Body::CloneProject(_) => "clone_project",
+        Body::CreateProject(_) => "create_project",
+        Body::UpdateProject(_) => "update_project",
+        Body::RemoveProject(_) => "remove_project",
+        Body::CreateWorkspace(_) => "create_workspace",
+        Body::RetryWorkspace(_) => "retry_workspace",
+        Body::DiscardWorkspace(_) => "discard_workspace",
+        Body::CopyAgain(_) => "copy_again",
+        Body::CreateOrganization(_) => "create_organization",
+        Body::UpdateOrganization(_) => "update_organization",
+        Body::CreateGitLogin(_) => "create_git_login",
+        Body::CheckGitLogin(_) => "check_git_login",
+        Body::CreateChat(_) => "create_chat",
+        Body::UpdateChat(_) => "update_chat",
+        Body::SendPrompt(_) => "send_prompt",
+        Body::CancelPrompt(_) => "cancel_prompt",
+        Body::InterruptChat(_) => "interrupt_chat",
+        Body::AnswerApproval(_) => "answer_approval",
+        Body::StopChat(_) => "stop_chat",
+        Body::RetryChat(_) => "retry_chat",
+        Body::ReadEvents(_) => "read_events",
+        Body::ListCheckpoints(_) => "list_checkpoints",
+        Body::RestoreCheckpoint(_) => "restore_checkpoint",
+        Body::UploadAttachment(_) => "upload_attachment",
+        Body::HubCall(_) => "hub_call",
+        Body::ListFiles(_) => "list_files",
+        Body::ReadFile(_) => "read_file",
+        Body::WriteFile(_) => "write_file",
+        Body::DiffWorkspace(_) => "diff_workspace",
+        Body::DiffFile(_) => "diff_file",
+        Body::CreatePullRequest(_) => "create_pull_request",
+        Body::PreviewArchive(_) => "preview_archive",
+        Body::ArchiveWorkspace(_) => "archive_workspace",
+        Body::RestoreWorkspace(_) => "restore_workspace",
+        Body::DeleteWorkspace(_) => "delete_workspace",
+        Body::UsageQuery(_) => "usage_query",
+        Body::LimitHistory(_) => "limit_history",
+        Body::PushBranch(_) => "push_branch",
+        Body::UpsertAgent(_) => "upsert_agent",
+        Body::RemoveAgent(_) => "remove_agent",
+        Body::CheckAgent(_) => "check_agent",
+        Body::OpenAgentLogin(_) => "open_agent_login",
+        Body::ListModels(_) => "list_models",
+        Body::AllowProjectConfig(_) => "allow_project_config",
+        Body::RemoveNestedRepo(_) => "remove_nested_repo",
+        Body::ReadProjectConfig(_) => "read_project_config",
+        Body::UpsertMcpServer(_) => "upsert_mcp_server",
+        Body::RemoveMcpServer(_) => "remove_mcp_server",
+        Body::SetMcpSecret(_) => "set_mcp_secret",
+        Body::BeginMcpLogin(_) => "begin_mcp_login",
+        Body::FinishMcpLogin(_) => "finish_mcp_login",
+        Body::ReconnectMcpServer(_) => "reconnect_mcp_server",
+        Body::ListChatTools(_) => "list_chat_tools",
+        Body::SetToolState(_) => "set_tool_state",
+        Body::UpsertSubagent(_) => "upsert_subagent",
+        Body::RemoveSubagent(_) => "remove_subagent",
+        Body::ReadSubagent(_) => "read_subagent",
+        Body::RegisterDevice(_) => "register_device",
+        Body::UnregisterDevice(_) => "unregister_device",
+        Body::AnswerDeviceRun(_) => "answer_device_run",
+        Body::RunDeviceCommand(_) => "run_device_command",
+        Body::AnswerPair(_) => "answer_pair",
+        Body::RegisterPush(_) => "register_push",
+        Body::RemovePush(_) => "remove_push",
+        Body::SetPresence(_) => "set_presence",
+        Body::SetPushKey(_) => "set_push_key",
+        Body::BeginPairing(_) => "begin_pairing",
+        Body::EndPairing(_) => "end_pairing",
+        // Part 8 (CONTRACTS-8.md 3.1).
+        Body::PreviewMove(_) => "preview_move",
+        Body::MoveOutPrepare(_) => "move_out_prepare",
+        Body::MoveRead(_) => "move_read",
+        Body::MoveOutFinish(_) => "move_out_finish",
+        Body::MoveCancel(_) => "move_cancel",
+        Body::MoveInBegin(_) => "move_in_begin",
+        Body::MoveWrite(_) => "move_write",
+        Body::MoveInFinish(_) => "move_in_finish",
+        Body::SearchFiles(_) => "search_files",
+    }
+}
+
+impl Engine {
+    /// Runs a command of push (CONTRACTS-7.md 8.1) on a blocking thread:
+    /// each reads or writes the store or a file. A panic there (a body that
+    /// is not built yet, or a fault) answers this one command with
+    /// `INTERNAL` and its cause, and the connection serves on.
+    ///
+    /// What a panic does to the store lock: the lock is a std `Mutex`, so a
+    /// panic while the card's code holds it poisons it, and every store call
+    /// of the engine would then answer `INTERNAL` "its lock is poisoned"
+    /// until a restart. So `push_panicked` clears the poison. The store is
+    /// sound again: a rusqlite transaction rolls back when it is dropped
+    /// while unwinding, and a single statement is atomic. Between the panic
+    /// and the clear, another command can still get that `INTERNAL`. The
+    /// cards keep that window rare: they take the lock only around one
+    /// store call (`push_rows::locked`), never across their own logic.
+    async fn push_command(&self, body: Body, caller: &Caller) -> Result<(), EngineError> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        match tokio::task::spawn_blocking(move || engine.push_command_now(body, &caller)).await {
+            Ok(result) => result,
+            Err(error) => Err(self.push_panicked("a command of push", error)),
+        }
+    }
+
+    /// The end of a blocking task of push that panicked or was cancelled:
+    /// one log line with the cause, the store lock cleared of its poison
+    /// (see `push_command`), and the error to answer.
+    fn push_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
+        let cause = match error.try_into_panic() {
+            Ok(panic) => panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+                .unwrap_or_else(|| "a panic".to_string()),
+            Err(error) => error.to_string(),
+        };
+        tracing::error!(what, cause, "a task of push ended early");
+        self.inner.options.store.clear_poison();
+        EngineError::internal("this command failed", cause)
+    }
+
+    /// The arms of `push_command`, on a blocking thread.
+    fn push_command_now(&self, body: Body, caller: &Caller) -> Result<(), EngineError> {
+        let store = &self.inner.options.store;
+        match body {
+            Body::RegisterPush(register) => {
+                let devices = DeviceStore::open(&self.paths().devices_file())?;
+                crate::push_rows::register_push(store, &devices, caller, &register, now_ms())
+            }
+            Body::RemovePush(_) => {
+                let devices = DeviceStore::open(&self.paths().devices_file())?;
+                crate::push_rows::remove_push(store, &devices, caller)
+            }
+            Body::SetPresence(presence) => {
+                crate::push_rows::set_presence(&self.inner.push, caller, &presence);
+                Ok(())
+            }
+            Body::SetPushKey(set) => {
+                crate::push_key::set_push_key(self.paths(), caller, &set)?;
+                // From now on push uses the new key, or is off (7.5). Before
+                // the task of push put its sender here, that task reads the
+                // files itself after it did (`push::start`, step 1).
+                if let Some(sender) = self.inner.apns.get() {
+                    sender.load_key();
+                }
+                Ok(())
+            }
+            other => Err(EngineError::internal(
+                "a command",
+                format!("{} is not a command of push", body_name(&other)),
+            )),
+        }
+    }
+
+    /// At the start (CONTRACTS-7.md 12.2): `push_rows::forget_push_of_revoked`
+    /// with the devices file, on a blocking thread. A failure, a panic
+    /// included (whose poison of the store lock is cleared, see
+    /// `push_command`), is logged with its cause and stops nothing.
+    async fn forget_push_of_revoked(&self) {
+        let (store, file) = (self.inner.options.store.clone(), self.paths().devices_file());
+        let forgotten = tokio::task::spawn_blocking(move || {
+            let devices = DeviceStore::open(&file)?;
+            crate::push_rows::forget_push_of_revoked(&store, &devices)
+        })
+        .await;
+        match forgotten {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "the push rows of revoked devices could not be removed"),
+            Err(error) => {
+                let error = self.push_panicked("the push rows of revoked devices", error);
+                tracing::error!(%error, "the push rows of revoked devices could not be removed");
+            }
+        }
+    }
+
+    /// How many clients watch the `host` stream: the subscribers of the
+    /// registry, less the one of the task of push while it holds one
+    /// (`push_watches_host`). `ports::watch` scans only while this is above
+    /// 0, so push never makes the engine scan ports for nobody.
+    pub(crate) fn host_clients(&self) -> usize {
+        let push = usize::from(self.inner.push_watches_host.load(std::sync::atomic::Ordering::SeqCst));
+        self.registry().host_watchers().saturating_sub(push)
+    }
+
+    // ---------------------------------------- part 8 at a start of the engine
+
+    /// An intent of a move that a start of the engine finds (CONTRACTS-8.md
+    /// 7.10), before the chats are read. The answer is the intent when the
+    /// move goes on by itself: `go_on_move` runs it beside the start, once
+    /// the engine is whole. The rules are those of the cards E806c
+    /// (`move_out_end::intent_at_start`) and E809a
+    /// (`move_finish::intent_at_start`). They run as a task of their own: a
+    /// panic there (a card that is not built yet, or a fault) is logged with
+    /// its cause, the intent stays open as it is, and the start goes on.
+    /// Nothing is removed at a start.
+    async fn move_intent_at_start(&self, intent: IntentRow) -> Option<IntentRow> {
+        let (engine, kind, step) = (self.clone(), intent.kind.clone(), intent.step);
+        let task = tokio::spawn(async move {
+            if intent.kind == MOVE_OUT {
+                crate::move_out_end::intent_at_start(&engine, intent).await
+            } else {
+                crate::move_finish::intent_at_start(&engine, intent).await
+            }
+        });
+        match task.await {
+            Ok(answer) => answer,
+            Err(error) => {
+                let error = self.move_panicked("the start rule of a move", error);
+                tracing::error!(%error, kind, step, "a move that did not finish stays as it is");
+                None
+            }
+        }
+    }
+
+    /// Goes on with a move that the engine was stopped in, from the step of
+    /// its intent (CONTRACTS-8.md 7.10), beside the start (`Engine::start`
+    /// spawns it).
+    async fn go_on_move(self, intent: IntentRow) {
+        if intent.kind == MOVE_OUT {
+            crate::move_out_end::go_on(self, intent).await
+        } else {
+            crate::move_finish::go_on(self, intent).await
+        }
+    }
+
+    /// Runs a command of a move as a task of its own (CONTRACTS-8.md 3.1): a
+    /// client that goes away does not stop it between two steps. A panic of
+    /// the task (a body of a card that is not built yet, or a fault) answers
+    /// this one command with `INTERNAL` and its cause, and the connection
+    /// serves on.
+    async fn move_task<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, EngineError>> + Send + 'static,
+    ) -> Result<T, EngineError> {
+        match tokio::spawn(work).await {
+            Ok(result) => result,
+            Err(error) => Err(self.move_panicked("a command of a move", error)),
+        }
+    }
+
+    /// The end of a task of a move that panicked or was cancelled: one log
+    /// line with the cause, the store lock cleared of its poison (as
+    /// `push_panicked`, whose reasons hold here too), and the error to
+    /// answer.
+    fn move_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
+        let cause = match error.try_into_panic() {
+            Ok(panic) => panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+                .unwrap_or_else(|| "a panic".to_string()),
+            Err(error) => error.to_string(),
+        };
+        tracing::error!(what, cause, "a task of a move ended early");
+        self.inner.options.store.clear_poison();
+        EngineError::internal("this command failed", cause)
+    }
+
+    /// `move_cancel` (CONTRACTS-8.md 7.9) goes to the side of the move on
+    /// this host: `move_cancel_out` (card E806c) or `move_cancel_in` (card
+    /// E808b). An unknown `move_id`, or a text that is no ID: done.
+    async fn move_cancel(&self, ask: pb::MoveCancel) -> Result<(), EngineError> {
+        if !is_valid_id(&ask.move_id) {
+            return Ok(());
+        }
+        match self.store(|s| s.move_row(&ask.move_id))? {
+            None => Ok(()),
+            Some(row) => match row.side {
+                pitwall_store::MoveSide::Out => self.move_cancel_out(&row).await,
+                pitwall_store::MoveSide::In => self.move_cancel_in(&row).await,
+            },
+        }
     }
 }
 
@@ -1379,15 +2246,983 @@ mod folder_access_tests {
     #[tokio::test]
     async fn lead_a_folder_that_reads_or_does_not_exist_passes_the_look() {
         let dir = tempfile::tempdir().expect("temp dir");
-        check_folder_access(dir.path()).await.expect("a folder that reads");
-        check_folder_access(&dir.path().join("missing"))
+        check_folder_access(dir.path(), dir.path()).await.expect("a folder that reads");
+        check_folder_access(&dir.path().join("missing"), dir.path())
             .await
             .expect("a folder that does not exist yet");
         // A file in place of the folder: an error that names no path.
         let file = dir.path().join("file");
         std::fs::write(&file, "x").expect("file");
-        let error = check_folder_access(&file).await.expect_err("not a folder");
+        let error = check_folder_access(&file, dir.path()).await.expect_err("not a folder");
         assert_eq!(error.code, ErrorCode::FailedPrecondition);
         assert!(!error.message.contains(dir.path().to_str().expect("utf-8")));
+    }
+}
+
+/// Cards A978 and A978b: the text when macOS holds a look back, and the
+/// looks a command joins or starts. Each test has its own table. The looks
+/// are fakes that wait until the test lets them go, as macOS does until the
+/// owner answers. No real folder is read.
+#[cfg(test)]
+mod a978_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    /// A look that counts its start, then waits until its sender sends or is
+    /// dropped, and finds the folder readable.
+    fn held_look(started: &Arc<AtomicUsize>) -> (mpsc::Sender<()>, impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+        let (release, released) = mpsc::channel::<()>();
+        let started = started.clone();
+        let look = move || {
+            started.fetch_add(1, Ordering::SeqCst);
+            // A dropped sender lets the look go too: the test is over.
+            let _ = released.recv();
+            Ok(())
+        };
+        (release, look)
+    }
+
+    fn newest(table: &Mutex<Looks>, folder: &Path) -> Option<Look> {
+        table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_folder
+            .get(folder)
+            .cloned()
+    }
+
+    fn threads(table: &Mutex<Looks>) -> usize {
+        table.lock().unwrap_or_else(std::sync::PoisonError::into_inner).threads
+    }
+
+    /// Waits until the thread of `look` has returned and its `Ending` has
+    /// dropped: the channel closes after the table is changed.
+    async fn ended(look: Look) {
+        let mut answer = look.answer;
+        let closed = tokio::time::timeout(Duration::from_secs(10), answer.wait_for(|_| false)).await;
+        assert!(matches!(closed, Ok(Err(_))), "the thread of look {} did not end", look.id);
+    }
+
+    #[tokio::test]
+    async fn a978_a_held_back_look_says_both_ways_and_names_the_protected_folder() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        let limits = LookLimits {
+            wait: Duration::from_millis(50),
+            max_age: HOUR,
+            stuck_max: 100,
+        };
+        let home = PathBuf::from("/Users/a978-names");
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        let cases = [
+            (home.join("Documents/Code"), "the Documents folder"),
+            (home.join("Documents"), "the Documents folder"),
+            (home.join("Desktop"), "the Desktop folder"),
+            (home.join("Downloads/repos"), "the Downloads folder"),
+            (home.join("Code"), "this folder"),
+            (home.join("DocumentsOld"), "this folder"),
+            (PathBuf::from("/Volumes/a978/Documents"), "this folder"),
+        ];
+        for (folder, named) in cases {
+            let (release, look) = held_look(&started);
+            releases.push(release);
+            let error = look_at_folder(&TABLE, limits, &folder, &home, look)
+                .await
+                .expect_err("macOS holds the look back");
+            assert_eq!(error.code, ErrorCode::FailedPrecondition, "{folder:?}");
+            assert_eq!(
+                error.message,
+                format!(
+                    "macOS may ask on the screen of the host for access to {named}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+                ),
+                "{folder:?}"
+            );
+            assert!(
+                !error.message.contains("/Users") && !error.message.contains("/Volumes"),
+                "no path: {folder:?}"
+            );
+        }
+        drop(releases);
+    }
+
+    #[tokio::test]
+    async fn a978_two_commands_on_one_waiting_folder_start_one_look() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        let short = LookLimits {
+            wait: Duration::from_millis(100),
+            max_age: HOUR,
+            stuck_max: 8,
+        };
+        let long = LookLimits {
+            wait: Duration::from_secs(60),
+            ..short
+        };
+        let home = PathBuf::from("/Users/a978-one-look");
+        let folder = home.join("Documents/Code");
+        let first_started = Arc::new(AtomicUsize::new(0));
+        let never_started = Arc::new(AtomicUsize::new(0));
+
+        // The first command waits its time, and its look stays blocked.
+        let (release_first, look) = held_look(&first_started);
+        let first = look_at_folder(&TABLE, short, &folder, &home, look).await.expect_err("held back");
+        let one = newest(&TABLE, &folder).expect("look 1 waits");
+
+        // A second command with a long wait has the same answer at once: it
+        // joins the look of the first, which has waited out, and starts none.
+        let (_never, look) = held_look(&never_started);
+        let begun = std::time::Instant::now();
+        let second = look_at_folder(&TABLE, long, &folder, &home, look).await.expect_err("held back");
+        assert!(begun.elapsed() < Duration::from_secs(30), "at once: {:?}", begun.elapsed());
+        assert_eq!(second.message, first.message);
+        assert_eq!(threads(&TABLE), 1, "no second thread");
+        assert_eq!(newest(&TABLE, &folder).map(|look| look.id), Some(one.id));
+
+        // macOS answers: the look ends, and the folder leaves the table.
+        release_first.send(()).expect("the look waits");
+        ended(one).await;
+        assert!(newest(&TABLE, &folder).is_none());
+        assert_eq!(threads(&TABLE), 0);
+
+        // The next command looks again. A command beside it joins that look
+        // and gets its answer when macOS gives it. Each is polled once, in
+        // this order, before the look is let go.
+        let third_started = Arc::new(AtomicUsize::new(0));
+        let (release_third, look) = held_look(&third_started);
+        let (_never, unused) = held_look(&never_started);
+        let mut third = std::pin::pin!(look_at_folder(&TABLE, long, &folder, &home, look));
+        let mut fourth = std::pin::pin!(look_at_folder(&TABLE, long, &folder, &home, unused));
+        assert!(tokio::time::timeout(Duration::ZERO, &mut third).await.is_err(), "the third waits");
+        assert!(tokio::time::timeout(Duration::ZERO, &mut fourth).await.is_err(), "the fourth waits");
+        assert_eq!(threads(&TABLE), 1, "one look for the two");
+        release_third.send(()).expect("the look waits");
+        let (third, fourth) = tokio::join!(third, fourth);
+        third.expect("the folder reads");
+        fourth.expect("the same answer");
+        assert_eq!(third_started.load(Ordering::SeqCst), 1);
+        assert_eq!(never_started.load(Ordering::SeqCst), 0, "a joined look never runs");
+    }
+
+    #[tokio::test]
+    async fn a978b_past_its_age_a_look_is_not_joined_and_its_end_leaves_the_fresh_one() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        // No wait and no age: the next command already comes too late.
+        let limits = LookLimits {
+            wait: Duration::ZERO,
+            max_age: Duration::ZERO,
+            stuck_max: 8,
+        };
+        let home = PathBuf::from("/Users/a978b-age");
+        let folder = home.join("Documents/Code");
+        let started = Arc::new(AtomicUsize::new(0));
+
+        let (release_one, look) = held_look(&started);
+        look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+        let one = newest(&TABLE, &folder).expect("look 1 waits");
+
+        // The owner allowed pitwalld, but macOS keeps look 1 blocked: a try
+        // again starts look 2.
+        let (release_two, look) = held_look(&started);
+        look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+        let two = newest(&TABLE, &folder).expect("look 2 waits");
+        assert_ne!(two.id, one.id, "a fresh look");
+        assert_eq!(threads(&TABLE), 2);
+
+        // Look 1 ends at last: look 2 stays in the table.
+        release_one.send(()).expect("look 1 waits");
+        ended(one).await;
+        assert_eq!(newest(&TABLE, &folder).map(|look| look.id), Some(two.id), "look 2 stays");
+        assert_eq!(threads(&TABLE), 1);
+
+        drop(release_two);
+        ended(two).await;
+        assert!(newest(&TABLE, &folder).is_none());
+        assert_eq!(threads(&TABLE), 0);
+    }
+
+    #[tokio::test]
+    async fn a978b_past_the_cap_a_command_joins_the_newest_look() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        let limits = LookLimits {
+            wait: Duration::ZERO,
+            max_age: Duration::ZERO,
+            stuck_max: 2,
+        };
+        let home = PathBuf::from("/Users/a978b-cap");
+        let folder = home.join("Documents/Code");
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        let mut looks = Vec::new();
+
+        // Two blocked looks at one folder: the cap.
+        for _ in 0..2 {
+            let (release, look) = held_look(&started);
+            releases.push(release);
+            look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+            looks.push(newest(&TABLE, &folder).expect("a look waits"));
+        }
+        assert_eq!(threads(&TABLE), 2);
+        let newest_id = looks[1].id;
+
+        // A third try joins the newest look and starts no thread.
+        let (release, look) = held_look(&started);
+        releases.push(release);
+        let third = look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+        assert_eq!(third.message, held_back(&folder, &home));
+        assert_eq!(threads(&TABLE), 2, "no thread past the cap");
+        assert_eq!(newest(&TABLE, &folder).map(|look| look.id), Some(newest_id));
+
+        // A folder with no look still gets one.
+        let other = home.join("Code");
+        let (release, look) = held_look(&started);
+        releases.push(release);
+        look_at_folder(&TABLE, limits, &other, &home, look).await.expect_err("held back");
+        looks.push(newest(&TABLE, &other).expect("a look at the other folder"));
+        assert_eq!(threads(&TABLE), 3);
+
+        drop(releases);
+        for look in looks {
+            ended(look).await;
+        }
+        assert_eq!(threads(&TABLE), 0);
+    }
+}
+
+#[cfg(test)]
+mod part7_tests {
+    use pitwall_net::client::{Client, Credentials};
+    use pitwall_net::conn::{self, Host, Via};
+    use pitwall_net::devices::DeviceStore;
+    use pitwall_net::local::LocalListener;
+    use pitwall_term::registry::RegistryOptions;
+
+    use super::*;
+
+    /// The four commands of push on a connection of version 2 pass the
+    /// version check and reach this engine, which answers each of them, and
+    /// the connection serves on (CONTRACTS-7.md 8.1, 15.2). S7d changed what
+    /// this test asks: no longer the answer "not built yet", but an answer
+    /// that holds before and after the cards E707b and E717. Before, each
+    /// stops at `not_built` of its card, which the engine answers with
+    /// `INTERNAL`; after, on the local socket, `register_push` and
+    /// `remove_push` are `FAILED_PRECONDITION` (7.3), and `set_presence` and
+    /// an empty `set_push_key` are `done` (7.4, 7.5). Never the refusal of
+    /// version 1.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e702_unit_new_commands_on_version_2_are_not_built_yet() {
+        let dir = tempfile::Builder::new().prefix("pw702w").tempdir_in("/tmp").expect("temp dir");
+        let paths = Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
+        let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = Registry::load(options).await.expect("the registry");
+        let _engine = Engine::start(EngineOptions {
+            paths: paths.clone(),
+            store,
+            registry: registry.clone(),
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
+        let device_id = new_id();
+        let token = devices.issue(&device_id, "test device").expect("a token");
+        let (_stopping, stopped) = watch::channel(false);
+        let host = Host {
+            name: "Test Host".into(),
+            build: pitwall_core::BUILD.into(),
+            devices,
+            registry,
+            stopping: stopped,
+        };
+        let listener = LocalListener::bind(&paths.socket()).expect("the local socket");
+        tokio::spawn(async move {
+            while let Ok((rx, tx)) = listener.accept().await {
+                tokio::spawn(conn::serve(rx, tx, "test".into(), Via::Local, host.clone()));
+            }
+        });
+        let credentials = Credentials {
+            device_id,
+            token,
+            build: pitwall_core::BUILD.into(),
+        };
+        let mut client = Client::connect_local(&paths.socket(), &credentials).await.expect("the handshake");
+        assert_eq!(client.welcome().protocol, 2);
+        // The three pairing commands are answered in pitwall-net, before the
+        // upper engine (S7b): the tests of E716 prove them. Here: the four of
+        // the upper engine, until their cards are built.
+        for body in [
+            Body::RegisterPush(pb::RegisterPush::default()),
+            Body::RemovePush(pb::RemovePush {}),
+            Body::SetPresence(pb::SetPresence::default()),
+            Body::SetPushKey(pb::SetPushKey::default()),
+        ] {
+            let name = body_name(&body);
+            let not_built = |error: &pb::Error| error.code == ErrorCode::Internal as i32 && error.message.contains("not built yet");
+            match client.command(body).await.expect("a result").result {
+                Some(Outcome::Done(_)) => assert!(matches!(name, "set_presence" | "set_push_key"), "{name}"),
+                Some(Outcome::Error(error)) if not_built(&error) => {}
+                Some(Outcome::Error(error)) if matches!(name, "register_push" | "remove_push") => {
+                    assert_eq!(error.code, ErrorCode::FailedPrecondition as i32, "{name}");
+                    assert_eq!(error.message, "Push is for a paired phone.", "{name}");
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        // The connection serves on after them.
+        match client
+            .command(Body::ListTerminals(pb::ListTerminals {}))
+            .await
+            .expect("a result")
+            .result
+        {
+            Some(Outcome::Terminals(_)) => {}
+            other => panic!("list_terminals: {other:?}"),
+        }
+    }
+
+    // ---------------------------------------------------------------- S7d
+    //
+    // The wiring of the four commands of push (CONTRACTS-7.md 8.1), the
+    // hooks and the seams. Each test passes now and stays true when the
+    // cards are built: an answer is either the `not_built` of the card that
+    // the command must reach, or what the card answers once built, and the
+    // effect of a built card is checked only when the answer says that it is
+    // built.
+
+    /// An engine of the upper part on a temp root, with no network.
+    async fn s7d_engine(dir: &Path) -> (Engine, Paths, SharedStore) {
+        let paths = Paths::new(dir.join("root"));
+        std::fs::create_dir_all(dir.join("root/state")).expect("state");
+        let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(EngineOptions {
+            paths: paths.clone(),
+            store: store.clone(),
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        (engine, paths, store)
+    }
+
+    fn s7d_command(body: Body) -> pb::Command {
+        pb::Command {
+            command_id: new_id(),
+            body: Some(body),
+        }
+    }
+
+    /// A keyed phone of `devices.json` (12.1).
+    fn s7d_phone(devices: &DeviceStore) -> String {
+        let device_id = new_id();
+        devices
+            .store_paired(&pitwall_net::devices::PairedDevice {
+                device_id: device_id.clone(),
+                name: "Phone".into(),
+                kind: pb::DeviceKind::Phone,
+                public_key: [vec![4u8], vec![7u8; 64]].concat(),
+                paired_ms: 1_794_400_000_000,
+                approved_by: CLI_DEVICE_ID.into(),
+            })
+            .expect("a keyed device");
+        device_id
+    }
+
+    /// The answer of the engine to `body` from `caller`: the `not_built` of
+    /// `card` (false: the card is not built yet), or `want` (true: built).
+    /// Anything else fails the test.
+    async fn s7d_reaches(engine: &Engine, caller: &Caller, body: Body, card: &str, want: Result<(), (ErrorCode, &str)>) -> bool {
+        let what = format!("{} from {caller:?}", body_name(&body));
+        let got = match Upper::execute_from(engine, s7d_command(body), caller).await.result {
+            Some(Outcome::Done(_)) => Ok(()),
+            Some(Outcome::Error(error)) => Err(error),
+            other => panic!("{what}: {other:?}"),
+        };
+        match (got, want) {
+            (Err(error), _) if error.code == ErrorCode::Internal as i32 && error.message.contains("not built yet: card ") => {
+                assert!(
+                    error.message.contains(&format!("not built yet: card {card}")),
+                    "{what} reached another card: {}",
+                    error.message
+                );
+                false
+            }
+            (Ok(()), Ok(())) => true,
+            (Err(error), Err((code, message))) => {
+                assert_eq!((error.code, error.message.as_str()), (code as i32, message), "{what}");
+                true
+            }
+            (got, want) => panic!("{what}: got {got:?}, want {want:?}"),
+        }
+    }
+
+    /// 8.1: who may send each command of push, and on which carrier; each
+    /// reaches its own card (E707b or E717), and the effect of a built card
+    /// is in the store or the state folder of this engine.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_push_commands_reach_their_cards_by_caller() {
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths, store) = s7d_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        let phone = s7d_phone(&devices);
+        let revoked = s7d_phone(&devices);
+        devices.revoke(&revoked).expect("revoke");
+        let mac = new_id();
+        devices.issue(&mac, "MacBook").expect("a token device");
+        let caller = |device_id: &str, local: bool, connection: u64| Caller {
+            device_id: device_id.to_string(),
+            local,
+            connection,
+        };
+        let tool = caller(CLI_DEVICE_ID, true, 1);
+        let phone_on_local = caller(&phone, true, 2);
+        let mac_on_ws = caller(&mac, false, 3);
+        let revoked_on_ws = caller(&revoked, false, 4);
+        let phone_on_ws = caller(&phone, false, 5);
+        let not_a_phone = Err((ErrorCode::FailedPrecondition, crate::push_rows::NOT_A_PHONE));
+        let local_only = Err((ErrorCode::FailedPrecondition, crate::push_key::LOCAL_ONLY));
+        let token = "ab".repeat(32);
+        let register = || {
+            Body::RegisterPush(pb::RegisterPush {
+                token: token.clone(),
+                environment: pb::PushEnvironment::Production as i32,
+                topic: "com.marclamy.bastion".into(),
+            })
+        };
+
+        // register_push and remove_push: a keyed device on the WebSocket only.
+        for who in [&tool, &phone_on_local, &mac_on_ws, &revoked_on_ws] {
+            s7d_reaches(&engine, who, register(), "E707b", not_a_phone).await;
+            s7d_reaches(&engine, who, Body::RemovePush(pb::RemovePush {}), "E707b", not_a_phone).await;
+        }
+        if s7d_reaches(&engine, &phone_on_ws, register(), "E707b", Ok(())).await {
+            let rows = store.lock().expect("lock").push_targets().expect("the rows");
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(
+                (rows[0].device_id.as_str(), rows[0].token.as_str()),
+                (phone.as_str(), token.as_str())
+            );
+        }
+        if s7d_reaches(&engine, &phone_on_ws, Body::RemovePush(pb::RemovePush {}), "E707b", Ok(())).await {
+            assert!(store.lock().expect("lock").push_targets().expect("the rows").is_empty());
+        }
+
+        // set_presence: any device.
+        for who in [&tool, &phone_on_local, &mac_on_ws, &phone_on_ws] {
+            let presence = Body::SetPresence(pb::SetPresence {
+                active: true,
+                chat_id: String::new(),
+            });
+            s7d_reaches(&engine, who, presence, "E707b", Ok(())).await;
+        }
+
+        // set_push_key: the local socket only, in the state folder of this engine.
+        for who in [&mac_on_ws, &phone_on_ws] {
+            s7d_reaches(&engine, who, Body::SetPushKey(pb::SetPushKey::default()), "E717", local_only).await;
+        }
+        let der = ring::signature::EcdsaKeyPair::generate_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &ring::rand::SystemRandom::new(),
+        )
+        .expect("a P-256 key");
+        use base64::Engine as _;
+        let text = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let lines: Vec<String> = text
+            .as_bytes()
+            .chunks(64)
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        let key_pem = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", lines.join("\n"));
+        let set = Body::SetPushKey(pb::SetPushKey {
+            key_pem: key_pem.clone(),
+            key_id: "ABCDE12345".into(),
+            team_id: "TEAM123456".into(),
+        });
+        let key_file = paths.state().join(crate::push_key::KEY_FILE);
+        if s7d_reaches(&engine, &tool, set, "E717", Ok(())).await {
+            assert_eq!(std::fs::read_to_string(&key_file).expect("the key file"), key_pem);
+            assert!(paths.state().join(crate::push_key::IDS_FILE).exists());
+        }
+        if s7d_reaches(&engine, &tool, Body::SetPushKey(pb::SetPushKey::default()), "E717", Ok(())).await {
+            assert!(!key_file.exists(), "an empty key removes the files");
+        }
+    }
+
+    /// 8.1: the four go to the upper engine on both carriers, none is stored
+    /// for a repeated command ID, and the commands of today are routed as
+    /// before.
+    #[test]
+    fn s7d_unit_push_commands_are_taken_and_not_stored() {
+        let push = [
+            Body::RegisterPush(pb::RegisterPush::default()),
+            Body::RemovePush(pb::RemovePush {}),
+            Body::SetPresence(pb::SetPresence::default()),
+            Body::SetPushKey(pb::SetPushKey::default()),
+        ];
+        for body in push {
+            assert!(!Engine::is_stored(&body), "{}", body_name(&body));
+        }
+        assert!(
+            Engine::is_stored(&Body::CreateChat(pb::CreateChat::default())),
+            "a command of today"
+        );
+    }
+
+    /// 8.1: `Upper::takes` is true for the four on both carriers; a command
+    /// of the registry stays the registry's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_upper_takes_the_push_commands() {
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, _paths, _store) = s7d_engine(dir.path()).await;
+        for body in [
+            Body::RegisterPush(pb::RegisterPush::default()),
+            Body::RemovePush(pb::RemovePush {}),
+            Body::SetPresence(pb::SetPresence::default()),
+            Body::SetPushKey(pb::SetPushKey::default()),
+        ] {
+            for local in [true, false] {
+                assert!(Upper::takes(&engine, &s7d_command(body.clone()), local), "{}", body_name(&body));
+            }
+        }
+        assert!(!Upper::takes(
+            &engine,
+            &s7d_command(Body::ListTerminals(pb::ListTerminals {})),
+            true
+        ));
+    }
+
+    /// 8.1: each of the four needs protocol 2. On a connection of version 1
+    /// to this engine, each is refused, the connection serves on, and a
+    /// command of today of the upper engine answers as it did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_push_commands_need_version_2() {
+        use pitwall_net::carrier::{CarrierRx, CarrierTx};
+        use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
+        use pitwall_protocol::pb::client_message::Body as FromClient;
+        use pitwall_protocol::pb::host_message::Body as FromHost;
+
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths, _store) = s7d_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
+        let device_id = new_id();
+        let token = devices.issue(&device_id, "an old Mac").expect("a token");
+        let (_stopping, stopped) = watch::channel(false);
+        let host = Host {
+            name: "Test Host".into(),
+            build: pitwall_core::BUILD.into(),
+            devices,
+            registry: engine.registry().clone(),
+            stopping: stopped,
+        };
+        let listener = LocalListener::bind(&paths.socket()).expect("the local socket");
+        tokio::spawn(async move {
+            while let Ok((rx, tx)) = listener.accept().await {
+                tokio::spawn(conn::serve(rx, tx, "test".into(), Via::Local, host.clone()));
+            }
+        });
+        let (mut rx, mut tx) = pitwall_net::local::connect(&paths.socket()).await.expect("connect");
+        let send = |body: FromClient| encode_client(&pb::ClientMessage { body: Some(body) }).expect("encodes");
+        tx.send(
+            send(FromClient::Hello(pb::Hello {
+                protocol: 1,
+                build: "an-old-build".into(),
+                device_id,
+                token,
+                session_id: new_id(),
+                ..Default::default()
+            }))
+            .into(),
+        )
+        .await
+        .expect("hello");
+        let patience = Duration::from_secs(20);
+        // The next result of `command_id`, past any other message.
+        async fn result_of(rx: &mut pitwall_net::local::LocalRx, command_id: Option<&str>, patience: Duration) -> FromHost {
+            loop {
+                let frame = tokio::time::timeout(patience, rx.recv())
+                    .await
+                    .expect("in time")
+                    .expect("a frame")
+                    .expect("not closed");
+                if let HostFrame::Message(message) = decode_host(&frame).expect("decodes") {
+                    match (message.body, command_id) {
+                        (Some(FromHost::CommandResult(result)), Some(id)) if result.command_id == id => {
+                            return FromHost::CommandResult(result);
+                        }
+                        (Some(body), None) => return body,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        match result_of(&mut rx, None, patience).await {
+            FromHost::Welcome(welcome) => assert_eq!(welcome.protocol, 1),
+            other => panic!("not a welcome: {other:?}"),
+        }
+        let mut ask = async |body: Body| {
+            let command = s7d_command(body);
+            let id = command.command_id.clone();
+            tx.send(send(FromClient::Command(command)).into()).await.expect("send");
+            match result_of(&mut rx, Some(&id), patience).await {
+                FromHost::CommandResult(result) => result.result,
+                other => panic!("{other:?}"),
+            }
+        };
+        for body in [
+            Body::RegisterPush(pb::RegisterPush::default()),
+            Body::RemovePush(pb::RemovePush {}),
+            Body::SetPresence(pb::SetPresence::default()),
+            Body::SetPushKey(pb::SetPushKey::default()),
+        ] {
+            let name = body_name(&body);
+            match ask(body).await {
+                Some(Outcome::Error(error)) => {
+                    assert_eq!(error.code, ErrorCode::InvalidArgument as i32, "{name}");
+                    assert_eq!(error.message, "This command needs protocol 2.", "{name}");
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        // A command of today of the upper engine, untouched.
+        match ask(Body::ListCheckpoints(pb::ListCheckpoints { workspace_id: new_id() })).await {
+            Some(Outcome::Error(error)) => assert_eq!(error.code, ErrorCode::NotFound as i32, "{error:?}"),
+            other => panic!("list_checkpoints: {other:?}"),
+        }
+        match ask(Body::ListTerminals(pb::ListTerminals {})).await {
+            Some(Outcome::Terminals(_)) => {}
+            other => panic!("list_terminals: {other:?}"),
+        }
+    }
+
+    /// 12.2: at each start the engine calls `forget_push_of_revoked`: once
+    /// card E707b is built, the row of a revoked device is gone after
+    /// `Engine::start`, and the row of a keyed phone stays. Until then the
+    /// hook does nothing, and the start goes on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_start_forgets_push_of_revoked() {
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let paths = Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        let (phone, revoked) = (s7d_phone(&devices), s7d_phone(&devices));
+        devices.revoke(&revoked).expect("revoke");
+        let row = |device_id: &str| pitwall_store::PushTargetRow {
+            device_id: device_id.to_string(),
+            token: "ab".into(),
+            environment: pb::PushEnvironment::Sandbox,
+            topic: "com.marclamy.bastion".into(),
+            updated_ms: 1,
+        };
+        // The rows go in only when the store of E707b is built.
+        let built = {
+            let store = Store::open(&paths.store(), 1_000).expect("store");
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.put_push_target(&row(&phone)).expect("a row");
+                store.put_push_target(&row(&revoked)).expect("a row");
+            }))
+            .is_ok()
+        };
+        let (engine, _paths, store) = s7d_engine(dir.path()).await;
+        if built {
+            let rows = store.lock().expect("lock").push_targets().expect("the rows");
+            let ids: Vec<&str> = rows.iter().map(|row| row.device_id.as_str()).collect();
+            assert_eq!(ids, vec![phone.as_str()]);
+        }
+        // The engine serves as before.
+        let tool = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 1,
+        };
+        let listed = Upper::execute_from(
+            &engine,
+            s7d_command(Body::ListCheckpoints(pb::ListCheckpoints { workspace_id: new_id() })),
+            &tool,
+        )
+        .await;
+        match listed.result {
+            Some(Outcome::Error(error)) => assert_eq!(error.code, ErrorCode::NotFound as i32, "{error:?}"),
+            other => panic!("list_checkpoints: {other:?}"),
+        }
+    }
+
+    /// 7.4: the engine hands the end of each connection to push: once card
+    /// E707b is built, a phone whose connection showed the chat gets the
+    /// push of that chat again after `Upper::connection_closed`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_connection_closed_reaches_push() {
+        struct Recorder(Mutex<Vec<String>>);
+        impl crate::push_rows::PushSender for Recorder {
+            fn send(
+                &self,
+                push: crate::push_rows::Push,
+            ) -> impl std::future::Future<Output = Result<crate::push_rows::PushAnswer, crate::push_rows::PushError>> + Send {
+                if let Ok(mut sent) = self.0.lock() {
+                    sent.push(push.device_id);
+                }
+                async { Ok(crate::push_rows::PushAnswer::Sent) }
+            }
+        }
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths, store) = s7d_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        let phone = s7d_phone(&devices);
+        let on_ws = Caller {
+            device_id: phone.clone(),
+            local: false,
+            connection: 7,
+        };
+        let register = Body::RegisterPush(pb::RegisterPush {
+            token: "ab".repeat(32),
+            environment: pb::PushEnvironment::Production as i32,
+            topic: "com.marclamy.bastion".into(),
+        });
+        if !s7d_reaches(&engine, &on_ws, register, "E707b", Ok(())).await {
+            return;
+        }
+        let presence = Body::SetPresence(pb::SetPresence {
+            active: true,
+            chat_id: "c".into(),
+        });
+        assert!(s7d_reaches(&engine, &on_ws, presence, "E707b", Ok(())).await);
+        let note = crate::push::Notification {
+            chat_id: "c".into(),
+            workspace_name: "w".into(),
+            kind: crate::push::NotifyKind::Finished,
+            tool_name: String::new(),
+            deny_request_id: String::new(),
+        };
+        let recorder = Recorder(Mutex::new(Vec::new()));
+        let now = std::time::Instant::now();
+        crate::push_rows::deliver(&recorder, &engine.inner.push, &store, &devices, "h", &note, now).await;
+        assert!(recorder.0.lock().expect("lock").is_empty(), "the phone shows the chat");
+        Upper::connection_closed(&engine, &on_ws);
+        crate::push_rows::deliver(&recorder, &engine.inner.push, &store, &devices, "h", &note, now).await;
+        assert_eq!(*recorder.0.lock().expect("lock"), vec![phone]);
+    }
+
+    /// 7.3 and the seam of `push::start`: the task of push is no client of
+    /// the `host` stream, so it never makes `ports::watch` scan for nobody.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_push_task_is_no_host_client() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, _paths, _store) = s7d_engine(dir.path()).await;
+        let base = engine.registry().host_watchers();
+        assert_eq!(engine.host_clients(), base);
+        let first = engine.registry().subscribe_host();
+        assert_eq!(engine.host_clients(), base + 1, "a client");
+        engine.inner.push_watches_host.store(true, Ordering::SeqCst);
+        assert_eq!(engine.host_clients(), base, "that one is the task of push");
+        let client = engine.registry().subscribe_host();
+        assert_eq!(engine.host_clients(), base + 1, "and one client");
+        drop((first, client));
+        engine.inner.push_watches_host.store(false, Ordering::SeqCst);
+    }
+
+    /// The doc of `push_command`: after a task of push panicked while it held
+    /// the store lock, the store serves the rest of the engine again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s7d_unit_a_panic_of_push_clears_the_store_lock() {
+        let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
+        let (engine, _paths, store) = s7d_engine(dir.path()).await;
+        let held = store.clone();
+        let panicked = tokio::task::spawn_blocking(move || {
+            let _guard = held.lock();
+            panic!("a fault while the store lock is held");
+        })
+        .await
+        .expect_err("it panicked");
+        assert!(store.is_poisoned());
+        let error = engine.push_panicked("a test", panicked);
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(error.message.contains("a fault while the store lock is held"), "{}", error.message);
+        assert!(!store.is_poisoned());
+        engine.store(|s| s.chats()).expect("the store serves");
+    }
+}
+
+#[cfg(test)]
+mod part8_tests {
+    //! Shared change S8: the guard of the commands of a move
+    //! (CONTRACTS-8.md 3.2). Each test passes now and stays true when the
+    //! cards of part 8 are built: a caller that the guard lets through gets
+    //! whatever the arm answers, never a text of the guard.
+
+    use pitwall_term::registry::RegistryOptions;
+
+    use super::*;
+
+    const USE_THE_APP: &str = "Use the app.";
+    const FROM_A_MAC: &str = "Move a workspace from a Mac.";
+
+    /// An engine of the upper part on a temp root, with no network.
+    async fn s8_engine(dir: &Path) -> (Engine, Paths) {
+        let paths = Paths::new(dir.join("root"));
+        std::fs::create_dir_all(dir.join("root/state")).expect("state");
+        let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(EngineOptions {
+            paths: paths.clone(),
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        (engine, paths)
+    }
+
+    /// The seven commands that only an approver that is not `cli` sends.
+    fn approver_commands() -> [Body; 7] {
+        [
+            Body::MoveOutPrepare(pb::MoveOutPrepare::default()),
+            Body::MoveRead(pb::MoveRead::default()),
+            Body::MoveOutFinish(pb::MoveOutFinish::default()),
+            Body::MoveCancel(pb::MoveCancel::default()),
+            Body::MoveInBegin(pb::MoveInBegin::default()),
+            Body::MoveWrite(pb::MoveWrite::default()),
+            Body::MoveInFinish(pb::MoveInFinish::default()),
+        ]
+    }
+
+    fn caller(device_id: &str, local: bool) -> Caller {
+        Caller {
+            device_id: device_id.to_string(),
+            local,
+            connection: 1,
+        }
+    }
+
+    /// The text of the guard that refused `body` from `caller` with the
+    /// command ID `command_id`, or `None` when the guard let it through.
+    async fn s8_refusal(engine: &Engine, caller: &Caller, body: Body, command_id: &str) -> Option<String> {
+        let what = format!("{} from {caller:?}", body_name(&body));
+        let command = pb::Command {
+            command_id: command_id.to_string(),
+            body: Some(body),
+        };
+        match Upper::execute_from(engine, command, caller).await.result {
+            Some(Outcome::Error(error)) if [USE_THE_APP, FROM_A_MAC].contains(&error.message.as_str()) => {
+                assert_eq!(error.code, ErrorCode::FailedPrecondition as i32, "{what}");
+                Some(error.message)
+            }
+            Some(_) => None,
+            None => panic!("{what}: no result"),
+        }
+    }
+
+    /// 3.2: `cli` gets "Use the app." (it is a token device of the file, so
+    /// only the guard keeps it out); a keyed phone, a revoked device and an
+    /// unknown one get "Move a workspace from a Mac.", on either carrier; a
+    /// token device passes on both. `preview_move` is open to every device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_guard_cli_and_keyed() {
+        let dir = tempfile::Builder::new().prefix("pw-s8g").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths) = s8_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        devices.issue(CLI_DEVICE_ID, "pitwall").expect("the device of the tool");
+        let mac = new_id();
+        devices.issue(&mac, "MacBook").expect("a token device");
+        let revoked = new_id();
+        devices.issue(&revoked, "Old Mac").expect("a token device");
+        devices.revoke(&revoked).expect("revoke");
+        let phone = new_id();
+        devices
+            .store_paired(&pitwall_net::devices::PairedDevice {
+                device_id: phone.clone(),
+                name: "Phone".into(),
+                kind: pb::DeviceKind::Phone,
+                public_key: [vec![4u8], vec![7u8; 64]].concat(),
+                paired_ms: 1_794_400_000_000,
+                approved_by: mac.clone(),
+            })
+            .expect("a keyed device");
+        assert!(devices.is_approver(CLI_DEVICE_ID), "the tool is a token device");
+
+        for body in approver_commands() {
+            let name = body_name(&body);
+            let refused = async |caller: Caller| s8_refusal(&engine, &caller, body.clone(), &new_id()).await;
+            assert_eq!(refused(caller(CLI_DEVICE_ID, true)).await.as_deref(), Some(USE_THE_APP), "{name}");
+            for local in [false, true] {
+                for device in [&phone, &revoked, &new_id()] {
+                    assert_eq!(refused(caller(device, local)).await.as_deref(), Some(FROM_A_MAC), "{name} {local}");
+                }
+                assert_eq!(refused(caller(&mac, local)).await, None, "{name}: the Mac passes, local {local}");
+            }
+        }
+        for device in [CLI_DEVICE_ID, &phone, &mac] {
+            let preview = Body::PreviewMove(pb::PreviewMove::default());
+            assert_eq!(
+                s8_refusal(&engine, &caller(device, true), preview, &new_id()).await,
+                None,
+                "{device}"
+            );
+        }
+    }
+
+    /// 3.2: a device file that cannot be read makes no device an approver,
+    /// not even one that was; `cli` is still told to use the app. The guard
+    /// runs before the stored results: a result that the Mac got before is
+    /// not given again to a caller that the guard refuses now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_guard_fails_closed() {
+        let dir = tempfile::Builder::new().prefix("pw-s8f").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths) = s8_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        let mac = new_id();
+        devices.issue(&mac, "MacBook").expect("a token device");
+        let mac = caller(&mac, false);
+        let prepared = new_id();
+        let prepare = Body::MoveOutPrepare(pb::MoveOutPrepare::default());
+        assert_eq!(s8_refusal(&engine, &mac, prepare.clone(), &prepared).await, None, "the Mac passes");
+
+        std::fs::write(paths.devices_file(), "{ not json").expect("a broken device file");
+        assert!(DeviceStore::open(&paths.devices_file()).is_err(), "the file does not parse");
+        for body in approver_commands() {
+            let name = body_name(&body);
+            let refused = s8_refusal(&engine, &mac, body.clone(), &new_id()).await;
+            assert_eq!(refused.as_deref(), Some(FROM_A_MAC), "{name}");
+            let refused = s8_refusal(&engine, &caller(CLI_DEVICE_ID, true), body, &new_id()).await;
+            assert_eq!(refused.as_deref(), Some(USE_THE_APP), "{name}");
+        }
+        assert_eq!(
+            s8_refusal(&engine, &mac, prepare, &prepared).await.as_deref(),
+            Some(FROM_A_MAC),
+            "the same command ID: refused, not the stored result"
+        );
+        let preview = Body::PreviewMove(pb::PreviewMove::default());
+        assert_eq!(
+            s8_refusal(&engine, &mac, preview, &new_id()).await,
+            None,
+            "preview_move needs no file"
+        );
+
+        // A file that is gone is an empty store: no approver either.
+        std::fs::remove_file(paths.devices_file()).expect("remove");
+        let body = Body::MoveInFinish(pb::MoveInFinish::default());
+        assert_eq!(s8_refusal(&engine, &mac, body, &new_id()).await.as_deref(), Some(FROM_A_MAC));
     }
 }

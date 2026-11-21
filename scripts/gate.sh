@@ -15,8 +15,22 @@
 # case with two digits, then "_". E1 is "e01_", E10 is "e10_", E5a is
 # "e05a_", A2 is "a02_", D2a is "d02a_".
 set -uo pipefail
+# A gate started with `&` or `nohup … &` gets SIGINT ignored, and a shell that
+# starts with it ignored cannot trap it: then e03_pty and e06_session fail (14
+# Nov 2026, a night of false "load" failures). Start again with the default.
+if [ -z "${PITWALL_GATE_SIGNALS:-}" ] && perl -e 1 2>/dev/null; then
+    export PITWALL_GATE_SIGNALS=1
+    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- "$BASH" "$0" "$@"
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# PITWALL_BUILD has two meanings. For the card scripts it is the build folder
+# of a part (a path, scripts/start-card.sh). For the engine it is the build
+# string, taken at compile time (engine/core/src/lib.rs). A lead that exported
+# the first would compile a path of this Mac into every engine of the gate,
+# and into what the engine sends in `hello`.
+case "${PITWALL_BUILD:-}" in /*|"~"*) unset PITWALL_BUILD ;; esac
 
 # SwiftTerm does not build with the Xcode 27 beta. Use the release Xcode.
 if [ -d /Applications/Xcode.app ]; then
@@ -39,6 +53,14 @@ for arg in "$@"; do
         *) cards+=("$arg") ;;
     esac
 done
+
+# Only one full gate runs on this Mac at a time: the others wait. A card gate
+# never waits. The lock is held by a small perl parent (scripts/gate-lock.pl),
+# not by the gate, so nothing that the gate starts can keep it.
+if [ -z "$only" ] && [ -z "${PITWALL_GATE_LOCKED:-}" ] && perl -e 1 2>/dev/null; then
+    export PITWALL_GATE_LOCKED=1
+    exec perl "$root/scripts/gate-lock.pl" "$BASH" "$root/scripts/$(basename "$0")" "$@"
+fi
 
 prefix_of() {  # E1 -> e01_   E10 -> e10_   E5a -> e05a_
     local id letter rest number suffix
@@ -66,6 +88,32 @@ done
 
 failed=()
 started=$SECONDS
+
+# A card gate builds and tests the crates or packages that the card changes
+# and what depends on them. The full gate runs everything (changed-scope.py).
+# SwiftPM does not always compile a package that uses PitwallKit again when
+# only PitwallKit changed. An old object then fails to link or crashes the
+# test run: seen two times on 11 Nov in MacApp's tests, and on 21 Nov in
+# PhoneApp (SIGSEGV on the old field offsets of an actor that gained a stored
+# property). So every source and test of the package counts as changed
+# whenever a source of PitwallKit is newer than its last run.
+pitwallkit_changed() {
+    local stamp="apple/$1/.build/.pitwallkit-seen"
+    if [ ! -e "$stamp" ] || [ -n "$(find apple/PitwallKit/Sources -name '*.swift' -newer "$stamp" -print -quit)" ]; then
+        find "apple/$1/Sources" "apple/$1/Tests" -name '*.swift' -exec touch {} +
+        mkdir -p "apple/$1/.build" && touch "$stamp"
+    fi
+}
+rust_scope="--workspace"; swift_scope="PitwallKit MacApp PhoneApp"
+if [ "$only" = --rust ]; then
+    rust_scope="$(python3 scripts/changed-scope.py rust)" || rust_scope="--workspace"
+    echo "scope rust: $rust_scope (from the changed files; the full gate runs everything)"
+elif [ "$only" = --swift ]; then
+    swift_scope="$(python3 scripts/changed-scope.py swift)" || swift_scope="PitwallKit MacApp PhoneApp"
+    echo "scope swift: $swift_scope (from the changed files; the full gate runs everything)"
+fi
+export PITWALL_GATE_SCOPE="$rust_scope"  # read by the cargo steps (word split on purpose)
+in_scope() { case " $swift_scope " in *" $1 "*) return 0 ;; esac; return 1; }
 step() {  # step <name> <command...>
     local name="$1"; shift
     local log; log="$(mktemp)"
@@ -82,21 +130,62 @@ step() {  # step <name> <command...>
     rm -f "$log"
 }
 
+# `swift test`, failed also when the Swift Testing run ends before its
+# summary line. A stray stop of the main run loop once ended the run of
+# MacApp at about 85 seconds with status 0, a quarter of its tests never
+# run, and the gate passed (found after A920: LeadMainLoop.swift in the
+# tests of MacApp).
+swift_test() {
+    local out; out="$(mktemp)"
+    swift test "$@" 2>&1 | tee "$out"
+    local status=${PIPESTATUS[0]}
+    if [ "$status" -eq 0 ] && ! grep -q "Test run with .* passed after" "$out"; then
+        echo "The Swift Testing run ended before its summary line: some tests never ran."
+        status=1
+    fi
+    rm -f "$out"
+    return "$status"
+}
+
+# The schema may only add to the frozen schema of each older protocol version
+# (CONTRACTS-7.md 6.4). In every form of the gate: a Swift card can change the
+# schema too. scripts/proto-compat.py needs protoc and nothing else.
+step "e710_selftest" python3 scripts/proto-compat.py selftest
+step "changed-scope selftest" python3 scripts/changed-scope.py selftest
+step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+step "the schema only adds to protocol 2" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v2/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+step "migrations selftest" python3 scripts/migrations-check.py selftest
+step "migration files only add" python3 scripts/migrations-check.py check
+
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    step "proto-compat tests" python3 tests/proto-compat/test_proto_compat.py
     # With `vte/std` the parser keeps an OSC sequence of any length in memory.
-    step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
+    # cargo tree must succeed first: an empty output from a failed run once
+    # passed this check (review finding 20).
+    step "vte has no std feature" bash -c 'cd engine && graph="$(cargo tree -p pitwall-term -e features -i vte)" || exit; if grep "vte feature \"std\"" <<< "$graph"; then echo "vte has its std feature"; exit 1; fi'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
-    step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
+    step "cargo clippy" bash -c 'cd engine && cargo clippy $PITWALL_GATE_SCOPE --all-targets -- -D warnings'
     # The tests start the new pitwalld and pitwall: built first and run once,
     # so the first-run check of macOS is not inside their waits (see below).
-    step "cargo test"   bash -c 'cd engine && cargo test -q --workspace --no-run && { target/debug/pitwalld --help; target/debug/pitwall --help; } >/dev/null 2>&1; cargo test --workspace --no-fail-fast -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
+    step "cargo test"   bash -c 'cd engine && cargo test -q $PITWALL_GATE_SCOPE --no-run && { target/debug/pitwalld --help; target/debug/pitwall --help; } >/dev/null 2>&1; cargo test $PITWALL_GATE_SCOPE --no-fail-fast -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
+    # Test 11 and test 15 (CONTRACTS-5.md 19.2 and 12.5, card E63): every row
+    # of both tables by the name of its test, with the replay agents. After
+    # `cargo test`, so its build is reused.
+    case " $rust_scope " in
+    *" --workspace "*|*" -p pitwall-work "*|*" -p pitwall-agent "*)
+    step "test 11 and test 15" bash -c 'tests/chat/test11.sh && tests/chat/test15.sh' ;;
+    esac
     # The conformance cases again, against the real binary on its local socket
     # (card E11). The cases of the WebSocket need a tailnet: test I2.
     # macOS scans a new program before its first run (XProtect); with builds
     # running that took 15 to 27 s on 12 Nov, so 19 engines started at once
     # all missed their 10 s wait. One run of the program first takes the scan.
+    case " $rust_scope " in
+    *" --workspace "*|*" pitwall-net "*|*" pitwall-cli "*)
     step "conformance on pitwalld" bash -c 'cd engine && cargo build -q -p pitwall-cli && { target/debug/pitwalld --help >/dev/null 2>&1 || true; } && PITWALL_ENGINE="$PWD/target/debug/pitwalld" cargo test -q -p pitwall-net --test e08_conformance local_socket::'
+    ;;
+    esac
     if [ "$in_sandbox" = 1 ]; then
         echo "skip  rust licenses: cargo-deny is a tool of the lead"
     else
@@ -112,26 +201,38 @@ if [ "$only" != "--rust" ]; then
         echo "skip  pitwall.pb.swift check (the plugin is not built here: scripts/gen-proto-swift.sh builds it)"
     fi
     step "swift licenses" python3 scripts/check-swift-licenses.py
-    step "PitwallKit build" swift build --package-path apple/PitwallKit
-    step "PitwallKit test"  swift test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
-    # SwiftPM does not always compile the tests of MacApp again when only
-    # PitwallKit changed. An old object then fails to link or crashes the
-    # test run (seen two times on 11 Nov). So the test sources count as
-    # changed whenever a source of PitwallKit is newer than the last run.
-    stamp=apple/MacApp/.build/.pitwallkit-seen
-    if [ ! -e "$stamp" ] || [ -n "$(find apple/PitwallKit/Sources -name '*.swift' -newer "$stamp" -print -quit)" ]; then
-        find apple/MacApp/Tests -name '*.swift' -exec touch {} +
-        mkdir -p apple/MacApp/.build && touch "$stamp"
+    if in_scope PitwallKit; then
+        step "PitwallKit build" swift build --package-path apple/PitwallKit
+        step "PitwallKit test"  swift_test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
     fi
-    step "MacApp build"     swift build --package-path apple/MacApp
-    step "MacApp test"      swift test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
-    if [ "$in_sandbox" = 1 ]; then
-        echo "skip  app bundle (xcodebuild): not inside the sandbox of a builder"
-    else
-        step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
-        # The program of the bundle must be the app. (The tool `pitwall` once
-        # replaced `Pitwall` there, on a disk that does not tell the two apart.)
-        step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
+    if in_scope MacApp; then
+        pitwallkit_changed MacApp
+        step "MacApp build"     swift build --package-path apple/MacApp
+        step "MacApp test"      swift_test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
+        if [ "$in_sandbox" = 1 ]; then
+            echo "skip  app bundle (xcodebuild): not inside the sandbox of a builder"
+        else
+            step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+            # The program of the bundle must be the app. (The tool `pitwall` once
+            # replaced `Pitwall` there, on a disk that does not tell the two apart.)
+            step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
+        fi
+    fi
+    # The iPhone app (part 7). Its views build and test on macOS too, so a
+    # builder in the sandbox can run them. The Simulator build is the lead's.
+    # project.yml signs it ad hoc: no certificate and no Apple account. With
+    # no signature at all the Keychain refuses the app in the Simulator.
+    # No -sdk flag: with it xcodebuild builds the build tool of SwiftTerm for
+    # the phone too, and then does not find it.
+    if [ -f apple/PhoneApp/Package.swift ] && in_scope PhoneApp; then
+        pitwallkit_changed PhoneApp
+        step "PhoneApp build"   swift build --package-path apple/PhoneApp
+        step "PhoneApp test"    swift_test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
+        if [ "$in_sandbox" = 1 ]; then
+            echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
+        else
+            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+        fi
     fi
 fi
 

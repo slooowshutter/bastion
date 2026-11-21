@@ -93,10 +93,21 @@ where
                 if end - at > limits::RESUME_WINDOW_BYTES {
                     break 'follow pb::ResetReason::TooFarBehind;
                 }
-                // ponytail: a read of at most 64 KiB from the page cache, on
-                // the async thread. Use a blocking thread if a cold log shows
-                // up in the latency of other connections.
-                match reader.read(at, &mut buf) {
+                // The read runs on a blocking thread: a cold log on a slow
+                // disk holds up only this viewer. The buffer goes there and
+                // comes back.
+                let read = {
+                    let reader = reader.clone();
+                    let mut chunk = std::mem::take(&mut buf);
+                    tokio::task::spawn_blocking(move || {
+                        let read = reader.read(at, &mut chunk);
+                        (chunk, read)
+                    })
+                    .await
+                };
+                let (chunk, read) = read.map_err(|error| EngineError::internal("reading the terminal log", error))?;
+                buf = chunk;
+                match read {
                     Ok(0) => break,
                     Ok(n) => {
                         let header = TerminalHeader {

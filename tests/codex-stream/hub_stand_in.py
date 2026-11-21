@@ -5,7 +5,9 @@ of the hub (CONTRACTS-3.md section 16.2) and a fixed text. No engine runs.
 It shows what an agent does with the entry of the hub: the item that it
 prints for the call, the name that it gives the tool, and if it asks first.
 
-    hub_stand_in.py [--chat <id>]
+    hub_stand_in.py [--chat <id>] [--read-only]
+
+--read-only gives the tool `"annotations":{"readOnlyHint":true}` in tools/list.
 """
 
 import json
@@ -37,7 +39,8 @@ def reply(message):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": [TOOL]}
+        tool = dict(TOOL, annotations={"readOnlyHint": True}) if "--read-only" in sys.argv[1:] else TOOL
+        result = {"tools": [tool]}
     elif method == "tools/call" and params.get("name") == "workspace_info":
         result = {"content": [{"type": "text", "text": TEXT}], "isError": False}
     elif method == "tools/call":

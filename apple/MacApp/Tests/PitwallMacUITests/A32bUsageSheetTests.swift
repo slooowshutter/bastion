@@ -5,9 +5,13 @@ import Testing
 @testable import PitwallMacUI
 
 // Acceptance tests of card A32b: the usage sheet. The rules are in the doc
-// comments of `Usage/UsageSheet.swift`. The numbers are card A32a.
+// comments of `Usage/UsageLedger.swift`. The numbers are card A32a.
+// Card A928: the sheet is the ledger of the Settings window's Usage page now.
+// These tests open the ledger where they opened the sheet; what only the
+// sheet's frame and chrome showed (its size, its title, "Done") is retired
+// (tasks/A928-tests.md).
 
-private typealias Look = Theme.Usage
+private typealias Look = UsageLedgerMetrics
 
 private let hour: UInt64 = 3_600_000
 /// Monday 9 Nov 2026 00:00:00 UTC.
@@ -44,16 +48,25 @@ private let limitPoints: [LimitPoint] = [
     LimitPoint(tsMs: monday + 30 * hour, account: "b", window: "session", usedPercent: 88, resetsAtMs: monday + 32 * hour),
 ]
 
+/// The ledger as the page draws it: as wide as the page's content, on the page's color, 24 in.
 @MainActor
-private final class Bench {
-    let sheet: UsageSheet
+final class LedgerBench {
+    static let width = SettingsMetrics.pageWidth - 2 * SettingsMetrics.pageInset
+    static let size = NSSize(width: width + 2 * SettingsMetrics.pageInset, height: UsageLedger.height + 2 * SettingsMetrics.pageInset)
+    let sheet: UsageLedger
+    let root = TopDownView()
     let seen = Seen<UsageSheetAction>()
+    let tokens = Theme.style
     private var window: NSWindow?
 
     init(_ model: UsageSheetModel) {
-        sheet = UsageSheet(model: model)
+        sheet = UsageLedger(model: model)
         sheet.onAction = { [seen] in seen.actions.append($0) }
-        window = host(sheet, size: Look.size)
+        root.wantsLayer = true
+        root.layer?.backgroundColor = tokens.sheet.color().cgColor
+        root.addSubview(sheet)
+        sheet.frame = NSRect(x: SettingsMetrics.pageInset, y: SettingsMetrics.pageInset, width: Self.width, height: UsageLedger.height)
+        window = host(root, size: Self.size)
     }
 
     func set(_ change: (inout UsageSheetModel) -> Void) {
@@ -64,9 +77,22 @@ private final class Bench {
     }
 
     func shot(_ name: String) throws -> Data {
-        try shoot(sheet, size: Look.size, as: name)
+        try shoot(root, size: Self.size, as: name)
     }
+
+    /// The color of the tab in front: white at 0.11 over the tabs' wash over the page.
+    var tabOn: NSColor {
+        RGB.mix(SettingsMetrics.white, tabsWash, SettingsMetrics.segmentOnAlpha).color()
+    }
+
+    /// The wash behind the tabs: the text at the hover alpha over the page.
+    var tabsWash: RGB { RGB.mix(tokens.text, tokens.sheet, tokens.tintAlpha) }
+
+    /// A cell or a bar with nothing: white at 0.08 over the page.
+    var track: NSColor { RGB.mix(SettingsMetrics.white, tokens.sheet, Look.trackAlpha).color() }
 }
+
+private typealias Bench = LedgerBench
 
 @Test func a32b_theTextsOfTheModel() {
     var model = base
@@ -83,8 +109,6 @@ private final class Bench {
 @MainActor @Test func a32b_theTokensOfAWeek() throws {
     let bench = Bench(tokens)
     let sheet = bench.sheet
-    #expect(Look.size == NSSize(width: 960, height: 640))
-    #expect(text(sheet, UsageSheetID.heading) == "Usage" && isOn(sheet, UsageSheetID.close))
     for view in UsageView.allCases {
         #expect(shownText(find(sheet, UsageSheetID.tab(view))).contains(view.title) && isOn(sheet, UsageSheetID.tab(view)), "\(view)")
     }
@@ -96,28 +120,26 @@ private final class Bench {
     #expect(choiceItems(menuOf(sheet, UsageSheetID.range)).map(\.id) == ["day", "week", "month"])
     #expect((find(sheet, UsageSheetID.range) as? NSPopUpButton)?.selectedItem?.representedObject as? String == "week")
 
-    // The layout: 24 around, the tabs at the left, the range at the right edge.
-    let pad = Theme.Sheet.padding
-    let done = topFrame(try #require(find(sheet, UsageSheetID.close)), in: sheet)
-    #expect(abs(done.maxX - (Look.size.width - pad)) <= 0.5 && abs(done.minY - pad) <= 0.5 && shownText(find(sheet, UsageSheetID.close)).contains("Done"))
+    // The layout: the tabs at the left, side by side, the range at the right edge, the chart under them.
+    let width = LedgerBench.width
     let firstTab = topFrame(try #require(find(sheet, UsageSheetID.tab(.tokens))), in: sheet)
     let secondTab = topFrame(try #require(find(sheet, UsageSheetID.tab(.limits))), in: sheet)
-    #expect(abs(firstTab.minX - pad) <= 0.5 && abs(firstTab.height - Look.tabHeight) <= 0.5 && abs(secondTab.minX - firstTab.maxX - Look.tabGap) <= 0.5)
-    #expect(abs(firstTab.minY - (pad + Theme.Sheet.buttonHeight + Theme.Sheet.gap)) <= 0.5)
+    #expect(abs(firstTab.minX - Look.tabsPadding) <= 0.5 && abs(firstTab.height - SettingsMetrics.segmentHeight) <= 0.5 && abs(secondTab.minX - firstTab.maxX) <= 0.5)
     let range = topFrame(try #require(find(sheet, UsageSheetID.range)), in: sheet)
-    #expect(abs(range.maxX - (Look.size.width - pad)) <= 3 && abs(range.midY - firstTab.midY) <= 2)
+    #expect(abs(range.maxX - width) <= 0.5 && abs(range.midY - firstTab.midY) <= 2)
     let chart = topFrame(try #require(find(sheet, UsageSheetID.chart)), in: sheet)
-    #expect(abs(chart.minY - (firstTab.maxY + Look.rowBottom)) <= 1 && abs(chart.maxY - (Look.size.height - pad)) <= 1 && abs(chart.minX - pad) <= 0.5 && abs(chart.width - (Look.size.width - 2 * pad)) <= 0.5)
+    #expect(abs(chart.minY - (Look.rowHeight + Look.rowBottom)) <= 1 && abs(chart.maxY - UsageLedger.height) <= 1 && abs(chart.minX) <= 0.5 && abs(chart.width - width) <= 0.5)
     #expect(strays(sheet).isEmpty, "\(strays(sheet))")
 
     let png = try bench.shot("a32b-tokens.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 6, y: 6)), Theme.Color.surface))
+    // No background of its own: the page's color shows under the ledger.
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: SettingsMetrics.pageInset + width / 2, y: SettingsMetrics.pageInset + 6)), bench.tokens.sheet.color()))
     // The bars: input, cache read and output have their colors, and cache read is the most of it.
-    let input = pixelCount(in: png, near: Look.bucketColors[0])
-    let cacheRead = pixelCount(in: png, near: Look.bucketColors[1])
-    let output = pixelCount(in: png, near: Look.bucketColors[3])
+    let input = pixelCount(in: png, near: UsageLedger.bucketColors[0])
+    let cacheRead = pixelCount(in: png, near: UsageLedger.bucketColors[1])
+    let output = pixelCount(in: png, near: UsageLedger.bucketColors[3])
     #expect(input > 200 && output > 500 && cacheRead > 5 * output, "\(input) \(cacheRead) \(output)")
-    #expect(pixelCount(in: png, near: Theme.Color.raised) > 100, "the selected tab")
+    #expect(pixelCount(in: png, near: bench.tabOn) > 100, "the selected tab")
 }
 
 @MainActor @Test func a32b_everyClickSendsAnActionAndChangesNothing() throws {
@@ -125,8 +147,7 @@ private final class Bench {
     let sheet = bench.sheet
     #expect(press(sheet, UsageSheetID.tab(.limits)) && press(sheet, UsageSheetID.tab(.tools)))
     #expect(pickItem(menuOf(sheet, UsageSheetID.split), "model") && pickItem(menuOf(sheet, UsageSheetID.grain), "hour") && pickItem(menuOf(sheet, UsageSheetID.range), "month"))
-    #expect(press(sheet, UsageSheetID.close))
-    #expect(bench.seen.actions == [.selectView(.limits), .selectView(.tools), .selectSplit(.model), .selectGrain(.hour), .selectRange(.month), .close])
+    #expect(bench.seen.actions == [.selectView(.limits), .selectView(.tools), .selectSplit(.model), .selectGrain(.hour), .selectRange(.month)])
     #expect(sheet.model == tokens && isShown(sheet, UsageSheetID.chart))
     #expect((find(sheet, UsageSheetID.split) as? NSPopUpButton)?.selectedItem?.representedObject as? String == "bucket")
 }
@@ -139,8 +160,8 @@ private final class Bench {
     let bench = Bench(model)
     #expect((find(bench.sheet, UsageSheetID.split) as? NSPopUpButton)?.selectedItem?.representedObject as? String == "workspace")
     let png = try bench.shot("a32b-by-workspace.png")
-    let first = pixelCount(in: png, near: Look.seriesColors[0])
-    let second = pixelCount(in: png, near: Look.seriesColors[1])
+    let first = pixelCount(in: png, near: UsageLedger.seriesColors[0])
+    let second = pixelCount(in: png, near: UsageLedger.seriesColors[1])
     #expect(first > 3 * second && second > 500, "w1 has 140k and w2 has 30k: \(first) \(second)")
 }
 
@@ -153,13 +174,14 @@ private final class Bench {
     #expect(isShown(sheet, UsageSheetID.chart) && isShown(sheet, UsageSheetID.range) && !isShown(sheet, UsageSheetID.split) && !isShown(sheet, UsageSheetID.grain) && !isShown(sheet, UsageSheetID.gridSource))
     let png = try bench.shot("a32b-limits.png")
     for index in 0..<3 {
-        #expect(pixelCount(in: png, near: Look.seriesColors[index], tolerance: 10) > 20, "the line \(index) and its mark in the legend")
+        #expect(pixelCount(in: png, near: UsageLedger.seriesColors[index], tolerance: 10) > 20, "the line \(index) and its mark in the legend")
     }
     // The selected tab moved.
+    let inset = SettingsMetrics.pageInset
     let tab = topFrame(try #require(find(sheet, UsageSheetID.tab(.limits))), in: sheet)
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: tab.minX + 5, y: tab.midY)), Theme.Color.raised))
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: inset + tab.minX + 5, y: inset + tab.midY)), bench.tabOn))
     let other = topFrame(try #require(find(sheet, UsageSheetID.tab(.tokens))), in: sheet)
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: other.minX + 5, y: other.midY)), Theme.Color.surface))
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: inset + other.minX + 5, y: inset + other.midY)), bench.tabsWash.color()))
 }
 
 @MainActor @Test func a32b_theGridOfTheHours() throws {
@@ -186,10 +208,15 @@ private final class Bench {
     #expect(abs(b.minX - a.maxX - Look.gridCellGap) <= 0.5 && abs(a.width - b.width) <= 0.5 && sunday.minY > a.maxY && abs(sunday.minX - a.minX) <= 0.5)
 
     let png = try bench.shot("a32b-hours.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: a.midX, y: a.midY)), Theme.Color.blue, tolerance: 4), "the largest cell is full blue")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: topFrame(empty, in: sheet).midX, y: topFrame(empty, in: sheet).midY)), Theme.Color.raised))
-    let mid = Snapshotter.color(in: png, at: NSPoint(x: topFrame(quarter, in: sheet).midX, y: topFrame(quarter, in: sheet).midY))
-    #expect(!close(mid, Theme.Color.raised) && !close(mid, Theme.Color.blue, tolerance: 30), "a quarter of the blue")
+    let inset = SettingsMetrics.pageInset
+    func middle(_ view: NSView) -> NSPoint {
+        let frame = topFrame(view, in: sheet)
+        return NSPoint(x: inset + frame.midX, y: inset + frame.midY)
+    }
+    #expect(close(Snapshotter.color(in: png, at: middle(full)), Look.blue.color(), tolerance: 4), "the largest cell is full blue")
+    #expect(close(Snapshotter.color(in: png, at: middle(empty)), bench.track))
+    let mid = Snapshotter.color(in: png, at: middle(quarter))
+    #expect(!close(mid, bench.track) && !close(mid, Look.blue.color(), tolerance: 30), "a quarter of the blue")
 
     #expect(pickItem(menuOf(sheet, UsageSheetID.gridSource), "a/session") && bench.seen.actions == [.selectGridSource("a/session")])
     // The rise of a limit: 25 points on Monday at 10.
@@ -250,7 +277,7 @@ private final class Bench {
     let row = shownText(find(sheet, UsageSheetID.row("Bash/builtin")))
     #expect(row.contains("Bash") && row.contains("builtin") && row.contains("41") && row.contains("3m 10s") && row.contains(ByteCountFormatter.string(fromByteCount: 1_234_567, countStyle: .file)), "\(row)")
     #expect(shownText(find(sheet, UsageSheetID.row("search/hub:linear"))).contains("hub:linear"))
-    #expect(text(sheet, UsageSheetID.note) == "The host cut the answer: not everything is here." && textColor(sheet, UsageSheetID.note) == Theme.Color.amber)
+    #expect(text(sheet, UsageSheetID.note) == "The host cut the answer: not everything is here." && close(textColor(sheet, UsageSheetID.note), Look.amber.color()))
     sheet.activateRow(0)
     #expect(bench.seen.actions.isEmpty, "a row of tools opens nothing")
     try bench.shot("a32b-tools.png")
@@ -261,9 +288,9 @@ private final class Bench {
     model.isLoading = true
     let bench = Bench(model)
     let sheet = bench.sheet
-    #expect(text(sheet, UsageSheetID.status) == "Loading…" && isShown(sheet, UsageSheetID.status) && !isShown(sheet, UsageSheetID.chart) && textColor(sheet, UsageSheetID.status) == Theme.Color.mute)
+    #expect(text(sheet, UsageSheetID.status) == "Loading…" && isShown(sheet, UsageSheetID.status) && !isShown(sheet, UsageSheetID.chart) && close(textColor(sheet, UsageSheetID.status), bench.tokens.soft.color()))
     let status = topFrame(try #require(find(sheet, UsageSheetID.status)), in: sheet)
-    #expect(abs(status.midX - Look.size.width / 2) <= 1)
+    #expect(abs(status.midX - LedgerBench.width / 2) <= 1)
     bench.set { $0.isLoading = false }
     #expect(text(sheet, UsageSheetID.status) == "No usage in this span.")
     for view in UsageView.allCases {
@@ -277,5 +304,5 @@ private final class Bench {
     }
     #expect(isShown(sheet, UsageSheetID.chart) && !isShown(sheet, UsageSheetID.status))
     bench.set { $0.error = "the host is not connected" }
-    #expect(text(sheet, UsageSheetID.status) == "the host is not connected" && textColor(sheet, UsageSheetID.status) == Theme.Color.del && !isShown(sheet, UsageSheetID.chart))
+    #expect(text(sheet, UsageSheetID.status) == "the host is not connected" && close(textColor(sheet, UsageSheetID.status), Look.red.color()) && !isShown(sheet, UsageSheetID.chart))
 }

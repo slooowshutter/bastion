@@ -121,7 +121,9 @@ public struct LocalService: Sendable, Equatable {
 
     /// Stops a job and waits until launchd forgot it: a `bootstrap` of a
     /// label that is still there fails (found by the checker of wave 3).
-    static func remove(_ label: String) async {
+    /// Card A976d: on the caller's actor (the Local engine's own queue), not
+    /// on a thread of Swift's pool, which `launchctl` would hold while it runs.
+    static func remove(_ label: String, isolation: isolated (any Actor)? = #isolation) async {
         guard isLoaded(label) else { return }
         _ = launchctl(["bootout", "\(domain)/\(label)"])
         for _ in 0..<400 where isLoaded(label) {

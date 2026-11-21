@@ -1,0 +1,1 @@
+session_event { handle: 3 event { seq: 9 ts_ms: 1794493810000 turn_id: "t1" raw_ref { segment: 1 offset: 2048 } notice { level: NOTICE_LEVEL_ERROR text: "This workspace has config of Codex that can start programs outside the sandbox: .codex/config.toml, .codex/hooks.json." action: "project_config" subject: ".codex/config.toml" } } }

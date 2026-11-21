@@ -2,8 +2,9 @@ import AppKit
 import PitwallKit
 
 // Cards A36a and A36b. The account of a chat: the confirmation of a
-// change by hand (A36a), the line of a chat that waits at a limit, and
-// the setting "Change account at a limit" (A36b). The words are
+// change by hand (A36a), and the line of a chat that waits at a limit
+// (A36b). Card A949: the setting "Change account at a limit" is a row of
+// the Settings window's Account page (`AccountPage.swift`). The words are
 // `ChatAccounts` (PitwallKit). The account picker itself is a pill of the
 // composer (`ComposerView`, "The account picker"). Every size, font and
 // color is in `Theme.Sheet`, `Theme.Chat` and `Theme.Color`.
@@ -262,6 +263,10 @@ public struct LimitWaitModel: Equatable, Sendable {
     /// False: no button is enabled (the host is not connected, or a
     /// choice is on its way).
     public var isEnabled = true
+    /// Card A945. Not empty: the workspace moves or moved (CONTRACTS-8.md
+    /// 7.12), and each "Continue on" is off with this reason as its
+    /// tooltip. "Wait" stays as `isEnabled` says: it only hides the line.
+    public var continueOffReason = ""
 
     public init() {}
 }
@@ -375,6 +380,15 @@ public final class LimitWaitView: NSView {
         }
     }
 
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme: the box and its text, and the buttons, made again.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        text.textColor = Theme.Color.body
+        rebuild()
+        needsLayout = true
+    }
+
     // MARK: - The pieces
 
     private let border: CGFloat = 1
@@ -397,28 +411,32 @@ public final class LimitWaitView: NSView {
         var entries = storedModel.otherAccounts.map { (LimitWaitID.continueOn($0), "Continue on account \($0)") }
         entries.append((LimitWaitID.wait, "Wait"))
         for (index, entry) in entries.enumerated() {
-            let button = makeButton(id: entry.0, title: entry.1, main: index == 0 && !storedModel.otherAccounts.isEmpty)
+            let isContinue = entry.0 != LimitWaitID.wait
+            let off = isContinue && !storedModel.continueOffReason.isEmpty
+            let button = makeButton(
+                id: entry.0, title: entry.1, main: index == 0 && !storedModel.otherAccounts.isEmpty, enabled: storedModel.isEnabled && !off)
+            if off { button.toolTip = storedModel.continueOffReason }
             addSubview(button)
             buttons.append(button)
         }
     }
 
-    private func makeButton(id: String, title: String, main: Bool) -> NSButton {
+    private func makeButton(id: String, title: String, main: Bool, enabled: Bool) -> NSButton {
         let button = NSButton(frame: .zero)
         button.isBordered = false
         button.setButtonType(.momentaryChange)
         button.wantsLayer = true
         button.focusRingType = .none
         button.identifier = NSUserInterfaceItemIdentifier(id)
-        button.isEnabled = storedModel.isEnabled
+        button.isEnabled = enabled
         let background: NSColor
         let color: NSColor
-        if main, storedModel.isEnabled {
+        if main, enabled {
             background = Theme.Color.text
             color = Theme.Color.bg
         } else {
             background = Theme.Color.raised
-            color = storedModel.isEnabled ? Theme.Color.text : Theme.Color.mute
+            color = enabled ? Theme.Color.text : Theme.Color.mute
         }
         button.layer?.cornerRadius = Theme.Sheet.buttonRadius
         button.layer?.backgroundColor = background.cgColor
@@ -484,146 +502,5 @@ public final class LimitWaitView: NSView {
         } else if id.hasPrefix("limit.continue.") {
             onAction?(.continueOn(account: String(id.dropFirst("limit.continue.".count))))
         }
-    }
-}
-
-// MARK: - Card A36b: the setting of the organization
-
-public enum AccountChangeSettingAction: Equatable, Sendable {
-    /// A choice: the value for `Organization.account_change`
-    /// (`ChatAccounts.Change.rawValue`).
-    case choose(ChatAccounts.Change)
-}
-
-public enum AccountChangeSettingID {
-    public static let label = "accountChange.label"
-    /// The `NSPopUpButton`.
-    public static let menu = "accountChange.menu"
-    public static let help = "accountChange.help"
-}
-
-/// The setting "Change account at a limit: automatic / manual" of an
-/// organization, as one row that card A35 (lead) puts where the owner
-/// decides. It is a view of its own: no card changes the organization
-/// settings sheet (owner's rule of 12 Nov). The view is "dumb".
-///
-/// `AccountChangeSettingView.height` high. From the top: a row of
-/// `Theme.Sheet.fieldHeight` with the label
-/// (`AccountChangeSettingID.label`): "Change account at a limit", in
-/// `Theme.Font.ui(Theme.Sheet.textSize)`, `soft`, at the left, and at the
-/// right an `NSPopUpButton` in the dark look
-/// (`AccountChangeSettingID.menu`), 140 wide, with one item for each case
-/// of `ChatAccounts.Change`, in order: its title is `title`, its
-/// `representedObject` the raw value, the item of `value` is the selected
-/// one, and each has its own `target` and `action`. Then
-/// `Theme.Sheet.labelGap` and the help (`AccountChangeSettingID.help`) in
-/// `Theme.Font.ui(Theme.Sheet.metaSize)`, `mute`, cut with "…":
-/// - automatic: "At a limit, a chat goes on with the next account that
-///   has usage."
-/// - manual: "At a limit, a chat waits until you choose."
-///
-/// A pick of the other value sends `.choose`; a pick of the value that
-/// shows sends nothing. The menu shows the new value only when its owner
-/// sets `value`.
-@MainActor
-public final class AccountChangeSettingView: NSView {
-    /// `fieldHeight` + `labelGap` + 16.
-    public static let height: CGFloat = 48
-
-    private var storedValue: ChatAccounts.Change
-    private let label = NSTextField(labelWithString: "Change account at a limit")
-    private let help = NSTextField(labelWithString: "")
-    private let changeMenu = NSPopUpButton(frame: .zero, pullsDown: false)
-
-    public var value: ChatAccounts.Change {
-        get { storedValue }
-        set {
-            storedValue = newValue
-            select(value: newValue)
-            help.stringValue = helpText(newValue)
-            needsLayout = true
-        }
-    }
-
-    public var onAction: (@MainActor (AccountChangeSettingAction) -> Void)?
-
-    public init(value: ChatAccounts.Change) {
-        storedValue = value
-        super.init(frame: .zero)
-        label.identifier = NSUserInterfaceItemIdentifier(AccountChangeSettingID.label)
-        label.font = Theme.Font.ui(Theme.Sheet.textSize)
-        label.textColor = Theme.Color.soft
-        label.maximumNumberOfLines = 1
-        label.lineBreakMode = .byClipping
-        help.identifier = NSUserInterfaceItemIdentifier(AccountChangeSettingID.help)
-        help.font = Theme.Font.ui(Theme.Sheet.metaSize)
-        help.textColor = Theme.Color.mute
-        help.maximumNumberOfLines = 1
-        help.lineBreakMode = .byTruncatingTail
-        help.stringValue = helpText(value)
-        changeMenu.identifier = NSUserInterfaceItemIdentifier(AccountChangeSettingID.menu)
-        changeMenu.isBordered = true
-        changeMenu.font = Theme.Font.ui(Theme.Sheet.textSize)
-        changeMenu.appearance = NSAppearance(named: .darkAqua)
-        changeMenu.removeAllItems()
-        for change in ChatAccounts.Change.allCases {
-            let item = NSMenuItem(title: change.title, action: #selector(changeItemPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = change.rawValue
-            item.state = change == value ? .on : .off
-            changeMenu.menu?.addItem(item)
-        }
-        select(value: value)
-        addSubview(label)
-        addSubview(help)
-        addSubview(changeMenu)
-    }
-
-    @available(*, unavailable)
-    public required init?(coder: NSCoder) {
-        fatalError("AccountChangeSettingView is made in code")
-    }
-
-    public override var isFlipped: Bool { true }
-
-    public override func layout() {
-        super.layout()
-        let menuWidth: CGFloat = 140
-        changeMenu.frame = NSRect(x: bounds.width - menuWidth, y: 0, width: menuWidth, height: Theme.Sheet.fieldHeight)
-        let labelSize = label.fittingSize
-        label.frame = NSRect(
-            x: 0,
-            y: (Theme.Sheet.fieldHeight - labelSize.height) / 2,
-            width: ceil(labelSize.width),
-            height: ceil(labelSize.height)
-        )
-        let helpY = Theme.Sheet.fieldHeight + Theme.Sheet.labelGap
-        help.frame = NSRect(x: 0, y: helpY, width: bounds.width, height: max(0, bounds.height - helpY))
-    }
-
-    private func helpText(_ value: ChatAccounts.Change) -> String {
-        switch value {
-        case .automatic: "At a limit, a chat goes on with the next account that has usage."
-        case .manual: "At a limit, a chat waits until you choose."
-        }
-    }
-
-    private func select(value: ChatAccounts.Change) {
-        guard let items = changeMenu.menu?.items,
-              let index = items.firstIndex(where: { $0.representedObject as? String == value.rawValue })
-        else { return }
-        changeMenu.selectItem(at: index)
-        for item in items { item.state = item.representedObject as? String == value.rawValue ? .on : .off }
-    }
-
-    @objc private func changeItemPicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let change = ChatAccounts.Change(rawValue: raw)
-        else { return }
-        if change != storedValue {
-            onAction?(.choose(change))
-        }
-        // A click does not change what shows: the owner sets `value` for that.
-        select(value: storedValue)
     }
 }

@@ -1,0 +1,54 @@
+{
+  "comment": "Bodies of a push as the host builds them (payload of engine/work/src/push_rows.rs, CONTRACTS-7.md 7.3), byte for byte, with the notification each is built from and what PushPayload reads. Read by the engine test a719_push_bodies.rs and by the Swift tests of A710 and A719. No real token, host or name.",
+  "host_id": "11111111-2222-4333-8444-555555555555",
+  "cases": [
+    {
+      "name": "needsYouWithDeny",
+      "notification": {"chat_id": "chat-1", "workspace_name": "caracas", "kind": "needsYou", "tool_name": "Bash", "deny_request_id": "req-1"},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"caracas\",\"body\":\"Asks to use Bash\"},\"sound\":\"default\",\"thread-id\":\"chat-1\",\"category\":\"PW_DENY_ONLY\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-1\",\"k\":\"needsYou\",\"r\":\"req-1\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-1", "k": "needsYou", "r": "req-1"}
+    },
+    {
+      "name": "needsYouNoRequest",
+      "notification": {"chat_id": "chat-1", "workspace_name": "caracas", "kind": "needsYou", "tool_name": "Bash", "deny_request_id": ""},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"caracas\",\"body\":\"Asks to use Bash\"},\"sound\":\"default\",\"thread-id\":\"chat-1\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-1\",\"k\":\"needsYou\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-1", "k": "needsYou", "r": null}
+    },
+    {
+      "name": "needsYouNoTool",
+      "notification": {"chat_id": "chat-1", "workspace_name": "lima", "kind": "needsYou", "tool_name": "", "deny_request_id": ""},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"lima\",\"body\":\"Needs you\"},\"sound\":\"default\",\"thread-id\":\"chat-1\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-1\",\"k\":\"needsYou\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-1", "k": "needsYou", "r": null}
+    },
+    {
+      "name": "finished",
+      "notification": {"chat_id": "chat-2", "workspace_name": "lima", "kind": "finished", "tool_name": "", "deny_request_id": ""},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"lima\",\"body\":\"Finished\"},\"sound\":\"default\",\"thread-id\":\"chat-2\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-2\",\"k\":\"finished\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-2", "k": "finished", "r": null}
+    },
+    {
+      "name": "failed",
+      "notification": {"chat_id": "chat-2", "workspace_name": "lima", "kind": "failed", "tool_name": "", "deny_request_id": ""},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"lima\",\"body\":\"Failed\"},\"sound\":\"default\",\"thread-id\":\"chat-2\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-2\",\"k\":\"failed\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-2", "k": "failed", "r": null}
+    },
+    {
+      "name": "newWorkspace",
+      "notification": {"chat_id": "chat-3", "workspace_name": "", "kind": "finished", "tool_name": "", "deny_request_id": ""},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"New workspace\",\"body\":\"Finished\"},\"sound\":\"default\",\"thread-id\":\"chat-3\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-3\",\"k\":\"finished\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-3", "k": "finished", "r": null}
+    },
+    {
+      "name": "cutTitle",
+      "notification": {"chat_id": "chat-4", "workspace_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "kind": "finished", "tool_name": "", "deny_request_id": ""},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…\",\"body\":\"Finished\"},\"sound\":\"default\",\"thread-id\":\"chat-4\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-4\",\"k\":\"finished\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-4", "k": "finished", "r": null}
+    },
+    {
+      "name": "finishedIgnoresDenyRequest",
+      "notification": {"chat_id": "chat-5", "workspace_name": "lima", "kind": "finished", "tool_name": "", "deny_request_id": "req-9"},
+      "body": "{\"aps\":{\"alert\":{\"title\":\"lima\",\"body\":\"Finished\"},\"sound\":\"default\",\"thread-id\":\"chat-5\"},\"pw\":{\"v\":1,\"h\":\"11111111-2222-4333-8444-555555555555\",\"c\":\"chat-5\",\"k\":\"finished\"}}",
+      "reads": {"h": "11111111-2222-4333-8444-555555555555", "c": "chat-5", "k": "finished", "r": null}
+    }
+  ]
+}

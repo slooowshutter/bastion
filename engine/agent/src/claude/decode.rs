@@ -23,10 +23,11 @@
 //!
 //! **Notes.** A record with the source `Engine` is a note. `crate::notes`
 //! makes them, and has the functions that read their words and blocks
-//! (`outcome_of`, `by_of`, `kind_of`, `level_of`, `blocks_of`). In a
-//! `prompt` event with the state `ACCEPTED`, `blocks` holds each block of
-//! the note, a text cut at a character border at or below
-//! `PROMPT_PREVIEW_MAX_BYTES`.
+//! (`outcome_of`, `by_of`, `kind_of`, `level_of`, `blocks_of`). Their
+//! events are the same for every kind: `crate::notes_events` makes them
+//! (CONTRACTS-5.md 3.7), on the state of this decoder. In a `prompt` event
+//! with the state `ACCEPTED`, `blocks` holds each block of the note, a text
+//! cut at a character border at or below `PROMPT_PREVIEW_MAX_BYTES`.
 //!
 //! **Sent lines.** A sent `control_request` gives no event, whatever its
 //! subtype (`initialize`, `set_model`, `interrupt`). A sent line of a type
@@ -92,17 +93,19 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{
-    EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES,
-    PROMPT_PREVIEW_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX,
-};
+use pitwall_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::decode::DecodeError;
 use crate::journal::{RecordRef, Source};
+// The tests of this file write notes.
+#[cfg(test)]
 use crate::notes;
+pub use crate::notes_events::CUT_INPUT;
+use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, input_json_of, make, raw_event};
 
 /// Changes when the same records can give other stored events. It is the
 /// epoch of every `session:` stream (CONTRACTS-3.md section 11.2), and the
@@ -111,17 +114,8 @@ use crate::notes;
 /// 2: every field of an event that a frame fills has a limit (section 5.6).
 /// 3: `TurnCompleted.limit`, and the notes `account` and `limit_wait`
 /// (CONTRACTS-6.md section 9).
-pub const DECODER_VERSION: u32 = 3;
-
-#[derive(Debug, thiserror::Error)]
-pub enum DecodeError {
-    /// The text is not a state that `Decoder::state` gave.
-    #[error("the state of the decoder does not parse: {0}")]
-    State(#[from] serde_json::Error),
-    /// The state is of a decoder with another `DECODER_VERSION`.
-    #[error("the state is of decoder version {found}, and this build has version {known}")]
-    Version { found: u32, known: u32 },
-}
+/// 4: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9).
+pub const DECODER_VERSION: u32 = 4;
 
 type Events = Vec<pb::AgentEvent>;
 
@@ -339,7 +333,11 @@ impl Decoder {
             return vec![raw_event(ts_ms, "not_json", raw_ref)];
         }
         let mut events = match source {
-            Source::Engine => self.push_note(&parsed, ts_ms, raw_ref),
+            // The rows of the notes are the same for every kind.
+            Source::Engine => match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
+                Some(events) => return events,
+                None => vec![raw_event(ts_ms, &raw_native_type(&parsed), raw_ref)],
+            },
             Source::Sent => self.push_sent(&parsed, ts_ms, raw_ref),
             Source::Agent => self.push_frame(&parsed, ts_ms, raw_ref),
         };
@@ -364,336 +362,7 @@ impl Decoder {
     /// `result` frame that comes while no turn is open. It replaces an open
     /// turn with no `turn_completed` (the session manager never does that).
     fn open_turn(&mut self, turn_id: &str, prompt_id: &str) {
-        let mut turn = TurnState::fresh(turn_id);
-        turn.prompt_id = prompt_id.to_string();
-        self.state.turn = Some(turn);
-        // A turn starts: the chat waits at no limit any more.
-        self.state.limit = None;
-    }
-
-    // ------------------------------------------------------------ notes
-
-    fn push_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        match obj.get("pitwall").and_then(Value::as_str) {
-            Some("prompt") => self.note_prompt(obj, ts_ms, raw_ref),
-            Some("turn") => self.note_turn(obj, ts_ms, raw_ref),
-            Some("cancel") => self.note_cancel(obj, ts_ms, raw_ref),
-            Some("process") => self.note_process(ts_ms, raw_ref),
-            Some("notice") => self.note_notice(obj, ts_ms, raw_ref),
-            Some("approval") => self.note_approval(obj, ts_ms, raw_ref),
-            Some("checkpoint") => self.note_checkpoint(obj, ts_ms, raw_ref),
-            Some("restore") => self.note_restore(obj, ts_ms, raw_ref),
-            Some("exit") => self.note_exit(obj, ts_ms, raw_ref),
-            Some("account") => self.note_account(obj, ts_ms, raw_ref),
-            Some("limit_wait") => self.note_limit_wait(obj, ts_ms, raw_ref),
-            _ => vec![raw_event(ts_ms, &raw_native_type(obj), raw_ref)],
-        }
-    }
-
-    fn note_prompt(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let prompt_id = get_str(obj, "prompt_id").to_string();
-        let blocks = notes::blocks_of(obj.get("blocks").unwrap_or(&Value::Null));
-        let (preview, cut) = preview_blocks(&blocks);
-        let event = make(
-            ts_ms,
-            &self.turn_id(),
-            "",
-            raw_ref,
-            Body::Prompt(pb::PromptEvent {
-                prompt_id,
-                state: pb::PromptState::Accepted as i32,
-                blocks: preview,
-                cut,
-            }),
-        );
-        vec![event]
-    }
-
-    fn note_turn(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let turn_id = get_str(obj, "turn_id").to_string();
-        let prompt_id = get_str(obj, "prompt_id").to_string();
-        let blocks = notes::blocks_of(obj.get("blocks").unwrap_or(&Value::Null));
-        self.open_turn(&turn_id, &prompt_id);
-        let (item_blocks, text_cut) = item_blocks(&blocks);
-        let item = pb::Item {
-            item_id: format!("prompt-{prompt_id}"),
-            kind: pb::ItemKind::UserMessage as i32,
-            blocks: item_blocks,
-            text_cut,
-            ..Default::default()
-        };
-        vec![
-            make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::TurnStarted(pb::TurnStarted {
-                    prompt_id: prompt_id.clone(),
-                }),
-            ),
-            make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::Prompt(pb::PromptEvent {
-                    prompt_id: prompt_id.clone(),
-                    state: pb::PromptState::Delivered as i32,
-                    blocks: Vec::new(),
-                    cut: false,
-                }),
-            ),
-            make(
-                ts_ms,
-                &turn_id,
-                &format!("prompt-{prompt_id}"),
-                raw_ref,
-                Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-            ),
-            make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::SessionState(pb::SessionStateChanged {
-                    state: pb::SessionState::Running as i32,
-                }),
-            ),
-        ]
-    }
-
-    fn note_cancel(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let prompt_id = get_str(obj, "prompt_id").to_string();
-        let event = make(
-            ts_ms,
-            &self.turn_id(),
-            "",
-            raw_ref,
-            Body::Prompt(pb::PromptEvent {
-                prompt_id,
-                state: pb::PromptState::Cancelled as i32,
-                blocks: Vec::new(),
-                cut: false,
-            }),
-        );
-        vec![event]
-    }
-
-    fn note_process(&mut self, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        self.state.totals.clear();
-        self.state.turn = None;
-        vec![make(
-            ts_ms,
-            "",
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::Starting as i32,
-            }),
-        )]
-    }
-
-    fn note_notice(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let notice = pb::Notice {
-            level: notes::level_of(get_str(obj, "level")) as i32,
-            text: get_str(obj, "text").to_string(),
-        };
-        vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Notice(notice))]
-    }
-
-    /// The chat goes on under another account (CONTRACTS-6.md 9.1).
-    fn note_account(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let notice = pb::Notice {
-            level: pb::NoticeLevel::Info as i32,
-            text: format!("Now on account {}", get_str(obj, "to")),
-        };
-        vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Notice(notice))]
-    }
-
-    /// The chat waits at a limit of its account (CONTRACTS-6.md 9.2). With
-    /// no turn that ended at a limit before it, the chat waits for its
-    /// newest turn: the engine writes the note also after a turn on a new
-    /// account that failed with no answer.
-    fn note_limit_wait(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let resets_at_ms = get_u64(obj, "resets_at_ms").unwrap_or(0);
-        match self.state.limit.as_mut() {
-            Some(limit) => limit.wait = Some(resets_at_ms),
-            None => {
-                let (turn_id, worked) = self.state.last.clone().unwrap_or((String::new(), true));
-                self.state.limit = Some(LimitState {
-                    turn_id,
-                    worked,
-                    wait: Some(resets_at_ms),
-                })
-            }
-        }
-        vec![make(
-            ts_ms,
-            &self.turn_id(),
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::LimitWait as i32,
-            }),
-        )]
-    }
-
-    fn note_approval(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let request_id = get_str(obj, "request_id").to_string();
-        let outcome = notes::outcome_of(get_str(obj, "outcome"));
-        let by = notes::by_of(get_str(obj, "by"));
-        let turn_id = self.turn_id();
-        let mut events = vec![make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::ApprovalResolved(pb::ApprovalResolved {
-                request_id: request_id.clone(),
-                outcome: outcome as i32,
-                by: by as i32,
-            }),
-        )];
-        let pending = self.state.turn.as_mut().and_then(|turn| turn.approvals.remove(&request_id));
-        if let Some(item_id) = pending {
-            let allow = matches!(outcome, pb::ApprovalOutcome::AllowOnce | pb::ApprovalOutcome::AllowSession);
-            let deny = matches!(outcome, pb::ApprovalOutcome::Deny);
-            if deny
-                && let Some(turn) = self.state.turn.as_mut()
-                && let Some(call) = turn.tool_calls.get_mut(&item_id)
-            {
-                call.denied = true;
-            }
-            if allow {
-                let item = self.tool_call_item(&item_id, pb::ToolStatus::Running, "", false, "", false);
-                events.push(make(
-                    ts_ms,
-                    &turn_id,
-                    &item_id,
-                    raw_ref,
-                    Body::ItemUpdated(pb::ItemUpdated { item: Some(item) }),
-                ));
-            }
-            let more = self.state.turn.as_ref().map(|turn| !turn.approvals.is_empty()).unwrap_or(false);
-            if self.state.turn.is_some() && !more {
-                events.push(make(
-                    ts_ms,
-                    &turn_id,
-                    "",
-                    raw_ref,
-                    Body::SessionState(pb::SessionStateChanged {
-                        state: pb::SessionState::Running as i32,
-                    }),
-                ));
-            }
-        }
-        events
-    }
-
-    fn note_checkpoint(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let checkpoint = pb::CheckpointEvent {
-            n: count_u32(obj, "n"),
-            kind: notes::kind_of(get_str(obj, "kind")) as i32,
-            restored: false,
-            saved_as: 0,
-        };
-        vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Checkpoint(checkpoint))]
-    }
-
-    fn note_restore(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let checkpoint = pb::CheckpointEvent {
-            n: count_u32(obj, "n"),
-            kind: pb::CheckpointKind::Unspecified as i32,
-            restored: true,
-            saved_as: count_u32(obj, "saved_as"),
-        };
-        vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Checkpoint(checkpoint))]
-    }
-
-    fn note_exit(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        let turn_id = self.turn_id();
-        let mut events = Vec::new();
-        let approvals: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.approvals.keys().cloned().collect())
-            .unwrap_or_default();
-        for request_id in approvals {
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::ApprovalResolved(pb::ApprovalResolved {
-                    request_id,
-                    outcome: pb::ApprovalOutcome::Expired as i32,
-                    by: pb::ApprovalBy::ProcessEnd as i32,
-                }),
-            ));
-        }
-        let calls: Vec<String> = self
-            .state
-            .turn
-            .as_ref()
-            .map(|turn| turn.tool_calls.keys().cloned().collect())
-            .unwrap_or_default();
-        for item_id in calls {
-            let item = self.tool_call_item(&item_id, pb::ToolStatus::Cancelled, "", false, "", false);
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                &item_id,
-                raw_ref,
-                Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
-            ));
-        }
-        if let Some(turn) = &self.state.turn {
-            self.state.last = Some((turn.turn_id.clone(), turn.worked));
-            events.push(make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::TurnCompleted(pb::TurnCompleted {
-                    status: pb::TurnStatus::Failed as i32,
-                    error_category: "process_exit".to_string(),
-                    error_message: String::new(),
-                    duration_ms: None,
-                    num_turns: None,
-                    limit: false,
-                }),
-            ));
-        }
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::SessionExited(pb::SessionExited {
-                code: obj.get("code").and_then(Value::as_i64).and_then(|value| i32::try_from(value).ok()),
-                signal: get_str(obj, "signal").to_string(),
-                reason: get_str(obj, "reason").to_string(),
-            }),
-        ));
-        events.push(make(
-            ts_ms,
-            &turn_id,
-            "",
-            raw_ref,
-            Body::SessionState(pb::SessionStateChanged {
-                // A chat that waits at a limit still waits with no process:
-                // the owner's choice comes after the stop of a change of
-                // account, and after an idle stop (CONTRACTS-6.md 9.2).
-                state: match self.state.limit.as_ref().and_then(|limit| limit.wait) {
-                    Some(_) => pb::SessionState::LimitWait,
-                    None => pb::SessionState::Exited,
-                } as i32,
-            }),
-        ));
-        self.state.turn = None;
-        events
+        self.state.open_turn(turn_id, prompt_id);
     }
 
     // ------------------------------------------------------------ sent lines
@@ -751,6 +420,7 @@ impl Decoder {
                     Body::Notice(pb::Notice {
                         level: pb::NoticeLevel::Error as i32,
                         text: text.to_string(),
+                        ..Default::default()
                     }),
                 )]
             }
@@ -793,6 +463,7 @@ impl Decoder {
                 input_json,
                 input_cut,
                 options: vec![pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32],
+                ..Default::default()
             }),
         )];
         let item = self.tool_call_item(&tool_use_id, pb::ToolStatus::AwaitingApproval, "", false, "", false);
@@ -1070,6 +741,7 @@ impl Decoder {
                 Body::Notice(pb::Notice {
                     level: pb::NoticeLevel::Info as i32,
                     text,
+                    ..Default::default()
                 }),
             ));
             return events;
@@ -1480,14 +1152,114 @@ impl Decoder {
         output: &str,
         output_cut: bool,
     ) -> pb::Item {
+        self.state
+            .tool_call_item(item_id, status, input_json, input_cut, output, output_cut)
+    }
+}
+
+impl State {
+    fn tool_call_item(
+        &self,
+        item_id: &str,
+        status: pb::ToolStatus,
+        input_json: &str,
+        input_cut: bool,
+        output: &str,
+        output_cut: bool,
+    ) -> pb::Item {
         let (name, title, parent) = self
-            .state
             .turn
             .as_ref()
             .and_then(|turn| turn.tool_calls.get(item_id))
             .map(|call| (call.name.clone(), call.title.clone(), call.parent.clone()))
             .unwrap_or_default();
         tool_item(item_id, &name, &title, &parent, status, input_json, input_cut, output, output_cut)
+    }
+}
+
+/// The rows of the notes (`crate::notes_events`) on the state of Claude.
+impl NoteState for State {
+    fn turn_id(&self) -> String {
+        self.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default()
+    }
+
+    fn turn_open(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    fn open_turn(&mut self, turn_id: &str, prompt_id: &str) {
+        let mut turn = TurnState::fresh(turn_id);
+        turn.prompt_id = prompt_id.to_string();
+        self.turn = Some(turn);
+        // A turn starts: the chat waits at no limit any more.
+        self.limit = None;
+    }
+
+    /// The totals of 5.7 go back to zero.
+    fn process_started(&mut self) {
+        self.totals.clear();
+        self.turn = None;
+    }
+
+    fn add_approval(&mut self, request_id: &str, item_id: &str) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.insert(request_id.to_string(), item_id.to_string());
+        }
+    }
+
+    fn take_approval(&mut self, request_id: &str) -> Option<String> {
+        self.turn.as_mut().and_then(|turn| turn.approvals.remove(request_id))
+    }
+
+    fn approvals(&self) -> Vec<String> {
+        self.turn
+            .as_ref()
+            .map(|turn| turn.approvals.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn open_calls(&self) -> Vec<String> {
+        self.turn
+            .as_ref()
+            .map(|turn| turn.tool_calls.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn deny_call(&mut self, item_id: &str) {
+        if let Some(call) = self.turn.as_mut().and_then(|turn| turn.tool_calls.get_mut(item_id)) {
+            call.denied = true;
+        }
+    }
+
+    fn call_item(&self, item_id: &str, status: pb::ToolStatus) -> pb::Item {
+        self.tool_call_item(item_id, status, "", false, "", false)
+    }
+
+    /// With no turn that ended at a limit before it, the chat waits for its
+    /// newest turn: the engine writes the note also after a turn on a new
+    /// account that failed with no answer.
+    fn limit_wait(&mut self, resets_at_ms: u64) {
+        match self.limit.as_mut() {
+            Some(limit) => limit.wait = Some(resets_at_ms),
+            None => {
+                let (turn_id, worked) = self.last.clone().unwrap_or((String::new(), true));
+                self.limit = Some(LimitState {
+                    turn_id,
+                    worked,
+                    wait: Some(resets_at_ms),
+                })
+            }
+        }
+    }
+
+    fn waits(&self) -> bool {
+        self.limit.as_ref().and_then(|limit| limit.wait).is_some()
+    }
+
+    fn process_ended(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            self.last = Some((turn.turn_id, turn.worked));
+        }
     }
 }
 
@@ -1498,178 +1270,6 @@ impl Default for Decoder {
 }
 
 // ------------------------------------------------------------ helpers
-
-fn make(ts_ms: u64, turn_id: &str, item_id: &str, raw_ref: Option<pb::RecordRef>, body: Body) -> pb::AgentEvent {
-    pb::AgentEvent {
-        seq: 0,
-        ts_ms,
-        turn_id: turn_id.to_string(),
-        item_id: item_id.to_string(),
-        raw_ref,
-        body: Some(body),
-    }
-}
-
-/// Cuts a text at a character border at or below `max` bytes. True when
-/// it was longer.
-fn shorten(text: &mut String, max: usize) -> bool {
-    if text.len() <= max {
-        return false;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    true
-}
-
-/// An ID, a name, a model, a status or a path: `EVENT_NAME_MAX_BYTES`.
-fn bound_name(name: &mut String) {
-    shorten(name, EVENT_NAME_MAX_BYTES);
-}
-
-/// A title: `TOOL_TITLE_MAX` characters.
-fn bound_title(title: &mut String) {
-    if let Some((end, _)) = title.char_indices().nth(TOOL_TITLE_MAX) {
-        title.truncate(end);
-    }
-}
-
-/// The blocks of one message: at most `EVENT_LIST_MAX` of them, and all
-/// together at most `ITEM_BLOCKS_EVENT_MAX_BYTES`. A block that passes the
-/// total is cut, and the blocks after it are left out. True when something
-/// was cut or left out.
-fn bound_blocks(blocks: &mut Vec<pb::PromptBlock>) -> bool {
-    let mut left = ITEM_BLOCKS_EVENT_MAX_BYTES;
-    let mut cut = false;
-    let mut kept = 0;
-    for block in blocks.iter_mut().take(EVENT_LIST_MAX) {
-        if left == 0 {
-            break;
-        }
-        left -= match &mut block.block {
-            Some(pb::prompt_block::Block::Text(text)) => {
-                cut |= shorten(text, left);
-                text.len()
-            }
-            Some(pb::prompt_block::Block::Attachment(attachment)) => {
-                bound_name(&mut attachment.path);
-                bound_name(&mut attachment.media_type);
-                (attachment.path.len() + attachment.media_type.len()).min(left)
-            }
-            None => 0,
-        };
-        kept += 1;
-    }
-    cut |= kept < blocks.len();
-    blocks.truncate(kept);
-    cut
-}
-
-fn bound_item(item: &mut pb::Item) {
-    for name in [&mut item.item_id, &mut item.model, &mut item.name, &mut item.parent_item_id] {
-        bound_name(name);
-    }
-    bound_title(&mut item.title);
-    item.text_cut |= shorten(&mut item.text, ITEM_TEXT_EVENT_MAX_BYTES);
-    item.output_cut |= shorten(&mut item.output, TOOL_OUTPUT_EVENT_MAX_BYTES);
-    if item.input_json.len() > TOOL_INPUT_EVENT_MAX_BYTES {
-        item.input_json = CUT_INPUT.to_string();
-        item.input_cut = true;
-    }
-    item.text_cut |= bound_blocks(&mut item.blocks);
-}
-
-/// Section 5.6: an encoded `SessionEvent` is at most
-/// `SESSION_EVENT_MAX_BYTES`, whatever the agent prints. The long texts
-/// are cut where they are made. This is the last step for every event: it
-/// cuts every other field that a frame or a note fills, and every list.
-/// The start is kept. It is here, in the decoder, so that the live chat
-/// and the chat that is read again are the same.
-fn bound(event: &mut pb::AgentEvent) {
-    bound_name(&mut event.turn_id);
-    bound_name(&mut event.item_id);
-    match &mut event.body {
-        Some(Body::SessionStarted(started)) => {
-            for name in [
-                &mut started.native_session_id,
-                &mut started.agent_version,
-                &mut started.model,
-                &mut started.permission_mode,
-            ] {
-                bound_name(name);
-            }
-            for list in [&mut started.tools, &mut started.commands, &mut started.capabilities] {
-                list.truncate(EVENT_LIST_MAX);
-                list.iter_mut().for_each(bound_name);
-            }
-        }
-        Some(Body::TurnStarted(started)) => bound_name(&mut started.prompt_id),
-        Some(Body::Prompt(prompt)) => {
-            bound_name(&mut prompt.prompt_id);
-            prompt.cut |= bound_blocks(&mut prompt.blocks);
-        }
-        Some(Body::ItemStarted(pb::ItemStarted { item: Some(item) }))
-        | Some(Body::ItemUpdated(pb::ItemUpdated { item: Some(item) }))
-        | Some(Body::ItemCompleted(pb::ItemCompleted { item: Some(item) })) => bound_item(item),
-        // The client drops the deltas that follow (their offset does not
-        // fit), and the item waits for its `item_completed` (5.5).
-        Some(Body::ItemDelta(delta)) => {
-            shorten(&mut delta.text, ITEM_TEXT_EVENT_MAX_BYTES);
-        }
-        Some(Body::ApprovalRequested(requested)) => {
-            bound_name(&mut requested.request_id);
-            bound_name(&mut requested.tool_name);
-            bound_title(&mut requested.title);
-            shorten(&mut requested.description, EVENT_TEXT_MAX_BYTES);
-        }
-        Some(Body::ApprovalResolved(resolved)) => bound_name(&mut resolved.request_id),
-        Some(Body::UsageUpdated(usage)) => {
-            bound_name(&mut usage.model);
-            usage.turn.truncate(EVENT_LIST_MAX);
-            usage.turn.iter_mut().for_each(|entry| bound_name(&mut entry.model));
-        }
-        Some(Body::RatelimitUpdated(limits)) => {
-            bound_name(&mut limits.source);
-            limits.windows.truncate(EVENT_LIST_MAX);
-            for window in &mut limits.windows {
-                bound_name(&mut window.id);
-                bound_name(&mut window.status);
-            }
-        }
-        Some(Body::Notice(notice)) => {
-            shorten(&mut notice.text, EVENT_TEXT_MAX_BYTES);
-        }
-        Some(Body::TurnCompleted(completed)) => {
-            bound_name(&mut completed.error_category);
-            shorten(&mut completed.error_message, EVENT_TEXT_MAX_BYTES);
-        }
-        Some(Body::SessionExited(exited)) => {
-            bound_name(&mut exited.signal);
-            bound_name(&mut exited.reason);
-        }
-        Some(Body::Raw(raw)) => bound_name(&mut raw.native_type),
-        Some(Body::ItemStarted(_))
-        | Some(Body::ItemUpdated(_))
-        | Some(Body::ItemCompleted(_))
-        | Some(Body::SessionState(_))
-        | Some(Body::Checkpoint(_))
-        | None => {}
-    }
-}
-
-fn raw_event(ts_ms: u64, native_type: &str, raw_ref: Option<pb::RecordRef>) -> pb::AgentEvent {
-    make(
-        ts_ms,
-        "",
-        "",
-        raw_ref,
-        Body::Raw(pb::RawEvent {
-            native_type: native_type.to_string(),
-        }),
-    )
-}
 
 fn raw_native_type(obj: &Value) -> String {
     if let Some(kind) = obj.get("pitwall").and_then(Value::as_str) {
@@ -1691,22 +1291,6 @@ fn raw_native_type(obj: &Value) -> String {
     }
 }
 
-fn get_str<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-fn get_u64(value: &Value, key: &str) -> Option<u64> {
-    value.get(key).and_then(Value::as_u64)
-}
-
-fn count_u32(value: &Value, key: &str) -> u32 {
-    value
-        .get(key)
-        .and_then(Value::as_u64)
-        .and_then(|number| u32::try_from(number).ok())
-        .unwrap_or(0)
-}
-
 fn string_array(value: &Value, key: &str) -> Vec<String> {
     value
         .get(key)
@@ -1726,54 +1310,6 @@ fn limit_window(id: &str, value: &Value) -> pb::LimitWindow {
         resets_at_ms: value.get("resetsAt").and_then(Value::as_u64).map(resets_ms).unwrap_or(0),
         status: value.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
     }
-}
-
-/// A cut text ends at a character border at or below `max` bytes.
-fn cut_text(text: &str, max: usize) -> (String, bool) {
-    if text.len() <= max {
-        return (text.to_string(), false);
-    }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_string(), true)
-}
-
-fn preview_blocks(blocks: &[pb::PromptBlock]) -> (Vec<pb::PromptBlock>, bool) {
-    let mut cut = false;
-    let preview = blocks
-        .iter()
-        .map(|block| match &block.block {
-            Some(pb::prompt_block::Block::Text(text)) => {
-                let (text, was_cut) = cut_text(text, PROMPT_PREVIEW_MAX_BYTES);
-                cut |= was_cut;
-                pb::PromptBlock {
-                    block: Some(pb::prompt_block::Block::Text(text)),
-                }
-            }
-            other => pb::PromptBlock { block: other.clone() },
-        })
-        .collect();
-    (preview, cut)
-}
-
-fn item_blocks(blocks: &[pb::PromptBlock]) -> (Vec<pb::PromptBlock>, bool) {
-    let mut cut = false;
-    let items = blocks
-        .iter()
-        .map(|block| match &block.block {
-            Some(pb::prompt_block::Block::Text(text)) => {
-                let (text, was_cut) = cut_text(text, ITEM_TEXT_EVENT_MAX_BYTES);
-                cut |= was_cut;
-                pb::PromptBlock {
-                    block: Some(pb::prompt_block::Block::Text(text)),
-                }
-            }
-            other => pb::PromptBlock { block: other.clone() },
-        })
-        .collect();
-    (items, cut)
 }
 
 fn synthetic_blocks(content: Option<&Value>) -> (Vec<pb::PromptBlock>, bool) {
@@ -1816,18 +1352,6 @@ fn tool_result_output(content: Option<&Value>) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
-    }
-}
-
-/// What `input_json` holds when the input is not sent (section 5.6).
-pub const CUT_INPUT: &str = "{\"cut\":true}";
-
-fn input_json_of(input: &Value) -> (String, bool) {
-    let text = serde_json::to_string(input).unwrap_or_default();
-    if text.len() > TOOL_INPUT_EVENT_MAX_BYTES {
-        (CUT_INPUT.to_string(), true)
-    } else {
-        (text, false)
     }
 }
 

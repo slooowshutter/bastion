@@ -29,7 +29,8 @@ pub struct IntentRow {
 /// The columns of `workspace` that hold a `pb::Workspace`, in the order of
 /// `workspace_of`.
 const WORKSPACE_COLUMNS: &str = "workspace_id, project_id, name, branch, start_ref, state, step, \
-     error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms";
+     error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
+     moved_to_host_id, moved_ms, came_from_host_id, move_id";
 
 fn u64_of(value: i64, column: &str) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit a u64: {value}")))
@@ -55,6 +56,7 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
     let error_code: i64 = row.get("error_code")?;
     let port_base: i64 = row.get("port_base")?;
     let created_ms: i64 = row.get("created_ms")?;
+    let moved_ms: i64 = row.get("moved_ms")?;
     // NULL: the workspace is not archived.
     let archived_ms: Option<i64> = row.get("archived_ms")?;
     let code = i32_of(error_code, "error_code")?;
@@ -74,6 +76,11 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         setup_terminal_id: row.get("setup_terminal_id")?,
         created_ms: u64_of(created_ms, "created_ms")?,
         archived_ms: u64_of(archived_ms.unwrap_or(0), "archived_ms")?,
+        // Part 8 (CONTRACTS-8.md 10.1): the columns of 0006_part8.sql.
+        moved_to_host_id: row.get("moved_to_host_id")?,
+        moved_ms: u64_of(moved_ms, "moved_ms")?,
+        came_from_host_id: row.get("came_from_host_id")?,
+        move_id: row.get("move_id")?,
     })
 }
 
@@ -82,6 +89,16 @@ fn archived_column(workspace: &pb::Workspace) -> Result<Option<i64>> {
     match workspace.archived_ms {
         0 => Ok(None),
         ms => Ok(Some(i64_of(ms, "archived_ms")?)),
+    }
+}
+
+/// The column of the allowed config of an agent kind (section 21).
+fn config_ok_column(kind: pb::AgentKind) -> Result<&'static str> {
+    match kind {
+        pb::AgentKind::Codex => Ok("codex_config_ok"),
+        pb::AgentKind::Acp => Ok("opencode_config_ok"),
+        pb::AgentKind::Claude => Ok("claude_config_ok"),
+        pb::AgentKind::Unspecified => Err(StoreError::Invalid("an agent kind is needed".to_string())),
     }
 }
 
@@ -162,8 +179,9 @@ impl Store {
         let (error_code, error_message) = error_columns(workspace);
         let written = self.conn().execute(
             "INSERT INTO workspace (workspace_id, project_id, name, branch, start_ref, state, step, \
-             error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
+             moved_to_host_id, moved_ms, came_from_host_id, move_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 workspace.workspace_id,
                 workspace.project_id,
@@ -178,6 +196,10 @@ impl Store {
                 workspace.setup_terminal_id,
                 i64_of(workspace.created_ms, "created_ms")?,
                 archived_column(workspace)?,
+                workspace.moved_to_host_id,
+                i64_of(workspace.moved_ms, "moved_ms")?,
+                workspace.came_from_host_id,
+                workspace.move_id,
             ],
         );
         match written {
@@ -201,7 +223,8 @@ impl Store {
         let (error_code, error_message) = error_columns(workspace);
         let changed = self.conn().execute(
             "UPDATE workspace SET name = ?1, branch = ?2, start_ref = ?3, state = ?4, step = ?5, \
-             error_code = ?6, error_message = ?7, port_base = ?8, setup_terminal_id = ?9, archived_ms = ?11 \
+             error_code = ?6, error_message = ?7, port_base = ?8, setup_terminal_id = ?9, archived_ms = ?11, \
+             moved_to_host_id = ?12, moved_ms = ?13, came_from_host_id = ?14, move_id = ?15 \
              WHERE workspace_id = ?10",
             params![
                 workspace.name,
@@ -215,6 +238,10 @@ impl Store {
                 workspace.setup_terminal_id,
                 workspace.workspace_id,
                 archived_column(workspace)?,
+                workspace.moved_to_host_id,
+                i64_of(workspace.moved_ms, "moved_ms")?,
+                workspace.came_from_host_id,
+                workspace.move_id,
             ],
         )?;
         if changed == 0 {
@@ -223,14 +250,16 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the row. `NotFound` for no such workspace.
+    /// Removes the row, and the tool profile of the workspace (CONTRACTS-4.md
+    /// 4.2 rule 3), in one transaction. `NotFound` for no such workspace.
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {
-        let changed = self
-            .conn()
-            .execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let changed = tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
         if changed == 0 {
             return Err(StoreError::NotFound(workspace_id.to_string()));
         }
+        tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -416,6 +445,56 @@ impl Store {
         Ok(())
     }
 
+    /// The digest of the project's own config of an agent kind that the
+    /// owner allowed in this workspace (CONTRACTS-5.md 5.10 rule 6, section
+    /// 21): `CODEX`, `ACP` (OpenCode) or `CLAUDE`. `None`: none.
+    /// `NotFound` for no such workspace, `Invalid` for no kind.
+    pub fn config_ok(&self, workspace_id: &str, kind: pb::AgentKind) -> Result<Option<String>> {
+        let sql = format!("SELECT {} FROM workspace WHERE workspace_id = ?1", config_ok_column(kind)?);
+        let found: Option<Option<String>> = self.conn().query_row(&sql, params![workspace_id], |row| row.get(0)).optional()?;
+        found.ok_or_else(|| StoreError::NotFound(workspace_id.to_string()))
+    }
+
+    /// Writes that digest. `None` clears it. `NotFound` for no such
+    /// workspace, `Invalid` for no kind.
+    pub fn set_config_ok(&self, workspace_id: &str, kind: pb::AgentKind, digest: Option<&str>) -> Result<()> {
+        let sql = format!("UPDATE workspace SET {} = ?1 WHERE workspace_id = ?2", config_ok_column(kind)?);
+        if self.conn().execute(&sql, params![digest, workspace_id])? == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The relative paths of the git repositories that the engine reported
+    /// in this workspace (CONTRACTS-5.md 5.7 rule 8), in their order.
+    /// `NotFound` for no such workspace.
+    pub fn nested_reported(&self, workspace_id: &str) -> Result<Vec<String>> {
+        let text: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT nested_reported FROM workspace WHERE workspace_id = ?1",
+                params![workspace_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        crate::chats::list_of(
+            &text.ok_or_else(|| StoreError::NotFound(workspace_id.to_string()))?,
+            "nested_reported",
+        )
+    }
+
+    /// Replaces that list. `NotFound` for no such workspace.
+    pub fn set_nested_reported(&self, workspace_id: &str, paths: &[String]) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE workspace SET nested_reported = ?1 WHERE workspace_id = ?2",
+            params![crate::chats::list_text(paths), workspace_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
     /// True when another workspace that holds a port block (every state
     /// but ARCHIVED and MOVED) has the block of this one. False for a
     /// workspace with no block.
@@ -441,6 +520,8 @@ impl Store {
         // with its workspace (ON DELETE CASCADE).
         tx.execute("DELETE FROM chat WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
+        // The tool profile of the workspace (CONTRACTS-4.md 4.2 rule 3).
+        tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute(
             "UPDATE intent SET done_ms = COALESCE(done_ms, ?1) WHERE intent_id = ?2",
             params![i64_of(now_ms, "done_ms")?, intent_id],

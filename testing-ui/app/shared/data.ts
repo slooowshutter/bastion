@@ -1,5 +1,7 @@
 // One source of truth for every design. Variants only change how this looks.
 
+import { fitfightEnv } from "./env-samples";
+
 export type WorkspaceStatus = "in-progress" | "in-review" | "done";
 export type AgentState = "working" | "needs-you" | "idle" | "unread" | "error";
 export type HostId = "home" | "this" | "work";
@@ -57,8 +59,8 @@ export const workspaces: Workspace[] = [
         branch: "bern/standings-tie-break",
         status: "in-progress",
         agent: "needs-you",
-        added: 32,
-        removed: 4,
+        added: 26,
+        removed: 2,
         host: "home",
         org: "personal",
         updated: "now",
@@ -67,12 +69,12 @@ export const workspaces: Workspace[] = [
     {
         id: "ide-rebuild",
         title: "Conductor IDE rebuild",
-        repo: "fitfight",
+        repo: "pitwall",
         branch: "bern/conductor-ide-rebuild",
         status: "in-progress",
         agent: "working",
-        added: 4112,
-        removed: 10,
+        added: 61,
+        removed: 3,
         host: "home",
         org: "personal",
         updated: "1m",
@@ -85,8 +87,8 @@ export const workspaces: Workspace[] = [
         branch: "amman-v2/voice-agent-call-architecture",
         status: "in-progress",
         agent: "unread",
-        added: 612,
-        removed: 88,
+        added: 595,
+        removed: 5,
         host: "work",
         org: "work",
         updated: "4m",
@@ -99,8 +101,8 @@ export const workspaces: Workspace[] = [
         branch: "bern/strava-tos",
         status: "in-progress",
         agent: "working",
-        added: 22014,
-        removed: 940,
+        added: 90,
+        removed: 7,
         host: "home",
         org: "personal",
         updated: "6m",
@@ -127,8 +129,8 @@ export const workspaces: Workspace[] = [
         branch: "amman-v2/scaleway-autoscale",
         status: "in-progress",
         agent: "error",
-        added: 74,
-        removed: 12,
+        added: 64,
+        removed: 2,
         host: "work",
         org: "work",
         updated: "38m",
@@ -141,8 +143,8 @@ export const workspaces: Workspace[] = [
         branch: "bern/admin-charts",
         status: "in-review",
         agent: "idle",
-        added: 88,
-        removed: 12,
+        added: 86,
+        removed: 6,
         host: "home",
         org: "personal",
         updated: "1h",
@@ -156,8 +158,8 @@ export const workspaces: Workspace[] = [
         branch: "bern/group-image-sizes",
         status: "in-review",
         agent: "unread",
-        added: 61,
-        removed: 40,
+        added: 43,
+        removed: 3,
         host: "home",
         org: "personal",
         updated: "2h",
@@ -171,7 +173,7 @@ export const workspaces: Workspace[] = [
         branch: "amman-v2/glossary",
         status: "done",
         agent: "idle",
-        added: 4100,
+        added: 4087,
         removed: 10,
         host: "work",
         org: "work",
@@ -185,8 +187,8 @@ export const workspaces: Workspace[] = [
         branch: "bern/remove-member-cap",
         status: "done",
         agent: "idle",
-        added: 75,
-        removed: 19,
+        added: 65,
+        removed: 9,
         host: "home",
         org: "personal",
         updated: "Sun",
@@ -200,12 +202,56 @@ export const workspaces: Workspace[] = [
         branch: "bern/blend-replacement",
         status: "done",
         agent: "idle",
-        added: 2800,
-        removed: 134,
+        added: 2793,
+        removed: 6,
         host: "this",
         org: "personal",
         updated: "Sat",
         preview: "Merged",
+    },
+    // Real branches of this repo, from git history (projects-history.ts): the stress cases.
+    {
+        id: "part-4-build",
+        title: "Part 4 skeleton",
+        repo: "pitwall",
+        branch: "roseau/part-4-pitwall-build",
+        status: "in-review",
+        agent: "unread",
+        added: 32938,
+        removed: 4209,
+        host: "this",
+        org: "work",
+        updated: "Fri",
+        preview: "PR #12 is open, 163 files, 1 test fails",
+        pr: 12,
+    },
+    {
+        id: "part-5-cards",
+        title: "Part 5 cards A37 to E64",
+        repo: "pitwall",
+        branch: "athens-v1/part-5-pitwall-build",
+        status: "in-progress",
+        agent: "working",
+        added: 8268,
+        removed: 57,
+        host: "home",
+        org: "work",
+        updated: "2m",
+        preview: "Writing the checker of section 16",
+    },
+    {
+        id: "proto-compat",
+        title: "Schema check against a frozen schema",
+        repo: "pitwall",
+        branch: "card/E710",
+        status: "in-progress",
+        agent: "error",
+        added: 4028,
+        removed: 71,
+        host: "this",
+        org: "work",
+        updated: "9m",
+        preview: "Committed two __pycache__ files by mistake",
     },
 ];
 
@@ -590,6 +636,7 @@ Read this first, then docs/.
 - Never delete data.
 - Design tokens live in docs/design/source/tokens.json.
 `,
+    ...fitfightEnv,
 };
 
 function file(path: string, mark?: GitMark): TreeNode {
@@ -648,7 +695,11 @@ export const defaultExpanded = [
 // Changes and checks ---------------------------------------------------------
 
 export type DiffLine = { kind: "context" | "add" | "del" | "hunk"; text: string; oldLine?: number; newLine?: number };
-export type Change = { path: string; added: number; removed: number; diff: DiffLine[] };
+/**
+ * `isNew`: the file is new in this branch (an "A" in the tree). `isDeleted`: the branch removes it, so it is in no tree.
+ * `oldPath`: the branch moved it from there. `bytes`: a binary file, which has no lines to show.
+ */
+export type Change = { path: string; added: number; removed: number; diff: DiffLine[]; isNew?: boolean; isDeleted?: boolean; oldPath?: string; bytes?: number };
 
 export const changes: Change[] = [
     {
@@ -715,7 +766,8 @@ export const checks: Check[] = [
 // Terminals ------------------------------------------------------------------
 
 export type TermLine = { kind: "prompt" | "out" | "ok" | "err" | "dim" | "head"; text: string };
-export type Terminal = { id: string; title: string; host: HostId; lines: TermLine[] };
+/** `running`: a command is still going, so the terminal shows no prompt after the last line. */
+export type Terminal = { id: string; title: string; host: HostId; lines: TermLine[]; running?: boolean };
 
 export const terminals: Terminal[] = [
     {
@@ -757,3 +809,27 @@ export const terminals: Terminal[] = [
 ];
 
 export const terminalCwd = "standings-tie-break";
+
+// Projects ---------------------------------------------------------------------
+// Everything that belongs to one workspace: its chats, its branch's files, its diff, its checks, its terminals.
+// The exports above are the "Standings tie-break" workspace; projects.ts holds every workspace.
+
+export type Project = {
+    chats: Chat[];
+    changes: Change[];
+    checks: Check[];
+    terminals: Terminal[];
+    /** The folder name the terminal prompt shows. */
+    cwd: string;
+    /** The files of the branch, by path from the repo root. The tree is built from these paths. */
+    files: Record<string, string>;
+    /** Folders shown in the tree with nothing open inside, like `.github` or `docs`. */
+    folders?: string[];
+};
+
+/** The files every FitFight branch has, as they are on the tie-break branch. */
+export const fitfightBase: Record<string, string> = Object.fromEntries(
+    ["web/lib/types/database.ts", "web/lib/http.ts", "web/lib/supabase/queries/fights-supabase-query.ts", "web/package.json", "AGENTS.md", ...Object.keys(fitfightEnv)].map((path) => [path, fileContents[path]]),
+);
+
+export const fitfightFolders = [".github", "FitFight", "docs", "supabase"];

@@ -2,8 +2,8 @@ import AppKit
 import PitwallKit
 
 // Card A35 (lead). The review of the selected workspace joined to its host:
-// the Files, Changes and Checks drawers, the peek and the editor, and the
-// state of the workspace in the header (the counts of the diff, the pull
+// the Files, Changes and Checks drawers and the editor, and the state of
+// the workspace in the header (the counts of the diff, the pull
 // request, "Push", "Behind", the port links). `AppModel` owns one
 // controller and gives it the hosts. The fixture mode gives it sample data.
 // CONTRACTS-6.md sections 3 to 6 and 11.
@@ -24,6 +24,9 @@ public struct ReviewSample: Sendable {
     public var selectedChange: String?
     /// The file that the Files drawer marks as open. `nil`: none.
     public var openFile: String?
+    /// Card A923. The text of each sample file that has one, by path: what
+    /// the Search tab searches in place of a host.
+    public var searchFiles: [String: String] = [:]
 
     public init() {}
 }
@@ -35,11 +38,17 @@ public enum ReviewID {
     public static let hintButton = "review.hint.button"
     /// The parts of the header, by their name: "counts", "pr", "behind", "ports".
     public static func part(_ name: String) -> String { "review.header.\(name)" }
+    /// Card A920. The header itself, the body that a drawer shows, and the
+    /// editor of a file (design 15 named them in its `ShellID`).
+    public static let header = "review.header"
+    public static let drawerBody = "review.drawer.body"
+    public static let editor = "review.editor"
 }
 
 @MainActor
 public final class ReviewController {
-    private let shell: FocusShellView
+    /// Its window: the dock (card A908).
+    private let shell: any ReviewHost
 
     // MARK: What the owner gives
 
@@ -72,6 +81,11 @@ public final class ReviewController {
     var showWorkspaces: @MainActor () -> Void = {}
     /// Opens a drawer (a turn that edited files does not; the owner does).
     var otherSheetIsOpen: @MainActor () -> Bool = { false }
+    /// Card A945c. The name of the record whose `Welcome.host_id` is
+    /// `hostID`, as `ChatController.nameOfHostID`: the other host of a
+    /// move, for the reason of a workspace that moves or moved. `nil`: no
+    /// record has it ("another host").
+    var nameOfHostID: @MainActor (_ hostID: String) -> String? = { _ in nil }
 
     /// Opens an address in the browser. Only `http` and `https` come here.
     public var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -99,23 +113,25 @@ public final class ReviewController {
         public var workspaceID: String
     }
 
-    struct Peek {
-        var openPaths: [String] = []
-        var history: [String] = []
-        var path = ""
-        var line: Int?
-        /// What `read_file` gave for each open path.
-        var loaded: [String: PWFileContent] = [:]
-        var errors: [String: String] = [:]
-    }
-
     @MainActor
     final class EditorSession {
         var path: String
         var model = EditorModel()
+        /// Card A945c. The reason the editor is held (its workspace moves or moved) as it was last drawn: `nil`
+        /// when it is not.
+        var heldBy: String?
         /// The text of the view is not the text that was read or saved.
         var isDirty: Bool { view.isDirty }
         let view: EditorView
+        /// Grows at each read of the file, and at the start and the answer
+        /// of each save. The answer of a read that came after another step
+        /// is old and changes nothing (review finding 15).
+        var step = 0
+        /// The save on its way, until its answer is used.
+        var saving: Task<Void, Never>?
+        /// A look at the revision is on its way: the next one waits for it
+        /// (review finding 13).
+        var isPolling = false
 
         init(path: String) {
             self.path = path
@@ -133,7 +149,8 @@ public final class ReviewController {
     public private(set) var key: Key?
     /// Grows when the workspace changes: an answer for the one before changes nothing.
     private var generation = 0
-    private var shownDrawer: DrawerKind?
+    /// The drawers that showed at the last render (card A908: several in the dock).
+    private var shownDrawers: [DrawerKind] = []
     private var pollTask: Task<Void, Never>?
 
     /// The state of the `git:` stream of the workspace on the screen.
@@ -146,7 +163,6 @@ public final class ReviewController {
     private var filter = ""
     private var filesLoading = false
 
-    private(set) var peek: Peek?
     /// The editor of each workspace: what the owner typed stays while he
     /// looks at another workspace.
     private var editors: [Key: EditorSession] = [:]
@@ -171,13 +187,12 @@ public final class ReviewController {
     private var filesView: FilesDrawerView?
     private var changesView: ChangesDrawerView?
     private var checksView: ChecksDrawerView?
-    private var hintView: DrawerHintView?
-    private var peekView: PeekView?
+    /// The hint of each drawer: in the dock, several show at once.
+    private var hintViews: [DrawerKind: DrawerHintView] = [:]
     private let header = HeaderPartsView()
     private var overlay: SheetOverlay?
-    private var keyMonitor: Any?
 
-    public init(shell: FocusShellView) {
+    public init(shell: any ReviewHost) {
         self.shell = shell
         header.counts.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("counts"))
         header.pullRequest.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("pr"))
@@ -200,6 +215,21 @@ public final class ReviewController {
         selection.project?.kind == .git
     }
 
+    /// Card A945c. Why the review sends nothing for the workspace of `key`:
+    /// it moves or moved, and its host refuses what it is sent
+    /// (CONTRACTS-8.md 7.12). The words of A945b's buttons
+    /// (`WorkspaceHeader.movedReason`). `nil`: it is in neither state.
+    func movedReason(_ key: Key) -> String? {
+        let work = hosts().first { $0.chip.id == key.hostID }?.work
+        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == key.workspaceID }) else { return nil }
+        return WorkspaceHeader.movedReason(workspace, nameOfHostID: nameOfHostID)
+    }
+
+    /// Card A945c. `movedReason` of the selected workspace, whatever its state.
+    private var selectedMovedReason: String? {
+        selection().flatMap { movedReason(Key(hostID: $0.hostID, workspaceID: $0.workspace.workspaceID)) }
+    }
+
     /// Follows the selection: lets go of the `git:` stream of the workspace
     /// that showed, and watches the one that shows now. The owner calls it
     /// before it builds the model of the shell.
@@ -219,7 +249,6 @@ public final class ReviewController {
             filesLoading = false
             expanded = []
             filter = ""
-            peek = nil
             diff = nil
             diffError = ""
             diffLoading = false
@@ -228,7 +257,7 @@ public final class ReviewController {
             fileDiffError = ""
             isPushing = false
             pushError = ""
-            shownDrawer = nil
+            shownDrawers = []
             filesView = nil
             changesView = nil
             if let sample, next != nil { seed(sample) }
@@ -286,7 +315,9 @@ public final class ReviewController {
         }
     }
 
-    /// The connection to a host is ready again: its streams start again.
+    /// The connection to a host is ready again: its streams start again,
+    /// and what the window shows is read once, the open file too (no poll
+    /// went out while the host was away).
     public func reconnected(_ hostID: String) {
         guard key?.hostID == hostID else { return }
         if gitEnded.isEmpty == false {
@@ -294,6 +325,7 @@ public final class ReviewController {
             watched = false
         }
         refresh()
+        pollOpenFile()
     }
 
     /// "Try again" of a `git:` stream that the host ended.
@@ -312,43 +344,22 @@ public final class ReviewController {
     }
 
     /// Reads again what the window shows: the list of the files when the
-    /// Files drawer or the peek is open, and the diff (the counts of the
+    /// Files drawer is open, and the diff (the counts of the
     /// header always, the diff of the selected file with the Changes drawer).
     public func refresh() {
         guard key != nil else { return }
-        if shownDrawer == .files || peek != nil { loadFiles() }
+        if shownDrawers.contains(.files) { loadFiles() }
         loadDiff()
     }
 
     // MARK: - The shell
 
-    /// The model of the shell with the small text of the open drawer.
-    public func decorate(_ model: ShellModel) -> ShellModel {
-        var model = model
-        guard let selection = ready else { return model }
-        switch model.drawer {
-        case .files:
-            // The name of the project, as design 15 has it.
-            if let name = selection.project?.name, !name.isEmpty { model.drawerMeta = name }
-        case .changes:
-            if diff != nil { model.drawerMeta = changesModel().meta }
-        case .checks:
-            let meta = checksModel().meta
-            if !meta.isEmpty { model.drawerMeta = meta }
-        case .terminal, nil:
-            break
-        }
-        return model
-    }
-
-    /// Puts the parts of the header, the body of the drawer, the peek, the
-    /// editor and the sheets into the shell, as the state says now.
+    /// Puts the parts of the header, the bodies of the drawers, the editor
+    /// and the sheets into the window, as the state says now.
     public func render() {
-        installKeys()
         closeStaleForwards()
         renderHeader()
         renderDrawer()
-        renderPeek()
         renderEditor()
         renderSheet()
         keepPolling()
@@ -358,7 +369,7 @@ public final class ReviewController {
 
     private func renderHeader() {
         guard let selection = ready, isGit(selection) || !portLinks().isEmpty else {
-            shell.setHeaderRight(nil)
+            shell.setHeaderRight(nil, width: 0)
             shell.changesCount = 0
             return
         }
@@ -451,13 +462,35 @@ public final class ReviewController {
 
     // MARK: - The drawers
 
+    /// The body of each drawer that the window shows (card A908: design 15
+    /// shows one at most, the dock each tab in front).
     private func renderDrawer() {
-        let drawer = shell.model.drawer
-        let opened = drawer != shownDrawer
-        shownDrawer = drawer
-        guard let drawer, drawer != .terminal else {
-            shell.setDrawerBody(nil)
+        let drawers = shell.shownDrawers
+        let before = shownDrawers
+        shownDrawers = drawers
+        // A drawer that went lets go of its body first: in design 15 the
+        // next drawer takes the same place.
+        for drawer in before where !drawers.contains(drawer) {
+            shell.setDrawerBody(nil, of: drawer)
+        }
+        for drawer in drawers {
+            renderDrawer(drawer, opened: !before.contains(drawer))
+        }
+    }
+
+    /// The body of one drawer that shows. `opened`: it did not show at the
+    /// last render.
+    private func renderDrawer(_ drawer: DrawerKind, opened: Bool) {
+        if drawer == .tools {
+            renderTools(opened: opened)
             return
+        }
+        guard drawer != .terminal else {
+            shell.setDrawerBody(nil, of: drawer)
+            return
+        }
+        func hint(_ text: String, button: String?, action: (@MainActor () -> Void)?) {
+            self.hint(drawer, text, button: button, action: action)
         }
         guard let selection = selection() else {
             hint("No workspace is open.", button: "Show workspaces") { [weak self] in self?.showWorkspaces() }
@@ -470,6 +503,12 @@ public final class ReviewController {
                 hint("The setup of this workspace failed. Its \(drawer.title.lowercased()) show once it is ready.", button: "Try again") { [weak self] in
                     self?.retryWorkspace(id)
                 }
+            } else if let reason = WorkspaceHeader.movedReason(selection.workspace, nameOfHostID: nameOfHostID) {
+                // Card A945c: its host reads nothing of it (CONTRACTS-8.md
+                // 7.12); the drawer says why, in the words of its chats.
+                let when = selection.workspace.state == .moving ? "during the move" : "here"
+                // Given apart: a host's name can hold ". " or ": ", where `quietParts` would cut.
+                hintView(drawer).show(title: "\(reason).", detail: "Its \(drawer.title.lowercased()) are not read \(when).", button: nil, action: nil)
             } else {
                 hint("This workspace is being set up. Its \(drawer.title.lowercased()) show when that is done.", button: nil, action: nil)
             }
@@ -490,7 +529,7 @@ public final class ReviewController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 filesView = view
             }
-            shell.setDrawerBody(filesView)
+            shell.setDrawerBody(filesView, of: .files)
             // The owner types a name at once (the file finder of the drawer).
             if opened, filesView?.window != nil, !hasSheet, !otherSheetIsOpen() { filesView?.focusFilter() }
         case .changes:
@@ -513,7 +552,7 @@ public final class ReviewController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 changesView = view
             }
-            shell.setDrawerBody(changesView)
+            shell.setDrawerBody(changesView, of: .changes)
         case .checks:
             guard isGit(selection) else {
                 hint("This project is a plain folder, with no git: it has no pull request.", button: "Show its files") { [weak self] in
@@ -557,8 +596,8 @@ public final class ReviewController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 checksView = view
             }
-            shell.setDrawerBody(checksView)
-        case .terminal:
+            shell.setDrawerBody(checksView, of: .checks)
+        case .terminal, .tools:
             break
         }
     }
@@ -566,11 +605,74 @@ public final class ReviewController {
     /// Asks the owner to open a drawer. The owner of this controller sets it.
     var openDrawer: @MainActor (DrawerKind) -> Void = { _ in }
 
-    private func hint(_ text: String, button: String?, action: (@MainActor () -> Void)?) {
-        let view = hintView ?? DrawerHintView()
-        hintView = view
-        view.show(text: text, button: button, action: action)
-        shell.setDrawerBody(view)
+    // MARK: - The Tools drawer (card A408)
+
+    /// What the Tools drawer shows: the tools of the chat on the screen
+    /// (CONTRACTS-4.md 11.1). `nil`: no chat is open, or its list is not
+    /// read yet; the drawer says "Open a chat to see its tools.".
+    var tools: @MainActor () -> ToolsDrawerModel? = { nil }
+    /// A switch or a menu of the Tools drawer. The owner sends `set_tool_state`.
+    var toolsAction: @MainActor (ToolsDrawerAction) -> Void = { _ in }
+    /// The Tools drawer opened: the owner reads the list again (11.3).
+    var toolsOpened: @MainActor () -> Void = {}
+    private var toolsView: ToolsDrawerView?
+    /// Card A945c. The reason that the controls of `toolsView` show, when
+    /// they are off.
+    private var toolsOff: String?
+
+    private func renderTools(opened: Bool) {
+        if opened { toolsOpened() }
+        guard let model = tools() else {
+            shell.setDrawerBody(nil, of: .tools)
+            return
+        }
+        // Card A945c: in a workspace that moves or moved, each switch and
+        // menu (`set_tool_state` for the workspace) is off with the reason.
+        // A new reason makes the view again, its controls as it makes them.
+        let off = selectedMovedReason
+        if off != toolsOff {
+            toolsView = nil
+            toolsOff = off
+        }
+        if let toolsView {
+            if toolsView.model != model { toolsView.model = model }
+        } else {
+            let view = ToolsDrawerView(model: model)
+            view.identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
+            view.onAction = { [weak self] action in
+                guard let self, self.selectedMovedReason == nil else { return }
+                self.toolsAction(action)
+            }
+            toolsView = view
+        }
+        if let off, let toolsView { Self.turnOffControls(in: toolsView, reason: off) }
+        shell.setDrawerBody(toolsView, of: .tools)
+    }
+
+    /// Card A945c. Every switch and menu under `view` off, with `reason` as
+    /// its tooltip. The scroller and the labels stay as they are.
+    private static func turnOffControls(in view: NSView, reason: String) {
+        for child in view.subviews {
+            if child is NSSwitch || child is NSPopUpButton, let control = child as? NSControl {
+                control.isEnabled = false
+                control.toolTip = reason
+            } else {
+                turnOffControls(in: child, reason: reason)
+            }
+        }
+    }
+
+    /// The drawer `drawer` has nothing to show: it says why, in a hint of its own.
+    private func hint(_ drawer: DrawerKind, _ text: String, button: String?, action: (@MainActor () -> Void)?) {
+        hintView(drawer).show(text: text, button: button, action: action)
+    }
+
+    /// The hint of `drawer`, made the first time, in the drawer.
+    private func hintView(_ drawer: DrawerKind) -> DrawerHintView {
+        let view = hintViews[drawer] ?? DrawerHintView()
+        hintViews[drawer] = view
+        shell.setDrawerBody(view, of: drawer)
+        return view
     }
 
     private func filesModel() -> FilesDrawerModel {
@@ -580,7 +682,7 @@ public final class ReviewController {
             return model
         }
         var model = FilesDrawerModel.make(
-            items: listing.items, expanded: expanded, filter: filter, selectedPath: peek?.path ?? shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
+            items: listing.items, expanded: expanded, filter: filter, selectedPath: shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
             skippedNames: listing.skippedNames)
         if !filesError.isEmpty {
             // The list is the last one that was read.
@@ -657,6 +759,19 @@ public final class ReviewController {
         }
     }
 
+    /// Card A42. "Show the folder" of a blocked chat (CONTRACTS-5.md 18.6):
+    /// the Files drawer, with that folder and every folder above it open.
+    /// `path` is relative to the workspace, with or without "/" at its end.
+    public func showFolder(_ path: String) {
+        var folder = ""
+        for part in path.split(separator: "/") {
+            folder = folder.isEmpty ? String(part) : folder + "/" + part
+            expanded.insert(folder)
+        }
+        filter = ""
+        openDrawer(.files)
+    }
+
     func send(_ action: FilesDrawerAction) {
         switch action {
         case .toggleFolder(let path):
@@ -666,152 +781,61 @@ public final class ReviewController {
             filter = text
             renderDrawer()
         case .open(let path):
-            openPeek(path, line: nil)
+            openFile(path, line: nil)
         }
     }
 
-    // MARK: - The peek
+    // MARK: - Opening a file
 
-    /// Shows a file in the peek, at a line when one is given.
-    public func openPeek(_ path: String, line: Int?) {
+    /// Card A920, in place of design 15's peek. Opens a file in the editor,
+    /// at a line when one is given: a file of Files, a line of a diff, a
+    /// changed file, a link of the chat. The editor comes forward, also
+    /// when its file was open already. With unsaved text of another file
+    /// the owner is asked first; when he keeps it, that file comes forward
+    /// and the line goes nowhere.
+    public func openFile(_ path: String, line: Int?) {
+        // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
         guard key != nil else { return }
-        var next = peek ?? Peek()
-        if !next.path.isEmpty, next.path != path { next.history.append(next.path) }
-        if !next.openPaths.contains(path) { next.openPaths.append(path) }
-        next.path = path
-        next.line = line
-        let isNew = peek == nil
-        peek = next
-        if let text = sample?.files[path] {
+        let content = sample?.files[path].map { text in
             var content = PWFileContent()
             content.path = path
             content.data = Data(text.utf8)
             content.bytes = UInt64(content.data.count)
             content.revision = "sample"
             content.text = true
-            peek?.loaded[path] = content
-        } else {
-            readForPeek(path)
+            return content
         }
-        // The list is read when a peek opens (3.5).
-        if isNew, listing == nil { loadFiles() }
-        changed()
-    }
-
-    private func readForPeek(_ path: String) {
-        guard let key, sample == nil else { return }
-        guard let connection = connection(key.hostID) else {
-            peek?.errors[path] = "no connection to this host"
-            return
-        }
-        let mine = generation
-        Task {
-            let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
-            guard mine == self.generation, self.peek?.openPaths.contains(path) == true else { return }
-            switch result {
-            case .success(let content):
-                self.peek?.loaded[path] = content
-                self.peek?.errors[path] = nil
-            case .failure(let failure):
-                self.peek?.errors[path] = failure.message
-            }
-            self.renderPeek()
-        }
-    }
-
-    private func peekModel(_ peek: Peek) -> PeekModel {
-        var model = PeekModel()
-        model.path = peek.path
-        model.openPaths = peek.openPaths
-        model.canGoBack = !peek.history.isEmpty
-        model.line = peek.line
-        if let host = hosts().first(where: { $0.chip.id == key?.hostID })?.chip {
-            model.hostName = host.name
-            model.hostColorHex = host.colorHex
-        }
-        if let content = peek.loaded[peek.path] {
-            let document = EditorDocument.open(
-                path: peek.path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary,
-                isText: content.text)
-            model.text = document.text
-            model.status = document.readOnly?.text ?? ""
-        } else if let error = peek.errors[peek.path] {
-            model.status = "Not read: \(error)"
-            model.statusIsError = true
-        } else {
-            model.status = "Loading…"
-        }
-        return model
-    }
-
-    private func renderPeek() {
-        guard let peek else {
-            if peekView != nil {
-                peekView = nil
-                shell.setPeek(nil)
-            }
-            return
-        }
-        let model = peekModel(peek)
-        if let peekView {
-            if peekView.model != model { peekView.model = model }
-        } else {
-            let view = PeekView(model: model)
-            view.identifier = NSUserInterfaceItemIdentifier(ShellID.peek)
-            view.onAction = { [weak self] action in self?.send(action) }
-            peekView = view
-        }
-        shell.setPeek(peekView)
-    }
-
-    func send(_ action: PeekAction) {
-        guard var next = peek else { return }
-        switch action {
-        case .close:
-            peek = nil
-        case .retry:
-            next.errors[next.path] = nil
-            peek = next
-            readForPeek(next.path)
-        case .back:
-            guard let before = next.history.popLast() else { return }
-            next.path = before
-            next.line = nil
-            if !next.openPaths.contains(before) { next.openPaths.append(before) }
-            peek = next
-            if next.loaded[before] == nil { readForPeek(before) }
-        case .selectTab(let path):
-            guard next.openPaths.contains(path), path != next.path else { return }
-            next.history.append(next.path)
-            next.path = path
-            next.line = nil
-            peek = next
-        case .closeTab(let path):
-            next.openPaths.removeAll { $0 == path }
-            next.history.removeAll { $0 == path }
-            next.loaded[path] = nil
-            next.errors[path] = nil
-            if next.openPaths.isEmpty {
-                peek = nil
-            } else {
-                if next.path == path {
-                    next.path = next.history.popLast() ?? next.openPaths[next.openPaths.count - 1]
-                    next.line = nil
-                }
-                peek = next
-            }
-        case .openFull:
-            let path = next.path
-            let content = next.loaded[path]
-            peek = nil
-            openEditor(path, content: content)
-        }
-        changed()
+        openEditor(path, content: content)
+        guard let session = shownEditor else { return }
+        shell.showCover()
+        if let line, session.path == path { session.view.show(line: line) }
     }
 
     // MARK: - The editor
 
-    private var shownEditor: EditorSession? { key.flatMap { editors[$0] } }
+    private var shownEditor: EditorSession? { editorKey.flatMap { editors[$0] } }
+
+    /// Card A945c. The workspace whose editor shows: the one on the screen (`key`), and the selected one while
+    /// it moves or moved, so text that was not saved stays in sight to be copied.
+    private var editorKey: Key? {
+        if let key { return key }
+        guard let selection = selection(), WorkspaceMoveRows.isReadOnly(selection.workspace) else { return nil }
+        return Key(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
+    }
+
+    /// Card A922. The file in front, for the command bar's `:` and `@`: the
+    /// path and the text of the editor of the workspace on the screen, with
+    /// what is not saved yet. Nil when no file is open.
+    public var fileInFront: (path: String, text: String)? {
+        shownEditor.map { ($0.path, $0.view.text) }
+    }
+
+    /// Card A922. The keyboard goes to the text of the open file, after the
+    /// command bar opened it. False when no file is open on the screen.
+    @discardableResult
+    public func focusEditor() -> Bool {
+        shownEditor?.view.takeKeyboard() ?? false
+    }
 
     /// True while the editor of the workspace on the screen has text that
     /// is not saved.
@@ -829,7 +853,7 @@ public final class ReviewController {
             if open.isDirty, !confirmDiscard(open.path) { return }
         }
         let session = EditorSession(path: path)
-        session.view.identifier = NSUserInterfaceItemIdentifier(ShellID.cover)
+        session.view.identifier = NSUserInterfaceItemIdentifier(ReviewID.editor)
         session.view.onAction = { [weak self, weak session] action in
             guard let self, let session else { return }
             self.send(action, in: session, of: key)
@@ -853,29 +877,62 @@ public final class ReviewController {
         EditorDocument.open(path: path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary, isText: content.text)
     }
 
+    /// Draws the model of `session` in its view. Card A945c: while its workspace moves or moved, the reason is
+    /// worked out here and drawn in the notice line (never kept in the model, so it goes with the move), the
+    /// text cannot change but can be selected and copied, and each button that would send is off.
     private func show(_ session: EditorSession) {
-        if session.view.model != session.model { session.view.model = session.model }
+        let key = editors.first { $0.value === session }?.key
+        let reason = key.flatMap(movedReason)
+        var shown = session.model
+        if let reason { shown.error = "\(reason). This copy is read-only: nothing is saved here, and your text stays to copy." }
+        let released = session.heldBy != nil && reason == nil
+        session.heldBy = reason
+        // Released: drawn again in full, so the editor shows its own buttons again.
+        if released || session.view.model != shown { session.view.model = shown }
+        hold(session, reason: reason)
+    }
+
+    /// Card A945c. The editor of a workspace that moves or moved: Save, Save as new, Reload, Keep mine and
+    /// Take theirs are hidden (each would ask the host, which refuses), and the code takes no typing. Released
+    /// (`reason` nil), the code is editable again as its document allows.
+    private func hold(_ session: EditorSession, reason: String?) {
+        let view = session.view
+        if reason != nil {
+            for id in [EditorID.save, EditorID.saveAsNew, EditorID.reload, EditorID.keepMine, EditorID.takeTheirs] {
+                Self.view(in: view, withID: id)?.isHidden = true
+            }
+        }
+        guard let code = Self.view(in: view, withID: EditorID.code) as? CodeView else { return }
+        let document = session.model.document
+        code.isEditable = reason == nil && document != nil && document?.readOnly == nil
     }
 
     /// Reads the file of the editor again. `asked`: the owner asked for it
-    /// (the first read, "Reload", "Try again", "Take theirs"), and what he
-    /// typed is replaced. Else it is the reload after a poll: when the
-    /// owner typed while the read was on its way, his text stays and the
-    /// editor says "Changed on disk" (CONTRACTS-6.md 3.6).
-    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) {
+    /// (the first read, "Reload", "Try again", "Take theirs"), and the text
+    /// that he had then is replaced. Else it is the reload after a poll,
+    /// and a text that is not saved stays. Either way, when the owner typed
+    /// while the read was on its way, his text stays and the editor says
+    /// "Changed on disk" (CONTRACTS-6.md 3.6). An answer that another read
+    /// or a save overtook changes nothing: it may be older than the file.
+    @discardableResult
+    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) -> Task<Void, Never>? {
         guard let connection = connection(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
-            return
+            return nil
         }
         let path = session.path
-        Task {
+        session.step += 1
+        let mine = session.step
+        // A click on "Reload" agrees to lose this text, not what comes after it (review finding 15).
+        let typed = session.view.text
+        return Task {
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
-            guard self.editors[key] === session else { return }
+            guard self.editors[key] === session, session.step == mine else { return }
             switch result {
             case .success(let content):
-                if !asked, session.isDirty {
-                    session.model.diskChanged = true
+                if session.view.text != typed || (!asked && session.isDirty) {
+                    if content.revision != session.model.document?.revision { session.model.diskChanged = true }
                 } else {
                     session.model.document = Self.document(path, content)
                     session.model.diskChanged = false
@@ -901,6 +958,12 @@ public final class ReviewController {
     /// `create`: a new file, for one that was deleted on disk.
     private func write(_ text: String, baseRevision: String, create: Bool = false, in session: EditorSession, of key: Key) {
         guard let document = session.model.document, !session.model.isSaving else { return }
+        // Card A945c: no file change in a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12). The text stays, and the editor says why.
+        if movedReason(key) != nil {
+            show(session)
+            return
+        }
         guard let connection = connection(key.hostID) else {
             session.model.error = "Not saved: no connection to this host"
             show(session)
@@ -920,9 +983,10 @@ public final class ReviewController {
         }
         session.model.isSaving = true
         session.model.error = ""
+        session.step += 1
         show(session)
         let path = session.path
-        Task {
+        session.saving = Task {
             let result = await Self.attempt {
                 let answer = try await connection.writeFile(
                     workspaceID: key.workspaceID, path: path, baseRevision: create ? "" : baseRevision, data: data, create: create)
@@ -932,6 +996,8 @@ public final class ReviewController {
             }
             guard self.editors[key] === session else { return }
             session.model.isSaving = false
+            // A read sent before this answer may hold the file before the save.
+            session.step += 1
             switch result {
             case .success(let (answer, theirs)):
                 if answer.written {
@@ -985,6 +1051,11 @@ public final class ReviewController {
             guard let conflict = session.model.conflict else { return }
             write(text, baseRevision: conflict.revision, in: session, of: key)
         case .takeTheirs, .reload:
+            // Card A945c: the host reads nothing of a workspace that moves or moved.
+            guard movedReason(key) == nil else {
+                show(session)
+                return
+            }
             session.model.error = ""
             readForEditor(session, of: key, asked: true)
         case .dirtyChanged:
@@ -998,27 +1069,64 @@ public final class ReviewController {
     }
 
     private func renderEditor() {
-        shell.setCover(shownEditor?.view)
+        // Card A945c: the hold of a move comes and goes with the state of the workspace.
+        if let shownEditor { show(shownEditor) }
+        shell.setCover(shownEditor?.view, path: shownEditor?.path)
     }
 
-    /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). A
-    /// peek shows the new text. The editor never replaces what the owner
-    /// typed: it says "Changed on disk" (3.6).
-    public func pollOpenFile() {
-        guard let key, sample == nil, let connection = connection(key.hostID) else { return }
-        let mine = generation
-        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty {
-            let path = peek.path
-            Task {
-                guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0), mine == self.generation else { return }
-                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { self.readForPeek(path) }
+    // MARK: - Quit (review finding 5)
+
+    /// The editors whose text is not saved, in every workspace, also those
+    /// that are not on the screen: the one on the screen first, then in the
+    /// order of their workspaces.
+    public var unsavedEditors: [(key: Key, path: String)] {
+        editors.filter { $0.value.isDirty }
+            .sorted { ($0.key == key ? 0 : 1, $0.key.hostID, $0.key.workspaceID) < ($1.key == key ? 0 : 1, $1.key.hostID, $1.key.workspaceID) }
+            .map { ($0.key, $0.value.path) }
+    }
+
+    /// Saves every editor whose text is not saved, as its "Save" does, and
+    /// waits for the answers: the app quits after them. Returns the first
+    /// editor whose text is not on disk now (a conflict, an error, text
+    /// typed during the save), or `nil` when every one was written. A host
+    /// that is not connected is not asked: the save would wait for it, and
+    /// the app with it.
+    func saveUnsavedEditors() async -> (key: Key, path: String)? {
+        // A save on its way first: its answer tells what is on disk.
+        for session in editors.values { await session.saving?.value }
+        let unsaved = unsavedEditors.compactMap { item in editors[item.key].map { (key: item.key, session: $0) } }
+        for (key, session) in unsaved {
+            guard isReady(key.hostID) else {
+                session.model.error = "Not saved: no connection to this host"
+                show(session)
+                continue
             }
+            send(.save(session.view.text), in: session, of: key)
         }
+        for (_, session) in unsaved { await session.saving?.value }
+        return unsaved.first { key, session in
+            editors[key] === session && (session.isDirty || session.model.conflict != nil || !session.model.error.isEmpty)
+        }.map { ($0.key, $0.session.path) }
+    }
+
+    /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). The
+    /// editor never replaces what the owner typed: it says "Changed on
+    /// disk" (3.6).
+    ///
+    /// One look at a time for each file, the read of a new text included,
+    /// and none while the host is not connected: a slow or absent host
+    /// would else get a new command at each interval, kept and sent again
+    /// all at once at the reconnect. `reconnected` looks once (review
+    /// finding 13).
+    public func pollOpenFile() {
+        guard let key, sample == nil, isReady(key.hostID), let connection = connection(key.hostID) else { return }
         if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
-            session.model.conflict == nil, !session.model.deleted
+            session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
             let path = session.path
+            session.isPolling = true
             Task {
+                defer { session.isPolling = false }
                 let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0) }
                 guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
@@ -1028,7 +1136,7 @@ public final class ReviewController {
                         session.model.diskChanged = true
                         self.show(session)
                     } else {
-                        self.readForEditor(session, of: key, asked: false)
+                        await self.readForEditor(session, of: key, asked: false)?.value
                     }
                 case .failure(let failure):
                     // Deleted on disk: said, with "Save as new file" and "Close".
@@ -1064,7 +1172,7 @@ public final class ReviewController {
                     self.selectedChange = diff.files.first?.path
                     self.fileDiff = nil
                 }
-                if self.shownDrawer == .changes { self.loadFileDiff() }
+                if self.shownDrawers.contains(.changes) { self.loadFileDiff() }
             case .failure(let failure):
                 self.diffError = failure.message
             }
@@ -1107,7 +1215,7 @@ public final class ReviewController {
             }
             renderDrawer()
         case .openLine(let path, let line):
-            openPeek(path, line: line)
+            openFile(path, line: line)
         }
     }
 
@@ -1159,7 +1267,9 @@ public final class ReviewController {
     static let originMoved = "origin has commits that this branch does not have"
 
     private func push(force: Bool, _ key: Key) {
-        guard !isPushing else { return }
+        // Card A945c: nothing is pushed for a workspace that moves or moved
+        // (CONTRACTS-8.md 7.12); its sheet shows "Push with force" off, with why.
+        guard !isPushing, movedReason(key) == nil else { return }
         guard let connection = connection(key.hostID) else {
             pushFailed("no connection to this host", key)
             return
@@ -1233,7 +1343,9 @@ public final class ReviewController {
             pullRequestSheet = nil
             changed()
         case .create(let draft):
-            guard !model.isCreating else { return }
+            // Card A945c: no pull request for a workspace that moves or moved
+            // (CONTRACTS-8.md 7.12); "Create" is off, with why.
+            guard !model.isCreating, movedReason(key) == nil else { return }
             guard let connection = connection(key.hostID) else {
                 pullRequestSheet?.error = "no connection to this host"
                 renderSheet()
@@ -1268,11 +1380,12 @@ public final class ReviewController {
     /// True while a sheet of this controller is over the window.
     public var hasSheet: Bool { pullRequestSheet != nil || forcePush != nil }
 
-    /// True while the peek takes the keys of the window.
-    public var hasPeek: Bool { peek != nil }
-
     private func renderSheet() {
-        if let model = forcePush {
+        // Card A945c: a sheet opened before its workspace began to move keeps
+        // what the owner wrote; the button that sends is off, with why.
+        let off = sheetKey.flatMap(movedReason)
+        if var model = forcePush {
+            model.offReason = off
             if let sheet = overlay?.content as? ForcePushSheet {
                 if sheet.model != model { sheet.model = model }
             } else {
@@ -1280,7 +1393,8 @@ public final class ReviewController {
                 sheet.onAction = { [weak self] action in self?.send(action) }
                 present(sheet, size: ForcePushSheet.size) { [weak self] in self?.send(ForcePushAction.cancel) }
             }
-        } else if let model = pullRequestSheet {
+        } else if var model = pullRequestSheet {
+            model.offReason = off
             if let sheet = overlay?.content as? PullRequestSheet {
                 if sheet.model != model { sheet.model = model }
             } else {
@@ -1314,6 +1428,9 @@ public final class ReviewController {
     // MARK: - Behind
 
     func send(_ action: BehindAction) {
+        // Card A945c: only a `READY` workspace (`ready`) shows "Rebase" and
+        // sends its prompt: one that moves or moved has no `git:` stream
+        // and no header (CONTRACTS-8.md 7.12), and the chat holds the prompt.
         guard let key, let selection = ready, case .rebase(let prompt) = action else { return }
         // One at a time: a second click would make a second chat, or send
         // the prompt twice, and two agents would rebase one worktree.
@@ -1346,6 +1463,8 @@ public final class ReviewController {
     /// then the browser at `localhost`. A port of this Mac needs no forward.
     public func openPort(_ port: UInt16, of key: Key? = nil) async {
         guard let key = key ?? self.key else { return }
+        // Card A945c: no forward to a workspace that moves or moved (CONTRACTS-8.md 7.12).
+        guard movedReason(key) == nil else { return }
         // Only a port that the host lists for this workspace (11.2 rule 3).
         guard listening(key).contains(where: { $0.port == UInt32(port) }) else { return }
         // A host with no token would give a dead page: no forward, and the reason.
@@ -1371,6 +1490,10 @@ public final class ReviewController {
             forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
             changed()
             if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
+        } catch is CancellationError {
+            // The owner closed the link while it opened: nothing to say.
+            forwards[key]?[port] = nil
+            changed()
         } catch {
             let text: String =
                 switch error as? ForwardError {
@@ -1393,28 +1516,13 @@ public final class ReviewController {
         await forwarder.closeAll()
     }
 
-    // MARK: - Keys and the polls
-
-    private func installKeys() {
-        guard keyMonitor == nil else { return }
-        // The peek gets the keys of the window first (Escape, cmd-F, cmd-L).
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.shell.window, self.handleKey(event) else { return event }
-            return nil
-        }
-    }
-
-    /// A key of the window. True: the peek used it.
-    public func handleKey(_ event: NSEvent) -> Bool {
-        guard peek != nil, !hasSheet, !otherSheetIsOpen(), let peekView else { return false }
-        return peekView.handleKey(event)
-    }
+    // MARK: - The polls
 
     /// While a file or a list is on the screen, it is read again: the
     /// revision of the open file every `filePollInterval`, the lists every
     /// `listPollInterval` (CONTRACTS-6.md 3.5 and 4.3).
     private func keepPolling() {
-        let needed = key != nil && sample == nil && (peek != nil || shownEditor != nil || shownDrawer == .files || shownDrawer == .changes)
+        let needed = key != nil && sample == nil && (shownEditor != nil || shownDrawers.contains(.files) || shownDrawers.contains(.changes))
         if !needed {
             pollTask?.cancel()
             pollTask = nil
@@ -1427,6 +1535,9 @@ public final class ReviewController {
                 let wait = self?.filePollInterval ?? Limits.filePollInterval
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled, let self else { return }
+                // Nothing in the background while the host is not connected:
+                // `reconnected` reads what shows once it is back.
+                guard let key = self.key, self.isReady(key.hostID) else { continue }
                 self.pollOpenFile()
                 sinceLists += wait
                 if sinceLists >= self.listPollInterval {
@@ -1521,7 +1632,7 @@ final class HeaderPartsView: FlippedView {
 
     init() {
         super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(ShellID.headerRight)
+        identifier = NSUserInterfaceItemIdentifier(ReviewID.header)
         for part in parts { addSubview(part) }
     }
 
@@ -1574,17 +1685,36 @@ final class DrawerHintView: FlippedView {
     private let text = NSTextField(wrappingLabelWithString: "")
     private let button = HintButton()
     private var action: (@MainActor () -> Void)?
+    /// Card A915. The hint is the web's `Quiet` (1062): its title in `text`
+    /// and the rest of what it says in `detail`.
+    private let detail = NSTextField(wrappingLabelWithString: "")
+
+    /// The identifier of the line under the title.
+    static let detailID = "review.hint.detail"
 
     init() {
         super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(ShellID.drawerBody)
+        identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
         text.identifier = NSUserInterfaceItemIdentifier(ReviewID.hintText)
-        text.font = Theme.Font.ui(Theme.Review.emptySize)
-        text.textColor = Theme.Color.mute
-        text.alignment = .center
         addSubview(text)
         button.onClick = { [weak self] in self?.action?() }
         addSubview(button)
+        quietLabel(text, detail: false)
+        quietLabel(detail, detail: true)
+        detail.identifier = NSUserInterfaceItemIdentifier(Self.detailID)
+        addSubview(detail)
+    }
+
+    /// Card A915. A hint as the web's `Quiet` says it: its first sentence,
+    /// or what comes before its first colon, as the title; the rest, with a
+    /// capital, as the line under it. One sentence is a title alone.
+    static func quietParts(_ hint: String) -> (title: String, detail: String) {
+        let cuts = [hint.range(of: ": "), hint.range(of: ". ")].compactMap { $0 }
+        guard let cut = cuts.min(by: { $0.lowerBound < $1.lowerBound }) else { return (hint, "") }
+        let rest = hint[cut.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { return (hint, "") }
+        // The title ends with a full stop, also where the hint had a colon.
+        return (hint[..<cut.lowerBound] + ".", rest.prefix(1).uppercased() + rest.dropFirst())
     }
 
     @available(*, unavailable)
@@ -1592,8 +1722,25 @@ final class DrawerHintView: FlippedView {
         fatalError("DrawerHintView is made in code")
     }
 
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the text and the button.
+    func applyColors() {
+        text.textColor = Theme.Color.soft
+        detail.attributedStringValue = quietDetailText(detail.stringValue)
+        button.applyColors()
+    }
+
     func show(text: String, button title: String?, action: (@MainActor () -> Void)?) {
+        let parts = Self.quietParts(text)
+        show(title: parts.title, detail: parts.detail, button: title, action: action)
+    }
+
+    /// Card A945c. A hint whose title and line under it are given apart: a title that holds ". " or ": " (a
+    /// host's name) is not cut.
+    func show(title text: String, detail line: String, button title: String?, action: (@MainActor () -> Void)?) {
         self.text.stringValue = text
+        detail.attributedStringValue = quietDetailText(line)
+        detail.isHidden = line.isEmpty
         self.action = action
         button.isHidden = title == nil
         if let title { button.show(title) }
@@ -1602,20 +1749,16 @@ final class DrawerHintView: FlippedView {
 
     override func layout() {
         super.layout()
-        let side: CGFloat = 32
-        let width = max(0, bounds.width - 2 * side)
-        let height = ceil(text.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height ?? 0)
-        text.frame = NSRect(x: side, y: Theme.Review.emptyTop, width: width, height: height)
-        let wide = button.measuredWidth()
-        button.frame = NSRect(x: ((bounds.width - wide) / 2).rounded(), y: text.frame.maxY + 16, width: wide, height: Theme.Sheet.buttonHeight)
+        placeQuiet(title: text, detail: detail, button: button, buttonWidth: button.measuredWidth(), in: bounds)
     }
 }
 
-/// The button of a hint, as a button of a sheet (`Theme.Sheet`).
+/// The button of a hint: card A915, the web's quiet button ("Always
+/// allow", 526): 13 in `text` on `press`, corners of 8, `px-3`.
 @MainActor
 private final class HintButton: NSButton {
     var onClick: (@MainActor () -> Void)?
-    private let titleFont = Theme.Font.ui(Theme.Sheet.buttonSize, .medium)
+    private let titleFont = Theme.Font.ui(Theme.Review.buttonSize)
 
     init() {
         super.init(frame: .zero)
@@ -1623,8 +1766,8 @@ private final class HintButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        layer?.backgroundColor = Theme.Color.raised.cgColor
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
+        layer?.backgroundColor = Theme.Color.hover.cgColor
+        layer?.cornerRadius = Theme.Review.buttonRadius
         target = self
         action = #selector(fire)
     }
@@ -1639,7 +1782,13 @@ private final class HintButton: NSButton {
     }
 
     func measuredWidth() -> CGFloat {
-        shellTextSize(title, font: titleFont).width + 2 * Theme.Sheet.buttonPaddingX
+        shellTextSize(title, font: titleFont).width + 2 * Theme.Review.buttonPaddingX
+    }
+
+    /// Card A908. The colors of `Theme.Color` again, after a change of the theme.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.hover.cgColor
+        show(title)
     }
 
     @objc private func fire() {

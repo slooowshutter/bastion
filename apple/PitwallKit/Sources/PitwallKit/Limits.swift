@@ -25,6 +25,11 @@ public enum Limits {
     /// A connection that stayed ready this long starts the reconnect waits
     /// again from the first one, in seconds.
     public static let stableAfter: TimeInterval = 5
+    /// Card A977. A host that refused the app with `UPDATE_REQUIRED` is tried
+    /// again this often, in seconds: one connection attempt each time, until
+    /// it connects or leaves the app. Its update needs nobody on this Mac;
+    /// every other refusal waits for the owner.
+    public static let updateRetry: TimeInterval = 60
     /// Terminal output that a connection read and that no view took yet, in
     /// bytes (4 MiB). Above it the connection stops reading its socket.
     public static let clientOutputHeldBytes = 4_194_304
@@ -49,6 +54,14 @@ public enum Limits {
     /// One attached file, in bytes (32 MiB, `ATTACHMENT_MAX_BYTES` of
     /// CONTRACTS-3.md section 12).
     public static let attachmentMaxBytes = 33_554_432
+    /// The text of one prompt, all its text blocks together, in UTF-8
+    /// bytes (512 KiB, `PROMPT_TEXT_MAX_BYTES` of CONTRACTS-3.md section 12).
+    public static let promptTextMaxBytes = 524_288
+    /// The output of a tool call in an event, and the output that streams
+    /// into a running tool call in the app, in UTF-8 bytes (256 KiB,
+    /// `TOOL_OUTPUT_EVENT_MAX_BYTES` of CONTRACTS-3.md section 12). The
+    /// start is kept.
+    public static let toolOutputEventMaxBytes = 262_144
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288
@@ -72,8 +85,12 @@ public enum Limits {
     /// One WebSocket message of a forward, in bytes (64 KiB,
     /// `FORWARD_CHUNK_BYTES` of CONTRACTS-6.md section 14).
     public static let forwardChunkBytes = 65_536
-    /// The protocol version of `hello`.
-    public static let protocolVersion: UInt32 = 1
+    /// The highest protocol version that this client speaks: `protocol` of
+    /// `hello` (`PROTOCOL_VERSION` of CONTRACTS-7.md section 14).
+    public static let protocolVersion: UInt32 = 2
+    /// The lowest protocol version that this client speaks: `protocol_min`
+    /// of a token `hello` (`PROTOCOL_VERSION_MIN` of CONTRACTS-7.md section 14).
+    public static let protocolVersionMin: UInt32 = 1
     /// The path of the WebSocket on a host.
     public static let socketPath = "/v1/socket"
     /// The title of a pull request, in characters (`PR_TITLE_MAX` of
@@ -88,4 +105,208 @@ public enum Limits {
     /// A side of a forward closes after this long with no pong, in seconds
     /// (`PING_TIMEOUT` of CONTRACTS.md section 5).
     public static let pingTimeout: TimeInterval = 25
+    /// Entries of the registry of agents (`AGENTS_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let agentsMax = 32
+    /// Characters of an `agent_id`, and of the ID of a model provider
+    /// (`AGENT_ID_MAX` of CONTRACTS-5.md section 20).
+    public static let agentIdMax = 32
+    /// Characters of the name of an agent (`AGENT_NAME_MAX` of
+    /// CONTRACTS-5.md section 20).
+    public static let agentNameMax = 60
+    /// Entries of the `command` of an agent (`AGENT_ARGS_MAX` of
+    /// CONTRACTS-5.md section 20).
+    public static let agentArgsMax = 32
+    /// One entry of the `command` of an agent, in bytes (1 KiB,
+    /// `AGENT_ARG_MAX_BYTES` of CONTRACTS-5.md section 20).
+    public static let agentArgMaxBytes = 1_024
+    /// Variables of one agent entry (`AGENT_ENV_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let agentEnvMax = 32
+    /// Characters of the name of a variable of an agent entry
+    /// (`AGENT_ENV_NAME_MAX` of CONTRACTS-5.md section 20).
+    public static let agentEnvNameMax = 128
+    /// The value of a variable of an agent entry, in bytes (4 KiB,
+    /// `AGENT_ENV_VALUE_MAX_BYTES` of CONTRACTS-5.md section 20).
+    public static let agentEnvValueMaxBytes = 4_096
+    /// Models of one model provider (`AGENT_MODELS_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let agentModelsMax = 100
+    /// Choices of one approval (`APPROVAL_CHOICES_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let approvalChoicesMax = 8
+
+    /// The longest model name of an agent entry, and the cut of a choice's
+    /// label and ID (`EVENT_NAME_MAX_BYTES` of CONTRACTS-3.md section 12;
+    /// CONTRACTS-5.md 17.1 and section 20).
+    public static let eventNameMaxBytes = 512
+    /// The start of one file in `read_project_config`, in bytes (8 KiB,
+    /// `PROJECT_CONFIG_SHOW_BYTES` of CONTRACTS-5.md section 20).
+    public static let projectConfigShowBytes = 8_192
+    /// The version of `codex` that the contract suite ran on
+    /// (`CODEX_TESTED_VERSION` of CONTRACTS-5.md section 20).
+    public static let codexTestedVersion = "0.153.4"
+    /// The version of `opencode` that the contract suite ran on
+    /// (`OPENCODE_TESTED_VERSION` of CONTRACTS-5.md section 20).
+    public static let opencodeTestedVersion = "1.18.28"
+
+    // Part 4: CONTRACTS-4.md section 16, the names of section 22.2.
+
+    /// A server name, in characters (`MCP_SERVER_NAME_MAX`).
+    public static let mcpServerNameMax = 24
+    /// Texts of the command of a stdio server (`MCP_COMMAND_ARGS_MAX`).
+    public static let mcpCommandArgsMax = 64
+    /// One text of the command of a stdio server, in bytes
+    /// (`MCP_COMMAND_ARG_MAX_BYTES`).
+    public static let mcpCommandArgMaxBytes = 4_096
+    /// Environment names of a stdio server (`MCP_ENV_MAX`).
+    public static let mcpEnvMax = 32
+    /// One environment name of a stdio server, in characters (`MCP_ENV_NAME_MAX`).
+    public static let mcpEnvNameMax = 64
+    /// The header name of an HTTP server with the login `HEADER`, in characters (`MCP_HEADER_NAME_MAX`).
+    public static let mcpHeaderNameMax = 64
+    /// The URL of an HTTP server, in bytes (`MCP_URL_MAX_BYTES`).
+    public static let mcpUrlMaxBytes = 2_048
+    /// One secret, in bytes (`SECRET_MAX_BYTES`).
+    public static let secretMaxBytes = 16_384
+    /// A login flow, and the catcher, in seconds (`OAUTH_LOGIN_WAIT`).
+    public static let oauthLoginWait: TimeInterval = 600
+    /// One request to the catcher, in bytes (`OAUTH_CATCHER_REQUEST_MAX_BYTES`).
+    public static let oauthCatcherRequestMaxBytes = 16_384
+    /// Card A971c. How long a connection to the catcher may take to send its request head, from its opening, in
+    /// seconds (`OAUTH_CATCHER_IDLE`): a browser sends it at once.
+    public static let oauthCatcherIdle: TimeInterval = 5
+    /// Card A971c. The connections the catcher holds at once, and the callbacks that wait for the flow's state
+    /// (`OAUTH_CATCHER_CONNECTIONS_MAX`): a browser opens one or two; any process of the Mac may connect.
+    public static let oauthCatcherConnectionsMax = 8
+    /// A description in the tools panel, in bytes (`TOOL_DESCRIPTION_SHOW_BYTES`).
+    public static let toolDescriptionShowBytes = 512
+    /// Sub-agents of one organization and family (`SUBAGENTS_MAX`).
+    public static let subagentsMax = 16
+    /// A sub-agent name, in characters (`SUBAGENT_NAME_MAX`).
+    public static let subagentNameMax = 32
+    /// The description of a sub-agent, in bytes (`SUBAGENT_DESCRIPTION_MAX_BYTES`).
+    public static let subagentDescriptionMaxBytes = 1_024
+    /// The prompt of a sub-agent, in bytes (`SUBAGENT_PROMPT_MAX_BYTES`).
+    public static let subagentPromptMaxBytes = 6_144
+    /// The model of a sub-agent, in bytes (`SUBAGENT_MODEL_MAX_BYTES`).
+    public static let subagentModelMaxBytes = 128
+    /// Tool names of a sub-agent (`SUBAGENT_TOOLS_MAX`).
+    public static let subagentToolsMax = 64
+    /// A device name, in characters (`DEVICE_NAME_MAX`).
+    public static let deviceNameMax = 40
+    /// A device command, in bytes (`DEVICE_COMMAND_MAX_BYTES`).
+    public static let deviceCommandMaxBytes = 8_192
+    /// The folder of a device command, in bytes (`DEVICE_CWD_MAX_BYTES`).
+    public static let deviceCwdMaxBytes = 1_024
+    /// The longest time limit of a device command, in seconds
+    /// (`DEVICE_RUN_MAX_TIMEOUT`).
+    public static let deviceRunMaxTimeout: TimeInterval = 600
+    /// A device card waits, in seconds (`DEVICE_APPROVAL_WAIT`).
+    public static let deviceApprovalWait: TimeInterval = 300
+    /// The output of a device command, in bytes (`DEVICE_OUTPUT_MAX_BYTES`).
+    public static let deviceOutputMaxBytes = 65_536
+    /// Requests of one device that wait, and cards of one host (`DEVICE_PENDING_MAX`).
+    public static let devicePendingMax = 4
+    /// Added to the host's wait for a device answer; the app runs nothing
+    /// with less time left, in seconds (`DEVICE_REPLY_MARGIN`).
+    public static let deviceReplyMargin: TimeInterval = 15
+    /// Allow list entries for one host (`DEVICE_ALLOW_MAX`).
+    public static let deviceAllowMax = 200
+    /// "Run once" and "Always" are disabled this long after a card shows, in
+    /// seconds (`DEVICE_CARD_ARM`).
+    public static let deviceCardArm: TimeInterval = 1
+
+    // Part 7: CONTRACTS-7.md section 14, the names that a client needs.
+
+    /// A nonce of the keyed handshake and of a pairing request, in bytes
+    /// (`AUTH_NONCE_BYTES`).
+    public static let authNonceBytes = 32
+    /// A P-256 public key, SEC1 uncompressed, in bytes (`P256_PUBLIC_KEY_BYTES`).
+    public static let p256PublicKeyBytes = 65
+    /// A P-256 signature, `r ‖ s`, in bytes (`P256_SIGNATURE_BYTES`).
+    public static let p256SignatureBytes = 64
+    /// An HMAC-SHA256 of a pairing, in bytes (`PAIR_PROOF_BYTES`).
+    public static let pairProofBytes = 32
+    /// Characters of a pairing code (`PAIR_CODE_CHARS`).
+    public static let pairCodeChars = 12
+    /// The life of a pairing offer, and the longest wait of a phone, in
+    /// seconds (`PAIR_OFFER_TTL`).
+    public static let pairOfferTTL: TimeInterval = 600
+    /// Addresses in `pair_pending` and `key_challenge` (`PAIR_ADDRESSES_MAX`).
+    public static let pairAddressesMax = 8
+    /// A pair link, in bytes (`PAIR_LINK_MAX_BYTES`).
+    public static let pairLinkMaxBytes = 1_024
+    /// No input on the Mac this long: its presence is not active, in seconds
+    /// (`PRESENCE_IDLE`).
+    public static let presenceIdle: TimeInterval = 120
+    /// The connection of the phone lives on this long in the background, in
+    /// seconds (`PHONE_BACKGROUND_KEEP`).
+    public static let phoneBackgroundKeep: TimeInterval = 20
+    /// The wait for `done` after an action of a notification, in seconds
+    /// (`NOTIFY_ACTION_WAIT`).
+    public static let notifyActionWait: TimeInterval = 25
+    /// The phone watches a chat this long to learn its approval, in seconds
+    /// (`NOTIFY_APPROVAL_WAIT`).
+    public static let notifyApprovalWait: TimeInterval = 5
+    /// The body of a local notification of an approval, in characters
+    /// (`NOTIFY_APPROVAL_TEXT_MAX`).
+    public static let notifyApprovalTextMax = 160
+    /// The largest zoom of a terminal on the phone (`TERMINAL_ZOOM_MAX`).
+    public static let terminalZoomMax = 4
+    /// The font size that "Fit to this phone" sizes for, in points
+    /// (`PHONE_TERMINAL_FIT_FONT`).
+    public static let phoneTerminalFitFont = 11
+    /// The port of the stable engine, for a typed name or a link with no
+    /// port (`PORT_STABLE`).
+    public static let portStable = 7_433
+
+    // Part 8: CONTRACTS-8.md section 12, the names that a client needs.
+
+    /// `data` of one `move_read` or `move_write`, in bytes (`MOVE_CHUNK_BYTES`).
+    public static let moveChunkBytes = 524_288
+    /// The files of one package, shared folders included, in bytes
+    /// (`MOVE_PACKAGE_MAX_BYTES`).
+    public static let movePackageMaxBytes: UInt64 = 4_294_967_296
+
+    // Search: CONTRACTS-9.md section 5. Each is also in `limits.rs`.
+
+    /// A query of `search_files`, in UTF-8 bytes (`SEARCH_QUERY_MAX_BYTES`
+    /// of CONTRACTS-9.md section 5).
+    public static let searchQueryMaxBytes = 1_024
+    /// Characters of a trimmed query before a search runs: a shorter one
+    /// asks nothing and clears the list (`SEARCH_QUERY_MIN_CHARS` of
+    /// CONTRACTS-9.md section 5).
+    public static let searchQueryMinChars = 2
+    /// Lines of one `search_results` (`SEARCH_LINES_MAX` of CONTRACTS-9.md
+    /// section 5).
+    public static let searchLinesMax = 500
+    /// The text of one line in a result, in bytes (`SEARCH_LINE_MAX_BYTES`
+    /// of CONTRACTS-9.md section 5).
+    public static let searchLineMaxBytes = 1_000
+    /// What of one line the engine scans for matches, in bytes
+    /// (`SEARCH_LINE_SCAN_MAX_BYTES` of CONTRACTS-9.md section 5).
+    public static let searchLineScanMaxBytes = 65_536
+    /// Encoded `files` of one result, in bytes (768 KiB,
+    /// `SEARCH_RESULT_BYTES` of CONTRACTS-9.md section 5).
+    public static let searchResultBytes = 786_432
+    /// Matching lines that the engine counts before the count stops
+    /// (`SEARCH_COUNT_MAX` of CONTRACTS-9.md section 5).
+    public static let searchCountMax = 50_000
+    /// One search, in seconds (`SEARCH_TIMEOUT` of CONTRACTS-9.md section 5).
+    public static let searchTimeout: TimeInterval = 10
+    /// From the last key to the search, in seconds (`SEARCH_DEBOUNCE` of
+    /// CONTRACTS-9.md section 5).
+    public static let searchDebounce: TimeInterval = 0.25
+
+    /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
+    public static let moveOriginMaxBytes = 2_048
+    /// A project, organization, account or GitHub login name, in characters
+    /// (`NAME_MAX_CHARS`).
+    public static let nameMaxChars = 64
+    /// An SSH name, in characters (`SSH_NAME_MAX`).
+    public static let sshNameMax = 253
+    /// What is kept of the output of a tool, in bytes: the line limit of the
+    /// machine tool (`TOOL_OUTPUT_MAX_BYTES`).
+    public static let toolOutputMaxBytes = 65_536
 }

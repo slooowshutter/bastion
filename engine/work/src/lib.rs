@@ -9,12 +9,20 @@
 pub mod add_clone;
 pub mod add_create;
 pub mod add_open;
+pub mod agent_check;
+pub mod agent_login;
+mod agents;
+pub mod apns;
 mod archive;
 pub mod attachments;
 pub mod chats;
 pub mod checkpoint;
+pub mod codex_profile;
+pub mod config_digest;
 pub mod copy;
 pub mod create;
+pub mod device_run;
+mod device_tool;
 pub mod diff;
 pub mod engine;
 pub mod files;
@@ -23,13 +31,40 @@ pub mod git;
 mod git_stream;
 pub mod logins;
 pub mod lost;
+pub mod mcp_servers;
+// Part 8 (CONTRACTS-8.md section 7): the move of a workspace between two
+// hosts. One card for each file: `move_pack.rs` E805, `move_chats_out.rs`
+// E807a, `move_package.rs` E806b, `move_out.rs` E806a, `move_out_end.rs`
+// E806c, `move_in.rs` E808a, `move_in_write.rs` E808b, `move_chats_in.rs`
+// E807b, `move_finish.rs` E809a, `move_build.rs` E809b, `move_old_copy.rs`
+// E809c. `engine.rs` routes the commands and the start to them.
+pub mod move_build;
+pub mod move_chats_in;
+pub mod move_chats_out;
+pub mod move_finish;
+pub mod move_in;
+pub mod move_in_write;
+pub mod move_old_copy;
+pub mod move_out;
+pub mod move_out_end;
+pub mod move_pack;
+pub mod move_package;
 pub mod moves;
 pub mod names;
 pub mod ports;
 pub mod project_file;
 pub mod pulls;
+// Part 7 (CONTRACTS-7.md 7.3, 7.5): push. `push.rs` is card E707a,
+// `push_rows.rs` E707b, `push_key.rs` E717 and `apns.rs` E708.
+pub mod push;
+pub mod push_key;
+pub mod push_rows;
 mod review;
+pub mod search;
+pub mod secrets;
 pub mod shared;
+pub mod tool_memory;
+mod tool_profile;
 pub mod tools;
 
 pub use pitwall_store::SharedStore;

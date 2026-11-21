@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use pitwall_cli::frames::{Direction, frame_to_json};
-use pitwall_cli::{attach, doctor, tool};
+use pitwall_cli::{attach, doctor, pair, tool};
 use pitwall_core::Paths;
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
 use pitwall_protocol::ids::new_id;
@@ -43,6 +43,16 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Adds a phone: makes a one-time code, and answers the device that asks with it.
+    Pair {
+        #[command(subcommand)]
+        command: PairCommand,
+    },
+    /// The key of Apple, for the pushes to a paired phone.
+    Push {
+        #[command(subcommand)]
+        command: PushCommand,
     },
     /// The terminals of the engine.
     Term {
@@ -95,6 +105,65 @@ enum Command {
         #[arg(long)]
         chat: String,
     },
+    /// Another machine, over SSH: its checks, the install of Pitwall there, its removal. One JSON line
+    /// for each check or step. With --root, the root on that machine (a test option)
+    Machine {
+        #[command(subcommand)]
+        command: MachineCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum MachineCommand {
+    /// Checks a machine over SSH and prints one JSON line for each check. Changes nothing.
+    Probe {
+        /// A name of ~/.ssh/config, host or user@host.
+        ssh_name: String,
+        /// The machine runs Pitwall already: fewer checks are required.
+        #[arg(long)]
+        update: bool,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+    /// Installs Pitwall on a machine over SSH, or updates it. One JSON line for each step.
+    Install {
+        ssh_name: String,
+        /// The machine runs Pitwall already: fewer checks are required.
+        #[arg(long)]
+        update: bool,
+        /// Makes a device token there for this name and prints it as the line "credential".
+        #[arg(long)]
+        device_name: Option<String>,
+        /// Does not wait for the turns of chats that run there.
+        #[arg(long)]
+        now: bool,
+        /// The programs to install: <folder>/<os>-<arch>/pitwalld and pitwall.
+        #[arg(long)]
+        programs: Option<PathBuf>,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+    /// Stops and removes the services of Pitwall on a machine. The root stays.
+    Remove {
+        ssh_name: String,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+}
+
+/// The test options of `pitwall machine` (CONTRACTS-8.md 4.1 rule 7), given
+/// together with the global --root, or not at all.
+#[derive(clap::Args)]
+struct MachineTestOptions {
+    /// The port of the test engine (a test option).
+    #[arg(long)]
+    port: Option<u16>,
+    /// The suffix of the labels of the test engine, 1 to 16 of [a-z0-9] (a test option).
+    #[arg(long)]
+    label_suffix: Option<String>,
+    /// An ssh config file for ssh and scp (a test option).
+    #[arg(long)]
+    ssh_config: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -229,6 +298,39 @@ enum TokenCommand {
     },
     /// Refuses a device from now on.
     Revoke { device: String },
+    /// Prints each device: ID, name, token or key, kind, date of pairing, revoked.
+    List,
+}
+
+#[derive(Subcommand)]
+enum PairCommand {
+    /// Makes a one-time code for a phone, in place of the one before. Prints the link and the code.
+    New,
+    /// Prints the code that lives and the device that asks with it.
+    List,
+    /// Allows the device that asks. The device ID, or its first 8 characters.
+    Allow { device: String },
+    /// Denies the device that asks. The device ID, or its first 8 characters.
+    Deny { device: String },
+    /// Ends the code that lives.
+    End,
+}
+
+#[derive(Subcommand)]
+enum PushCommand {
+    /// Gives the engine the key of Apple from its file AuthKey_<KEY_ID>.p8: push is on.
+    Key {
+        /// The .p8 file that Apple gave.
+        file: PathBuf,
+        /// The team ID of the developer account, 10 characters.
+        #[arg(long)]
+        team: String,
+        /// The key ID, 10 characters. Default: the one in the name of the file.
+        #[arg(long)]
+        key_id: Option<String>,
+    },
+    /// Removes the key of Apple: push is off.
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -286,11 +388,16 @@ async fn run() -> ExitCode {
             return fail(line.strip_prefix("error: ").unwrap_or(line));
         }
     };
-    let paths = Paths::new(args.root.unwrap_or_else(tool::default_root));
+    let paths = Paths::new(args.root.clone().unwrap_or_else(tool::default_root));
     let result = match args.command {
         Command::Doctor => return run_doctor(&paths).await,
+        // The tool on the client Mac (CONTRACTS-8.md 4.1): `--root` names the
+        // root on the machine, not one of this Mac.
+        Command::Machine { command } => return machine(args.root, command).await,
         Command::Frames { from, files, .. } => print_frames(from, &files),
         Command::Token { command } => token(&paths, command),
+        Command::Pair { command } => pair_command(&paths, command).await,
+        Command::Push { command } => push_command(&paths, command).await,
         Command::Term { command } => term(&paths, command).await,
         Command::Project { command } => project(&paths, command).await,
         Command::Workspace { command } => workspace(&paths, command).await,
@@ -310,6 +417,42 @@ async fn run() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
+    }
+}
+
+/// `pitwall machine` (CONTRACTS-8.md sections 4 and 5): `machine.rs` (card
+/// E801b) and `machine_install.rs` (card E803a) print the lines and give the
+/// status.
+async fn machine(root: Option<PathBuf>, command: MachineCommand) -> ExitCode {
+    use pitwall_cli::machine_install::InstallArgs;
+    use pitwall_cli::machine_ssh::MachineArgs;
+    let machine_args = |ssh_name: String, test: MachineTestOptions| MachineArgs {
+        ssh_name,
+        root,
+        port: test.port,
+        label_suffix: test.label_suffix,
+        ssh_config: test.ssh_config,
+    };
+    match command {
+        MachineCommand::Probe { ssh_name, update, test } => pitwall_cli::machine::probe(&machine_args(ssh_name, test), update).await,
+        MachineCommand::Install {
+            ssh_name,
+            update,
+            device_name,
+            now,
+            programs,
+            test,
+        } => {
+            let args = InstallArgs {
+                machine: machine_args(ssh_name, test),
+                update,
+                device_name,
+                now,
+                programs,
+            };
+            pitwall_cli::machine_install::install(&args).await
+        }
+        MachineCommand::Remove { ssh_name, test } => pitwall_cli::machine_install::remove(&machine_args(ssh_name, test)).await,
     }
 }
 
@@ -417,6 +560,12 @@ async fn run_doctor(paths: &Paths) -> ExitCode {
     let mut checks = doctor::run_checks(paths).await;
     checks.extend(doctor::run_checks_part2(paths).await);
     checks.extend(doctor::run_checks_part3(paths).await);
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    checks.extend(doctor::run_checks_part5(paths, &home).await);
+    checks.push(doctor::check_host_key(paths));
+    checks.extend(doctor::run_checks_part8(paths).await);
     for check in &checks {
         println!("{:<4} {:<15} {}", if check.ok { "ok" } else { "FAIL" }, check.name, check.detail);
     }
@@ -465,8 +614,39 @@ fn token(paths: &Paths, command: TokenCommand) -> Result<(), String> {
             }
             devices.revoke(&device).map_err(|e| e.message)?;
         }
+        TokenCommand::List => {
+            for line in pair::token_list(paths)? {
+                println!("{line}");
+            }
+        }
     }
     Ok(())
+}
+
+/// `pitwall pair` (CONTRACTS-7.md 4.5), on the local socket.
+async fn pair_command(paths: &Paths, command: PairCommand) -> Result<(), String> {
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    match command {
+        PairCommand::New => {
+            for line in pair::pair_new(&mut client).await? {
+                println!("{line}");
+            }
+        }
+        PairCommand::List => println!("{}", pair::pair_list(&mut client).await?),
+        PairCommand::Allow { device } => pair::pair_allow(&mut client, &device).await?,
+        PairCommand::Deny { device } => pair::pair_deny(&mut client, &device).await?,
+        PairCommand::End => pair::pair_end(&mut client).await?,
+    }
+    Ok(())
+}
+
+/// `pitwall push` (CONTRACTS-7.md 7.5, 8.2), on the local socket.
+async fn push_command(paths: &Paths, command: PushCommand) -> Result<(), String> {
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    match command {
+        PushCommand::Key { file, team, key_id } => pair::push_key(&mut client, &file, &team, key_id.as_deref()).await,
+        PushCommand::Off => pair::push_off(&mut client).await,
+    }
 }
 
 async fn term(paths: &Paths, command: TermCommand) -> Result<(), String> {
@@ -701,6 +881,8 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
                 Body::DeleteWorkspace(pb::DeleteWorkspace {
                     workspace_id: find(&id)?,
                     name,
+                    // The second confirmation of a changed old copy is the app's (CONTRACTS-8.md 7.12).
+                    even_if_changed: false,
                 }),
             )
             .await?;
@@ -777,6 +959,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 account: account.unwrap_or_default(),
                 model: model.unwrap_or_default(),
                 effort: String::new(),
+                agent: String::new(),
             });
             match tool::command(&mut client, body).await? {
                 Outcome::Chat(chat) => println!("{}", chat.chat_id),
@@ -817,6 +1000,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 model: Some(model),
                 effort: None,
                 account: None,
+                new_session: None,
             });
             tool::command(&mut client, body).await?;
         }
@@ -829,6 +1013,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 request_id: request,
                 decision: pb::ApprovalOption::AllowOnce as i32,
                 message: String::new(),
+                choice_id: String::new(),
             });
             tool::command(&mut client, body).await?;
         }
@@ -838,6 +1023,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 request_id: request,
                 decision: pb::ApprovalOption::Deny as i32,
                 message: message.unwrap_or_default(),
+                choice_id: String::new(),
             });
             tool::command(&mut client, body).await?;
         }
@@ -899,13 +1085,66 @@ async fn checkpoint(paths: &Paths, command: CheckpointCommand) -> Result<(), Str
                 workspace_id: find(&workspace)?,
                 n,
                 chat_id: String::new(),
+                check: pb::CheckpointCheck::Unspecified as i32,
             });
-            match tool::command(&mut client, body).await? {
-                Outcome::Checkpoint(saved) => println!("restored to {n}. The state before is checkpoint {}", saved.n),
-                other => return Err(format!("the engine answered {other:?}")),
-            }
+            println!("{}", restored(n, tool::command(&mut client, body).await?)?);
         }
     }
     client.close().await;
     Ok(())
+}
+
+/// What `checkpoint restore` prints for the answer of the engine, or the
+/// error that `run` prints with a status that is not 0. The result
+/// `check_needed` restored nothing (CONTRACTS-5.md section 16 rule 5), and
+/// this cli has no flag for a restore without the check: it says so, and
+/// is never taken for a success.
+fn restored(n: u32, outcome: pb::command_result::Result) -> Result<String, String> {
+    use pb::command_result::Result as Outcome;
+    match outcome {
+        Outcome::Checkpoint(saved) => Ok(format!("restored to {n}. The state before is checkpoint {}", saved.n)),
+        Outcome::CheckNeeded(needed) => {
+            let about = match needed.estimated_ms {
+                0 => String::new(),
+                ms => format!(" (about {} seconds)", ms.div_ceil(1_000)),
+            };
+            Err(format!(
+                "checkpoint {} was not restored: the check of its files would take longer than the engine waits{about}. \
+                 Restore it from the app, which offers to restore without the check",
+                needed.n
+            ))
+        }
+        other => Err(format!("the engine answered {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// E61 round 2, item 14: `check_needed` is an error of the command
+    /// (`run` prints it on stderr and ends with a status that is not 0),
+    /// with what it means and how to go on.
+    #[test]
+    fn e61_checkpoint_restore_with_check_needed_fails_and_says_why() {
+        use pb::command_result::Result as Outcome;
+        let needed = |estimated_ms| Outcome::CheckNeeded(pb::CheckNeeded { n: 4, estimated_ms });
+        let text = restored(4, needed(0)).expect_err("nothing was restored");
+        assert_eq!(
+            text,
+            "checkpoint 4 was not restored: the check of its files would take longer than the engine waits. \
+             Restore it from the app, which offers to restore without the check"
+        );
+        let text = restored(4, needed(41_200)).expect_err("nothing was restored");
+        assert!(text.contains("longer than the engine waits (about 42 seconds)"), "{text}");
+        assert_eq!(format!("{:?}", fail(&text)), format!("{:?}", ExitCode::FAILURE));
+        let done = Outcome::Checkpoint(pb::Checkpoint {
+            n: 9,
+            ..Default::default()
+        });
+        assert_eq!(
+            restored(4, done).expect("a restore"),
+            "restored to 4. The state before is checkpoint 9"
+        );
+    }
 }

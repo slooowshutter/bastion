@@ -49,7 +49,8 @@ private func label(_ root: NSView, _ text: String) -> NSTextField? {
     let open = ChatBlockViews.height(for: row, width: width, expanded: expanded)
 
     #expect(closed == Look.toolHeadHeight)
-    #expect(open == Look.toolHeadHeight + Look.toolLinesTop + 2 * Look.toolLineHeight)
+    // Card A921: the web's box of the lines, `toolBoxPaddingY` above and under them.
+    #expect(open == Look.toolHeadHeight + Look.toolLinesTop + 2 * Look.toolBoxPaddingY + 2 * Look.toolLineHeight)
     #expect(open > closed)
     #expect(make(row, expanded).frame.height == open, "the view lays out at the height that height(for:) says")
     #expect(make(row).frame.height == closed)

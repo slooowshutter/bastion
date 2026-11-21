@@ -63,44 +63,52 @@ private var organization: PWOrganization {
     #expect(problem { $0.organization.gitName = ""; $0.organization.gitEmail = "" } == nil, "no identity is fine: the one of the host user counts")
 }
 
-@Test func a15_theWordsForALogin() {
-    #expect(OrganizationForm.loginText(makeLogin("l1", "personal", account: "ana-lima")) == "personal (ana-lima)")
-    #expect(OrganizationForm.loginText(makeLogin("l2", "work")) == "work (not logged in)")
-}
-
-@MainActor @Test func a15_theSheetShowsTheOrganizationAndSendsActions() throws {
+/// Card A949: the sheet is the Settings window's Account page. Each row sends what the sheet sent, when its edit
+/// ends: a move of an account at once, "Check" and "New login" with their button; a name that the form refuses
+/// shows its problem on its row and sends nothing.
+@MainActor @Test func a15_thePageShowsTheOrganizationAndSendsActions() async throws {
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    let root = try window.root
+    let ref = OrganizationRef(hostID: "home", organizationID: "o1")
     let form = OrganizationForm(organization: organization)
-    let logins = [makeLogin("l1", "personal", account: "ana-lima"), makeLogin("l2", "work")]
-    let sheet = OrganizationSettingsSheet(form: form, logins: logins)
-    _ = host(sheet, size: OrganizationSettingsSheet.size)
-    var actions: [OrganizationSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
-    #expect(text(sheet, OrganizationSettingsID.name) == "Work" && text(sheet, OrganizationSettingsID.gitEmail) == "ana@example.com")
-    let menu = try #require(find(sheet, OrganizationSettingsID.login) as? NSPopUpButton)
-    #expect(menu.itemTitles == ["No login", "personal (ana-lima)", "work (not logged in)"] && menu.titleOfSelectedItem == "personal (ana-lima)")
-    #expect(labels(sheet).contains("Claude a") && labels(sheet).contains("Codex"))
+    #expect(text(root, OrganizationSettingsID.name) == "Work" && text(root, OrganizationSettingsID.gitEmail) == "ana@example.com")
+    #expect(try a949Titles(root, OrganizationSettingsID.login) == ["No login", "personal\tana-lima", "work\tNot logged in"])
+    #expect(try a949Ticked(root, OrganizationSettingsID.login) == "personal\tana-lima")
+    #expect(rig.content.accounts.map(\.name) == ["Claude a", "Claude b", "Codex"])
+    #expect(find(root, OrganizationSettingsID.account("a1")) != nil && find(root, OrganizationSettingsID.account("a3")) != nil)
 
-    // The second account goes up.
-    #expect(press(sheet, OrganizationSettingsID.accountUp("a2")))
+    // The second account goes up: the form with it moved, saved at once.
+    #expect(press(root, OrganizationSettingsID.accountUp("a2")))
     var moved = form
     moved.moveAccount(from: 1, to: 0)
-    #expect(actions == [.change(moved)])
-    #expect(!press(sheet, OrganizationSettingsID.accountUp("a1")), "the first one cannot go up")
-    #expect(!press(sheet, OrganizationSettingsID.accountDown("a3")), "the last one cannot go down")
-    #expect(sheet.form == form, "the sheet never changes its own form")
+    #expect(rig.actions == [.change(moved, row: OrganizationSettingsID.accounts, of: ref)])
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    let movedUpdate = try moved.update().get()
+    #expect(await A949Rig.updates(host).first == movedUpdate)
+    // Until the host's update, the page shows the order it sent.
+    window.layout()
+    #expect(rig.content.accounts.map(\.id) == ["a2", "a1", "a3"])
+    #expect(!press(root, OrganizationSettingsID.accountUp("a2")), "the first one cannot go up")
+    #expect(!press(root, OrganizationSettingsID.accountDown("a3")), "the last one cannot go down")
 
-    actions = []
-    #expect(press(sheet, OrganizationSettingsID.checkLogin))
-    #expect(type(sheet, OrganizationSettingsID.newLoginName, "client-x") && press(sheet, OrganizationSettingsID.newLogin))
-    #expect(press(sheet, OrganizationSettingsID.save) && press(sheet, OrganizationSettingsID.cancel))
-    #expect(actions == [.checkLogin(gitLoginID: "l1"), .newLogin(name: "client-x"), .save(try form.update().get()), .cancel])
+    rig.actions = []
+    #expect(press(root, OrganizationSettingsID.checkLogin))
+    #expect(type(root, OrganizationSettingsID.newLoginName, "client-x"))
+    window.layout()
+    #expect(press(root, OrganizationSettingsID.newLogin))
+    #expect(rig.actions == [.checkLogin(gitLoginID: "l1", of: ref), .newLogin(name: "client-x", of: ref)])
 
-    var broken = form
-    broken.organization.name = ""
-    sheet.form = broken
-    sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, OrganizationSettingsID.problem)?.isEmpty == false && !press(sheet, OrganizationSettingsID.save))
-    let png = try Snapshotter.png(of: sheet, size: OrganizationSettingsSheet.size)
-    try png.write(to: shotsDir.appendingPathComponent("a15-organization.png"))
-    #expect(inkShare(of: png, background: Theme.Color.surface) > 0.005)
+    // A name that the form refuses: its problem on its row, nothing sent.
+    rig.actions = []
+    try a949Enter(window, OrganizationSettingsID.name, "a/b")
+    window.layout()
+    #expect(rig.work.organizationNotes(of: ref)[OrganizationSettingsID.name] == OrganizationForm.Problem.name.message)
+    #expect(rig.content.note(OrganizationSettingsID.name) == OrganizationForm.Problem.name.message)
+    try await rig.drain()
+    #expect(await A949Rig.updates(host).count == 1)
+    try window.shot("a15-organization-graphite.png")
+    await rig.stop()
 }

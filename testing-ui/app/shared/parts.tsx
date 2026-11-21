@@ -1,9 +1,8 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { definitionOf, fileTokens, type CodeLink, type Token } from "./code";
-import { highlight, type ColoredToken, type Syntax } from "./highlight";
-import { fileContents } from "./data";
+import { colorMore, coloringOf, highlight, type ColoredToken, type Syntax } from "./highlight";
 import { useIde } from "./ide-state";
 
 export function baseName(path: string): string {
@@ -22,6 +21,73 @@ export function compact(n: number): string {
 }
 
 // Code ----------------------------------------------------------------------
+
+/** The nearest box around `element` that scrolls up and down. */
+function scrollParent(element: HTMLElement): HTMLElement {
+    for (let node = element.parentElement; node; node = node.parentElement) {
+        if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
+    }
+    return document.documentElement;
+}
+
+/** Rows drawn past each edge of the view, and the step the drawn rows move by, so a scroll redraws every 30 rows, not every row. */
+const OVERSCAN = 30;
+
+/**
+ * Only the rows in view, and 30 more each way, so a 20,000-line file or diff opens at once. Every row has the same height,
+ * read from the first row drawn (mark rows with `data-row`). Put `ref` on the box of the rows, and `top` and `bottom` as its padding.
+ */
+export function useRowWindow(count: number) {
+    const ref = useRef<HTMLDivElement>(null);
+    const [view, setView] = useState({ start: 0, end: Math.min(count, OVERSCAN * 3), row: 20 });
+    const measure = useRef<() => void>(() => {});
+    useLayoutEffect(() => {
+        const box = ref.current;
+        if (!box) return;
+        const scroller = scrollParent(box);
+        const update = () => {
+            const row = box.querySelector<HTMLElement>("[data-row]")?.offsetHeight || 20;
+            const top = scroller.getBoundingClientRect().top - box.getBoundingClientRect().top;
+            const first = Math.floor(top / row);
+            const last = Math.ceil((top + scroller.clientHeight) / row);
+            const start = Math.max(0, Math.floor((first - OVERSCAN) / OVERSCAN) * OVERSCAN);
+            const end = Math.min(count, Math.ceil((last + OVERSCAN) / OVERSCAN) * OVERSCAN);
+            setView((old) => (old.start === start && old.end === end && old.row === row ? old : { start, end, row }));
+        };
+        measure.current = update;
+        update();
+        scroller.addEventListener("scroll", update, { passive: true });
+        const observer = new ResizeObserver(update);
+        observer.observe(scroller);
+        return () => {
+            scroller.removeEventListener("scroll", update);
+            observer.disconnect();
+        };
+    }, [count]);
+    const start = Math.min(view.start, count);
+    const end = Math.min(Math.max(view.end, start), count);
+    return {
+        ref,
+        start,
+        end,
+        top: start * view.row,
+        bottom: (count - end) * view.row,
+        /** Scrolls so the row at `index` is in the middle of the view. */
+        scrollTo: (index: number) => {
+            const box = ref.current;
+            if (!box) return;
+            const scroller = scrollParent(box);
+            const boxTop = box.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+            scroller.scrollTop = boxTop + index * view.row - scroller.clientHeight / 2 + view.row / 2;
+            measure.current();
+        },
+    };
+}
+
+/** The longest line, in characters, so the box is as wide as its widest row even while that row is not drawn. */
+export function widest(lines: string[]): number {
+    return lines.reduce((max, line) => Math.max(max, line.length), 0);
+}
 
 /** The editor colors that are not syntax colors. */
 export type CodeChrome = {
@@ -102,23 +168,38 @@ export function CodeView({
     gutterWidth?: number;
     padTop?: number;
 }) {
-    const { flash, openFile, metaDown } = useIde();
-    const source = (fileContents[path] ?? "").replace(/\n$/, "");
-    const lines = fileTokens(path);
-    const colored = highlight(source, path, syntax);
-    const levels = indentLevels(source.split("\n"));
+    const { flash, openFile, metaDown, files } = useIde();
+    const source = (files[path] ?? "").replace(/\n$/, "");
+    const lines = fileTokens(files, path);
+    const coloring = coloringOf(source, path, syntax);
+    const [, redraw] = useReducer((n: number) => n + 1, 0);
+    const levels = useMemo(() => indentLevels(source.split("\n")), [source]);
+    const width = useMemo(() => widest(source.split("\n")), [source]);
+    const rows = useRowWindow(lines.length);
+    // The gutter grows with the number of digits, as VS Code's does, so line 19,753 never touches the edge.
+    const gutter = `max(${gutterWidth}px, calc(${String(lines.length).length}ch + 30px))`;
     const [cursorLine, setCursorLine] = useState(1);
     const [hover, setHover] = useState<{ key: string; link: CodeLink; x: number; y: number } | null>(null);
     const [hoverKey, setHoverKey] = useState<string | null>(null);
-    const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
         if (flash && flash.path === path) {
             setCursorLine(flash.line);
-            rowRefs.current[flash.line - 1]?.scrollIntoView({ block: "center" });
+            rows.scrollTo(flash.line - 1);
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [flash, path]);
+
+    // Rows in view that have no colors yet get them 1,000 lines at a time, a task each, so the page stays responsive meanwhile.
+    useEffect(() => {
+        if (coloring.lines.length >= rows.end) return;
+        const id = setTimeout(() => {
+            colorMore(coloring);
+            redraw();
+        }, 0);
+        return () => clearTimeout(id);
+    });
 
     useEffect(() => () => {
         if (timer.current) clearTimeout(timer.current);
@@ -137,68 +218,69 @@ export function CodeView({
         setHover(null);
     };
 
-    const preview = hover ? (fileContents[hover.link.path] ?? "").split("\n")[hover.link.line - 1] : "";
+    const preview = hover ? (files[hover.link.path] ?? "").split("\n")[hover.link.line - 1] : "";
 
     return (
         <div className={`relative min-w-max ${className}`} style={{ paddingTop: padTop, paddingBottom: 120 }}>
-            {lines.map((tokens, index) => {
-                const line = index + 1;
-                const isCursor = line === cursorLine;
-                const isFlash = flash && flash.path === path && flash.line === line;
-                const segments = mergeTokens(tokens, colored[index] ?? []);
-                return (
-                    <div
-                        key={isFlash ? `f${flash.key}` : line}
-                        ref={(element) => {
-                            rowRefs.current[index] = element;
-                        }}
-                        onClick={() => setCursorLine(line)}
-                        className={`flex ${isFlash ? "ide-flash" : ""}`}
-                        style={{
-                            boxShadow: isCursor && chrome.lineBorder ? `inset 0 0 0 2px ${chrome.lineBorder}` : undefined,
-                            background: isCursor ? chrome.activeLine : undefined,
-                            ["--flash-color" as string]: chrome.flash,
-                        }}
-                    >
-                        <span className="shrink-0 select-none pr-6 text-right tabular-nums" style={{ width: gutterWidth, color: isCursor ? chrome.gutterActive : chrome.gutter }}>
-                            {line}
-                        </span>
-                        <span className="relative whitespace-pre pr-10">
-                            {Array.from({ length: chrome.indentGuide ? levels[index] : 0 }, (_, level) => (
-                                <span key={level} className="pointer-events-none absolute inset-y-0 w-px" style={{ left: `${level * 4}ch`, background: chrome.indentGuide }} />
-                            ))}
-                            {segments.length === 0 ? " " : null}
-                            {segments.map((segment, segmentIndex) => {
-                                const key = `${line}:${segment.group}`;
-                                const armed = segment.link && metaDown && hoverKey === key;
-                                return (
-                                    <span
-                                        key={segmentIndex}
-                                        onMouseEnter={(event) => onEnter(key, segment.link, event)}
-                                        onMouseLeave={onLeave}
-                                        onClick={(event) => {
-                                            if (segment.link && (event.metaKey || event.ctrlKey)) {
-                                                event.stopPropagation();
-                                                setHover(null);
-                                                openFile(segment.link.path, segment.link.line);
-                                            }
-                                        }}
-                                        style={{
-                                            color: armed ? chrome.link : segment.color,
-                                            fontStyle: segment.italic ? "italic" : undefined,
-                                            textDecoration: armed ? "underline" : undefined,
-                                            textUnderlineOffset: 3,
-                                            cursor: armed ? "pointer" : undefined,
-                                        }}
-                                    >
-                                        {segment.text}
-                                    </span>
-                                );
-                            })}
-                        </span>
-                    </div>
-                );
-            })}
+            <div ref={rows.ref} style={{ paddingTop: rows.top, paddingBottom: rows.bottom, minWidth: `calc(${gutter} + ${width}ch + 40px)` }}>
+                {lines.slice(rows.start, rows.end).map((tokens, offset) => {
+                    const index = rows.start + offset;
+                    const line = index + 1;
+                    const isCursor = line === cursorLine;
+                    const isFlash = flash && flash.path === path && flash.line === line;
+                    const segments = mergeTokens(tokens, coloring.lines[index] ?? []);
+                    return (
+                        <div
+                            key={isFlash ? `f${flash.key}` : line}
+                            data-row
+                            onClick={() => setCursorLine(line)}
+                            className={`flex ${isFlash ? "ide-flash" : ""}`}
+                            style={{
+                                boxShadow: isCursor && chrome.lineBorder ? `inset 0 0 0 2px ${chrome.lineBorder}` : undefined,
+                                background: isCursor ? chrome.activeLine : undefined,
+                                ["--flash-color" as string]: chrome.flash,
+                            }}
+                        >
+                            <span className="shrink-0 select-none pr-6 text-right tabular-nums" style={{ width: gutter, color: isCursor ? chrome.gutterActive : chrome.gutter }}>
+                                {line}
+                            </span>
+                            <span className="relative whitespace-pre pr-10">
+                                {Array.from({ length: chrome.indentGuide ? levels[index] : 0 }, (_, level) => (
+                                    <span key={level} className="pointer-events-none absolute inset-y-0 w-px" style={{ left: `${level * 4}ch`, background: chrome.indentGuide }} />
+                                ))}
+                                {segments.length === 0 ? " " : null}
+                                {segments.map((segment, segmentIndex) => {
+                                    const key = `${line}:${segment.group}`;
+                                    const armed = segment.link && metaDown && hoverKey === key;
+                                    return (
+                                        <span
+                                            key={segmentIndex}
+                                            onMouseEnter={(event) => onEnter(key, segment.link, event)}
+                                            onMouseLeave={onLeave}
+                                            onClick={(event) => {
+                                                if (segment.link && (event.metaKey || event.ctrlKey)) {
+                                                    event.stopPropagation();
+                                                    setHover(null);
+                                                    openFile(segment.link.path, segment.link.line);
+                                                }
+                                            }}
+                                            style={{
+                                                color: armed ? chrome.link : segment.color,
+                                                fontStyle: segment.italic ? "italic" : undefined,
+                                                textDecoration: armed ? "underline" : undefined,
+                                                textUnderlineOffset: 3,
+                                                cursor: armed ? "pointer" : undefined,
+                                            }}
+                                        >
+                                            {segment.text}
+                                        </span>
+                                    );
+                                })}
+                            </span>
+                        </div>
+                    );
+                })}
+            </div>
             {hover ? (
                 <div
                     className="pointer-events-none fixed z-50 max-w-[520px] border px-2.5 py-1.5 font-mono text-[12px] leading-[18px]"

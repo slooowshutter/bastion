@@ -139,6 +139,53 @@ pub trait Upper: Send + Sync + 'static {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<std::net::SocketAddr>, EngineError>> + Send>> {
         Box::pin(async move { Err(EngineError::not_found(format!("no port {port} of a workspace {workspace_id}"))) })
     }
+    /// `execute`, with who sent the command (CONTRACTS-4.md 21.2). The
+    /// connection calls this one. The default body calls `execute`, so an
+    /// upper engine of a test that does not know `Caller` works unchanged.
+    fn execute_from(
+        &self,
+        command: pb::Command,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
+        self.execute(command, caller.local)
+    }
+    /// A client subscribes to the `device` stream (CONTRACTS-4.md section 2):
+    /// the requests of the device tool for the device of `caller`. A caller
+    /// that may not have the stream gets `FAILED_PRECONDITION`.
+    fn watch_device(
+        &self,
+        _caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
+        Box::pin(async move {
+            Err(EngineError::new(
+                pb::ErrorCode::FailedPrecondition,
+                "no device stream on this engine",
+            ))
+        })
+    }
+    /// The connection of `caller` ended. Called once, after its last command.
+    fn connection_closed(&self, _caller: &Caller) {}
+}
+
+/// Who sent a command or a subscribe (CONTRACTS-4.md 21.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Caller {
+    /// The device ID of the `hello`. Empty when not known (a call of `Upper::execute`).
+    pub device_id: String,
+    /// True on the local socket.
+    pub local: bool,
+    /// The number of the connection, from 1, unique in this run of the engine. 0: none.
+    pub connection: u64,
+}
+
+/// What a subscriber of the `device` stream gets.
+pub struct DeviceSubscription {
+    /// The requests for this device that wait.
+    pub reset: pb::DeviceReset,
+    /// Each later event. `None`: this subscription ended, because the device
+    /// tool is off for this device, or because the subscriber was too slow
+    /// for its queue. A new `watch_device` tells which.
+    pub events: tokio::sync::mpsc::Receiver<pb::device_event::Event>,
 }
 
 /// What a subscriber of a `session:` stream gets, taken in one step, so

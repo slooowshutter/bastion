@@ -100,12 +100,15 @@ func strays(_ root: NSView) -> [String] {
 }
 
 /// The smallest rectangle, in points from the top left, around every pixel
-/// of `png` that is opaque and brighter than `threshold` (0 to 255) in a
-/// channel. On the black of the window that is text, icons and borders, but
-/// not `surface` and not `raised`. `nil` when there is none. Pixels at or
-/// right of `maxX` are not looked at.
-func inkBounds(of png: Data, maxX: CGFloat = .infinity, threshold: Int = 24, scale: CGFloat = 2) -> NSRect? {
+/// of `png` that is opaque and stands more than `threshold` (0 to 255) from
+/// `background` in a channel. On black (design 15's window) that is text,
+/// icons and borders, but not `surface` and not `raised`. Card A921: a
+/// picture on a theme's ground passes that ground (`Theme.Color.bg`).
+/// `nil` when there is none. Pixels at or right of `maxX` are not looked at.
+func inkBounds(of png: Data, maxX: CGFloat = .infinity, threshold: Int = 24, scale: CGFloat = 2, background: NSColor = .black) -> NSRect? {
     guard let bitmap = NSBitmapImageRep(data: png), let data = bitmap.bitmapData, bitmap.bitsPerPixel == 32, !bitmap.isPlanar else { return nil }
+    let back = background.usingColorSpace(.sRGB) ?? .black
+    let ground = [back.redComponent, back.greenComponent, back.blueComponent].map { Int(($0 * 255).rounded()) }
     let alphaFirst = bitmap.bitmapFormat.contains(.alphaFirst)
     let wide = min(bitmap.pixelsWide, maxX == .infinity ? bitmap.pixelsWide : Int(maxX * scale))
     var minX = Int.max, minY = Int.max, maxSeenX = -1, maxSeenY = -1
@@ -115,7 +118,10 @@ func inkBounds(of png: Data, maxX: CGFloat = .infinity, threshold: Int = 24, sca
             let pixel = row + x * 4
             let alpha = Int(alphaFirst ? pixel[0] : pixel[3])
             let first = alphaFirst ? 1 : 0
-            guard alpha > 250, Int(pixel[first]) > threshold || Int(pixel[first + 1]) > threshold || Int(pixel[first + 2]) > threshold else { continue }
+            guard alpha > 250,
+                abs(Int(pixel[first]) - ground[0]) > threshold || abs(Int(pixel[first + 1]) - ground[1]) > threshold
+                    || abs(Int(pixel[first + 2]) - ground[2]) > threshold
+            else { continue }
             minX = min(minX, x)
             maxSeenX = max(maxSeenX, x)
             minY = min(minY, y)

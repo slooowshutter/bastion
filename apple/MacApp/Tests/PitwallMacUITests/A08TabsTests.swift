@@ -115,7 +115,9 @@ private func input(_ chip: HostChip, local: Bool, _ connection: ConnectionState,
 }
 
 @MainActor @Test func a08_theShellShowsTheTabsOfTheStores() throws {
-    // The tabs of `TerminalTabs.tabs` go into the model of the shell of card A2 as they are.
+    // The tabs of `TerminalTabs.tabs` go into the model of the window as they
+    // are. Card A920: the window is the dock, a tab for each terminal with its
+    // title, and its machine and status word after it.
     var model = try Fixture.shellModel()
     model.hosts = [home, this]
     model.tabs = TerminalTabs.tabs(for: [
@@ -123,10 +125,11 @@ private func input(_ chip: HostChip, local: Bool, _ connection: ConnectionState,
         input(this, local: true, .disconnected, [terminal("c", created: 3)]),
     ])
     model.selectedTabID = "a"
-    let shell = FocusShellView(model: model)
-    _ = host(shell, size: Theme.Metric.referenceSize)
-    #expect((find(shell, ShellID.tab("a")) as? NSButton)?.toolTip == "vim on Home Mac")
-    #expect((find(shell, ShellID.tabStatus("a")) as? NSTextField)?.stringValue == "catching up")
-    #expect((find(shell, ShellID.tabStatus("c")) as? NSTextField)?.stringValue == "paused")
-    try Snapshotter.png(of: shell, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a08-tabs.png"))
+    let dock = dockHost()
+    dock.model = model
+    dock.rootView.layoutSubtreeIfNeeded()
+    let vim = try #require(dock.dockView.panel("term:a"))
+    #expect(vim.title == "vim" && vim.aside == "Home Mac · catching up")
+    #expect(dock.dockView.panel("term:c")?.aside == "This Mac · paused")
+    try Snapshotter.png(of: dock.rootView, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a08-tabs.png"))
 }

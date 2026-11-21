@@ -1,4 +1,5 @@
-import { fileContents } from "./data";
+/** The files of one project (one workspace's branch), by path. */
+export type Files = Record<string, string>;
 
 export type TokenKind = "kw" | "str" | "num" | "com" | "type" | "fn" | "prop" | "punct" | "id" | "plain";
 export type CodeLink = { path: string; line: number };
@@ -11,44 +12,58 @@ const keywords = new Set([
 ]);
 const builtinTypes = new Set(["string", "number", "boolean", "void", "unknown", "never", "any"]);
 
-function resolveImport(fromPath: string, spec: string): string | null {
-    let base: string;
+function resolveImport(files: Files, fromPath: string, spec: string): string | null {
+    let bases: string[];
     if (spec.startsWith("@/")) {
-        base = `web/${spec.slice(2)}`;
+        // "@/" is web/ in FitFight and src/ in the other repos.
+        bases = [`web/${spec.slice(2)}`, `src/${spec.slice(2)}`];
     } else if (spec.startsWith(".")) {
         const parts = fromPath.split("/").slice(0, -1);
         for (const piece of spec.split("/")) {
             if (piece === "..") parts.pop();
             else if (piece !== ".") parts.push(piece);
         }
-        base = parts.join("/");
+        bases = [parts.join("/")];
     } else {
         return null;
     }
-    for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
-        if (candidate in fileContents) return candidate;
+    for (const base of bases) {
+        for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
+            if (candidate in files) return candidate;
+        }
     }
     return null;
 }
 
-// name -> where it is declared. Only top-level declarations, like a real "go to definition".
-const definitions = new Map<string, CodeLink>();
-for (const [path, content] of Object.entries(fileContents)) {
-    if (!path.endsWith(".ts")) continue;
-    content.split("\n").forEach((text, index) => {
-        const match = text.match(/^(?:export\s+)?(?:async\s+)?(?:function|type|const|class|let)\s+([A-Za-z_$][\w$]*)/);
-        if (match && !definitions.has(match[1])) definitions.set(match[1], { path, line: index + 1 });
-    });
+type Index = { definitions: Map<string, CodeLink>; tokens: Map<string, Token[][]> };
+const indexes = new WeakMap<Files, Index>();
+
+/** name -> where it is declared, per project. Only top-level declarations, like a real "go to definition". */
+function indexOf(files: Files): Index {
+    const cached = indexes.get(files);
+    if (cached) return cached;
+    const definitions = new Map<string, CodeLink>();
+    for (const [path, content] of Object.entries(files)) {
+        if (!/\.tsx?$/.test(path)) continue;
+        content.split("\n").forEach((text, index) => {
+            const match = text.match(/^(?:export\s+)?(?:async\s+)?(?:function|type|const|class|let)\s+([A-Za-z_$][\w$]*)/);
+            if (match && !definitions.has(match[1])) definitions.set(match[1], { path, line: index + 1 });
+        });
+    }
+    const index = { definitions, tokens: new Map<string, Token[][]>() };
+    indexes.set(files, index);
+    return index;
 }
 
-export function definitionOf(name: string): CodeLink | undefined {
-    return definitions.get(name);
+export function definitionOf(files: Files, name: string): CodeLink | undefined {
+    return indexOf(files).definitions.get(name);
 }
 
 const tokenPattern =
     /(\/\/.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d[\d_.]*\b)|([A-Za-z_$][\w$]*)|(\s+)|([^\sA-Za-z_$\d"'`]+)/g;
 
-function tokenizeTs(path: string, text: string, lineNumber: number): Token[] {
+function tokenizeTs(files: Files, path: string, text: string, lineNumber: number): Token[] {
+    const { definitions } = indexOf(files);
     const tokens: Token[] = [];
     const importSpec = text.match(/from\s+"([^"]+)"/)?.[1];
     let match: RegExpExecArray | null;
@@ -57,7 +72,7 @@ function tokenizeTs(path: string, text: string, lineNumber: number): Token[] {
         const [whole, comment, str, num, ident, space] = match;
         if (comment) tokens.push({ text: whole, kind: "com" });
         else if (str) {
-            const target = importSpec && str.slice(1, -1) === importSpec ? resolveImport(path, importSpec) : null;
+            const target = importSpec && str.slice(1, -1) === importSpec ? resolveImport(files, path, importSpec) : null;
             tokens.push({ text: whole, kind: "str", link: target ? { path: target, line: 1 } : undefined });
         } else if (num) tokens.push({ text: whole, kind: "num" });
         else if (ident) {
@@ -102,17 +117,18 @@ function tokenizeMarkdown(text: string): Token[] {
     return [{ text, kind: "id" }];
 }
 
-const cache = new Map<string, Token[][]>();
-
 /** Every line of a file as tokens. Identifiers and import paths carry a link for cmd-click. */
-export function fileTokens(path: string): Token[][] {
+export function fileTokens(files: Files, path: string): Token[][] {
+    const cache = indexOf(files).tokens;
     const cached = cache.get(path);
     if (cached) return cached;
-    const lines = (fileContents[path] ?? "").replace(/\n$/, "").split("\n");
+    const lines = (files[path] ?? "").replace(/\n$/, "").split("\n");
     const result = lines.map((text, index) => {
         if (path.endsWith(".json")) return tokenizeJson(text);
         if (path.endsWith(".md")) return tokenizeMarkdown(text);
-        return tokenizeTs(path, text, index + 1);
+        // Links (cmd-click) only in TypeScript; other languages are colored by Shiki alone.
+        if (/\.tsx?$/.test(path)) return tokenizeTs(files, path, text, index + 1);
+        return [{ text, kind: "plain" as const }];
     });
     cache.set(path, result);
     return result;
@@ -129,11 +145,11 @@ export type SearchMatch = { line: number; text: string; ranges: [number, number]
 export type SearchFileResult = { path: string; matches: SearchMatch[] };
 
 /** Project-wide, case-insensitive text search, like VS Code's cmd-shift-F. */
-export function searchProject(query: string): SearchFileResult[] {
+export function searchProject(files: Files, query: string): SearchFileResult[] {
     const needle = query.trim().toLowerCase();
     if (needle.length < 2) return [];
     const results: SearchFileResult[] = [];
-    for (const [path, content] of Object.entries(fileContents)) {
+    for (const [path, content] of Object.entries(files)) {
         const matches: SearchMatch[] = [];
         content.split("\n").forEach((text, index) => {
             const lower = text.toLowerCase();

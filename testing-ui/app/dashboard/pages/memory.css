@@ -1,0 +1,30 @@
+/*
+ * Memory: affectUI's screen "Agent / Memory" sits in its own app shell. In the Dashboard's tab the shell loses its
+ * sidebar (the page list above is the way around) and its grey page, so the list and the memory in front stand on the sheet.
+ */
+
+.aui-theme.aui-theme [data-dashboard-page="memory"] .ui-as {
+    --ui-as-sw: 0px !important;
+    /* A narrow tab: no room kept for the button that would open the sidebar. */
+    --ui-as-reserve-start: 0px !important;
+    background: transparent;
+}
+.aui-theme.aui-theme [data-dashboard-page="memory"] :is(.ui-as__side, .ui-as__edge--side, .ui-as__corner--start) {
+    display: none;
+}
+.aui-theme.aui-theme [data-dashboard-page="memory"] .ui-as[data-narrow] .ui-as__page {
+    margin: 8px 0;
+}
+
+/* The name of a file as a source (CONVENTIONS.md) fits its column. */
+.aui-theme.aui-theme [data-dashboard-page="memory"] .ui-amem-row__source {
+    width: 120px;
+}
+
+/* One accent: a group's mark is quiet instead of a color of its own, and a recalled memory lights up in the theme's accent. */
+.aui-theme.aui-theme [data-dashboard-page="memory"] :is(.ui-amem-ghead__icon, .ui-amem-picker__icon) {
+    color: var(--at-soft);
+}
+.aui-theme.aui-theme [data-dashboard-page="memory"] :is(.ui-amem, .ui-amem-pane) {
+    --ui-amem-recall: var(--at-accent);
+}

@@ -79,6 +79,24 @@ pub fn tools(folder: &Path, gh_script: &str) -> Tools {
     Tools { git, gh }
 }
 
+/// A stand-in for the engine's git in `folder` (card E66c), for a listing
+/// that waits: it runs the real git `real`, and before an `ls-files` it
+/// waits while the file `hold` of `folder` is there (it writes `held`
+/// meanwhile), then sleeps the seconds that the file `sleep` holds. The
+/// engine's runner kills its group at its time limit, the wait with it.
+pub fn stand_in_git(folder: &Path, real: &Path) -> PathBuf {
+    std::fs::create_dir_all(folder).expect("folder");
+    let program = folder.join("git");
+    let here = folder.to_string_lossy();
+    let script = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = ls-files ]; then\n    while [ -e '{here}/hold' ]; do : > '{here}/held'; /bin/sleep 0.05; done\n    if [ -s '{here}/sleep' ]; then /bin/sleep \"$(/bin/cat '{here}/sleep')\"; fi\n    break\n  fi\ndone\nexec '{real}' \"$@\"\n",
+        real = real.display()
+    );
+    std::fs::write(&program, script).expect("script");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    program
+}
+
 /// What the tests of the three ways to add a project share: a store in
 /// memory, a root, a home folder and a projects folder under one temp folder.
 pub struct World {
@@ -113,5 +131,9 @@ pub fn world(gh_script: &str) -> World {
     }
 }
 
+pub mod acp_world;
 pub mod archive_world;
+pub mod claude_world;
+pub mod codex_world;
 pub mod engine_world;
+pub mod move_world;

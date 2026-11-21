@@ -90,7 +90,8 @@ private final class Bench {
     // The line of the cursor has `activeLine` behind it.
     let active = Snapshotter.color(in: png, at: NSPoint(x: 600, y: Look.paddingTop + Look.lineHeight / 2))
     let plain = Snapshotter.color(in: png, at: NSPoint(x: 600, y: Look.paddingTop + Look.lineHeight * 2.5))
-    #expect(close(plain, Theme.Color.bg) && !close(active, Theme.Color.bg) && close(active, NSColor(srgbHex: 0x0b0b0b), tolerance: 4))
+    // Card A921: the web's wash, the theme's `text` at 3.5 percent (was design 15's white at 4.5 over black).
+    #expect(close(plain, Theme.Color.bg) && !close(active, Theme.Color.bg) && close(active, flat(Look.activeLine, over: Theme.Color.bg), tolerance: 4))
 }
 
 @MainActor @Test func a26b_theColorsOfTheLanguage() {

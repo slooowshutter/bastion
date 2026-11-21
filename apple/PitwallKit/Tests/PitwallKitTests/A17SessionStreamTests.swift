@@ -89,7 +89,7 @@ private actor ScriptedHost {
             commands.append(command)
             reply.commandResult.commandID = command.commandID
             reply.commandResult.result = answer ?? .done(PWDone())
-        case nil:
+        case .pairRequest, .keyProof, .pairCancel, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }
@@ -126,6 +126,7 @@ private final class Told {
                 case .reset(let id, let reset): self?.words.append("\(id == chatID ? "" : "other ")reset \(reset.seq)")
                 case .event(_, let event): self?.words.append(event.seq == 0 ? "transient \(event.itemID)" : "event \(event.seq)")
                 case .streamFailed(_, let code, _): self?.words.append("failed \(code)")
+                case .catchingUp: break
                 }
             }
         }

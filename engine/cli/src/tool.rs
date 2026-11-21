@@ -215,6 +215,10 @@ async fn run(client: &mut Client, body: Body) -> Result<Outcome, String> {
 /// The text of a client error, for one line on stderr.
 pub fn text_of(error: ClientError) -> String {
     match error {
+        // A host of protocol 1 sends no range (CONTRACTS-7.md 2.1 rule 3).
+        ClientError::Rejected(reject) if reject.code == pb::RejectCode::UpdateRequired as i32 && reject.protocol_max == 0 => {
+            "Update the host: it runs an older Pitwall.".to_string()
+        }
         ClientError::Rejected(reject) => format!("the engine refused the connection: {}", reject.message),
         ClientError::Carrier(CarrierError::Io(error)) => error.to_string(),
         other => other.to_string(),
@@ -460,6 +464,7 @@ pub fn event_line(event: &pb::AgentEvent) -> String {
             format!("{}  {}", checkpoint.n, word(checkpoint.kind().as_str_name(), "CHECKPOINT_KIND_")),
         ),
         Some(Event::Raw(raw)) => ("raw", raw.native_type.clone()),
+        Some(Event::NestedRun(run)) => ("nested_run", format!("{}  {}  {}", run.chat_id, run.agent, short(&run.title))),
         None => ("empty", String::new()),
     };
     format!("{:>6}  {kind:<18}  {text}", event.seq).trim_end().to_string()
@@ -523,7 +528,13 @@ pub async fn chat_read(client: &mut Client, chat_id: &str, follow: bool, mut pri
                 waits = !idle || chat.queued > 0;
                 reset = Some(state);
             }
-            // A transient event has the number 0: a part of an answer that streams.
+            // A transient event has the number 0: a part of an answer that
+            // streams. It is printed as it comes and moves no number (the
+            // contract suites of E63 see the stream through it).
+            FromHost::SessionEvent(pb::SessionEvent {
+                handle: of,
+                event: Some(event),
+            }) if of == handle && event.seq == 0 => print(&event),
             FromHost::SessionEvent(pb::SessionEvent {
                 handle: of,
                 event: Some(event),
@@ -617,6 +628,20 @@ pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::P
 mod tests {
     use super::*;
 
+    #[test]
+    fn e702_unit_a_host_with_no_range_must_be_updated() {
+        let reject = |protocol_max| {
+            ClientError::Rejected(pb::Reject {
+                code: pb::RejectCode::UpdateRequired as i32,
+                message: "the text of the host".to_string(),
+                protocol_max,
+                ..Default::default()
+            })
+        };
+        assert_eq!(text_of(reject(0)), "Update the host: it runs an older Pitwall.");
+        assert_eq!(text_of(reject(2)), "the engine refused the connection: the text of the host");
+    }
+
     #[tokio::test]
     async fn e12_the_tool_waits_for_the_token_of_an_engine_that_starts() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -673,6 +698,7 @@ mod tests {
         let long = pb::Notice {
             level: pb::NoticeLevel::Error as i32,
             text: "x".repeat(500),
+            ..Default::default()
         };
         assert_eq!(line(1, Event::Notice(long)).len(), 28 + 7 + 200);
     }

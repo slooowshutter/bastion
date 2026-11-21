@@ -6,7 +6,8 @@ import Testing
 
 // Extra tests of card A15: the parts of the sheet the acceptance tests do not
 // reach: the "No login" choice, the state of the "Add" and "Check" buttons,
-// and the list that becomes empty.
+// and the list that becomes empty. Card A949: on the Account page, which took
+// the sheet's place; each change is saved at once, as the page does.
 
 private func account(_ id: String, _ agent: String, _ name: String) -> PWAgentAccount {
     var a = PWAgentAccount()
@@ -24,72 +25,84 @@ private var organization: PWOrganization {
     return o
 }
 
-@MainActor @Test func a15_noLoginSendsAnEmptyGitLoginID() {
-    let form = OrganizationForm(organization: organization)
-    let sheet = OrganizationSettingsSheet(form: form, logins: [makeLogin("l1", "personal", account: "ana-lima")])
-    _ = host(sheet, size: OrganizationSettingsSheet.size)
-    var actions: [OrganizationSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
+@MainActor @Test func a15_noLoginSendsAnEmptyGitLoginID() async throws {
+    var organization = organization
+    organization.gitLoginID = "l1"
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    let ref = OrganizationRef(hostID: "home", organizationID: "o1")
 
-    let menu = find(sheet, OrganizationSettingsID.login) as? NSPopUpButton
-    #expect(menu != nil)
-    menu?.selectItem(at: 0)
-    if let action = menu?.action { NSApp.sendAction(action, to: menu?.target, from: menu) }
-
-    var expected = form
+    #expect(try a949Choose(window.root, OrganizationSettingsID.login, "No login"))
+    var expected = OrganizationForm(organization: organization)
     expected.organization.gitLoginID = ""
-    #expect(actions == [.change(expected)])
-    #expect(sheet.form == form, "the sheet never changes its own form")
+    #expect(rig.actions == [.change(expected, row: OrganizationSettingsID.login, of: ref)])
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    #expect(await A949Rig.updates(host).first?.organization.gitLoginID == "")
+    await rig.stop()
 }
 
-@MainActor @Test func a15_addIsOffWithAnEmptyName() {
-    let form = OrganizationForm(organization: organization)
-    let sheet = OrganizationSettingsSheet(form: form, logins: [])
-    _ = host(sheet, size: OrganizationSettingsSheet.size)
-    var actions: [OrganizationSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
+@MainActor @Test func a15_addIsOffWithAnEmptyName() async throws {
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    let root = try window.root
 
-    #expect(!press(sheet, OrganizationSettingsID.addAccount), "Add is off while the name is empty")
-    #expect(type(sheet, OrganizationSettingsID.newAccountName, "  Claude c  "))
-    #expect(press(sheet, OrganizationSettingsID.addAccount))
+    #expect(!press(root, OrganizationSettingsID.addAccount), "Add is off while the name is empty")
+    #expect(type(root, OrganizationSettingsID.newAccountName, "  Claude c  "))
+    window.layout()
+    #expect(press(root, OrganizationSettingsID.addAccount))
 
-    #expect(actions.count == 1)
-    guard case .change(let changed)? = actions.first else {
-        Issue.record("expected a change")
+    #expect(rig.actions.count == 1)
+    guard case .change(let changed, OrganizationSettingsID.addAccount, _, false)? = rig.actions.first else {
+        Issue.record("expected a change of the accounts: \(rig.actions)")
         return
     }
     #expect(changed.organization.accounts.count == 3)
     #expect(changed.organization.accounts.last?.name == "Claude c")
     #expect(changed.organization.accounts.last?.agent == "claude")
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    // The field is empty again, and Add off.
+    window.layout()
+    #expect(text(root, OrganizationSettingsID.newAccountName) == "" && !press(root, OrganizationSettingsID.addAccount))
+    await rig.stop()
 }
 
-@MainActor @Test func a15_removingTheOnlyAccountLeavesAnEmptyList() {
+@MainActor @Test func a15_removingTheOnlyAccountLeavesAnEmptyList() async throws {
     var organization = makeOrganization("o1", "Work", login: "l1")
     organization.accounts = [account("a1", "claude", "Claude a")]
-    let form = OrganizationForm(organization: organization)
-    let sheet = OrganizationSettingsSheet(form: form, logins: [])
-    _ = host(sheet, size: OrganizationSettingsSheet.size)
-    var actions: [OrganizationSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    let ref = OrganizationRef(hostID: "home", organizationID: "o1")
 
-    #expect(press(sheet, OrganizationSettingsID.accountRemove("a1")))
-    var expected = form
+    // Card A949b: the page asks first, under the row.
+    #expect(press(try window.root, OrganizationSettingsID.accountRemove("a1")))
+    window.layout()
+    #expect(rig.actions.isEmpty)
+    #expect(press(try window.root, OrganizationSettingsID.accountRemoveConfirm("a1")))
+    var expected = OrganizationForm(organization: organization)
     expected.removeAccount(id: "a1")
-    #expect(actions == [.change(expected)])
+    #expect(rig.actions == [.change(expected, row: OrganizationSettingsID.accounts, of: ref)])
 
-    // The owner sets the new model: the list is empty and the sheet lays out.
-    sheet.form = expected
-    sheet.layoutSubtreeIfNeeded()
-    #expect(sheet.form.organization.accounts.isEmpty)
-    #expect(find(sheet, OrganizationSettingsID.account("a1")) == nil)
+    // The host's update: the list is empty and the page lays out.
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    rig.apply(try #require(await A949Rig.updates(host).first))
+    window.layout()
+    #expect(rig.content.accounts.isEmpty)
+    #expect(find(try window.root, OrganizationSettingsID.account("a1")) == nil)
+    await rig.stop()
 }
 
-@MainActor @Test func a15_checkIsOffWithoutALogin() {
+@MainActor @Test func a15_checkIsOffWithoutALogin() throws {
     var organization = makeOrganization("o1", "Work")
     organization.accounts = []
-    let form = OrganizationForm(organization: organization)
-    let sheet = OrganizationSettingsSheet(form: form, logins: [])
-    _ = host(sheet, size: OrganizationSettingsSheet.size)
+    let rig = A949Rig(organizations: [organization])
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
 
-    #expect(!press(sheet, OrganizationSettingsID.checkLogin), "Check is off when the organization has no login")
+    #expect(!press(try window.root, OrganizationSettingsID.checkLogin), "Check is not there when the organization has no login")
 }

@@ -1,0 +1,53 @@
+{
+ "name": "multi-agent",
+ "asked": "a turn that asks for one sub-agent (`features.multi_agent=true`, `multiAgentMode` explicitRequestOnly, so the prompt asks for it by name): the sub-agent reads README.md and the agent reports its first line; approvals would be accepted",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\"",
+  "-c",
+  "features.multi_agent=true"
+ ],
+ "work": "/Users/owner/pitwall-rec-5820/work-multi-agent",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 16.964,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 97,
+ "kinds": {
+  "notification account/rateLimits/updated": 6,
+  "notification item/agentMessage/delta": 18,
+  "notification item/completed": 11,
+  "notification item/started": 11,
+  "notification mcpServer/startupStatus/updated": 31,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 5,
+  "notification thread/tokenUsage/updated": 6,
+  "notification turn/completed": 2,
+  "notification turn/started": 2,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1e4fd-86fb-70f2-a7a9-b1bb62e8f558",
+  "turn": "01a1e4fd-87e2-7700-889c-d772d0f01a79",
+  "status": "completed"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 16.965
+}

@@ -5,19 +5,36 @@
 #   scripts/start-card.sh <ID>                 a new folder and a new builder
 #   scripts/start-card.sh <ID> --again <file>  a second round: the notes in <file> go to the same session
 #   scripts/start-card.sh <ID> --more <file>   a second round with a new session, for a builder of the sandbox
+#   --model <name>, anywhere after <ID>: the OpenCode model (default DeepSeek V4.1 Flash).
+#     It must be declared in opencode.json, and end with :nitro.
+#
+# PITWALL_BUILD sets the build folder (default ~/pitwall-build), so that
+# parts built at the same time keep apart, e.g. PITWALL_BUILD=~/pitwall-build/p5.
 #
 # The folder of the card is ~/pitwall-build/<ID>: a clone of this repository
 # on the branch card/<ID>. The builder runs through scripts/sandboxed.sh of
 # THIS repository. Its log is ~/pitwall-build/logs/<ID>.log, and the commit
 # it started from is in ~/pitwall-build/logs/<ID>.base. A builder cannot
-# write in the logs folder. The script returns at once.
+# write in the logs folder. The script returns at once. A new card also
+# starts scripts/sweep-caches.sh in the background (its log: logs/sweep.log).
 set -euo pipefail
-id="${1:?usage: scripts/start-card.sh <ID> [--again <notes file>]}"
+model="openrouter/deepseek/deepseek-v4.1-flash:nitro"
+args=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--model" ]; then model="${2:?--model needs a name}"; shift 2; else args+=("$1"); shift; fi
+done
+set -- ${args[@]+"${args[@]}"}
+case "$model" in *:nitro) ;; *) echo "model $model: only :nitro models" >&2; exit 2 ;; esac
+grep -qF "\"${model#openrouter/}\"" "$(dirname "$0")/../opencode.json" || { echo "model $model is not declared in opencode.json" >&2; exit 2; }
+id="${1:?usage: scripts/start-card.sh <ID> [--model <name>] [--again|--more <notes file>]}"
+# A card ID is one plain name, so its folder can never be the logs folder,
+# the lead's tools, or a folder that holds other cards.
+[[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$id" != logs ] && [ "$id" != lead-bin ] || { echo "bad card ID $id" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-build="$HOME/pitwall-build"
+build="${PITWALL_BUILD:-$HOME/pitwall-build}"
+case "$build" in "$HOME/pitwall-build"|"$HOME/pitwall-build/"?*) ;; *) echo "PITWALL_BUILD must be under ~/pitwall-build" >&2; exit 2 ;; esac
 tree="$build/$id"
 log="$build/logs/$id.log"
-model="openrouter/deepseek/deepseek-v4.1-flash:nitro"
 mkdir -p "$build/logs"
 
 run_builder() {  # run_builder <prompt> [extra opencode arguments...]
@@ -36,7 +53,7 @@ make_folder() {
     git -C "$tree" remote remove origin
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
     # Build caches inside the folder of the card, cloned in an instant on APFS.
-    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build tests/chatlist/.build; do
+    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build apple/PhoneApp/.build tests/chatlist/.build; do
         [ -d "$root/$cache" ] && cp -cR "$root/$cache" "$tree/$cache" 2>/dev/null || true
     done
     # The module caches of Swift hold paths of the repository of the lead,
@@ -89,7 +106,11 @@ fi
 
 make_folder
 
-echo "--- start $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox" > "$log"
+echo "--- start $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox, model $model" > "$log"
 date +%s > "$build/logs/$id.started"
+echo "$model" > "$build/logs/$id.model"
 run_builder "$(cat "$card")"
+# Old build output of the other card folders goes, in the background: about
+# 20 GB a folder (scripts/sweep-caches.sh says which folders).
+nohup "$root/scripts/sweep-caches.sh" >> "$build/logs/sweep.log" 2>&1 < /dev/null &
 echo "$id: builder started in $tree (sandboxed), log $log"

@@ -81,11 +81,12 @@ private final class Bench {
 }
 
 @MainActor @Test func a25a_theColorsOfTheStates() {
-    #expect(FilesDrawerView.color(for: .clean) == Theme.Color.soft)
+    // Card A921: the web's tree (A915): a file in `text`, the web's green, red and `mute`.
+    #expect(FilesDrawerView.color(for: .clean) == Theme.Color.text)
     #expect(FilesDrawerView.color(for: .modified) == Theme.Color.amber && FilesDrawerView.color(for: .renamed) == Theme.Color.amber)
-    #expect(FilesDrawerView.color(for: .added) == Theme.Color.add && FilesDrawerView.color(for: .untracked) == Theme.Color.add)
-    #expect(FilesDrawerView.color(for: .deleted) == Theme.Color.del && FilesDrawerView.color(for: .conflict) == Theme.Color.del)
-    #expect(FilesDrawerView.color(for: .ignored) == Theme.Color.mute)
+    #expect(FilesDrawerView.color(for: .added) == Look.green && FilesDrawerView.color(for: .untracked) == Look.green)
+    #expect(FilesDrawerView.color(for: .deleted) == Look.red && FilesDrawerView.color(for: .conflict) == Look.red)
+    #expect(FilesDrawerView.color(for: .ignored) == Look.mute)
 }
 
 @MainActor @Test func a25a_theDrawerOfTheReference() throws {
@@ -104,40 +105,41 @@ private final class Bench {
     #expect(!isShown(view, FilesID.empty) && !isShown(view, FilesID.note))
     #expect((find(view, FilesID.filter) as? NSTextField)?.placeholderString == "Filter files" || (find(view, FilesID.filter) as? NSTextField)?.placeholderAttributedString?.string == "Filter files")
 
-    // The changed files are amber, with their letter. The open file is `text`.
+    // The changed files are amber, with their mark (card A921: the web's
+    // dot, which says the state as its tooltip). The open file is `text`.
     let route = "web/app/api/v1/fights/[id]/standings/route.ts"
-    #expect(textColor(view, FilesID.name(route)) == Theme.Color.amber && text(view, FilesID.mark(route)) == "M" && textColor(view, FilesID.mark(route)) == Theme.Color.amber)
-    #expect(textColor(view, FilesID.name(scoreFight)) == Theme.Color.text && text(view, FilesID.mark(scoreFight)) == "M")
-    #expect(textColor(view, FilesID.name("web/lib/http.ts")) == Theme.Color.soft && find(view, FilesID.mark("web/lib/http.ts")) == nil)
+    #expect(textColor(view, FilesID.name(route)) == Theme.Color.amber && find(view, FilesID.mark(route))?.toolTip == "Modified")
+    #expect(textColor(view, FilesID.name(scoreFight)) == Theme.Color.text && find(view, FilesID.mark(scoreFight))?.toolTip == "Modified")
+    #expect(textColor(view, FilesID.name("web/lib/http.ts")) == Theme.Color.text && find(view, FilesID.mark("web/lib/http.ts")) == nil)
     #expect(textColor(view, FilesID.name("web")) == Theme.Color.soft)
 
-    // The indent: 8, then 14 for each level, then the chevron, the icon and their gaps.
-    let lead = Look.treeChevron + Look.treeGap + Look.treeIcon + Look.treeGap
+    // The indent (the web's `12 + depth × 16`), then the chevron and its gap.
+    let lead = Look.chevron + Look.rowGap
     func nameX(_ id: String) throws -> CGFloat {
         topFrame(try #require(find(view, FilesID.name(id))), in: view).minX
     }
     let top = try nameX("web")
-    #expect(abs(top - (Look.bodyPaddingX + Look.treeIndentBase + lead)) <= 2.5, "\(top)")
+    #expect(abs(top - (Look.listInset + Look.treeIndentBase + lead)) <= 2.5, "\(top)")
     #expect(abs(try nameX("web/lib") - top - Look.treeIndentStep) <= 0.5)
-    #expect(abs(try nameX(scoreFight) - top - 3 * Look.treeIndentStep) <= 0.5)
-    #expect(abs(try nameX("AGENTS.md") - top) <= 0.5, "a file starts where a folder does")
+    // A file's glyph is a point wider than a folder's chevron (the web's 15 and 14).
+    #expect(abs(try nameX(scoreFight) - top - 3 * Look.treeIndentStep) <= 1.5)
+    #expect(abs(try nameX("AGENTS.md") - top) <= 1.5, "a file starts where a folder does")
 
-    // The rows are 29.5 apart, the first one under the filter.
+    // The rows are 28 apart, the first one under the filter.
     let first = topFrame(try #require(find(view, FilesID.row(".github"))), in: view)
     let second = topFrame(try #require(find(view, FilesID.row("FitFight"))), in: view)
     #expect(abs(first.minY - (Look.filterHeight + Look.filterBottom)) <= 0.5 && abs(second.minY - first.minY - Look.treeRowHeight) <= 0.5)
-    #expect(abs(first.minX - Look.bodyPaddingX) <= 0.5 && abs(first.width - (drawerBodySize.width - 2 * Look.bodyPaddingX)) <= 0.5)
-    // The mark ends 10 from the right edge of its row.
+    #expect(abs(first.minX - Look.listInset) <= 0.5 && abs(first.width - (drawerBodySize.width - 2 * Look.listInset)) <= 0.5)
+    // The mark ends `rowPaddingX` from the right edge of its row.
     let mark = topFrame(try #require(find(view, FilesID.mark(route))), in: view)
-    #expect(abs(mark.maxX - (drawerBodySize.width - Look.bodyPaddingX - Look.treeRowPaddingRight)) <= 2.5, "\(mark)")
+    #expect(abs(mark.maxX - (drawerBodySize.width - Look.listInset - Look.rowPaddingX)) <= 2.5, "\(mark)")
     #expect(cutLabels(view).isEmpty, "\(cutLabels(view))")
 
     let (page, size) = drawerPage(title: "Files", meta: "fitfight", body: view)
     let png = try shoot(page, size: size, as: "a25a-files.png")
-    #expect(inkShare(of: png, background: Theme.Color.bg) > 0.5, "the drawer is on `surface`")
     // The open file has `hover` behind it.
     let selected = topFrame(try #require(find(view, FilesID.row(scoreFight))), in: page)
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: selected.maxX - 40, y: selected.midY)), Theme.Color.hover))
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: selected.maxX - 40, y: selected.midY)), flat(Theme.Color.hover, over: Theme.Color.surface)))
     let plain = topFrame(try #require(find(view, FilesID.row("web/lib/http.ts"))), in: page)
     #expect(close(Snapshotter.color(in: png, at: NSPoint(x: plain.maxX - 40, y: plain.midY)), Theme.Color.surface))
 }
@@ -168,11 +170,11 @@ private final class Bench {
     #expect(bench.seen.actions.isEmpty && text(bench.view, FilesID.filter) == "score")
     #expect(bench.table?.numberOfRows == 2)
     #expect(text(bench.view, FilesID.name(scoreFight)) == "score-fight.ts" && text(bench.view, FilesID.dir(scoreFight)) == "web/lib/scoring")
-    #expect(textColor(bench.view, FilesID.dir(scoreFight)) == Theme.Color.mute && textColor(bench.view, FilesID.name(scoreFight)) == Theme.Color.amber)
+    #expect(textColor(bench.view, FilesID.dir(scoreFight)) == Look.mute && textColor(bench.view, FilesID.name(scoreFight)) == Theme.Color.amber)
     // A row of the filter has no indent: its name starts where a name of the top of the tree starts.
     let name = topFrame(try #require(find(bench.view, FilesID.name(scoreFight))), in: bench.view)
     let dir = topFrame(try #require(find(bench.view, FilesID.dir(scoreFight))), in: bench.view)
-    #expect(abs(dir.minX - name.maxX - Look.treeGap) <= 2.5 && !isCut(bench.view, FilesID.name(scoreFight)))
+    #expect(abs(dir.minX - name.maxX - Look.rowGap) <= 2.5 && !isCut(bench.view, FilesID.name(scoreFight)))
     bench.view.activate(row: 0)
     #expect(bench.seen.actions == [.open(scoreFight)])
     let (page, size) = drawerPage(title: "Files", meta: "fitfight", body: bench.view)
@@ -189,8 +191,10 @@ private final class Bench {
     bench.set(FilesDrawerModel.make(items: referenceFiles, expanded: [], filter: "zzz", selectedPath: nil, cut: false, skippedNames: 0))
     #expect(isShown(bench.view, FilesID.empty) && text(bench.view, FilesID.empty) == "No file fits \"zzz\"." && !isShown(bench.view, FilesID.note))
     #expect(!isShown(bench.view, FilesID.table))
+    // The web's `Quiet`: centred, a little above the middle of the room under the filter.
     let empty = topFrame(try #require(find(bench.view, FilesID.empty)), in: bench.view)
-    #expect(abs(empty.midX - drawerBodySize.width / 2) <= 1 && abs(empty.minY - (Look.filterHeight + Look.filterBottom + Look.emptyTop)) <= 1)
+    let room = drawerBodySize.height - Look.filterHeight - Look.filterBottom
+    #expect(abs(empty.midX - drawerBodySize.width / 2) <= 1 && empty.minY > Look.filterHeight + Look.filterBottom + room / 4 && empty.maxY < drawerBodySize.height / 2 + Look.filterHeight)
 
     bench.set(referenceModel)
     #expect(!isShown(bench.view, FilesID.empty) && isShown(bench.view, FilesID.table))

@@ -1,0 +1,108 @@
+/*
+ * How affectUI items wear the app's theme, by hand: the theme's colors under short names, the variables every item
+ * shares (--aui-*), and at the end the few fixes the generated sheet cannot guess.
+ * The per-item colors are in aui-theme.generated.css, written by scripts/aui-sync.mjs.
+ */
+
+.aui-theme {
+    /* The theme of the app (set on <html> by the theme picker), Graphite when no picker is mounted. */
+    --at-window: var(--theme-window, #161615);
+    --at-sheet: var(--theme-sheet, #1e1e1d);
+    --at-raised: var(--theme-raised, #30302e);
+    --at-text: var(--theme-text, #edecea);
+    --at-soft: var(--theme-soft, #a9a8a4);
+    --at-accent: var(--theme-accent, #d9c7a5);
+    /* Status colors mean one thing everywhere, as in the dock: passed, needs you, failed. */
+    --at-green: #7bc58f;
+    --at-amber: #f2a65a;
+    --at-red: #e5857b;
+    /* The quiet tones of the app, for a page's own chrome: a line, a hover, a press. */
+    --at-line: var(--theme-line, color-mix(in srgb, var(--at-text) 9%, transparent));
+    --at-tint: var(--theme-tint, color-mix(in srgb, var(--at-text) 5%, transparent));
+    --at-press: var(--theme-press, color-mix(in srgb, var(--at-text) 9%, transparent));
+    /* Shadows carry the window's tint. */
+    --at-shade: color-mix(in srgb, #000 62%, var(--at-window));
+    /* Text on a fill of the accent: white on a deep accent (Affect's blue), the window's dark on a pale one. */
+    --at-on-accent: oklch(from var(--at-accent) clamp(0.17, (0.69 - l) * 999, 1) 0 0);
+    --at-on-status: var(--at-window);
+
+    /* What every affectUI item reads. */
+    --aui-ink: var(--at-text);
+    --aui-text: color-mix(in srgb, var(--at-text) 40%, var(--at-soft));
+    --aui-muted: var(--at-soft);
+    --aui-placeholder: color-mix(in srgb, var(--at-soft) 55%, var(--at-raised));
+    --aui-background: var(--at-sheet);
+    --aui-surface: var(--at-raised);
+    --aui-surface-raised: color-mix(in srgb, var(--at-text) 6%, var(--at-raised));
+    --aui-subtle: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --aui-border: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --aui-border-strong: color-mix(in srgb, var(--at-text) 16%, transparent);
+    --aui-overlay: color-mix(in srgb, var(--at-shade) 55%, transparent);
+    --aui-primary: var(--at-text);
+    --aui-on-primary: var(--at-window);
+    --aui-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+    --aui-ring: var(--aui-focus);
+    --aui-accent: var(--at-accent);
+    --aui-blue: var(--at-accent);
+    --aui-sky: var(--at-accent);
+    --aui-info: var(--at-accent);
+    --aui-link: var(--at-accent);
+    --aui-info-soft: color-mix(in srgb, var(--at-accent) 15%, transparent);
+    --aui-green: var(--at-green);
+    --aui-success: var(--at-green);
+    --aui-success-soft: color-mix(in srgb, var(--at-green) 14%, transparent);
+    --aui-amber: var(--at-amber);
+    --aui-orange: var(--at-amber);
+    --aui-warning: var(--at-amber);
+    --aui-warning-soft: color-mix(in srgb, var(--at-amber) 15%, transparent);
+    --aui-red: var(--at-red);
+    --aui-danger: var(--at-red);
+    --aui-danger-soft: color-mix(in srgb, var(--at-red) 14%, transparent);
+    /* Shapes: a card takes the radius of a panel, a control the radius of a button (a capsule theme stays a soft corner). */
+    --aui-radius-lg: var(--theme-panel-radius, 14px);
+    --aui-radius: min(var(--theme-button-radius, 8px), 12px);
+    --aui-radius-sm: min(calc(var(--theme-button-radius, 8px) * 0.7), 7px);
+    /* The face is the app's: the generated sheet makes every item inherit it. These two serve the rare shorthand. */
+    --aui-font: var(--theme-font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+    --aui-font-mono: var(--code-font, ui-monospace, "SF Mono", Menlo, monospace);
+    --aui-mono: var(--aui-font-mono);
+    color-scheme: dark;
+}
+
+/* By hand: what the generated sheet cannot guess ----------------------------------------------------------------- */
+
+/* Mission Control fades the agents that are not open to 50%. Their text must stay readable (4.5:1): a lighter fade. */
+.aui-theme.aui-theme :is(.ui-mscc__lead-wrap, .ui-msc__lead-wrap)[data-dim] {
+    opacity: 0.76;
+}
+.aui-theme.aui-theme :is(.ui-mscc__lead-wrap, .ui-msc__lead-wrap)[data-dim]:hover {
+    opacity: 1;
+}
+
+/* Mission Control stretches "Needs you" to the height of the agents: as tall as its cards instead, and it stays in
+   view while the list of agents scrolls under it. */
+.aui-theme.aui-theme :is(.ui-mscc__inbox, .ui-msc__inbox) {
+    align-self: start;
+    position: sticky;
+    top: 8px;
+}
+
+/* Tool Access Map: a workspace's name is long, so it takes the whole line and the status sits under it.
+   And one agent needs no picker. */
+.aui-theme.aui-theme :is(.ui-tamc__agent-head, .ui-tam__agent-head) {
+    flex-wrap: wrap;
+}
+.aui-theme.aui-theme :is(.ui-tamc__agent-id, .ui-tam__agent-id) {
+    flex-basis: calc(100% - 32px);
+}
+.aui-theme.aui-theme :is(.ui-tamc__status, .ui-tam__status) {
+    margin: 2px 0 0 32px;
+}
+.aui-theme.aui-theme :is(.ui-tamc__tabs, .ui-tam__tabs):has(> :only-child) {
+    display: none;
+}
+
+/* A mark drawn with its own blue gradient in the SVG (Autonomy Dial's sparkle): the accent instead. */
+.aui-theme [class*="__mark"] stop {
+    stop-color: var(--at-accent);
+}

@@ -1,0 +1,113 @@
+/*
+ * The Usage page: the rows of "Continue at the reset" and the few things affectUI's items cannot guess here.
+ * Written ".aui-theme.aui-theme ..." where a rule must win over an item's own styles (they are hoisted by React 19).
+ */
+
+/* A limit that chats wait for: under a quiet line. */
+.aui-theme .usage-limit {
+    padding-top: 14px;
+    border-top: 0.5px solid var(--at-line);
+}
+
+/* A chat that waits: who it is, what it does at the reset, its own switch and the way to another account. */
+.aui-theme .usage-wait {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 0;
+}
+.aui-theme .usage-wait + .usage-wait {
+    border-top: 0.5px solid var(--at-line);
+}
+.aui-theme .usage-wait__side {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-left: auto;
+}
+/* The question before a chat changes account: under its row, on a quiet tone. */
+.aui-theme .usage-wait__confirm {
+    display: flex;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 9px 9px 9px 12px;
+    border-radius: var(--aui-radius);
+    background: var(--at-tint);
+}
+.aui-theme .usage-wait__confirm > p {
+    flex: 1 1 280px;
+}
+
+/* What Pitwall writes in a chat at the reset. */
+.aui-theme .usage-line {
+    margin-top: 6px;
+    padding: 9px 12px 10px;
+    border-radius: var(--aui-radius);
+    background: var(--at-tint);
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--at-text);
+}
+.aui-theme .usage-line span {
+    display: block;
+    color: var(--at-soft);
+}
+
+/* The orders fade while the switch of accounts is off. */
+.aui-theme [data-demo^="usage-order"] [data-off] {
+    opacity: 0.5;
+}
+
+/* The three accounts stand as one row: each card takes the height of the tallest, its footer at the bottom. */
+.aui-theme.aui-theme .usage-accounts {
+    align-items: stretch;
+}
+.aui-theme.aui-theme .usage-accounts > .ui-umc {
+    display: flex;
+    flex-direction: column;
+}
+.aui-theme.aui-theme .usage-accounts > .ui-umc > .ui-umc__card {
+    flex: 1;
+}
+
+/* Cost Waterfall draws a model's turns in its own violet: the theme's accent instead, as every chart of the Dashboard. */
+.aui-theme.aui-theme .ui-cwfc {
+    --ui-cwfc-llm-bg: color-mix(in srgb, var(--at-accent) 24%, var(--at-raised));
+    --ui-cwfc-llm-edge: color-mix(in srgb, var(--at-accent) 58%, var(--at-raised));
+    --ui-cwfc-llm-out: color-mix(in srgb, var(--at-accent) 40%, var(--at-raised));
+    --ui-cwfc-llm-glow: color-mix(in srgb, var(--at-accent) 60%, transparent);
+}
+
+/* Its last column is 46 px wide inside, and "44m 00s" needs 50: a little more room for the cost and the time. */
+@container (min-width: 900px) {
+    .aui-theme.aui-theme .ui-cwfc__head,
+    .aui-theme.aui-theme .ui-cwfc__row {
+        grid-template-columns: var(--ui-cwfc-step) minmax(0, 1fr) 56px 56px 68px 76px;
+    }
+}
+
+/* The other windows under the meter: always a row each, their name and reset at the start and the value at the end.
+   Side by side (the item's layout in a wide card) there is no room for "This week, to Friday 9:00 AM". */
+.aui-theme.aui-theme .usage-accounts .ui-umc__limits {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+.aui-theme.aui-theme .usage-accounts .ui-umc__limit {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "label value" "meter meter";
+    column-gap: 12px;
+}
+.aui-theme.aui-theme .usage-accounts .ui-umc__meter {
+    margin-top: 4px;
+}
+
+/* A limit that is reached waits for its reset: amber, as everything that waits. Red stays for what failed. */
+.aui-theme.aui-theme .usage-accounts .ui-umc {
+    --ui-umc-limit: var(--at-amber);
+    --ui-umc-limit-ink: var(--at-amber);
+    --ui-umc-limit-bg: color-mix(in srgb, var(--at-amber) 16%, transparent);
+}

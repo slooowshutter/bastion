@@ -6,7 +6,8 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pitwall_agent::claude::decode::{CUT_INPUT, Decoder};
+use pitwall_agent::claude::decode::CUT_INPUT;
+use pitwall_agent::decode::{AgentKind, AnyDecoder};
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, journal, notes};
 use pitwall_core::limits::{READ_EVENTS_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES};
@@ -20,7 +21,7 @@ use prost::Message;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::{State, epoch_of, journal_error};
+use super::{State, epoch_of_kind, journal_error, read_kind};
 use crate::engine::Engine;
 
 /// How many replayed events wait for a subscriber that reads slowly. The
@@ -29,17 +30,17 @@ const REPLAY_QUEUE: usize = 64;
 
 /// Where a read starts: the start of a turn, or the start of the journal.
 pub(super) struct Origin {
-    pub decoder: Decoder,
+    pub decoder: AnyDecoder,
     pub at: RecordRef,
     /// The number before the first event.
     pub seq: u64,
 }
 
 impl Origin {
-    /// The start of the journal, with a new decoder.
-    pub fn start() -> Origin {
+    /// The start of the journal, with a new decoder of the kind of the chat.
+    pub fn start(kind: AgentKind) -> Origin {
         Origin {
-            decoder: Decoder::new(),
+            decoder: AnyDecoder::new(kind),
             at: RecordRef { segment: 1, offset: 0 },
             seq: 0,
         }
@@ -47,12 +48,13 @@ impl Origin {
 
     /// The start of a turn, with the decoder of its row. `None`: the start
     /// of the journal.
-    pub fn of(turn: Option<&ChatTurnRow>) -> Result<Origin, EngineError> {
+    pub fn of(kind: AgentKind, turn: Option<&ChatTurnRow>) -> Result<Origin, EngineError> {
         let Some(turn) = turn else {
-            return Ok(Origin::start());
+            return Ok(Origin::start(kind));
         };
         Ok(Origin {
-            decoder: Decoder::from_state(&turn.decoder_state).map_err(|error| EngineError::internal("the state of a turn", error))?,
+            decoder: AnyDecoder::from_state(kind, &turn.decoder_state)
+                .map_err(|error| EngineError::internal("the state of a turn", error))?,
             at: RecordRef {
                 segment: turn.segment,
                 offset: turn.offset,
@@ -118,7 +120,7 @@ fn listed_len(event: &pb::AgentEvent) -> usize {
 /// many as fit in `READ_EVENTS_MAX_BYTES`, and at least one.
 // ponytail: a page inside a very long turn reads that turn from its start
 // each time. An index of places inside a turn when a chat shows it.
-fn page(store: &SharedStore, dir: &Path, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
+fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
     let mut window: VecDeque<pb::AgentEvent> = VecDeque::new();
     let mut size = 0;
     let mut upto = end;
@@ -131,7 +133,7 @@ fn page(store: &SharedStore, dir: &Path, chat_id: &str, end: u64) -> Result<pb::
         // The events of this turn up to `upto`: of those, the end that fits.
         let mut chunk: VecDeque<pb::AgentEvent> = VecDeque::new();
         let mut full = false;
-        let read = read_stored(dir, Origin::of(turn.as_ref())?, upto, |event| {
+        let read = read_stored(dir, Origin::of(kind, turn.as_ref())?, upto, |event| {
             size += listed_len(&event);
             chunk.push_back(event);
             while size > READ_EVENTS_MAX_BYTES && chunk.len() + window.len() > 1 {
@@ -237,8 +239,13 @@ pub struct RawRecord {
 /// `pitwall chat raw`: that is how a new frame kind is found.
 pub fn raw_records(paths: &Paths, chat_id: &str) -> Result<Vec<RawRecord>, EngineError> {
     let dir = paths.chat(chat_id);
+    // The decoder of the kind of the chat's agent: the store of the root says it.
+    let store = Store::open_read_only(&paths.store())?;
+    let chat = store
+        .chat(chat_id)?
+        .ok_or_else(|| EngineError::not_found(format!("no chat {chat_id}")))?;
     let mut found = Vec::new();
-    read_stored(&dir, Origin::start(), u64::MAX, |event| {
+    read_stored(&dir, Origin::start(read_kind(&store, &chat.agent)?), u64::MAX, |event| {
         if let (Some(EventBody::Raw(raw)), Some(at)) = (&event.body, &event.raw_ref) {
             found.push((event.seq, raw.native_type.clone(), RecordRef::from(*at)));
         }
@@ -272,11 +279,13 @@ pub fn rebuild_usage(store: &Store, paths: &Paths, chat_id: &str) -> Result<u64,
     let project = store
         .project(&workspace.project_id)?
         .ok_or_else(|| EngineError::not_found("the project of the chat is gone"))?;
+    let kind = read_kind(store, &chat.agent)?;
     let mut context = FoldContext {
         chat_id: chat.chat_id.clone(),
         organization_id: project.organization_id,
         workspace_id: chat.workspace_id,
         agent: chat.agent,
+        kind,
         agent_version: String::new(),
         account: chat.account,
     };
@@ -293,7 +302,7 @@ pub fn rebuild_usage(store: &Store, paths: &Paths, chat_id: &str) -> Result<u64,
         }
         written
     };
-    let read = read_stored(&paths.chat(chat_id), Origin::start(), u64::MAX, |event| {
+    let read = read_stored(&paths.chat(chat_id), Origin::start(kind), u64::MAX, |event| {
         let ends = matches!(event.body, Some(EventBody::TurnCompleted(_)));
         turn.push(event);
         if ends && let Err(error) = write(&mut turn, &mut context) {
@@ -323,7 +332,7 @@ impl State {
         let reason = match position {
             _ if lagged => Some(pb::ResetReason::TooFarBehind),
             None => Some(pb::ResetReason::First),
-            Some(position) if position.epoch != epoch_of(self.row.cuts) => Some(pb::ResetReason::NewEpoch),
+            Some(position) if position.epoch != epoch_of_kind(self.decoder.kind(), self.row.cuts) => Some(pb::ResetReason::NewEpoch),
             Some(position) if position.at > self.row.last_seq => Some(pb::ResetReason::Ahead),
             Some(position) if far.as_ref().is_some_and(|far| position.at < far.first_seq) => Some(pb::ResetReason::TooFarBehind),
             Some(_) => None,
@@ -351,7 +360,10 @@ struct Resume {
 impl Engine {
     pub(crate) async fn read_events(&self, read: pb::ReadEvents) -> Result<pb::EventList, EngineError> {
         let chat = self.chat(&read.chat_id)?;
-        let last_seq = chat.state.lock().await.row.last_seq;
+        let (last_seq, kind) = {
+            let st = chat.state.lock().await;
+            (st.row.last_seq, st.decoder.kind())
+        };
         if read.before_seq < 2 || read.before_seq > last_seq + 1 {
             return Err(EngineError::invalid(format!(
                 "before_seq is 2 to {}: the chat has {last_seq} events",
@@ -359,7 +371,7 @@ impl Engine {
             )));
         }
         let (store, dir) = (self.inner.options.store.clone(), chat.dir.clone());
-        tokio::task::spawn_blocking(move || page(&store, &dir, &read.chat_id, read.before_seq - 1))
+        tokio::task::spawn_blocking(move || page(&store, &dir, kind, &read.chat_id, read.before_seq - 1))
             .await
             .map_err(|error| EngineError::internal("reading the events of a chat", error))?
     }
@@ -376,7 +388,7 @@ impl Engine {
         let chat = self.chat(chat_id)?;
         let st = chat.state.lock().await;
         let resume = self.store(|s| Ok(st.resume(s, position.as_ref(), lagged)))??;
-        let origin = Origin::of(resume.from.as_ref())?;
+        let origin = Origin::of(st.decoder.kind(), resume.from.as_ref())?;
         // The subscriber holds every event up to this number.
         let held = match (resume.reason, &position) {
             (None, Some(position)) => position.at,
@@ -411,7 +423,7 @@ impl Engine {
             });
         }
         Ok(SessionSubscription {
-            epoch: epoch_of(st.row.cuts),
+            epoch: epoch_of_kind(st.decoder.kind(), st.row.cuts),
             reset,
             replay,
             open: st.open_events(),

@@ -27,6 +27,17 @@ public enum ChatListAction: Equatable, Sendable {
     case restore(n: UInt32)
     /// "Allow" or "Deny" of an approval card.
     case answer(requestID: String, allow: Bool)
+    /// Card A38. A button of an approval card of part 5. Its owner sends
+    /// `answer_approval` with the decision, or with `choice_id` and the
+    /// kind of the choice.
+    case choose(requestID: String, answer: ApprovalAnswer)
+    /// Card A41. A button under a notice (the ID of the `.notice` row).
+    case notice(rowID: String, NoticeButtonAction)
+    /// A button of the card of an engine question (CONTRACTS-4.md 11.5):
+    /// the option of the request that it names.
+    case decide(requestID: String, option: PWApprovalOption)
+    /// A click on the row of a nested run: the nested chat to open.
+    case openChat(String)
 }
 
 /// The identifiers of the views of the list: `view.identifier?.rawValue`.
@@ -41,6 +52,12 @@ public enum ChatListID {
     public static func restore(_ id: String) -> String { "chat.restore.\(id)" }
     /// "Copy" of a `.text` row with a code block.
     public static func copy(_ id: String) -> String { "chat.copy.\(id)" }
+    /// Card A41. The button at `index` under a `.notice` row: an `NSControl`.
+    public static func noticeButton(_ id: String, _ index: Int) -> String { "chat.noticeButton.\(id).\(index)" }
+    /// Card A41. The text of a `.notice` row with buttons: an `NSTextView`.
+    public static func noticeText(_ id: String) -> String { "chat.noticeText.\(id)" }
+    /// Card A912. The title of an empty chat in the web's look.
+    public static let emptyTitle = "chat.emptyTitle"
 }
 
 /// What one `applyPending` did to the table, as the IDs of the rows.
@@ -119,9 +136,11 @@ public struct ChatListChange: Equatable, Sendable {
 /// `intrinsicContentSize` is some points too narrow, and the text is then cut.
 ///
 /// **The look of each row.**
-/// - `.user`: the line "You" (`userNameSize`, `mute`), `userNameGap`, the
-///   time (`faint`, digits of one width), `userNameLineHeight` high.
-///   `userNameBelow` under it, the
+/// - `.user`: a bubble on `raised` at the right, at most `bubbleMaxShare`
+///   of the row wide, corners of `bubbleRadius`, `bubblePaddingX` and
+///   `bubblePaddingY` inside; under it, `userTimeTop` lower, the time in
+///   `userTimeSize`, `mute`, `userTimeRight` from the right, on a line
+///   `userTimeLineHeight` high. In the bubble, the
 ///   blocks in `Theme.Font.ui(userTextSize, userTextWeight)`, in `text`,
 ///   with the line height `userTextLineHeight` and inline code of
 ///   `userCodeSize`. Its blocks are drawn as the blocks of a text of the
@@ -137,8 +156,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   is longer).
 ///
 ///   **"Restore to here"**: when `restorePoint` is not `nil`, a button
-///   without a border at the right end of the "You" line, with that title
-///   in `restoreSize`, `mute` (`text` while the pointer is over it), and
+///   without a border on the time's line, `turnEndGap` before the time,
+///   with that title in `userTimeSize`, `mute` (`text` while the pointer is over it), and
 ///   the identifier `ChatListID.restore(row.id)`. A click sends
 ///   `.restore(n: restorePoint)`. Its `alphaValue` is 1 while the pointer
 ///   is over the row and 0 else. It is never hidden, so a click of a test
@@ -182,21 +201,55 @@ public struct ChatListChange: Equatable, Sendable {
 ///   - `.rule`: a line of `ruleHeight` in `line` across the column, with
 ///     `ruleSpace` above and under it.
 /// - `.turnEnd`: one line of the height `turnEndLineHeight`, in
-///   `turnEndSize`, digits of one width: the model,
-///   the time and the duration in `faint`, then the status, in `del` when
-///   `isError` and in `mute` else. Empty parts are left out. `turnEndGap`
-///   between two parts.
+///   `turnEndSize`, digits of one width, in `mute`: one sentence of the
+///   model, the time and the duration ("Opus 5.5 at 2:15 PM, worked for
+///   48s"), then the status, in `del` when `isError`. Empty parts are left
+///   out. Card A925: a line wider than the column is cut with "…" at its
+///   end, with the whole line as its tooltip.
 /// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
-///   in `del`.
+///   in `del`. A notice with a `nestedRun` is a `NestedRunRowView` instead,
+///   `approvalDetailHeight` high; its click sends `.openChat(chatID)`.
+///   **Card A41.** A notice whose `action` is not empty also has buttons:
+///   its text is an `NSTextView` with the identifier
+///   `ChatListID.noticeText(row.id)` (as above), then, unless
+///   `keptNotices` holds the ID of the row, `noticeButtonsTop` under the
+///   text, one button for each of `NoticeActions.buttons(action:subject:
+///   text:context:)` with `noticeContext`, in order, from the left,
+///   `noticeButtonGap` apart (a button that would reach past the right
+///   edge of the column starts a new row, `noticeButtonGap` under).
+///   A button has the identifier `ChatListID.noticeButton(row.id, index)`,
+///   is `noticeButtonHeight` high with corners of `noticeButtonRadius` and
+///   `noticeButtonPaddingX` at each side of its title (card A925: less in
+///   a column narrower than that, down to none), in
+///   `Theme.Font.ui(noticeButtonSize, .medium)`, never cut; the first one
+///   has `Theme.Color.text` behind and its title in `bg`, the others
+///   `raised` behind and their title in `text`. A click sends
+///   `.notice(rowID: row.id, button.action)`. So the row is the height of
+///   its text + `noticeButtonsTop` + the rows of buttons times
+///   `noticeButtonHeight` + (rows - 1) times `noticeButtonGap`; with the
+///   ID in `keptNotices`, or with no button, the height of its text.
 /// - `.restored`: its text, as a notice of the level `info`.
-/// - `.working`: a row of the height `workingLineHeight`: a dot of
-///   `workingDot` in `amber`, `workingGap`, the text in `workingSize`, `mute`. The dot pulses as the working dot of the rail
-///   does: its opacity goes from 1 to 0.35 in 0.8 seconds and back, for
-///   ever (a `CABasicAnimation` with the key "pulse").
+/// - `.working`: a row of the height `workingLineHeight`: an arc of
+///   `workingDot` in `soft` that turns once in 1.6 seconds (still when the
+///   person asked for less motion), `workingGap`, the text in
+///   `workingSize`, `soft`.
 /// - `.tools`, `.reasoning`, `.approval`: the view and the height that
 ///   `ChatBlockViews` gives for the row, the content width, `expanded` and
 ///   `host`. Its actions go to `onAction` as they are.
+///
+/// **The Chat page (card A939).** `settings` changes the rows: with "What
+/// the agent thought" off, no `.reasoning` row is in the table; with "Open
+/// tool groups" on, a group is open unless `expanded` holds its ID (a
+/// click closes it, as the web's `openTools.has(id) !== toolsOpen`); with
+/// "Times and durations" off, a `.user` row has no time (its line stays
+/// for "Restore to here", at the right, when it has one), and a
+/// `.turnEnd` row shows its status alone, or is not in the table when it
+/// has none. A row that is not in the table gives its gap to the next one
+/// when that is larger (`.none` the largest, then `.message`, `.block`,
+/// `.paragraph`, `.listItem`), so the rows keep their spaces. A change of
+/// `settings` measures and draws the rows again once, at once, and keeps
+/// the place of the scroll as `applyPending` does.
 ///
 /// **A stream.** `setRows` only keeps the rows. `applyPending` puts them in
 /// the table, and the list calls it one time for each display frame while
@@ -219,6 +272,13 @@ public final class ChatListView: NSView {
     /// Where "Copy" of a code block puts the code. A test gives its own.
     public var pasteboard: NSPasteboard = .general
 
+    /// Card A924. A press of the mouse on the table, on a row or under
+    /// the rows, before the table handles it: the pane of this list makes
+    /// its chat the chat in front.
+    var onPress: (@MainActor () -> Void)? {
+        didSet { table.onMouseDown = onPress }
+    }
+
     /// The machine of the chat, for the approval cards. A new value reloads
     /// every `.approval` row at the next `applyPending`.
     public var host: HostChip? {
@@ -227,14 +287,61 @@ public final class ChatListView: NSView {
             guard newValue != currentHost else { return }
             currentHost = newValue
             hostDirty = true
+            // Card A945d: on the screen, only a frame applies it.
+            scheduleFrame()
+        }
+    }
+
+    /// Card A945b. Not `nil`: the workspace of the chat moves or moved, and
+    /// takes nothing from the app (CONTRACTS-8.md 7.12). The buttons that
+    /// would send to the host are off, with this reason as their tooltip:
+    /// those of the approval cards (`ChatBlockViews.makeView`), those under
+    /// a notice that send (`NoticeButtonAction.sendsForTheWorkspace`), and
+    /// "Restore to here". A new value draws those rows again at the next
+    /// frame (card A945d), with the heights they had: they are the same.
+    public var offReason: String? {
+        get { currentOffReason }
+        set {
+            guard newValue != currentOffReason else { return }
+            currentOffReason = newValue
+            offDirty = true
+            scheduleFrame()
+        }
+    }
+
+    /// Card A41. What the buttons under a notice need to know of the chat.
+    /// A new value reloads every `.notice` row with an action at the next
+    /// `applyPending`.
+    public var noticeContext: NoticeContext {
+        get { currentNoticeContext }
+        set {
+            guard newValue != currentNoticeContext else { return }
+            currentNoticeContext = newValue
+            noticeDirty = true
+            scheduleFrame()
+        }
+    }
+
+    /// Card A41. The IDs of the `.notice` rows whose buttons are hidden
+    /// ("Keep it" of `nested_repo`). Its owner keeps the set. A new value
+    /// reloads the rows that changed at the next `applyPending`.
+    public var keptNotices: Set<String> {
+        get { currentKept }
+        set {
+            guard newValue != currentKept else { return }
+            keptDirty.formUnion(newValue.symmetricDifference(currentKept))
+            currentKept = newValue
+            scheduleFrame()
         }
     }
 
     /// The text of a chat with no row, for example "New chat in ~/code/web.
     /// Ask for a change." It has the identifier `ChatListID.empty`, is in
     /// `Theme.Font.ui(Theme.Chat.emptySize)`, `mute`, centered in the
-    /// column, and its top is `Theme.Chat.topPadding` + `Theme.Chat.emptyTop`
-    /// under the top of the view. It is hidden while the list has a row.
+    /// column, `emptyTitleGap` under the web's title "What should we
+    /// change?" (`ChatListID.emptyTitle`); the two lines sit in the middle
+    /// of the list above `bottomPadding`. Both are hidden while the list
+    /// has a row.
     public var emptyText: String {
         get { emptyLabel.stringValue }
         set {
@@ -245,7 +352,8 @@ public final class ChatListView: NSView {
         }
     }
 
-    /// What is open. The keys: the ID of a `.tools` row (the group is open),
+    /// What is open. The keys: the ID of a `.tools` row (the group is open;
+    /// closed while `settings` opens tool groups, card A939),
     /// `<item id>#output` (the output of that tool line is open),
     /// `<item id>#all` (that output shows all its lines), the ID of a
     /// `.reasoning` row (its text is open). The list never changes the set:
@@ -260,6 +368,31 @@ public final class ChatListView: NSView {
             guard newValue != currentExpanded else { return }
             expandDirty.formUnion(newValue.symmetricDifference(currentExpanded))
             currentExpanded = newValue
+            scheduleFrame()
+        }
+    }
+
+    /// Card A951. The values of the Appearance page whose chat text size the
+    /// rows take, at its change, never at each draw. A test gives values of
+    /// its own.
+    var appearanceSettings: AppearanceSettings {
+        didSet {
+            guard appearanceSettings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: AppearanceSettings.chatSizeDidChange, object: oldValue)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(settingsChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+            applySettings()
+        }
+    }
+
+    /// Card A939. The values of the Chat page that change the rows (see "The
+    /// Chat page" above). A test gives a store of its own.
+    var settings: ChatSettings {
+        didSet {
+            guard settings !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: ChatSettings.didChange, object: oldValue)
+            NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: ChatSettings.didChange, object: settings)
+            applySettings()
         }
     }
 
@@ -273,9 +406,12 @@ public final class ChatListView: NSView {
     // MARK: - Private
 
     private let scroll = NSScrollView()
-    private let table = NSTableView()
+    private let table = ChatTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat.column"))
     private let emptyLabel = NSTextField(labelWithString: "")
+    /// Card A912. The web's title of an empty chat, above `emptyText`.
+    static let emptyTitle = "What should we change?"
+    private let emptyTitleLabel = NSTextField(labelWithString: "")
 
     /// The rows of the last `setRows`: not in the table yet.
     private var pendingRows: [ChatRow] = []
@@ -285,22 +421,39 @@ public final class ChatListView: NSView {
     private var loadOlderSent = false
     private var didReload = false
 
-    /// The cached height of a row, by its ID and the width.
+    /// The cached height of a row, by its ID, the width and (card A951) the
+    /// chat text size.
     private struct HeightKey: Hashable {
         var id: String
         var width: Int
+        var size: CGFloat
     }
     private var heightCache: [HeightKey: CGFloat] = [:]
 
     private var currentHost: HostChip?
     private var currentExpanded: Set<String> = []
     private var hostDirty = false
+    private var currentOffReason: String?
+    private var offDirty = false
     private var expandDirty: Set<String> = []
+    private var currentNoticeContext = NoticeContext()
+    private var currentKept: Set<String> = []
+    private var noticeDirty = false
+    private var keptDirty: Set<String> = []
     private var currentWidth: CGFloat = 0
     private var displayLink: CADisplayLink?
+    /// Card A939. What `settings` said at its last change: read here, never at each draw.
+    private var look: RowLook
+    /// The rows that stay are drawn again at the next `applyPending`: `look` changed.
+    private var lookDirty = false
 
     public init() {
+        settings = .shared
+        appearanceSettings = .current
+        look = RowLook(.shared, .current)
         super.init(frame: .zero)
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: ChatSettings.didChange, object: settings)
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
         scroll.drawsBackground = true
         scroll.backgroundColor = Theme.Color.bg
         scroll.borderType = .noBorder
@@ -344,6 +497,24 @@ public final class ChatListView: NSView {
         emptyLabel.drawsBackground = false
         emptyLabel.cell?.usesSingleLineMode = true
         addSubview(emptyLabel)
+        emptyTitleLabel.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
+        emptyTitleLabel.alignment = .center
+        emptyTitleLabel.maximumNumberOfLines = 1
+        emptyTitleLabel.lineBreakMode = .byClipping
+        emptyTitleLabel.drawsBackground = false
+        addSubview(emptyTitleLabel)
+        applyEmptyTitle()
+    }
+
+    /// The title in the web's face: medium, a little tighter (612).
+    private func applyEmptyTitle() {
+        let size = Theme.Chat.emptyTitleSize
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        emptyTitleLabel.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
+            .font: Theme.Font.ui(size, Theme.Chat.emptyTitleWeight), .foregroundColor: Theme.Color.text, .kern: size * Theme.Chat.emptyTitleTracking,
+            .paragraphStyle: centered,
+        ])
     }
 
     @available(*, unavailable)
@@ -365,6 +536,17 @@ public final class ChatListView: NSView {
 
     // MARK: - The public moves
 
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme. A row keeps the colors it was made with, so every row is made
+    /// again: their heights and the place of the scroll stay.
+    func applyColors() {
+        scroll.backgroundColor = Theme.Color.bg
+        emptyLabel.textColor = Theme.Color.mute
+        applyEmptyTitle()
+        guard didReload else { return }
+        table.reloadData()
+    }
+
     /// The new rows of the chat. They are kept until the next display
     /// frame, or the next `applyPending`: nothing is drawn here.
     ///
@@ -375,9 +557,28 @@ public final class ChatListView: NSView {
     public func setRows(_ rows: [ChatRow], hasOlder: Bool) {
         pendingRows = rows
         pendingHasOlder = hasOlder
-        if rows.map(\.id) != tableRows.map(\.id) {
+        // Card A945d: also a row that keeps its ID and changes (a streamed
+        // answer, a tool that ends): on the screen, only a frame applies it.
+        // A frame already asked for applies them all: no need to compare.
+        if displayLink == nil, shown(rows) != tableRows {
             scheduleFrame()
         }
+    }
+
+    /// Card A939. A change of the Chat page: the rows that it hides or shows
+    /// go out or come in, and every row is measured and drawn again, now.
+    @objc private func settingsChanged(_ note: Notification) {
+        applySettings()
+    }
+
+    private func applySettings() {
+        let now = RowLook(settings, appearanceSettings)
+        guard now != look else { return }
+        look = now
+        heightCache.removeAll()
+        lookDirty = true
+        guard didReload else { return }
+        applyPending()
     }
 
     /// Puts the rows of the last `setRows` in the table now, and reloads
@@ -394,7 +595,7 @@ public final class ChatListView: NSView {
         invalidateFrame()
 
         let oldRows = tableRows
-        let newRows = pendingRows
+        let newRows = shown(pendingRows)
         let wasAtBottom = isAtBottom
         let anchor = currentAnchor()
 
@@ -422,30 +623,56 @@ public final class ChatListView: NSView {
             if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
 
             var reloadIDs = Set<String>()
+            if lookDirty { reloadIDs.formUnion(newRows.map(\.id)) }
             for key in expandDirty { reloadIDs.formUnion(affectedIDs(for: key, in: newRows)) }
             if hostDirty {
                 for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
             }
+            // Card A945d: the off state changes the buttons, not the heights:
+            // those rows are drawn again with the heights they had.
+            var drawIDs = Set<String>()
+            if offDirty {
+                for row in newRows {
+                    switch row {
+                    case .approval: drawIDs.insert(row.id)
+                    case .notice(let notice) where !notice.action.isEmpty: drawIDs.insert(row.id)
+                    case .user(let user) where user.restorePoint != nil: drawIDs.insert(row.id)
+                    default: break
+                    }
+                }
+            }
             for row in newRows {
                 if let oldI = oldIndex[row.id], oldRows[oldI] != row { reloadIDs.insert(row.id) }
+                if case .notice(let notice) = row, !notice.action.isEmpty, noticeDirty || keptDirty.contains(row.id) {
+                    reloadIDs.insert(row.id)
+                }
             }
 
             var reload = IndexSet()
             if !reloadIDs.isEmpty {
                 for (i, row) in newRows.enumerated() where reloadIDs.contains(row.id) { reload.insert(i) }
-                heightCache = heightCache.filter { !reloadIDs.contains($0.key.id) }
+                // The heights at this width and size are the only ones kept (a new one empties the cache).
+                for id in reloadIDs { heightCache.removeValue(forKey: cacheKey(id)) }
                 if !reload.isEmpty {
                     table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
                     table.noteHeightOfRows(withIndexesChanged: reload)
                 }
             }
+            drawIDs.subtract(reloadIDs)
+            var draw = IndexSet()
+            for (i, row) in newRows.enumerated() where drawIDs.contains(row.id) && oldIndex[row.id] != nil { draw.insert(i) }
+            if !draw.isEmpty { table.reloadData(forRowIndexes: draw, columnIndexes: IndexSet(integer: 0)) }
             change.inserted = inserted.map { newRows[$0].id }
             change.removed = removed.map { oldRows[$0].id }
-            change.reloaded = newRows.filter { reloadIDs.contains($0.id) && oldIndex[$0.id] != nil }.map(\.id)
+            change.reloaded = newRows.filter { (reloadIDs.contains($0.id) || drawIDs.contains($0.id)) && oldIndex[$0.id] != nil }.map(\.id)
         }
 
         expandDirty.removeAll()
+        lookDirty = false
         hostDirty = false
+        offDirty = false
+        noticeDirty = false
+        keptDirty.removeAll()
         lastChange = change
 
         let structural = !(change.inserted.isEmpty && change.removed.isEmpty)
@@ -485,7 +712,36 @@ public final class ChatListView: NSView {
         scrollToBottomStable()
     }
 
+    /// Card A42. "Choose another checkpoint" (CONTRACTS-5.md 18.6): shows
+    /// the message of the owner whose "Restore to here" restores the newest
+    /// checkpoint before `n`; with none, the oldest one after `n`. False: no
+    /// message in the table restores another checkpoint.
+    @discardableResult
+    public func showRestorePoint(near n: UInt32) -> Bool {
+        var before: (index: Int, n: UInt32)?
+        var after: (index: Int, n: UInt32)?
+        for (index, row) in tableRows.enumerated() {
+            guard case .user(let user) = row, let point = user.restorePoint, point != n else { continue }
+            if point < n, before.map({ point > $0.n }) ?? true { before = (index, point) }
+            if point > n, after.map({ point < $0.n }) ?? true { after = (index, point) }
+        }
+        guard let index = before?.index ?? after?.index else { return false }
+        // The rows above it get their real heights as they come on the screen.
+        for _ in 0..<12 {
+            table.scrollRowToVisible(index)
+            layoutSubtreeIfNeeded()
+            if !measureVisibleRows() { break }
+        }
+        table.scrollRowToVisible(index)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        return true
+    }
+
     // MARK: - The table
+
+    /// Card A945d. True while a display frame is asked for: on the screen,
+    /// that frame applies what changed (`applyPending`). A test reads it.
+    var isFrameScheduled: Bool { displayLink != nil }
 
     private func scheduleFrame() {
         guard displayLink == nil else { return }
@@ -499,9 +755,31 @@ public final class ChatListView: NSView {
         displayLink = nil
     }
 
+    /// Card A945d. The display link holds the list, and fires only on the
+    /// screen: a list taken out of its window with a frame asked for (a chat
+    /// that streams, then another chat in its pane) would live on, its rows,
+    /// its table, its heights and its observers. Out of a window it lets the
+    /// link go; in one again, it asks for a frame when work waits.
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else {
+            invalidateFrame()
+            return
+        }
+        if hasPendingWork { scheduleFrame() }
+    }
+
+    /// True when the next `applyPending` has something to do.
+    private var hasPendingWork: Bool {
+        lookDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty || shown(pendingRows) != tableRows
+    }
+
     @objc private func frameTick() {
         applyPending()
     }
+
+    /// Set by a change of width, until the next scroll to the end.
+    private var viewsAtOldWidth = false
 
     private func widthChanged(_ width: CGFloat) {
         currentWidth = width
@@ -519,6 +797,21 @@ public final class ChatListView: NSView {
         layoutSubtreeIfNeeded()
         _ = measureVisibleRows()
         if wasAtBottom { scrollToBottomStable() } else { _ = measureVisibleRows() }
+        reloadVisibleRows(stickToEnd: wasAtBottom)
+        // A scroll to the end that comes next (the pane sets the frame, then
+        // scrolls) shows rows that were made at the old width.
+        viewsAtOldWidth = true
+    }
+
+    /// Card A909. Makes the rows on the screen again at the current width.
+    /// After the scroll to the end, the rows that came into view were made
+    /// at the old width: they are made again, and measured.
+    private func reloadVisibleRows(stickToEnd: Bool) {
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.location != NSNotFound, visible.length > 0 else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)), columnIndexes: IndexSet(integer: 0))
+        layoutSubtreeIfNeeded()
+        if measureVisibleRows(), stickToEnd { scrollToBottomStable() }
     }
 
     /// The width of the content of the column: the column at most
@@ -528,12 +821,16 @@ public final class ChatListView: NSView {
     }
 
     private func cacheKey(_ id: String) -> HeightKey {
-        HeightKey(id: id, width: Int(currentWidth.rounded()))
+        HeightKey(id: id, width: Int(currentWidth.rounded()), size: look.chatSize)
     }
 
     private func height(of row: ChatRow) -> CGFloat {
-        gapHeight(row.gapAbove) + contentHeight(of: row, width: contentWidth)
+        measuredRows += 1
+        return gapHeight(row.gapAbove) + contentHeight(of: row, width: contentWidth)
     }
+
+    /// Card A945d. How many times a row was measured. A test reads it.
+    private(set) var measuredRows = 0
 
     /// Measures the rows on the screen and notes the ones that changed.
     @discardableResult
@@ -578,6 +875,10 @@ public final class ChatListView: NSView {
         }
         scrollToBottomRaw()
         layoutSubtreeIfNeeded()
+        if viewsAtOldWidth {
+            viewsAtOldWidth = false
+            reloadVisibleRows(stickToEnd: false)
+        }
     }
 
     private func currentAnchor() -> (id: String, offset: CGFloat)? {
@@ -624,16 +925,82 @@ public final class ChatListView: NSView {
         return ids
     }
 
+    // MARK: - The Chat page (card A939)
+
+    /// The rows that the table shows: `rows` with those that `look` hides
+    /// left out, each giving its gap to the next shown row when larger, and
+    /// a turn's end with no times reduced to its status. `rows` itself when
+    /// nothing is hidden.
+    private func shown(_ rows: [ChatRow]) -> [ChatRow] {
+        guard !look.showsThinking || !look.showsTimes else { return rows }
+        var shown: [ChatRow] = []
+        shown.reserveCapacity(rows.count)
+        var carried: ChatGap?
+        for var row in rows {
+            switch row {
+            case .reasoning where !look.showsThinking:
+                carried = Self.larger(carried, row.gapAbove)
+                continue
+            case .turnEnd(var end) where !look.showsTimes:
+                guard let status = end.status, !status.isEmpty else {
+                    carried = Self.larger(carried, row.gapAbove)
+                    continue
+                }
+                end.model = ""
+                end.time = ""
+                end.duration = ""
+                row = .turnEnd(end)
+            default:
+                break
+            }
+            if let gap = carried {
+                carried = nil
+                let larger = Self.larger(gap, row.gapAbove)
+                if larger != row.gapAbove { row = row.withGap(larger) }
+            }
+            shown.append(row)
+        }
+        return shown
+    }
+
+    /// The larger of two gaps: the first row of the chat has `.none`, which
+    /// stays the first row's when the rows before it are hidden.
+    private static func larger(_ a: ChatGap?, _ b: ChatGap) -> ChatGap {
+        func rank(_ gap: ChatGap) -> Int {
+            switch gap {
+            case .none: return 4
+            case .message: return 3
+            case .block: return 2
+            case .paragraph: return 1
+            case .listItem: return 0
+            }
+        }
+        guard let a else { return b }
+        return rank(a) >= rank(b) ? a : b
+    }
+
+    /// What `ChatBlockViews` gets as open for a row: `expanded`, with the
+    /// key of a tool group turned over while groups open by default.
+    private func shownExpanded(for row: ChatRow) -> Set<String> {
+        guard look.opensTools, case .tools(let tools) = row else { return currentExpanded }
+        return currentExpanded.symmetricDifference([tools.id])
+    }
+
     // MARK: - The empty text
 
     private func updateEmptyVisibility() {
         emptyLabel.isHidden = !tableRows.isEmpty
+        emptyTitleLabel.isHidden = !tableRows.isEmpty
     }
 
     private func layoutEmpty() {
+        // Card A912. The web centers the two lines in the list (610).
         let size = emptyLabel.fittingSize
-        let top = Theme.Chat.topPadding + Theme.Chat.emptyTop
-        emptyLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: size.height)
+        let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
+        let total = titleHeight + Theme.Chat.emptyTitleGap + size.height
+        let top = ((bounds.height - Theme.Chat.bottomPadding - total) / 2).rounded()
+        emptyTitleLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: titleHeight)
+        emptyLabel.frame = NSRect(x: 0, y: top + titleHeight + Theme.Chat.emptyTitleGap, width: bounds.width, height: size.height)
     }
 
     // MARK: - The heights of the rows
@@ -657,11 +1024,23 @@ public final class ChatListView: NSView {
     }
 
     private var agentSpec: TextSpec {
-        TextSpec(baseFont: Theme.Font.ui(Theme.Chat.textSize), baseSize: Theme.Chat.textSize, textColor: Theme.Color.body, codeSize: Theme.Chat.codeSize, lineHeight: Theme.Chat.textLineHeight)
+        TextSpec(
+            baseFont: Theme.Font.ui(scaled(Theme.Chat.textSize)), baseSize: scaled(Theme.Chat.textSize), textColor: Theme.Chat.agentText,
+            codeSize: scaled(Theme.Chat.codeSize), lineHeight: scaled(Theme.Chat.textLineHeight))
     }
 
     private var userSpec: TextSpec {
-        TextSpec(baseFont: Theme.Font.ui(Theme.Chat.userTextSize, Theme.Chat.userTextWeight), baseSize: Theme.Chat.userTextSize, textColor: Theme.Color.text, codeSize: Theme.Chat.userCodeSize, lineHeight: Theme.Chat.userTextLineHeight)
+        TextSpec(
+            baseFont: Theme.Font.ui(scaled(Theme.Chat.userTextSize), Theme.Chat.userTextWeight), baseSize: scaled(Theme.Chat.userTextSize),
+            textColor: Theme.Color.text, codeSize: scaled(Theme.Chat.userCodeSize), lineHeight: scaled(Theme.Chat.userTextLineHeight))
+    }
+
+    /// Card A951. A size of the chat's text at the chat text size of the
+    /// Appearance page: the theme's own times `look.scale` (1 at the default
+    /// size, where nothing moves), as the web's text keeps its ratio to
+    /// `--chat-size`.
+    private func scaled(_ size: CGFloat) -> CGFloat {
+        size * look.scale
     }
 
     private func contentHeight(of row: ChatRow, width: CGFloat) -> CGFloat {
@@ -669,8 +1048,10 @@ public final class ChatListView: NSView {
         case .user(let user): return userContentHeight(user, width: width)
         case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.height(for: row, width: width, expanded: currentExpanded)
-        case .turnEnd: return Theme.Chat.turnEndLineHeight
+            return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row), chatSize: look.chatSize)
+        case .turnEnd: return scaled(Theme.Chat.turnEndLineHeight)
+        case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
+        case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
         case .working: return Theme.Chat.workingLineHeight
@@ -678,19 +1059,7 @@ public final class ChatListView: NSView {
     }
 
     private func userContentHeight(_ user: UserRow, width: CGFloat) -> CGFloat {
-        var y = Theme.Chat.userNameLineHeight + Theme.Chat.userNameBelow
-        var previousListItem = false
-        for (index, block) in user.blocks.enumerated() {
-            if index > 0 {
-                y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
-            }
-            y += textBlockHeight(block, spec: userSpec, width: width)
-            previousListItem = isListItem(block)
-        }
-        if !user.attachments.isEmpty {
-            y += Theme.Chat.chipsSpace + chipsHeight(user.attachments, width: width)
-        }
-        return y
+        bubbleLayout(user, width: width).height
     }
 
     private func textBlockHeight(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
@@ -714,12 +1083,12 @@ public final class ChatListView: NSView {
 
     private func codeBlockHeight(_ code: String) -> CGFloat {
         let lines = codeLineCount(code)
-        return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * Theme.Chat.codeBlockLineHeight + 2
+        return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * scaled(Theme.Chat.codeBlockLineHeight) + 2
     }
 
     private func tableHeight(header: [[InlineRun]], rows: [[[InlineRun]]]) -> CGFloat {
         let total = 1 + rows.count
-        return 2 + CGFloat(total) * Theme.Chat.tableLineHeight + CGFloat(total - 1)
+        return 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
     }
 
     private func codeLineCount(_ code: String) -> Int {
@@ -733,11 +1102,21 @@ public final class ChatListView: NSView {
         case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .reasoning, .tools, .approval:
-            return ChatBlockViews.makeView(for: row, width: width, expanded: currentExpanded, host: currentHost) { [weak self] action in
+            return ChatBlockViews.makeView(
+                for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
+            ) { [weak self] action in
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
-        case .notice(let notice): return makeNotice(notice.text, level: notice.level)
+        case .notice(let notice):
+            if let run = notice.nestedRun {
+                let view = NestedRunRowView(row: run)
+                view.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Chat.approvalDetailHeight)
+                view.onOpen = { [weak self] chatID in self?.onAction?(.openChat(chatID)) }
+                return view
+            }
+            if !notice.action.isEmpty { return makeNoticeWithButtons(notice) }
+            return makeNotice(notice.text, level: notice.level)
         case .restored(let restored): return makeNotice(restored.text, level: .info)
         case .working(let working): return makeWorking(working)
         }
@@ -745,58 +1124,129 @@ public final class ChatListView: NSView {
 
     // MARK: - A message of the owner
 
-    private func makeUserContent(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
-        let total = userContentHeight(user, width: width)
-        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: total))
-        container.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(rowID))
+    /// Card A912. Where the parts of the owner's message go in the web's
+    /// look: the bubble at the right, as wide as its longest line and at
+    /// most `bubbleMaxShare` of the column, its blocks one under the other,
+    /// the chips under them, and the time line under the bubble.
+    private struct BubbleLayout {
+        /// The width of the text inside the bubble.
+        var inner: CGFloat = 0
+        /// The top of each block inside the bubble, and its height.
+        var blocks: [(top: CGFloat, height: CGFloat)] = []
+        var chipsTop: CGFloat = 0
+        var bubble = NSSize.zero
+        var height: CGFloat = 0
+    }
 
-        let nameLine = Theme.Chat.userNameLineHeight
-        // The name line is drawn as a text view, like the text of the message:
-        // a label draws its text some points to the right of it. The name
-        // starts at the same ink as the first text of the message, so their
-        // left edges line up.
-        let nameFont = Theme.Font.ui(Theme.Chat.userNameSize)
-        let nameLeading = inkLeading(NSAttributedString(string: "You", attributes: [.font: nameFont]))
-        var nameX: CGFloat = 0
-        if let first = user.blocks.first, case .paragraph = first {
-            nameX = max(0, inkLeading(attributed(for: first, spec: userSpec)) - nameLeading)
+    private func bubbleLayout(_ user: UserRow, width: CGFloat) -> BubbleLayout {
+        let padX = Theme.Chat.bubblePaddingX
+        let padY = Theme.Chat.bubblePaddingY
+        let widest = max(1, floor(width * Theme.Chat.bubbleMaxShare) - 2 * padX)
+        // The bubble hugs its longest line: the text is laid out at the
+        // widest width, and then at the width it used, which wraps it the same.
+        var used: CGFloat = 0
+        for block in user.blocks {
+            used = max(used, blockUsedWidth(block, spec: userSpec, width: widest))
         }
-        let you = makeNameLine("You", font: nameFont, color: Theme.Color.mute)
-        you.frame.origin = NSPoint(x: nameX, y: (nameLine - you.frame.height) / 2)
-        container.addSubview(you)
-
-        let time = makeNameLine(user.time, font: NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.userNameSize, weight: .regular), color: Theme.Color.faint)
-        time.frame.origin = NSPoint(x: you.frame.width + Theme.Chat.userNameGap, y: (nameLine - time.frame.height) / 2)
-        container.addSubview(time)
-
-        if let restorePoint = user.restorePoint {
-            let restore = ListButton(id: ChatListID.restore(rowID))
-            restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(Theme.Chat.restoreSize), .foregroundColor: Theme.Color.mute])
-            restore.frame.size = restore.fittingSize
-            restore.frame.origin = NSPoint(x: width - restore.frame.width, y: (nameLine - restore.frame.height) / 2)
-            restore.alphaValue = 0
-            restore.onClick = { [weak self] in self?.onAction?(.restore(n: restorePoint)) }
-            container.addSubview(restore)
+        if !user.attachments.isEmpty {
+            let row = user.attachments.reduce(-Theme.Chat.chipGap) { $0 + chipWidth($1, maxWidth: widest) + Theme.Chat.chipGap }
+            used = max(used, row)
         }
-
-        var y = nameLine + Theme.Chat.userNameBelow
+        var layout = BubbleLayout()
+        layout.inner = min(widest, ceil(used) + 1)
+        var y = padY
         var previousListItem = false
         for (index, block) in user.blocks.enumerated() {
             if index > 0 {
                 y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
             }
-            let blockView = makeTextBlock(block, spec: userSpec, width: width)
-            blockView.frame.origin = NSPoint(x: 0, y: y)
-            container.addSubview(blockView)
-            y += blockView.frame.height
+            let height = textBlockHeight(block, spec: userSpec, width: layout.inner)
+            layout.blocks.append((y, height))
+            y += height
             previousListItem = isListItem(block)
         }
-
         if !user.attachments.isEmpty {
-            y += Theme.Chat.chipsSpace
-            makeChips(user.attachments, width: width, into: container, at: y)
+            if !user.blocks.isEmpty { y += Theme.Chat.chipsSpace }
+            layout.chipsTop = y
+            y += chipsHeight(user.attachments, width: layout.inner)
+        }
+        layout.bubble = NSSize(width: layout.inner + 2 * padX, height: y + padY)
+        layout.height = layout.bubble.height + (hasTimeLine(user) ? Theme.Chat.userTimeTop + scaled(Theme.Chat.userTimeLineHeight) : 0)
+        return layout
+    }
+
+    /// Card A939. The line under the bubble holds the time, and "Restore to
+    /// here": with no times, only a message that can be restored keeps it.
+    private func hasTimeLine(_ user: UserRow) -> Bool {
+        look.showsTimes || user.restorePoint != nil
+    }
+
+    /// The width that the lines of a block use at `width`: a text is as wide
+    /// as its longest line, another block as wide as it can be.
+    private func blockUsedWidth(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
+        switch block {
+        case .paragraph, .heading, .listItem:
+            return measuredUsedWidth(attributed(for: block, spec: spec), width: width)
+        case .quote:
+            return Theme.Chat.quoteIndent + measuredUsedWidth(attributed(for: block, spec: spec), width: max(0, width - Theme.Chat.quoteIndent))
+        case .code, .table, .rule:
+            return width
+        }
+    }
+
+    /// Card A912. The owner's message in the web's look (569 to 577 of the
+    /// web): a bubble on `raised` at the right, and the time under it at the
+    /// right, in `mute`. "Restore to here" sits before the time, shown while
+    /// the pointer is over the row.
+    private func makeUserBubble(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
+        let layout = bubbleLayout(user, width: width)
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: layout.height))
+        container.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(rowID))
+
+        let bubble = ChatFlipView(frame: NSRect(x: width - layout.bubble.width, y: 0, width: layout.bubble.width, height: layout.bubble.height))
+        bubble.wantsLayer = true
+        bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
+        bubble.layer?.cornerRadius = Theme.Chat.bubbleRadius
+        container.addSubview(bubble)
+        for (block, place) in zip(user.blocks, layout.blocks) {
+            let view = makeTextBlock(block, spec: userSpec, width: layout.inner)
+            view.frame.origin = NSPoint(x: Theme.Chat.bubblePaddingX, y: place.top)
+            bubble.addSubview(view)
+        }
+        if !user.attachments.isEmpty {
+            let chips = ChatFlipView(frame: NSRect(x: Theme.Chat.bubblePaddingX, y: 0, width: layout.inner, height: layout.bubble.height))
+            makeChips(user.attachments, width: layout.inner, into: chips, at: layout.chipsTop)
+            bubble.addSubview(chips)
+        }
+
+        let lineTop = layout.bubble.height + Theme.Chat.userTimeTop
+        let lineHeight = scaled(Theme.Chat.userTimeLineHeight)
+        // Card A939: with no times, "Restore to here" takes the time's place at the right.
+        var restoreRight = width - Theme.Chat.userTimeRight
+        if look.showsTimes {
+            let time = timeLabel(user.time, size: scaled(Theme.Chat.userTimeSize), color: Theme.Color.mute)
+            time.frame.origin = NSPoint(x: width - Theme.Chat.userTimeRight - time.frame.width, y: lineTop + (lineHeight - time.frame.height) / 2)
+            container.addSubview(time)
+            restoreRight = time.frame.minX - Theme.Chat.turnEndGap
+        }
+        if let restorePoint = user.restorePoint {
+            let restore = ListButton(id: ChatListID.restore(rowID))
+            restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(scaled(Theme.Chat.userTimeSize)), .foregroundColor: Theme.Color.mute])
+            restore.frame.size = restore.fittingSize
+            restore.frame.origin = NSPoint(x: restoreRight - restore.frame.width, y: lineTop + (lineHeight - restore.frame.height) / 2)
+            restore.alphaValue = 0
+            restore.onClick = { [weak self] in self?.onAction?(.restore(n: restorePoint)) }
+            if let off = currentOffReason {
+                restore.isEnabled = false
+                restore.toolTip = off
+            }
+            container.addSubview(restore)
         }
         return container
+    }
+
+    private func makeUserContent(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
+        makeUserBubble(user, width: width, rowID: rowID)
     }
 
     private func makeChips(_ attachments: [AttachmentChip], width: CGFloat, into container: NSView, at top: CGFloat) {
@@ -936,7 +1386,7 @@ public final class ChatListView: NSView {
 
         let attr = codeAttributed(code)
         let lines = codeLineCount(code)
-        let textHeight = CGFloat(lines) * Theme.Chat.codeBlockLineHeight
+        let textHeight = CGFloat(lines) * scaled(Theme.Chat.codeBlockLineHeight)
         let innerWidth = max(0, width - 2 * Theme.Chat.codeBlockPaddingX)
         let textWidth = max(innerWidth, measuredTextWidth(attr) + 1)
         let text = makeTextView(attr, width: textWidth, height: textHeight, wrap: false)
@@ -969,7 +1419,7 @@ public final class ChatListView: NSView {
         }
         let tableWidth = 2 + widths.reduce(0, +) + CGFloat(columns - 1)
         let total = 1 + rows.count
-        let height = 2 + CGFloat(total) * Theme.Chat.tableLineHeight + CGFloat(total - 1)
+        let height = 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
 
         let grid = ChatFlipView(frame: NSRect(x: 0, y: 0, width: tableWidth, height: height))
         grid.wantsLayer = true
@@ -991,28 +1441,28 @@ public final class ChatListView: NSView {
             }
         }
         // Row separators.
-        var y: CGFloat = 1 + Theme.Chat.tableLineHeight
+        var y: CGFloat = 1 + scaled(Theme.Chat.tableLineHeight)
         for _ in 0..<(total - 1) {
             let line = ChatFlipView(frame: NSRect(x: 0, y: y, width: tableWidth, height: 1))
             line.wantsLayer = true
             line.layer?.backgroundColor = Theme.Color.line.cgColor
             grid.addSubview(line)
-            y += 1 + Theme.Chat.tableLineHeight
+            y += 1 + scaled(Theme.Chat.tableLineHeight)
         }
         // Cells.
         func addCell(_ cell: [InlineRun], column: Int, top: CGFloat, bold: Bool) {
             let x = 1 + widths.prefix(column).reduce(0, +) + CGFloat(column)
             let text = cellText(cell)
-            let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.tableTextSize, bold ? .semibold : .regular), color: bold ? Theme.Color.text : Theme.Color.body, truncating: false)
-            label.frame = NSRect(x: x + Theme.Chat.tableCellPadding, y: top + (Theme.Chat.tableLineHeight - label.fittingSize.height) / 2, width: label.fittingSize.width, height: label.fittingSize.height)
+            let label = oneLineLabel(text, font: Theme.Font.ui(scaled(Theme.Chat.tableTextSize), bold ? .semibold : .regular), color: bold ? Theme.Color.text : Theme.Color.body, truncating: false)
+            label.frame = NSRect(x: x + Theme.Chat.tableCellPadding, y: top + (scaled(Theme.Chat.tableLineHeight) - label.fittingSize.height) / 2, width: label.fittingSize.width, height: label.fittingSize.height)
             grid.addSubview(label)
         }
         var top: CGFloat = 1
         for c in 0..<columns { addCell(c < header.count ? header[c] : [], column: c, top: top, bold: true) }
-        top += Theme.Chat.tableLineHeight + 1
+        top += scaled(Theme.Chat.tableLineHeight) + 1
         for row in rows {
             for c in 0..<columns { addCell(c < row.count ? row[c] : [], column: c, top: top, bold: false) }
-            top += Theme.Chat.tableLineHeight + 1
+            top += scaled(Theme.Chat.tableLineHeight) + 1
         }
 
         if tableWidth > width + 0.5 {
@@ -1030,31 +1480,127 @@ public final class ChatListView: NSView {
     }
 
     private func cellWidth(_ cell: [InlineRun], bold: Bool) -> CGFloat {
-        let font = Theme.Font.ui(Theme.Chat.tableTextSize, bold ? .semibold : .regular)
+        let font = Theme.Font.ui(scaled(Theme.Chat.tableTextSize), bold ? .semibold : .regular)
         return measuredLabelWidth(cellText(cell), font: font) + 2 * Theme.Chat.tableCellPadding
     }
 
     // MARK: - The end of a turn, a notice, "Working"
 
-    private func makeTurnEnd(_ turnEnd: TurnEndRow, width: CGFloat) -> NSView {
-        let height = Theme.Chat.turnEndLineHeight
-        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        var x: CGFloat = 0
-        var parts: [(String, NSColor)] = []
-        if !turnEnd.model.isEmpty { parts.append((turnEnd.model, Theme.Color.faint)) }
-        if !turnEnd.time.isEmpty { parts.append((turnEnd.time, Theme.Color.faint)) }
-        if !turnEnd.duration.isEmpty { parts.append((turnEnd.duration, Theme.Color.faint)) }
-        if let status = turnEnd.status, !status.isEmpty {
-            parts.append((status, turnEnd.isError ? Theme.Color.del : Theme.Color.mute))
+    /// Card A912. The meta line of the web (590): one sentence in `mute`,
+    /// "Opus 5.5 at 2:15 PM, worked for 48s", then the status after a
+    /// period, in `del` when it is an error.
+    static func turnEndSentence(_ turnEnd: TurnEndRow) -> (text: String, status: String?) {
+        var text = [turnEnd.model, turnEnd.time].filter { !$0.isEmpty }.joined(separator: " at ")
+        if !turnEnd.duration.isEmpty {
+            text += text.isEmpty ? "Worked for \(turnEnd.duration)" : ", worked for \(turnEnd.duration)"
         }
-        for (index, part) in parts.enumerated() {
-            if index > 0 { x += Theme.Chat.turnEndGap }
-            let label = timeLabel(part.0, size: Theme.Chat.turnEndSize, color: part.1)
-            label.frame.origin = NSPoint(x: x, y: (height - label.frame.height) / 2)
-            container.addSubview(label)
-            x += label.frame.width
+        guard let status = turnEnd.status, !status.isEmpty else { return (text, nil) }
+        return (text, text.isEmpty ? status : ". " + status)
+    }
+
+    private func makeTurnEnd(_ turnEnd: TurnEndRow, width: CGFloat) -> NSView {
+        let height = scaled(Theme.Chat.turnEndLineHeight)
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let sentence = Self.turnEndSentence(turnEnd)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: scaled(Theme.Chat.turnEndSize), weight: .regular)
+        // Card A925. An attributed text is cut as its paragraph style says,
+        // not as the label does: without this its end is clipped in the
+        // middle of a glyph, with no "…".
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingTail
+        let text = NSMutableAttributedString(string: sentence.text, attributes: [.font: font, .foregroundColor: Theme.Color.mute, .paragraphStyle: cut])
+        if let status = sentence.status {
+            text.append(NSAttributedString(string: status, attributes: [.font: font, .foregroundColor: turnEnd.isError ? Theme.Color.del : Theme.Color.mute, .paragraphStyle: cut]))
+        }
+        let label = oneLineLabel("", font: font, color: Theme.Color.mute, truncating: true)
+        label.attributedStringValue = text
+        let size = label.fittingSize
+        label.frame = NSRect(x: 0, y: (height - size.height) / 2, width: min(width, size.width), height: size.height)
+        label.toolTip = text.string
+        container.addSubview(label)
+        return container
+    }
+
+    /// Card A41. The height of a notice with an action: see `.notice` in
+    /// the doc comment of the view.
+    private func noticeWithButtonsHeight(_ notice: NoticeRow) -> CGFloat {
+        let text = measuredTextHeight(noticeAttributed(notice), width: contentWidth)
+        return text + noticeButtonsHeight(shownNoticeButtons(notice))
+    }
+
+    /// Card A41. The view of a notice with an action, of that height.
+    private func makeNoticeWithButtons(_ notice: NoticeRow) -> NSView {
+        let attr = noticeAttributed(notice)
+        let textHeight = measuredTextHeight(attr, width: contentWidth)
+        let buttons = shownNoticeButtons(notice)
+        let height = textHeight + noticeButtonsHeight(buttons)
+        let container = NoticeBlockView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
+        let view = makeTextView(attr, width: contentWidth, height: textHeight, wrap: true)
+        view.identifier = NSUserInterfaceItemIdentifier(ChatListID.noticeText(notice.id))
+        container.addSubview(view)
+
+        let rowID = notice.id
+        for (index, place) in noticeButtonPlaces(buttons).enumerated() {
+            let first = index == 0
+            let label = oneLineLabel(buttons[index].title, font: noticeButtonFont, color: first ? Theme.Color.bg : Theme.Color.text)
+            let frame = NSRect(x: place.x, y: textHeight + Theme.Chat.noticeButtonsTop + place.y, width: place.width, height: Theme.Chat.noticeButtonHeight)
+            let button = NoticeButtonControl(id: ChatListID.noticeButton(rowID, index), frame: frame, label: label, fill: first ? Theme.Color.text : Theme.Color.raised)
+            let action = buttons[index].action
+            button.onClick = { [weak self] in self?.onAction?(.notice(rowID: rowID, action)) }
+            if let off = currentOffReason, action.sendsForTheWorkspace {
+                button.isEnabled = false
+                button.alphaValue = Theme.Chat.approvalOffOpacity
+                button.toolTip = off
+            }
+            container.addSubview(button)
         }
         return container
+    }
+
+    private var noticeButtonFont: NSFont { Theme.Font.ui(Theme.Chat.noticeButtonSize, .medium) }
+
+    private func noticeAttributed(_ notice: NoticeRow) -> NSAttributedString {
+        let color: NSColor
+        switch notice.level {
+        case .warning: color = Theme.Color.amber
+        case .error: color = Theme.Color.del
+        default: color = Theme.Color.mute
+        }
+        return NSAttributedString(string: notice.text, attributes: [
+            .font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: color, .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight),
+        ])
+    }
+
+    /// The buttons of a notice, none when its owner keeps it.
+    private func shownNoticeButtons(_ notice: NoticeRow) -> [NoticeButton] {
+        guard !currentKept.contains(notice.id) else { return [] }
+        return NoticeActions.buttons(action: notice.action, subject: notice.subject, text: notice.text, context: currentNoticeContext)
+    }
+
+    /// Where each button goes, from the left of the buttons block and its
+    /// top: a button that would pass the right edge starts a new row.
+    private func noticeButtonPlaces(_ buttons: [NoticeButton]) -> [(x: CGFloat, y: CGFloat, width: CGFloat)] {
+        var places: [(x: CGFloat, y: CGFloat, width: CGFloat)] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        for button in buttons {
+            // Card A925. In a narrow column the padding gives way, down to
+            // none; the title is never cut.
+            let title = ceil(measuredLabelWidth(button.title, font: noticeButtonFont))
+            let width = max(title, min(title + 2 * Theme.Chat.noticeButtonPaddingX, contentWidth))
+            if x > 0, x + width > contentWidth {
+                x = 0
+                y += Theme.Chat.noticeButtonHeight + Theme.Chat.noticeButtonGap
+            }
+            places.append((x, y, width))
+            x += width + Theme.Chat.noticeButtonGap
+        }
+        return places
+    }
+
+    private func noticeButtonsHeight(_ buttons: [NoticeButton]) -> CGFloat {
+        guard let last = noticeButtonPlaces(buttons).last else { return 0 }
+        return Theme.Chat.noticeButtonsTop + last.y + Theme.Chat.noticeButtonHeight
     }
 
     private func makeNotice(_ text: String, level: PWNoticeLevel) -> NSView {
@@ -1076,21 +1622,41 @@ public final class ChatListView: NSView {
     private func makeWorking(_ working: WorkingRow) -> NSView {
         let height = Theme.Chat.workingLineHeight
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
-        let dot = ChatFlipView(frame: NSRect(x: 0, y: (height - Theme.Chat.workingDot) / 2, width: Theme.Chat.workingDot, height: Theme.Chat.workingDot))
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = Theme.Chat.workingDot / 2
-        dot.layer?.backgroundColor = Theme.Color.amber.cgColor
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 1
-        pulse.toValue = 0.35
-        pulse.duration = 0.8
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        dot.layer?.add(pulse, forKey: "pulse")
-        container.addSubview(dot)
-
-        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.mute)
-        label.frame.origin = NSPoint(x: Theme.Chat.workingDot + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
+        // Card A912. The web's sign (284, 623): a small arc that turns
+        // slowly, still when the person asked for less motion, then the
+        // text in `soft`.
+        let size = Theme.Chat.workingDot
+        let arc = ChatFlipView(frame: NSRect(x: 0, y: ((height - size) / 2).rounded(), width: size, height: size))
+        arc.wantsLayer = true
+        let ring = CAShapeLayer()
+        let line: CGFloat = 1.5
+        ring.frame = arc.bounds
+        ring.path = CGPath(ellipseIn: arc.bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
+        ring.fillColor = nil
+        ring.lineWidth = line
+        ring.strokeColor = Theme.Color.soft.withAlphaComponent(0.28).cgColor
+        let head = CAShapeLayer()
+        head.frame = arc.bounds
+        head.path = ring.path
+        head.fillColor = nil
+        head.lineWidth = line
+        head.strokeColor = Theme.Color.soft.cgColor
+        head.strokeStart = 0
+        head.strokeEnd = 0.25
+        head.lineCap = .round
+        if Motion.moves {
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.fromValue = 0
+            turn.toValue = -2 * CGFloat.pi
+            turn.duration = 1.6
+            turn.repeatCount = .infinity
+            head.add(turn, forKey: "turn")
+        }
+        arc.layer?.addSublayer(ring)
+        arc.layer?.addSublayer(head)
+        container.addSubview(arc)
+        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft)
+        label.frame.origin = NSPoint(x: size + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
         container.addSubview(label)
         return container
     }
@@ -1104,9 +1670,9 @@ public final class ChatListView: NSView {
         case .heading(let level, let runs):
             let size: CGFloat
             switch level {
-            case 1: size = Theme.Chat.heading1Size
-            case 2: size = Theme.Chat.heading2Size
-            default: size = Theme.Chat.heading3Size
+            case 1: size = scaled(Theme.Chat.heading1Size)
+            case 2: size = scaled(Theme.Chat.heading2Size)
+            default: size = scaled(Theme.Chat.heading3Size)
             }
             let style = paragraphStyle(lineHeight: size * Theme.Chat.headingLineHeightFactor)
             return makeAttributed(runs, spec: spec, color: Theme.Color.text, font: Theme.Font.ui(size, Theme.Chat.headingWeight), baseSize: size, paragraph: style)
@@ -1148,8 +1714,20 @@ public final class ChatListView: NSView {
                 attrs[.link] = url
                 attrs[.toolTip] = link
                 attrs[.foregroundColor] = Theme.Color.text
+                if Theme.Chat.linkWeight != .regular, !run.style.contains(.code) { attrs[.font] = Theme.Font.ui(size, Theme.Chat.linkWeight) }
             }
+            let start = result.length
             result.append(NSAttributedString(string: run.text, attributes: attrs))
+            // Card A912. The web's code has its padding inside it: the words
+            // around it step aside by that much, so its background never
+            // touches them. A kern after a character widens the space after it.
+            let side = Theme.Chat.codeSideSpace
+            if side > 0, run.style.contains(.code), !run.text.isEmpty {
+                // On whole characters: an emoji is two units of UTF-16.
+                let text = result.string as NSString
+                if start > 0 { result.addAttribute(.kern, value: side, range: text.rangeOfComposedCharacterSequence(at: start - 1)) }
+                result.addAttribute(.kern, value: side, range: text.rangeOfComposedCharacterSequence(at: result.length - 1))
+            }
         }
         return result
     }
@@ -1161,9 +1739,9 @@ public final class ChatListView: NSView {
 
     private func codeAttributed(_ code: String) -> NSAttributedString {
         NSAttributedString(string: code, attributes: [
-            .font: Theme.Font.mono(Theme.Chat.codeBlockSize),
+            .font: Theme.Font.mono(scaled(Theme.Chat.codeBlockSize)),
             .foregroundColor: Theme.Color.body,
-            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.codeBlockLineHeight),
+            .paragraphStyle: paragraphStyle(lineHeight: scaled(Theme.Chat.codeBlockLineHeight)),
         ])
     }
 
@@ -1216,15 +1794,6 @@ public final class ChatListView: NSView {
         return view
     }
 
-    /// One line of the "You" line, drawn with the same text view machinery as
-    /// the text of the message.
-    private func makeNameLine(_ text: String, font: NSFont, color: NSColor) -> NSTextView {
-        let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
-        let width = max(1, measuredTextWidth(attr) + 1)
-        let height = measuredTextHeight(attr, width: width)
-        return makeTextView(attr, width: width, height: height, wrap: false)
-    }
-
     private func makeHorizontalScroll(frame: NSRect, document: NSView) -> NSScrollView {
         let scroll = NSScrollView(frame: frame)
         scroll.drawsBackground = false
@@ -1254,6 +1823,21 @@ public final class ChatListView: NSView {
         return layout.usedRect(for: container).height
     }
 
+    /// The width of the longest line of `attr` laid out at `width`.
+    private func measuredUsedWidth(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
+        guard attr.length > 0 else { return 0 }
+        let storage = NSTextStorage(attributedString: attr)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: max(width, 1), height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return layout.usedRect(for: container).width
+    }
+
     private func measuredTextWidth(_ attr: NSAttributedString) -> CGFloat {
         guard attr.length > 0 else { return 0 }
         let storage = NSTextStorage(attributedString: attr)
@@ -1270,14 +1854,6 @@ public final class ChatListView: NSView {
 
     private func measuredLabelWidth(_ text: String, font: NSFont) -> CGFloat {
         (text as NSString).size(withAttributes: [.font: font]).width
-    }
-
-    /// The x of the first ink of the first line of `attr`, from the left of
-    /// the line. It is what the drawn text starts at, not the line origin.
-    private func inkLeading(_ attr: NSAttributedString) -> CGFloat {
-        guard attr.length > 0 else { return 0 }
-        let line = CTLineCreateWithAttributedString(attr)
-        return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).minX
     }
 
     /// The width a one-line label needs for its whole text. Its
@@ -1375,11 +1951,106 @@ extension ChatListView: NSTextViewDelegate {
     }
 }
 
+// MARK: - The Chat page (card A939)
+
+/// What the Chat page changes in the rows, as `ChatSettings` said at its last change.
+private struct RowLook: Equatable {
+    var showsThinking: Bool
+    var opensTools: Bool
+    var showsTimes: Bool
+    /// Card A951. The chat text size of the Appearance page.
+    var chatSize: CGFloat
+
+    @MainActor
+    init(_ settings: ChatSettings, _ appearance: AppearanceSettings) {
+        showsThinking = settings.showsThinking
+        opensTools = settings.opensTools
+        showsTimes = settings.showsTimes
+        chatSize = appearance.chatSize
+    }
+
+    /// The chat's sizes against the theme's: 1 at the default size.
+    var scale: CGFloat { chatSize / Theme.Chat.textSize }
+}
+
+extension ChatRow {
+    /// The same row with another gap above it.
+    fileprivate func withGap(_ gap: ChatGap) -> ChatRow {
+        switch self {
+        case .user(var row): row.gapAbove = gap; return .user(row)
+        case .text(var row): row.gapAbove = gap; return .text(row)
+        case .reasoning(var row): row.gapAbove = gap; return .reasoning(row)
+        case .tools(var row): row.gapAbove = gap; return .tools(row)
+        case .approval(var row): row.gapAbove = gap; return .approval(row)
+        case .turnEnd(var row): row.gapAbove = gap; return .turnEnd(row)
+        case .notice(var row): row.gapAbove = gap; return .notice(row)
+        case .restored(var row): row.gapAbove = gap; return .restored(row)
+        case .working(var row): row.gapAbove = gap; return .working(row)
+        }
+    }
+}
+
 // MARK: - The private views
 
 /// A view whose y grows downwards.
 private final class ChatFlipView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// The content of a notice with buttons. Its buttons are controls that a
+/// person can press at once, so its cell is laid out as soon as it is in a
+/// window, not at the next pass of the table.
+private final class NoticeBlockView: NSView {
+    override var isFlipped: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let cell = superview else { return }
+        cell.layoutSubtreeIfNeeded()
+    }
+}
+
+/// A button under a notice: a control with a label, a rounded fill and no
+/// border. A click calls `onClick` and changes nothing.
+private final class NoticeButtonControl: NSControl {
+    var onClick: (@MainActor () -> Void)?
+
+    init(id: String, frame: NSRect, label: NSTextField, fill: NSColor) {
+        super.init(frame: frame)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        wantsLayer = true
+        layer?.cornerRadius = Theme.Chat.noticeButtonRadius
+        layer?.backgroundColor = fill.cgColor
+        label.frame.origin = NSPoint(x: ((frame.width - label.frame.width) / 2).rounded(), y: ((frame.height - label.frame.height) / 2).rounded())
+        addSubview(label)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(label.stringValue)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("NoticeButtonControl is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// The label never takes the click: the control does.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    /// The control keeps the mouse-down. The one of `NSControl` (there is
+    /// no cell) passes it on to the table, whose tracking loop then takes
+    /// the mouse-up, and `mouseUp` never comes.
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onClick?()
+    }
+
+    override func performClick(_ sender: Any?) {
+        guard isEnabled else { return }
+        onClick?()
+    }
 }
 
 /// One cell of the table: the content of a row, at the bottom of the row.
@@ -1474,7 +2145,13 @@ final class ChatTextView: NSTextView {
                 // `location(forGlyphAt:)` is relative to its line fragment: a
                 // run that wrapped was drawn on the first line (the lead, after A23).
                 let baseline = fragment.minY + layout.location(forGlyphAt: part.location).y
-                let span = layout.boundingRect(forGlyphRange: part, in: container)
+                var span = layout.boundingRect(forGlyphRange: part, in: container)
+                // The room after the code (card A912) is a kern on its last
+                // character, and the bounding rect holds it: it is the padding.
+                let lastCharacter = layout.characterIndexForGlyph(at: NSMaxRange(part) - 1)
+                if lastCharacter == NSMaxRange(range) - 1, let kern = storage.attribute(.kern, at: lastCharacter, effectiveRange: nil) as? CGFloat {
+                    span.size.width -= kern
+                }
                 let top = baseline - font.ascender
                 var box = NSRect(x: span.minX, y: top, width: span.width, height: font.ascender - font.descender)
                 box = box.insetBy(dx: -Theme.Chat.codePaddingX, dy: -Theme.Chat.codePaddingY)
@@ -1482,5 +2159,18 @@ final class ChatTextView: NSTextView {
             }
         }
         return boxes
+    }
+}
+
+/// Card A924. The table of a chat list: it tells a press of the mouse
+/// before it handles it (a row, or the room under the rows, takes the
+/// press and does not pass it on).
+@MainActor
+final class ChatTableView: NSTableView {
+    var onMouseDown: (@MainActor () -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
     }
 }

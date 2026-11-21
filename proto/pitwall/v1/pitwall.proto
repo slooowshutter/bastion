@@ -27,6 +27,14 @@ message ClientMessage {
     Subscribe subscribe = 3;
     Unsubscribe unsubscribe = 4;
     Command command = 5;
+    // Part 7 (CONTRACTS-7.md sections 3 and 4). Protocol 2 only.
+    // The first frame of a device that is not paired, in place of `hello`.
+    PairRequest pair_request = 10;
+    // The answer of a keyed device to `key_challenge`.
+    KeyProof key_proof = 11;
+    // The device ends its own request while it waits for the answer of the
+    // owner (CONTRACTS-7.md 4.4).
+    PairCancel pair_cancel = 12;
   }
 }
 
@@ -46,6 +54,16 @@ message HostMessage {
     GitEvent git_event = 11;
     // Part 3: one event of a `session:<chat_id>` stream.
     SessionEvent session_event = 12;
+    // Part 4: one request of the `device` stream (CONTRACTS-4.md section 14).
+    DeviceEvent device_event = 13;
+    // Part 7 (CONTRACTS-7.md sections 3 and 4). Protocol 2 only.
+    // The answer to a keyed `hello`: the host proves itself first.
+    KeyChallenge key_challenge = 20;
+    // The answer to a `pair_request` whose proof holds: the host proves that
+    // it knows the same code.
+    PairPending pair_pending = 21;
+    // The end of a pairing. The host closes the connection after it.
+    PairResult pair_result = 22;
   }
 }
 
@@ -66,6 +84,14 @@ message Hello {
   // The host handles each entry as a `subscribe` that arrived right after
   // `welcome`. The answers are the normal resume answers.
   repeated Subscribe resume = 6;
+  // Part 7. The lowest protocol version that the client speaks; `protocol`
+  // is then the highest. 0 (a client of protocol 1): the same as `protocol`
+  // (CONTRACTS-7.md section 2).
+  uint32 protocol_min = 7;
+  // Part 7. Set (AUTH_NONCE_BYTES random bytes): a keyed device. `device_id`,
+  // `token` and `resume` are then empty, and the host answers
+  // `key_challenge` (CONTRACTS-7.md section 3).
+  bytes client_nonce = 8;
 }
 
 message Welcome {
@@ -83,6 +109,7 @@ message Welcome {
   string host_name = 7;
   // Clock of the host, milliseconds since 1970 UTC.
   uint64 host_time_ms = 8;
+  // The protocol version of this connection.
   uint32 protocol = 9;
 }
 
@@ -103,8 +130,15 @@ enum RejectCode {
   REJECT_CODE_UNKNOWN_DEVICE = 1;
   // The device was removed with `pitwall token revoke`.
   REJECT_CODE_REVOKED = 2;
-  // `protocol` or `build` differs from the host.
+  // `protocol` or `build` differs from the host. Part 7: the two version
+  // ranges have no version in common (CONTRACTS-7.md section 2).
   REJECT_CODE_UPDATE_REQUIRED = 3;
+  // Part 7, only as an answer to `pair_request`: no pairing offer lives, the
+  // proof does not hold, the offer belongs to another device, a field breaks
+  // the rules, the device ID is paired already, or the request came on the
+  // local socket. One code for all, so that a device that does not know the
+  // code learns nothing (CONTRACTS-7.md 4.3).
+  REJECT_CODE_PAIR_REFUSED = 10;
 }
 
 // The host closes the connection after this message.
@@ -113,6 +147,14 @@ message Reject {
   string message = 2;
   // Set with REJECT_CODE_UPDATE_REQUIRED.
   string host_build = 3;
+  // Part 7. The version range of the host, set only for a client that said
+  // protocol 2 or more (CONTRACTS-7.md section 2).
+  uint32 protocol_min = 4;
+  uint32 protocol_max = 5;
+  // Part 7. Set only for a reject that answers `key_proof`: P256_SIGNATURE_BYTES
+  // over the reject bytes of CONTRACTS-7.md 3.3, with the host key. A keyed
+  // device takes no unsigned reject after `key_challenge` (CONTRACTS-7.md 3.2).
+  bytes signature = 6;
 }
 
 // The client sends a ping every `ping_interval_ms`.
@@ -197,6 +239,8 @@ message ResumeReset {
     GitReset git = 6;
     // For a `session:<chat_id>` stream.
     SessionReset session = 7;
+    // Part 4: for the `device` stream (CONTRACTS-4.md section 14).
+    DeviceReset device = 8;
   }
 }
 
@@ -237,6 +281,16 @@ message HostSnapshot {
   repeated Chat chats = 6;
   // Part 6.
   repeated WorkspacePorts ports = 7;
+  // Part 5: the registry of agents (CONTRACTS-5.md section 3). Number 7 is part 6.
+  repeated Agent agents = 8;
+  // Part 4 (CONTRACTS-4.md section 2). Number 8 is part 5 (`agents`).
+  repeated McpServer mcp_servers = 9;
+  // Each with an empty `prompt`: `read_subagent` gives it (CONTRACTS-4.md 12.2).
+  repeated SubAgent subagents = 10;
+  repeated DeviceTool devices = 11;
+  // Part 7: the pairing offer that lives, if any (CONTRACTS-7.md 4.5). Never
+  // sent on a connection of protocol 1.
+  PairOfferInfo pair_offer = 20;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -256,6 +310,25 @@ message HostEvent {
     Removed chat_removed = 12;
     // Part 6: sent when the list of a workspace changed.
     WorkspacePorts workspace_ports = 13;
+    // Part 5. Number 13 is part 6.
+    Agent agent_upserted = 14;
+    Removed agent_removed = 15;
+    // Part 4 (CONTRACTS-4.md section 2). Numbers 14 and 15 are part 5.
+    McpServer mcp_server_upserted = 16;
+    Removed mcp_server_removed = 17;
+    // With an empty `prompt`, as in the snapshot.
+    SubAgent subagent_upserted = 18;
+    Removed subagent_removed = 19;
+    DeviceTool device_upserted = 20;
+    Removed device_removed = 21;
+    // The tool profile of an organization or a workspace changed. The app
+    // asks `list_chat_tools` again for the chats it shows.
+    ToolsChanged tools_changed = 22;
+    // Part 7 (CONTRACTS-7.md 4.5). Never sent on a connection of protocol 1.
+    // A new offer, or a device that now asks on it.
+    PairOfferInfo pair_offer_upserted = 30;
+    // The offer ended, with the reason.
+    PairOfferEnded pair_offer_ended = 31;
   }
 }
 
@@ -362,6 +435,55 @@ message Command {
     UsageQuery usage_query = 44;
     LimitHistory limit_history = 45;
     PushBranch push_branch = 46;
+    // Part 5 (CONTRACTS-5.md section 2). Numbers 34 to 46 are part 6.
+    UpsertAgent upsert_agent = 47;
+    RemoveAgent remove_agent = 48;
+    CheckAgent check_agent = 49;
+    OpenAgentLogin open_agent_login = 50;
+    ListModels list_models = 51;
+    AllowProjectConfig allow_project_config = 52;
+    RemoveNestedRepo remove_nested_repo = 53;
+    ReadProjectConfig read_project_config = 54;
+    // Part 4 (CONTRACTS-4.md section 2). Numbers 47 to 54 are part 5.
+    UpsertMcpServer upsert_mcp_server = 55;
+    RemoveMcpServer remove_mcp_server = 56;
+    SetMcpSecret set_mcp_secret = 57;
+    BeginMcpLogin begin_mcp_login = 58;
+    FinishMcpLogin finish_mcp_login = 59;
+    ReconnectMcpServer reconnect_mcp_server = 60;
+    ListChatTools list_chat_tools = 61;
+    SetToolState set_tool_state = 62;
+    UpsertSubAgent upsert_subagent = 63;
+    RemoveSubAgent remove_subagent = 64;
+    ReadSubAgent read_subagent = 65;
+    RegisterDevice register_device = 66;
+    UnregisterDevice unregister_device = 67;
+    AnswerDeviceRun answer_device_run = 68;
+    RunDeviceCommand run_device_command = 69;
+    // Part 7 (CONTRACTS-7.md section 8). Protocol 2 only. Each answers `done`.
+    AnswerPair answer_pair = 80;
+    RegisterPush register_push = 81;
+    RemovePush remove_push = 82;
+    SetPresence set_presence = 83;
+    // Local socket only (CONTRACTS-7.md 7.5).
+    SetPushKey set_push_key = 84;
+    // From an approver (CONTRACTS-7.md 4.2). `begin_pairing` answers
+    // `pairing_offer`; `end_pairing` answers `done`.
+    BeginPairing begin_pairing = 85;
+    EndPairing end_pairing = 86;
+    // Part 8 (CONTRACTS-8.md section 3). Protocol 2 only. A token device
+    // that is not `cli`, except `preview_move` (any device).
+    PreviewMove preview_move = 90;
+    MoveOutPrepare move_out_prepare = 91;
+    MoveRead move_read = 92;
+    MoveOutFinish move_out_finish = 93;
+    MoveCancel move_cancel = 94;
+    MoveInBegin move_in_begin = 95;
+    MoveWrite move_write = 96;
+    MoveInFinish move_in_finish = 97;
+    // Search (CONTRACTS-9.md section 1). Protocol 2 only. Answers
+    // `search_results`.
+    SearchFiles search_files = 98;
   }
 }
 
@@ -411,6 +533,47 @@ message CommandResult {
     ArchivePreview archive_preview = 24;
     UsageReport usage_report = 25;
     LimitSamples limit_samples = 26;
+    // Part 5. Numbers 19 to 26 are part 6. open_agent_login answers `terminal`.
+    // For upsert_agent.
+    Agent agent = 27;
+    // For check_agent.
+    AgentStatus agent_status = 28;
+    // For list_models.
+    ModelList models = 29;
+    // For restore_checkpoint: nothing was restored, the owner must choose (CONTRACTS-5.md section 16).
+    CheckNeeded check_needed = 30;
+    // For read_project_config.
+    ProjectConfig project_config = 31;
+    // Part 4. Numbers 27 to 31 are part 5.
+    // For upsert_mcp_server, finish_mcp_login and reconnect_mcp_server.
+    McpServer mcp_server = 32;
+    // For begin_mcp_login.
+    McpLogin mcp_login = 33;
+    // For list_chat_tools.
+    ChatTools chat_tools = 34;
+    // For upsert_subagent and read_subagent (with its `prompt`).
+    SubAgent subagent = 35;
+    // For register_device.
+    DeviceTool device = 36;
+    // For run_device_command (on a Local engine only).
+    DeviceRunResult device_run_result = 37;
+    // Part 7. For begin_pairing (CONTRACTS-7.md 4.2). Protocol 2 only.
+    PairingOffer pairing_offer = 50;
+    // Part 8 (CONTRACTS-8.md section 3). Protocol 2 only. move_out_finish
+    // and move_in_finish answer `workspace`, move_cancel `done`.
+    // For preview_move.
+    MovePreview move_preview = 60;
+    // For move_out_prepare.
+    MoveManifest move_manifest = 61;
+    // For move_read.
+    MoveChunk move_chunk = 62;
+    // For move_in_begin.
+    MoveInStatus move_in_status = 63;
+    // For move_write.
+    MoveWritten move_written = 64;
+    // Search (CONTRACTS-9.md section 1). Protocol 2 only.
+    // For search_files.
+    SearchResults search_results = 65;
   }
 }
 
@@ -746,6 +909,10 @@ enum WorkspaceState {
   WORKSPACE_STATE_MOVED = 6;
   // `step` says where it stopped, and `error` why.
   WORKSPACE_STATE_FAILED = 7;
+  // Part 8: a move runs: on the source from `move_out_prepare` to
+  // `move_out_finish`, on the target in `move_in_finish` (CONTRACTS-8.md 7).
+  // Sent as ARCHIVING on a connection of protocol 1.
+  WORKSPACE_STATE_MOVING = 8;
 }
 
 // The steps of `create_workspace`, in their order (CONTRACTS-2.md section 6).
@@ -761,6 +928,10 @@ enum WorkspaceStep {
   // Part 6: the step of ARCHIVING and RESTORING (CONTRACTS-6.md 7.1).
   WORKSPACE_STEP_ARCHIVE = 8;
   WORKSPACE_STEP_RESTORE = 9;
+  // Part 8: the step of MOVING on the source and on the target
+  // (CONTRACTS-8.md 7.3, 7.8). Sent as ARCHIVE on a connection of protocol 1.
+  WORKSPACE_STEP_MOVE_OUT = 10;
+  WORKSPACE_STEP_MOVE_IN = 11;
 }
 
 message Workspace {
@@ -786,6 +957,16 @@ message Workspace {
   uint64 created_ms = 11;
   // Part 6: when the workspace was archived. 0: it is not.
   uint64 archived_ms = 12;
+  // Part 8 (CONTRACTS-8.md 7, 9). None is sent on a connection of protocol 1.
+  // MOVED: the `Welcome.host_id` of the host that holds it now.
+  string moved_to_host_id = 13;
+  // MOVED: when it moved. 0: it did not.
+  uint64 moved_ms = 14;
+  // The `Welcome.host_id` of the host that it came from by its last move.
+  // Empty: it never moved here. "Send back" moves it there.
+  string came_from_host_id = 15;
+  // MOVING: the move that runs. Empty otherwise.
+  string move_id = 16;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -901,6 +1082,13 @@ message Chat {
   uint32 queued = 14;
   // Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
   uint64 resets_at_ms = 15;
+  // Part 5: what the app may show for this chat: "images", "model_list",
+  // "effort", "deny_message", "account", "limits" (CONTRACTS-5.md 3.6).
+  // Number 15 is part 6. `agent` holds the ID of an agent entry since part 5.
+  repeated string capabilities = 16;
+  // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
+  // section 13). Empty: a chat of the owner. Number 16 is part 5.
+  string parent_chat_id = 17;
 }
 
 // The place of a record in the journal of its chat.
@@ -1060,6 +1248,8 @@ enum DeltaChannel {
   DELTA_CHANNEL_REASONING = 2;
   // The input of a tool call, as pieces of JSON text.
   DELTA_CHANNEL_ARGS = 3;
+  // Part 5: the output of a tool call while it runs (Codex).
+  DELTA_CHANNEL_OUTPUT = 4;
 }
 
 message SessionStarted {
@@ -1117,6 +1307,11 @@ enum ApprovalOption {
   APPROVAL_OPTION_ALLOW_ONCE = 1;
   APPROVAL_OPTION_ALLOW_SESSION = 2;
   APPROVAL_OPTION_DENY = 3;
+  // Part 5: deny, and end the turn (the decision `cancel` of Codex).
+  APPROVAL_OPTION_DENY_AND_STOP = 4;
+  // Part 4: allow, and never ask again for this hub tool in this
+  // organization (CONTRACTS-4.md section 9). Number 4 is part 5.
+  APPROVAL_OPTION_ALLOW_ALWAYS = 5;
 }
 
 message ApprovalRequested {
@@ -1127,6 +1322,13 @@ message ApprovalRequested {
   string input_json = 5;
   bool input_cut = 6;
   repeated ApprovalOption options = 7;
+  // Part 5: the answers that an ACP agent offers, in its order. When not
+  // empty, the app shows these and answers with `choice_id`.
+  repeated ApprovalChoice choices = 8;
+  // Part 4: set when the engine asks, for a tool of an outside MCP server:
+  // the name of that server. "pitwall" for `run_agent`. Empty when the
+  // agent asks (CONTRACTS-4.md section 9). Number 8 is part 5.
+  string server = 9;
 }
 
 enum ApprovalOutcome {
@@ -1138,6 +1340,10 @@ enum ApprovalOutcome {
   APPROVAL_OUTCOME_EXPIRED = 4;
   // The agent took the question back, or the turn ended.
   APPROVAL_OUTCOME_CANCELLED = 5;
+  // Part 5.
+  APPROVAL_OUTCOME_DENY_AND_STOP = 6;
+  // Part 4. Number 6 is part 5.
+  APPROVAL_OUTCOME_ALLOW_ALWAYS = 7;
 }
 
 enum ApprovalBy {
@@ -1145,6 +1351,9 @@ enum ApprovalBy {
   APPROVAL_BY_USER = 1;
   APPROVAL_BY_AGENT = 2;
   APPROVAL_BY_PROCESS_END = 3;
+  // Part 4: a question of the engine that nobody answered in
+  // HUB_APPROVAL_WAIT (CONTRACTS-4.md section 9).
+  APPROVAL_BY_TIME_LIMIT = 4;
 }
 
 message ApprovalResolved {
@@ -1198,6 +1407,12 @@ enum NoticeLevel {
 message Notice {
   NoticeLevel level = 1;
   string text = 2;
+  // Part 5: the button that the app shows under this notice: "install", "login",
+  // "new_session", "choose_model", "manage_agents", "retry", "project_config", "nested_repo", "fix_on_host", or empty (CONTRACTS-5.md 18.6).
+  string action = 3;
+  // Part 5: what the action is about: a path relative to the folder of the
+  // workspace ("project_config", "nested_repo"). Else empty.
+  string subject = 4;
 }
 
 enum TurnStatus {
@@ -1233,6 +1448,12 @@ enum CheckpointKind {
   CHECKPOINT_KIND_BEFORE_RESTORE = 3;
   // Part 6: the last state of a workspace before its archive.
   CHECKPOINT_KIND_BEFORE_ARCHIVE = 4;
+  // Part 8: the state that a move carries, made by the source
+  // (CONTRACTS-8.md 7.3), and the old copy of a target that held the
+  // workspace as MOVED (7.11). Sent as BEFORE_ARCHIVE on a connection of
+  // protocol 1.
+  CHECKPOINT_KIND_BEFORE_MOVE = 5;
+  CHECKPOINT_KIND_BEFORE_MOVE_IN = 6;
 }
 
 message CheckpointEvent {
@@ -1276,6 +1497,8 @@ message AgentEvent {
     SessionExited session_exited = 24;
     CheckpointEvent checkpoint = 25;
     RawEvent raw = 26;
+    // Part 4: this chat started a nested chat with `run_agent`.
+    NestedRun nested_run = 27;
   }
 }
 
@@ -1300,6 +1523,8 @@ message CreateChat {
   string account = 2;
   string model = 3;
   string effort = 4;
+  // Part 5: the ID of an agent entry. Empty: "claude".
+  string agent = 5;
 }
 
 // Only a field that is set changes.
@@ -1311,6 +1536,9 @@ message UpdateChat {
   // Part 6: the name of another account of the organization for the agent
   // of the chat, or "a" (CONTRACTS-6.md 9.1).
   optional string account = 5;
+  // Part 5: true forgets the session of the agent. The next process starts
+  // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
+  optional bool new_session = 6;
 }
 
 message SendPrompt {
@@ -1336,6 +1564,8 @@ message AnswerApproval {
   ApprovalOption decision = 3;
   // For DENY: what the agent is told.
   string message = 4;
+  // Part 5: the `id` of one of the `choices` of the request. Empty: `decision` counts.
+  string choice_id = 5;
 }
 
 message StopChat {
@@ -1386,6 +1616,9 @@ message RestoreCheckpoint {
   uint32 n = 2;
   // The chat that gets the line "restored". Empty: none.
   string chat_id = 3;
+  // Part 5: how the commit of the checkpoint is checked before the restore
+  // (CONTRACTS-5.md section 16 rule 5).
+  CheckpointCheck check = 4;
 }
 
 // ====================================================================== part 6
@@ -1630,6 +1863,10 @@ message DeleteWorkspace {
   string workspace_id = 1;
   // The name of the workspace, typed by the owner.
   string name = 2;
+  // Part 8: for the old copy of a MOVED workspace that changed after its
+  // move, the second typed confirmation of the owner (CONTRACTS-8.md 7.12).
+  // Never sent on a connection of protocol 1.
+  bool even_if_changed = 3;
 }
 
 enum UsageKey {
@@ -1742,4 +1979,1103 @@ message ListeningPort {
 message WorkspacePorts {
   string workspace_id = 1;
   repeated ListeningPort ports = 2;
+}
+
+// ====================================================================== part 5
+// More agents: Codex and ACP agents beside Claude Code. CONTRACTS-5.md.
+
+enum AgentKind {
+  AGENT_KIND_UNSPECIFIED = 0;
+  AGENT_KIND_CLAUDE = 1;
+  AGENT_KIND_CODEX = 2;
+  AGENT_KIND_ACP = 3;
+}
+
+message AgentEnv {
+  string name = 1;
+  // Never a key and never a path (CONTRACTS-5.md 3.1).
+  string value = 2;
+}
+
+// A provider of the agent's own setup, for example an OpenAI-compatible
+// service that the owner set up in OpenCode or in Codex (CONTRACTS-5.md
+// section 17). Pitwall stores no address and no key.
+message ModelProvider {
+  // The ID of the provider in the agent's own config.
+  string provider = 1;
+  // The model names of the provider. The first is the default of a new chat.
+  repeated string models = 2;
+}
+
+// One entry of the registry of agents (CONTRACTS-5.md section 3).
+message Agent {
+  // Lower-case letters, digits and "-". Made by the client. It is `Chat.agent`.
+  string agent_id = 1;
+  AgentKind kind = 2;
+  string name = 3;
+  // The program and its first arguments. The first entry is a program name
+  // with no "/": the host finds it (CONTRACTS-5.md 3.4). No entry is a path.
+  repeated string command = 4;
+  repeated AgentEnv env = 5;
+  // Empty, or "opencode" for kind ACP.
+  string flavor = 6;
+  // Unset: none.
+  ModelProvider model_provider = 7;
+  // Set by the host: one of the three entries that cannot be removed.
+  bool built_in = 8;
+}
+
+// Makes an entry, or replaces every field of one except `kind` and `built_in`.
+message UpsertAgent {
+  Agent agent = 1;
+}
+
+message RemoveAgent {
+  string agent_id = 1;
+}
+
+// Asks if the program of an agent is there, and if an account is logged in.
+message CheckAgent {
+  string agent_id = 1;
+  // Empty: "a".
+  string account = 2;
+}
+
+enum AgentLogin {
+  AGENT_LOGIN_UNSPECIFIED = 0;
+  // The host cannot tell (kinds CLAUDE and ACP, and a model provider, in part 5).
+  AGENT_LOGIN_UNKNOWN = 1;
+  AGENT_LOGIN_LOGGED_IN = 2;
+  AGENT_LOGIN_LOGGED_OUT = 3;
+}
+
+message AgentStatus {
+  string agent_id = 1;
+  string account = 2;
+  bool found = 3;
+  // Empty: the program printed none.
+  string version = 4;
+  // The version is the one that the contract suite ran on.
+  bool tested = 5;
+  AgentLogin login = 6;
+  // For an ACP agent that is not OpenCode: the `description` of the first
+  // entry of `authMethods` that the agent sent in its last handshake for
+  // this account (CONTRACTS-5.md 18.5). Empty: none known.
+  string login_hint = 7;
+}
+
+// Opens a terminal with the environment of that agent and account, and types
+// the login command of the agent when the host knows one. The result is `terminal`.
+message OpenAgentLogin {
+  string agent_id = 1;
+  // Empty: "a".
+  string account = 2;
+}
+
+message ListModels {
+  string chat_id = 1;
+}
+
+message ModelChoice {
+  // What `update_chat` takes as `model`.
+  string id = 1;
+  string name = 2;
+  bool is_default = 3;
+}
+
+message ModelList {
+  repeated ModelChoice models = 1;
+  // The efforts of the model that the chat has now. Empty: none to choose.
+  repeated string efforts = 2;
+  // More models than MODEL_LIST_MAX or MODEL_LIST_BYTES.
+  bool cut = 3;
+}
+
+// How `restore_checkpoint` checks the objects of the checkpoint first.
+enum CheckpointCheck {
+  // Checked, for at most CHECKPOINT_CHECK_WAIT. Over it: the answer is `check_needed`.
+  CHECKPOINT_CHECK_UNSPECIFIED = 0;
+  // Checked for as long as it takes.
+  CHECKPOINT_CHECK_FULL = 1;
+  // Not checked: the owner chose it.
+  CHECKPOINT_CHECK_NONE = 2;
+}
+
+// The check of a checkpoint did not end in time. Nothing was restored.
+message CheckNeeded {
+  uint32 n = 1;
+  // About how long the whole check takes. 0: not known.
+  uint64 estimated_ms = 2;
+}
+
+// Asks for the project's own config of one agent kind in a workspace, as the
+// owner must see it before he allows it (CONTRACTS-5.md 5.10).
+message ReadProjectConfig {
+  string workspace_id = 1;
+  // CLAUDE, CODEX or ACP (OpenCode).
+  AgentKind kind = 2;
+}
+
+message ProjectConfigFile {
+  // Relative to the folder of the workspace.
+  string path = 1;
+  uint64 bytes = 2;
+  // The start of the file, when it is text. Cut at PROJECT_CONFIG_SHOW_BYTES.
+  string text = 3;
+  bool cut = 4;
+  // The file alone would not stop a start.
+  bool plain = 5;
+}
+
+message ProjectConfig {
+  repeated ProjectConfigFile files = 1;
+  // The SHA-256 of the list of files and of their bytes, 64 hex characters.
+  // Empty: the files are too many or too large to allow (`files` is then cut).
+  string digest = 2;
+  // Files were left out so that the answer stays within FILE_READ_MAX_BYTES
+  // (CONTRACTS-5.md section 20, PROJECT_CONFIG_SHOW_BYTES).
+  bool cut = 3;
+}
+
+// The owner allows the project's own config of one agent kind in this
+// workspace, as `read_project_config` showed it. The result is `done`.
+message AllowProjectConfig {
+  string workspace_id = 1;
+  AgentKind kind = 2;
+  // The `digest` of the `ProjectConfig` that the owner saw.
+  string digest = 3;
+}
+
+// Moves a git repository that an agent made inside a workspace to the trash
+// of the engine (CONTRACTS-5.md 5.7). The result is `done`.
+message RemoveNestedRepo {
+  string workspace_id = 1;
+  // Relative to the folder of the workspace, as the notice named it.
+  string path = 2;
+}
+
+// One answer that an agent offers for one approval (CONTRACTS-5.md 9.3).
+message ApprovalChoice {
+  // The option ID of the agent.
+  string id = 1;
+  // For people, as the agent wrote it.
+  string label = 2;
+  // ALLOW_ONCE, ALLOW_SESSION or DENY: the style of the button.
+  ApprovalOption kind = 3;
+}
+
+// ====================================================================== part 4
+// Tools: outside MCP servers through the hub, the tool profile, sub-agents,
+// "run another agent" and the device tool. CONTRACTS-4.md.
+//
+// Rule 4 of this file has one more exception: `McpServer.command`, which is
+// what the owner typed, as `OpenTerminal.folder` is (CONTRACTS-4.md section 3). The
+// leak tests skip it, and `command` and `cwd` of `DeviceRunRequest` and
+// `RunDeviceCommand`: text and paths of the device, not of the host.
+
+// ---------------------------------------------------------- outside servers
+
+enum McpTransport {
+  MCP_TRANSPORT_UNSPECIFIED = 0;
+  // A program on the host that speaks MCP on its stdin and stdout.
+  MCP_TRANSPORT_STDIO = 1;
+  // A URL that speaks MCP Streamable HTTP.
+  MCP_TRANSPORT_HTTP = 2;
+}
+
+enum McpAuth {
+  MCP_AUTH_UNSPECIFIED = 0;
+  MCP_AUTH_NONE = 1;
+  // One header with a secret value, for example "Authorization".
+  MCP_AUTH_HEADER = 2;
+  // OAuth 2.1 with PKCE and dynamic client registration (CONTRACTS-4.md section 8).
+  MCP_AUTH_OAUTH = 3;
+}
+
+enum McpServerState {
+  MCP_SERVER_STATE_UNSPECIFIED = 0;
+  // `enabled` is false.
+  MCP_SERVER_STATE_OFF = 1;
+  MCP_SERVER_STATE_CONNECTING = 2;
+  // Connected, and its tool list is known.
+  MCP_SERVER_STATE_READY = 3;
+  // OAuth: no token, or the refresh failed. The owner presses "Log in".
+  MCP_SERVER_STATE_NEEDS_LOGIN = 4;
+  // `error` says why. The engine tries again (CONTRACTS-4.md 6.4).
+  MCP_SERVER_STATE_FAILED = 5;
+}
+
+// One outside MCP server of this host. It never holds a secret.
+message McpServer {
+  // UUID v4, made by the client in `upsert_mcp_server`. It never changes.
+  string server_id = 1;
+  // 1 to MCP_SERVER_NAME_MAX of a-z, 0-9 and "-", the first a letter.
+  // Unique on the host. The first part of the hub name of its tools.
+  string name = 2;
+  McpTransport transport = 3;
+  // STDIO: the program and its arguments, as the owner typed them.
+  repeated string command = 4;
+  // STDIO: the names of the environment variables of the program. Their
+  // values are secrets, set with `set_mcp_secret` and never sent back.
+  repeated string env_names = 5;
+  // HTTP: the URL of the server.
+  string url = 6;
+  McpAuth auth = 7;
+  // HEADER: the name of the header.
+  string header_name = 8;
+  bool enabled = 9;
+  // Set by the host. Ignored in `upsert_mcp_server`.
+  McpServerState state = 10;
+  // Set by the host: a fixed text of CONTRACTS-4.md section 18. Empty when
+  // the state is not FAILED or NEEDS_LOGIN.
+  string error = 11;
+  // Set by the host: the tools of the last list, at most MCP_SERVER_TOOLS_MAX.
+  uint32 tool_count = 12;
+  // Set by the host: the secret slots that hold a value: "env:<NAME>",
+  // "header", "oauth". Never a value.
+  repeated string secrets_set = 13;
+  // Set by the host.
+  uint64 created_ms = 14;
+}
+
+// Makes a server, or replaces every field of one that the client sets
+// (`state`, `error`, `tool_count`, `secrets_set` and `created_ms` are the
+// host's). The result is `mcp_server`.
+message UpsertMcpServer {
+  McpServer server = 1;
+}
+
+// Stops the server, removes it, its tools, its tool states and its secrets.
+// The result is `done`.
+message RemoveMcpServer {
+  string server_id = 1;
+}
+
+// Writes one secret of a server into the protected store of the host
+// (CONTRACTS-4.md section 7). Write only: no command reads it back. The
+// result is `done`. Never stored, never logged.
+message SetMcpSecret {
+  string server_id = 1;
+  // "env:<NAME>" for a name of `env_names`, "header", or "oauth" (only
+  // with an empty value: the owner logs out).
+  string slot = 2;
+  // At most SECRET_MAX_BYTES. Empty: the secret is removed.
+  string value = 3;
+}
+
+// Starts an OAuth login of a server (CONTRACTS-4.md 8.2). The result is `mcp_login`.
+message BeginMcpLogin {
+  string server_id = 1;
+  // The port of the app's catcher on 127.0.0.1 of the Mac in front of the owner.
+  uint32 redirect_port = 2;
+}
+
+message McpLogin {
+  // UUID v4, made by the host.
+  string flow_id = 1;
+  // The page that the app opens in the browser.
+  string authorize_url = 2;
+  // After this time (host clock) `finish_mcp_login` is refused.
+  uint64 expires_ms = 3;
+}
+
+// The app caught the redirect of the login (CONTRACTS-4.md 8.3). The result
+// is `mcp_server`.
+message FinishMcpLogin {
+  string server_id = 1;
+  string flow_id = 2;
+  // `code` of the redirect.
+  string code = 3;
+  // `state` of the redirect.
+  string state = 4;
+  // `error` of the redirect, when the login page refused. Then `code` is empty.
+  string error = 5;
+}
+
+// Connects the server again now, with no wait. The result is `mcp_server`.
+message ReconnectMcpServer {
+  string server_id = 1;
+}
+
+// ------------------------------------------------------------- tool profile
+
+enum ToolOrigin {
+  TOOL_ORIGIN_UNSPECIFIED = 0;
+  // A tool of the agent program itself, for example "WebSearch".
+  TOOL_ORIGIN_BUILT_IN = 1;
+  // A tool of an MCP server of the agent's own config (Claude Code only).
+  TOOL_ORIGIN_AGENT_MCP = 2;
+  // A tool of the engine: workspace_info, run_agent, device_run.
+  TOOL_ORIGIN_ENGINE = 3;
+  // A tool of an outside server of the hub.
+  TOOL_ORIGIN_OUTSIDE = 4;
+}
+
+enum ToolState {
+  TOOL_STATE_UNSPECIFIED = 0;
+  TOOL_STATE_ON = 1;
+  TOOL_STATE_OFF = 2;
+  // On, and the engine asks no question before a call (CONTRACTS-4.md section 9).
+  TOOL_STATE_ALWAYS = 3;
+  // Only in `set_tool_state`: removes the entry of that scope.
+  TOOL_STATE_INHERIT = 4;
+}
+
+enum ToolScope {
+  TOOL_SCOPE_UNSPECIFIED = 0;
+  // No entry: the default of CONTRACTS-4.md 10.2.
+  TOOL_SCOPE_DEFAULT = 1;
+  TOOL_SCOPE_ORGANIZATION = 2;
+  TOOL_SCOPE_WORKSPACE = 3;
+}
+
+// One row of the tools panel (CONTRACTS-4.md 10.4).
+message ToolEntry {
+  // The key of the tool profile: "builtin:<family>:<name>",
+  // "hub:<hub name>" or "server:<server name>" (CONTRACTS-4.md 10.1).
+  string key = 1;
+  // What the agent calls it, for example "WebSearch" or
+  // "mcp__pitwall__notion__search".
+  string name = 2;
+  ToolOrigin origin = 3;
+  // AGENT_MCP and OUTSIDE: the name of the server. Else empty.
+  string server = 4;
+  // Cut at TOOL_DESCRIPTION_SHOW_BYTES. Empty for a built-in tool.
+  string description = 5;
+  // ON, OFF or ALWAYS: what holds for this chat.
+  ToolState state = 6;
+  // Where `state` comes from.
+  ToolScope scope = 7;
+  // The tool cannot be turned off (CONTRACTS-4.md 10.2 rule 4).
+  bool locked = 8;
+  // The engine asks before each call: an OUTSIDE tool or run_agent in state ON.
+  bool asks = 9;
+  // False: the tool is on, and the agent does not get it now. `why` says why.
+  bool offered = 10;
+  // A fixed text of CONTRACTS-4.md section 18.
+  string why = 11;
+  // A change of this row reaches the agent at the next prompt, when its
+  // process starts again (CONTRACTS-4.md 10.6).
+  bool next_prompt = 12;
+}
+
+message ChatTools {
+  string chat_id = 1;
+  // In the order of CONTRACTS-4.md 10.4.
+  repeated ToolEntry tools = 2;
+  // False: the agent did not report its built-in tools yet.
+  bool builtin_known = 3;
+  // Rows were left out: more than CHAT_TOOLS_MAX_BYTES.
+  bool cut = 4;
+}
+
+message ListChatTools {
+  string chat_id = 1;
+}
+
+// Writes one entry of the tool profile. The result is `done`.
+message SetToolState {
+  string organization_id = 1;
+  // Empty: the entry of the organization. Else a workspace of it.
+  string workspace_id = 2;
+  string key = 3;
+  ToolState state = 4;
+}
+
+message ToolsChanged {
+  string organization_id = 1;
+  // Empty: the entry of the organization changed, which counts for every
+  // workspace of it.
+  string workspace_id = 2;
+}
+
+// --------------------------------------------------------------- sub-agents
+
+// One sub-agent of an organization (CONTRACTS-4.md section 12).
+message SubAgent {
+  // UUID v4, made by the client. It never changes.
+  string subagent_id = 1;
+  string organization_id = 2;
+  // 1 to SUBAGENT_NAME_MAX of a-z, 0-9 and "-", the first a letter. Unique
+  // in the organization for its family.
+  string name = 3;
+  // "claude" or "opencode": the agents that get it.
+  string family = 4;
+  // When the agent should use it. 1 to SUBAGENT_DESCRIPTION_MAX_BYTES.
+  string description = 5;
+  // The system prompt of the sub-agent. 1 to SUBAGENT_PROMPT_MAX_BYTES.
+  // Empty in the `host` stream: `read_subagent` gives it.
+  string prompt = 6;
+  // Empty: the model of the chat. Claude: an alias ("haiku") or a full
+  // model name. OpenCode: "<provider>/<model>".
+  string model = 7;
+  // Built-in tools of the family that it may use. Empty: all of them.
+  repeated string tools = 8;
+  // Set by the host.
+  uint64 updated_ms = 9;
+}
+
+// Makes a sub-agent, or replaces one. The result is `subagent`.
+message UpsertSubAgent {
+  SubAgent subagent = 1;
+}
+
+// The result is `done`.
+message RemoveSubAgent {
+  string subagent_id = 1;
+}
+
+// The result is `subagent`, with its `prompt`.
+message ReadSubAgent {
+  string subagent_id = 1;
+}
+
+// One nested chat that `run_agent` started (CONTRACTS-4.md section 13).
+message NestedRun {
+  string chat_id = 1;
+  // The ID of the agent entry, for example "opencode".
+  string agent = 2;
+  // Empty: the default of that agent.
+  string model = 3;
+  // The title of the nested chat.
+  string title = 4;
+}
+
+// --------------------------------------------------------------- the device tool
+
+// A Mac of the owner that lets agents of this host run commands on it
+// (CONTRACTS-4.md section 14).
+message DeviceTool {
+  // The ID of the device of its connection (CONTRACTS.md 11.2).
+  string device_id = 1;
+  // 1 to DEVICE_NAME_MAX characters. Unique on the host, with no case.
+  string name = 2;
+  // True while the device holds a subscription to its `device` stream.
+  bool connected = 3;
+  uint64 paired_ms = 4;
+  // The last time it was connected. 0: never.
+  uint64 seen_ms = 5;
+}
+
+// The device of this connection turns the device tool on for this host. The
+// result is `device`. Only on the WebSocket listener, never from the device
+// `cli`.
+message RegisterDevice {
+  string name = 1;
+}
+
+// The device of this connection turns the device tool off for this host.
+// The result is `done`.
+message UnregisterDevice {}
+
+// One command that an agent of the host asks to run on the device.
+message DeviceRunRequest {
+  // UUID v4, made by the host.
+  string request_id = 1;
+  // The shell command, run as `<login shell> -l -c <command>`.
+  string command = 2;
+  // A folder of the device. Empty: the home folder. "~" and "~/..." are under
+  // the home folder (CONTRACTS-4.md 14.5 rule 3).
+  string cwd = 3;
+  // 1 to DEVICE_RUN_MAX_TIMEOUT.
+  uint32 timeout_s = 4;
+  // What the card shows, as text: host data, never run.
+  string chat_title = 5;
+  string workspace_name = 6;
+  // The name of the agent entry of the chat, for example "Claude Code".
+  string agent_name = 7;
+  // After this time (host clock) the host no longer waits for an answer.
+  uint64 expires_ms = 8;
+}
+
+message DeviceEvent {
+  uint32 handle = 1;
+  oneof event {
+    DeviceRunRequest request = 2;
+    // The host no longer waits for this request: the app removes its card.
+    string cancelled = 3;
+  }
+}
+
+// The answer to a subscribe of the `device` stream: the requests that wait.
+message DeviceReset {
+  repeated DeviceRunRequest pending = 1;
+}
+
+enum DeviceDecision {
+  DEVICE_DECISION_UNSPECIFIED = 0;
+  DEVICE_DECISION_RUN_ONCE = 1;
+  // Run, and the device adds the exact command and folder to its allow list.
+  DEVICE_DECISION_ALWAYS = 2;
+  // Run with no card: the allow list of the device holds it.
+  DEVICE_DECISION_ALLOWED_BY_LIST = 3;
+  DEVICE_DECISION_DENY = 4;
+  // Nobody answered in DEVICE_APPROVAL_WAIT.
+  DEVICE_DECISION_NO_ANSWER = 5;
+  // The device refused it before any card (CONTRACTS-4.md 14.4), or could not run it.
+  DEVICE_DECISION_FAILED = 6;
+}
+
+message DeviceRunResult {
+  // Not set: the process ended by a signal, or never started.
+  optional int32 exit_code = 1;
+  // For example "SIGKILL".
+  string signal = 2;
+  // stdout and stderr, in the order they came, as UTF-8 with bad bytes
+  // replaced. At most DEVICE_OUTPUT_MAX_BYTES.
+  string output = 3;
+  bool output_cut = 4;
+  // The time limit stopped it.
+  bool timed_out = 5;
+  uint64 duration_ms = 6;
+  // For DEVICE_DECISION_FAILED: a fixed text of CONTRACTS-4.md section 18.
+  string error = 7;
+}
+
+// The device answers one request of its `device` stream. The result is `done`.
+message AnswerDeviceRun {
+  string request_id = 1;
+  DeviceDecision decision = 2;
+  // Set for RUN_ONCE, ALWAYS, ALLOWED_BY_LIST and FAILED.
+  DeviceRunResult result = 3;
+}
+
+// Runs one command on this Mac. Only a Local engine takes it, only on its
+// local socket (CONTRACTS-4.md 14.5). The result is `device_run_result`.
+message RunDeviceCommand {
+  string command = 1;
+  string cwd = 2;
+  uint32 timeout_s = 3;
+}
+
+// ====================================================================== part 7
+// Devices with keys, pairing by approval, push. CONTRACTS-7.md. Every
+// message here exists in protocol 2 only: none travels on a connection of
+// protocol 1 (CONTRACTS-7.md section 2.4).
+
+enum DeviceKind {
+  DEVICE_KIND_UNSPECIFIED = 0;
+  DEVICE_KIND_PHONE = 1;
+  DEVICE_KIND_MAC = 2;
+}
+
+// The host proves itself to a keyed device, before the device says who it
+// is (CONTRACTS-7.md 3.2).
+message KeyChallenge {
+  string host_id = 1;
+  // P256_PUBLIC_KEY_BYTES: SEC1 uncompressed.
+  bytes host_key = 2;
+  // AUTH_NONCE_BYTES, random for this connection.
+  bytes host_nonce = 3;
+  // The tailnet addresses that this host listens on, 4 or 16 bytes each, in
+  // network order; 1 to PAIR_ADDRESSES_MAX. The device goes on only when the
+  // address that it dialed is one of them (CONTRACTS-7.md 3.2).
+  repeated bytes addresses = 4;
+  // P256_SIGNATURE_BYTES (r and s, 32 bytes each) over the host proof
+  // bytes of CONTRACTS-7.md 3.3.
+  bytes signature = 5;
+}
+
+// The keyed device proves itself (CONTRACTS-7.md 3.2).
+message KeyProof {
+  // A lower-case UUID v4.
+  string device_id = 1;
+  // P256_SIGNATURE_BYTES over the device proof bytes of CONTRACTS-7.md 3.3.
+  bytes signature = 2;
+  // As `Hello.resume`, handled after `welcome`.
+  repeated Subscribe resume = 3;
+}
+
+// A device that is not paired asks to be, with the code that a Mac of the
+// owner shows (CONTRACTS-7.md 4.3).
+message PairRequest {
+  // As in `Hello`: the highest and the lowest version of the client.
+  uint32 protocol = 1;
+  uint32 protocol_min = 2;
+  string build = 3;
+  // A lower-case UUID v4, made by the device for this host.
+  string device_id = 4;
+  // For people, for example "Marc's iPhone". 1 to DEVICE_NAME_MAX characters.
+  string name = 5;
+  DeviceKind kind = 6;
+  // P256_PUBLIC_KEY_BYTES: the key of the device for this host.
+  bytes public_key = 7;
+  // AUTH_NONCE_BYTES, random for this request. Sent again, with the same
+  // proof, only when the device dials again for the same request.
+  bytes client_nonce = 8;
+  // PAIR_PROOF_BYTES: the request proof of CONTRACTS-7.md 3.3, an HMAC with
+  // the pair key that comes from the code.
+  bytes proof = 9;
+}
+
+// The offer now belongs to this device, and the host proves that it knows
+// the same code (CONTRACTS-7.md 4.3).
+message PairPending {
+  string host_id = 1;
+  // At most DEVICE_NAME_MAX characters.
+  string host_name = 2;
+  // P256_PUBLIC_KEY_BYTES. The phone pins it when the pairing is allowed.
+  bytes host_key = 3;
+  // AUTH_NONCE_BYTES. The same for every redial of this request.
+  bytes host_nonce = 4;
+  // As `KeyChallenge.addresses`.
+  repeated bytes addresses = 5;
+  // The clock of the host when it sent this frame. Not in the proof: it
+  // changes at each redial.
+  uint64 host_time_ms = 6;
+  // Host clock. The offer ends at this time.
+  uint64 expires_ms = 7;
+  // PAIR_PROOF_BYTES: the pending proof of CONTRACTS-7.md 3.3.
+  bytes proof = 8;
+  // The protocol version that this connection has: 2.
+  uint32 protocol = 9;
+}
+
+// The device ends its own request: the owner pressed "Cancel" on it.
+message PairCancel {
+  // PAIR_PROOF_BYTES: the cancel proof of CONTRACTS-7.md 3.3.
+  bytes proof = 1;
+}
+
+enum PairOutcome {
+  PAIR_OUTCOME_UNSPECIFIED = 0;
+  // The host stored the device. It connects with a keyed `hello`.
+  PAIR_OUTCOME_ALLOWED = 1;
+  PAIR_OUTCOME_DENIED = 2;
+  // Nobody answered before `expires_ms`.
+  PAIR_OUTCOME_EXPIRED = 3;
+  // The device sent `pair_cancel`, or an approver ended the offer.
+  PAIR_OUTCOME_CANCELED = 4;
+  // Only in `PairOfferEnded`: PAIR_TRIES_MAX proofs did not hold.
+  PAIR_OUTCOME_TRIES_USED = 5;
+  // Only in `PairOfferEnded`: a new `begin_pairing` took its place.
+  PAIR_OUTCOME_REPLACED = 6;
+  // Only in `PairOfferEnded`: a second request with a proof that holds came
+  // while the offer had an asker, so two devices know the code. The asker
+  // gets `pair_result` CANCELED (CONTRACTS-7.md 4.3 step 7).
+  PAIR_OUTCOME_CONTESTED = 7;
+}
+
+message PairResult {
+  PairOutcome outcome = 1;
+  // P256_SIGNATURE_BYTES over the pair result bytes of CONTRACTS-7.md 3.3,
+  // with the host key. The device checks it with the `host_key` of
+  // `pair_pending`. One that does not verify ends nothing: the device
+  // closes and dials again with the same request (CONTRACTS-7.md 4.6).
+  bytes signature = 2;
+}
+
+// The device that asks on an offer, as the approvers see it.
+message PairAsker {
+  // A lower-case UUID v4.
+  string device_id = 1;
+  string name = 2;
+  DeviceKind kind = 3;
+  // The Tailscale name of the machine that asks, from `tailscale whois`.
+  // Empty: not known.
+  string machine = 4;
+  uint64 asked_ms = 5;
+  // A connection of this device waits on the host now.
+  bool connected = 6;
+}
+
+// The pairing offer that lives. It holds no code: only the answer of
+// `begin_pairing` does (CONTRACTS-7.md 4.2).
+message PairOfferInfo {
+  string offer_id = 1;
+  uint64 expires_ms = 2;
+  // The device ID of the approver that made it (on the local socket, the ID of the device that connected there: CLI_DEVICE_ID for the tool).
+  string created_by = 3;
+  // Unset until a device proved the code. Then the offer is that device's.
+  PairAsker asker = 4;
+}
+
+message PairOfferEnded {
+  string offer_id = 1;
+  PairOutcome outcome = 2;
+}
+
+// Makes a new pairing offer, in place of the one that lives
+// (CONTRACTS-7.md 4.2). Only from an approver. The result is `pairing_offer`.
+message BeginPairing {}
+
+// Ends the offer when it still lives. Only from an approver. The result is
+// `done`, also for an offer that ended already.
+message EndPairing {
+  string offer_id = 1;
+}
+
+// The answer of `begin_pairing`. Shown to the owner only: never logged.
+message PairingOffer {
+  string offer_id = 1;
+  // PAIR_CODE_CHARS characters of Crockford base32, upper case, no dash.
+  string code = 2;
+  // pitwall://pair?v=1&host=...&port=...&name=...&code=... (CONTRACTS-7.md 5.1).
+  string link = 3;
+  uint64 expires_ms = 4;
+}
+
+enum PairDecision {
+  PAIR_DECISION_UNSPECIFIED = 0;
+  PAIR_DECISION_ALLOW = 1;
+  PAIR_DECISION_DENY = 2;
+}
+
+// Answers the device that asks on an offer. Only from an approver
+// (CONTRACTS-7.md 4.5). Both IDs must match the offer that lives and its
+// asker. The result is `done`.
+message AnswerPair {
+  string offer_id = 1;
+  string device_id = 2;
+  PairDecision decision = 3;
+}
+
+enum PushEnvironment {
+  PUSH_ENVIRONMENT_UNSPECIFIED = 0;
+  PUSH_ENVIRONMENT_SANDBOX = 1;
+  PUSH_ENVIRONMENT_PRODUCTION = 2;
+}
+
+// The device of this connection gives the host its push token, in place of
+// the one before (CONTRACTS-7.md 7.3). The result is `done`.
+message RegisterPush {
+  // The device token of Apple, as lower-case hex.
+  string token = 1;
+  PushEnvironment environment = 2;
+  // The bundle ID of the app, for example "dev.pitwall.phone".
+  string topic = 3;
+}
+
+// The device of this connection takes its push token back. The result is `done`.
+message RemovePush {}
+
+// What the device of this connection shows now (CONTRACTS-7.md 7.4). The
+// host keeps it for the connection, and forgets it when the connection
+// ends. The result is `done`.
+message SetPresence {
+  // The app is in front and the owner uses the device. The Mac says false
+  // after PRESENCE_IDLE with no input, a lock or a sleep (CONTRACTS-7.md 7.4).
+  bool active = 1;
+  // The chat that the app shows in front. Empty: none.
+  string chat_id = 2;
+}
+
+// The key of Apple's push service, from the file that Apple gives
+// (`AuthKey_<key_id>.p8`). Only on the local socket. The host writes it to
+// `state/apns_key.p8` and the two IDs to `state/apns.json`, mode 0600
+// (CONTRACTS-7.md 7.5). An empty `key_pem` removes both: push is off. The
+// result is `done`.
+message SetPushKey {
+  // The text of the .p8 file: PEM, PKCS#8, P-256.
+  string key_pem = 1;
+  // 10 characters, from Apple.
+  string key_id = 2;
+  // The team ID of the developer account, 10 characters.
+  string team_id = 3;
+}
+
+// ====================================================================== part 8
+// Other hosts: the move of a workspace between two engines, through the app
+// (CONTRACTS-8.md sections 3, 7 and 8). Every message here exists in
+// protocol 2 only: none travels on a connection of protocol 1
+// (CONTRACTS-8.md 3.3). Engines never connect to each other: the app reads
+// the package from the source and writes it to the target, one chunk at a
+// time.
+
+// What the source shows before a move. Nothing changes.
+message PreviewMove {
+  string workspace_id = 1;
+}
+
+// One shared folder of the project, with its size, for the box "also move
+// it" of the sheet. Off unless the owner checks it.
+message MoveSharedFolder {
+  // The entry of `shared_folders`: relative to the main folder.
+  string path = 1;
+  uint64 bytes = 2;
+  // Files in it, counted up to MOVE_PACK_ENTRIES_MAX.
+  uint64 files = 3;
+  // More files than one pack holds: it cannot travel.
+  bool too_large = 4;
+}
+
+// What a target needs for the chats: one entry for each agent and account
+// of a chat of the workspace (CONTRACTS-8.md 7.7, 8.2).
+message MoveNeed {
+  // `Agent.agent_id` of the chat.
+  string agent_id = 1;
+  // `Chat.account`: an alias, or `provider:<name>`.
+  string account = 2;
+}
+
+// One file of a package (CONTRACTS-8.md 7.4).
+message MoveFile {
+  // "repo.bundle", "worktree.pack", "chats.pack", "shared.pack" or
+  // "rows.json".
+  string name = 1;
+  uint64 bytes = 2;
+  // SHA-256 of the bytes, 64 lower-case hex characters.
+  string sha256 = 3;
+}
+
+// What a package holds (CONTRACTS-8.md 7.4). At most MOVE_MANIFEST_MAX_BYTES
+// encoded. The "head" of a preview has every field but `move_id`,
+// `checkpoint_n`, `checkpoint_commit`, `head_commit`, `checkpoint_max` and
+// `files`; its `bytes` is the estimate of the preview.
+message MoveManifest {
+  // 1. A target refuses another number (the lack VERSION).
+  uint32 version = 1;
+  string move_id = 2;
+  // The `Welcome.host_id` of the source.
+  string source_host_id = 3;
+  string workspace_id = 4;
+  // The workspace.
+  string name = 5;
+  string branch = 6;
+  string start_ref = 7;
+  // The project.
+  string project_name = 8;
+  // As `Project.origin_url`: no user, no password, empty for a path of the
+  // host. Empty: no origin, and the bundle holds the base branch too.
+  string origin_url = 9;
+  string base_branch = 10;
+  // The organization of the project on the source.
+  string organization_id = 11;
+  string organization_name = 12;
+  // The checkpoint that the move carries (kind BEFORE_MOVE), and its commit.
+  uint32 checkpoint_n = 13;
+  string checkpoint_commit = 14;
+  // The commit of the branch when the move was made.
+  string head_commit = 15;
+  repeated MoveNeed needs = 16;
+  repeated MoveFile files = 17;
+  // The sum of `files.bytes`; in a head, the estimate of the preview.
+  uint64 bytes = 18;
+  // The highest checkpoint number in the package.
+  uint32 checkpoint_max = 19;
+  // The chats of the workspace, in `rows.json` and `chats.pack`.
+  repeated string chat_ids = 20;
+}
+
+message MovePreview {
+  // The package without shared folders, the bundle counted with
+  // `git rev-list --disk-usage`.
+  uint64 bytes = 1;
+  repeated MoveSharedFolder shared = 2;
+  // What does not travel and stays in the old copy on this host: the lost
+  // entries of the kinds IGNORED and NESTED_REPO (CONTRACTS-6.md 7.3).
+  repeated LostFile stays = 3;
+  // Chats with a turn that runs: the move interrupts them.
+  repeated string running_chats = 4;
+  // Terminals that are alive: the move closes them.
+  repeated string live_terminals = 5;
+  // Chats with prompts in their queue: `move_out_prepare` refuses.
+  repeated string queued_chats = 6;
+  // Chats whose agent session cannot travel: their next prompt on the
+  // target starts a new session (CONTRACTS-8.md 8.5).
+  repeated string new_session_chats = 7;
+  // The manifest that the app sends with `check_only` to a target.
+  MoveManifest head = 8;
+}
+
+// Starts a move on the source: the agents stop at a turn boundary, the
+// terminals close, a checkpoint, the package. The workspace is MOVING and
+// read-only from here (CONTRACTS-8.md 7.3). For a move that is prepared
+// already, the answer is its manifest again.
+message MoveOutPrepare {
+  string workspace_id = 1;
+  // `MoveSharedFolder.path` of the shared folders that the owner checked.
+  repeated string include_shared = 2;
+  // The `Welcome.host_id` of the target, kept as `moved_to_host_id`.
+  string target_host_id = 3;
+  // The bundle holds the whole history: no `--not --remotes=origin`.
+  bool full_bundle = 4;
+}
+
+// One chunk of a file of the package, from the source.
+message MoveRead {
+  string move_id = 1;
+  // `MoveFile.name`.
+  string file = 2;
+  uint64 offset = 3;
+}
+
+message MoveChunk {
+  string file = 1;
+  uint64 offset = 2;
+  // At most MOVE_CHUNK_BYTES. Empty at or past the end of the file.
+  bytes data = 3;
+}
+
+// The source becomes MOVED, after the target answered READY.
+message MoveOutFinish {
+  string move_id = 1;
+}
+
+// Ends a move that did not finish, on the host that gets it
+// (CONTRACTS-8.md 7.9). The result is `done`.
+message MoveCancel {
+  string move_id = 1;
+}
+
+// The checks of the target, and, with a whole manifest and no lack, the
+// start of the move there. Sent again, it says how far each file came.
+message MoveInBegin {
+  MoveManifest manifest = 1;
+  // The organization of this host that takes the workspace.
+  string organization_id = 2;
+  // A project of kind GIT of this host that the owner chose. Empty: the
+  // order of CONTRACTS-8.md 7.7.
+  string project_id = 3;
+  // Only the checks. Nothing is stored; `manifest` can be a head.
+  bool check_only = 4;
+}
+
+enum MoveLackKind {
+  MOVE_LACK_KIND_UNSPECIFIED = 0;
+  MOVE_LACK_KIND_VERSION = 1;
+  MOVE_LACK_KIND_WORKSPACE = 2;
+  MOVE_LACK_KIND_ORGANIZATION = 3;
+  MOVE_LACK_KIND_PROJECT = 4;
+  MOVE_LACK_KIND_GITHUB_LOGIN = 5;
+  MOVE_LACK_KIND_AGENT = 6;
+  MOVE_LACK_KIND_ACCOUNT = 7;
+  MOVE_LACK_KIND_BRANCH = 8;
+  MOVE_LACK_KIND_DISK = 9;
+  // The engine has no git or no gh (CONTRACTS-8.md 7.7).
+  MOVE_LACK_KIND_TOOLS = 10;
+}
+
+// Where a move stands on a target that knows its `move_id`
+// (CONTRACTS-8.md 7.7).
+enum MoveState {
+  MOVE_STATE_UNSPECIFIED = 0;
+  // Opened by `move_in_begin`; `move_in_finish` has not begun.
+  MOVE_STATE_OPEN = 1;
+  // `move_in_finish` began; `step` and `error` say where it stands.
+  MOVE_STATE_FINISHING = 2;
+  // The workspace is READY here: the source can take `move_out_finish`.
+  MOVE_STATE_FINISHED = 3;
+  MOVE_STATE_CANCELLED = 4;
+}
+
+// One thing that the target lacks for this move (CONTRACTS-8.md 7.7).
+message MoveLack {
+  MoveLackKind kind = 1;
+  // The fixed text of 7.7 with its names, for people.
+  string text = 2;
+}
+
+message MoveFileStatus {
+  string name = 1;
+  // The bytes of this file that the target holds: the next offset.
+  uint64 received = 2;
+}
+
+message MoveInStatus {
+  // Empty with `check_only`, or when a lack stopped the move.
+  string move_id = 1;
+  repeated MoveLack lacks = 2;
+  // The project is not on this host: `move_in_finish` clones it from origin
+  // with the GitHub login of the organization.
+  bool will_clone = 3;
+  // The workspace is here as MOVED: `move_in_finish` keeps its old copy
+  // first (CONTRACTS-8.md 7.11).
+  bool replaces_old_copy = 4;
+  repeated MoveFileStatus files = 5;
+  // Free bytes on the volume of the root of this host.
+  uint64 free_bytes = 6;
+  // For a `move_id` that this host knows: where it stands. Then nothing else
+  // was checked. UNSPECIFIED: a new move.
+  MoveState state = 7;
+  // FINISHING: the step of `move_in_finish` that runs or stopped (7.8).
+  uint32 step = 8;
+  // FINISHING: why it stopped, when it did.
+  Error error = 9;
+}
+
+// One chunk of a file of the package, to the target.
+message MoveWrite {
+  string move_id = 1;
+  string file = 2;
+  // Must be what the target holds of that file now.
+  uint64 offset = 3;
+  // At most MOVE_CHUNK_BYTES.
+  bytes data = 4;
+}
+
+message MoveWritten {
+  string file = 1;
+  // The bytes of this file that the target holds now.
+  uint64 received = 2;
+  // False: `offset` was not `received`, and nothing was written.
+  bool written = 3;
+}
+
+// Builds the workspace on the target from the package (CONTRACTS-8.md 7.8).
+// The result is the workspace, READY.
+message MoveInFinish {
+  string move_id = 1;
+}
+
+// ====================================================================== search
+// The Search tab of the dock: every line of a workspace that holds a text
+// (CONTRACTS-9.md). Every message here exists in protocol 2 only: none
+// travels on a connection of protocol 1 (CONTRACTS-9.md section 3).
+
+// Every line of the files of a workspace that holds `query`, found as plain
+// text with no regard to case (CONTRACTS-9.md 1.1). The result is
+// `search_results`.
+message SearchFiles {
+  string workspace_id = 1;
+  // The text to find, as typed: at most SEARCH_QUERY_MAX_BYTES of UTF-8, no
+  // NUL, line end or other control character. Fewer than
+  // SEARCH_QUERY_MIN_CHARS characters after the spaces at both ends are
+  // trimmed: an empty result, `complete` true, and nothing runs.
+  string query = 2;
+}
+
+message SearchResults {
+  // In the byte order of the paths. At most SEARCH_LINES_MAX lines in all,
+  // and at most SEARCH_RESULT_BYTES of encoded `files`: the engine stops at
+  // the first line that would pass either (CONTRACTS-9.md 1.1.3).
+  repeated SearchFile files = 1;
+  // Every match that the search counted, also those of the lines after
+  // `files` and those after the cut of a line.
+  uint32 match_count = 2;
+  // Every matching line that the search counted.
+  uint32 line_count = 3;
+  // Every file with a match that the search counted.
+  uint32 file_count = 4;
+  // False: the count stopped before the end, at SEARCH_COUNT_MAX matching
+  // lines or at SEARCH_TIMEOUT. The counts are those until then.
+  bool complete = 5;
+}
+
+message SearchFile {
+  // Relative to the folder of the workspace, with "/" between parts.
+  string path = 1;
+  // In line order. A file can come with only its first lines (1.1.3).
+  repeated SearchLine lines = 2;
+}
+
+message SearchLine {
+  // The number of the line in its file, from 1.
+  uint32 line = 1;
+  // The whole line without its line end, cut at SEARCH_LINE_MAX_BYTES at a
+  // character boundary.
+  string text = 2;
+  // The matches in `text`, in order, not overlapping (CONTRACTS-9.md
+  // 1.1.5). A match that does not end inside `text` is not here.
+  repeated SearchRange ranges = 3;
+  // `text` is cut: the line is longer.
+  bool cut = 4;
+}
+
+// One match, in bytes of `SearchLine.text` (UTF-8). It covers whole
+// characters, and its length can differ from the query's.
+message SearchRange {
+  uint32 start = 1;
+  // Not included.
+  uint32 end = 2;
 }

@@ -6,7 +6,8 @@
 //! the same keys, so the exact form is written in one place only.
 //!
 //! The words of the schema are lower case in a note: an outcome is
-//! `allow_once`, `allow_session`, `deny`, `expired` or `cancelled`; who
+//! `allow_once`, `allow_session`, `deny`, `expired`, `cancelled`,
+//! `deny_and_stop` (CONTRACTS-5.md 9.1 rule 5) or `allow_always`; who
 //! answered is `user`, `agent` or `process_end`; a checkpoint kind is
 //! `before_prompt`, `turn_end`, `before_restore` or `before_archive`; the
 //! level of a notice is `info`, `warning` or `error`. A block of a prompt is
@@ -80,6 +81,20 @@ pub fn notice(level: pb::NoticeLevel, text: &str) -> Vec<u8> {
     bytes(json!({ "pitwall": "notice", "level": level_name(level), "text": text }))
 }
 
+/// A notice with the button that the app shows under it, and what the
+/// button is about (CONTRACTS-5.md 18.6 and section 22: the note `notice`
+/// gets `action` and `subject`). `action` is a word of 18.6; `subject` is a
+/// path relative to the folder of the workspace, or empty.
+pub fn notice_action(level: pb::NoticeLevel, text: &str, action: &str, subject: &str) -> Vec<u8> {
+    bytes(json!({
+        "pitwall": "notice",
+        "level": level_name(level),
+        "text": text,
+        "action": action,
+        "subject": subject,
+    }))
+}
+
 /// The chat goes on under another account, before the next start of a
 /// process (CONTRACTS-6.md 9.1). `by` is `user` or `limit`.
 pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
@@ -91,6 +106,32 @@ pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
 /// the chat, or 0 when it is not known.
 pub fn limit_wait(resets_at_ms: u64) -> Vec<u8> {
     bytes(json!({ "pitwall": "limit_wait", "resets_at_ms": resets_at_ms }))
+}
+
+/// The engine asks the owner before an outside tool or `run_agent` runs
+/// (CONTRACTS-4.md section 9 rule 2): `{"pitwall":"hub_approval","request_id":…,
+/// "tool_name":…,"title":…,"description":…,"input":…,"server":…}`. `request_id`
+/// is `hub-<UUID v4>`, `tool_name` `mcp__pitwall__<hub name>`, `server` the
+/// server name or `pitwall` for `run_agent`. The decoder makes
+/// `approval_requested` from it with the options `ALLOW_ONCE`, `ALLOW_ALWAYS`
+/// and `DENY`.
+pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description: &str, input: &Value, server: &str) -> Vec<u8> {
+    bytes(json!({
+        "pitwall": "hub_approval",
+        "request_id": request_id,
+        "tool_name": tool_name,
+        "title": title,
+        "description": description,
+        "input": input,
+        "server": server,
+    }))
+}
+
+/// A `run_agent` call of this chat made a nested chat (CONTRACTS-4.md 13.2
+/// rule 6): `{"pitwall":"nested_run","chat_id":…,"agent":…,"model":…,"title":…}`.
+/// The decoder makes the event `nested_run` from it.
+pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u8> {
+    bytes(json!({ "pitwall": "nested_run", "chat_id": chat_id, "agent": agent, "model": model, "title": title }))
 }
 
 /// Empty for `Unspecified`.
@@ -123,6 +164,8 @@ pub fn outcome_name(outcome: pb::ApprovalOutcome) -> &'static str {
         pb::ApprovalOutcome::Deny => "deny",
         pb::ApprovalOutcome::Expired => "expired",
         pb::ApprovalOutcome::Cancelled => "cancelled",
+        pb::ApprovalOutcome::DenyAndStop => "deny_and_stop",
+        pb::ApprovalOutcome::AllowAlways => "allow_always",
     }
 }
 
@@ -134,6 +177,8 @@ pub fn outcome_of(name: &str) -> pb::ApprovalOutcome {
         "deny" => pb::ApprovalOutcome::Deny,
         "expired" => pb::ApprovalOutcome::Expired,
         "cancelled" => pb::ApprovalOutcome::Cancelled,
+        "deny_and_stop" => pb::ApprovalOutcome::DenyAndStop,
+        "allow_always" => pb::ApprovalOutcome::AllowAlways,
         _ => pb::ApprovalOutcome::Unspecified,
     }
 }
@@ -145,6 +190,7 @@ pub fn by_name(by: pb::ApprovalBy) -> &'static str {
         pb::ApprovalBy::User => "user",
         pb::ApprovalBy::Agent => "agent",
         pb::ApprovalBy::ProcessEnd => "process_end",
+        pb::ApprovalBy::TimeLimit => "time_limit",
     }
 }
 
@@ -154,6 +200,7 @@ pub fn by_of(name: &str) -> pb::ApprovalBy {
         "user" => pb::ApprovalBy::User,
         "agent" => pb::ApprovalBy::Agent,
         "process_end" => pb::ApprovalBy::ProcessEnd,
+        "time_limit" => pb::ApprovalBy::TimeLimit,
         _ => pb::ApprovalBy::Unspecified,
     }
 }
@@ -166,6 +213,9 @@ pub fn kind_name(kind: pb::CheckpointKind) -> &'static str {
         pb::CheckpointKind::TurnEnd => "turn_end",
         pb::CheckpointKind::BeforeRestore => "before_restore",
         pb::CheckpointKind::BeforeArchive => "before_archive",
+        // Part 8 (CONTRACTS-8.md 7.3, 7.11).
+        pb::CheckpointKind::BeforeMove => "before_move",
+        pb::CheckpointKind::BeforeMoveIn => "before_move_in",
     }
 }
 
@@ -176,6 +226,8 @@ pub fn kind_of(name: &str) -> pb::CheckpointKind {
         "turn_end" => pb::CheckpointKind::TurnEnd,
         "before_restore" => pb::CheckpointKind::BeforeRestore,
         "before_archive" => pb::CheckpointKind::BeforeArchive,
+        "before_move" => pb::CheckpointKind::BeforeMove,
+        "before_move_in" => pb::CheckpointKind::BeforeMoveIn,
         _ => pb::CheckpointKind::Unspecified,
     }
 }

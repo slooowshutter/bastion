@@ -113,24 +113,18 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 }
 
 @MainActor @Test func a31_theBadgeOfTheRail() throws {
-    let badge = UnreadBadgeView(count: 3)
-    let look = Theme.Review.self
-    #expect(badge.identifier?.rawValue == UnreadID.badge && text(badge, UnreadID.badgeText) == "3")
-    #expect(badge.intrinsicContentSize == NSSize(width: look.countBadge, height: look.countBadge))
-    #expect(textColor(badge, UnreadID.badgeText) == Theme.Color.bg && (find(badge, UnreadID.badgeText) as? NSTextField)?.font == Theme.Font.ui(look.countBadgeSize, .semibold))
-    let (page, size) = blackPage(badge, size: badge.intrinsicContentSize, inset: 8)
-    let png = try shoot(page, size: size, as: "a31-badge.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 8 + 2.5, y: 8 + look.countBadge / 2)), Theme.Color.blue, tolerance: 6))
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 8.5, y: 8.5)), Theme.Color.bg), "the badge is round")
-    #expect(badge.hitTest(NSPoint(x: badge.frame.midX, y: badge.frame.midY)) == nil, "a click goes through it")
-
-    badge.count = 128
-    #expect(text(badge, UnreadID.badgeText) == "99+" && badge.intrinsicContentSize.width > look.countBadge + 4 && badge.intrinsicContentSize.height == look.countBadge)
-    #expect(badge.count == 128)
-    badge.count = 0
-    #expect(badge.isHidden && badge.intrinsicContentSize == .zero)
-    badge.count = 1
-    #expect(!badge.isHidden)
+    // Card A920: design 15's badge on the button of its rail is gone. The
+    // count is after the title of the dock's tab Workspaces.
+    let dock = dockHost()
+    let tab = DockWorkShell.panelID
+    dock.unreadCount = 3
+    #expect(dock.dockView.panel(tab)?.aside == "3")
+    dock.unreadCount = 128
+    #expect(dock.dockView.panel(tab)?.aside == "99+")
+    dock.unreadCount = 0
+    #expect(dock.dockView.panel(tab)?.aside == nil, "no count with none")
+    dock.unreadCount = 1
+    #expect(dock.dockView.panel(tab)?.aside == "1")
 }
 
 @MainActor @Test func a31_theMenuItemNextUnread() {

@@ -12,8 +12,9 @@ id="${1:?usage: scripts/merge-card.sh <ID> \"<review notes>\" [rounds]}"
 notes="${2:?the review notes are missing}"
 rounds="${3:-1}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tree="$HOME/pitwall-build/$id"
-logs="$HOME/pitwall-build/logs"
+build="${PITWALL_BUILD:-$HOME/pitwall-build}"
+tree="$build/$id"
+logs="$build/logs"
 title="$(head -1 "$root/tasks/$id.md" | sed 's/^# //')"
 
 # Git in the folder of a card runs with hooks and helpers off: nothing that a
@@ -21,7 +22,8 @@ title="$(head -1 "$root/tasks/$id.md" | sed 's/^# //')"
 g() { git -C "$tree" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external= "$@"; }
 g add -A
 if ! g diff --cached --quiet; then
-    g commit -q --no-verify -m "card $id: builder work" -m "Co-Authored-By: DeepSeek V4.1 Flash (OpenCode builder) <noreply@openrouter.ai>"
+    model="$(cat "$logs/$id.model" 2>/dev/null || echo openrouter/deepseek/deepseek-v4.1-flash:nitro)"
+    g commit -q --no-verify -m "card $id: builder work" -m "Co-Authored-By: $model (OpenCode builder) <noreply@openrouter.ai>"
 fi
 cd "$root"
 if [ -d "$tree/.git" ]; then
@@ -48,4 +50,9 @@ open(path, "w").write(text)
 PY
 git add "tasks/$id.md" tasks/xfail.txt
 git commit -q -m "card $id merged: status and review notes" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+# Once merged, the build output in the folder of the card is only cache, about
+# 25 GB a card: delete it. The code and the git history of the card stay.
+# find never follows a symlink a builder left, so nothing outside the card goes.
+find "$tree" -maxdepth 3 -type d \( -path "$tree/engine/target" -o -path "$tree/.cargo-home" \
+    -o -path "$tree/apple/*/.build" -o -path "$tree/tests/*/.build" \) -prune -exec rm -rf {} +
 echo "$id merged. Now run the gate."

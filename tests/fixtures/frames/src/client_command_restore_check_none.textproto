@@ -1,0 +1,1 @@
+command { command_id: "d0e1f2a3-b4c5-4d6e-9f7a-8b9cadbecfd6" restore_checkpoint { workspace_id: "ws-standings" n: 4 chat_id: "chat-codex" check: CHECKPOINT_CHECK_NONE } }

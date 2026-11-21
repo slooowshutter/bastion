@@ -51,7 +51,10 @@ func topFrame(_ view: NSView, in root: NSView) -> NSRect {
 @MainActor
 func host(_ view: NSView, size: NSSize) -> NSWindow {
     _ = NSApplication.shared
+    keepTheMainLoop()
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+    // ARC owns the window: a test that closes it must not release it a second time (signal 11 in A804's run, 18 Nov).
+    window.isReleasedWhenClosed = false
     window.contentView = view
     view.frame = NSRect(origin: .zero, size: size)
     view.layoutSubtreeIfNeeded()

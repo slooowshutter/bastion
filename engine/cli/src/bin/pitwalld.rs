@@ -1,10 +1,11 @@
 //! Card E11 (lead). The engine: `pitwalld --role host|local --root <dir>`.
 //! CONTRACTS.md sections 9.3 and 11.
 
+use std::fs::File;
 use std::io::Write;
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -125,6 +126,13 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
 
     let devices = DeviceStore::open(&paths.devices_file()).map_err(|e| e.message)?;
     make_cli_token(&paths, &devices)?;
+    // The host key: loaded or made now, so a key file that does not parse
+    // stops the engine at its start (CONTRACTS-7.md 3.1).
+    let keyed = devices.clone();
+    tokio::task::spawn_blocking(move || pitwall_net::keys::load_at_start(&keyed))
+        .await
+        .map_err(|error| format!("loading the host key: {error}"))?
+        .map_err(|e| e.message)?;
     // The store of part 2 (CONTRACTS-2.md section 2). The terminals of this
     // engine are in it, and the Keeper of this root holds their PTYs.
     let now_ms = std::time::SystemTime::now()
@@ -147,7 +155,13 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     if let Err(error) = &tools {
         tracing::warn!(%error, "projects need git and gh");
     }
-    let engine = pitwall_work::engine::Engine::start(pitwall_work::engine::EngineOptions {
+    // The role reaches the engine for the guard of `run_device_command`
+    // (CONTRACTS-4.md 14.5 rule 1).
+    let engine_role = match role {
+        Role::Local => pitwall_work::engine::EngineRole::Local,
+        Role::Host | Role::Keeper => pitwall_work::engine::EngineRole::Host,
+    };
+    let options = pitwall_work::engine::EngineOptions {
         paths: paths.clone(),
         store,
         registry: registry.clone(),
@@ -155,9 +169,10 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
         documents_synced: finder_syncs("FXICloudDriveDocuments").await,
         desktop_synced: finder_syncs("FXICloudDriveDesktop").await,
         home,
-    })
-    .await
-    .map_err(|e| e.message)?;
+    };
+    let engine = pitwall_work::engine::Engine::start_with(options, pitwall_work::engine::Waits::default(), engine_role)
+        .await
+        .map_err(|e| e.message)?;
 
     let (stopping, stopped) = watch::channel(false);
     let host = Host {
@@ -252,13 +267,27 @@ async fn finder_syncs(key: &str) -> bool {
 /// engine of this root, on `state/keeper.sock`, until SIGTERM or SIGINT.
 async fn run_keeper(paths: Paths) -> Result<(), String> {
     make_state_folder(&paths)?;
-    start_log_at(paths.keeper_log())?;
     let socket = paths.keeper_socket();
+    let refused = || format!("another Keeper runs on {}", socket.display());
+    // One Keeper for each root: it holds a lock for its whole life, and only
+    // the holder touches the socket. A probe, a removal and a bind are three
+    // steps, and two starters could each remove the socket of the other. The
+    // Keeper opens no other file than its log (8.1), so the log is the lock.
+    // The system lets go of it when the process ends, also in a crash.
+    let mut log = lock_log(&paths.keeper_log())?.ok_or_else(refused)?;
     // A socket file with a Keeper behind it: this one must not take its
-    // place, or every terminal that it holds would be lost.
+    // place, or every terminal that it holds would be lost. A Keeper of an
+    // older build holds no lock, so the probe stays.
     if tokio::net::UnixStream::connect(&socket).await.is_ok() {
-        return Err(format!("another Keeper runs on {}", socket.display()));
+        return Err(refused());
     }
+    if move_log_aside(&paths.keeper_log()) {
+        log = lock_log(&paths.keeper_log())?.ok_or_else(refused)?;
+    }
+    let writer = log
+        .try_clone()
+        .map_err(|error| format!("the log {}: {error}", paths.keeper_log().display()))?;
+    start_log_to(writer)?;
     match std::fs::remove_file(&socket) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -280,10 +309,35 @@ async fn run_keeper(paths: Paths) -> Result<(), String> {
         }
     })
     .await;
+    // The lock is still held, so the socket is still the one of this Keeper.
     if let Err(error) = std::fs::remove_file(&socket) {
         tracing::warn!(%error, "the socket of the Keeper could not be removed");
     }
+    drop(log);
     Ok(())
+}
+
+/// Opens a log and takes its lock. `None` when another process holds it.
+fn lock_log(path: &Path) -> Result<Option<File>, String> {
+    let failed = |error: std::io::Error| format!("the log {}: {error}", path.display());
+    loop {
+        let file = open_log(path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => return Err(failed(error)),
+        }
+        // The Keeper that held the lock may have moved this file aside
+        // before it let go: a lock on a file that is not the log holds
+        // nothing, so the open starts again.
+        let held = file.metadata().map_err(failed)?;
+        match std::fs::metadata(path) {
+            Ok(now) if (now.dev(), now.ino()) == (held.dev(), held.ino()) => return Ok(Some(file)),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
 }
 
 /// Takes connections on the local socket until the engine stops. It gives the
@@ -324,18 +378,30 @@ fn start_log(paths: &Paths) -> Result<(), String> {
     start_log_at(paths.log_file())
 }
 
+fn start_log_at(path: PathBuf) -> Result<(), String> {
+    move_log_aside(&path);
+    start_log_to(open_log(&path)?)
+}
+
 // ponytail: one old file and a check at the start only. One file a day with a
 // cleanup by age comes with docs/TODO.md section 17.
-fn start_log_at(path: PathBuf) -> Result<(), String> {
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > limits::ENGINE_LOG_BYTES) {
-        let _ = std::fs::rename(&path, path.with_extension("log.1"));
-    }
-    let file = std::fs::OpenOptions::new()
+/// A log larger than `ENGINE_LOG_BYTES` moves to `.log.1`, in place of the
+/// older one. True when it moved.
+fn move_log_aside(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.len() > limits::ENGINE_LOG_BYTES)
+        && std::fs::rename(path, path.with_extension("log.1")).is_ok()
+}
+
+fn open_log(path: &Path) -> Result<File, String> {
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(&path)
-        .map_err(|error| format!("the log {}: {error}", path.display()))?;
+        .open(path)
+        .map_err(|error| format!("the log {}: {error}", path.display()))
+}
+
+fn start_log_to(file: File) -> Result<(), String> {
     let filter = tracing_subscriber::EnvFilter::try_from_env("PITWALL_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)

@@ -16,21 +16,23 @@ private func hosted(_ view: NSView, _ size: NSSize) {
     _ = host(view, size: size)
 }
 
-/// The chip of a closed pull request is `mute`, and "Open PR" shows beside
-/// it: a closed pull request leaves room for a new one.
+/// The chip of a closed pull request says so, and "Create PR" (design 15's
+/// "Open PR") shows beside it: a closed pull request leaves room for a new
+/// one. Card A921: the web's chip writes "PR #7" in `soft`; the state's
+/// color is its glyph's (`PullRequestBarView.color(for:)`).
 @MainActor @Test func a28b_aClosedPullRequestIsMuteAndShowsOpenPR() throws {
     var model = PullRequestBarModel()
     model.pullRequest = PullRequestInfo(number: 7, url: "https://github.com/acme/fitfight/pull/7", state: .closed)
     model.canCreate = true
     let view = PullRequestBarView(model: model)
-    hosted(view, NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.chipHeight))
+    hosted(view, NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.barHeight))
 
     let chip = try #require(find(view, PullRequestBarID.chip) as? NSButton)
     let color = chip.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-    #expect(close(color, Theme.Color.mute), "the chip of a closed pull request is mute")
+    #expect(close(color, Theme.Color.soft) && chip.toolTip == "Pull request #7, closed", "the chip of a closed pull request says so")
     #expect(shownText(chip).contains("#7"))
 
-    #expect(isShown(view, PullRequestBarID.create) && shownText(find(view, PullRequestBarID.create)).contains("Open PR"))
+    #expect(isShown(view, PullRequestBarID.create) && shownText(find(view, PullRequestBarID.create)).contains("Create PR"))
     let create = topFrame(try #require(find(view, PullRequestBarID.create)), in: view)
     let chipFrame = topFrame(chip, in: view)
     #expect(create.minX >= chipFrame.maxX, "Open PR shows beside the chip, not over it")
@@ -42,18 +44,19 @@ private func hosted(_ view: NSView, _ size: NSSize) {
     model.unpushed = 0
     model.isPushing = true
     let view = PullRequestBarView(model: model)
-    hosted(view, NSSize(width: 1, height: Look.chipHeight))
+    hosted(view, NSSize(width: 1, height: Look.barHeight))
 
     #expect(!isShown(view, PullRequestBarID.push), "no unpushed commit: no Push, also while a push runs")
     #expect(find(view, PullRequestBarID.push)?.isHidden == true)
 }
 
 /// A name of a check that is too long is cut with "…"; the word of its
-/// state at the right keeps its whole width.
+/// state at the right keeps its whole width. Card A921: a skipped check,
+/// whose word the web shows (a passed one shows its mark alone).
 @MainActor @Test func a28b_aLongCheckNameIsCutAndItsWordIsNot() throws {
     var model = ChecksDrawerModel()
     let long = String(repeating: "a very long check name ", count: 8)
-    model.checks = [CheckInfo(name: long, state: .passed, url: "https://example.com/1")]
+    model.checks = [CheckInfo(name: long, state: .skipped, url: "https://example.com/1")]
     let view = ChecksDrawerView(model: model)
     hosted(view, drawerBodySize)
 
@@ -61,7 +64,7 @@ private func hosted(_ view: NSView, _ size: NSSize) {
     let word = try #require(find(view, ChecksID.word(long)))
     #expect(isCut(view, ChecksID.name(long)), "the name is cut")
     #expect(!isCut(view, ChecksID.word(long)), "the word is not")
-    #expect(text(view, ChecksID.word(long)) == "passed")
+    #expect(text(view, ChecksID.word(long)) == "skipped")
     #expect(name.frame.width < fittedSize(try #require(name as? NSTextField)).width + 1, "the name is cut by the row")
     #expect(word.frame.width >= fittedSize(try #require(word as? NSTextField)).width - 0.5)
 }

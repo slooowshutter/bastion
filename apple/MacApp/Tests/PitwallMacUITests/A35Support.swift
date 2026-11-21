@@ -202,7 +202,7 @@ actor A35Host {
             }
             self.reply(to: command, on: link)
             return
-        case nil:
+        case .keyProof, .pairRequest, .pairCancel, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }
@@ -228,24 +228,21 @@ private struct A35Transport: Transport {
 
 @MainActor
 func a35Until(_ what: String, _ done: @MainActor () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(10)
-    while !(await done()) {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 10 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    // The lead (18 Nov): 30 seconds, not 10. The whole suite runs to its
+    // end since A920, and under its load a wait of 10 ran out now and then
+    // (a713a_, a713_); a wait that holds is as quick as before.
+    try await waitUntil(what, seconds: 30, done)
 }
 
 /// The workspace and the host of the fixture window of design 15.
 let a35Workspace = Fixture.chatWorkspaceID
 
-/// The fixture window of design 15 in a window that is never shown, joined
-/// to a scripted host.
+/// The fixture window of design 15's sample on the dock (card A920:
+/// `FixtureDock`), in a window that is never shown, joined to a scripted
+/// host.
 @MainActor
 final class A35Bench {
-    let window: FixtureWindow
+    let window: FixtureDock
     let host = A35Host()
     let connection: Connection
     private var reader: Task<Void, Never>?
@@ -253,7 +250,8 @@ final class A35Bench {
     /// The addresses that the review opened in the browser.
     var opened: [URL] = []
 
-    var shell: FocusShellView { window.shell }
+    /// The dock window's title bar and dock, where its views are.
+    var root: NSView { window.root }
     var review: ReviewController { window.review }
     var chat: ChatController { window.chat }
 
@@ -262,8 +260,8 @@ final class A35Bench {
     init(drawer: DrawerKind? = nil, git: PWGitState? = nil, answer: (@Sendable (PWCommand) -> PWCommandResult.OneOf_Result?)? = nil) async throws {
         if let git { await host.setGit(git, of: a35Workspace) }
         if let answer { await host.set(answer: answer) }
-        window = try Fixture.chatWindow(drawer: drawer)
-        nsWindow = PitwallMacUITests.host(window.shell, size: Theme.Metric.referenceSize)
+        window = try FixtureDock.chat(drawer: drawer)
+        nsWindow = try #require(window.dock.window)
         connection = Connection(
             dialer: A35Dialer(host: host), credentials: Credentials(deviceID: "device", token: "token", build: "test"),
             timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0]))
@@ -279,7 +277,7 @@ final class A35Bench {
         window.review.openURL = { [weak self] url in self?.opened.append(url) }
         window.review.confirmDiscard = { _ in true }
         window.connect(connection, review: true)
-        shell.layoutSubtreeIfNeeded()
+        root.layoutSubtreeIfNeeded()
     }
 
     func stop() async {
@@ -293,7 +291,7 @@ final class A35Bench {
         await host.commands.compactMap { $0.body.flatMap(pick) }
     }
 
-    func layout() { shell.layoutSubtreeIfNeeded() }
+    func layout() { root.layoutSubtreeIfNeeded() }
 
     func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
         try #require(

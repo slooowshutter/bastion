@@ -75,30 +75,30 @@ A Unix socket is a byte stream. Each frame travels as one record: a u32 length, 
 - The schema is `proto/pitwall/v1/pitwall.proto`. Its head lists four rules: additive changes only, fields in rising number order with a oneof last, no maps, no absolute host path.
 - An ID is a UUID of version 4 in lower case with hyphens, 36 characters. Commands, terminals, devices, sessions and hosts use it. The client makes command, device and session IDs. The host makes terminal and host IDs.
 - Stream names: `host` and `term:<terminal_id>`.
-- `PROTOCOL_VERSION` is 1.
-- The build string is opaque. Two builds match when the strings are equal. A plain build has the string `dev`. The deploy script sets the commit.
+- `PROTOCOL_VERSION` is 2, with `PROTOCOL_VERSION_MIN` 1 (part 7: CONTRACTS-7.md section 2).
+- The build string is opaque. It is information, not a check (CONTRACTS-7.md 2.1): a build that differs is one `info` line in the engine log. A plain build has the string `dev`. The deploy script sets the commit.
 
 ## 4. A connection
 
 ### 4.1 Steps
 
 1. The carrier opens. For a WebSocket, the checks of section 11.1 come first.
-2. The client sends `hello` as its first frame, within 10 seconds.
-3. The host checks, in this order: `protocol` and `build`, then the device and its token.
+2. The client sends `hello` as its first frame, within 10 seconds. From part 7 the first frame is `hello` or `pair_request` (CONTRACTS-7.md 4.3).
+3. The host checks, in this order: the version range of CONTRACTS-7.md 2.2 (in place of the build match of part 1), then the device and its token. A keyed `hello` goes through CONTRACTS-7.md 3.2.
 4. The host sends `welcome`, or `reject` and closes.
 5. The host handles each entry of `hello.resume` as a `subscribe`.
 6. After `welcome`, any message can travel. A second `hello` is a bad frame.
 
 ### 4.2 The reject table
 
-Each line has a test in the conformance suite (`engine/net/tests/common/`), with the name `conf_reject_<case>`.
+Each line has a test in the conformance suite (`engine/net/tests/common/`), with the name `conf_reject_<case>`, except the row `build`, whose test is `conf_build_differs_is_accepted` (CONTRACTS-7.md 2.2). `conf_welcome` expects `protocol` 2.
 
 | Case | What the client did | Answer of the host |
 |---|---|---|
 | `silent` | No frame for 10 seconds | Close. No message |
-| `not_hello` | A first frame that is not `hello`, or that is over `MAX_HELLO_BYTES` | `goodbye` with `BAD_FRAME`, close |
-| `protocol` | `hello.protocol` is not 1 | `reject` `UPDATE_REQUIRED`, with `host_build` |
-| `build` | `hello.build` is not the build of the host | `reject` `UPDATE_REQUIRED`, with `host_build` |
+| `not_hello` | A first frame that is not `hello` or `pair_request`, or that is over `MAX_HELLO_BYTES` | `goodbye` with `BAD_FRAME`, close |
+| `protocol` | The range `protocol_min` to `protocol` of `hello` has no version in common with the host (CONTRACTS-7.md 2.2; the test sends 3 to 3). A range that is not one (`protocol` 0, or `protocol_min` above it) is a bad frame | `reject` `UPDATE_REQUIRED`, with `host_build`, and, for a client that said 2 or more, `protocol_min` and `protocol_max` of the host |
+| `build` | `hello.build` is not the build of the host | Not a refusal: `welcome` (CONTRACTS-7.md 2.1 rule 2) |
 | `unknown_device` | A device ID that the host does not know | `reject` `UNKNOWN_DEVICE` |
 | `wrong_token` | A known device with a wrong token | `reject` `UNKNOWN_DEVICE` (the same answer) |
 | `revoked` | A revoked device, with any token | `reject` `REVOKED` |
@@ -123,6 +123,10 @@ The checks of the WebSocket listener (an `Origin` header, a wrong `Host` header,
 | `handshaking` | `hello` is sent, or on its way. The 10 seconds cover the send and the wait for the answer | `ready` on `welcome`, `rejected` on `reject`, `disconnected` on an error or 10 seconds |
 | `ready` | Messages travel. Each stream is `catching_up` or `current` | `disconnected` |
 | `rejected(code)` | The host refused. No retry until the owner acts | `connecting`, by the owner |
+| `unverified` | Part 7, a keyed connection: the host failed a check of CONTRACTS-7.md 3.2 (device rule 2) | `connecting`, with the waits below |
+| `keyMissing` | Part 7, a keyed connection: the device key is gone (CONTRACTS-7.md 3.2, device rule 3). No retry until the owner acts | `connecting`, by the owner |
+
+Part 7: becoming active does not restart a record that is `rejected` or `keyMissing` (CONTRACTS-7.md 10).
 
 A stream is `catching_up` from its `subscribe` until its resume answer is applied (section 6.3). The view shows a "catching up" mark for that time. A connected socket alone never means that a view is current.
 
@@ -174,6 +178,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `DISK_LOW_BYTES` | 30 GB | `pitwall doctor` warns below this free space | A 4.5 |
 | `CLIENT_OUTPUT_HELD_BYTES` | 4,194,304 bytes (4 MiB) | Terminal output that a connection of the app read and that no view took yet. Above it the app stops reading that socket (section 12) (client only) | L |
 | `ENGINE_STOP_WAIT` | 12 seconds | The app waits this long for the planned stop of its Local engine before it kills it: the wait for `goodbye` (2 seconds), three steps of the stop sequence, and a margin (client only) | L |
+
+Part 4 adds the limits of CONTRACTS-4.md section 16.
 
 ## 6. Streams
 
@@ -234,6 +240,12 @@ The client sends the commands that wait after a reconnect in the order in which 
 - The answer to a subscribe is always `resume_reset` with reason `SNAPSHOT_ONLY` and a `HostReset`.
 - Then one `host_event` for each change: `terminal_upserted` with the full `TerminalInfo` when a terminal is made or its state, epoch, size, title or exit changes. `terminal_removed` when it is closed.
 - The terminals of a snapshot are in the order of `created_ms`, then of the ID.
+
+### 6.5 Other streams
+
+| Stream | What |
+|---|---|
+| `device` (part 4) | The requests of the device tool for the device of this connection. No position; a subscribe always gets a reset. Only on the WebSocket, only for a device that called `register_device` (CONTRACTS-4.md section 2). |
 
 ## 7. Terminals
 
@@ -424,6 +436,7 @@ The layout is in the head of `engine/core/src/paths.rs`. `pitwalld` takes the ro
 
 - `state/` has mode 0700. `devices.json`, `engine.json`, `cli.token` and the socket have mode 0600.
 - `state/cli.token` holds the token of the built-in device `cli`. The engine makes it at its first start. The tool `pitwall` reads it, so a person on the host needs no setup.
+- The device `cli` may not send the commands of CONTRACTS-4.md section 2 that change the tools, nor answer an engine question.
 
 ### 9.2 The first checks of `pitwall doctor`
 
@@ -507,13 +520,15 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 - `pitwall token new <name>` runs on the host, over SSH. It prints the device ID and the token one time.
 - The app keeps the token in the Keychain. No token is ever in a card, a log, a command line or the repository.
 - The check compares in constant time.
-- `pitwall token revoke <device_id>` marks the device. Its next handshake gets `REVOKED`. A connection that is open stays open until it ends. A restart of the engine ends it at once.
+- From part 7 a device is a token device or a keyed device (CONTRACTS-7.md section 3).
+- `pitwall token revoke <device_id>` marks the device, token device or keyed device. Its next handshake gets `REVOKED`. A connection that is open stays open until it ends. A restart of the engine ends it at once.
 
 ### 11.3 The local socket
 
 - The socket file has mode 0600 in a folder of mode 0700.
 - The same handshake runs, with the device token. There is no Tailscale check and no HTTP.
 - No loopback TCP port exists.
+- The app opens a loopback port of its own only for an OAuth login (CONTRACTS-4.md 8.5). It is not a listener of the engine.
 
 ## 12. Rules of the client
 
@@ -533,7 +548,7 @@ ARCHITECTURE.md left these open. The owner can change any of them. Each change i
 
 1. **The local socket uses records with a length, not WebSocket.** ARCHITECTURE.md section 17, item 8 names this as the fallback. It removes one unproven point, and both sides are a few lines.
 2. **`hello.resume` is answered with the normal resume answers.** `welcome` has no `resume` list. One code path.
-3. **The Rust side skips an unknown protobuf field and does not write it again.** `prost` 0.14 cannot keep it. Swift keeps it. With the exact build match of part 1, no unknown field can arrive.
+3. **The Rust side skips an unknown protobuf field and does not write it again.** `prost` 0.14 cannot keep it. Swift keeps it. The exact build match of part 1, which kept every unknown field out, ends with part 7: CONTRACTS-7.md 2.4 and 2.5 hold.
 4. **A terminal log is a folder of plain segment files and one `meta` file,** not one file. The daily limit needs to remove the middle of a day.
 5. **A subscription has no queue.** Its sender reads the log. A slow viewer costs no memory and cannot slow a terminal.
 6. **Input is sent at most one time,** with no acknowledgement. A lost key is typed again. A doubled Enter can run a command twice.

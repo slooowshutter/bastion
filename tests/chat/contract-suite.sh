@@ -7,12 +7,15 @@
 #
 #   tests/chat/contract-suite.sh [account]        default a
 #   CASES="picture hub" tests/chat/contract-suite.sh   only these cases
-#   (start, allow, deny, interrupt, model, picture, hub, resume, probe)
+#   (start, allow, deny, interrupt, model, picture, hub, resume, probe,
+#   hub-outside)
 #
 # Cases: start and stream (transient deltas), --effort, allow, deny,
 # interrupt, model change, a picture (upload, then the agent names its
 # color), resume after an engine restart, the tool hub (the agent lists and
-# calls workspace_info), and a limit probe sample.
+# calls workspace_info), a limit probe sample, and a tool of an outside MCP
+# server through the hub (hub-outside, card E418; it stops and starts the
+# engine to write the server and a tool state into the store).
 set -euo pipefail
 
 account="${1:-a}"
@@ -192,6 +195,64 @@ fi
 if want probe; then
 # 9. The limit probe wrote samples.
 tool limits | has "probe" && ok "limit probe" || echo "warn  limit probe: no sample (the usage service may not answer now: see tests/fixtures/limit-probe)"
+fi
+
+if want hub-outside; then
+# 10. A tool of an outside server through the hub (CONTRACTS-4.md sections
+# 5, 9 and 20 item 1; card E418): the server echo of tests/p4/echo_mcp.py
+# over stdio, its tool say as mcp__pitwall__echo__say. The device cli cannot
+# answer an engine question ("Use the app."), so: (a) the state "on" gives
+# one card and nothing runs without an answer; (b) the state "always", the
+# row that the owner's "Always" writes, runs the tool once with no card.
+# The same case for Codex and OpenCode is in their suites
+# (contract-suite-codex.sh, contract-suite-acp.sh; card E417).
+echo_log="$top/echo.log"
+db="$root/state/pitwall.db"
+calls() { if [ -f "$echo_log" ]; then grep -c '"tools/call"' "$echo_log" || true; else echo 0; fi; }
+lists() { if [ -f "$echo_log" ]; then grep -c '"tools/list"' "$echo_log" || true; else echo 0; fi; }
+cards() { tool chat read "$chat" | grep -c approval_requested || true; }
+stop_engine() { kill -TERM "$engine"; wait "$engine" || fail "the engine did not end with status 0"; engine=""; }
+org="$(sqlite3 "$db" "select p.organization_id from workspace w join project p on p.project_id = w.project_id where w.workspace_id = '$workspace'")"
+stop_engine
+sqlite3 "$db" "insert into mcp_server (server_id, name, transport, command, auth, enabled, created_ms) values ('$(uuidgen | tr A-Z a-z)', 'echo', 'stdio', json_array('$(command -v python3)', '$repo/tests/p4/echo_mcp.py', '--log', '$echo_log'), 'none', 1, $(date +%s)000)"
+start_engine
+listed() { [ "$(lists)" -ge "$1" ]; }
+wait_for "the tools of the server echo" 30 listed 1
+# The server logs tools/list before it answers, and the engine writes the
+# rows after the answer: the store is asked until they are there.
+stored() { [ "$(sqlite3 "$db" "select hub_name from mcp_tool where tool = 'say'")" = "echo__say" ]; }
+wait_for "hub-outside: echo__say in the store" 30 stored
+# (a)
+before="$(cards)"
+tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
+hub_card() { tool chat read "$chat" | grep approval_requested | has "mcp__pitwall__echo__say"; }
+wait_for "the card of echo__say" 120 hub_card
+sleep 3
+[ "$(cards)" = $((before + 1)) ] || fail "hub-outside: not one card for one call ($(( $(cards) - before )))"
+req="$(tool chat read "$chat" | grep approval_requested | grep "mcp__pitwall__echo__say" | tail -1 | grep -oE 'hub-[0-9a-f-]{36}' | head -1)"
+[ -n "$req" ] || fail "hub-outside: the card is not a question of the engine (no hub- request ID)"
+refused="$(tool chat allow "$chat" "$req" 2>&1 || true)"
+printf '%s\n' "$refused" | has "Use the app." || fail "hub-outside: the device cli answered an engine question"
+[ "$(calls)" = 0 ] || fail "hub-outside: the tool ran with no answer"
+tool chat interrupt "$chat"
+n=$((n + 1)); wait_for "turn $n" 60 turns_done $n
+tool chat read "$chat" | grep approval_resolved | grep "$req" | has "cancelled" || fail "hub-outside: the card was not cancelled at the interrupt"
+[ "$(calls)" = 0 ] || fail "hub-outside: the tool ran after the interrupt"
+ok "hub-outside: one card, and no run without the owner"
+# (b)
+stop_engine
+sqlite3 "$db" "insert or replace into tool_state (organization_id, workspace_id, key, state, changed_ms) values ('$org', '', 'hub:echo__say', 'always', $(date +%s)000)"
+start_engine
+wait_for "the server echo again after the restart" 30 listed 2
+before="$(cards)"
+tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-42. Then reply with what it answered, and nothing else." > /dev/null
+n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
+[ "$(cards)" = "$before" ] || fail "hub-outside: a card came for a tool that is always allowed"
+tool chat read "$chat" | grep item_completed | has "tool_call  mcp__pitwall__echo__say completed.*quince-42" || fail "hub-outside: the call of echo__say did not complete with its text"
+[ "$(calls)" = 1 ] || fail "hub-outside: the server got $(calls) calls, not 1"
+grep '"tools/call"' "$echo_log" | has -E '"name": ?"say"' || fail "hub-outside: the server did not get its own tool name"
+tool chat read "$chat" | grep assistant_text | tail -1 | has "quince-42" || fail "hub-outside: the answer does not hold quince-42"
+ok "hub-outside: the tool of an outside server ran once through the hub"
 fi
 
 echo "--- frames with no rule (raw):"

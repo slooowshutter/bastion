@@ -1,0 +1,22 @@
+/* Needs you: the few places where a block of affectUI needs a word of the page. */
+
+/* Permission Request: the first line of "What will happen" is the command itself, in the face of code. */
+.aui-theme.aui-theme [data-dashboard-page="needs-you"] .ui-prqc__row:first-child .ui-prqc__rlabel {
+    font-family: var(--code-font, ui-monospace, "SF Mono", Menlo, monospace);
+    font-size: 12.5px;
+}
+
+/* Decision Card: "Later" is the button of the page, above the card. Escape still sets the item aside. */
+.aui-theme.aui-theme [data-dashboard-page="needs-you"] .ui-dcdc__later {
+    display: none;
+}
+
+/* Approval Card, a task for the owner: there is nothing to deny. "Later" above the card sets it aside. */
+.aui-theme.aui-theme [data-dashboard-page="needs-you"] [data-kind="do"] .ui-apcc__btn--ghost {
+    display: none;
+}
+
+/* Approval Card cuts what leaves its content: the hairline around a button, a field or a code block inside it must show. */
+.aui-theme.aui-theme [data-dashboard-page="needs-you"] .ui-apcc__preview {
+    overflow: visible;
+}
