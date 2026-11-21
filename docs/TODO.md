@@ -6385,7 +6385,172 @@ A "Network" page for each machine, in the devices page of section 3.
 4. A warning when a link is slow? Proposed: the footer chip only, never a pop-up.
 5. Other numbers on the same page: memory, CPU and disk of each machine (17.2, row 6)? Proposed: yes, as one more part, "Machine", read from the same rows. One page then answers "why is it slow".
 
-## 58. Still to do for this list
+## 58. Cloud providers: the state of each deploy, its build log and the logs of the live app, inside Pitwall
+
+Asked by the owner on 21 Nov (notes, cloud-1): the logs of the cloud providers, for example the state of a Vercel deploy "and all that stuff", seen inside the app and not on the provider's site.
+
+**The problem.** A deploy fails, or a page throws errors in production, and the owner finds out in a Vercel tab of the browser or from an email. To act, the owner copies the log into the chat of the agent. Section 35 already plans one row, "Preview deploy", with its state and a link, read from GitHub (35.4, row 7). Nothing shows the build log, the logs of the live app, the production deploy, or a provider that is down.
+
+### 58.1 What the owner uses (scan of 21 Nov)
+
+In `~/Documents/Code` on the 16, 130 folders:
+
+| Provider | Projects | Found by | CLI on the 16 |
+|---|---|---|---|
+| Vercel | 9 linked, 8 with a `vercel.json` | `.vercel/project.json` (`projectId`, `orgId`) | `vercel` 49.2.0, logged in |
+| Supabase | 16 with a `supabase/` folder | The folder, and the project of `supabase link` (where it is kept: to check) | `supabase` 2.109.1 |
+| Cloudflare Workers | 1 | `wrangler.toml` or `wrangler.jsonc` | Not installed |
+| Netlify, Fly.io, Railway, Render | 0 | `netlify.toml`, `fly.toml`, `railway.json` or `railway.toml`, `render.yaml` | Not installed |
+
+So Vercel comes first, then Supabase. The others come when a project uses them.
+
+### 58.2 What the best do, and what we take
+
+Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| The Vercel dashboard | Each deploy with its state and its build log. Runtime logs filtered by level, path, status code and time | The same three views, for every provider, in one place |
+| Menu bar apps: Deplog, DeployBar, Deploy Status for Vercel, Menuflare | A colored icon for the last deploy, a notice when one is ready or fails. Deplog adds GitHub Actions and explains a failed build. Menuflare covers Cloudflare, Vercel and Railway in one list | One list across providers. A notice for failures only |
+| `vercel logs` | Runtime logs with `--query 'level:error'`, `--since`, `--until` and `--json`, up to 10,000 lines. Vercel's changelog calls it "optimized for agents". `--follow` is deprecated: the CLI no longer streams | The words of its filters. The agent of the chat can run it too |
+| Vercel MCP (`mcp.vercel.com`, OAuth) | `list_deployments`, `get_deployment` and `get_runtime_logs` for an agent | Agents can use it today through the MCP page (section 1). Pitwall's page is for the owner's eyes |
+| Vercel and Netlify on GitHub | A deployment status on each commit, with its state and its link (35.1) | The state of every deploy with no provider login (58.3, level 0) |
+
+**What nobody does.** None of them ties a failed deploy or a production error to the workspace and the chat that made the change. Pitwall knows the branch and the commit of each deploy, so it can say "Failed: the build of `lusaka`, from the chat 'Signup page'", and give the log to that agent in one click.
+
+Sources:
+
+- [Vercel: list deployments](https://vercel.com/docs/rest-api/reference/endpoints/deployments/list-deployments), [deployment events](https://vercel.com/docs/rest-api/reference/endpoints/deployments/get-deployment-events), [runtime logs of a deploy](https://vercel.com/docs/rest-api/reference/endpoints/logs/get-logs-for-a-deployment), [webhooks](https://vercel.com/docs/webhooks), [`vercel logs`](https://vercel.com/docs/cli/logs), [`vercel logs` for agents](https://vercel.com/changelog/vercel-logs-cli-command-now-optimized-for-agents-with-historical-log), [Vercel MCP tools](https://vercel.com/docs/agent-resources/vercel-mcp/tools)
+- [Supabase: `logs.all` replaced by the logs endpoint](https://supabase.com/changelog/48235-migration-of-supabase-management-api-logs-all-analytics-endpoint-to-logs-endpoint)
+- [Cloudflare: Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference), [Workers Logs and its query API](https://developers.cloudflare.com/changelog/2025-04-09-qb-workers-logs-ga)
+- [Netlify API](https://docs.netlify.com/api/get-started), [Railway public API](https://docs.railway.com/integrations/api), [Fly.io: logs API options](https://fly.io/docs/monitoring/logs-api-options/), [Render API](https://render.com/docs/api)
+- [GitHub: deployment statuses](https://docs.github.com/en/rest/deployments/statuses)
+- [Deplog](https://community.vercel.com/t/monitor-vercel-deployments-on-your-mac-menu-bar/5643), [DeployBar](https://www.producthunt.com/products/deploybar), [Menuflare](https://apps.apple.com/us/app/menuflare/id6757204127)
+
+### 58.3 How the engine gets the data: three levels
+
+The engine on the host reads the providers. Each level adds to the one before.
+
+| Level | Login | What it gives |
+|---|---|---|
+| **0. GitHub only** | The `gh` login that section 8 already needs | The deployment statuses that the provider posts on GitHub: `queued`, `in_progress`, `success`, `failure`, `error`, `inactive`, with the link of the deploy (`environment_url`) and often of its log (`log_url`). Vercel and Netlify post them when the repository is connected. Preview and production |
+| **1. The provider's CLI, logged in on the host** (21.6) | None more | What the CLI prints. `vercel inspect <url> --logs`: the build log. `vercel logs --json`: runtime logs. `vercel list --status ERROR`: the failed deploys, as text only (`vercel list` has no JSON in 49.2.0). The other CLIs: to check tool by tool. Pitwall never reads the CLI's own token file (21.8) |
+| **2. A token in the vault** (21.6, option B) | One token for each provider, read-only or for one team when the provider allows it | The provider's API, the table below: every deploy, the build log live, runtime logs, by project |
+
+The APIs, checked on 21 Nov:
+
+| Provider | Deploys | Build log | Runtime logs | Live |
+|---|---|---|---|---|
+| Vercel | `GET /v7/deployments` | `GET /v3/deployments/{id}/events` | `GET /v1/projects/{project}/deployments/{id}/runtime-logs` | `follow=1` on the events streams the build. Runtime logs: to check |
+| Supabase | No deploys. Edge Functions and migrations | None | `GET /v1/projects/{ref}/analytics/endpoints/logs`, in ClickHouse SQL, 24 hours at most for each query, scope `analytics:read`. The old `logs.all` answers `410 Gone` since 23 Sep 2026 | Poll |
+| Cloudflare Workers | Workers Builds: `GET /accounts/{account}/builds/workers/{script}/builds`. A user token only | `GET /accounts/{account}/builds/builds/{build}/logs` | Workers Logs, a query API, kept 7 days | `wrangler tail` |
+| Netlify | `GET /sites/{site}/deploys`, by state and branch | No read endpoint found in Netlify's own pages. To check | None | Poll |
+| Railway | GraphQL, `backboard.railway.com/graphql/v2` | A subscription | A subscription for deploy, environment and HTTP logs | WebSocket |
+| Fly.io | Machines API (`api.machines.dev/v1`), with no logs | None | `GET /api/v1/apps/{app}/logs`: what `fly logs` calls, not documented | NATS, or poll with `next_token` |
+| Render | `GET /v1/services/{service}/deploys` | Through `/v1/logs` | `GET /v1/logs` | WebSocket, `/v1/logs/subscribe` |
+
+The rows of Railway and Render come from third-party copies of their schemas. To check on their own pages before the build.
+
+- **Polling, not webhooks.** Vercel sends webhooks (`deployment.created`, `deployment.succeeded`, `deployment.error`, `deployment.canceled`, `deployment.promoted`), but a webhook needs a public address, and the host sits at home behind Tailscale. So the engine polls: every 10 seconds while a deploy builds and someone watches it (a window or the phone), every 2 minutes otherwise. Runtime logs only while their view is open, and one count of errors every 5 minutes for the Deploys page.
+- **The status of each provider.** Each status page answers one JSON with no login (`/api/v2/status.json`). Checked on 21 Nov for Vercel, Netlify, Cloudflare, Supabase, Fly.io and Render. Railway's gives HTML: its JSON is to find. Read every 5 minutes, only for the providers in use.
+
+### 58.4 Which workspace made the deploy
+
+- A deploy carries its branch and its commit: on Vercel `meta.githubCommitRef` and `meta.githubCommitSha`, on GitHub the `ref` and `sha` of the deployment (field names to check). The engine matches the branch to a workspace, and the commit to the chat whose agent made it, when the engine saw that commit.
+- A deploy of the main branch is production. It belongs to the project, not to a workspace.
+- A project is linked to its provider project once: read from `.vercel/project.json`, else picked by the owner from the provider's list.
+
+### 58.5 Where it shows
+
+**In the workspace.**
+
+- Row 7 of 35.4, "Preview deploy", grows: the state, the age, the link, and two buttons, "Build log" and "Logs".
+- A chip in the bar of 41, after the servers: "▲ Preview · Ready · 2 min", red when it failed. A click opens the deploy panel.
+- A failed build: "Fix with the agent" sends its error lines (each line with an error, and the last 200 lines) to the agent of the chat that made the commit, as row 6 of 35.4 does for CI.
+
+**The deploy panel.** A pane, like a terminal tab, read only.
+
+```
+ ▲ Vercel · fitfight · Preview · lusaka · a1b2c3d                          ✕ Failed 1 min ago
+ ┌ Build ─ Logs ─ Details ─────────────────────────────────────────────────────────────────┐
+ │ 14:02:11  Installing dependencies…                                                      │
+ │ 14:02:40  ▲ Next.js 16.0.3                                                              │
+ │ 14:03:05  Type error: Property 'email' does not exist on type 'User'.                   │  red
+ │           app/signup/page.tsx:42:18                                                     │  opens the file
+ │ 14:03:05  Error: Command "next build" exited with 1                                     │  red
+ └─────────────────────────────────────────────────────────────────────────────────────────┘
+   Fix with the agent        Open in Vercel        Copy as text
+```
+
+- **Build:** the build log, live while it builds. Errors in red. A path with a line number opens the file (section 11).
+- **Logs:** the runtime logs of this deploy. Filters: level, status code (`5xx`), path, text, and time (30 minutes, 1 hour, 24 hours, or a range). The lines of one request are grouped. Live while open, when the provider allows it.
+- **Details:** the commit and its chat, the time to build, the domains, Preview or Production.
+
+**A "Deploys" page in the Dashboard,** beside "Needs you" (30) and "Compare" (56).
+
+| Part | What it shows |
+|---|---|
+| Production | One row for each project: the provider, the live deploy, its state and age, the errors of the last hour from the runtime logs, and a small line of the last 24 hours |
+| Previews | The deploys of open workspaces, newest first, with the workspace and the chat |
+| Supabase | For each project, the errors of the last hour by source: API, Postgres, Auth, Edge Functions, Storage |
+| Providers | The status of each provider in use: "Vercel: all good", or the title of the incident with its link |
+
+**Notices.**
+
+- A production deploy fails: a notice on the Mac and the phone, and an item in "Needs you" (30).
+- A preview deploy fails: the dot of the workspace turns red (35.3). No notice. The agent sees it in the brief.
+- A provider has an incident: a line on the Deploys page, and a chip in the window footer, as 57.4 does for a slow link. No notice.
+
+**For agents.** The brief of the workspace (5.2, `.context/brief.md`) gets a `deploy:` line with the state and the link. "Copy as text" gives the panel as text.
+
+### 58.6 Rules
+
+- **Tokens.** Read-only, or for one team or project, when the provider allows it. Kept as in 21.6 option B: the Keychain of the host, never shown, never in a log (17.6).
+- **Logs hold the data of the owner's users.** Runtime logs hold paths, IP addresses, user agents, and what the app printed, sometimes an email or a token. They are read on demand and kept in memory while the view is open. The host keeps only the counts of errors. Nothing goes anywhere but the owner's devices.
+- **Logs are untrusted text.** Any visitor of the site writes the path, the headers and the form fields that land in a log. When a log goes to an agent ("Fix with the agent"), it goes as quoted data, with anything shaped like a token masked (17.6). An instruction found in a log is never a reason to act (7.3).
+- **Read only at first.** No redeploy, rollback or setting change from Pitwall in the first version (58.10, question 2).
+
+### 58.7 How it would be built
+
+- One engine part, "cloud", with one small reader for each provider. Vercel first, the others when a project uses them (58.1).
+- Level 0 needs only the PR query of section 8, so the deploy row works before any token.
+- The counts of errors go in the host database by minute, like the rows of 57.3.
+- The panel uses the log reader of section 17: filters, search, "Copy as text".
+- Depends on: 8 (the PR query), 21.6 option B (the vault) for level 2, 35 (the row), 41 (the bar).
+
+### 58.8 First test, before any code
+
+1. With the `vercel` CLI on the 16, for the 9 Vercel projects: list the last deploys, read the build log of the last failed one, and the production errors of the last 24 hours. Note what each command gives and how long it takes.
+2. With a Vercel token: the same through the API. Check whether Vercel has a read-only token, how long it keeps runtime logs on the owner's plan, and whether they stream live.
+3. For one Supabase project: the errors of the last hour, with one SQL query on the logs endpoint.
+4. Then decide question 1 of 58.10.
+
+### 58.9 Left out, and why
+
+- **Webhooks:** they need a public address. Later, if Pitwall ever has one.
+- **AWS, Google Cloud, Azure:** each is a world of its own (CloudWatch, Cloud Logging). Later, when a project uses one.
+- **A store of logs, searched over weeks:** the provider keeps them. Pitwall is a window, not a log store.
+- **Error trackers (Sentry and others):** close, but not infrastructure. The same panel later.
+
+### 58.10 Open questions, each with a proposal
+
+1. Level 1 or level 2 for Vercel? Proposed: level 0 at once, with no login; level 1 for the build log of a failed deploy; level 2 when the owner pastes a token. A Vercel login through OAuth (a Vercel integration) when other people use Pitwall.
+2. Actions: redeploy, promote, rollback, cancel? Proposed: not in the first version. Then "Redeploy" and "Rollback" for production, each after a confirm, and only when the ship level of the repository allows it (7.4).
+3. A notice when production errors jump? Proposed: yes, once the counts of 58.7 have a week of history: 3 times the usual rate for 10 minutes.
+4. A log drain, the provider pushing every log to the host, to keep them longer? Proposed: no. It needs a public address, and it stores the data of the owner's users.
+5. Where does the Deploys page live? Proposed: in the Dashboard, beside "Needs you". The project in the sidebar shows a red dot when production fails.
+
+### 58.11 Related sections
+
+- 8: the PR feed, where the Vercel bot comments and "Deployed to Preview" already show.
+- 17: the log of Pitwall itself. 58 is the logs of the owner's own apps.
+- 21: the CLI tools and their logins. 21.6 option B is the vault for the tokens.
+- 30: "Needs you", for a failed production deploy.
+- 35: row 7, "Preview deploy", which 58 fills.
+- 41: the bar, with one chip for the deploy.
+- 57: the Network page. Both read rows by minute from the host database.
+
+## 59. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
