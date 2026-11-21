@@ -1690,7 +1690,7 @@ mod tests {
             device_id: "d".into(),
             token: "ab".into(),
             environment: pb::PushEnvironment::Sandbox,
-            topic: "dev.pitwall.phone".into(),
+            topic: "com.marclamy.bastion".into(),
             collapse_id: "c:finished".into(),
             payload: "{}".into(),
         };
@@ -1741,7 +1741,7 @@ mod tests {
                 device_id: "d".into(),
                 token: "ab".repeat(32),
                 environment: pb::PushEnvironment::Sandbox,
-                topic: "dev.pitwall.phone".into(),
+                topic: "com.marclamy.bastion".into(),
                 collapse_id: "c:failed".into(),
                 payload: "{}".into(),
             };
@@ -1819,7 +1819,7 @@ mod tests {
             &pb::RegisterPush {
                 token: "ab".repeat(32),
                 environment: pb::PushEnvironment::Production as i32,
-                topic: "dev.pitwall.phone".into(),
+                topic: "com.marclamy.bastion".into(),
             },
             1,
         )
@@ -2677,7 +2677,7 @@ mod tests {
         let register = pb::RegisterPush {
             token: token.clone(),
             environment: pb::PushEnvironment::Production as i32,
-            topic: "dev.pitwall.phone".into(),
+            topic: "com.marclamy.bastion".into(),
         };
         let store = engine.inner.options.store.clone();
         crate::push_rows::register_push(&store, &devices, &caller, &register, 1).expect("registered");

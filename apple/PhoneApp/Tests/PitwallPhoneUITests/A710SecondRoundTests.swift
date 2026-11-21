@@ -102,7 +102,7 @@ private let a710s_didNotReach = "Your answer did not reach Home Mac. Open Bastio
     defer { Task { await setup.end() } }
     // The process started again: what was shown with "Allow" is not known.
     let center = A710Center()
-    let fresh = LocalNotifier(model: setup.model, bundleIdentifier: "dev.pitwall.phone", makeCenter: { center }, approvalWait: 3, actionWait: 5)
+    let fresh = LocalNotifier(model: setup.model, bundleIdentifier: "com.marclamy.bastion", makeCenter: { center }, approvalWait: 3, actionWait: 5)
     fresh.begin()
     let respond = try #require(center.respond)
     await respond(PhoneNotificationResponse(action: .allow, payload: a710_payload()))

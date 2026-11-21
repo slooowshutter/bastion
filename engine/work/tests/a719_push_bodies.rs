@@ -84,7 +84,7 @@ fn a719_approval_apns_is_the_approval_body() {
     assert_eq!(text(approval, "name"), "needsYouWithDeny");
     let mut apns = fixture("approval.apns");
     let bucket = apns.as_object_mut().expect("an object").remove("Simulator Target Bucket");
-    assert_eq!(bucket, Some(Value::from("dev.pitwall.phone")), "the bundle of the app");
+    assert_eq!(bucket, Some(Value::from("com.marclamy.bastion")), "the bundle of the app");
     let built: Value = serde_json::from_str(&payload(text(&file, "host_id"), &notification(&approval["notification"]))).expect("JSON");
     assert_eq!(apns, built, "the rest is what the host builds");
 }

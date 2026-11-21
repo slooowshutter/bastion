@@ -23,7 +23,7 @@ private let tokenHex = "ab01ff10"
     let register = try #require(await on.registers().first)
     #expect(register.token == tokenHex)
     #expect(register.environment == .sandbox)
-    #expect(register.topic == "dev.pitwall.phone")
+    #expect(register.topic == "com.marclamy.bastion")
     // iOS was asked for the token (the permission was allowed already).
     #expect(on.remote.asks == 1)
 }
@@ -384,7 +384,7 @@ private func a719_profile(_ entitlements: String) -> Data {
     let remote = A719Remote()
     let notifier = setup.notifier
     let handler = PushHandler(
-        model: setup.model, enabled: true, environment: .sandbox, topic: "dev.pitwall.phone", permission: { await notifier.permission() },
+        model: setup.model, enabled: true, environment: .sandbox, topic: "com.marclamy.bastion", permission: { await notifier.permission() },
         remote: remote)
     notifier.push = handler
     handler.begin()

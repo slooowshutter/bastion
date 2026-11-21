@@ -492,7 +492,7 @@ mod tests {
             ]
         );
         let insert =
-            "INSERT INTO push_target (device_id, token, environment, topic, updated_ms) VALUES (?1, 'ab', ?2, 'dev.pitwall.phone', 1)";
+            "INSERT INTO push_target (device_id, token, environment, topic, updated_ms) VALUES (?1, 'ab', ?2, 'com.marclamy.bastion', 1)";
         store.conn().execute(insert, ["d1", "sandbox"]).expect("sandbox");
         store.conn().execute(insert, ["d2", "production"]).expect("production");
         assert!(store.conn().execute(insert, ["d3", "SANDBOX"]).is_err(), "only the two words");
