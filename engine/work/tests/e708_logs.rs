@@ -181,7 +181,7 @@ fn push(token: &str) -> Push {
         device_id: "11111111-2222-4333-8444-555555555555".into(),
         token: token.into(),
         environment: pb::PushEnvironment::Production,
-        topic: "dev.pitwall.phone".into(),
+        topic: "com.marclamy.bastion".into(),
         collapse_id: "c:finished".into(),
         payload: r#"{"aps":{"alert":{"title":"w","body":"Finished"},"sound":"default","thread-id":"c"},"pw":{"v":1,"h":"h","c":"c","k":"finished"}}"#
             .into(),

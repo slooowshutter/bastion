@@ -42,7 +42,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, 
 
 const KEY_ID: &str = "ABCDE12345";
 const TEAM_ID: &str = "TEAM123456";
-const TOPIC: &str = "dev.pitwall.phone";
+const TOPIC: &str = "com.marclamy.bastion";
 /// A time of the clock of the tests: 2026-11-11.
 const NOW: u64 = 1_794_400_000;
 
@@ -300,7 +300,7 @@ fn e708_config_quoting() {
         format!(
             "url = \"{BASE}/3/device/{token}\"\n\
              header = \"authorization: bearer h.c.s\"\n\
-             header = \"apns-topic: dev.pitwall.phone\"\n\
+             header = \"apns-topic: com.marclamy.bastion\"\n\
              header = \"apns-push-type: alert\"\n\
              header = \"apns-priority: 10\"\n\
              header = \"apns-expiration: {}\"\n\

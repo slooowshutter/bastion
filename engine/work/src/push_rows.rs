@@ -757,7 +757,7 @@ mod tests {
         pb::RegisterPush {
             token: token.into(),
             environment: pb::PushEnvironment::Sandbox as i32,
-            topic: "dev.pitwall.phone".into(),
+            topic: "com.marclamy.bastion".into(),
         }
     }
 

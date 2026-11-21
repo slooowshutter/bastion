@@ -152,7 +152,7 @@ const MACHINE: &str = "test-machine";
 
 /// What the phone gives for push: a token of the right form, not of Apple.
 const PUSH_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-const PUSH_TOPIC: &str = "dev.pitwall.phone";
+const PUSH_TOPIC: &str = "com.marclamy.bastion";
 
 /// The addresses of the peers of the tries of a pairing: three, because the
 /// host counts at most `PAIR_TRIES_PER_PEER_MAX` failed tries of an address.
@@ -2948,7 +2948,7 @@ enum Colour {
         for text in ["a /Users/x b", "in /tmp/pw-p4-1", "/private/var", "/var/folders/ab", "/home/x"] {
             assert!(std::panic::catch_unwind(|| check_no_leak("t", text)).is_err(), "{text}");
         }
-        check_no_leak("t", "Test Host, test-machine, dev.pitwall.phone, claude");
+        check_no_leak("t", "Test Host, test-machine, com.marclamy.bastion, claude");
     }
 
     #[test]
