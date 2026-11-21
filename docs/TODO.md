@@ -6550,40 +6550,54 @@ The rows of Railway and Render come from third-party copies of their schemas. To
 - 41: the bar, with one chip for the deploy.
 - 57: the Network page. Both read rows by minute from the host database.
 
-## 59. Voice agent, version 1 (build tonight): talk to Chief with music on and the phone locked
+## 59. Voice agent, version 1 (build tonight): brainstorm out loud with music on and the phone locked, and find every idea later
 
-Asked by the owner on 21 Nov, on a voice call. **High priority, to build tonight and fast.** The parts that take longer are in section 60. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 59 and 60 say where and how the owner uses it.
+Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in a chat (`notes/2026-11-21-owner-notes-voice.md`). **High priority, to build tonight and fast.** The parts that take longer are in section 60. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 59 and 60 say where and how the owner uses it.
 
-**The goal, in his words.** "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." And: mid effort, very high impact, "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
+**The goal, in his words.** On the call: "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." In the chat: "I just want to be able to talk to an agent that IDs brainstorm with it and then it to write all those stuff so I can access them later on because I'll do all my ideas." Mid effort, very high impact: "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
 
 **Why version 1 first.** With it, "at least the backbone of the app is usable", so the rest of the app can be built through the app.
 
+**No Chief in version 1.** Chief is not built: there is no Chief in `engine/` or `apple/`, only in the web design (`testing-ui/`). The owner, 21 Nov: "We don't need to make the chief maybe then. We need to make just the ideas and the dashboard." So version 1 talks to no other agent: it does not start work, send orders to a workspace or open PRs. Orders by voice ("make a PR for X") wait for Chief (60.3).
+
 ### 59.1 What version 1 does
 
-- **A voice agent in the iPhone app and the Mac app.** It runs on ElevenLabs and talks to Chief: it passes what the owner says to Chief and speaks Chief's answers (shape B of 5.8.2).
+- **A brainstorm partner, by voice, in the iPhone app.** It listens, asks back, pushes on the idea and sums it up. A thinking partner, not a dictation box.
+- **It writes the ideas down.** When an idea is clear, or when the owner says "save that", the agent saves it into Ideas (19): a short title, the points in the owner's words, and its own summary. The whole talk is kept with the idea, so nothing said is lost. Saving never fails (19.2): it is kept on the phone first and sent to the home Mac when the Mac can be reached.
+- **Find them later.** A first Ideas screen on the phone and on the Mac: the list, newest first; open one to read it and its talk. The rest of 19 (the share sheet, the states, giving ideas to Chief) comes later.
+- **Recall by voice.** "What did I say about the notebooks yesterday?" The agent can read the saved ideas.
+- **A minimal dashboard in the iOS app.** The workspaces, and for each one what is done and what is not. He can also ask "what is being done?" and the agent reads it out. Read only.
 - **Music keeps playing.** The app's audio session mixes with other apps (`mixWithOthers`), or lowers the music while the agent speaks (`duckOthers`), in place of stopping it. Today voice apps stop his music. With headphones, the mic does not hear the music.
 - **Works with the phone locked**, like a call: background audio keeps the mic and the voice running with the screen off.
-- **Brainstorm by voice.** What he says while walking is saved into the app: ideas (19), and orders for a workspace through Chief.
-- **A minimal dashboard, also in the iOS app.** The workspaces, and for each one what is done and what is not done, so he can ask "what is being done?" and see it.
+- **AirPods sound worse during the talk, and that is accepted.** AirPods drop to a call mode while the mic is on. The owner: "it's fine if the drop lower quality while they make it sound. That's fine expected."
 
 ### 59.2 The voice stack: ElevenLabs (decided)
 
-The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." ElevenLabs Agents, with Claude as the model behind the voice, and ElevenLabs' iOS SDK and tools in the app. These details come from a separate look at vendors, to check while building.
+The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." ElevenLabs Agents, with Claude as the model behind the voice, and ElevenLabs' iOS SDK in the app. These details come from a separate look at vendors, to check while building.
 
-### 59.3 Left for section 60
+- **The agent's tools run in the app** (ElevenLabs "client tools"): `save_idea`, `find_ideas` and `workspaces_status`. The app answers them from the engine.
+- **The setup of the agent lives in the repo**: its prompt, its tools and its model, applied with ElevenLabs' API, so it can be made again and reviewed like code.
+- **The API key never goes in the app.** It stays on the home Mac. For each talk the app asks the engine for a short-lived signed address of the agent (ElevenLabs' signed URL or conversation token; to check in their docs which one the iOS SDK takes).
 
-A local voice model, a custom lock-screen view with a live transcript, every Chief tool on the voice agent, and a cheaper voice stack.
+### 59.3 Where it is kept: the engine's database
 
-### 59.4 To check while building (from the call, not checked in Apple's docs)
+The engine already has one SQLite database for each host: `state/pitwall.db` (`engine/store`, with rusqlite, and the migrations `0001` to `0007` in `engine/migrations`). Ideas go in a new table `idea` (migration `0008`): the title, the points, the summary, the talk's transcript, where it came from (voice now; typed and shared later), its state (19.3) and the times. The feedback of section 40 goes in the same database.
 
-- AirPods may drop to a lower-quality call mode while the mic is on, so the music sounds worse during the talk.
+### 59.4 Left for section 60
+
+A local voice model, a custom lock-screen view with a live transcript, Chief and its tools on the voice agent (orders and PRs by voice), and a cheaper voice stack.
+
+### 59.5 To check while building (from the call, not checked in Apple's docs)
+
 - How long iOS keeps background audio running, and the battery cost of an hour of walking.
 - The latency of ElevenLabs on a walk, with music on.
+- The ElevenLabs SDK sets up the phone's audio itself (it runs on LiveKit): check that it can be told to mix with the music, or that the app can set the audio session after it.
 
-### 59.5 Open questions
+### 59.6 Open questions
 
-1. "The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?
-2. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use?
+1. ~~"The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?~~ Answered on 21 Nov: Ideas (19).
+2. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use? Default: voice on the iPhone first; the Ideas screen on both.
+3. Does the agent save an idea on its own, or only when he says "save that"? Default: on its own, and it says "saved" in one word so he knows.
 
 ## 60. Voice agent, later: what waits until version 1 (59) works
 
