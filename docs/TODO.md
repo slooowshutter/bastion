@@ -4325,6 +4325,17 @@ Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
 
 **Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
 
+### 40.1 Decided on 21 Nov: build the feedback tool now, without Chief
+
+The owner, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4): "add a feedback toold so the agent can submit feedback for new tools or bad design or errors! we need to store that somewhere do we have a db ?"
+
+- **Yes, there is a database.** Each engine keeps `state/pitwall.db` (SQLite, `engine/store`, the migrations of `engine/migrations`). Feedback goes in a new table `feedback`, in the same migration as the `idea` table of 59.3. This answers "where issues are stored" above.
+- **The tool.** `send_feedback`, an engine tool on the `pitwall` MCP server that every chat already has, beside `workspace_info` (CONTRACTS-3.md 16.4). Every agent gets it with no setup.
+- **What the agent sends.** `kind`: `missing_tool` (a tool it needed and did not have), `bad_design` (a screen, a tool or a flow that got in its way), or `error` (something failed). `title`: one line. `details`: what it tried, what happened, what it expected, and log lines when it has them. The engine adds who sent it: the chat, the workspace, the project, the agent, the model and the time.
+- **Where the owner reads it.** A Feedback page in the Dashboard: newest first, a filter by kind, the chat that sent it one click away. States: New, Accepted (it becomes a to-do or a card), Dropped. The same kind and title from many chats show as one row with a count.
+- **Limits.** One feedback is at most `HUB_MESSAGE_MAX_BYTES`. At most 10 from one chat in an hour, so an agent in a loop cannot fill the table; past that the tool answers "too much feedback from this chat, try in an hour". The tool's description tells the agent never to paste a secret, and the redaction of section 17 runs on the details.
+- **Chief later.** When Chief exists, it reads the New ones and runs the flow above (triage, link or create an issue, answer the agent). Until then the owner reads the page.
+
 ## 41. A bar of what runs in a workspace: every server and browser, apart from the chat
 
 Asked by the owner on 15 Nov, in a chat, in the owner's words (note 71):
@@ -6635,7 +6646,55 @@ The owner chose ElevenLabs on 21 Nov (59.2). Only if its cost by use grows too h
 3. Can the talk keep the music playing and also look like a call (CallKit), or is it one or the other?
 4. What can the lock screen show: a transcript, the chat, or only a call screen?
 
-## 61. Still to do for this list
+## 61. Every file Bastion keeps on a disk, explained in Settings: what it is for, how it works, and whether it can be deleted or copied
+
+Asked by the owner on 21 Nov, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4), in his words:
+
+> So we would be nice to add inside the to-do or that we add a mapping of like, you know sometimes we have mini files that need the app to work in OPTC in the project directory or inside OPT slash or inside .file whatever folder meant We need to document those files inside the the app settings to tell the user what those are for and then how they work. If they want to delete it because whatever or copy them or I don't know. We just explain what they are, what they use for.
+
+**The idea.** A Files page in Settings that lists every file and folder Bastion writes, on each host and in each project: what it is for, how it works, its size, and what happens if it is deleted or copied. Nothing is a mystery file.
+
+### 61.1 The files today (read from the code on 21 Nov)
+
+From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's root is `/opt/pitwall` on a host, `~/.pitwall` on a host with no sudo, and `~/Library/Application Support/Pitwall/local` for the Mac's own engine.
+
+| Where | What it is for | Delete it | Copy it |
+|---|---|---|---|
+| `bin/pitwalld`, `bin/pitwall` | The engine and its command line tool | Removes Bastion from that host | No: install with `pitwall machine` |
+| `state/pitwall.db` | The database: projects, workspaces, chats, usage, ideas (59) and feedback (40) | Loses everything. Only through "Reset this engine" | As a backup, with the engine stopped or with SQLite's backup |
+| `state/engine.json`, `engine.json.moved` | The state file of part 1, moved into the database | Safe once moved | No need |
+| `state/devices.json` | The paired phones and Macs, and the SHA-256 of their tokens | Unpairs every device | No |
+| `state/cli.token` | The token of the `pitwall` tool. A secret | The tool stops working until the engine makes a new one | Never |
+| `state/pitwalld.sock`, `state/keeper.sock` | The local sockets, made at each start | Harmless when the engine is stopped | No |
+| `state/pitwalld.log`, `state/keeper.log` | The logs of the engine and of its keeper | Safe | Yes, to send with a bug report (40) |
+| `state/settings.json` | Optional settings of this engine | Back to the defaults | Yes |
+| `state/terminals/<id>/` | The byte log of each terminal, its scrollback | Loses that terminal's history | Yes |
+| `state/chats/<id>/` | The journal of each chat | Loses that chat | Yes |
+| `state/gh/<login>/` | The GitHub login of each account (`GH_CONFIG_DIR`). A secret | Logs that account out | Never |
+| `state/gitconfig/<org>` | The git name and email of each organization | Commits fall back to the host's git config | Yes |
+| `state/tmp/` | Short-lived files; who writes one removes it | Safe when no chat runs | No |
+| `state/archive/<workspace>/` | What an archived workspace keeps: its `.context/` and kept files | That workspace comes back without them | Yes |
+| `state/moves/<id>/` | The package of a move between hosts (mode 0700) | Safe once the move is done | No |
+| `state/service.json` | Which launch agents or units an install started, for `doctor` | `doctor` can no longer check them | No |
+| `w/<workspace>/` | The worktree of each workspace | Use Archive in the app, never a plain delete | No: use a move (part 8) |
+| `~/Library/LaunchAgents/` (Mac), systemd user units (Linux) | Start the engine and its keeper at login | The engine no longer starts by itself | No |
+| `.context/` in a workspace | The folder the agents of a workspace share | Loses their notes. Kept when the workspace is archived | Yes |
+| `.pitwall-write-*` in a workspace | A file write in progress | Safe when no write runs | No |
+| The device key, in the Keychain of each phone and Mac | The identity of that device, in the Secure Enclave when it can be | The device must pair again | Cannot: it never leaves the device |
+
+To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
+
+### 61.2 The Files page
+
+- **One section for each host**, then one for this Mac and one for each project. Each row: the path, its size, one line on what it is for, and "How it works" that opens the longer text.
+- **Buttons, only where they are safe.** Copy the path, Show in Finder (on this Mac), Back up (the database), Delete (only for the rows the table says are safe, and the confirm says what will happen). Secrets (`cli.token`, `state/gh/`) show no contents and no copy. The database has no Delete: that goes through "Reset this engine".
+- **Sizes come from the engine**, so a remote host's files show too.
+
+### 61.3 It stays true
+
+The list is written once, in the engine, beside `paths.rs`, and the app reads it from there. A test fails when `paths.rs` gains a path that the list does not have, so a new file cannot ship without its line.
+
+## 62. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
