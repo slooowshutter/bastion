@@ -6581,7 +6581,43 @@ A local voice model, a custom lock-screen view with a live transcript, every Chi
 2. "The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?
 3. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use?
 
-## 60. Still to do for this list
+## 60. Voice agent, later: what waits until version 1 (59) works
+
+Asked by the owner on 21 Nov, on the same call as 59. He split the voice agent in two: 59 to build tonight, this section for later. Idea only, no build.
+
+### 60.1 A local voice model
+
+On the device, in place of the cloud voice of version 1. Free, private, works with a bad network. The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice.
+
+### 60.2 Lock-screen views
+
+The live transcript, or the chat, on the lock screen while the talk goes on. The owner does not know what iOS allows. From the call, not checked in Apple's docs:
+
+| Way | What it gives | To check |
+|---|---|---|
+| A Live Activity | The last lines on the lock screen and the Dynamic Island | How often it can update, and how much text it can show |
+| CallKit | The system call screen, so the talk looks like a call | It may stop the music, which breaks 59. And it has no custom UI |
+
+### 60.3 The voice agent and Chief's tools
+
+In version 1 the voice agent only talks to Chief. Later, the same three shapes as 5.8.2, still open:
+
+- The voice agent **is** Chief, with all of Chief's tools.
+- The voice agent has **some** of Chief's tools, for example "save an idea" and "what waits on me", and asks Chief for the rest.
+- The voice agent **only talks to Chief**, as in version 1.
+
+### 60.4 The voice vendor
+
+ElevenLabs or another vendor of 5.8.1, beyond what version 1 needs: voices, cost by use, tools in the middle of a talk.
+
+### 60.5 Open questions
+
+1. Local, cloud, or a mix (60.1)? Decide after a walk with version 1.
+2. Is the voice agent Chief, does it have a subset of Chief's tools, or does it keep relaying to Chief (60.3)?
+3. Can the talk keep the music playing and also look like a call (CallKit), or is it one or the other?
+4. What can the lock screen show: a transcript, the chat, or only a call screen?
+
+## 61. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
