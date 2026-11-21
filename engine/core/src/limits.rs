@@ -349,6 +349,15 @@ pub const PROBE_WAIT: Duration = Duration::from_secs(30);
 /// 5.4): macOS can hold it behind a question on the screen of the host.
 pub const FOLDER_ACCESS_WAIT: Duration = Duration::from_secs(5);
 
+/// A look at a folder that has not ended is joined until it is this old;
+/// then a command looks again (CONTRACTS-2.md 5.3b): macOS can keep a read
+/// blocked after the owner allowed the engine.
+pub const FOLDER_LOOK_MAX_AGE: Duration = Duration::from_secs(30);
+
+/// Looks at folders of one engine that have not ended, past which no fresh
+/// look starts at a folder that has one (CONTRACTS-2.md 5.3b).
+pub const FOLDER_LOOKS_STUCK_MAX: usize = 8;
+
 // ------------------------------------------------ part 6 (CONTRACTS-6.md 14)
 
 /// Entries of one `list_files`.
