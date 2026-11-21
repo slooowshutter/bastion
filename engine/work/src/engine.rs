@@ -4,7 +4,7 @@
 //! `create.rs` has the steps of `create_workspace`. `chats.rs` (card E37)
 //! has the chats of part 3 and their commands.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -178,30 +178,109 @@ pub struct Engine {
 /// folder that does not exist yet is no problem here. The text holds no
 /// path of the host (CONTRACTS-2.md 5.3).
 pub(crate) async fn check_folder_access(folder: &Path) -> Result<(), EngineError> {
+    // `pitwalld` takes the home folder of the engine from `HOME` too.
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let probe = folder.to_path_buf();
-    let looked = tokio::time::timeout(
-        FOLDER_ACCESS_WAIT,
-        tokio::task::spawn_blocking(move || std::fs::read_dir(&probe).map(|_| ())),
-    )
-    .await;
-    match looked {
-        Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(failed(
+    look_at_folder(folder, &home, FOLDER_ACCESS_WAIT, move || std::fs::read_dir(&probe).map(|_| ())).await
+}
+
+/// What a look at a folder found: `None` while macOS holds it back.
+type LookAnswer = Option<Result<(), std::io::ErrorKind>>;
+
+/// A look at a folder whose thread has not returned yet.
+#[derive(Clone)]
+struct Look {
+    /// The end of the wait of the command that started the look.
+    until: tokio::time::Instant,
+    answer: watch::Receiver<LookAnswer>,
+}
+
+/// The looks of this process that have not ended, by folder. A thread that
+/// macOS holds back stays blocked until the owner answers, so a command on a
+/// folder that a look still waits for starts no other one (CONTRACTS-2.md 5.3b).
+static LOOKS: Mutex<BTreeMap<PathBuf, Look>> = Mutex::new(BTreeMap::new());
+
+/// Held by the thread of a look. Dropped when the look returns (or panics):
+/// the folder leaves `LOOKS`, so the next command looks again.
+struct Ending {
+    folder: PathBuf,
+    answer: watch::Sender<LookAnswer>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        LOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.folder);
+    }
+}
+
+/// `check_folder_access` with the home folder, the wait and the look given.
+async fn look_at_folder(
+    folder: &Path,
+    home: &Path,
+    wait: Duration,
+    look: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), EngineError> {
+    let (Look { until, mut answer }, ending) = {
+        let mut looks = LOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match looks.get(folder) {
+            Some(waiting) => (waiting.clone(), None),
+            None => {
+                let (sender, answer) = watch::channel(None);
+                let started = Look {
+                    until: tokio::time::Instant::now() + wait,
+                    answer,
+                };
+                looks.insert(folder.to_path_buf(), started.clone());
+                (
+                    started,
+                    Some(Ending {
+                        folder: folder.to_path_buf(),
+                        answer: sender,
+                    }),
+                )
+            }
+        }
+    };
+    // Spawned after the lock is let go: `Ending` takes it when it drops.
+    if let Some(ending) = ending {
+        tokio::task::spawn_blocking(move || {
+            let found = look().map_err(|error| error.kind());
+            ending.answer.send_replace(Some(found));
+        });
+    }
+    // A second command waits for the same look until the same end: after
+    // that end it has the same answer at once.
+    let found = match tokio::time::timeout_at(until, answer.wait_for(Option::is_some)).await {
+        Ok(seen) => seen.map(|seen| *seen),
+        Err(_) => return Err(failed(ErrorCode::FailedPrecondition, held_back(folder, home))),
+    };
+    match found {
+        Ok(Some(Ok(()) | Err(std::io::ErrorKind::NotFound))) => Ok(()),
+        Ok(Some(Err(std::io::ErrorKind::PermissionDenied))) => Err(failed(
             ErrorCode::FailedPrecondition,
             "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow pitwalld",
         )),
-        Ok(Ok(Err(error))) => Err(failed(
-            ErrorCode::FailedPrecondition,
-            format!("the folder cannot be read: {}", error.kind()),
-        )),
-        Ok(Err(error)) => Err(EngineError::internal("the look at a folder", error)),
-        // The thread stays blocked until the owner answers macOS; that is accepted.
-        Err(_) => Err(failed(
-            ErrorCode::FailedPrecondition,
-            "macOS asks on the screen of the host for access to this folder (Documents). Click Allow there, then try again",
-        )),
+        Ok(Some(Err(kind))) => Err(failed(ErrorCode::FailedPrecondition, format!("the folder cannot be read: {kind}"))),
+        // `wait_for` gives an answer that is there, or a closed channel: the
+        // thread of the look panicked before it answered.
+        Ok(None) => Err(EngineError::internal("the look at a folder", "it ended with no answer")),
+        Err(closed) => Err(EngineError::internal("the look at a folder ended with no answer", closed)),
     }
+}
+
+/// The text when macOS holds a look back (CONTRACTS-2.md 5.3b). An engine
+/// signed ad hoc is a new program for macOS after each deploy: the grant of
+/// the one before does not hold, and macOS can hold the look back with no
+/// question on the screen (20 Nov). So the text says both ways. It names a
+/// folder that macOS protects as System Settings does, never by its path.
+fn held_back(folder: &Path, home: &Path) -> String {
+    let asked = ["Documents", "Desktop", "Downloads"]
+        .into_iter()
+        .find(|name| folder.starts_with(home.join(name)))
+        .map_or_else(|| "this folder".to_string(), |name| format!("the {name} folder"));
+    format!(
+        "macOS may ask on the screen of the host for access to {asked}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+    )
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -2124,6 +2203,116 @@ mod folder_access_tests {
         let error = check_folder_access(&file).await.expect_err("not a folder");
         assert_eq!(error.code, ErrorCode::FailedPrecondition);
         assert!(!error.message.contains(dir.path().to_str().expect("utf-8")));
+    }
+}
+
+/// Card A978: the text when macOS holds a look back, and one look at a time
+/// per folder. The looks here are fakes that wait until the test lets them
+/// go, as macOS does until the owner answers. No real folder is read.
+#[cfg(test)]
+mod a978_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A look that counts its start, then waits until its sender sends or is
+    /// dropped, and finds the folder readable.
+    fn held_look(started: &Arc<AtomicUsize>) -> (mpsc::Sender<()>, impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+        let (release, released) = mpsc::channel::<()>();
+        let started = started.clone();
+        let look = move || {
+            started.fetch_add(1, Ordering::SeqCst);
+            // A dropped sender lets the look go too: the test is over.
+            let _ = released.recv();
+            Ok(())
+        };
+        (release, look)
+    }
+
+    fn looking(folder: &Path) -> bool {
+        LOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(folder)
+    }
+
+    #[tokio::test]
+    async fn a978_a_held_back_look_says_both_ways_and_names_the_protected_folder() {
+        let home = PathBuf::from("/Users/a978-names");
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        let cases = [
+            (home.join("Documents/Code"), "the Documents folder"),
+            (home.join("Documents"), "the Documents folder"),
+            (home.join("Desktop"), "the Desktop folder"),
+            (home.join("Downloads/repos"), "the Downloads folder"),
+            (home.join("Code"), "this folder"),
+            (home.join("DocumentsOld"), "this folder"),
+            (PathBuf::from("/Volumes/a978/Documents"), "this folder"),
+        ];
+        for (folder, named) in cases {
+            let (release, look) = held_look(&started);
+            releases.push(release);
+            let error = look_at_folder(&folder, &home, Duration::from_millis(50), look)
+                .await
+                .expect_err("macOS holds the look back");
+            assert_eq!(error.code, ErrorCode::FailedPrecondition, "{folder:?}");
+            assert_eq!(
+                error.message,
+                format!(
+                    "macOS may ask on the screen of the host for access to {named}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+                ),
+                "{folder:?}"
+            );
+            assert!(
+                !error.message.contains("/Users") && !error.message.contains("/Volumes"),
+                "no path: {folder:?}"
+            );
+        }
+        drop(releases);
+    }
+
+    #[tokio::test]
+    async fn a978_two_commands_on_one_waiting_folder_start_one_look() {
+        let home = PathBuf::from("/Users/a978-one-look");
+        let folder = home.join("Documents/Code");
+        let started = Arc::new(AtomicUsize::new(0));
+
+        // The first command waits its time, and its look stays blocked.
+        let (release_first, look) = held_look(&started);
+        let first = look_at_folder(&folder, &home, Duration::from_millis(100), look)
+            .await
+            .expect_err("held back");
+
+        // A second command with a long wait has the same answer at once: it
+        // waits for the look of the first, which has waited out.
+        let (_never, look) = held_look(&started);
+        let begun = std::time::Instant::now();
+        let second = look_at_folder(&folder, &home, Duration::from_secs(60), look)
+            .await
+            .expect_err("held back");
+        assert!(begun.elapsed() < Duration::from_secs(30), "at once: {:?}", begun.elapsed());
+        assert_eq!(second.message, first.message);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "no second thread");
+
+        // macOS answers: the look ends, and the folder leaves the table.
+        release_first.send(()).expect("the look waits");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while looking(&folder) {
+            assert!(std::time::Instant::now() < deadline, "the look did not end");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // The next command looks again. A command beside it joins that look
+        // and gets its answer when macOS gives it.
+        let (release_third, look) = held_look(&started);
+        let (_never, unused) = held_look(&started);
+        let (third, fourth, ()) = tokio::join!(
+            look_at_folder(&folder, &home, Duration::from_secs(60), look),
+            look_at_folder(&folder, &home, Duration::from_secs(60), unused),
+            async { release_third.send(()).expect("the look waits") },
+        );
+        third.expect("the folder reads");
+        fourth.expect("the same answer");
+        assert_eq!(started.load(Ordering::SeqCst), 2, "one look for the two");
     }
 }
 
