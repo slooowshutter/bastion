@@ -269,7 +269,7 @@ private final class A713aBench {
         self.sides = sides
         shell = FocusShellView(
             model: ShellModel(
-                title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [], selectedTabID: nil,
+                title: "Bastion", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [], selectedTabID: nil,
                 drawer: nil))
         window = PitwallMacUITests.host(shell, size: Theme.Metric.referenceSize)
         controller = PairingController(
@@ -635,12 +635,12 @@ private func a713aSettle() async throws {
     try await withA713a(version: 1, snapshotOffer: a713aOffer("offer-5")) { bench in
         let item = try #require(bench.menuItem())
         #expect(item.isEnabled == false)
-        #expect(item.toolTip == "Update Pitwall on home-mac to add a phone.")
+        #expect(item.toolTip == "Update Bastion on home-mac to add a phone.")
         // A pick that comes anyway sends nothing new in 2 (2.4).
         bench.controller.addPhone(onHost: bench.record.id)
         let model = try #require(bench.sheet?.model)
         #expect(model.row == .refused)
-        #expect(model.title == "Update Pitwall on home-mac to add a phone.")
+        #expect(model.title == "Update Bastion on home-mac to add a phone.")
         #expect(model.buttons.map(\.title) == ["Close"])
         try bench.click(PairSheetID.close)
         #expect(bench.sheet == nil)
@@ -831,8 +831,8 @@ private func a713aSettle() async throws {
         let menu = NSMenu()
         let app = NSMenuItem()
         app.submenu = NSMenu()
-        app.submenu?.addItem(NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        app.submenu?.addItem(NSMenuItem(title: "Hide Pitwall", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        app.submenu?.addItem(NSMenuItem(title: "Quit Bastion", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        app.submenu?.addItem(NSMenuItem(title: "Hide Bastion", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         app.submenu?.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
         app.submenu?.addItem(NSMenuItem(title: "Next Unread", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "j"))
         menu.addItem(app)

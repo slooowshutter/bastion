@@ -153,13 +153,13 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         let main = NSMenu()
         main.addItem(
             menu(
-                "Pitwall",
+                "Bastion",
                 [
                     item("Agents…", #selector(showAgents(_:)), ""),
                     .separator(),
-                    item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h", target: false),
+                    item("Hide Bastion", #selector(NSApplication.hide(_:)), "h", target: false),
                     .separator(),
-                    item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q", target: false),
+                    item("Quit Bastion", #selector(NSApplication.terminate(_:)), "q", target: false),
                 ]))
         main.addItem(
             menu(
@@ -304,7 +304,7 @@ guard arguments.contains("--fixture") else {
                 }
             } catch {
                 let alert = NSAlert()
-                alert.messageText = "Pitwall could not start its engine"
+                alert.messageText = "Bastion could not start its engine"
                 alert.informativeText = "\(error)"
                 alert.runModal()
                 app.terminate(nil)

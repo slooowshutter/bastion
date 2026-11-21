@@ -29,7 +29,7 @@ private func draft(_ change: (inout AgentDraft) -> Void) -> AgentDraft {
     #expect(rows.map(\.kindText) == ["Claude Code", "Codex", "ACP (OpenCode)", "Codex", "ACP"])
     #expect(rows.map(\.commandText) == ["claude", "codex", "opencode acp", "codex", "gemini --experimental-acp"])
     #expect(rows.map(\.statusText) == [
-        "Version 2.1.322", "Version 0.153.4 · tested · not logged in", "Version 1.19.2 · not tested with Pitwall", "Version 0.153.4 · tested", "Not installed",
+        "Version 2.1.322", "Version 0.153.4 · tested · not logged in", "Version 1.19.2 · not tested with Bastion", "Version 0.153.4 · tested", "Not installed",
     ])
     #expect(rows.map(\.statusIsProblem) == [false, true, true, false, true])
     #expect(rows.map(\.isBuiltIn) == [true, true, true, false, false])
@@ -47,7 +47,7 @@ private func draft(_ change: (inout AgentDraft) -> Void) -> AgentDraft {
     var silent = PWAgentStatus()
     silent.found = true
     silent.login = .loggedIn
-    #expect(AgentRegistry.statusText(silent, of: agent("codex")) == ("No version · not tested with Pitwall · logged in", true))
+    #expect(AgentRegistry.statusText(silent, of: agent("codex")) == ("No version · not tested with Bastion · logged in", true))
     var unknownKind = PWAgent()
     unknownKind.kind = .unspecified
     #expect(AgentRegistry.kindText(unknownKind) == "Unknown kind")
@@ -100,8 +100,8 @@ private func draft(_ change: (inout AgentDraft) -> Void) -> AgentDraft {
     #expect(draft { $0.variables = "=x" }.problems == ["The name of line 1 is not a name of a variable."])
     #expect(draft { $0.variables = "OPENAI_API_KEY=x" }.problems == ["OPENAI_API_KEY looks like a key. Never put a key or a password here."])
     #expect(draft { $0.variables = "db_password=x" }.problems == ["db_password looks like a key. Never put a key or a password here."])
-    #expect(draft { $0.variables = "CODEX_HOME=x\nPITWALL_ROOT=y" }.problems == ["CODEX_HOME is set by Pitwall itself.", "PITWALL_ROOT is set by Pitwall itself."])
-    #expect(draft { $0.variables = "AMP_DIR=/Users/marc/amp" }.problems == ["The value of AMP_DIR is a path of the host. Pitwall keeps no path in an agent."])
+    #expect(draft { $0.variables = "CODEX_HOME=x\nPITWALL_ROOT=y" }.problems == ["CODEX_HOME is set by Bastion itself.", "PITWALL_ROOT is set by Bastion itself."])
+    #expect(draft { $0.variables = "AMP_DIR=/Users/marc/amp" }.problems == ["The value of AMP_DIR is a path of the host. Bastion keeps no path in an agent."])
     #expect(draft { $0.variables = "AMP_X=" + String(repeating: "v", count: Limits.agentEnvValueMaxBytes + 1) }.problems == ["The value of AMP_X is longer than \(Limits.agentEnvValueMaxBytes) bytes."])
     #expect(draft { $0.variables = (0...Limits.agentEnvMax).map { "V\($0)=x" }.joined(separator: "\n") }.problems == ["There are more than \(Limits.agentEnvMax) variables."])
 

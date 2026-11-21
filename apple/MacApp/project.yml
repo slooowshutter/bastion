@@ -31,8 +31,8 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleName: Pitwall
-        CFBundleDisplayName: Pitwall
+        CFBundleName: Bastion
+        CFBundleDisplayName: Bastion
         LSMinimumSystemVersion: "14.0"
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication

@@ -14,7 +14,7 @@ private typealias Look = Theme.Chat
 private let lines = [
     AgentMenuLine(id: "claude", name: "Claude Code"),
     AgentMenuLine(id: "codex", name: "Codex", note: "Codex is not logged in", isBlocked: true, buttons: [AgentLineButton(title: "Log in…", action: .logIn)]),
-    AgentMenuLine(id: "opencode", name: "OpenCode", note: "OpenCode 1.19.2, not tested with Pitwall"),
+    AgentMenuLine(id: "opencode", name: "OpenCode", note: "OpenCode 1.19.2, not tested with Bastion"),
     AgentMenuLine(
         id: "gemini", name: "Gemini CLI", note: "Gemini CLI is not installed on Home Mac", isBlocked: true,
         buttons: [AgentLineButton(title: "Open a terminal on Home Mac", action: .openTerminal), AgentLineButton(title: "Check again", action: .checkAgain)]),

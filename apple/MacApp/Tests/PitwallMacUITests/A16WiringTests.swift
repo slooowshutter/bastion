@@ -215,7 +215,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // No workspace yet: the rail shows the machine, as in part 1.
     let hostID = try #require(rig.shell.model.hosts.first?.id)
     #expect(rig.shell.model.rail.flatMap(\.items).map(\.id) == [hostID])
-    #expect(rig.shell.model.title == "Pitwall")
+    #expect(rig.shell.model.title == "Bastion")
 
     // Add the project by its folder.
     let project = try await rig.addProject()
@@ -231,7 +231,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // list selects it again and closes the list.
     #expect(rig.shell.model.rail.flatMap(\.items).map(\.id) == [row.id])
     #expect(press(rig.shell, ShellID.railItem(row.id)))
-    #expect(rig.work.selectedWorkspaceID == nil && rig.shell.model.title == "Pitwall")
+    #expect(rig.work.selectedWorkspaceID == nil && rig.shell.model.title == "Bastion")
     #expect(rig.work.isListOpen && press(rig.shell, WorkID.row(row.id)))
     #expect(rig.work.selectedWorkspaceID == row.id && !rig.work.isListOpen)
     #expect(find(rig.shell, WorkShellID.panel) == nil)
@@ -434,7 +434,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(rig.work.sheet == nil)
     try await eventually("the workspace is gone") { rig.rows.isEmpty }
     #expect(find(rig.shell, WorkspaceBarID.text) == nil, "no workspace, no bar")
-    #expect(rig.shell.model.title == "Pitwall")
+    #expect(rig.shell.model.title == "Bastion")
     #expect(rig.shell.model.rail.flatMap(\.items).map(\.label) == ["This Mac"], "the rail shows the machine again")
 
     // A command with no sheet tells its error as a notice: this workspace

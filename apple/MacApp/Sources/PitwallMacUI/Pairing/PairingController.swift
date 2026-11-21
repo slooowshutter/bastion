@@ -161,7 +161,7 @@ public final class PairingController {
 
     /// The text of 2.4 for a host of version 1.
     static func updateText(_ hostName: String) -> String {
-        "Update Pitwall on \(PairSheetModel.shown(hostName)) to add a phone."
+        "Update Bastion on \(PairSheetModel.shown(hostName)) to add a phone."
     }
 
     /// The text of a command that the drop of the connection cut off.

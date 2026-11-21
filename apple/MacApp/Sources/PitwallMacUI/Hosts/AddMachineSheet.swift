@@ -255,7 +255,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
 
     /// What the sheet is for, under the heading.
     public static let intro =
-        "Pitwall installs its engine on a Mac or Linux machine that you reach with ssh <name> and a key, on your tailnet as your own user. Check changes nothing there."
+        "Bastion installs its engine on a Mac or Linux machine that you reach with ssh <name> and a key, on your tailnet as your own user. Check changes nothing there."
 
     public init(model: AddMachineModel) {
         self.model = model
@@ -378,7 +378,7 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         guard let end = model.end else { return "" }
         let system = [end.os, end.arch].filter { !$0.isEmpty }.joined(separator: " ")
         var parts = [end.hostName, system, end.address].filter { !$0.isEmpty }
-        if let existing = model.existing { parts.append("already in Pitwall as \(existing.name)") }
+        if let existing = model.existing { parts.append("already in Bastion as \(existing.name)") }
         return parts.joined(separator: " · ")
     }
 
@@ -980,7 +980,7 @@ public final class AddMachineController {
             failure = describe(error, step: model.steps.last { $0.state == .fail })
         } catch {
             Self.log.error("the install stopped: \(String(describing: error), privacy: .public)")
-            failure = "The machine was installed, but Pitwall could not save its record. Install again to retry."
+            failure = "The machine was installed, but Bastion could not save its record. Install again to retry."
         }
         if failure == nil, let step = model.steps.first(where: { $0.state == .fail }) {
             failure = "The install stopped at the step “\(step.name)”."
@@ -1040,7 +1040,7 @@ public final class AddMachineController {
         switch error {
         case .cannotStart(let cause):
             Self.log.error("the tool did not start: \(cause, privacy: .public)")
-            return "Pitwall could not start its install tool. Install the app again."
+            return "Bastion could not start its install tool. Install the app again."
         case .exited(let status):
             if let step { return "The install stopped at the step “\(step.name)”." }
             return "The install ended with status \(status)."

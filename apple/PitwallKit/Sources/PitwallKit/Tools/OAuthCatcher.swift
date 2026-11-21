@@ -429,7 +429,7 @@ private final class CatcherState: @unchecked Sendable {
     }
 
     private static let page = """
-    <!doctype html><html><head><meta charset="utf-8"><title>Pitwall</title></head>\
-    <body><p>You can close this tab and go back to Pitwall.</p></body></html>
+    <!doctype html><html><head><meta charset="utf-8"><title>Bastion</title></head>\
+    <body><p>You can close this tab and go back to Bastion.</p></body></html>
     """
 }

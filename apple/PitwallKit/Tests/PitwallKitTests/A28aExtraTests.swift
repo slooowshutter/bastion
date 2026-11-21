@@ -11,7 +11,7 @@ import Testing
     #expect(draft.title.isEmpty, "every control character became a space, then was trimmed")
     // Only a "`" and a line end are touched inside the body; other control
     // characters stay.
-    #expect(draft.body == "Made with Pitwall.\n\n- `\u{01}\u{02}\u{7F}`")
+    #expect(draft.body == "Made with Bastion.\n\n- `\u{01}\u{02}\u{7F}`")
 }
 
 @Test func a28a_aTitleOf258CharactersWithSpacesAtTheEndsIsRefused() {

@@ -105,7 +105,7 @@ private let probeCommand = MachineCommand.probe(sshName: "build-box", update: fa
     controller.setName("build-box")
     await controller.check()
     #expect(controller.model.phase == .failed)
-    #expect(controller.model.error == "Pitwall could not start its install tool. Install the app again.", "a fixed sentence, the cause goes to the log")
+    #expect(controller.model.error == "Bastion could not start its install tool. Install the app again.", "a fixed sentence, the cause goes to the log")
     #expect(!controller.model.canInstall && controller.model.canCheck, "the owner can try again")
 }
 
@@ -410,7 +410,7 @@ private let allChecksOK: [MachineLine] = [
     var model = AddMachineModel()
     model.sshName = "build-box"
     model.phase = .failed
-    model.error = "Pitwall could not start its install tool. Install the app again."
+    model.error = "Bastion could not start its install tool. Install the app again."
     try picture(model, "a802-failed-start.png")
 }
 

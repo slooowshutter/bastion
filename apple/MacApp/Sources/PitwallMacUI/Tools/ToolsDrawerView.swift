@@ -91,7 +91,7 @@ public struct ToolsDrawerModel: Equatable, Sendable {
             out.append(.subHead(server))
             out += all.filter { $0.origin == .agentMcp && $0.server == server }.map(ToolsDrawerRow.tool)
         }
-        out.append(.group(title: "Pitwall", dot: nil, entry: nil))
+        out.append(.group(title: "Bastion", dot: nil, entry: nil))
         out += all.filter { $0.origin == .engine }.map(ToolsDrawerRow.tool)
         var outside: [String] = []
         for entry in all where entry.origin == .outside && !outside.contains(entry.server) {
