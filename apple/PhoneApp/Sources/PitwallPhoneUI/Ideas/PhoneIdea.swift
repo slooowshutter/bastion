@@ -1,0 +1,169 @@
+import Foundation
+import PitwallKit
+import os
+
+// Card A1001 (CONTRACTS-10.md 5.1, 5.2). One idea as the phone keeps it, and
+// the file that makes saving never fail: an idea is written to
+// `ideas-pending.json` first, then sent with `save_idea`, and it leaves the
+// file only when the host answers it with `idea`.
+
+let ideasLog = Logger(subsystem: "dev.pitwall.phone", category: "ideas")
+
+/// One idea: in the pending file until a host answers it, then in the list
+/// that the host sends. The fields of `SaveIdea` and `Idea`.
+struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
+    /// A UUID in lower case, made by the phone: a retry of the same save is
+    /// harmless.
+    var ideaID: String
+    var title: String
+    var body: String
+    var summary: String
+    /// One "Owner: …" or "Agent: …" line for each turn. Empty in the list of
+    /// the host (`list_ideas`): `read_idea` gives it.
+    var transcript: String
+    /// `voice` or `typed`.
+    var source: String
+    /// When the phone saved it, in milliseconds since 1970.
+    var createdMs: Int64
+
+    var id: String { ideaID }
+
+    /// The two values of `source`.
+    enum Source {
+        static let voice = "voice"
+        static let typed = "typed"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ideaID = "idea_id"
+        case title, body, summary, transcript, source
+        case createdMs = "created_ms"
+    }
+
+    init(ideaID: String, title: String, body: String, summary: String, transcript: String, source: String, createdMs: Int64) {
+        self.ideaID = ideaID
+        self.title = title
+        self.body = body
+        self.summary = summary
+        self.transcript = transcript
+        self.source = source
+        self.createdMs = createdMs
+    }
+
+    /// The idea that a host answered.
+    init(_ idea: PWIdea) {
+        self.init(
+            ideaID: idea.ideaID, title: idea.title, body: idea.body, summary: idea.summary, transcript: idea.transcript,
+            source: idea.source, createdMs: idea.createdMs)
+    }
+
+    /// The command that saves it.
+    var command: PWSaveIdea {
+        var save = PWSaveIdea()
+        save.ideaID = ideaID
+        save.title = title
+        save.body = body
+        save.summary = summary
+        save.transcript = transcript
+        save.source = source
+        save.createdMs = createdMs
+        return save
+    }
+
+    /// The line under the title: the first line of the summary that is not
+    /// empty, else of the body; empty when both are.
+    var firstLine: String {
+        Self.firstLine(of: summary) ?? Self.firstLine(of: body) ?? ""
+    }
+
+    var created: Date { Date(timeIntervalSince1970: TimeInterval(createdMs) / 1000) }
+
+    /// The first line of `text` that holds more than spaces, trimmed.
+    static func firstLine(of text: String) -> String? {
+        text.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+    }
+
+    /// An idea typed in the field (5.1): the title is its first line, the
+    /// body the lines after it. Nil when the text holds nothing.
+    static func typed(_ text: String, id: String, now: Date) -> PhoneIdea? {
+        let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
+        guard let first = lines.first?.trimmingCharacters(in: .whitespaces), !first.isEmpty else { return nil }
+        let rest = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return PhoneIdea(ideaID: id, title: first, body: rest, summary: "", transcript: "", source: Source.typed, createdMs: milliseconds(now))
+    }
+
+    static func milliseconds(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+}
+
+/// `ideas-pending.json` in the folder of the phone (`PhoneFolder`, in
+/// Application Support): the ideas that no host answered yet, oldest first.
+struct PendingIdeasFile: Sendable {
+    let url: URL
+
+    /// `<folder>/ideas-pending.json`.
+    init(folder: PhoneFolder) {
+        url = folder.url.appendingPathComponent("ideas-pending.json")
+    }
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    private struct Stored: Codable {
+        var ideas: [PhoneIdea]
+    }
+
+    /// The ideas of the file; none when there is no file. A file that does
+    /// not parse is moved aside (`.broken-<time>`), so that it is never
+    /// written over and can be read by hand, and the error is thrown.
+    func load() throws -> [PhoneIdea] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+        do {
+            return try JSONDecoder().decode(Stored.self, from: data).ideas
+        } catch {
+            moveAside()
+            throw error
+        }
+    }
+
+    /// Writes `ideas` in place of the file, atomically; no ideas removes it.
+    /// The file stays writable while the phone is locked (after its first
+    /// unlock): a talk with the screen off saves into it.
+    func write(_ ideas: [PhoneIdea]) throws {
+        guard !ideas.isEmpty else {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch CocoaError.fileNoSuchFile {
+                // Nothing was waiting.
+            }
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        let data = try encoder.encode(Stored(ideas: ideas))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+    }
+
+    private func moveAside() {
+        let aside = url.appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970))")
+        do {
+            try FileManager.default.moveItem(at: url, to: aside)
+        } catch {
+            ideasLog.error("ideas-pending.json could not be moved aside: \(String(describing: error), privacy: .public)")
+        }
+    }
+}

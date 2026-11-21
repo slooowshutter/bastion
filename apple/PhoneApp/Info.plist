@@ -38,8 +38,14 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Pitwall uses the camera to read the pairing code that your Mac shows.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Bastion listens while you talk to your voice agent.</string>
 	<key>PitwallPush</key>
 	<false/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

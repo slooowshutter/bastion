@@ -408,6 +408,10 @@ public final class PhoneModel {
     /// becomes `ready`, as `sendPresence` is, so push tells each new connection
     /// by its own event and not by a state that a pass may miss.
     @ObservationIgnored var connectionReady: (@MainActor (_ recordID: String) -> Void)?
+    /// Card A1001 (CONTRACTS-10.md 5.2): called with the record each time
+    /// its connection becomes `ready`, after `connectionReady`. The ideas of
+    /// the pending file go out at each connection.
+    @ObservationIgnored var ideasReady: (@MainActor (_ recordID: String) -> Void)?
     /// The chats that the notifications subscribed (`watchForNotification`),
     /// by record: the chat on screen does not unwatch them, and a watch of
     /// the screen subscribes them again so that it gets its own reset.
@@ -856,7 +860,10 @@ extension PhoneModel {
         if state == .ready, presence.active {
             Task { await self.sendPresence(on: connection) }
         }
-        if state == .ready { connectionReady?(recordID) }
+        if state == .ready {
+            connectionReady?(recordID)
+            ideasReady?(recordID)
+        }
         notifyChanged?()
     }
 

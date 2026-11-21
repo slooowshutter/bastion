@@ -136,7 +136,7 @@ private struct EmptyWorkspaces: View {
     }
 }
 
-private struct ListOffsetKey: PreferenceKey {
+struct ListOffsetKey: PreferenceKey {
     static let space = "workspaces.list"
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
@@ -188,7 +188,7 @@ private struct WorkspacesHead: View {
     }
 }
 
-private struct HostPill: View {
+struct HostPill: View {
     var machine: PhoneMachine
     var muted = false
 
@@ -211,7 +211,7 @@ private struct HostPill: View {
 
 // MARK: Groups and rows
 
-private struct WorkspaceGroupHead: View {
+struct WorkspaceGroupHead: View {
     var title: String
     var count: Int
     var first: Bool
@@ -235,7 +235,7 @@ private struct WorkspaceGroupHead: View {
 }
 
 /// The wash under the finger: `hover`, radius 12, 8 from each side.
-private struct WorkspaceRowStyle: ButtonStyle {
+struct WorkspaceRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, PhoneTheme.Metric.side - W.washInset)

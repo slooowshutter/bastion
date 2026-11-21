@@ -255,6 +255,80 @@ enum PhoneTheme {
         static let promptGreen: UInt32 = 0x4ade80
     }
 
+    /// The tab bar of the two main screens (card A1001).
+    enum TabBar {
+        static let height: CGFloat = 50
+        static let icon: CGFloat = 19
+        static let labelSize: CGFloat = 10.5
+        static let iconToLabel: CGFloat = 4
+        /// The dot of a talk that runs, on the Ideas tab while another tab shows.
+        static let talkDot: CGFloat = 7
+        static let talkDotOffset: CGFloat = 4
+    }
+
+    /// The Ideas tab and an idea (card A1001).
+    enum Ideas {
+        static let headIcon: CGFloat = 16
+        static let talkTop: CGFloat = 8
+        static let talkHeight: CGFloat = 64
+        static let talkRadius: CGFloat = 18
+        static let talkIcon: CGFloat = 19
+        static let talkSize: CGFloat = 18
+        static let talkGap: CGFloat = 10
+        static let liveSide: CGFloat = 18
+        static let liveDot: CGFloat = 10
+        static let liveDotGap: CGFloat = 12
+        static let liveSize: CGFloat = 17
+        static let stopHeight: CGFloat = 40
+        static let stopSide: CGFloat = 20
+        static let stopSize: CGFloat = 15
+        static let linesTop: CGFloat = 14
+        static let lineGap: CGFloat = 10
+        static let whoSize: CGFloat = 12
+        static let whoGap: CGFloat = 2
+        static let saidSize: CGFloat = 15
+        static let saidLine: CGFloat = 21
+        static let saidMaxLines = 2
+        static let noteTop: CGFloat = 10
+        static let noteSize: CGFloat = 13.5
+        static let fieldTop: CGFloat = 16
+        static let fieldHeight: CGFloat = 48
+        static let fieldRadius: CGFloat = 14
+        static let fieldSize: CGFloat = 16
+        static let fieldSide: CGFloat = 16
+        static let fieldButtonSide: CGFloat = 9
+        static let saveButton: CGFloat = 30
+        static let saveIcon: CGFloat = 13
+        static let listTop: CGFloat = 12
+        static let pendingSize: CGFloat = 12
+        // The tab with no idea yet: how a talk goes, in three lines.
+        static let stepsTop: CGFloat = 32
+        static let stepsGap: CGFloat = 20
+        static let stepBox: CGFloat = 36
+        static let stepRadius: CGFloat = 10
+        static let stepIcon: CGFloat = 16
+        static let stepGap: CGFloat = 14
+        static let stepSize: CGFloat = 14.5
+        static let stepLine: CGFloat = 20
+        // An idea.
+        static let titleTop: CGFloat = 8
+        static let titleSize: CGFloat = 24
+        static let titleLine: CGFloat = 30
+        static let metaTop: CGFloat = 8
+        static let metaSize: CGFloat = 12.5
+        static let metaGap: CGFloat = 6
+        static let bodyTop: CGFloat = 20
+        static let bodySize: CGFloat = 16
+        static let bodyLine: CGFloat = 25
+        static let sectionTop: CGFloat = 30
+        static let sectionHeadSize: CGFloat = 12.5
+        static let sectionHeadGap: CGFloat = 10
+        static let turnGap: CGFloat = 16
+        static let turnSize: CGFloat = 15.5
+        static let turnLine: CGFloat = 23
+        static let bottom: CGFloat = 32
+    }
+
     // MARK: Text size (Dynamic Type)
 
     /// The largest setting that the app follows: the root caps the whole

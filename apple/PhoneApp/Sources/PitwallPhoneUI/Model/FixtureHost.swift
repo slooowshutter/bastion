@@ -188,6 +188,8 @@ actor FixtureWorld {
     private var stored: [String: [PWAgentEvent]]
     private var hostSeq: UInt64 = 1
     private var echoed: [String: Data] = [:]
+    /// Card A1001: the ideas of the host, by ID.
+    private var ideas: [String: PWIdea] = [:]
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
@@ -200,6 +202,7 @@ actor FixtureWorld {
             chats = content.snapshot.chats
             terminals = content.snapshot.terminals
             stored = content.stored
+            ideas = FixtureContent.ideas(now: now)
             failure = nil
         } catch {
             base = PWHostSnapshot()
@@ -284,6 +287,39 @@ actor FixtureWorld {
         return UInt64(before.count)
     }
 
+    /// `save_idea` (CONTRACTS-10.md 2.2): a stored ID answers the stored
+    /// idea; else the idea is kept. Nil for an ID that is not a lower-case
+    /// UUID or an empty title: `INVALID_ARGUMENT`.
+    func save(_ save: PWSaveIdea, now: Date) -> PWIdea? {
+        if let stored = ideas[save.ideaID] { return stored }
+        let title = save.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PitwallID.isValid(save.ideaID), !title.isEmpty, save.createdMs > 0, save.source == "voice" || save.source == "typed" else {
+            return nil
+        }
+        var idea = PWIdea()
+        idea.ideaID = save.ideaID
+        idea.title = title
+        idea.body = save.body
+        idea.summary = save.summary
+        idea.transcript = save.transcript
+        idea.source = save.source
+        idea.createdMs = save.createdMs
+        idea.deviceID = FixtureHost.deviceID
+        ideas[idea.ideaID] = idea
+        return idea
+    }
+
+    /// `list_ideas`: newest first, each without its transcript.
+    func listIdeas() -> [PWIdea] {
+        ideas.values.sorted { $0.createdMs != $1.createdMs ? $0.createdMs > $1.createdMs : $0.ideaID > $1.ideaID }.map { idea in
+            var listed = idea
+            listed.transcript = ""
+            return listed
+        }
+    }
+
+    func idea(_ id: String) -> PWIdea? { ideas[id] }
+
     private func append(
         chat id: String, _ bodies: [(PWAgentEvent.OneOf_Body, String)], turn: String, now: Date, state: PWSessionState?
     ) -> FixtureChange? {
@@ -325,6 +361,27 @@ enum FixtureContent {
     static let firstTurnMs: UInt64 = 1_794_492_852_000
     /// 12 Nov 2026, 2:21:05 PM in UTC: the second prompt of the sample.
     static let secondTurnMs: UInt64 = 1_794_493_265_000
+
+    /// Card A1001: the sample ideas that a host keeps (all but the one that
+    /// waits on the phone), moved so that they are as old at `now` as in the
+    /// pictures.
+    static func ideas(now: Date) -> [String: PWIdea] {
+        let shift = now.timeIntervalSince(PhoneIdeasSample.now)
+        var kept: [String: PWIdea] = [:]
+        for sample in PhoneIdeasSample.ideas where sample.ideaID != PhoneIdeasSample.pendingID {
+            var idea = PWIdea()
+            idea.ideaID = sample.ideaID
+            idea.title = sample.title
+            idea.body = sample.body
+            idea.summary = sample.summary
+            idea.transcript = sample.transcript
+            idea.source = sample.source
+            idea.createdMs = sample.createdMs + Int64(shift * 1000)
+            idea.deviceID = FixtureHost.deviceID
+            kept[idea.ideaID] = idea
+        }
+        return kept
+    }
 
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
@@ -794,6 +851,22 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = PWDone()
             return [.message(reply)] + told(change)
+        case .saveIdea(let save):
+            guard let idea = await world.save(save, now: Date()) else {
+                return failed(command, .invalidArgument, "The fixture host keeps an idea with a UUID, a title and a source.")
+            }
+            reply.commandResult.idea = idea
+            return [.message(reply)]
+        case .listIdeas:
+            reply.commandResult.ideas.ideas = await world.listIdeas()
+            return [.message(reply)]
+        case .readIdea(let read):
+            guard let idea = await world.idea(read.ideaID) else { return failed(command, .notFound, "The fixture host holds no such idea.") }
+            reply.commandResult.idea = idea
+            return [.message(reply)]
+        case .startVoice:
+            // As a host with no voice key (CONTRACTS-10.md 4): the fixture never calls ElevenLabs.
+            return failed(command, .notFound, "Voice is off on this host. Run: pitwall voice key")
         case .readEvents(let read):
             guard let events = await world.events(chat: read.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
             let page = events.filter { $0.seq < read.beforeSeq }
