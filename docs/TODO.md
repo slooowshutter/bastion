@@ -3435,7 +3435,7 @@ The center of the owner's ask: "directly the page with the link".
 | A form or a rule on the server (a check, a limit, a permission) | The page that uses it, plus the cases to try: "an empty name is refused", "an 11th fight in one day is refused". With no page, "Try it" runs the call or the test that the agent wrote, and shows the answer |
 | An email or a notification | The agent's preview of it, or "Send it to me" at the owner's own address |
 | A change in the database | The data browser (12) opened on that table |
-| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it |
+| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it. Full design: 56 |
 | A component with a Storybook story | The story's address |
 | A PR | The PR drawer (8), with the test links of its workspace on top |
 
@@ -6155,7 +6155,149 @@ So the list is worth having on its own, and a review of all 169 is not: the revi
 3. The review again later? Proposed: yes, as a habit (15), only on projects with a commit since the last review.
 4. Projects that are not git repositories? Proposed: not listed; a folder becomes a project with `git init`, from "Add a project".
 
-## 56. Still to do for this list
+## 56. Questions on one sheet, answered by looking: pictures and live pages side by side, and a Compare page in the Dashboard
+
+Asked by the owner on 21 Nov (notes, ask-1). Idea only, no build.
+
+**What the owner wants.**
+
+- An agent asks its questions as one list, and the owner answers all of them on one sheet, laid out well.
+- A question can be answered by looking: rendered pictures, or the UIs themselves side by side.
+- A browser page in the Dashboard: several designs side by side, or one browser that renders the site.
+
+**What exists already.**
+
+- "Needs you" (30.5) has decide items: one question, its options as buttons, the proposal marked, and "Take every default". But one question is one item, so a chat that asks 6 things makes 6 items, apart and in no order.
+- 30.4 gives "several versions of one design" one row: "one link for each version and their pictures side by side". No layout, no live page, and no answer from it.
+- The Dashboard of the web reference has a "Needs you" page (`testing-ui/app/dashboard/pages/needs-you.tsx`), one row for each agent that waits.
+- 41.7 and 42 show an agent's own browser: a small picture, or a live view. 16 opens an HTML file in a web view with no network.
+- The engine runs Claude Code with `--permission-prompt-tool stdio` (ARCHITECTURE.md), so an `AskUserQuestion` call already reaches it as a `can_use_tool` request, with the questions as data (CONTRACTS-3.md, tool kind `QUESTION`). Today it shows as an approval: "Allow" or "Deny".
+- The owner's rule for open decisions: a numbered list, a proposal for each, and silence means the proposal stands.
+
+**What the best do, and what we take.** Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | 1 to 4 questions in one call, 2 to 4 options each, a free answer ("Other"), one or several choices. An option can carry a `preview`: a Markdown box in the terminal, or a self-contained HTML fragment for apps built on the Agent SDK (`previewFormat: "html"`, no scripts). With previews, the options list on the left and the preview of the one in focus on the right. Previews only on single-choice questions | The data, as it comes. Pitwall draws the HTML previews, which a terminal cannot |
+| Conductor (its question tool, seen in a chat on 21 Nov) | Up to 4 questions and 4 options, each option with an optional `preview`. "Other" is added by itself | The same shape, so nothing new for an agent to learn |
+| Codex, `request_user_input` | A question tool, in Plan mode only unless a feature flag is on | The same sheet when Codex asks |
+| Cursor, Plan mode | Questions before a plan, each with choices or a text box, and each can be skipped. The forum asks for a free answer everywhere, and reports "select all" jumping to the next question after one click | Skip a question and its proposal stands. Nothing moves on by itself |
+| Codex app, its browser (Apr 2026) | A browser inside the app. Comment mode: click an element or drag an area, write, and Codex acts on the comments. No sign-ins | A comment pinned to an element, sent to the chat |
+| Polypane | Panes side by side, each its own size. Scroll, clicks, hover and typing are synced across panes, with a switch. A form POST is never sent twice | The Compare page: panes, synced scroll and path, never a second POST |
+| Chromatic, UI Review | Before and after side by side: one-up, two-up and a diff, on the keys 1, 2 and 3. Accept on `a`, deny on `d` | Views on keys, and a pick on a key |
+
+**What nobody does.** One sheet that mixes plain questions with the live pages of several branches side by side, and sends every answer back to the chat at once. Pitwall can, because it runs each workspace's app and knows its port (30.4).
+
+Sources:
+
+- [Claude Code: user input in the Agent SDK, with `previewFormat`](https://code.claude.com/docs/en/agent-sdk/user-input)
+- [The prompt of `AskUserQuestion`, a mirror of the source](https://tangled.org/oppi.li/claude-code/blob/main/tools/AskUserQuestionTool/prompt.ts)
+- [Codex: `request_user_input` outside Plan mode](https://community.openai.com/t/feature-request-allow-request-user-input-in-default-mode/1395392)
+- [Cursor: Plan mode](https://cursor.com/docs/agent/plan-mode), [Cursor forum: "select all" jumps ahead](https://forum.cursor.com/t/plan-mode-bug-select-all-that-apply-question-auto-advances-after-one-click/143705)
+- [Codex: the in-app browser](https://developers.openai.com/codex/app/browser)
+- [Polypane: synced interactions](https://polypane.app/docs/synced-interactions/), [Polypane: layouts](https://polypane.app/docs/layouts/)
+- [Chromatic: test and review](https://www.chromatic.com/docs/test)
+
+### 56.1 The sheet
+
+One sheet for each ask of one chat. It is a decide item of "Needs you" (30) that holds several questions, so it shows in the same list, on the phone and on top of the workspace's chat.
+
+| Part | What it shows |
+|---|---|
+| Top | The chat and the workspace that ask, how long they have waited, and one line of context from the agent: "Before I build the billing page" |
+| Each question | Its number, the question, one line on why it matters, then its options. Markdown is drawn: code, tables, and links to files, which open in the viewer (16) |
+| The proposal | Marked, and already picked. A question the owner does not touch keeps it |
+| A free answer | A text box under the options, with the mic. A free answer replaces the pick: "the header of 3 with the colors of 7" |
+| "Talk about it" | A switch on each question: the agent answers that point in the chat before it acts on it (the owner's "still to discuss"). The other answers go ahead |
+| Bottom | "Send answers" (cmd-Enter), with the count: "6 questions, 2 changed, 4 proposals". With nothing changed, it is "Take every default" |
+
+- **All at once.** Every question is on screen, answered in any order. Nothing jumps ahead.
+- **Keys.** Up and down move between questions, 1 to 4 pick an option, Tab goes to the free answer.
+- **What goes back.** One message to the chat that asked, numbered, each line the question in short and its answer, with "(proposal)" when it was not changed. For `AskUserQuestion`, the engine answers the tool call itself, with the answers as data, so the agent goes on in the same turn.
+- **Not all seen.** "Send answers" still sends: those questions keep their proposal, and the message says so. A question with no proposal must be answered, and the button says which one.
+
+### 56.2 Options you can see: pictures and live pages side by side
+
+| Kind of option | What it is | How it shows |
+|---|---|---|
+| Text | A label and one line | A row |
+| Picture | A screenshot or an image file of the worktree | A card |
+| Live page | An address of a workspace's running app (`/signup` on that workspace's port), or the preview deploy of its PR | A card with the page running in it |
+| HTML | A fragment from the agent (Claude Code's `preview` in `html`) | A card, scripts off, no network (as 16) |
+| Code | A short diff or snippet | A card with the code |
+
+- **Side by side.** The cards of one question sit in one row, at the same width, with their label under them. 2 to 4 fit across, more scroll sideways. Text options stay a list.
+- **The same size, a fair look.** Every live card draws at the same page size (the laptop's by default, a switch for a phone 390 wide) and is scaled down to fit. Pictures are cut to the same height, with "Full" to see all of one.
+- **From several workspaces.** The ten designs of `testing-ui/` came from ten workspaces. A live card names its workspace and opens that workspace's own port. When its app does not run: "Start", as in 30.4.
+- **Bigger.** A click opens one card alone, full size. "Compare" opens every card of the question in the Compare page (56.3), and "Choose" there answers the question.
+
+### 56.3 Compare: a browser page in the Dashboard
+
+A page of the Dashboard, next to "Needs you", that any workspace can also open as a tab.
+
+- **One to four panes,** side by side. Each is a browser with its own address bar, label and size: Phone (390), Tablet (834), Laptop (1440) or Fit. With one pane, it is simply the browser that renders the site. More than four: the row scrolls sideways, as in Polypane.
+- **What a pane opens.** A port of a workspace, the preview deploy of a PR, or a file of a worktree (HTML or a picture). The address bar suggests them by workspace: "FitFight, auth, :4312". Any other address is typed by the owner, never filled in by an agent (30.4).
+- **Synced.** Scroll and path are synced by default: go to `/pricing` in one pane and every pane goes to `/pricing` of its own app. One switch for each of scroll, path, clicks and typing. A form POST is never sent again by the other panes.
+- **Views,** on keys: 1 side by side; 2 one at a time, flipped with the left and right arrows, the fastest way to see a small change; 3 two panes as a diff of pixels, the changed parts in the accent color.
+- **Pick and comment.** "Choose" on a pane answers the question it came from. Comment mode: click an element or drag an area, then write or speak. The note, a picture of the area and the path of the element go to the chat that built that pane (point and tell, 5.2).
+- **A set is a link.** The panes, their sizes and the path make one `pitwall://compare` link, so a sheet, Chief or the phone opens the same set.
+- **Logins.** The panes of one workspace share its cookies, so one login holds for all of them. Two workspaces never share.
+- **On the phone.** One pane at a time, swiped in the same order, through the `tailscale serve` link of each port (30.4).
+
+### 56.4 Where a sheet comes from
+
+| Source | Found by | Note |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | The engine, at once: the `can_use_tool` request | At most 4 questions. Pitwall asks for HTML previews. How the program in stream mode takes `previewFormat` is to check, maybe in the `initialize` request that the engine already sends |
+| Codex, `request_user_input` | The engine, from the app-server event | Plan mode, or the feature flag |
+| `ask_owner`, a tool of Pitwall's MCP server (38) | The engine | For every agent: any number of questions, options of every kind of 56.2, a proposal each. The only way to ask with live pages |
+| A numbered list of open questions, each with a proposal, at the end of an agent's message | Plain code, when the chat goes quiet (30.5) | The shape of this file. The start line of every chat (28.1) asks for it when the agent has no question tool |
+
+### 56.5 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `AskUserQuestion` shown as a sheet and answered with data, not "Allow" and "Deny" | Engine (CONTRACTS-3.md) and app |
+| 2 | The sheet: several questions, proposals, free answers, one message back | App, a decide item of 30 |
+| 3 | Picture, HTML and code cards side by side | App |
+| 4 | Live cards: one web view each, scaled, through the port forward | App |
+| 5 | `ask_owner` | Engine, the MCP server of 38 |
+| 6 | Compare: panes, sizes, synced scroll and path, the three views | App, the Dashboard |
+| 7 | Comment mode, synced clicks and typing, the pixel diff | App |
+
+Each pane and each live card is a `WKWebView`. Sync is a small script in each page that reports its scroll and path, and the app moves the other panes. Scroll is synced as a share of the page height, so pages of different lengths drift a little; syncing to the nearest heading fixes it if it matters.
+
+**Left out, and why.**
+
+- A design tool (layers, drawing). The panes show what the code draws, and changes go through the agent.
+- Any site of the web in a pane by default. Only the workspace's own addresses, as in 30.4: an agent can be fooled into opening a fake login page.
+- More than four panes across. Past four, each is too small to judge, so the row scrolls.
+- Scores or votes for each design. One pick, and the free answer mixes them.
+
+**First step.** In the Dashboard of the web reference (`testing-ui/app/dashboard`), a sheet of 5 questions with fake data, two of them with live cards of the designs in `testing-ui/app/preview/`, and a Compare page with those designs in panes. The owner answers it once and says what is missing.
+
+**Open questions, each with a proposal.**
+
+1. The name of the page: "Compare", "Browser" or "Preview"? Proposed: "Compare". With one pane it is still the browser.
+2. Must an agent gather all its questions in one sheet, or can it ask one at once when it is stuck? Proposed: one that stops the agent shows at once, as a sheet of one. The rest wait for the end of the step, in one sheet.
+3. Live cards on the phone: live, or pictures? Proposed: pictures taken by the engine, with "Open live" one tap away. It saves battery and data.
+4. Can a Compare pane open any site, for example a competitor's page next to ours? Proposed: yes, when the owner types the address. Never from an agent.
+5. A part of PLAN.md? Proposed: with "Needs you" (30), in the Pit wall part.
+
+**Every point of the ask, and where it is.**
+
+| The owner asked | Where |
+|---|---|
+| An agent asks its questions as a list | 56.1 |
+| All of them answered, laid out well | 56.1 |
+| Decide from rendered pictures | 56.2 |
+| Or from the UIs side by side | 56.2, 56.3 |
+| A browser page with several designs side by side | 56.3 |
+| Or one browser that renders the site | 56.3, one pane |
+| In the Dashboard | 56.3, a page next to "Needs you" |
+| Add it to the to-do | This section |
+
+## 57. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
