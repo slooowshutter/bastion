@@ -74,11 +74,14 @@ private func a706Button(_ model: PairSheetModel, _ id: PairSheetModel.ButtonID) 
 
 private let a706Phone = (name: "Marc's iPhone", kind: PWDeviceKind.phone, machine: "marcs-iphone", connected: true)
 
-/// Runs the main run loop, so the timers of the view fire.
+/// Runs the main run loop, so the timers of the view fire, until `done`
+/// holds, for at most `seconds`. The lead, 21 Nov: a fixed 0.7 s spin missed
+/// the sheet's 0.5 s timer on a gate at load 500; the timer is real, only its
+/// firing time is not ours.
 @MainActor
-private func a706Spin(_ seconds: TimeInterval) {
+private func a706Spin(until done: () -> Bool, seconds: TimeInterval = 30) {
     let end = Date().addingTimeInterval(seconds)
-    while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
 }
 
 @MainActor
@@ -196,7 +199,8 @@ private final class A706Clock {
     #expect(a706Button(sheet.model, .allow)?.isOn == false)
     let allow = try #require(a706Find(sheet, PairSheetID.allow) as? NSButton)
     #expect(!allow.isEnabled)
-    a706Spin(Limits.deviceCardArm + 0.4)
+    a706Spin(until: { a706Button(sheet.model, .allow)?.isOn == true })
+    #expect(Date().timeIntervalSince(start) >= Limits.deviceCardArm, "Allow came on before its arm time")
     #expect(a706Button(sheet.model, .allow)?.isOn == true)
     let armed = try #require(a706Find(sheet, PairSheetID.allow) as? NSButton)
     #expect(armed.isEnabled)
@@ -355,7 +359,7 @@ private final class A706Clock {
     #expect(sheet.model.row == .code)
     #expect(sheet.model.refreshAfter != nil)
     clock.advance(1)
-    a706Spin(0.7)
+    a706Spin(until: { sheet.model.row == .ranOut })
     #expect(sheet.model.row == .ranOut)
     #expect(a706Find(sheet, PairSheetID.qr) == nil)
     #expect(a706Text(of: sheet, PairSheetID.title) == "This code ran out.")
