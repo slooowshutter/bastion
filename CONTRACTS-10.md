@@ -64,7 +64,7 @@ CREATE INDEX feedback_by_created ON feedback (created_ms DESC);
 
 ### 2.2 The commands
 
-Any paired device may send them, except `set_voice_key`, which follows the caller rule of `set_push_key` (CONTRACTS-7.md 8.1). None is stored as a command result for replay beyond the usual rules; none is refused for a workspace state.
+Any paired app device may send them. The device `cli` cannot: an agent on the host can run the `pitwall` tool and speak as `cli` (the rule of `Engine::guard`), and these are the owner's ideas, feedback and voice. From `cli`, every command of this table is refused with `FAILED_PRECONDITION` "Use the app.", except `set_voice_key` while no voice key is stored (the first setup with `pitwall voice key`, section 4). None is stored as a command result for replay beyond the usual rules; none is refused for a workspace state.
 
 | Command | Result | Rules |
 |---|---|---|
@@ -89,7 +89,7 @@ Added to the engine tools of every chat (CONTRACTS-3.md 16.4, `engine/agent/src/
 ## 4. The voice key and `start_voice` (E1001)
 
 - **Where.** `state/voice.json`, mode 0600, written atomically: `{"api_key": "...", "agent_id": "..."}`. A path of its own in `engine/core/src/paths.rs` (`voice_file`). The key is never logged, never in a reply, an error or a test fixture that looks real.
-- **`set_voice_key { api_key, agent_id }`.** Both trimmed. `api_key` empty: the file is removed (voice off; `agent_id` ignored). Else both must be non-empty printable ASCII with no space, else `INVALID_ARGUMENT`.
+- **`set_voice_key { api_key, agent_id }`.** From `cli`, only while no key is stored; when one is, it is refused with `FAILED_PRECONDITION` "A voice key is set. Change it from the app, or delete state/voice.json on the host." (an agent speaking as `cli` must not point the phone at another agent). Both trimmed. `api_key` empty: the file is removed (voice off; `agent_id` ignored). Else both must be non-empty printable ASCII with no space, else `INVALID_ARGUMENT`.
 - **`start_voice`.** No file: `NOT_FOUND` "Voice is off on this host. Run: pitwall voice key". Else one HTTPS `GET https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=<agent_id>` with the header `xi-api-key: <api_key>`, through the engine's existing HTTPS client (the one of part 4's outside MCP servers), within `VOICE_START_TIMEOUT`. A 200 with a JSON body whose `signed_url` starts with `wss://`: answer it. Anything else: `TOOL_FAILED` "ElevenLabs refused the voice key (HTTP <status>)." or "ElevenLabs could not be reached." (the body goes to the engine log only, never the key).
 - **CLI.** `pitwall voice key --agent <agent_id>` reads the API key from stdin (never from the command line, which other users can see), sends `set_voice_key`. `pitwall voice off` sends it with an empty key.
 
