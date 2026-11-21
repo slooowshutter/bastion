@@ -25,8 +25,13 @@ struct WorkspacesScreen: View {
     var recordIDs: [String] = []
     /// The pill has no color of its machine: its host shows a row.
     var hostMuted = false
+    /// What "New workspace" offers (`WorkspacesValues.projects`).
+    var projects: [PhoneProject] = []
+    /// Nil in the sample: "New workspace" only shows.
+    var live = false
 
     @State private var moved = false
+    @State private var choosing = false
 
     /// The rows of a list of records: a workspace is known by its record and
     /// its ID, which two records may share.
@@ -90,9 +95,13 @@ struct WorkspacesScreen: View {
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: ListOffsetKey.space)
             .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+            NewWorkspaceFoot { if live { choosing = true } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
+        .sheet(isPresented: $choosing) {
+            NewWorkspaceSheet(projects: projects, hostAway: !hostRows.isEmpty, make: { [actions] in try await actions.makeWorkspace($0) })
+        }
         .phoneKeepsSwipeBack()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.workspaces")
@@ -114,14 +123,14 @@ extension WorkspacesScreen {
         self.init(
             organization: values.organization, account: values.account, host: values.host, workspaces: values.workspaces,
             onOpen: { actions.open($0) }, catchingUp: values.catchingUp, hostRows: values.hostRows,
-            notificationsOff: values.notificationsOff, actions: actions, recordIDs: values.recordIDs, hostMuted: values.hostMuted)
+            notificationsOff: values.notificationsOff, actions: actions, recordIDs: values.recordIDs, hostMuted: values.hostMuted,
+            projects: values.projects, live: true)
     }
 }
 
-/// What the list says when a host has no workspace yet (the phone makes none:
-/// 9.1, decision D9).
+/// What the list says when a host has no workspace yet.
 private struct EmptyWorkspaces: View {
-    static let text = "No workspaces yet. Make one in Pitwall on your Mac."
+    static let text = "No workspaces yet. Tap New workspace to start one."
 
     var body: some View {
         Text(Self.text)
@@ -133,6 +142,35 @@ private struct EmptyWorkspaces: View {
             .padding(.horizontal, PhoneTheme.Metric.side)
             .padding(.top, W.groupTopFirst)
             .accessibilityIdentifier("workspaces.empty")
+    }
+}
+
+/// "New workspace" at the foot of the list, as at the foot of the rail of
+/// design 15: under a hairline, over the home indicator.
+private struct NewWorkspaceFoot: View {
+    var action: () -> Void
+
+    private typealias N = PhoneTheme.NewWorkspace
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: N.footGap) {
+                Image(systemName: "plus")
+                    .phoneFont(N.footIcon, .medium)
+                    .accessibilityHidden(true)
+                Text("New workspace")
+                    .phoneFont(N.footSize, .medium)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(C.soft)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .phoneMinHeight(N.footHeight, text: N.footSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .background(C.bg)
+        .overlay(alignment: .top) { PhoneHairline() }
+        .accessibilityIdentifier("workspaces.new")
     }
 }
 
