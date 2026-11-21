@@ -985,6 +985,20 @@ impl Engine {
                 refused("Use the app.")
             }
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
+            // Part 10 (CONTRACTS-10.md 2.2): the ideas and the feedback are
+            // the owner's, and a voice session talks for him. An agent sends
+            // feedback only through the hub tool `send_feedback`. The rule of
+            // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
+            Body::SaveIdea(_)
+            | Body::ListIdeas(_)
+            | Body::ReadIdea(_)
+            | Body::ListFeedback(_)
+            | Body::UpdateFeedback(_)
+            | Body::StartVoice(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")

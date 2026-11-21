@@ -15,7 +15,7 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
-use support::{P4World, app, cli, mcp};
+use support::{P4World, app, cli, local_app, mcp};
 
 fn save(idea_id: &str, created_ms: i64) -> Body {
     Body::SaveIdea(pb::SaveIdea {
@@ -232,13 +232,59 @@ async fn e1001_the_voice_key_is_set_on_the_host_only_and_start_voice_needs_it() 
         (ErrorCode::NotFound as i32, "Voice is off on this host. Run: pitwall voice key")
     );
 
-    // The tool on the host sets it: mode 0600.
+    // The tool on the host sets the first key: mode 0600.
     assert!(matches!(w.exec(&cli(), set("test-voice-key")).await, Ok(Outcome::Done(_))));
     let file = w.paths().voice_file();
     assert_eq!(std::fs::metadata(&file).expect("the file").permissions().mode() & 0o777, 0o600);
-    // An empty key removes it.
-    assert!(matches!(w.exec(&cli(), set("")).await, Ok(Outcome::Done(_))));
+    // Then the tool (an agent on the host can run it) neither changes it nor turns voice off.
+    let key_is_set = "A voice key is set. Change it from the app, or delete state/voice.json on the host.";
+    for api_key in ["other-test-key", ""] {
+        let refused = w.refused(&cli(), set(api_key)).await;
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (ErrorCode::FailedPrecondition as i32, key_is_set)
+        );
+        assert!(file.exists());
+    }
+    // The app on the local socket keeps its rules: an empty key removes it.
+    assert!(matches!(w.exec(&local_app(), set("")).await, Ok(Outcome::Done(_))));
     assert!(!file.exists());
+}
+
+/// An agent on the host can speak as the device `cli`: it neither reads nor
+/// writes the owner's ideas and feedback, nor opens a voice session
+/// (CONTRACTS-10.md 2.2, the lead's change of 21 Nov). It sends feedback
+/// through the hub tool only.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1001_the_tool_on_the_host_is_refused_the_owners_data() {
+    let w = P4World::new().await;
+    let idea_id = new_id();
+    idea_of(w.exec(&app(), save(&idea_id, 1_000)).await);
+    for body in [
+        save(&new_id(), 2_000),
+        Body::ListIdeas(pb::ListIdeas {}),
+        Body::ReadIdea(pb::ReadIdea { idea_id: idea_id.clone() }),
+        Body::ListFeedback(pb::ListFeedback {}),
+        Body::UpdateFeedback(pb::UpdateFeedback {
+            feedback_id: new_id(),
+            state: pb::FeedbackState::Accepted as i32,
+        }),
+        Body::StartVoice(pb::StartVoice {}),
+    ] {
+        let refused = w.refused(&cli(), body.clone()).await;
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (ErrorCode::FailedPrecondition as i32, "Use the app."),
+            "{body:?}"
+        );
+    }
+    // Nothing was planted.
+    assert_eq!(w.stored(|s| s.list_ideas()).len(), 1);
+    // The app on the local socket is no `cli`: it reads them.
+    assert!(matches!(
+        w.exec(&local_app(), Body::ListIdeas(pb::ListIdeas {})).await,
+        Ok(Outcome::Ideas(list)) if list.ideas.len() == 1
+    ));
 }
 
 #[test]

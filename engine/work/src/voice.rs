@@ -11,10 +11,12 @@
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pitwall_core::limits::{OAUTH_BODY_MAX_BYTES, VOICE_START_TIMEOUT};
 use pitwall_core::{EngineError, Paths};
+use pitwall_net::devices::CLI_DEVICE_ID;
 use pitwall_net::mcp_http::{self, HttpWaits};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -38,6 +40,16 @@ pub const UNREACHABLE: &str = "ElevenLabs could not be reached.";
 // the local socket: the rule and the text of `set_push_key`.
 use crate::push_key::LOCAL_ONLY;
 
+/// The `FAILED_PRECONDITION` of `set_voice_key` from the device `cli` once a
+/// key is stored (the lead's change of 21 Nov to CONTRACTS-10.md section 4):
+/// an agent on the host can speak as `cli`, so the tool only sets the first
+/// key.
+pub const KEY_IS_SET: &str = "A voice key is set. Change it from the app, or delete state/voice.json on the host.";
+
+/// One `set_voice_key` at a time in this process, so the look of the `cli`
+/// rule and the write that follows are one step.
+static WRITING: Mutex<()> = Mutex::new(());
+
 impl Engine {
     /// `set_voice_key`, off the async threads: it writes or removes a file.
     pub(crate) async fn set_voice_key(&self, set: pb::SetVoiceKey, caller: &Caller) -> Result<(), EngineError> {
@@ -57,12 +69,16 @@ impl Engine {
 ///
 /// 1. Not `caller.local`: `FAILED_PRECONDITION` `LOCAL_ONLY` (the caller rule
 ///    of `set_push_key`, CONTRACTS-7.md 8.1), nothing changes.
-/// 2. Both are trimmed. An empty `api_key` removes the file (a missing one
+/// 2. From the device `cli` while the voice file exists (any file there,
+///    also one that does not parse): `FAILED_PRECONDITION` `KEY_IS_SET`,
+///    also for an empty key (`pitwall voice off`). A file that cannot be
+///    looked at is `INTERNAL` with its cause: the rule fails closed.
+/// 3. Both are trimmed. An empty `api_key` removes the file (a missing one
 ///    is fine): voice is off, and `agent_id` is not looked at.
-/// 3. Else each must be non-empty printable ASCII with no space, else
+/// 4. Else each must be non-empty printable ASCII with no space, else
 ///    `INVALID_ARGUMENT` with a text that names the field and never holds
 ///    its value.
-/// 4. The file is written to a new file of mode 0600 in the state folder
+/// 5. The file is written to a new file of mode 0600 in the state folder
 ///    (made with mode 0700 when missing), synced, and renamed over
 ///    `voice.json`. A step that fails is `INTERNAL` with its cause, and the
 ///    new file is removed.
@@ -71,6 +87,15 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
         return Err(EngineError::new(ErrorCode::FailedPrecondition, LOCAL_ONLY));
     }
     let file = paths.voice_file();
+    // A panic of another call holds no state to fear: each call looks at the disk again.
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if caller.device_id == CLI_DEVICE_ID {
+        match std::fs::symlink_metadata(&file) {
+            Ok(_) => return Err(EngineError::new(ErrorCode::FailedPrecondition, KEY_IS_SET)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(EngineError::internal(&format!("cannot look at {}", file.display()), error)),
+        }
+    }
     let api_key = set.api_key.trim();
     if api_key.is_empty() {
         return match std::fs::remove_file(&file) {
@@ -235,11 +260,21 @@ mod tests {
     /// A stand-in, not the form of a real key.
     const KEY: &str = "test-voice-key";
 
+    /// The app on the local socket of the engine.
     fn local() -> Caller {
         Caller {
-            device_id: "cli".into(),
+            device_id: "mac-app".into(),
             local: true,
             connection: 1,
+        }
+    }
+
+    /// The tool `pitwall`, or an agent on the host that runs it.
+    fn cli() -> Caller {
+        Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 3,
         }
     }
 
@@ -278,6 +313,33 @@ mod tests {
         set_voice_key(&paths, &local(), &set("  ", "not looked at")).expect("off");
         assert!(!file.exists());
         set_voice_key(&paths, &local(), &set("", "")).expect("off again");
+    }
+
+    #[test]
+    fn e1001_the_tool_sets_only_the_first_voice_key() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        // No key yet: the tool may turn voice off (nothing to do), then set the first key.
+        set_voice_key(&paths, &cli(), &set("", "")).expect("off with no key");
+        set_voice_key(&paths, &cli(), &set(KEY, "agent_one")).expect("the first key");
+        let file = paths.voice_file();
+        let before = std::fs::read(&file).expect("read");
+        // A key is set: the tool can neither change it nor turn voice off.
+        for asked in [set("other-test-key", "agent_two"), set("", "")] {
+            let error = set_voice_key(&paths, &cli(), &asked).expect_err("a key is set");
+            assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, KEY_IS_SET));
+        }
+        assert_eq!(std::fs::read(&file).expect("read"), before);
+        // A file that does not parse counts as a key too.
+        std::fs::write(&file, "not json").expect("write");
+        let error = set_voice_key(&paths, &cli(), &set(KEY, "agent_one")).expect_err("a file is there");
+        assert_eq!(error.message, KEY_IS_SET);
+        // The app on the local socket keeps its rules: it changes the key and turns voice off.
+        set_voice_key(&paths, &local(), &set("other-test-key", "agent_two")).expect("the app changes it");
+        set_voice_key(&paths, &local(), &set("", "")).expect("the app turns it off");
+        assert!(!file.exists());
+        // With the file gone, the tool may set a first key again.
+        set_voice_key(&paths, &cli(), &set(KEY, "agent_one")).expect("a first key again");
     }
 
     #[test]
