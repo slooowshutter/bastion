@@ -3,7 +3,8 @@ import PitwallKit
 import SwiftUI
 
 // Card A955. The frame of the Dashboard tab (testing-ui/app/dashboard/shell.tsx):
-// a row of 48 with the eight pages as quiet words (a short line under the page
+// a row of 48 with the eight pages as quiet words, then Ideas and Feedback,
+// which the web does not have (card A1002) (a short line under the page
 // in front, the count of what waits beside "Needs you") and, from 820 wide, the
 // pill of what works now; under it, the page in front, filling the tab.
 
@@ -36,7 +37,7 @@ private struct DashboardHeader: View {
             // A tab too narrow for the eight words scrolls them sideways, as the web's list does.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(DashboardPage.all) { page in
+                    ForEach(DashboardPage.listed) { page in
                         PageWord(
                             title: page.title, count: page.id == .needsYou ? model.waitingCount : 0, isOn: page.id == model.page, look: look
                         ) { model.page = page.id }

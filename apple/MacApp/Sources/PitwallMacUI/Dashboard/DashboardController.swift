@@ -56,7 +56,10 @@ final class DashboardController {
         owner.dock.openDashboard = { [weak self] group in self?.open(in: group) }
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
-            if panel == Self.panelID { self?.refresh() }
+            guard panel == Self.panelID else { return }
+            self?.refresh()
+            // Card A1002: a page that asks the hosts asks again each time it comes forward.
+            self?.model.cameForward()
         }
     }
 
@@ -176,6 +179,7 @@ final class DashboardController {
             dock.open(panel, in: group ?? chats)
         }
         startTicking()
+        model.cameForward()
         dock.window?.contentView?.layoutSubtreeIfNeeded()
     }
 
