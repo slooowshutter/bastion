@@ -15,7 +15,7 @@ enum StatusBarGroup: String, CaseIterable, Sendable {
         case .agents: "Agents"
         case .editor: "The file in front"
         case .usage: "Usage"
-        case .app: "Pitwall"
+        case .app: "Bastion"
         }
     }
 }
@@ -114,7 +114,7 @@ enum StatusBarCatalog {
             id: .cost, short: "Week", group: .usage, side: .right, name: "Worth this week",
             description: "What this workspace used this week, at API prices.", on: false),
         StatusBarEntry(
-            id: .update, short: "Update", group: .app, side: .right, name: "Update", description: "A new version of Pitwall, ready after a restart.",
+            id: .update, short: "Update", group: .app, side: .right, name: "Update", description: "A new version of Bastion, ready after a restart.",
             on: true),
         StatusBarEntry(
             id: .notifications, short: "Inbox", group: .app, side: .right, name: "Notifications",

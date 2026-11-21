@@ -53,7 +53,7 @@ private final class Bench {
     #expect(text(sheet, PullRequestSheetID.heading) == "New pull request" && text(sheet, PullRequestSheetID.branches) == "bern/standings-tie-break into main")
     #expect(text(sheet, PullRequestSheetID.title) == "Tie-break rule")
     let body = try #require(bench.body)
-    #expect(body.string == "Made with Pitwall.\n\n- `Tie-break rule`\n- `Review before merge`\n- `Tie badge copy`" && !body.isRichText && body.isEditable)
+    #expect(body.string == "Made with Bastion.\n\n- `Tie-break rule`\n- `Review before merge`\n- `Tie badge copy`" && !body.isRichText && body.isEditable)
     #expect(!body.isAutomaticQuoteSubstitutionEnabled && !body.isAutomaticDashSubstitutionEnabled && !body.isAutomaticTextReplacementEnabled)
     #expect((find(sheet, PullRequestSheetID.draft) as? NSButton)?.state == .off && shownText(find(sheet, PullRequestSheetID.draft)).contains("Draft"))
     #expect(text(sheet, PullRequestSheetID.uncommitted) == "3 files are not committed: they are not in the pull request." && textColor(sheet, PullRequestSheetID.uncommitted) == Theme.Color.amber)

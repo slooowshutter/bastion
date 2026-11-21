@@ -92,7 +92,7 @@ fn completed_text(text: &str, cut: bool, title: &str) -> String {
     }
     let mut out = text[..end].to_string();
     if cut || end < text.len() {
-        out.push_str("\n[cut by Pitwall]");
+        out.push_str("\n[cut by Bastion]");
     }
     out.push_str(&format!("\n(chat: {title})"));
     out
@@ -339,10 +339,10 @@ mod tests {
     fn e414_the_result_is_cut_at_a_character_border() {
         let text = "é".repeat(RUN_AGENT_RESULT_MAX_BYTES);
         let out = completed_text(&text, false, "t");
-        let kept = out.strip_suffix("\n[cut by Pitwall]\n(chat: t)").expect("the cut line");
+        let kept = out.strip_suffix("\n[cut by Bastion]\n(chat: t)").expect("the cut line");
         assert!(kept.len() <= RUN_AGENT_RESULT_MAX_BYTES && kept.chars().all(|c| c == 'é'));
         // A text that the decoder cut is said to be cut too.
-        assert_eq!(completed_text("short", true, "t"), "short\n[cut by Pitwall]\n(chat: t)");
+        assert_eq!(completed_text("short", true, "t"), "short\n[cut by Bastion]\n(chat: t)");
         assert_eq!(status_name(pb::TurnStatus::Interrupted), "interrupted");
     }
 }

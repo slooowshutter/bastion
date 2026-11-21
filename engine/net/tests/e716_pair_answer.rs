@@ -582,7 +582,7 @@ async fn e716_allow_needs_connected_asker() {
         error_of(result),
         (
             ErrorCode::FailedPrecondition,
-            "Marc\u{2019}s iPhone is not connected now. Open Pitwall on Marc\u{2019}s iPhone to allow it.".to_string()
+            "Marc\u{2019}s iPhone is not connected now. Open Bastion on Marc\u{2019}s iPhone to allow it.".to_string()
         )
     );
     assert!(events.drain().is_empty());

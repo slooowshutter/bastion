@@ -428,8 +428,8 @@ private func a947Pick(_ menu: NSMenu?, _ title: String) -> Bool {
     #expect(line(facts(connection: .connecting)).state.tone == .busy)
     #expect(line(facts(connection: .connecting, reason: "Not connected: refused", failed: true)).state == .notConnected("Not connected: refused"))
     #expect(line(facts(connection: .disconnected)).state.sentence == "Not connected")
-    let update = line(facts(connection: .rejected(.updateRequired), reason: "Update Pitwall on Studio."))
-    #expect(update.state.word == "Not connected" && update.state.sentence == "Update Pitwall on Studio." && update.state.tone == .error)
+    let update = line(facts(connection: .rejected(.updateRequired), reason: "Update Bastion on Studio."))
+    #expect(update.state.word == "Not connected" && update.state.sentence == "Update Bastion on Studio." && update.state.tone == .error)
     #expect(MachineEntry.State.runningHere.tone == .ok && MachineEntry.State.runningHere.word == "Running here")
 }
 

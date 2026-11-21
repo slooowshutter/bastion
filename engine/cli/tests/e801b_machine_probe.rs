@@ -249,7 +249,7 @@ fn e801b_ssh_failure() {
     assert!(!ssh.ok && ssh.required);
     assert!(
         ssh.text
-            .starts_with("Pitwall cannot reach build-box with SSH. `ssh build-box` must work in a terminal with a key, with no password."),
+            .starts_with("Bastion cannot reach build-box with SSH. `ssh build-box` must work in a terminal with a key, with no password."),
         "{ssh:?}"
     );
     assert_eq!(ssh.command, "ssh build-box true");
@@ -287,7 +287,7 @@ fn e801b_system_check() {
     assert!(!system.ok);
     assert_eq!(
         system.text,
-        "Pitwall runs on Apple silicon Macs and on Linux (arm64 or x86_64). build-box is macos x86_64."
+        "Bastion runs on Apple silicon Macs and on Linux (arm64 or x86_64). build-box is macos x86_64."
     );
     assert!(!intel_mac.end.ready);
     let other = linux(&with(&linux_lines(), "os ", "os other"));
@@ -318,7 +318,7 @@ fn e801b_tailnet_other_user() {
     assert!(!tailnet.ok && tailnet.required);
     assert_eq!(
         tailnet.text,
-        "build-box is not on your tailnet as your own user. Pitwall connects only to machines of your tailnet and user."
+        "build-box is not on your tailnet as your own user. Bastion connects only to machines of your tailnet and user."
     );
     assert!(!probed.end.ready);
 
@@ -459,7 +459,7 @@ fn e801b_disk_at_limit() {
     let disk = check(&below, "disk");
     assert!(!disk.ok);
     assert!(
-        disk.text.starts_with("build-box has ") && disk.text.contains("Pitwall needs"),
+        disk.text.starts_with("build-box has ") && disk.text.contains("Bastion needs"),
         "{disk:?}"
     );
     assert!(!below.end.ready);

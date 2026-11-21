@@ -62,9 +62,9 @@ const WHY_SCHEMA_LARGE: &str = "Its input schema is too large.";
 const WHY_SCHEMA_INVALID: &str = "Its input schema is not valid.";
 const WHY_TOO_MANY: &str = "Too many tools: turn some off.";
 const WHY_NESTED: &str = "A nested chat cannot start another agent.";
-const WHY_NOT_YET: &str = "Pitwall does not give this tool to this agent yet.";
+const WHY_NOT_YET: &str = "Bastion does not give this tool to this agent yet.";
 /// 5.3, and the doc comment of `offered_hub_tools`.
-const WHY_TOOL_OFF: &str = "This tool is off in Pitwall.";
+const WHY_TOOL_OFF: &str = "This tool is off in Bastion.";
 
 // ------------------------------------------------------------------ helpers
 
@@ -1106,7 +1106,7 @@ fn e403_offered_hub_tools_order_and_asks() {
     let run = hub_tool(&tools, "run_agent");
     assert_eq!(
         run.description,
-        "Run another coding agent of Pitwall in this workspace on one task, and get its last answer. \
+        "Run another coding agent of Bastion in this workspace on one task, and get its last answer. \
          It works in the same files. Agents: claude (Claude Code), opencode (OpenCode)"
     );
     assert_eq!(

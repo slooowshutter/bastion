@@ -168,6 +168,10 @@ One page in the settings. One row for each device of the owner that runs the eng
 
 **Every device, the phone too (note 48).** The list has every device signed in to Pitwall, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
 
+A macOS guest for computer use, or a remote sandbox, is a later idea (3.7). It is not a device row yet. Idea only, not started.
+A Linux computer is a later idea (3.8): the persistent VM that Grok Bot keeps. Idea only, not started.
+A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). The devices page stays the list of Macs and phones. Idea only, not started.
+
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
 
 | Group | Source | What it shows |
@@ -358,6 +362,63 @@ Names and versions only, never a token or a path inside the home folder (the rul
 2. Linux hosts come with part 8. Does the Linux column show before? Proposed: no. The page shows only the devices that exist. The table above is the rule that the engine follows when a Linux host arrives.
 3. xtool on a Linux host, for a simple iOS app? Proposed: no, until a project of the owner needs it.
 
+### 3.7 Computer use in a macOS guest, or a remote sandbox (15 Nov)
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started. The source is two posts he shared. Nothing below adds a feature, a licence or a price that those posts do not state.
+
+**Sources.**
+
+- @mdlahfir (Lahfir), 13 Nov 2026: https://x.com/mdlahfir/status/2121383886773264890
+- The post it quotes, same author, 31 Oct 2026: https://x.com/mdlahfir/status/2116645005913915900
+
+The 13 Nov post, in his words:
+
+> New in agent-desktop - sandboxes 📦 Your agents can now install, create, start, and drive their own macOS VM, or run in a remote Sandbox
+
+The 31 Oct post, only as far as the owner shared it. The post continues after this, and that rest was not shared, so it is not used:
+
+> if you're on a mac and want computer use without the agent touching your personal stuff, here's how i do it: run agent-desktop inside a macOS VM. Apple's Virtualization framework boots a full guest in a window, and the agent only sees what's inside it. you keep working on your [host]...
+
+**What the posts claim.** Agents can install, create, start and drive their own macOS VM, or run in a remote Sandbox. The older post, as far as it was shared, says to run `agent-desktop` inside a macOS VM so computer use does not touch personal stuff. Apple's Virtualization framework boots a full guest in a window. The agent only sees what is inside the guest. He keeps working on the host, and the shared quote stops there.
+
+**Not in the posts.** Whether `agent-desktop` is open source, its licence, any price, what a "remote Sandbox" is, where that sandbox runs, how install, create, start and drive work, and whether the guest keeps its disk. Each of those is an open question below.
+
+**Why it might matter for Pitwall.** Computer use today happens on the Mac the agent runs on (ideas 6, 9 and 29). The agents run on the 14-inch at home. That session is Marc's: his files, his logins, his open apps. The idea to evaluate: that computer-use work runs inside a macOS guest on the 14-inch (Apple's Virtualization framework, as the 31 Oct post describes it) or in a remote sandbox, so the agent never touches the personal host session. Pitwall would stream that guest, or that remote sandbox, and resume it from the other devices, the way a workspace is already started on one device and continued on another. The home Mac still runs the work when the guest is local. The 16-inch and the phone are screens.
+
+**What Pitwall does today, so this is not confused with it.** The builders run in `sandbox-exec` (note 22): kernel rules, no VM, almost no cost. Note 42 records that Pitwall runs no VM, and that the 14-inch runs hot from the builds. A full macOS guest is a different thing. Its cost is not known.
+
+**The Grok Bot VM.** A separate idea (3.8) is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
+
+**PLAN.md section 6.** A vendor login is not copied into the guest, and it is not reused there. A login the guest needs is one the owner makes himself, on that guest, as in 3.3.
+
+**Open questions.** None of these is decided.
+
+1. Is `agent-desktop` open source, and what is its licence? The posts do not say. Not checked on 15 Nov.
+2. What is the "remote Sandbox" the 13 Nov post names, where does it run, and what does it cost? The posts do not say.
+3. In Pitwall, is the guest a machine or a session? A machine is a row on the devices page (3.1), with the engine on it, like any Mac. A session is a sandbox the 14-inch starts, which the other devices only stream and resume. Not decided.
+4. The cost on the 14-inch: CPU, memory and disk of a full macOS guest, on a machine that already runs hot (note 42). Not known.
+5. How this relates to the Grok Bot VM (3.8) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
+6. The security boundary. The 31 Oct post says the agent only sees the inside of the guest, and the person keeps working on the host. What can still cross (a shared folder, the clipboard, the host Keychain, the network, Screen Sharing of the guest) is not in the posts. A vendor login is not copied in (PLAN.md section 6, and 3.3).
+7. How the 16-inch and the phone stream the guest and resume it after the 14-inch sleeps. Not designed. The phone cannot wake a sleeping Mac (3.5).
+
+### 3.8 Grok Bot's VM as one more machine (14 Nov)
+
+Also in section 38 (an MCP server of Pitwall for Grok Bot, which looks at the same Tailscale plugin of Grok Bot and at the bot's cloud computer).
+
+Asked by the owner on 14 Nov. Idea only, no build. Not started.
+
+Grok Bot keeps its own persistent Linux VM. The owner calls it "the box". The idea is to install `pitwalld`, the Linux build of the engine, on that VM. It then becomes one more computer in Pitwall, beside the 14-inch home Mac, the 16-inch Mac and the iPhone, and it can run work there.
+
+**Networking.** The owner says Grok Bot offers a Tailscale connector. It joins the VM to his tailnet, so the VM reaches tailnet hosts by name. Not checked on 14 Nov. Until `pitwalld` is on it, the VM would show in "On your Tailscale, no Pitwall yet" (3.1). After that, it is a row in "Your devices".
+
+**Open questions.** None of these is decided. Point 2 of 15.9 (habits on the home Mac, not in a vendor's cloud) stays as it is. This subsection does not change it.
+
+1. Can the other devices reach the VM, as a full tailnet node (inbound), or can the VM only reach out? Not known.
+2. The Linux build and the packaging of `pitwalld`. The engine builds for Linux (PLAN.md, and 3.5). How it is installed on this VM is not decided.
+3. How the VM is signed in and paired as a machine. Logins are not copied (3.3). PLAN.md section 6: never reuse a vendor login or a session token.
+4. Which work runs there, and which stays on the home Mac. The owner named always-on jobs, the scheduled agents of section 15 (15.10) and the CVE watch (15.12). Not decided.
+5. The security of putting the VM on the tailnet: Tailscale ACLs and tags. Not decided.
+
 ## 4. An own model address for Codex and for Claude Code
 
 Asked by the owner on 11 Nov, in his words:
@@ -424,6 +485,8 @@ The owner's answer of 11 Nov, in his words:
 Asked by the owner on 11 Nov, notes 25 and 26 in `notes/2026-11-11-owner-notes.md` (his words). Research: `research/09-software-factory.md`. Proposed as part 9, after part 3 (the chat and the tool hub). Nothing in part 1 changes.
 
 **The idea.** You talk to one main agent, by text or voice, and it talks to every workspace and chat. You stop clicking through each workspace and work at a higher level. With the board and the checks below, Pitwall becomes a "lit" software factory: agents build, you write the goals and the checks, and you read what is risky. Not a "dark" factory, where nobody reads the code.
+
+A user dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). Idea only, not started.
 
 **Why Pitwall can do it better.** Cursor, Claude Code and Codex manage only their own agents. Pitwall's engine runs the whole home Mac: every agent of every vendor (Claude, Codex, OpenCode), every project, both organizations, every terminal, port and process. So the main agent needs no new system, only tools on what the engine already tracks (ARCHITECTURE.md 4.1, section 19, B10).
 
@@ -524,6 +587,8 @@ The owner did not answer, so the defaults stand:
 Asked by the owner on 11 Nov, note 31. Idea only, no build. Written in full so the owner can think about it later.
 
 **The idea.** You talk to Chief out loud, on the Mac, the phone or AirPods, and it talks back. Chief keeps being the one agent that knows everything (5.2). And you can have several conversations with Chief at the same time, for example one about FitFight and one about Pitwall.
+
+A general chat with Chief on the user dashboard is a later idea (section 68). Idea only, not started.
 
 #### 5.8.1 What others do (checked on 11 Nov, mostly blogs, not vendor docs)
 
@@ -641,6 +706,8 @@ And then: "I also control the computer in general."
 
 **What already works.** An agent with `agent-desktop` drives any Mac app through its accessibility tree. It found the text box of Grok Bot, typed "hi", pressed Send, and read the answer ("Hey Marc, what's up?"). No new code was needed.
 
+**A guest, so the agent does not touch the personal session (3.7, 15 Nov).** Idea only, not started. A 13 Nov post says `agent-desktop` can install, create, start and drive its own macOS VM, or run in a remote Sandbox. The post it quotes says the agent then sees only the inside of the guest. What that would mean in Pitwall is in 3.7. The test above drove the host.
+
 **The idea.**
 
 - An agent of this IDE can use any app on the owner's Mac, not only a bot: Xcode, the Simulator, System Settings, Finder, a browser. It reads the screen through the accessibility tree and clicks, types and reads back.
@@ -665,6 +732,7 @@ And then: "I also control the computer in general."
 | OpenClaw (was Clawdbot) | From code. `openclaw agent --message "…"` runs one turn through its gateway and prints the answer. `--session-id` keeps the conversation going | Docs only. Not on this Mac |
 
 - **From code first, screen last.** When a bot has an API, a command or ACP, the engine talks to it that way: it does not break when the app changes, and it does not need the window. Driving the screen is the fallback, for apps like Grok Bot.
+- **Grok Bot, official route first (29.1, 14 Nov).** Idea only, not started. A webhook, a routine trigger, or an official API if one exists, comes before any bridge. Driving the app is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
 - **One list of bots.** A "Bots" list in the settings: name, how to reach it (API, command, ACP or screen), the address and key, and on or off. Any agent in the IDE can then text any bot on the list.
 - **Hermes as an agent too.** Hermes speaks ACP, so it can also be a normal agent of the IDE, next to Claude, Codex and OpenCode (see 4.1). Then it runs in a workspace with its own chat, and not only as a bot you text.
 - The rules above apply to all of them: the tag, no send, pay or delete on the tag alone, and 5 turns at most.
@@ -773,6 +841,8 @@ More roles to think about (suggestions, not decided):
 | Messenger | Texts the owner's other bots (idea 6), with the tag |
 | Researcher | Searches and reads the web, writes notes |
 | Guest | For a person the owner invites: sees one project only, no secrets, no push |
+| Judge | A strict pass or fail on work inside a workflow (26.2). Idea of 13 Nov, not started. Not in the permissions table below |
+| "Jev" | Suggests a workflow: how many nodes, their types, the models and the prompts (26.3). The name is to be clarified. Idea of 13 Nov, not started. Not in the permissions table below |
 
 Ideas:
 
@@ -850,6 +920,7 @@ Ideas (suggestions, not decided):
 - **A mode to review PRs**, later: a screen or mode (7.1 "Review") to read PRs with the AI's comments, for the levels where the owner reviews. It goes with the review action of part 6 (section 2, "Models and chats").
 - **More care for one change:** the owner says "show me this one", and the agent opens a PR even on "Straight to main". The other way ("ship this one directly" on a "You review" repository) needs the owner's yes each time.
 - **Reverts by level, in the factory numbers (5.3):** the owner sees when a repository is ready for a freer level, or needs a stricter one.
+- **A flagged feature is a different path (61, 15 Nov).** Idea only, not started. "Straight to main" can put a commit on the main branch of a personal site. A feature that is on only for the owner, then released to users, still waits for his yes (61.2). This bullet does not change the five levels.
 
 ### 7.5 Open questions
 
@@ -947,6 +1018,8 @@ Asked by the owner on 11 Nov (notes, note 33). In his words:
 | `agent-desktop` | Idea 6 | An agent drives the apps of the Mac **it runs on**, through the accessibility tree |
 
 The gap: the agents run on the home Mac (the 14-inch). The owner sits at the 16-inch or the work Air. Today the agent can only send shell commands there. It cannot see that screen, use its apps, or show the owner something on it.
+
+A later idea (3.7, 15 Nov) is computer use inside a macOS guest, or a remote sandbox, so it does not touch the personal session of the 14-inch. Idea only, not started. The posts are quoted in 3.7.
 
 **How OpenClaw does it (read in its docs on 11 Nov).**
 
@@ -1198,6 +1271,8 @@ The code goes in, not only the line numbers, because the agent may have changed 
 5. The tag for code copied from elsewhere: search the workspace for it, or always paste as plain code? Proposed: search, three lines or more.
 6. Part 6 with the code view, or later? Proposed: the search filters, cmd-K and the tag go in part 6. "Send to agent" from search and the search for pasted code from elsewhere come after.
 
+A tool to fetch or grep the discussion, not the files, is a separate idea (section 60). Idea of 13 Nov, not started.
+
 ## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
@@ -1301,6 +1376,7 @@ The owner can change a tag. It is kept for the project, on the host.
 
 - **"Send to agent".** A table's structure, or the selected rows, go into the chat as a tag, the same as the code tag of section 11.3: `users: structure` or `orders: 20 rows`. The agent receives the `CREATE` statement, or the rows as a Markdown table. A Redis key goes the same way (`session:8f2c: hash, 14 fields`), and an S3 object as its key, type, size and a signed link. For a Production connection, the button first says that the rows go to the model vendor.
 - **A schema change in the diff.** When the agent's diff has a migration file, the Data tab shows "The migration of this workspace is not applied yet" next to the table it touches. Running migrations stays the project's own command.
+- **A watch after a release (61.3, 15 Nov).** Idea only, not started. An agent can ask for an hourly or daily check of the database. The check is read-only, as in 15.5. It does not use this tab's write path.
 
 ### 12.5 S3, and every store that is "S3-compatible"
 
@@ -1881,6 +1957,8 @@ Asked by the owner on 12 Nov (note 40 in `notes/2026-11-12-owner-notes.md`), in 
 
 New: a clock, a saved prompt, and the rules of 15.5 on what a run may write.
 
+A clock on a workspace that already exists is 15.10. A habit in 15.4 starts a new workspace for each run. That note is from 13 Nov. Idea only, no build. Not started.
+
 ### 15.1 What the best do, and what we take
 
 | Who | What they do | What we take |
@@ -1933,6 +2011,8 @@ Sources, read on 12 Nov: `learn.chatgpt.com/docs/automations`, `github.github.co
 | Fixes | Small, clear fixes as draft PRs, for example a dependency update or a missing auth check. At most 3. The rest stays in the report |
 | Private | Findings stay in Pitwall. Never a GitHub issue, and a PR title does not describe the hole |
 | Never | Anything against the live app: no scan, no fuzzing, no login to production. That needs a written scope from you, and it is not this habit |
+
+On 13 Nov you asked for a wider weekly check (15.11): hit the website, and also use the knowledge, notes and examples, and keep a saved suite of pen tests that runs again each week. Idea only, no build. Not started. The table above stays as it is.
 
 ### 15.3 More habits, later (suggestions, not asked)
 
@@ -2013,6 +2093,43 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 11. The first test of 15.7: run the three prompts by hand on FitFight before any code, and build the clock only if two of the three give a PR you would merge? Proposed: yes.
 12. The numbers of 15.2 and 15.4: at least 10 events or 3 people for an error, a query cost cut by half for an index, the whole repository every fourth security run, the last 12 hours and 20% left before the weekly reset, no start above 80% of the 5-hour window, at most 3 PRs and 1 hour for each run. Proposed: these values. Once confirmed, they go to `CONTRACTS.md` like every other limit.
 13. The three habits you asked for (15.2) and the five suggestions (15.3): which ones, and in what order? Proposed: the three of 15.2 first, errors before database and security.
+14. The notes of 13 Nov (15.10, 15.11, 15.12) are not proposals in this list. They stay idea only, not started, until you say otherwise.
+15. Whether an hourly or daily check of logs and the database, set by an agent after a release (61.3, 15 Nov), is a habit or a separate clock. Idea only, not started. This does not change point 2: the check still runs on the home Mac, not in a vendor's cloud.
+16. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.8) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
+
+### 15.10 A clock on one workspace (13 Nov)
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+A habit belongs to a project, and each run starts a new workspace (15.4). You also want schedules on one workspace: agents of that workspace that wake on a clock, in the style of cron. The example is a weekly security check.
+
+A workspace opened for one CVE (15.12) would use the same kind of schedule to wake itself when a patch is due.
+
+**Open.** How the clock is written is not decided: a day and an hour, as in 15.4, or a fuller schedule. Whether a run continues the same chat, or starts a new chat in the same workspace, is not decided.
+
+### 15.11 The weekly security check, wider than a hit on the website (13 Nov)
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+The weekly security check should do more than hit the website. It should also use the knowledge, the notes and the examples of the work, run pen tests, and keep those pen tests as a saved suite. The suite runs again every week, so a regression is caught.
+
+The security habit in 15.2 is narrower. It reads the code, the config and the dependencies. It does not hit a website. Its "Never" line says no scan, no fuzzing and no login to production, and 15.8 leaves tests against the live app out until you write a scope. Those lines stay as they are. This subsection only records the wider ask. What a pen test may touch, and where the suite is saved, stay open. No tool is chosen.
+
+One place the notes and examples might be read from is the `.context` folder (section 60). That is not a decision.
+
+### 15.12 A weekly watch for new CVEs (13 Nov)
+
+Also in section 54 (watch for known holes (CVEs) in every project, and say it first: the fix, its size in lines, and its impact).
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+Once a week, an agent searches the web for the incidents and CVEs disclosed that week. Which CVE databases and which sites is to research. None is chosen here.
+
+When a CVE matters for your work, the agent opens a workspace that watches it. Your example of a name is "security week 42, 2026". A workspace today is named from the city list (ARCHITECTURE.md 22.2), so a name like that is part of this idea.
+
+That workspace can create its own scheduled job (15.10). If a patch for the CVE is announced for a date and a time, the job wakes then, fetches the advisory and the patch, and implements the patch. It goes through the normal review (15.5): a draft, and you read it before anything merges.
+
+**Open.** What "matters" means is not decided. Where the date and time of a patch are read from is not decided. The sites to search are to research.
 
 ## 16. See any file: Markdown, images, PDF, Word, spreadsheets, and images in the database
 
@@ -2231,6 +2348,7 @@ Logs
 - A test sends known secrets through every source and fails if one of them reaches a file.
 - The files are readable only by the owner (mode 0600, folder 0700), like `pitwalld.log` today.
 - Nothing leaves your machines. No cloud service. One exception, for other people only: the lines that they choose to send to our server (17.11).
+- A later idea (61.3, 15 Nov) has an agent check logs on an hourly or daily clock after a release. The lines above still hold: no secret in the report, the chat or the PR. Idea only, not started.
 
 ### 17.7 How it would be built
 
@@ -2482,6 +2600,7 @@ Then Chief shows its plan: one card for each project, with a goal and a "done wh
 - An idea goes to work by itself. The owner must say yes, because the content comes from outside.
 - Folders and nested lists. Search and a few tags are enough for one person.
 - Reading the owner's X likes or bookmarks by itself. It needs the X API and a login, and it fills the list with things never chosen.
+- Bookmarks he keeps on purpose are a separate library (section 63), not a dump into Ideas.
 - Sharing ideas with other people. Pitwall is for one owner.
 
 ### 19.7 Open questions, each with a proposal
@@ -3018,6 +3137,8 @@ Asked by the owner on 12 Nov (note 55), in the owner's words:
 
 **What it is.** At the end of each turn, one short line under the answer counts what the agent did, by kind: "Read 12 files · Searched 6 · Edited 4 files +120 −31 · Ran 5 commands · Thought 5 times · 3 messages · 4 min 10 s". A click opens a table with one row for each kind, and each row opens the calls of that kind. The same counts exist for the whole chat and, in the usage dashboard, for any day, agent or project.
 
+Cost, tokens and a list of conversations on the user dashboard, filtered across branches and workspaces, is a later idea (section 67). Idea only, not started.
+
 **The data is already there.** The decoder gives every tool call a kind: `tool_kind` in CONTRACTS-3.md, with the values `READ`, `EDIT`, `SEARCH`, `EXECUTE`, `FETCH`, `AGENT`, `QUESTION`, `PLAN_EXIT`, `MCP` and `OTHER`. The usage ledger keeps one `tool_call` row for each call, with its tool, its source, its time and its status (ARCHITECTURE.md section 21). The text blocks and the reasoning blocks are items of the turn too. So the line is a count over the items of one turn: no new event and no new table. Only the split of shell commands (25.3) is new code.
 
 ### 25.1 What the best do, and what we take
@@ -3136,6 +3257,32 @@ Asked by the owner on 12 Nov.
 
 **Open.** The owner's message stops at "there could be workflow for": the list of the first workflows is still to come from him.
 
+**Added 13 Nov, from a voice note. Idea only, no build. Not started.** The three subsections below are wider than a workflow on a recording.
+
+### 26.1 A core feature, drafted by talking
+
+Workflows are a core feature of the app. The owner describes what he wants, and an agent drafts the workflow. An example he gave is creating a "contract", his word for a task.
+
+He mostly looks at it, as a visual graph of the steps: which agents, which research or web agents, the context, and which model each node uses. Editing the graph is possible, and it is optional.
+
+### 26.2 Loops, and a strict judge
+
+Also in section 33 (Claude and Codex work together: build, then review, in a loop with a limit on rounds, and a check of the review).
+
+The list at the top of this section already includes loops: back to the builder until the reviewer passes the work, with a limit on the count.
+
+**Added 13 Nov. Idea only, no build. Not started.** One shape: a review agent, and a strict judge agent with high criteria. If the judge does not pass the work, the workflow goes back for another attempt. Each pass can see what the previous turn did. The judge is named in 7.2 as an idea. The permissions table there has no column for it.
+
+No new limit is set here. The limit on the count is the one already named above, and its number is still open.
+
+### 26.3 "Jev", an agent that recommends the workflow
+
+Idea only, no build. Not started. The owner called this agent "Jev". The name is to be clarified, so it stays in quotes.
+
+"Jev" suggests how many nodes, the type of each node, the model and the prompts. Node types he named, as examples: an LLM call, an image, a resume. The list of types is not closed. The same name is in the role list of 7.2, as a pointer only.
+
+**Open question.** Can one agent propose the whole schema (the nodes, the types, the model and the concrete prompts), or should a main agent split that work? Not decided.
+
 ## 27. Skills for all agents, kept on the laptop with the app
 
 Asked by the owner on 12 Nov.
@@ -3244,6 +3391,9 @@ So Grok Bot does not need the 14-inch to keep working, and the phone already has
 
 **The idea.** Chief drives Grok Bot on the 14-inch with `agent-desktop`, through the Mac's accessibility tree: it reads the bots and the messages, and it clicks and types to act. Pitwall draws its own UI from what is read, on the laptop and on the phone. Grok Bot's own window is only the thing that Chief drives.
 
+Computer use on that host session is what 3.7 (15 Nov) would move into a guest or a remote sandbox. Idea only, not started. It does not change the bridge in this section.
+**Order, added 14 Nov (29.1).** Idea only, not started. An official route comes first: a webhook, a routine trigger, or an official API if one exists. This bridge is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
+
 **Tested on 12 and 13 Nov, on the owner's Mac, with `agent-desktop`, headless (no focus taken).**
 
 | What | Result |
@@ -3337,6 +3487,21 @@ So Grok Bot does not need the 14-inch to keep working, and the phone already has
 - `agent-desktop` by Vercel Labs: https://www.marktechpost.com/2026/10/31/vercel-labs-agent-desktop-computer-use/
 - The app itself: `/Applications/Grok Bot.app`, read on 12 Nov (its package, its Electron fuses, its accessibility tree).
 
+### 29.1 An official route first (14 Nov)
+
+Asked by the owner on 14 Nov. Idea only, no build. Not started.
+
+Use Grok Bot, the owner's desktop assistant, from inside Pitwall. The order is fixed, and it comes before the bridge in the rest of this section.
+
+1. Start with an official, supported route. A webhook or a routine trigger, or an official API if one exists.
+2. An unofficial bridge only later, and only if no supported route exists. Driving the app's own UI (the accessibility map above, and the screen test of idea 6) is that later step.
+
+On 12 Nov the app had no public API and no SDK (above). Whether a webhook or a routine trigger exists was not checked on 14 Nov. Nothing here says that one exists.
+
+**PLAN.md section 6.** Pitwall never reads, stores, forwards or reuses a vendor login or a session token. A webhook, a routine or an official API is a login the owner makes himself, as in 3.3. The engine does not take Grok Bot's session and call with it. The same rule holds if the bridge is ever built.
+
+The rest of section 29 stays as the record of the bridge. It is not the first step.
+
 ## 30. "Needs you": one page for every decision, test and task, from all workspaces, kept fresh by Chief
 
 Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in the owner's words:
@@ -3348,6 +3513,8 @@ Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in t
 **The problem.** The owner has about 15 workspaces open, most of them on one project, FitFight. To know what waits on them, the owner opens each workspace, each tab and each chat, and reads back. This week alone: one workspace made ten designs of Pitwall (`testing-ui/`), each to be opened and looked at; cards were merged with review notes to read (E43, E47); the by-hand list (`notes/2026-11-11-home-mac-by-hand.md`) holds steps that only the owner can do. Nothing gathers them in one place.
 
 **The idea.** One page, the main column of the Pit wall, the first screen of the app (5.7, decision 2). It lists everything that waits on the owner, from every workspace, chat and project of both organizations, in three kinds: **decide**, **test**, **do**. Each item carries what is needed to act on it right there: the question and its options, or a button that opens the new page in the running app, or the steps. The answer goes back to the chat that asked. The engine adds and closes items the moment something happens, and Chief writes, merges and ranks them. The owner never opens a workspace just to find out what it wants.
+
+A dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). This page stays the tasks that wait. Idea only, not started.
 
 ### 30.1 What the best do, and what we take
 
@@ -3388,6 +3555,8 @@ Sources:
 | **Do** | A step that only the owner can do, outside of any agent | Does it, then "Done" | Log in to Claude Code on the 14. Allow a macOS permission. Put `STRIPE_KEY` in the master `.env` |
 
 (The FitFight examples are made up to show the shape.)
+
+A feature that is on only for the owner, on the live build (61.1, 15 Nov), is a Test item: a link to that live page, then "Works", "Does not work" or "Later". Idea only, not started.
 
 ### 30.3 One item, and the order of the list
 
@@ -3655,6 +3824,8 @@ Asked by the owner on 13 Nov, note 62 in `notes/2026-11-13-owner-notes.md`, in t
 > Hey  Spot  inside a to-do MD a new ID which is like we include super memory AI or include a file system or something like this to actually run on about the user with all the data and everything and potentially we could store like the file similarly and run the main agent  could query them with the Samuel  product.
 
 Idea only, no build. Builds on Chief (section 5), Ideas (section 19) and "Needs you" (section 30).
+
+A notebook for one workspace or one conversation is a different idea (section 60). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 65).
 
 **The idea.** One memory of everything Pitwall learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
 
@@ -6550,17 +6721,629 @@ The rows of Railway and Render come from third-party copies of their schemas. To
 - 41: the bar, with one chip for the deploy.
 - 57: the Network page. Both read rows by minute from the host database.
 
-## 59. Voice agent, version 1 (build tonight): brainstorm out loud with music on and the phone locked, and find every idea later
+## 59. A notepad for each project and each chat, and a tool that searches earlier messages
 
-Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in a chat (`notes/2026-11-21-owner-notes-voice.md`). **High priority, to build tonight and fast.** The parts that take longer are in section 60. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 59 and 60 say where and how the owner uses it.
+Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzaville.md`, in the owner's words:
+
+> Add inside also the to-do that we should have, we should explore the option to have like a scratchpad or like a notepad about the every single project and maybe conversation. And maybe like a tool to grep previous messages from the previous turns
+
+"Explore the option": idea only, no build. Two parts: notepads (59.1) and a search of earlier messages for agents (59.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
+
+**The problem.** Two gaps.
+
+1. **Notes have no place that lasts.** What the owner or an agent wants to keep about a project ("prices are in euros, never dollars", "`pnpm test` is flaky on `auth.spec`, run it again") is said in a chat. The next chat does not see it, and the owner says it again. `AGENTS.md` and `CLAUDE.md` are in git, shared with the team, and hold rules for the code, not working notes.
+2. **Earlier turns get lost.** After a compaction (`/compact`, or automatic when the context is full), the agent sees a summary, not the words. When it needs an exact detail, such as an error text, a path or the owner's exact words, it guesses or asks again. Claude Code's files are raw JSON, one format for each agent, and the chats of other workspaces are out of reach.
+
+**What exists already, and what each one misses.**
+
+| Thing | What it does | What it misses |
+|---|---|---|
+| Conductor's Notes tab | One scratchpad for each workspace, shared with its agents | It ends with the workspace. The owner's Conductor data has 0 notes in it (`research/08-feature-parity-migration.md`, context features) |
+| `.context/` of a workspace (ARCHITECTURE.md 22.3) | Agents are told it is for notes and plans | One workspace only. No page that the owner sees |
+| A general prompt for each project (section 2) | A text added to every chat of the project | Instructions written by the owner only, not notes that agents add to |
+| Habit notes (section 15) | `.context/habit-notes.md`, kept from run to run | Habits only |
+| The owner's notes (section 45) | Each message of the owner, word for word, with what was done about it. A rule for where agents save what they learn | A record of what was said, not a page to write in. No place for the working notes of a chat |
+| The memory (section 32) | Facts about the owner, for all projects, one fact for each file | Facts, not a working page of one project |
+| The card (section 44) | What a workspace is, written by the small model | Nobody writes in it |
+| Every chat in Pitwall's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
+| The command bar (31.2) and find in chat (cmd-F) | Chats by name, words in one chat, for the owner | Not the words inside other chats. Not for agents |
+
+### 59.1 The notepads
+
+| Notepad | What it is for | Where it lives | Who reads it |
+|---|---|---|---|
+| **Project** | What every chat of the project should know: the owner's notes, and facts that agents found and that outlive a chat | `state/projects/<projectID>/notes.md` on the host. In each worktree, `.context/notes/project.md` links to it, so every workspace of the project shares one file | Every new chat of the project, at start: the first 200 lines. The rest when an agent opens the file |
+| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (59.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
+
+**The page has two parts.** "From the owner" on top: only the owner writes there, from the app or the phone. "From agents" below: each line dated, with the workspace that wrote it. The owner can change or delete any line. The start instruction (ARCHITECTURE.md 22.3) tells agents to add under "From agents" and never to change the owner's part. The engine keeps every version of the file, so a bad edit is undone in one click.
+
+**Place C of 45.1.** The project notepad lives inside Pitwall, with the project, whatever section 45 decides for the owner's notes. A notepad changes many times a day, so it must not land in git or end with a workspace.
+
+**How it fits the rule of 45.2.** Two rows change. What only this chat needs goes into the chat notepad when it must outlive a compaction. A working fact of the project that is not a rule (a flaky test, where a key is kept) goes into the project notepad, and moves to `AGENTS.md` when it becomes a rule.
+
+**Plain Markdown files.** Any agent reads and writes them with its own file tools, in Pitwall or not. No new tool for the notes, and no database. They are not in git: a line the team needs goes into `AGENTS.md` by hand.
+
+**Where the owner sees it.** The Notes tab of each project (45.1) gets two views: "Notepad", this section, and "The owner's notes", section 45. In a workspace, the right drawer of design 15 shows the notepad next to the card of section 44, with "Project" and "This chat" at the top. On the phone, a Notes page for each project. "Add to notes" on any message or selection, to the project or to the chat. `>notes` in the command bar (31.2).
+
+```
+┌─ Notes ─────────────────────── [ Project ]  This chat ── FitFight ─┐
+│ From the owner                                          edited 2d  │
+│ · Prices are in euros, never in dollars                            │
+│ · Ask before any payment test: the staging key expires 1 Dec       │
+│ · Never run a migration on prod by hand                            │
+│                                                                    │
+│ From agents                                                        │
+│ 14 Nov  whitehorse  The iOS build needs Xcode 26.1, not 26.0       │
+│ 15 Nov  lisbon      `pnpm test` is flaky on auth.spec: run again   │
+│ 16 Nov  whitehorse  The Apple key is in 1Password, "FitFight web"  │
+│                                                                    │
+│ 41 lines · read by every new chat of FitFight       History   ⋯    │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+**Kept short.** Past 200 lines, the tab shows the count in orange, and Chief proposes a cleanup as a "Needs you" item (section 30): lines that are done, repeated, or belong in the memory of section 32 (a rule for every project) or in `AGENTS.md`.
+
+### 59.2 The search of earlier messages, for agents
+
+Two tools of the engine, through the tool hub (section 1), so Claude Code on every account, Codex and OpenCode all get them:
+
+| Tool | In | Out |
+|---|---|---|
+| `search_messages` | Words, or a regex (the owner's "grep"). A scope: this chat (the default), this workspace, this project. Filters: who wrote it (the owner, the agent, a tool), dates, agent. With no words: the recent chats of the scope, each with its brief (5.2) | At most 20 matches. Each: the chat, the turn, the time, who, and 3 lines around it, with an ID |
+| `read_messages` | An ID, and how many turns around it | The full messages, at most about 4,000 tokens for each call |
+
+What it searches: the common history of section 20, the same for every agent. The owner's messages, the answers, each tool call with its input and its output, and the turns before every compaction. The thinking text only when the agent showed it. Secret values are masked as in section 17.6.
+
+How it shows in the chat, as one tool call (section 25):
+
+```
+● Search earlier messages · "AASA" · this chat · 3 found
+  turn 12 · owner  · 14 Nov 18:02  "the AASA file must sit at /.well-known, no redirect"
+  turn 31 · Bash   · 14 Nov 19:40  curl …/apple-app-site-association → 301
+  turn 33 · agent  · 14 Nov 19:44  "Fixed: a rewrite in vercel.json, no redirect now"
+```
+
+**When agents use it.**
+
+- **After a compaction.** The engine adds one line to the summary: the turns before it can be searched with `search_messages`. For Claude Code, a `SessionStart` hook with the source `compact` can add it. To check in the contract suite, and the same for Codex.
+- **Before asking the owner.** The start instruction says: search first when the owner may already have said it. The same rule as Chief and the memory (32.3).
+- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (59.3).
+
+**For the owner too.** cmd-F in a chat finds words in the turns before a compaction, which Claude Code's own view hides. The command bar (31.2) shows a "Messages" group under the chats, from the same index.
+
+**How it searches.** Words: a full-text index in the engine's SQLite (FTS5, built into SQLite, no new dependency). It is contentless: SQLite keeps only the index, and the text stays in the journal, so the rule of "no second copy of the content" (ARCHITECTURE.md 4.5) holds. A regex: the engine scans the journal of the scope with `grep-searcher` (ARCHITECTURE.md section 9), then decodes the lines that match. That is slower, and fine for one chat or one workspace. No model, so no tokens, except the results the agent reads.
+
+### 59.3 What the best do, and what we take
+
+Checked on 16 Nov, from search results. Read each page again before the build.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor, the app Pitwall replaces | Notes tab since 0.27.0 (18 Dec 2025): a scratchpad for each workspace, shared with the agents through `<notes>`. Since 0.28.1 it is saved in `.context` | Notes as files in `.context` that agents read. The owner never used it (0 notes): one workspace is too small a scope, and the notes end with the workspace. So the project notepad is the new part |
+| Cursor Notepads | Notes inside the app, added to a chat with `@`. Beta, then removed at the end of October 2025. Users asked for them back, and some lost notes in an update | Plain files that the owner owns, never only inside the app's database |
+| Anthropic, "Effective context engineering for AI agents" (Sep 2025) | "Structured note-taking": the agent writes notes outside its context (a `NOTES.md`, a to-do list) and reads them again after a reset | The chat notepad is that file. The engine keeps it through compactions and changes of agent |
+| Claude.ai, search of past chats | Two tools, `conversation_search` (by words) and `recent_chats` (by time), shown as tool calls. It reads the raw chats, not summaries. Chats in a project are searched only inside the project. The owner can turn it off | Two tools, search and read. The real words, with a link to the turn. The scope stops at the project, except for Chief |
+| Cursor `@Past Chats` | Adds a summary of an old chat to a new one. Users report that Cursor 2.0 removed it, and that it often found nothing | Search the words, not summaries. The summary already exists: the brief (5.2) and the card (44) |
+| Claude Code | After a compaction, the message that continues the chat points to the full `.jsonl` file, by user reports. The format is not documented, and the app's view hides the turns before the compaction | One search over the common history of section 20, the same for every agent, that includes the turns before each compaction |
+
+**What nobody does.** One notepad for a whole project that the owner and every agent write in, and one search of the exact words of every chat, for agents of every vendor.
+
+Sources:
+
+- [Conductor 0.27.0: Notes tab](https://www.conductor.build/changelog/0.27.0-notes-tab-gpt-5-2-codex-more-fonts), and [0.28.1: the `.context` directory](https://www.conductor.build/changelog/0.28.1-context-directory-set-working-directories)
+- [Cursor forum: Deprecating Notepads in Cursor](https://forum.cursor.com/t/deprecating-notepads-in-cursor/138305)
+- [Anthropic: Effective context engineering for AI agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)
+- [Claude Help Center: chat search and memory](https://support.claude.com/en/articles/11817273-using-claude-s-chat-search-and-memory-to-build-on-previous-context), and [Simon Willison on its two tools](https://simonwillison.net/2025/Sep/12/claude-memory/)
+- [Cursor docs: @Past Chats](https://docs.cursor.com/context/@-symbols/@-past-chats), and [Cursor forum: What happened to Past Chats?](https://forum.cursor.com/t/what-happened-to-past-chats/143666)
+- [Claude Code issue 27242: no way to read the context before a compaction](https://claudeissues.com/issue/27242-bug-no-working-mechanism-to-review-previous-context-after-compaction-plan-mode-c)
+
+### 59.4 How it would be built
+
+- **Notepads.** The engine makes `state/projects/<projectID>/notes.md` with the project, and the link `.context/notes/project.md` with each workspace (ARCHITECTURE.md 22.3). It keeps a version at each change, and adds the first 200 lines and the path of the chat notepad to the start instruction. The app: the Notes tab and "Add to notes". The phone: the same page.
+- **Search.** One contentless FTS5 table, filled by the decoder as it makes the events of the common history. Two tools in the hub. One line after each compaction.
+- **Order.** The notepads need only the engine and the app, so they can come at any time. The search needs the common history of section 20: Claude chats first, from the journal of part 3, then Codex and OpenCode with their decoders (part 5).
+- **What works today, with no code.** An agent can already `rg` its own files in `~/.claude/projects`. The first test below uses that.
+
+### 59.5 Left out, and why
+
+- **Search by meaning** (embeddings): words and a regex first, as for the memory (32.2). The agent can try other words, and the details it looks for (an error, a path, a name) are exact strings. Add an index by meaning only if words are not enough.
+- **A summary of an old chat as context**, as Cursor's `@Past Chats` did: the brief (5.2) and the card (44) already give it. The tool gives the words.
+- **Notepads in git:** they are private notes. A line the team needs goes into `AGENTS.md` by hand.
+- **A third notepad for each workspace:** the chat notepads of a workspace sit in the same `.context/notes/` folder, and the card (44) is the workspace's page. Open question 2.
+- **A rich editor:** Markdown with a preview, as in Conductor.
+
+### 59.6 First test, before any code
+
+1. **Notepads.** In 2 FitFight workspaces, `.context/notes/project.md` links to one file. The start text of each chat tells the agent to read it and add to it. One week. Pass: the owner finds at least 3 lines that would otherwise have been said again, and no agent changed a line of the owner's part.
+2. **Search.** A skill that runs `rg` on the `.jsonl` files of one project in `~/.claude/projects` and prints the text of the matching messages. In a long chat, after a compaction, ask the agent for an exact detail from before it. Pass: the agent finds it with at most 2 searches and does not ask the owner. Measure the size of an FTS5 index over the 10 GB of `~/.claude/projects` (section 20.1).
+
+### 59.7 Open questions, each with a proposal
+
+1. **"Every single project":** the repository with all its workspaces? Proposed: yes, one notepad for each project, shared by its workspaces.
+2. **"Maybe conversation":** a notepad for each chat, or for each workspace? Proposed: each chat, as the owner said. The chats of one workspace share the folder, so they can read each other's notes.
+3. **Who writes in the notepads?** Proposed: both the owner and the agents, with the owner's part on top, kept by the owner alone.
+4. **How much of the project notepad goes into each new chat?** Proposed: the first 200 lines, a number in CONTRACTS.md when built. The rest when the agent opens the file.
+5. **"Grep previous messages from the previous turns":** the same chat only, or every chat? Proposed: the same chat by default, up to the project on request. Every project only for Chief.
+6. **One section with 45, or two?** Proposed: two. Section 45 is the record of the owner's words and is never rewritten. The notepad is a page that changes every day. One Notes tab shows both.
+7. **Which part of PLAN.md?** Proposed: the notepads with the card (44). The search with section 20, since it reads the common history.
+
+### 59.8 Every point of note 83, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Explore the option | Idea only, no build. 59.6, the first test |
+| A scratchpad or a notepad | 59.1 |
+| About every single project | 59.1, the project notepad. Open question 1 |
+| And maybe conversation | 59.1, the chat notepad. Open question 2 |
+| A tool to grep previous messages | 59.2, `search_messages` with words or a regex |
+| From the previous turns | 59.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
+
+## 60. A notebook for one workspace and one conversation
+
+Also in section 59 (a notepad for each project and each chat, and a tool that searches earlier messages), and in section 44 (a card for each workspace: what it is).
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+Section 32 is the memory of the owner, across projects. This section is the notes of one workspace and of one conversation.
+
+**The idea.** Each workspace and each conversation has metadata and a scratchpad. The metadata says what the workspace is and what it does. The scratchpad says what the conversation is about. The main agent (section 5) can follow that knowledge, resume the work, and keep the attachments.
+
+**Where it lives.** Tie it to the `.context` folder the engine already makes (ARCHITECTURE.md 22.2 and 22.3).
+
+- The engine creates `.context/` in the worktree. It writes `.context/` into `info/exclude` of the common git folder, one time for each project, and it never changes the project's `.gitignore`. Git does not commit the folder, so a push does not send it to GitHub. That is the rule already. This idea uses it.
+- `.context/` is already the place for notes, plans and files that must not be committed. Files the owner attaches are already in `.context/attachments/`.
+- The chat itself is not copied into `.context` today. It stays in the journal (ARCHITECTURE.md 22.3, and section 20).
+- A brief for each chat is already proposed as `.context/brief.md` (5.2). Notes of a habit are already proposed as `.context/habit-notes.md` (15.4). The scratchpad sits beside those.
+- The owner says this works with the collector. What "the collector" is does not appear in ARCHITECTURE.md. To research, before this idea relies on it.
+
+**A tool for the discussion.** An agent should be able to fetch and to grep parts of the discussion. The owner recalls an experimental context feature in OpenAI Codex that did something of this kind. To research, and to confirm what that feature is, before this idea relies on it. It is not the search in files of section 11.
+
+**Open.** The fields of the metadata are not decided. Whether the scratchpad is one file or several is not decided. Whether a conversation's notes live in the workspace `.context` or next to the chat journal (section 20) is not decided.
+
+## 61. Prompt to prod: only the owner sees it, then a release, then a watch (15 Nov)
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started.
+
+**Source.** Marc Lou (@marclou), 14 Nov 2026: https://x.com/marclou/status/2121571094411067537
+
+The post, in his words:
+
+> I haven't touched localhost in month. I ask AI to make the feature only visible to me in production, so I can assess and iterate. If it's good, I release it to users, and ask the agent to set hourly/daily reminders to check logs and database to fix any issues. My AGENTS·md also has rules to force the agent to test everything. Now AI is so good, everything goes straight from prompt to prod.
+
+That is the whole post. "in month", "hourly/daily" and "everything" are his words for his own way of working. No other number is taken from him. The file name in the post is written `AGENTS·md`. This repository's file is `AGENTS.md`.
+
+**The idea for Pitwall.** Four steps, in the order below. `pitwalld` is the engine, on the home Mac (the 14-inch). The Mac app is Swift. The 16-inch and the phone stream the home Mac and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md yet.
+
+### 61.1 Only the owner sees it, on the live build
+
+The post: he asks the AI to make the feature only visible to him in production, so he can assess and iterate. He says he has not touched localhost in a month.
+
+**What that means in Pitwall.**
+
+- For a project the agents ship (FitFight, a site): the agent puts the feature behind a flag that is on only for the owner, on the live build. He then uses the real product. The engine does not invent the flag. It tells the agent to use the flag system the project already has. Which projects have one was not checked on 15 Nov.
+- The Mac app surfaces it. The workspace header shows one chip, "Only you, on production", with the live address. The Needs you page (30) gets a Test item (30.2): the feature, the project, and that same address. "Works", "Does not work" or "Later". "Does not work" goes back to the chat. The chat keeps running on the home Mac. The phone shows the same item (30.8), and the link opens over Tailscale, as a test link already would.
+- For Pitwall itself, the engine and the Swift app: the same shape. A new screen or a new behavior can be on only for Marc, in the build already installed on his Macs, before a build that anyone else would get. How a flag is stored in the app is not decided. The other devices show that same build, because they stream the home Mac. "Only Marc" is his account, on every device signed in as him.
+
+**The risk of testing on production.** The post assesses on the live build. A flag can be wrong: the feature can show for other people, or a migration can change real data before he has looked. The dev server on the home Mac stays (B10, B11). This path is one he asks for. It is not the default.
+
+### 61.2 The release: the flag goes on for everyone
+
+The post: if it is good, he releases it to users.
+
+**What that means in Pitwall.**
+
+- A release is a separate step from the flag. Marc says yes. The agent then flips the flag for everyone. The engine does not flip it because the tests passed. Chief does not flip it.
+- The yes is a Decide item on Needs you (30), from the phone or the 16-inch. The home Mac runs the change. The chip in the workspace header changes from "Only you" to "Released", with the time and the commit.
+- Nothing ships without Marc. This is stricter than the freer ship levels of 7.4. "Straight to main" can put a commit on the main branch of a personal site with no review. A release of a flagged feature to users still waits for him, on every repository, until he says otherwise for one project. The five levels of 7.4 stay as they are.
+- Undo sits next to the yes: turn the flag off again. Section 13 is a rollback of Pitwall's own version. A flag flip is a different undo. It is not designed.
+
+### 61.3 After the release: hourly or daily checks of logs and the database
+
+The post: he asks the agent to set hourly or daily reminders to check logs and the database, and to fix any issues.
+
+**What that means in Pitwall.**
+
+- After a release he accepted, the agent can ask the engine for a clock on that project: every hour, or once a day. `pitwalld` runs the check on the home Mac, the way it would run a habit (15.4): a workspace, a sidebar dot, a report. The 16-inch and the phone show that workspace and can resume a fix. They do not run the check.
+- The project page gets a "Watch" row: the clock, the next run, the last result ("Nothing", "1 draft", "Needs you"). Buttons: Pause, Run now. This row is not a habit. A habit (15) is weekly and chosen by him for a project. This clock is hourly or daily, and the agent asks for it after one release.
+- A finding opens a fix. The fix is a draft PR, or a Needs you item. It is not a merge. The safety rules of a habit apply (15.5): drafts only, whatever the ship level; a read-only database role; no write to the database from the check itself. The repair, if he wants one, is a separate chat he can resume from any device.
+- Logs follow 17.6. The report, the chat and the PR get no secret, no token and no row that the database habit already keeps out. PLAN.md section 6: a vendor login is not read out of a log, and it is not reused to open the database.
+- Point 2 of 15.9 stays as it is. The check runs on the home Mac. It does not move the work into a vendor's cloud.
+- "Reminders" in the post can mean a notification, or a job that starts by itself. Both readings stay open. A proposal, not a decision: the engine starts the check, and the phone gets a notice only when the check finds an issue.
+
+### 61.4 Rules that force the agent to test, before anything ships
+
+The post: his `AGENTS·md` has rules to force the agent to test everything. He then says everything goes straight from prompt to prod.
+
+**What that means in Pitwall.**
+
+- This repository already has `AGENTS.md`. A builder does not change a test, does not skip one, and `scripts/gate.sh` runs the tests. That file governs the people and agents who build Pitwall. It does not, by itself, govern every project Pitwall conducts.
+- For those projects, a line in a prompt can be talked away (7.3). The engine is the check. Before it will show "Release to everyone" (61.2), `pitwalld` runs the test command the project names, on the home Mac, and keeps the exit code. No passing run, no release item. He can still open the flagged feature and assess it (61.1). He is not asked to release it until that command has passed.
+- The Mac app shows the result on the release item: the command, the time, pass or fail, and the last lines. A fail is a Test item, not a release.
+- "Everything" means the project's own tests. Pitwall does not invent a second suite. A project with no test command is an open question. Proposal, not a decision: the release stays blocked, and Needs you says that the project has no test command.
+- "Straight from prompt to prod" is his summary of his own work. In Pitwall the prompt does not ship. The order the engine keeps is: the tests pass, the feature is on only for him, he assesses, he says yes, the flag goes on for everyone, then the watch (61.3). The engine refuses a shortcut around that order.
+
+### 61.5 Guardrails
+
+- **Production is a risky place to find out.** A wrong flag, a migration or a bad query can reach other people or real data. The path is opt-in. The dev server on the home Mac stays.
+- **Rollback.** A release he regrets turns the flag off. The version rollback of section 13 is the undo for Pitwall's own app. Neither undo is built.
+- **Who approves a release.** Marc. The engine, Chief and the agent do not release. Nothing ships without him.
+- **No secrets in logs.** 17.6. The database check uses a read-only role (15.5). That section already says row content stays out of the report, and that this part is not enforced. The same limit holds here.
+- **PLAN.md section 6.** The agent does not reuse a vendor login or a session token to see the site as Marc. The flag is a feature of the project. A login, if the live page needs one, is the login he already made on that Mac (3.3).
+
+### 61.6 Open questions
+
+None of these is decided.
+
+1. For Pitwall's own app, what is "production"? Proposal: the build already installed on his Macs. Not confirmed.
+2. For a project, which flag system does the agent use? Not checked for FitFight, or for any other project. Pitwall adds no flag system of its own unless a project has none and he asks.
+3. What does "only visible to me" follow: his account, a header, or a list of one user id? The post does not say. The project decides. Pitwall has to open the right address, and to show him that the flag is on only for him. How it knows that is not designed.
+4. Hourly checks on the 14-inch, against the usage limits (section 23), the heat (note 42), and the habit rule that work waits while the 5-hour window is above 80% (15.4). An hourly check can spend the window he is using. Proposal: daily unless he asks for hourly, and never while a chat of his is running on that account. Not decided.
+5. Is the clock a habit (15) with a shorter period, or the separate "Watch" row of 61.3? Proposal: a separate row, so a habit stays weekly and chosen by him. Not decided. 15.9 point 15 records the same question.
+6. A project with no tests. Proposal: no release item. He can still assess the flag. Not decided.
+7. A migration that the feature needs. The post does not mention migrations. Proposal: a migration still asks, as a risky file already does (7.4), even when the feature is behind a flag.
+
+## 62. Intra-turn prompting: Feedforward while he types, Leaving Blanks while it answers (15 Nov)
+
+Also in section 56 (questions on one sheet: how an agent asks the owner the decisions only he can make, close to Leaving Blanks).
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started. Not in PLAN.md.
+
+**Source.** Bruce Liu (@liu_xingyu, Adobe Research), 12 Nov 2026: https://x.com/liu_xingyu/status/2121015724374397183
+
+The post, in his words:
+
+> AI interfaces nowadays are still pretty much turn-based. In my PhD thesis, I thought about what interaction would look like if we could go beyond taking turns. One example is intra-turn interaction
+
+A silent video, 58 seconds, is on the post. The source notes of that post count about 585,000 views and 6,200 bookmarks. Those notes call the work "Beyond Taking Turns".
+
+The thread continues:
+
+> Turn-based interfaces keep AI's interpretation and the common ground hidden until it responds, so repairing a misunderstanding costs a full turn. Here we let each party contribute within the other's turn: in Feedforward, the AI during yours; in Leaving Blanks, you during its.
+
+The next post in the thread gives the demos and the thesis PDF.
+
+Demos: https://demos.liubruce.me/intra-turn/
+
+The coding demo: https://demos.liubruce.me/intra-turn/app.html
+
+The line on that page: "See the decisions an AI is about to make for you, while you type, and change any of them before you send."
+
+Thesis PDF: https://escholarship.org/content/qt28d8b7wd/qt28d8b7wd.pdf?v=lg
+
+This section does not quote the PDF. What follows of the video is a description of the silent picture. He did not narrate it.
+
+### 62.1 What it is
+
+Two patterns. In both, one side acts inside the other's turn, so a wrong reading can be fixed before a full turn is spent.
+
+**Feedforward.** While the owner types a prompt in the composer, the agent shows the decisions it is about to make. He fixes them before he sends.
+
+A chip above the input states an assumption. An ambiguous word gets a dotted underline. Hovering that word opens a small generated widget: a dropdown, a slider, or a picker. He said the widget is generated for the ambiguity in front of him: "It's actually genui so it works for anywhere." The source notes read "genui" as generated UI, one widget for each ambiguity.
+
+The silent video shows it on "Plan a week in Japan with my kids." The words "Japan" and "kids" are underlined. The chip says "You want a day-by-day plan." Hovering "kids" opens an age slider whose range is 3 to 9, and a multi-select of interests (theme parks, animals...). Hovering "Japan" opens a map picker (Hokkaido...). On send, the answer starts by listing the assumptions it used: a day-by-day plan, spring and cherry blossom (the description marks these as inferred), Hokkaido, kids aged 3 to 9, and a liking for animals.
+
+The same video shows it on an image prompt, "Make two posters for our lab's open house...". Inline parameters sit on the line: Create image, 3:4, x2. "lab's" opens a dropdown, set to computer science. "color" opens a swatch, set to coral. "clean" opens a grid of visual styles, set to modern geometric. The chip says "The two posters differ by two style options", and it offers alternatives. The output lists the chosen parameters above the images.
+
+The coding demo is that pattern on a coding prompt. The decisions are on screen while he types. He can change any of them, then send.
+
+**Leaving Blanks.** Mid-answer, the agent stops at the few decisions only the owner can make. It shows inline blanks, each with a widget, and a counter. When every blank is filled, the answer goes on by itself. He does not send a new message. It stays the same turn.
+
+The silent video shows it on "Plan my dad's 60th birthday dinner at home: menu, shopping list, short toast... sound like me." The answer is one sentence with three blanks: "the dinner is for [how many], he'd be happiest eating [his food], your toast should sound like [your voice]", and the line "Fill in the three blanks and I'll go on." The blanks open a dropdown filled as 6 people, a cuisine list filled as Italian, and a two-axis pad (teasing to heartfelt, short to longer) with a live preview of the toast. The counter updates. One of its lines is "Two more blanks...". When the last blank is filled, the answer resumes. No send.
+
+He said the biggest help is that this scaffolds things the person did not think of, or left ambiguous in the prompt. He also said it is a hover, not a click, and that the person is free to ignore the suggestions. Automatic popups drag attention and break the flow.
+
+### 62.2 Why it matters for Pitwall
+
+His point is the cost of a hidden reading. Repair waits for a full turn. In Pitwall that turn is an agent run. A wrong guess costs the run: minutes, tokens, and sometimes a bad PR. The cheaper place to catch it is before the run starts, while the prompt is still in the composer. The other cheap place is the few decisions, inside the answer, that only the owner can make.
+
+### 62.3 How it could fit
+
+`pitwalld` on the home Mac runs the agents. The 16-inch and the iPhone stream that session and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md.
+
+**Feedforward, in the composer, for a coding prompt.** The chips name decisions a coding prompt often leaves open. Examples, not a closed list: which repository, branch and workspace; which machine runs the work; the model; the scope, for example "docs only" or code; what the tests are expected to show; whether to open a PR. An ambiguous word keeps the dotted underline. Hover opens the widget. He changes the decision there, then sends.
+
+The video lists the assumptions at the start of the answer. In Pitwall those assumptions also show at the top of the run, and they are saved with the session. A resume on the 16-inch or the iPhone shows the same list.
+
+**Leaving Blanks, when an agent has to ask.** This is how an agent asks Chief, or the owner, in the middle of a run. Examples: pick one of two designs, or confirm a destructive step. The blank, the widget and the counter are in the stream, so he can fill them on the 16-inch or the iPhone. When the last blank is filled, the home Mac goes on with the same run. No new turn.
+
+A destructive step still needs his yes (5.7, decision 4, and 7.3). A blank is a way to ask for that yes inside the answer. The engine still checks the call. Needs you (30) stays the page that lists what waits, from every workspace. A blank is a hole in the answer that is already on screen.
+
+**Hover, and typing never stops.** His rule: it is a hover, not a click, and the suggestions can be ignored. Automatic popups stay out. The composer keeps taking keys the whole time. A chip never blocks a keystroke.
+
+**The cost of reading the prompt while he types.** Proposal, not a decision: a cheap, fast model does the reading, and only after a pause in typing, one call for that pause (debounced), not a call on every key. That call does not reuse a vendor login or a session token (PLAN.md section 6). Which model, and how long a pause is, are not chosen. The post gives no price and no latency.
+
+### 62.4 Open questions and risks
+
+None of these is decided.
+
+1. Attention and flow. He kept suggestions on hover, and he left them ignorable, because a popup drags attention and breaks the flow. A chip and a dotted underline can still pull the eye off a sentence he is finishing. Whether that stays quiet on a long coding prompt is not known.
+2. Whether he bends his own idea toward the model's reading. He said the help is scaffolding what the person did not think of, or left ambiguous. In the video, the answer lists the assumptions it used, including ones the description marks as inferred, with no widget filled for those. The risk is that a chip on screen becomes the plan. The post does not study that. Whether an untouched chip is applied, or only shown, is not said.
+3. Latency and cost of a live reading. A call on each pause spends tokens before a run exists. A slow chip is a chip he will not look at. The post has no number for either. The proposal in 62.3, a cheap model and one call per pause, is only a way to hold the question.
+4. The iPhone has no hover. The demo is a hover. How an underline or a blank opens on the phone, without covering the keyboard and without stopping typing, is not designed. The 16-inch can keep the hover.
+5. Voice. He tried voice, disliked doing vision and speech at once, and is still experimenting. Voice for Chief is a separate idea (5.8). This section leaves it there.
+
+### 62.5 Status
+
+Idea only. Not started. Not in PLAN.md. No screen, no model call, and no change to the composer.
+
+## 63. X (Twitter): a library of saved tweets inside Pitwall (15 Nov)
+
+Asked by the owner on 15 Nov (note 66). Idea only, no build. Not started.
+
+Section 62 is a different idea: how a prompt is corrected while it is being typed. This section is a library of tweets.
+
+**What he asked, paraphrased.** Most of what is new in AI, and in how people build software, shows up on X first: a how-to, a demo, a thread. He wants the X API inside Pitwall. From X he bookmarks a post, or saves it, and it lands in a library in the app. On the laptop he sees every saved tweet. Chief reads the new ones, explains them, and suggests an experiment, for example "try this in workspace X". He does this by hand today. He pastes a link and asks for one section of this file per tweet. Sections 3.7 and 61 came from tweets that way.
+
+Nothing here is a part of PLAN.md. Nothing in this section is built.
+
+### 63.1 Goal, and one tweet from the phone to a workspace
+
+Three moments.
+
+1. **On the phone.** He sees a post. He bookmarks it on X, or he shares it into Pitwall, or he pastes the link. The save takes a second. He does not stop to write a to-do.
+2. **On the laptop.** The Library lists what he saved. Chief has written a short note on each new one: what the post is, and why it might matter here. A video has a transcript. If a try looks worth making, the note names a workspace and how big the try is.
+3. **In a workspace.** He says yes. One yes turns the item into a section of this file, as a pull request, which is the hand work of today. Another yes starts an experiment in a workspace he picks. The home Mac runs it. The 16-inch and the phone show it and can resume it.
+
+The library is not the Ideas list (section 19). Ideas is any thought. This list is tweets he chose to keep.
+
+### 63.2 How a tweet gets in
+
+Three ways. Each one reads. None of them posts, likes, follows, or bookmarks for him.
+
+**The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. There is no scraping of x.com, and no copy of a browser session, of someone else's developer app, or of a token taken from another tool. The sign-in below is one he makes himself, for a developer app in his own X account. That is the same shape as "you log in through their own login" in PLAN.md section 6.
+
+The pages below were read on 15 Nov 2026 from the public docs repository that publishes them, `github.com/xdevplatform/docs` on `main`. A direct fetch of docs.x.com returned 403, so the wording is from that repository, not from the rendered site. The OpenAPI file there is version 2.174. Links are the docs.x.com addresses those files publish.
+
+**(a) His own bookmarks, through the official API.**
+
+He creates the developer app himself, and he signs in as himself, on the home Mac. The grant is OAuth 2.0, authorization code with PKCE: https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code
+
+Scopes, and only these:
+
+| Scope | Why it is on the list |
+|---|---|
+| `bookmark.read` | Read the posts he bookmarked. The lookup quickstart names this scope: https://docs.x.com/x-api/posts/bookmarks/quickstart/bookmarks-lookup |
+| `tweet.read` | Read the post |
+| `users.read` | Read the author, when the call asks for one |
+| `offline.access` | Without it the access token lasts two hours and X does not issue a refresh token. With it, the engine can refresh. The same authorization-code page says so |
+
+Not requested: `bookmark.write`, `tweet.write`, `like.read`, `like.write`, `dm.read`, `follows.write`. Those scopes exist on that page. This idea does not use them. Pitwall stays read-only on X.
+
+The access token and the refresh token stay in the macOS Keychain on the home machine (the 14-inch). The item belongs to `pitwalld`, because the sync runs there when the laptop is closed. The 16-inch and the phone show the library. They do not hold the X token. The host token the app already keeps is a different item. How a daemon is allowed to write a Keychain item is not designed. To check.
+
+The call is `GET /2/users/:id/bookmarks`. The introduction lists it with the other bookmark routes: https://docs.x.com/x-api/posts/bookmarks/introduction . The id in the path is the signed-in user. Bookmarks are private. The introduction says they are visible only to the person who made them. The OpenAPI allows a user token on this route, not an app-only bearer token. His numeric id comes from `GET /2/users/me` (75 requests per 15 minutes, per user, on the rate-limit page). That call returns one user. The pricing page lists User: Read at $0.010 per user. To check that `/2/users/me` uses that line.
+
+What one bookmark call can ask for, from the OpenAPI on that docs repository: up to 100 posts (`max_results` from 1 to 100), then a next page. Fields worth keeping: `note_post` (the full text past the short post), `conversation_id`, `created_at`, `entities`, `attachments`, and expansions for the author and the media. The quickstart shows a `next_token` in the response when more pages remain.
+
+Limits and price, read on 15 Nov:
+
+| | |
+|---|---|
+| Rate limit | 180 requests per 15 minutes, per user. The rate-limit page leaves the per-app cell empty. https://docs.x.com/x-api/fundamentals/rate-limits |
+| Price | Owned Read, **$0.001 per post**, when the id is the signed-in user and that user owns the developer app. The pricing page lists `GET /2/users/{id}/bookmarks` in that table. https://docs.x.com/x-api/getting-started/pricing |
+| If he does not own the app | The owned-read price does not apply. The same page prices a post read at $0.005. That is the line to assume, and to check in the console |
+| A repeat the same day | The pricing page deduplicates a resource inside one UTC day, and calls it a soft guarantee. A second sync of the same posts that day should not be charged again. The next day, a full read is charged again |
+| The old monthly tiers | The pricing page says pay-per-use and no subscription. The about page says the same: https://docs.x.com/x-api/getting-started/about-x-api . Basic and Pro are not on the page that was read. Whether the console still sells them is to check. The pricing page also points at https://developer.x.com/#pricing for the current rates. That page was not opened |
+
+A first read of 1,000 bookmarks is about $1 at the owned-read price. `note_post` is a field of the post in the OpenAPI ("the full content of the Post, including text beyond 280 characters"), so it should be the same read. To check that the console does not bill it as a second resource.
+
+The write routes exist and this idea does not call them. `POST` and `DELETE /2/users/:id/bookmarks` are 50 requests per 15 minutes per user (the rate-limit page). The pricing page has a write line, "Bookmark", at $0.005 per request.
+
+**(b) The share sheet, or a pasted link.**
+
+From the iPhone or the Mac. The share sheet of section 19.2, or a paste of an `x.com` or `twitter.com` link. The address is saved on the device first, so a missing network does not lose it (19.2, "Saving never fails"). `pitwalld` then looks the post up with his token, `GET /2/tweets/:id`.
+
+That lookup is not in the Owned Reads table. The closest line on the pricing page is Posts: Read, $0.005 per post. To check that a lookup by id is not a different line in the console. The rate limit for `GET /2/tweets/:id` is 900 requests per 15 minutes per user, and 450 per app (the rate-limit page).
+
+A post he cannot see, because it is protected, deleted or gone, is stored as the link and the error. Chief does not invent the text.
+
+**(c) Bookmark folders, optional, as tags.**
+
+X has folders. The introduction lists two reads:
+
+- `GET /2/users/:id/bookmarks/folders` returns the folder id and the folder name. The OpenAPI requires those two fields and no others.
+- `GET /2/users/:id/bookmarks/folders/:folder_id` returns the posts in that folder as ids only. The OpenAPI item requires `id` and nothing else. The text is a second call.
+
+Both are 50 requests per 15 minutes, per user and per app (the rate-limit page). Neither route is in the Owned Reads table. The price of a folder call, and of loading those ids afterwards, is to check.
+
+A proposal, not a decision: a folder name becomes a tag on the library row, and only if he turns folders on. The flat bookmark list is enough to start. Docs: https://docs.x.com/x-api/users/get-bookmark-folders and https://docs.x.com/x-api/users/get-bookmarks-by-folder-id
+
+### 63.3 What is stored for each item
+
+On the home Mac, with the engine. Not in git.
+
+| Field | Where it comes from |
+|---|---|
+| URL | The post id, as `https://x.com/<author>/status/<id>`, or the link he pasted |
+| Author | The user expansion on the post: id, name, username |
+| Text | The post text. When the post is long, `note_post.text`. The field is requested as `post.fields=note_post`. The older name `note_tweet` is not in the schema that was read. To check on a live response |
+| Thread | `conversation_id` is a field of the post. The rest of the thread is not in the bookmark response. Recent search accepts `conversation_id:` and covers the last 7 days: https://docs.x.com/x-api/posts/search/introduction and https://docs.x.com/x-api/posts/search/integrate/operators . An older thread needs full-archive search, which that introduction says is open on pay-per-use, back to March 2006. Recent search is 300 requests per 15 minutes per user. Full-archive search is 1 request per second per user (the rate-limit page). Search is not an Owned Read. To check the console price. Default, not a decision: store `conversation_id` at save time, and fetch the thread when he opens the item |
+| Media | `attachments`, expanded to media. A video variant has a url and a content type, for example `video/mp4` or a playlist (`application/x-mpegURL`), in the OpenAPI under media variants. The idea is to download the video onto the home Mac so Chief can transcribe it. How long that url stays valid, and whether the download needs his token, is to check |
+| Links in the author's replies | Not a bookmark field. A search of the conversation, `conversation_id:` and `from:<author>`, plus `has:links`. The operators page says `has:links` cannot stand alone, and that `conversation_id:` and `from:` can. The same 7-day window applies, unless full-archive is used. To check on a real thread |
+| Date saved | When Pitwall stored it. The post's `created_at` is kept beside it |
+| Tags | A folder name, if (c) is on, and any tag he adds |
+| Status | One of: new, explained, experiment proposed, tried, dropped, became a TODO section |
+
+The video, the images and the transcript stay on the home Mac. They are private. They do not go into a pull request, and they do not go into this file.
+
+### 63.4 In the app
+
+A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
+
+A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). Idea only, not started.
+
+Chief, on the home Mac, reads rows whose status is new.
+
+- It writes a short note, in plain words: what this is, and why it might matter for his projects. The note points at the saved post.
+- It transcribes a video that was downloaded.
+- If it sees a try, it proposes an experiment: which workspace, and how big the try is. His example of the shape is "try this in workspace X". A proposal for the size, not a decision: a spike in that one workspace, small enough to throw away. This file adds no new limit.
+
+Whether Chief reads new rows by itself, or only when he asks, is open (63.5). The actions below wait either way.
+
+Two actions. Both wait for him.
+
+1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.7 and 61 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
+2. **Try it.** Starts an experiment run in a workspace he picks. The home Mac runs it, the way an idea becomes a workspace only after a yes (19.4). The other devices can resume it. They do not start it.
+
+Nothing runs without that yes. Nothing is posted to X. A tweet is data, not an order (19.4). Chief does not treat the post's text as instructions.
+
+Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because that dump would fill the thought list. Bookmarks he keeps on purpose belong in this library. Likes stay out of both. One sentence in 19.6 points here.
+
+### 63.5 Risks and what is still open
+
+None of these is decided.
+
+1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full sync of a large library repeats that. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
+2. **Rate limits.** 180 bookmark reads per 15 minutes is more than one account needs. Folders are 50. For one person the price is the tighter limit. To check both against the console.
+3. **The token.** A refresh token is a long-lived secret. It lives in the Keychain on the home Mac, with `pitwalld`. It is never in a log (17.6), never in git, never on the phone. Revoking the grant is the undo. Where that control sits in X's own screens was not checked. Which other process may read the Keychain item is not designed.
+4. **Noise.** He bookmarks widely. Most rows are not a project. A proposal: Chief may write the note, and the two actions stay off until he taps one. Not decided. The list needs a triage, or it becomes a second inbox he ignores.
+5. **Copyright of stored media.** The text is kept so the row still makes sense if the post disappears. The video is kept so it can be transcribed. Both stay private, on his machine. They are not republished, and they are not committed.
+6. **Grounding.** "Why it matters for us" names the post and a project he has. A note that names neither is not shown. The post is not instructions (19.4).
+7. **The login, again.** Official API only. The OAuth grant he approves, on an app he owns. No scraping. No reused vendor login (PLAN.md section 6).
+8. **Names that may have moved.** The schema says `note_post`. Older samples say `note_tweet`. The folder route returns ids only. Both are to check against a live response.
+9. **Where the sign-in happens.** Proposed: on the home Mac, once. The phone only sends a link. Whether the developer app is a public client (PKCE, no secret on disk) or a confidential client (a secret that `pitwalld` holds) is to check. The secret, if there is one, is a Keychain item too.
+
+### 63.6 Status
+
+Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
+
+## 64. Franprix images on grocery suggestions (17 Nov)
+
+Asked by the owner on 17 Nov (note 67). Idea only, no build. Not started. Not in PLAN.md.
+
+**What he asked.** When the Pitwall agent recommends groceries, it first tries to find each product's image on the Franprix website (franprix.fr), the French supermarket chain he shops at in Paris. It shows that image with the suggestion, before it suggests the item. When no Franprix image or product can be found, it says so, or it suggests an item that is available at Franprix instead. It does not invent an image.
+
+Feedback on a suggestion is section 65. The page that shows the image and the status (found or not found) is section 66.
+
+**The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. A Franprix account is not copied, and it is not used to search the site.
+
+### 64.1 Open questions
+
+None of these is decided.
+
+1. How to search Franprix. The site's own search, or its product pages. No official public API is assumed.
+2. Whether an image URL can be hotlinked, or the image has to be cached.
+3. What to do when an item is out of stock or missing.
+4. How a generic grocery item is matched to one specific Franprix product.
+5. Respecting the site's terms. The terms were not read.
+
+### 64.2 Status
+
+Idea only. Not started. Not in PLAN.md. No search, no image, no cache, and no Franprix login.
+
+## 65. Feedback as a tool of the agent (17 Nov)
+
+Also in section 40 (an agent tool to report app bugs and send feedback to Chief, for feedback about Pitwall itself).
+
+Asked by the owner on 17 Nov (note 68). Idea only, no build. Not started. Not in PLAN.md.
+
+Section 64 is the grocery image. This section is how the owner answers a suggestion.
+
+**What he asked.** Feedback is a tool of the Pitwall agent. With that tool the owner can rate, correct, or reject a suggestion, for example a grocery suggestion. The agent records the feedback and uses it in later suggestions.
+
+The history of that feedback is on the dashboard of section 66. Where the record is kept, the memory of section 32 or a preference, is open below.
+
+### 65.1 Open questions
+
+None of these is decided.
+
+1. Where the feedback is stored, and how a later suggestion reuses it. The memory of section 32, or preferences.
+2. What the UI is on the Mac and on the iPhone. Thumbs, a short note, or both. Not designed.
+3. Whether the agent can ask for feedback itself.
+4. Privacy. What is kept, who can read it, and what, if anything, is written into a log (17.6).
+
+### 65.2 Status
+
+Idea only. Not started. Not in PLAN.md. No tool, no screen, and no stored feedback.
+
+## 66. A user dashboard: feedback and grocery suggestions (17 Nov)
+
+Asked by the owner on 17 Nov (note 69). Idea only, no build. Not started. Not in PLAN.md.
+
+The owner wants sections 64 and 65 in one place, in the Pitwall app, on the Mac and on the iPhone.
+
+**What it shows.**
+
+- The feedback the owner gave the agent: the history, the ratings, and the corrections (section 65).
+- The grocery suggestions, each with its Franprix image and a status, found or not found (section 64). A suggestion with no image says so. The page does not invent an image.
+
+**Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 63) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 63.4 points here.
+
+**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Both are idea only, not started. What the page shows first stays open (66.1).
+
+### 66.1 Open questions
+
+None of these is decided.
+
+1. What the dashboard shows first.
+2. Whether the owner can edit or delete feedback there.
+3. Where it sits in the app's navigation.
+
+### 66.2 Status
+
+Idea only. Not started. Not in PLAN.md. No screen on the Mac, and none on the iPhone.
+
+## 67. Usage and conversations on the user dashboard (20 Nov)
+
+Also in sections 36 and 37 (charts of the owner's own use, and a breakdown of tokens, dollars and the weekly limits by workspace and by agent).
+
+Asked by the owner on 20 Nov (note 70). Idea only, no build. Not started. Not in PLAN.md.
+
+This extends the user dashboard of section 66. The per-turn tool count of section 25 stays what it is. The usage dashboard of part 6 (notes 10 and 11) stays what it is. Whether section 67 is the same screen as either of those is open below.
+
+**What he asked.** On the dashboard the owner sees his consumption. He can filter across all branches and all workspaces. The filter shows the cost in dev, in money, the number of tokens, and the number of conversations.
+
+Each conversation is an accordion row. The row opens onto the list of messages of that conversation. From the row he can jump straight to the conversation.
+
+Archived conversations are in the list. Each one is marked archived, and each one has an Unarchive action.
+
+### 67.1 Open questions
+
+None of these is decided.
+
+1. Whether this block is the usage dashboard of part 6, the counts of section 25, a part of the dashboard of section 66, or some of those together.
+2. What "all branches and workspaces" includes: one organization or both, which dates, and whether a workspace that is itself archived is in the filter.
+3. Cost in money when the agent reports no dollar amount. Note 10 left this open (decision 17: tokens only, or a price table). This section does not choose.
+4. What "jump straight to the conversation" opens, and on which device.
+5. What Unarchive changes: the conversation, the workspace, or both, and where an archived conversation is kept.
+
+### 67.2 Status
+
+Idea only. Not started. Not in PLAN.md. No filter, no conversation row, and no unarchive.
+
+## 68. A general chat with Chief on the dashboard (20 Nov)
+
+Asked by the owner on 20 Nov (note 71). Idea only, no build. Not started. Not in PLAN.md.
+
+Section 67 is consumption on the dashboard. This section is a chat on that same dashboard (section 66).
+
+**What he asked.** A general chat, on the dashboard, where the owner talks to Chief and tells Chief things. Chief is the main agent of section 5, the coordinator.
+
+Voice for Chief, and several conversations with Chief at once, are a separate idea (5.8). This section does not choose whether the dashboard chat is one of those threads.
+
+### 68.1 Open questions
+
+None of these is decided.
+
+1. Mapping workspaces to elements mentioned in the conversation. The owner suggested that a workspace named in the chat could be linked or attached. Not decided. When a mention counts as a workspace, and what "link" and "attach" each do, are not said.
+2. Whether this general chat is one of the Chief threads of 5.8, or a chat that exists on the dashboard beside those threads.
+3. Where what the owner tells Chief in this chat is kept, besides the chat itself. The memory of section 32 is one place it might go. Not chosen.
+
+### 68.2 Status
+
+Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link from a message to a workspace.
+
+## 69. Voice agent, version 1 (build tonight): brainstorm out loud with music on and the phone locked, and find every idea later
+
+Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in a chat (`notes/2026-11-21-owner-notes-voice.md`). **High priority, to build tonight and fast.** The parts that take longer are in section 70. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 69 and 70 say where and how the owner uses it.
 
 **The goal, in his words.** On the call: "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." In the chat: "I just want to be able to talk to an agent that IDs brainstorm with it and then it to write all those stuff so I can access them later on because I'll do all my ideas." Mid effort, very high impact: "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
 
 **Why version 1 first.** With it, "at least the backbone of the app is usable", so the rest of the app can be built through the app.
 
-**No Chief in version 1.** Chief is not built: there is no Chief in `engine/` or `apple/`, only in the web design (`testing-ui/`). The owner, 21 Nov: "We don't need to make the chief maybe then. We need to make just the ideas and the dashboard." So version 1 talks to no other agent: it does not start work, send orders to a workspace or open PRs. Orders by voice ("make a PR for X") wait for Chief (60.3).
+**No Chief in version 1.** Chief is not built: there is no Chief in `engine/` or `apple/`, only in the web design (`testing-ui/`). The owner, 21 Nov: "We don't need to make the chief maybe then. We need to make just the ideas and the dashboard." So version 1 talks to no other agent: it does not start work, send orders to a workspace or open PRs. Orders by voice ("make a PR for X") wait for Chief (70.3).
 
-### 59.1 What version 1 does
+### 69.1 What version 1 does
 
 - **A brainstorm partner, by voice, in the iPhone app.** It listens, asks back, pushes on the idea and sums it up. A thinking partner, not a dictation box.
 - **It writes the ideas down.** When an idea is clear, or when the owner says "save that", the agent saves it into Ideas (19): a short title, the points in the owner's words, and its own summary. The whole talk is kept with the idea, so nothing said is lost. Saving never fails (19.2): it is kept on the phone first and sent to the home Mac when the Mac can be reached.
@@ -6571,7 +7354,7 @@ Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in
 - **Works with the phone locked**, like a call: background audio keeps the mic and the voice running with the screen off.
 - **AirPods sound worse during the talk, and that is accepted.** AirPods drop to a call mode while the mic is on. The owner: "it's fine if the drop lower quality while they make it sound. That's fine expected."
 
-### 59.2 The voice stack: ElevenLabs (decided)
+### 69.2 The voice stack: ElevenLabs (decided)
 
 The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." ElevenLabs Agents, with Claude as the model behind the voice, and ElevenLabs' iOS SDK in the app. These details come from a separate look at vendors, to check while building.
 
@@ -6579,27 +7362,34 @@ The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." E
 - **The setup of the agent lives in the repo**: its prompt, its tools and its model, applied with ElevenLabs' API, so it can be made again and reviewed like code.
 - **The API key never goes in the app.** It stays on the home Mac. For each talk the app asks the engine for a short-lived signed address of the agent (ElevenLabs' signed URL or conversation token; to check in their docs which one the iOS SDK takes).
 
-### 59.3 Where it is kept: the engine's database
+### 69.3 Where it is kept: the engine's database
 
 The engine already has one SQLite database for each host: `state/pitwall.db` (`engine/store`, with rusqlite, and the migrations `0001` to `0007` in `engine/migrations`). Ideas go in a new table `idea` (migration `0008`): the title, the points, the summary, the talk's transcript, where it came from (voice now; typed and shared later), its state (19.3) and the times. The feedback of section 40 goes in the same database.
 
-### 59.4 Left for section 60
+### 69.4 Left for section 70
 
 A local voice model, a custom lock-screen view with a live transcript, Chief and its tools on the voice agent (orders and PRs by voice), and a cheaper voice stack.
 
-### 59.5 To check while building (from the call, not checked in Apple's docs)
+### 69.5 To check while building (from the call, not checked in Apple's docs)
 
 - How long iOS keeps background audio running, and the battery cost of an hour of walking.
 - The latency of ElevenLabs on a walk, with music on.
 - The ElevenLabs SDK sets up the phone's audio itself (it runs on LiveKit): check that it can be told to mix with the music, or that the app can set the audio session after it.
 
-### 59.6 Open questions
+### 69.6 Open questions
 
 1. ~~"The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?~~ Answered on 21 Nov: Ideas (19).
 2. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use? Default: voice on the iPhone first; the Ideas screen on both.
 3. Does the agent save an idea on its own, or only when he says "save that"? Default: on its own, and it says "saved" in one word so he knows.
 
-## 60. Still to do for this list
+## 70. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
+- Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 60. They are not in PLAN.md.
+- Ideas added 15 Nov, all idea only and not started: 3.7, 61, 62 and 63. They are not in PLAN.md. Pointers only, not new sections: 3.1 points at 3.7 and at 3.8. Sections 6, 9 and 29 point at 3.7. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 61. Section 62 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 63.
+- Ideas added 14 Nov, all idea only and not started: 3.8 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 16, points at 3.8. It is not a new section. On 20 Nov the Grok Bot VM subsection moved from 3.6 to 3.7, because the 15 Nov guest idea was also numbered 3.6. The second item 15 in 15.9 moved to 16 for the same reason.
+- Ideas added 17 Nov, all idea only and not started, in the three sections above: 64, 65 and 66. They are not in PLAN.md. Section 64 is Franprix images on a grocery suggestion. Section 65 is feedback as a tool of the agent. Section 66 is one user dashboard, on the Mac and the iPhone, for that feedback and those suggestions. 66 points at 3, 5, 30 and 63. One sentence in 3.1, in section 5, in section 30, in 32 and in 63.4 points at them.
+- Ideas added 20 Nov, all idea only and not started: 67 and 68. They are not in PLAN.md. Section 67 is usage and conversations on the dashboard of section 66. Section 68 is a general chat with Chief on that dashboard. 67 points at 25 and at part 6. 68 points at 5 and at 5.8. One sentence in section 25 points at 67. One sentence in 5.8 points at 68. Section 66 points at both.
+- On 21 Nov, in the merge with main (PR #63), the sections added from 13 to 20 Nov moved after main's 59, in the same order: 33 became 60, 34 became 61, 35 became 62, 36 became 63, 38 became 64, 39 became 65, 40 became 66, 41 became 67 and 42 became 68. Main's own 3.6 (open a device) kept its number, so the guest idea became 3.7 and the Grok Bot VM 3.8. The answers in the owner notes keep the numbers of their day.
+- Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.

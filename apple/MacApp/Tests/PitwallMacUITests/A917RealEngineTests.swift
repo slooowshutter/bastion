@@ -841,7 +841,7 @@ struct A917RealEngineTests {
             let terminalID = try await rig.newTerminal()
             let window = try #require(rig.window)
 
-            // ⌘, of the Pitwall menu, as `main.swift` makes it with the window's style.
+            // ⌘, of the Bastion menu, as `main.swift` makes it with the window's style.
             let item = SettingsWindowController.menuItem(style: rig.style)
             #expect(item.keyEquivalent == "," && item.keyEquivalentModifierMask == .command)
             let settings = SettingsWindowController.shared(style: rig.style)
