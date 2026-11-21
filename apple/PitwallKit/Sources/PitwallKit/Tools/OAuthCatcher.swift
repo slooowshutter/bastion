@@ -49,7 +49,7 @@ public final class OAuthCatcher: Sendable {
     /// listener is ready. The app sends it in `begin_mcp_login`. From then:
     /// - `GET /callback?…` whose `state` is the one given to `redirect`:
     ///   `200` with a short HTML page "You can close this tab and go back
-    ///   to Pitwall.", then the listener closes and `redirect` returns.
+    ///   to Bastion.", then the listener closes and `redirect` returns.
     /// - `GET /callback` with another `state`, or with none: `400`, and the
     ///   catcher keeps waiting.
     /// - Another path or method: `404`.

@@ -32,7 +32,7 @@ public enum ToolsDot: Equatable, Sendable {
 
 /// One row of the drawer, from the top down.
 public enum ToolsDrawerRow: Equatable, Sendable {
-    /// The head of a group: "Built-in", "Pitwall", or the name of an
+    /// The head of a group: "Built-in", "Bastion", or the name of an
     /// outside server. A server group has its dot (from `servers`; `faint`
     /// when the server is not there) and its `server:<name>` entry, whose
     /// switch turns the whole server on or off.

@@ -441,7 +441,7 @@ extension LocalNotifier {
     /// Then `PhoneModel.answer(_:chatID:requestID:onRecord:)` with the answer
     /// of the button (`PhoneNotificationText.answer`). The owner pressed a
     /// button: every refusal and every loss (no `done` within the time, an
-    /// error) posts "Your answer did not reach <host name>. Open Pitwall to
+    /// error) posts "Your answer did not reach <host name>. Open Bastion to
     /// answer it.", whose tap opens the chat. Only a request that does not
     /// wait any more, or an answer already on its way, ends with no word.
     /// When the time runs out, the connection of the record starts again,

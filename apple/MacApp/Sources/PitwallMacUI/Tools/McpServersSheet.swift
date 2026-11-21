@@ -283,7 +283,7 @@ public struct McpServersModel: Equatable, Sendable {
     /// The form over the list. `nil`: the list shows.
     public var form: McpServerForm?
     /// The error of the last command, or "The server gave a login page that
-    /// Pitwall does not open." (8.5 rule 2). Empty: none.
+    /// Bastion does not open." (8.5 rule 2). Empty: none.
     public var error = ""
 
     public init() {}
