@@ -52,8 +52,10 @@ impl Engine {
         // (2) The tools of the chat, from memory (4.2 rule 8).
         let chat_facts = self.chat_facts(&chat)?;
         let input = self.tool_memory().await?.input_for(&chat_facts);
-        // (3)
-        let tools = tools::offered_hub_tools(&input);
+        // (3) With `send_feedback` beside `workspace_info` (CONTRACTS-10.md
+        // section 3), in every chat.
+        let mut tools = tools::offered_hub_tools(&input);
+        tools.insert(tools.len().min(1), hub::send_feedback_tool());
         // (4)
         let (id, tool, arguments) = match hub::step(&call.message, &context, &tools) {
             HubStep::Reply(reply) => {
@@ -90,6 +92,7 @@ impl Engine {
             HubToolKind::Outside { server, tool } => self.call_outside_tool(server, tool, arguments, &guard).await,
             HubToolKind::RunAgent => self.run_agent(&chat, arguments, &guard).await,
             HubToolKind::DeviceRun => self.device_run(&chat, arguments, &guard).await,
+            HubToolKind::SendFeedback => Some(self.send_feedback(&chat, &arguments)),
             // `step` answers `workspace_info` itself.
             HubToolKind::WorkspaceInfo => Some(CallOutcome::Text {
                 text: "internal: workspace_info is answered by the hub".to_string(),

@@ -1,0 +1,409 @@
+//! Card E1001. The voice key of this engine and `start_voice`
+//! (CONTRACTS-10.md section 4).
+//!
+//! The key lives in `state/voice.json` (`Paths::voice_file`), mode 0600,
+//! written to a new file of mode 0600 and renamed:
+//! `{"api_key":"…","agent_id":"…"}`. The key is a secret: it is never
+//! logged and never in a reply or an error text. It leaves the host only in
+//! the `xi-api-key` header of the one request of `start_voice`, through the
+//! HTTPS client of the outside MCP servers (`pitwall_net::mcp_http`).
+
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pitwall_core::limits::{OAUTH_BODY_MAX_BYTES, VOICE_START_TIMEOUT};
+use pitwall_core::{EngineError, Paths};
+use pitwall_net::mcp_http::{self, HttpWaits};
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
+use pitwall_term::registry::Caller;
+use serde_json::{Value, json};
+
+use crate::engine::Engine;
+
+/// Where ElevenLabs gives a signed address of an agent (its docs of 21 Nov
+/// 2026: `GET /v1/convai/conversation/get-signed-url?agent_id=…`, answer
+/// `{"signed_url":"wss://…"}`).
+const SIGNED_URL: &str = "https://api.elevenlabs.io/v1/convai/conversation/get-signed-url";
+
+/// The `NOT_FOUND` of `start_voice` with no key.
+pub const VOICE_OFF: &str = "Voice is off on this host. Run: pitwall voice key";
+
+/// The `TOOL_FAILED` of `start_voice` when no answer came.
+pub const UNREACHABLE: &str = "ElevenLabs could not be reached.";
+
+// The `FAILED_PRECONDITION` of `set_voice_key` from a caller that is not on
+// the local socket: the rule and the text of `set_push_key`.
+use crate::push_key::LOCAL_ONLY;
+
+impl Engine {
+    /// `set_voice_key`, off the async threads: it writes or removes a file.
+    pub(crate) async fn set_voice_key(&self, set: pb::SetVoiceKey, caller: &Caller) -> Result<(), EngineError> {
+        let (paths, caller) = (self.paths().clone(), caller.clone());
+        tokio::task::spawn_blocking(move || set_voice_key(&paths, &caller, &set))
+            .await
+            .map_err(|error| EngineError::internal("set_voice_key", error))?
+    }
+
+    /// `start_voice` (section 4): a signed address of the agent of the key.
+    pub(crate) async fn start_voice(&self) -> Result<pb::VoiceSession, EngineError> {
+        start_voice_at(&self.paths().voice_file(), SIGNED_URL, false).await
+    }
+}
+
+/// `set_voice_key { api_key, agent_id }` (section 4), from `caller`:
+///
+/// 1. Not `caller.local`: `FAILED_PRECONDITION` `LOCAL_ONLY` (the caller rule
+///    of `set_push_key`, CONTRACTS-7.md 8.1), nothing changes.
+/// 2. Both are trimmed. An empty `api_key` removes the file (a missing one
+///    is fine): voice is off, and `agent_id` is not looked at.
+/// 3. Else each must be non-empty printable ASCII with no space, else
+///    `INVALID_ARGUMENT` with a text that names the field and never holds
+///    its value.
+/// 4. The file is written to a new file of mode 0600 in the state folder
+///    (made with mode 0700 when missing), synced, and renamed over
+///    `voice.json`. A step that fails is `INTERNAL` with its cause, and the
+///    new file is removed.
+pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> Result<(), EngineError> {
+    if !caller.local {
+        return Err(EngineError::new(ErrorCode::FailedPrecondition, LOCAL_ONLY));
+    }
+    let file = paths.voice_file();
+    let api_key = set.api_key.trim();
+    if api_key.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(EngineError::internal(&format!("cannot remove {}", file.display()), error)),
+        };
+    }
+    let agent_id = set.agent_id.trim();
+    if !is_token(api_key) {
+        return Err(EngineError::invalid("api_key must be printable ASCII with no space"));
+    }
+    if !is_token(agent_id) {
+        return Err(EngineError::invalid("agent_id must be printable ASCII with no space"));
+    }
+    let state = paths.state();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&state)
+        .map_err(|error| EngineError::internal(&format!("cannot make {}", state.display()), error))?;
+    let text = json!({"api_key": api_key, "agent_id": agent_id}).to_string();
+    let new = new_path(&state);
+    let written = write_new(&new, text.as_bytes()).and_then(|()| std::fs::rename(&new, &file));
+    if let Err(error) = written {
+        if let Err(removed) = std::fs::remove_file(&new)
+            && removed.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %new.display(), error = %removed, "cannot remove a new file of the voice key");
+        }
+        return Err(EngineError::internal(&format!("cannot write {}", file.display()), error));
+    }
+    // The rename is on disk only once the folder is synced.
+    std::fs::File::open(&state)
+        .and_then(|folder| rustix::fs::fsync(&folder).map_err(std::io::Error::from))
+        .map_err(|error| EngineError::internal(&format!("cannot sync {}", state.display()), error))
+}
+
+/// `start_voice` with the voice file `file` and the address `signed_url` of
+/// ElevenLabs. `loopback` lets a test give an `http` address on this Mac;
+/// the engine gives `SIGNED_URL` and false.
+///
+/// No file: `NOT_FOUND` `VOICE_OFF`. A file that cannot be read or does not
+/// parse: `INTERNAL`, with no byte of it. Else one `GET` of
+/// `<signed_url>?agent_id=<agent_id>` with the header `xi-api-key`, within
+/// `VOICE_START_TIMEOUT`, and its answer read by `session_of`. No answer
+/// (no connection, no TLS, too slow, a body too large): `TOOL_FAILED`
+/// `UNREACHABLE`, and the cause goes to the log.
+async fn start_voice_at(file: &Path, signed_url: &str, loopback: bool) -> Result<pb::VoiceSession, EngineError> {
+    let (api_key, agent_id) = read_voice_file(file).await?;
+    let url = format!("{signed_url}?agent_id={}", query_value(&agent_id));
+    let waits = HttpWaits {
+        connect: VOICE_START_TIMEOUT,
+        answer: VOICE_START_TIMEOUT,
+    };
+    let headers = [("xi-api-key", api_key.as_str()), ("accept", "application/json")];
+    let call = mcp_http::request("GET", &url, &headers, None, OAUTH_BODY_MAX_BYTES, waits, loopback);
+    match tokio::time::timeout(VOICE_START_TIMEOUT, call).await {
+        Ok(Ok(answer)) => session_of(answer.status, &answer.body),
+        Ok(Err(error)) => {
+            // `HttpError` holds the origin and the path, never the query or a header.
+            tracing::warn!(?error, "ElevenLabs could not be reached for a signed address");
+            Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE))
+        }
+        Err(_) => {
+            tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer in time for a signed address");
+            Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE))
+        }
+    }
+}
+
+/// What an answer of ElevenLabs gives (section 4): a 200 with a JSON body
+/// whose `signed_url` is a text that starts with `wss://` is the session.
+/// Anything else is `TOOL_FAILED` "ElevenLabs refused the voice key (HTTP
+/// <status>).", and the body goes to the log (it holds no key: the key goes
+/// only in a header). The body of a good answer is not logged: the signed
+/// address lets anyone talk to the agent until it expires.
+fn session_of(status: u16, body: &[u8]) -> Result<pb::VoiceSession, EngineError> {
+    if status == 200
+        && let Ok(value) = serde_json::from_slice::<Value>(body)
+        && let Some(signed_url) = value.get("signed_url").and_then(Value::as_str)
+        && signed_url.starts_with("wss://")
+    {
+        return Ok(pb::VoiceSession {
+            signed_url: signed_url.to_string(),
+        });
+    }
+    tracing::warn!(status, body = %String::from_utf8_lossy(body), "ElevenLabs refused to give a signed address");
+    Err(EngineError::new(
+        ErrorCode::ToolFailed,
+        format!("ElevenLabs refused the voice key (HTTP {status})."),
+    ))
+}
+
+/// The key and the agent of the voice file, or `NOT_FOUND` `VOICE_OFF` when
+/// there is none. No error holds a byte of the file.
+async fn read_voice_file(file: &Path) -> Result<(String, String), EngineError> {
+    let bytes = match tokio::fs::read(file).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(EngineError::not_found(VOICE_OFF)),
+        Err(error) => return Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
+    };
+    let bad = || EngineError::internal(&file.display().to_string(), "it does not hold an api_key and an agent_id");
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let text = |name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|text| is_token(text))
+            .map(str::to_string)
+    };
+    match (text("api_key"), text("agent_id")) {
+        (Some(api_key), Some(agent_id)) => Ok((api_key, agent_id)),
+        _ => Err(bad()),
+    }
+}
+
+/// Non-empty printable ASCII with no space (section 4).
+fn is_token(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+/// `text` as a value of a URL query: every byte other than `A-Z a-z 0-9 - . _ ~`
+/// as `%XX`.
+fn query_value(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Writes `bytes` to the new file `path`, made with mode 0600 before a byte
+/// is in it, and syncs it.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// A new file of this process in `state`, with a name of its own for each
+/// call: `voice.json.<pid>-<n>.new`.
+fn new_path(state: &Path) -> PathBuf {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    state.join(format!("voice.json.{}-{call}.new", std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// A stand-in, not the form of a real key.
+    const KEY: &str = "test-voice-key";
+
+    fn local() -> Caller {
+        Caller {
+            device_id: "cli".into(),
+            local: true,
+            connection: 1,
+        }
+    }
+
+    fn set(api_key: &str, agent_id: &str) -> pb::SetVoiceKey {
+        pb::SetVoiceKey {
+            api_key: api_key.into(),
+            agent_id: agent_id.into(),
+        }
+    }
+
+    #[test]
+    fn e1001_set_voice_key_writes_a_file_of_mode_0600_and_an_empty_key_removes_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        set_voice_key(&paths, &local(), &set(&format!("  {KEY}\n"), " agent_test ")).expect("set");
+        let file = paths.voice_file();
+        let mode = std::fs::metadata(&file).expect("the file").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let value: Value = serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("JSON");
+        assert_eq!(value, json!({"api_key": KEY, "agent_id": "agent_test"}));
+        let state_mode = std::fs::metadata(paths.state()).expect("state").permissions().mode() & 0o777;
+        assert_eq!(state_mode, 0o700);
+        // No new file is left beside it.
+        let names: Vec<String> = std::fs::read_dir(paths.state())
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["voice.json"]);
+
+        // A second key replaces the first.
+        set_voice_key(&paths, &local(), &set("other-test-key", "agent_two")).expect("set again");
+        let value: Value = serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("JSON");
+        assert_eq!(value["agent_id"], "agent_two");
+
+        // An empty key: voice off, the agent is not looked at; twice is fine.
+        set_voice_key(&paths, &local(), &set("  ", "not looked at")).expect("off");
+        assert!(!file.exists());
+        set_voice_key(&paths, &local(), &set("", "")).expect("off again");
+    }
+
+    #[test]
+    fn e1001_set_voice_key_refuses_a_remote_caller_and_a_bad_value() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        let remote = Caller {
+            device_id: "phone".into(),
+            local: false,
+            connection: 2,
+        };
+        let error = set_voice_key(&paths, &remote, &set(KEY, "agent")).expect_err("remote");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, LOCAL_ONLY));
+        for (api_key, agent_id, field) in [
+            (KEY, "", "agent_id"),
+            (KEY, "agent one", "agent_id"),
+            ("key with space", "agent", "api_key"),
+            ("clé-test", "agent", "api_key"),
+            ("key\u{7f}", "agent", "api_key"),
+        ] {
+            let error = set_voice_key(&paths, &local(), &set(api_key, agent_id)).expect_err(field);
+            assert_eq!(error.code, ErrorCode::InvalidArgument, "{field}");
+            assert!(error.message.starts_with(field), "{}", error.message);
+            assert!(!error.message.contains(api_key), "the key is never in an error");
+        }
+        assert!(!paths.voice_file().exists());
+    }
+
+    #[tokio::test]
+    async fn e1001_start_voice_with_no_key_is_not_found() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        let error = start_voice_at(&paths.voice_file(), SIGNED_URL, false).await.expect_err("no key");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::NotFound, VOICE_OFF));
+    }
+
+    /// A one-request HTTP server on this Mac: it keeps the request and
+    /// answers `status` with `body`.
+    async fn fake(status: u16, body: &'static str) -> (String, Arc<Mutex<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let seen = Arc::new(Mutex::new(String::new()));
+        let kept = seen.clone();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                match socket.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buffer[..n]),
+                }
+            }
+            *kept.lock().expect("lock") = String::from_utf8_lossy(&request).into_owned();
+            let answer = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+        });
+        (
+            format!("http://127.0.0.1:{}/v1/convai/conversation/get-signed-url", address.port()),
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn e1001_start_voice_asks_elevenlabs_with_the_key_in_a_header() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        set_voice_key(&paths, &local(), &set(KEY, "agent_a&b")).expect("set");
+
+        let (url, seen) = fake(
+            200,
+            r#"{"signed_url":"wss://api.elevenlabs.io/v1/convai/conversation?agent_id=x&conversation_signature=y"}"#,
+        )
+        .await;
+        let session = start_voice_at(&paths.voice_file(), &url, true).await.expect("a session");
+        assert_eq!(
+            session.signed_url,
+            "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=x&conversation_signature=y"
+        );
+        let request = seen.lock().expect("lock").clone();
+        assert!(
+            request.starts_with("GET /v1/convai/conversation/get-signed-url?agent_id=agent_a%26b HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(request.to_lowercase().contains(&format!("xi-api-key: {KEY}\r\n")), "{request}");
+
+        // A refusal names the status and never the key.
+        let (url, _) = fake(401, r#"{"detail":{"status":"invalid_api_key"}}"#).await;
+        let error = start_voice_at(&paths.voice_file(), &url, true).await.expect_err("refused");
+        assert_eq!(error.code, ErrorCode::ToolFailed);
+        assert_eq!(error.message, "ElevenLabs refused the voice key (HTTP 401).");
+        assert!(!error.message.contains(KEY));
+
+        // No server: unreachable.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = closed.local_addr().expect("address").port();
+        drop(closed);
+        let url = format!("http://127.0.0.1:{port}/v1/convai/conversation/get-signed-url");
+        let error = start_voice_at(&paths.voice_file(), &url, true).await.expect_err("unreachable");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::ToolFailed, UNREACHABLE));
+    }
+
+    #[test]
+    fn e1001_only_a_wss_address_in_a_200_is_a_session() {
+        let good = session_of(200, br#"{"signed_url":"wss://example.test/x"}"#).expect("good");
+        assert_eq!(good.signed_url, "wss://example.test/x");
+        for (status, body) in [
+            (200, &br#"{"signed_url":"https://example.test/x"}"#[..]),
+            (200, br#"{"signed_url":3}"#),
+            (200, br#"{}"#),
+            (200, b"not json"),
+            (422, br#"{"signed_url":"wss://example.test/x"}"#),
+            (500, b""),
+        ] {
+            let error = session_of(status, body).expect_err("refused");
+            assert_eq!(error.code, ErrorCode::ToolFailed);
+            assert_eq!(error.message, format!("ElevenLabs refused the voice key (HTTP {status})."));
+        }
+    }
+
+    #[test]
+    fn e1001_a_query_value_is_percent_encoded() {
+        assert_eq!(query_value("agent_01-x.y~z"), "agent_01-x.y~z");
+        assert_eq!(query_value("a&b=c#d%"), "a%26b%3Dc%23d%25");
+    }
+}

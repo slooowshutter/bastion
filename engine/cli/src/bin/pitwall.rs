@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use pitwall_cli::frames::{Direction, frame_to_json};
-use pitwall_cli::{attach, doctor, pair, tool};
+use pitwall_cli::{attach, doctor, pair, tool, voice};
 use pitwall_core::Paths;
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
 use pitwall_protocol::ids::new_id;
@@ -53,6 +53,11 @@ enum Command {
     Push {
         #[command(subcommand)]
         command: PushCommand,
+    },
+    /// The ElevenLabs key and agent of the voice agent of the phone.
+    Voice {
+        #[command(subcommand)]
+        command: VoiceCommand,
     },
     /// The terminals of the engine.
     Term {
@@ -334,6 +339,18 @@ enum PushCommand {
 }
 
 #[derive(Subcommand)]
+enum VoiceCommand {
+    /// Gives the engine the ElevenLabs API key, read from stdin, and the agent: voice is on.
+    Key {
+        /// The ID of the ElevenLabs agent that the phone talks to.
+        #[arg(long)]
+        agent: String,
+    },
+    /// Removes the ElevenLabs key: voice is off.
+    Off,
+}
+
+#[derive(Subcommand)]
 enum TermCommand {
     /// Lists the terminals.
     List,
@@ -398,6 +415,7 @@ async fn run() -> ExitCode {
         Command::Token { command } => token(&paths, command),
         Command::Pair { command } => pair_command(&paths, command).await,
         Command::Push { command } => push_command(&paths, command).await,
+        Command::Voice { command } => voice_command(&paths, command).await,
         Command::Term { command } => term(&paths, command).await,
         Command::Project { command } => project(&paths, command).await,
         Command::Workspace { command } => workspace(&paths, command).await,
@@ -646,6 +664,25 @@ async fn push_command(paths: &Paths, command: PushCommand) -> Result<(), String>
     match command {
         PushCommand::Key { file, team, key_id } => pair::push_key(&mut client, &file, &team, key_id.as_deref()).await,
         PushCommand::Off => pair::push_off(&mut client).await,
+    }
+}
+
+/// `pitwall voice` (CONTRACTS-10.md section 4), on the local socket. The
+/// key is read before the connection, so the question on a terminal comes
+/// first.
+async fn voice_command(paths: &Paths, command: VoiceCommand) -> Result<(), String> {
+    match command {
+        VoiceCommand::Key { agent } => {
+            let key = tokio::task::spawn_blocking(voice::key_from_stdin)
+                .await
+                .map_err(|error| format!("stdin: {error}"))??;
+            let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+            voice::voice_key(&mut client, &agent, key).await
+        }
+        VoiceCommand::Off => {
+            let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+            voice::voice_off(&mut client).await
+        }
     }
 }
 

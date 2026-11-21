@@ -1233,6 +1233,14 @@ impl Engine {
             }
             // Search (CONTRACTS-9.md section 1).
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
+            // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
+            Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
+            Body::ListIdeas(_) => self.list_ideas().map(Outcome::Ideas),
+            Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
+            Body::ListFeedback(_) => self.list_feedback().map(Outcome::FeedbackList),
+            Body::UpdateFeedback(update) => self.update_feedback(update).map(Outcome::Feedback),
+            Body::SetVoiceKey(set) => self.set_voice_key(set, caller).await.map(done),
+            Body::StartVoice(_) => self.start_voice().await.map(Outcome::VoiceSession),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1805,6 +1813,9 @@ impl Upper for Engine {
                 // Search (CONTRACTS-9.md section 1): git or a walk of the
                 // folder, up to `SEARCH_TIMEOUT`.
                 | Some(Body::SearchFiles(_))
+                // Part 10 (CONTRACTS-10.md section 4): a call to ElevenLabs,
+                // up to `VOICE_START_TIMEOUT`.
+                | Some(Body::StartVoice(_))
         )
     }
 
@@ -1996,6 +2007,14 @@ fn body_name(body: &Body) -> &'static str {
         Body::MoveWrite(_) => "move_write",
         Body::MoveInFinish(_) => "move_in_finish",
         Body::SearchFiles(_) => "search_files",
+        // Part 10 (CONTRACTS-10.md 2.2).
+        Body::SaveIdea(_) => "save_idea",
+        Body::ListIdeas(_) => "list_ideas",
+        Body::ListFeedback(_) => "list_feedback",
+        Body::UpdateFeedback(_) => "update_feedback",
+        Body::SetVoiceKey(_) => "set_voice_key",
+        Body::StartVoice(_) => "start_voice",
+        Body::ReadIdea(_) => "read_idea",
     }
 }
 

@@ -1,9 +1,10 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
 //! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
-//! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12 and of
-//! CONTRACTS-9.md section 5. Code never writes one of these numbers a second
-//! time. The Swift copy is `Limits.swift` in PitwallKit.
+//! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12, of
+//! CONTRACTS-9.md section 5 and of CONTRACTS-10.md section 1. Code never
+//! writes one of these numbers a second time. The Swift copy is
+//! `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
 
@@ -932,3 +933,37 @@ pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The app: from the last key to the search (app only, CONTRACTS-9.md 4.2).
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+// ------------------------------- ideas and feedback (CONTRACTS-10.md 1)
+// Each is also in `Limits.swift`.
+
+/// The `title` of an idea, in UTF-8 bytes, after the trim (CONTRACTS-10.md 2.2).
+pub const IDEA_TITLE_MAX_BYTES: usize = 300;
+
+/// The `body` of an idea, and its `summary`, each, in UTF-8 bytes.
+pub const IDEA_TEXT_MAX_BYTES: usize = 16_384;
+
+/// The `transcript` of an idea, in UTF-8 bytes.
+pub const IDEA_TRANSCRIPT_MAX_BYTES: usize = 524_288;
+
+/// Ideas in one `ideas` (`list_ideas`).
+pub const IDEA_LIST_MAX: usize = 1_000;
+
+/// Encoded `ideas` of one `ideas` (768 KiB, below `MAX_MESSAGE_FRAME`).
+pub const IDEA_LIST_BYTES: usize = 786_432;
+
+/// The `title` of a feedback, in UTF-8 bytes, after the trim (CONTRACTS-10.md 3).
+pub const FEEDBACK_TITLE_MAX_BYTES: usize = 300;
+
+/// The `details` of a feedback, in UTF-8 bytes.
+pub const FEEDBACK_DETAILS_MAX_BYTES: usize = 16_384;
+
+/// Feedback from one chat in the last 60 minutes: one more is refused.
+pub const FEEDBACK_PER_HOUR: usize = 10;
+
+/// Feedback in one `feedback_list` (`list_feedback`).
+pub const FEEDBACK_LIST_MAX: usize = 500;
+
+/// The call to ElevenLabs of `start_voice`, connect and answer together
+/// (CONTRACTS-10.md section 4).
+pub const VOICE_START_TIMEOUT: Duration = Duration::from_secs(10);

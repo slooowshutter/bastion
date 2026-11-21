@@ -299,6 +299,32 @@ public enum Limits {
     /// CONTRACTS-9.md section 5).
     public static let searchDebounce: TimeInterval = 0.25
 
+    // Ideas and feedback: CONTRACTS-10.md section 1. Each is also in `limits.rs`.
+
+    /// The `title` of an idea, in UTF-8 bytes, after the trim
+    /// (`IDEA_TITLE_MAX_BYTES`).
+    public static let ideaTitleMaxBytes = 300
+    /// The `body` of an idea, and its `summary`, each, in UTF-8 bytes
+    /// (`IDEA_TEXT_MAX_BYTES`).
+    public static let ideaTextMaxBytes = 16_384
+    /// The `transcript` of an idea, in UTF-8 bytes (`IDEA_TRANSCRIPT_MAX_BYTES`).
+    public static let ideaTranscriptMaxBytes = 524_288
+    /// Ideas in one `ideas` (`IDEA_LIST_MAX`).
+    public static let ideaListMax = 1_000
+    /// Encoded `ideas` of one `ideas`, in bytes (768 KiB, `IDEA_LIST_BYTES`).
+    public static let ideaListBytes = 786_432
+    /// The `title` of a feedback, in UTF-8 bytes, after the trim
+    /// (`FEEDBACK_TITLE_MAX_BYTES`).
+    public static let feedbackTitleMaxBytes = 300
+    /// The `details` of a feedback, in UTF-8 bytes (`FEEDBACK_DETAILS_MAX_BYTES`).
+    public static let feedbackDetailsMaxBytes = 16_384
+    /// Feedback from one chat in the last 60 minutes (`FEEDBACK_PER_HOUR`).
+    public static let feedbackPerHour = 10
+    /// Feedback in one `feedback_list` (`FEEDBACK_LIST_MAX`).
+    public static let feedbackListMax = 500
+    /// The call to ElevenLabs of `start_voice`, in seconds (`VOICE_START_TIMEOUT`).
+    public static let voiceStartTimeout: TimeInterval = 10
+
     /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
     public static let moveOriginMaxBytes = 2_048
     /// A project, organization, account or GitHub login name, in characters

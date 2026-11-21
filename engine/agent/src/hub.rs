@@ -16,7 +16,8 @@
 
 use std::path::Path;
 
-use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, HUB_RESULT_MAX_BYTES};
+use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, FEEDBACK_DETAILS_MAX_BYTES, FEEDBACK_TITLE_MAX_BYTES, HUB_RESULT_MAX_BYTES};
+use pitwall_protocol::pb;
 use serde_json::{Value, json};
 
 use crate::tools::{HubTool, HubToolKind};
@@ -52,6 +53,19 @@ const WORKSPACE_INFO: &str = "workspace_info";
 /// The description of `workspace_info` in `tools/list`.
 const WORKSPACE_INFO_DESCRIPTION: &str =
     "Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.";
+
+/// The engine tool of part 10 (CONTRACTS-10.md section 3), beside
+/// `workspace_info` in every chat.
+pub const SEND_FEEDBACK: &str = "send_feedback";
+
+/// The description of `send_feedback` in `tools/list`.
+const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the owner of Pitwall: a tool you needed and did not have, a screen, tool or flow that got in your way, or an error. Write what you tried, what happened and what you expected. Never paste a secret, a token or a password.";
+
+/// The answer of a `send_feedback` that was stored.
+pub const FEEDBACK_SAVED: &str = "Feedback saved. The owner reads it on the Feedback page.";
+
+/// The tool error of a `send_feedback` past `FEEDBACK_PER_HOUR`.
+pub const FEEDBACK_TOO_MUCH: &str = "Too much feedback from this chat. Try again in an hour.";
 
 /// The MCP versions that the hub speaks. `initialize` answers with the one
 /// of the request when it is one of these.
@@ -222,6 +236,78 @@ pub fn handle(message: &str, ctx: &HubContext) -> Option<String> {
         _ => error_json(id, -32601, "method not found"),
     };
     Some(reply.to_string())
+}
+
+/// The hub tool `send_feedback` (CONTRACTS-10.md section 3): offered, and
+/// never asked about. The engine puts it right after `workspace_info` in the
+/// tools of every chat (`hub_call`), outside `tools::offered_hub_tools`,
+/// whose lists the tools panel and the tests of part 4 hold as they are.
+///
+/// `read_only` is true, so `tools/list` gives it `readOnlyHint`: that is how
+/// a Codex chat runs a hub tool with no question of its own (CONTRACTS-4.md
+/// 5.2), and section 3 allows it with no approval wherever `workspace_info`
+/// is. It writes only a row for the owner to read, never a file of the
+/// workspace or anything outside the engine.
+pub fn send_feedback_tool() -> HubTool {
+    HubTool {
+        hub_name: SEND_FEEDBACK.to_string(),
+        description: SEND_FEEDBACK_DESCRIPTION.to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["missing_tool", "bad_design", "error"]},
+                "title": {"type": "string", "description": "One line."},
+                "details": {"type": "string"},
+            },
+            "required": ["kind", "title", "details"],
+        }),
+        kind: HubToolKind::SendFeedback,
+        offered: true,
+        why: String::new(),
+        asks: false,
+        read_only: true,
+    }
+}
+
+/// The arguments of one `send_feedback`, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackArguments {
+    /// Never `UNSPECIFIED`.
+    pub kind: pb::FeedbackKind,
+    /// Trimmed, 1 to `FEEDBACK_TITLE_MAX_BYTES` bytes.
+    pub title: String,
+    /// At most `FEEDBACK_DETAILS_MAX_BYTES` bytes, as it came.
+    pub details: String,
+}
+
+/// Checks the arguments of a `send_feedback` call (CONTRACTS-10.md section
+/// 3). `Err` holds the reason, the text of the tool error (`isError` true):
+/// `kind` is not one of the three names, `title` is not a text or is empty
+/// after the trim or longer than `FEEDBACK_TITLE_MAX_BYTES`, `details` is not
+/// a text or is longer than `FEEDBACK_DETAILS_MAX_BYTES`.
+pub fn feedback_arguments(arguments: &Value) -> Result<FeedbackArguments, String> {
+    let text = |name: &str| arguments.get(name).and_then(Value::as_str);
+    let kind = match text("kind") {
+        Some("missing_tool") => pb::FeedbackKind::MissingTool,
+        Some("bad_design") => pb::FeedbackKind::BadDesign,
+        Some("error") => pb::FeedbackKind::Error,
+        _ => return Err("kind must be missing_tool, bad_design or error.".to_string()),
+    };
+    let title = text("title").unwrap_or("").trim();
+    if title.is_empty() || title.len() > FEEDBACK_TITLE_MAX_BYTES {
+        return Err(format!("title must be a text of 1 to {FEEDBACK_TITLE_MAX_BYTES} bytes."));
+    }
+    let Some(details) = text("details") else {
+        return Err("details must be a text.".to_string());
+    };
+    if details.len() > FEEDBACK_DETAILS_MAX_BYTES {
+        return Err(format!("details must be at most {FEEDBACK_DETAILS_MAX_BYTES} bytes."));
+    }
+    Ok(FeedbackArguments {
+        kind,
+        title: title.to_string(),
+        details: details.to_string(),
+    })
 }
 
 /// What `step` makes of one JSON-RPC message of an agent (CONTRACTS-4.md 5.3).
@@ -624,6 +710,71 @@ mod tests {
         assert!(!text.contains("branch:"));
         assert!(!text.contains("ports:"));
         assert!(!text.contains("shared folders:"));
+    }
+
+    #[test]
+    fn e1001_send_feedback_is_listed_with_its_schema_and_runs_in_the_engine() {
+        let tools = [send_feedback_tool()];
+        let list = serde_json::from_str::<Value>(
+            &match step(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, &context(), &tools) {
+                HubStep::Reply(Some(text)) => text,
+                other => panic!("{other:?}"),
+            },
+        )
+        .expect("JSON");
+        assert_eq!(
+            list["result"]["tools"][0],
+            json!({
+                "name": "send_feedback",
+                "description": SEND_FEEDBACK_DESCRIPTION,
+                "inputSchema": {"type":"object","properties":{"kind":{"type":"string","enum":["missing_tool","bad_design","error"]},"title":{"type":"string","description":"One line."},"details":{"type":"string"}},"required":["kind","title","details"]},
+                "annotations": {"readOnlyHint": true},
+            })
+        );
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_feedback","arguments":{"kind":"error"}}}"#;
+        match step(call, &context(), &tools) {
+            HubStep::Call { tool, arguments, .. } => {
+                assert_eq!(tool.kind, HubToolKind::SendFeedback);
+                assert!(!tool.asks);
+                assert_eq!(arguments, json!({"kind": "error"}));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn e1001_feedback_arguments_are_checked() {
+        let good =
+            feedback_arguments(&json!({"kind": "bad_design", "title": "  The diff is slow \n", "details": ""})).expect("good arguments");
+        assert_eq!(
+            good,
+            FeedbackArguments {
+                kind: pb::FeedbackKind::BadDesign,
+                title: "The diff is slow".into(),
+                details: String::new(),
+            }
+        );
+        let at_most = "t".repeat(FEEDBACK_TITLE_MAX_BYTES);
+        assert!(feedback_arguments(&json!({"kind": "error", "title": at_most, "details": "d"})).is_ok());
+        for (arguments, reason) in [
+            (json!({"title": "t", "details": "d"}), "kind must be"),
+            (json!({"kind": "praise", "title": "t", "details": "d"}), "kind must be"),
+            (json!({"kind": "error", "title": "   ", "details": "d"}), "title must be"),
+            (json!({"kind": "error", "details": "d"}), "title must be"),
+            (
+                json!({"kind": "error", "title": "t".repeat(FEEDBACK_TITLE_MAX_BYTES + 1), "details": "d"}),
+                "title must be",
+            ),
+            (json!({"kind": "error", "title": "t"}), "details must be a text"),
+            (json!({"kind": "error", "title": "t", "details": 3}), "details must be a text"),
+            (
+                json!({"kind": "error", "title": "t", "details": "d".repeat(FEEDBACK_DETAILS_MAX_BYTES + 1)}),
+                "details must be at most",
+            ),
+        ] {
+            let error = feedback_arguments(&arguments).expect_err("refused");
+            assert!(error.starts_with(reason), "{arguments}: {error}");
+        }
     }
 
     #[test]

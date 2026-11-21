@@ -152,9 +152,19 @@ async fn e417_read_only_hint_only_on_tools_that_read() {
     let tools = hub_list(&w, &chat.chat_id).await;
     let mut listed: Vec<&str> = tools.keys().map(String::as_str).collect();
     listed.sort_unstable();
+    // `send_feedback` is in the hub list of every chat since part 10
+    // (CONTRACTS-10.md section 3, card E1001; its hint is tested there).
     assert_eq!(
         listed,
-        ["device_run", "ro__look", "ro__plain", "ro__write", "run_agent", "workspace_info"]
+        [
+            "device_run",
+            "ro__look",
+            "ro__plain",
+            "ro__write",
+            "run_agent",
+            "send_feedback",
+            "workspace_info"
+        ]
     );
     for name in ["workspace_info", "ro__look"] {
         assert_eq!(tools[name]["annotations"], json!({"readOnlyHint": true}), "{name}");

@@ -256,6 +256,8 @@ pub enum HubToolKind {
     WorkspaceInfo,
     RunAgent,
     DeviceRun,
+    /// Part 10 (CONTRACTS-10.md section 3): `hub::send_feedback_tool`.
+    SendFeedback,
     /// A tool of an outside server: its server name, and the tool name as the server gave it.
     Outside {
         server: String,
