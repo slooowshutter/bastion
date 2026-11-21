@@ -82,7 +82,7 @@ private func a710s_bash(_ json: String) -> PWApprovalRequested { a710_request(in
     return setup
 }
 
-private let a710s_didNotReach = "Your answer did not reach Home Mac. Open Pitwall to answer it."
+private let a710s_didNotReach = "Your answer did not reach Home Mac. Open Bastion to answer it."
 
 @MainActor @Test func a710_actionWhenTheAppWasStartedForIt() async throws {
     // iOS started the app for the action: no scene, the model never started.

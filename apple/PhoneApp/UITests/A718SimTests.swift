@@ -27,7 +27,7 @@ final class A718SimTests: XCTestCase {
         Sim.never(4, "a dialog of iOS showed before any pairing") { Sim.springboard.alerts.firstMatch.exists }
         Sim.shot("first-screen")
         Sim.mark("launched")
-        // The link comes from the script; iOS may ask "Open in Pitwall?".
+        // The link comes from the script; iOS may ask "Open in Bastion?".
         Sim.tapAlert(["Open"], 15)
         Sim.label(app, "pairing.text", holds: "Pair with \(name) at", 30)
         Sim.label(app, "pairing.text", holds: code, 5)

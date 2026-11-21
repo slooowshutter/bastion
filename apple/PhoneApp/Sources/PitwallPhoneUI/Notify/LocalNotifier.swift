@@ -55,7 +55,7 @@ public protocol PhoneNotificationCenter: AnyObject {
 /// The text of the notification of an answer that did not reach the host (7.6).
 public enum PhoneNotifyTexts {
     public static func answerDidNotReach(_ hostName: String) -> String {
-        "Your answer did not reach \(hostName). Open Pitwall to answer it."
+        "Your answer did not reach \(hostName). Open Bastion to answer it."
     }
 }
 
