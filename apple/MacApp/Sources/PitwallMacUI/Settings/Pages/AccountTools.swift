@@ -5,7 +5,7 @@ import SwiftUI
 // organization's sheet showed in its "Tools" tab (CONTRACTS-4.md 11.2, card
 // A408), drawn as the page's rows. The list is the last chat's of the
 // organization that was read (`AppModel.organizationToolsModel`), in the
-// groups of 11.1: "Built-in", "Pitwall", then each outside server. A change
+// groups of 11.1: "Built-in", "Bastion", then each outside server. A change
 // sends `set_tool_state` for the organization, with no workspace, as the tab
 // sent it; the list shows the new state once the host has it.
 

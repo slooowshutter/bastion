@@ -236,7 +236,7 @@ private let tab = DashboardController.panelID
     // The words of time, at the hosts' moment; nothing that the app does not know: no cost (the spend is left out,
     // and says why), no time it never had.
     #expect(dashboard.model.title == "Thursday 12 November, 2:23\u{202F}PM" || dashboard.model.title == "Thursday 12 November, 2:23 PM")
-    #expect(DashboardOverviewPage.spendLeftOut.hasPrefix("Pitwall does not keep what each turn costs"))
+    #expect(DashboardOverviewPage.spendLeftOut.hasPrefix("Bastion does not keep what each turn costs"))
     #expect(!DashboardOverviewPage.spendLeftOut.contains("$") && !DashboardOverviewPage.lanesNote.contains("$"))
     #expect(dashboard.model.openUsage == nil, "no usage to open in a window with no app")
     var unknown = a955Hosts(window.shown.hosts)

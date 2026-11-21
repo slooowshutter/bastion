@@ -54,13 +54,13 @@ final class NotificationSettings: ObservableObject {
         set { write(newValue.rawValue, .sound) }
     }
 
-    /// The value of a switch: the saved one, else the web's (on, but for "Only while Pitwall is in the background").
+    /// The value of a switch: the saved one, else the web's (on, but for "Only while Bastion is in the background").
     /// "When a check fails" is a chat's turn that ends in an error, the Mac's notification "… failed".
     func isOn(_ key: Key) -> Bool {
         defaults.object(forKey: key.defaultsKey) as? Bool ?? Self.initial(key)
     }
 
-    /// The web's value of a switch: on, but for "Only while Pitwall is in the background".
+    /// The web's value of a switch: on, but for "Only while Bastion is in the background".
     private static func initial(_ key: Key) -> Bool { key != .background }
 
     /// The switches of the page (every key but "Sound").
@@ -71,7 +71,7 @@ final class NotificationSettings: ObservableObject {
     }
 
     /// True when a notification of this kind goes out: its switch is on, and the app is in the background or
-    /// "Only while Pitwall is in the background" is off.
+    /// "Only while Bastion is in the background" is off.
     func allows(_ kind: ChatNotification.Kind, appActive: Bool) -> Bool {
         if appActive, isOn(.background) { return false }
         switch kind {
@@ -127,7 +127,7 @@ struct NotificationRow: Identifiable, Sendable {
         NotificationRow(key: .needsYou, group: "Tell me", label: "When an agent needs me", description: "A command to allow, or a question."),
         NotificationRow(key: .done, group: "Tell me", label: "When an agent finishes"),
         NotificationRow(key: .failed, group: "Tell me", label: "When a check fails"),
-        NotificationRow(key: .background, group: "Tell me", label: "Only while Pitwall is in the background"),
+        NotificationRow(key: .background, group: "Tell me", label: "Only while Bastion is in the background"),
         NotificationRow(key: .sound, group: "How", label: "Sound", keywords: "alert", control: .sound),
         NotificationRow(
             key: .badge, group: "How", label: "Count on the Dock icon", description: "The number of agents that wait for you.", keywords: "badge unread"),

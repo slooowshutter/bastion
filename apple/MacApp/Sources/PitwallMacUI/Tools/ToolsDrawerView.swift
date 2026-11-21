@@ -75,7 +75,7 @@ public struct ToolsDrawerModel: Equatable, Sendable {
     ///    `.subHead(<server>)` and its `AGENT_MCP` entries. Left out with
     ///    no such entry. With `builtin_known` false, the group still shows,
     ///    and a tool row is not needed.
-    /// 2. `.group("Pitwall")` and the `ENGINE` entries.
+    /// 2. `.group("Bastion")` and the `ENGINE` entries.
     /// 3. For each outside server, in the order of its first entry:
     ///    `.group(<server>, dot, entry: its "server:<name>" entry)`, then
     ///    its `OUTSIDE` entries whose key starts with `hub:`.

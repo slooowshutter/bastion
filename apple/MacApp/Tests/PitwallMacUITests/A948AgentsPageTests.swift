@@ -384,7 +384,7 @@ private final class A948Window {
         #expect(entries.map(\.name) == ["Claude Code", "Codex", "OpenCode", "Codex local", "Gemini CLI"])
         #expect(entries.map(\.version) == ["2.1.330", "0.153.4", "1.19.2", "0.153.4", "Not installed"])
         #expect(entries.map(\.note) == [
-            "Claude Code · built in", "Codex · built in · tested · not logged in", "ACP (OpenCode) · built in · not tested with Pitwall", "Codex · tested", "ACP",
+            "Claude Code · built in", "Codex · built in · tested · not logged in", "ACP (OpenCode) · built in · not tested with Bastion", "Codex · tested", "ACP",
         ])
         #expect(entries.map(\.noteIsProblem) == [false, true, true, false, true])
         #expect(entries.map(\.isMissing) == [false, false, false, false, true])

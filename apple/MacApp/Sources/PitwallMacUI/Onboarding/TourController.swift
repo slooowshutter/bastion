@@ -393,7 +393,7 @@ public final class TourController {
         let panel = DockPanel(id: GetStartedController.panelID, title: GetStartedText.tabTitle, isWork: true, view: holder.view)
         dock.register(panel)
         travel.change(to: DockLayout.standard(left: [], middle: [panel.id], right: [], bottom: []), arrivingFrom: nil, moves: false)
-        root.show(title: "Pitwall", branch: "", isBranch: false)
+        root.show(title: "Bastion", branch: "", isBranch: false)
         showCard(false)
         try await run.wait(700)
         dock.change { layout in

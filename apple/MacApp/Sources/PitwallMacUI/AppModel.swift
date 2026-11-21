@@ -700,7 +700,7 @@ public final class AppModel {
                     return
                 }
                 quitLeaves = []
-                notice("Pitwall did not quit: \((left.path as NSString).lastPathComponent) was not saved")
+                notice("Bastion did not quit: \((left.path as NSString).lastPathComponent) was not saved")
                 work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
             }
             return false
@@ -1734,7 +1734,7 @@ public final class AppModel {
         let selected = tabs.first { $0.id == selectedTabID }
         let terminal = hosts.values.flatMap(\.state.terminals).first { $0.id == selectedTabID }
         let base = ShellModel(
-            title: selected?.title ?? "Pitwall",
+            title: selected?.title ?? "Bastion",
             subtitle: terminal?.folder ?? "",
             hosts: inputs.map(\.chip),
             headerHostID: selected?.hostID ?? inputs.first?.chip.id,
@@ -1939,8 +1939,8 @@ public final class AppModel {
     /// version is below it is too old, and so is a host of protocol 1, which
     /// sends no range (`protocol_max` 0). Else this Mac is too old.
     static func updateText(_ reject: PWReject?, hostName: String) -> String {
-        guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Pitwall on \(hostName)." }
-        return "Update Pitwall on this Mac."
+        guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Bastion on \(hostName)." }
+        return "Update Bastion on this Mac."
     }
 
     private func notice(_ text: String) {
@@ -1975,7 +1975,7 @@ public enum McpLoginFlow {
     /// 3. reads `state` from the query of `authorize_url`, and calls `open`
     ///    with that URL only when `OAuthCatcher.mayOpen(_:serverURL:)` says
     ///    yes; else it stops the catcher and throws, and the sheet shows
-    ///    "The server gave a login page that Pitwall does not open.";
+    ///    "The server gave a login page that Bastion does not open.";
     /// 4. waits for the redirect of that `state`, then sends
     ///    `finish_mcp_login` with the `flow_id` and the `code`, `state` and
     ///    `error` of the redirect, and returns the server of its result.
@@ -2035,7 +2035,7 @@ public enum McpLoginFlow {
 
     /// The host gave a login page that the app does not open (8.5 rule 2).
     public struct RefusedPage: Error, CustomStringConvertible {
-        public var description: String { "The server gave a login page that Pitwall does not open." }
+        public var description: String { "The server gave a login page that Bastion does not open." }
     }
 }
 

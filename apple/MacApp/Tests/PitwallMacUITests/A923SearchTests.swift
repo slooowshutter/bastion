@@ -650,7 +650,7 @@ private func withScene(theme: String = "graphite", host: A923Host = A923Host(), 
         let quiet = try #require(find(scene.view, SearchID.quiet) as? NSTextField)
         try await a923Until("the update line shows") { !quiet.isHidden }
         scene.layout()
-        #expect(quiet.stringValue == "Update Pitwall on Home Mac to search its files.")
+        #expect(quiet.stringValue == "Update Bastion on Home Mac to search its files.")
         #expect(find(scene.view, SearchID.field)?.isHiddenOrHasHiddenAncestor == true)
         #expect(find(scene.view, SearchID.list)?.isHidden == true)
         // ⇧⌘F brings the tab forward and gives no field the keyboard.

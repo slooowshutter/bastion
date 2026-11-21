@@ -76,8 +76,8 @@ struct Shortcut: Hashable, Sendable {
             .menu("Paste", as: "Paste"),
             .menu("Select All", as: "Select all"),
             .menu("Minimize", as: "Minimize the window"),
-            .menu("Hide Pitwall", as: "Hide Pitwall"),
-            .menu("Quit Pitwall", as: "Quit Pitwall"),
+            .menu("Hide Bastion", as: "Hide Bastion"),
+            .menu("Quit Bastion", as: "Quit Bastion"),
             .menu("Next Theme", as: "Next theme"),
             .menu("Previous Theme", as: "Previous theme"),
         ]
