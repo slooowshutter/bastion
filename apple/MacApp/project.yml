@@ -51,6 +51,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.mac
         PRODUCT_NAME: Pitwall
+        # Sources/PitwallApp/AppIcon.icon (Icon Composer): the Bastion mark of
+        # design/brand on its dark tile, as the iPhone icon. actool also makes
+        # the flat icon for macOS 14 and 15.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     postBuildScripts:
       - name: Copy the engine programs
         basedOnDependencyAnalysis: false
