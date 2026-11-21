@@ -6550,7 +6550,54 @@ The rows of Railway and Render come from third-party copies of their schemas. To
 - 41: the bar, with one chip for the deploy.
 - 57: the Network page. Both read rows by minute from the host database.
 
-## 59. Still to do for this list
+## 59. A voice agent on the Mac and the iPhone that works with music on and the phone locked, like a call
+
+Asked by the owner on 21 Nov, on a voice call. Idea only, no build. **High priority**: in his words, "we need to be building this very, very soon". It takes 5.8 (voice for Chief) further: 5.8 says what the voice agent does, 59 says where and how the owner uses it.
+
+**The goal, in his words.** "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
+
+**What he wants.**
+
+- A voice agent inside the Mac app and the iPhone app.
+- **Music keeps playing.** He talks to the agent while music plays, for example walking with AirPods. Today voice apps stop his music. With headphones, the mic does not hear the music.
+- **The phone can be locked.** The talk goes on with the screen off, like a phone call.
+- **Maybe a lock-screen UI**: the live transcription, or the chat, on the lock screen. He does not know what iOS allows.
+- What he says is sorted into the app's dashboard: ideas, tasks, things for a workspace.
+
+### 59.1 What iOS allows (from the call, not checked in Apple's docs yet)
+
+| Need | How it could work | To check |
+|---|---|---|
+| Music keeps playing | The app's audio session mixes with other apps (`mixWithOthers`), or lowers the music while the agent speaks (`duckOthers`), in place of stopping it | AirPods may drop to a lower-quality call mode while the mic is on, so the music sounds worse during the talk |
+| Phone locked | Background audio keeps the mic and the voice running with the screen off | How long iOS lets it run, and the battery cost of an hour of walking |
+| Looks like a call | CallKit shows the system call screen | A CallKit call may stop the music, which breaks the first need. And CallKit has no custom UI |
+| Transcription or chat on the lock screen | A Live Activity, on the lock screen and the Dynamic Island, with the last lines | How often a Live Activity can update, and how much text it can show |
+
+### 59.2 The voice stack
+
+| Option | Good | Bad |
+|---|---|---|
+| ElevenLabs, or another vendor of 5.8.1 | Good voices, low latency, tools in the middle of a talk | Paid by use, the voice goes to a server |
+| A local model on the device | Free, private, works with a bad network | The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice |
+
+### 59.3 The voice agent and Chief
+
+The same three shapes as 5.8.2, still open:
+
+- The voice agent **is** Chief, with all of Chief's tools.
+- The voice agent has **some** of Chief's tools, for example "save an idea" and "what waits on me", and asks Chief for the rest.
+- The voice agent **only talks to Chief**, and Chief does everything.
+
+### 59.4 Open questions
+
+1. ElevenLabs or another vendor, or partly local? Test the latency on a walk, with music on.
+2. Is the voice agent Chief, does it have a subset of Chief's tools, or does it relay to Chief (59.3)?
+3. Can the talk keep the music playing and also look like a call (CallKit), or is it one or the other?
+4. What can the lock screen show: transcription, the chat, or only a call screen?
+5. "The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?
+6. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use?
+
+## 60. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
