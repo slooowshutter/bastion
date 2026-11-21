@@ -6616,13 +6616,13 @@ The live transcript, or the chat, on the lock screen while the talk goes on. The
 | A Live Activity | The last lines on the lock screen and the Dynamic Island | How often it can update, and how much text it can show |
 | CallKit | The system call screen, so the talk looks like a call | It may stop the music, which breaks 59. And it has no custom UI |
 
-### 60.3 The voice agent and Chief's tools
+### 60.3 The voice agent and Chief: orders and PRs by voice
 
-In version 1 the voice agent only talks to Chief. Later, the same three shapes as 5.8.2, still open:
+Version 1 has no Chief (59): it only saves ideas and reads the dashboard. What the owner wants next, 21 Nov: "so that i can have voice agent make pr and stuff when listening to music on lock screen". That needs Chief first. The engine already has the commands Chief would call (`CreateWorkspace`, `CreateChat`, `SendPrompt`, `CreatePullRequest` in `proto/`), so a first Chief is one Claude Code chat with those as tools on its `pitwall` MCP server. Then the same three shapes as 5.8.2, still open:
 
 - The voice agent **is** Chief, with all of Chief's tools.
-- The voice agent has **some** of Chief's tools, for example "save an idea" and "what waits on me", and asks Chief for the rest.
-- The voice agent **only talks to Chief**, as in version 1.
+- The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
+- The voice agent **only talks to Chief**.
 
 ### 60.4 The voice vendor: settled
 
@@ -6631,7 +6631,7 @@ The owner chose ElevenLabs on 21 Nov (59.2). Only if its cost by use grows too h
 ### 60.5 Open questions
 
 1. Local, cloud, or a mix (60.1)? Decide after a walk with version 1.
-2. Is the voice agent Chief, does it have a subset of Chief's tools, or does it keep relaying to Chief (60.3)?
+2. Is the voice agent Chief, does it have a subset of Chief's tools, or does it only relay to Chief (60.3)?
 3. Can the talk keep the music playing and also look like a call (CallKit), or is it one or the other?
 4. What can the lock screen show: a transcript, the chat, or only a call screen?
 
