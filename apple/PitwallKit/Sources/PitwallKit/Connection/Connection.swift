@@ -327,6 +327,9 @@ public actor Connection {
     /// connection.
     public private(set) var hostRow: HostRow?
     private var runner: Task<Void, Never>?
+    /// Card A977. The wait of the run loop before its next connection
+    /// attempt, while it waits: `dialNow` ends it.
+    private var reconnectWait: Task<Void, Never>?
     /// Grows at each `start` and each `stop`. A run loop holds the number of
     /// its start. With an older number it touches nothing that is shared:
     /// a `stop` or a newer `start` owns that now.
@@ -432,6 +435,17 @@ public actor Connection {
         // socket answers at once and the WebSocket dial returns at once. A
         // dialer that can wait long needs a way to cancel its dial.
         await old?.value
+    }
+
+    /// The commands that wait for their result, sent or not yet: a command
+    /// made while the host refuses waits here for the next connection.
+    public var waitingCommands: Int { commands.count }
+
+    /// Card A977. "Connect again" of a host that is down: the run loop ends
+    /// its wait and tries at once. The commands that wait stay, and nothing
+    /// else changes. With no wait on its way it does nothing.
+    public func dialNow() {
+        reconnectWait?.cancel()
     }
 
     /// The device tool of this Mac for the host of this connection (card
@@ -558,7 +572,13 @@ public actor Connection {
         var attempt = 0
         while mine == runNumber {
             let delay = timing.reconnectDelays.isEmpty ? 0 : timing.reconnectDelays[min(attempt, timing.reconnectDelays.count - 1)]
-            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            if delay > 0 {
+                // A wait that `dialNow` can end. `stop` cancels the run loop, and so the wait.
+                let wait = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
+                reconnectWait = wait
+                await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+                if mine == runNumber { reconnectWait = nil }
+            }
             guard mine == runNumber else { return }
             attempt += 1
             set(.connecting)

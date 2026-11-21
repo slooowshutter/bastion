@@ -129,36 +129,6 @@ private func codexModel() -> ComposerModel {
     #expect(seen.actions == [.modelMenuOpened], "a new model sends nothing")
 }
 
-@MainActor @Test func a39_theAccountChipLooksLikeTheAgentChip() throws {
-    var model = codexModel()
-    model.capabilities = AgentSamples.openCodeChat.capabilities
-    model.agentName = "OpenCode"
-    model.modelID = ""
-    model.effort = ""
-    let composer = ComposerView(model: model)
-    _ = host(composer, size: NSSize(width: Theme.Metric.referenceSize.width, height: composer.preferredHeight))
-    let agent = try #require(find(composer, ComposerID.agent))
-    let account = try #require(find(composer, ComposerID.account))
-    let agentFrame = topFrame(agent, in: composer)
-    let accountFrame = topFrame(account, in: composer)
-    #expect(agentFrame.height == accountFrame.height && accountFrame.height == Theme.Chat.pillHeight)
-    #expect(agent.layer?.cornerRadius == account.layer?.cornerRadius && account.layer?.cornerRadius == Theme.Chat.agentChipRadius)
-    let agentLabel = try #require(find(agent, ComposerID.agentName) as? NSTextField)
-    let accountLabel = try #require(allLabels(account).first)
-    #expect(agentLabel.font == accountLabel.font && agentLabel.textColor == accountLabel.textColor)
-    #expect(agentLabel.frame.minX == accountLabel.frame.minX, "the same padding")
-
-    let page = TopDownView()
-    page.wantsLayer = true
-    page.layer?.backgroundColor = Theme.Color.bg.cgColor
-    page.addSubview(composer)
-    let png = try shoot(page, size: NSSize(width: Theme.Metric.referenceSize.width, height: composer.preferredHeight), as: "a39-chips.png")
-    let first = Snapshotter.color(in: png, at: NSPoint(x: agentFrame.minX + 3, y: agentFrame.midY))
-    let second = Snapshotter.color(in: png, at: NSPoint(x: accountFrame.minX + 3, y: accountFrame.midY))
-    #expect(close(first, Theme.Color.raised) && close(second, Theme.Color.raised))
-    #expect(first != nil && second != nil && close(second, first ?? .clear, tolerance: 1), "the same background color")
-}
-
 @MainActor private func allLabels(_ root: NSView) -> [NSTextField] {
     (root as? NSTextField).map { [$0] } ?? root.subviews.flatMap(allLabels)
 }

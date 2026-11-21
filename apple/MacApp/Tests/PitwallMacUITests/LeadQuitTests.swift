@@ -74,6 +74,8 @@ private func answers(_ disk: Disk, failing: Shared<[String: String]> = Shared([:
 @MainActor
 private final class QuitBench {
     let app: AppModel
+    /// Card A920: the window of the app is the dock.
+    let dock = dockHost()
     let host = A35Host()
     let connection: Connection
     let defaults: UserDefaults
@@ -89,9 +91,8 @@ private final class QuitBench {
             config: AppConfig(
                 enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"),
                 hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-            tokens: LeadTokens(), defaults: defaults)
+            tokens: LeadTokens(), defaults: defaults, dock: dock)
         app.notifier = Notifier(bundleIdentifier: "dev.pitwall.test", makePoster: { QuietPoster() })
-        _ = PitwallMacUITests.host(app.shell, size: Theme.Metric.referenceSize)
         connection = Connection(
             dialer: LeadDialer(host: host), credentials: Credentials(deviceID: "device", token: "token", build: "test"),
             timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0]))
@@ -126,7 +127,7 @@ private final class QuitBench {
         defaults.removePersistentDomain(forName: suite)
     }
 
-    var editor: EditorView? { find(app.shell, ShellID.cover) as? EditorView }
+    var editor: EditorView? { find(dock.rootView, ReviewID.editor) as? EditorView }
 
     /// Opens a file in the editor of a workspace and types at its end.
     func edit(_ path: String, in workspaceID: String, typing: String) async throws {
@@ -265,7 +266,7 @@ private func twoFiles() -> Disk {
     try await withQuitBench(twoFiles()) { bench in
         try await a35Until("a chat shows") { bench.app.chat.shown != nil }
         let chatID = try #require(bench.app.chat.shown?.chatID)
-        let composer = try #require(find(bench.app.shell, ComposerID.text) as? NSTextView)
+        let composer = try #require(find(bench.dock.rootView, ComposerID.text) as? NSTextView)
         composer.string = "Use the member id"
         composer.didChangeText()
         composer.insertText(" for the order", replacementRange: NSRange(location: (composer.string as NSString).length, length: 0))

@@ -102,59 +102,67 @@ private func project(setup: String = "npm install", approved: Bool = false) -> P
     #expect(saved.hasSettings && !saved.approveSetup)
 }
 
-@MainActor @Test func a16_theSheetShowsTheTickOnlyForACommand() throws {
+// Card A927: the tick is the switch "Run it by itself" of the Settings window's Projects page.
+@MainActor @Test func a16_thePageShowsTheTickOnlyForACommand() async throws {
+    let rig = A927Rig(project: project())
+    let host = try await rig.connect()
     let form = ProjectSettingsForm(project: project())
-    let sheet = ProjectSettingsSheet(form: form, organizations: [makeOrganization("o1", "Personal")], sourceText: "From pitwall.json.")
-    _ = host(sheet, size: ProjectSettingsSheet.size)
-    var actions: [ProjectSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
+    let window = try A927Window(source: rig.source)
+    defer { window.finish() }
+    let page = try window.root
 
-    let tick = try #require(find(sheet, ProjectSettingsID.approveSetup) as? NSButton)
-    #expect(tick.title == "Run this command by itself in new workspaces")
-    #expect(!tick.isHidden && tick.state == .off)
-    let field = try #require(find(sheet, ProjectSettingsID.setupCommand))
-    #expect(topFrame(tick, in: sheet).minY >= topFrame(field, in: sheet).maxY, "the tick is under the field of the command")
-    #expect(topFrame(tick, in: sheet).maxY <= topFrame(try #require(find(sheet, ProjectSettingsID.rebuildable)), in: sheet).minY - 18)
+    #expect(ProjectsRow.approveSetup.label == "Run it by itself")
+    #expect(rig.content.isEnabled(.approveSetup) && rig.content.value(of: .approveSetup) == "false")
+    #expect(text(page, ProjectSettingsID.setupCommand) == "npm install")
+    // The web's order: the tick under the command, the rebuildable folders under it.
+    let order = ProjectsRow.allCases
+    #expect(order.firstIndex(of: .setupCommand).map { $0 + 1 } == order.firstIndex(of: .approveSetup))
+    #expect(order.firstIndex(of: .approveSetup).map { $0 + 1 } == order.firstIndex(of: .rebuildable))
 
-    // A click sends the form with the tick. The sheet keeps its own form.
-    #expect(press(sheet, ProjectSettingsID.approveSetup))
+    // A click sends the form with the tick. The page keeps the host's form until the host sends the new one.
+    #expect(try a927Switch(page, .approveSetup).accessibilityPerformPress())
     var ticked = form
     ticked.approveSetup = true
-    #expect(actions == [.change(ticked)])
-    #expect(sheet.form == form && tick.state == .off, "the sheet never changes its own form")
-    sheet.form = ticked
-    #expect(tick.state == .on)
+    #expect(rig.actions == [.change(ticked, row: ProjectSettingsID.approveSetup)])
+    #expect(rig.content.value(of: .approveSetup) == "false", "the page never changes its own form")
 
-    // "Save" sends the approval with the settings.
-    actions = []
-    #expect(press(sheet, ProjectSettingsID.save))
-    guard case .save(let update)? = actions.first else {
-        Issue.record("no save: \(actions)")
-        return
-    }
+    // It goes as the sheet's "Save" sent it: the approval with the settings.
+    try await waitUntil("the host got the tick", seconds: 30) { await host.updates.count == 1 }
+    let update = try #require(await host.updates.first)
     #expect(update.approveSetup && update.hasSettings && update.settings.setupCommand == "npm install")
+    rig.apply(update)
+    #expect(rig.content.value(of: .approveSetup) == "true")
+    window.layout()
+    #expect(try a927Switch(page, .approveSetup).isOn)
 
     // A new text of the command: the form that goes out has no tick.
-    actions = []
-    #expect(type(sheet, ProjectSettingsID.setupCommand, "npm ci"))
-    var typed = ticked
+    rig.actions = []
+    #expect(type(page, ProjectSettingsID.setupCommand, "npm ci"))
+    var typed = ProjectSettingsForm(project: try #require(rig.content.project))
     typed.setupCommand = "npm ci"
-    #expect(!typed.approveSetup && actions == [.change(typed)])
+    #expect(!typed.approveSetup && rig.actions == [.change(typed, row: ProjectSettingsID.setupCommand)])
+    try await waitUntil("the host got the command", seconds: 30) { await host.updates.count == 2 }
+    let command = try #require(await host.updates.last)
+    #expect(!command.approveSetup && command.settings.setupCommand == "npm ci")
+    rig.apply(command)
 
-    // An error of the host shows where a problem of the form shows.
-    sheet.hostError = "the base branch does not exist"
-    #expect(text(sheet, ProjectSettingsID.problem) == "the base branch does not exist")
-    let png = try Snapshotter.png(of: sheet, size: ProjectSettingsSheet.size)
+    // An error of the host shows where a problem of the form shows: on the row.
+    await host.set { command in
+        guard case .updateProject? = command.body else { return nil }
+        var error = PWError()
+        error.message = "the base branch does not exist"
+        return .error(error)
+    }
+    #expect(type(page, ProjectSettingsID.baseBranch, "trunk"))
+    try await waitUntil("the error of the host is on its row", seconds: 30) { rig.content.note(of: .baseBranch) != nil }
+    #expect(rig.content.note(of: .baseBranch) == "Home Mac did not save it: the base branch does not exist.")
+    let png = try window.shot("a16-settings-tick.png")
     try png.write(to: shotsDir.appendingPathComponent("a16-settings-tick.png"))
-    // Everything of the sheet is inside it.
-    let save = try #require(find(sheet, ProjectSettingsID.save))
-    #expect(topFrame(save, in: sheet).maxY <= ProjectSettingsSheet.size.height - 12)
 
     // No command: no tick.
-    var empty = form
-    empty.setupCommand = ""
-    sheet.form = empty
-    #expect(tick.isHidden)
+    rig.update("home", "p1") { $0.settings.setupCommand = "" }
+    #expect(!rig.content.isEnabled(.approveSetup) && rig.content.value(of: .approveSetup) == "false")
+    await rig.stop()
 }
 
 @Test func a16_aTerminalRecordHoldsItsWorkspaceAndItsName() {

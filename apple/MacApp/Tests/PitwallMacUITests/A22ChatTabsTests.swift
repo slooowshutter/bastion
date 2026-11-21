@@ -71,7 +71,8 @@ private func dotColor(_ root: NSView, _ id: String) -> NSColor? {
     page.wantsLayer = true
     page.layer?.backgroundColor = Theme.Color.bg.cgColor
     page.addSubview(tabs)
-    let size = NSSize(width: Theme.Metric.referenceSize.width, height: Theme.Metric.headerHeight)
+    // Design 15's header was 48 high (card A921: its height left `Theme`).
+    let size = NSSize(width: Theme.Metric.referenceSize.width, height: 48)
     tabs.setFrameOrigin(NSPoint(x: (size.width - tabs.fittingWidth) / 2, y: (size.height - Look.tabHeight) / 2))
     page.frame = NSRect(origin: .zero, size: size)
     guard let bitmap = page.bitmapImageRepForCachingDisplay(in: page.bounds) else {

@@ -5,10 +5,11 @@ import Testing
 
 @testable import PitwallMacUI
 
-// Tests of the lead for the editor and the peek of the review (review
-// findings 13 and 15): a "Reload" whose answer comes late, and the look at
-// the revision of the open file on a slow host and on one that is away.
-// The host is the scripted one of `A35Support.swift`.
+// Tests of the lead for the editor of the review (review findings 13 and
+// 15): a "Reload" whose answer comes late, and the look at the revision of
+// the open file on a slow host and on one that is away. The host is the
+// scripted one of `A35Support.swift`; the window is the dock (card A920:
+// design 15's peek, whose file was looked at too, is gone).
 
 /// What the host answers: the reads give `disk`, the lists are empty.
 private func answers(_ disk: Shared<(text: String, revision: String)>) -> @Sendable (PWCommand) -> PWCommandResult.OneOf_Result? {
@@ -57,14 +58,14 @@ private func revisionReads(_ bench: A35Bench) async -> [PWReadFile] {
 @MainActor
 private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revision: String)>) async throws -> EditorView {
     bench.review.openEditor("notes.txt")
-    try await a35Until("the editor has the file") { (find(bench.shell, ShellID.cover) as? EditorView)?.text == "one\n" }
-    let editor = try #require(find(bench.shell, ShellID.cover) as? EditorView)
+    try await a35Until("the editor has the file") { (find(bench.root, ReviewID.editor) as? EditorView)?.text == "one\n" }
+    let editor = try #require(find(bench.root, ReviewID.editor) as? EditorView)
     try typeAtEnd(editor, "mine\n")
     disk.value = ("theirs\n", "r2")
     bench.review.pollOpenFile()
     try await a35Until("the editor says Changed on disk") { editor.model.diskChanged }
     bench.layout()
-    #expect(isShown(bench.shell, EditorID.reload))
+    #expect(isShown(bench.root, EditorID.reload))
     return editor
 }
 
@@ -77,7 +78,7 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
 
         // The owner clicks Reload, and goes on typing while the read is on its way.
         await bench.host.hold { if case .readFile(let read) = $0.body { read.maxBytes > 0 } else { false } }
-        #expect(press(bench.shell, EditorID.reload))
+        #expect(press(bench.root, EditorID.reload))
         try await a35Until("the read of Reload is at the host") { await wholeReads(bench).count == 2 }
         try typeAtEnd(editor, "more\n")
         await bench.host.release()
@@ -87,10 +88,10 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
         #expect(editor.model.document?.revision == "r1")
         #expect(editor.model.diskChanged, "the editor does not say Changed on disk")
         bench.layout()
-        #expect(text(bench.shell, EditorID.notice) == "Changed on disk. Reload, or keep yours and save over it")
+        #expect(text(bench.root, EditorID.notice) == "Changed on disk. Reload, or keep yours and save over it")
 
         // A Reload with nothing typed after it takes the file on disk, as before.
-        #expect(press(bench.shell, EditorID.reload))
+        #expect(press(bench.root, EditorID.reload))
         try await a35Until("the editor has the file on disk") { editor.text == "theirs\n" }
         #expect(editor.model.document?.revision == "r2" && !editor.model.diskChanged && !bench.review.editorIsDirty)
     }
@@ -106,9 +107,9 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
         // Reload, then Save before the read answers. The host read the file
         // before the write, and its answer comes after the one of the save.
         await bench.host.hold { if case .readFile(let read) = $0.body { read.maxBytes > 0 } else { false } }
-        #expect(press(bench.shell, EditorID.reload))
+        #expect(press(bench.root, EditorID.reload))
         try await a35Until("the read of Reload is at the host") { await wholeReads(bench).count == 2 }
-        #expect(press(bench.shell, EditorID.save))
+        #expect(press(bench.root, EditorID.save))
         try await a35Until("the save is written") { editor.model.document?.revision == "r3" && !editor.model.isSaving }
         #expect(disk.value.text == "one\nmine\n")
         disk.value = ("theirs\n", "r2")
@@ -127,11 +128,8 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
     try await withA35(answer: answers(disk)) { bench in
         bench.review.filePollInterval = 0.02
         bench.review.openEditor("notes.txt")
-        bench.review.openPeek("src/a.swift", line: nil)
-        try await a35Until("the editor and the peek have their files") {
-            (find(bench.shell, ShellID.cover) as? EditorView)?.text == "one\n" && bench.review.peek?.loaded["src/a.swift"] != nil
-        }
-        try await a35Until("the polls run") { await revisionReads(bench).count >= 4 }
+        try await a35Until("the editor has its file") { (find(bench.root, ReviewID.editor) as? EditorView)?.text == "one\n" }
+        try await a35Until("the polls run") { await revisionReads(bench).count >= 2 }
 
         // The host stops answering the looks at the revision.
         await bench.host.hold { if case .readFile(let read) = $0.body { read.maxBytes == 0 } else { false } }
@@ -139,7 +137,6 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
         try await Task.sleep(for: .milliseconds(500))
         let waiting = Array(await revisionReads(bench).dropFirst(before))
         #expect(waiting.filter { $0.path == "notes.txt" }.count <= 1, "\(waiting.count) looks wait at the host for the editor")
-        #expect(waiting.filter { $0.path == "src/a.swift" }.count <= 1, "\(waiting.count) looks wait at the host for the peek")
 
         // Once the host answers, the polls go on.
         await bench.host.release()
@@ -154,8 +151,8 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
     try await withA35(answer: answers(disk)) { bench in
         bench.review.filePollInterval = 0.02
         bench.review.openEditor("notes.txt")
-        try await a35Until("the editor has the file") { (find(bench.shell, ShellID.cover) as? EditorView)?.text == "one\n" }
-        let editor = try #require(find(bench.shell, ShellID.cover) as? EditorView)
+        try await a35Until("the editor has the file") { (find(bench.root, ReviewID.editor) as? EditorView)?.text == "one\n" }
+        let editor = try #require(find(bench.root, ReviewID.editor) as? EditorView)
 
         // The connection is down: a command would wait for it and go out again at the reconnect.
         bench.review.isReady = { _ in false }

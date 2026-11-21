@@ -33,8 +33,6 @@ public enum ChatBlockID {
     public static func approvalSpaceNote(_ requestID: String) -> String { "chat.approvalSpaceNote.\(requestID)" }
     /// The note "The host cut this input: it is too long to show whole." of an approval card.
     public static func approvalCutNote(_ requestID: String) -> String { "chat.approvalCutNote.\(requestID)" }
-    /// The hint of the keys on the first approval card.
-    public static let hint = "chat.approvalHint"
     /// Card A38. A button of a card of part 5 (`ApprovalButton.id`).
     public static func choice(_ requestID: String, _ buttonID: String) -> String { "chat.choice.\(requestID).\(buttonID)" }
     /// Card A38. The deny note of a card of part 5: a label.
@@ -60,12 +58,19 @@ public enum ChatBlockID {
 /// `toolsToggle(row.id)`. A click sends `.toggle(row.id)`. From the left:
 /// the SF Symbol `chevron.right` of `toolChevron` (turned a quarter down
 /// when the group is open), `toolGap`, the title in
-/// `Theme.Font.ui(toolSize)`. Both are `mute`, and the title is `text`
-/// while the pointer is over the head. Then `toolHeadHover` is behind the
+/// `Theme.Font.ui(toolSize)`: the chevron in `mute`, the title in `soft`,
+/// `text` while the pointer is over the head. The head reaches
+/// `toolHeadInset` out of the column at its left. Then `toolHeadHover` is behind the
 /// head, in a shape with corners of `toolHeadRadius`, as wide as the row.
+/// Card A925: the title ends `toolGap` before the status at the right end
+/// (at the right end itself with no status), cut with "…" at its end when
+/// it does not fit, with the whole title as its tooltip then; with less
+/// room than a "…" it is hidden. The status keeps to the room after the
+/// chevron: in a pane at its narrowest "done" leaves its check alone, and
+/// a word is cut with "…".
 /// At the right end of the head:
 /// - One line, by its status: `.done` the SF Symbol `checkmark` of
-///   `toolCheck`, `toolCheckGap`, and "done", in `add`. `.failed` "failed"
+///   `toolCheck` in `add`, `toolCheckGap`, and "done" in `mute`. `.failed` "failed"
 ///   in `del`. `.declined` "denied" in `del`. `.cancelled` "stopped" in
 ///   `mute`. `.waiting` "waiting" in `orange`. `.running` a spinner of
 ///   `toolSpinner` (an `NSProgressIndicator` of the spinning style that
@@ -74,18 +79,19 @@ public enum ChatBlockID {
 ///   `failed`). Else a spinner when `running`. Else nothing.
 ///
 /// The group is open when `expanded` holds `row.id`. Then, `toolLinesTop`
-/// under the head, its lines follow, each `toolLineHeight` high. A line of
-/// 1 in `line` runs down beside them, `toolRuleLeft` from the left, and the
-/// lines start `toolRuleIndent` after it. One line is one control with the
+/// under the head, its lines follow, each `toolLineHeight` high, in a box
+/// on `toolBox` with corners of `toolBoxRadius`, `toolBoxPaddingX` at its
+/// sides and `toolBoxPaddingY` above them. One line is one control with the
 /// identifier `toolLine(line.id)`, from the left: the verb
 /// (`Theme.Font.ui(toolSize)`, `mute`, never cut) in a column that is the
 /// same for all lines of the group: as wide as its widest verb, and at
-/// least `toolVerbWidth`. Then `toolGap`, the name
-/// (`Theme.Font.mono(toolNameSize)`, `body`, cut with "…" when it does not
-/// fit), and at the right end the status: the word of `ToolLineStatus.label`
-/// in `Theme.Font.mono(toolMetaSize)` (`.done` and `.cancelled` in `mute`,
-/// `.failed` and `.declined` in `del`, `.waiting` in `orange`), or a
-/// spinner for `.running`. A click on a line sends
+/// least `toolVerbWidth`. Then `toolLineGap`, the name in `text`, cut with
+/// "…" when it does not fit: a file by its last part in
+/// `Theme.Font.ui(toolPathSize)`, else `Theme.Font.mono(toolNameSize)`. At
+/// the right end the status: nothing for `.done`, the word of
+/// `ToolLineStatus.label` in `Theme.Font.ui(toolMetaSize)` (`.cancelled` in
+/// `mute`, `.failed` and `.declined` in `del`, `.waiting` in `orange`), or
+/// a spinner for `.running`. A click on a line sends
 /// `.toggle("<line.id>#output")`. A line with no command and no output is
 /// not enabled.
 ///
@@ -113,17 +119,18 @@ public enum ChatBlockID {
 ///   in `Theme.Font.ui(outputNoteSize)`, `faint`, one `outputLineHeight` high.
 ///
 /// So the height of a group is `toolHeadHeight` when it is closed. Open:
-/// `toolHeadHeight` + `toolLinesTop` + for each line `toolLineHeight`, and
+/// `toolHeadHeight` + `toolLinesTop` + 2 times `toolBoxPaddingY` + for each
+/// line `toolLineHeight`, and
 /// for each open line 2 times `outputSpace` + `outputLineHeight` times (the
 /// lines of the text + 1 for each note).
 ///
 /// **A reasoning** (`ReasoningRow`).
 ///
 /// One line of the height `reasoningLineHeight`, which is one control with
-/// the identifier `reasoningToggle(row.id)`: the SF Symbol `circle.dashed`
-/// of `reasoningIcon` in `mute`, `reasoningGap`, the title
-/// (`Theme.Font.ui(reasoningSize)`, `mute`), `reasoningGap`, the preview in
-/// the same font in `faint`, cut with "…" when it does not fit. A click
+/// the identifier `reasoningToggle(row.id)`: the title with a "." at its
+/// end ("Thought.", `Theme.Font.ui(reasoningSize)`, `soft`),
+/// `reasoningGap`, the preview in the same font in `mute`, cut with "…"
+/// when it does not fit. A click
 /// sends `.toggle(row.id)`. The control is not enabled when the row is
 /// `redacted` or its text is empty. It is open when `expanded` holds
 /// `row.id` and it is enabled: then the preview is not shown, and the whole
@@ -134,34 +141,36 @@ public enum ChatBlockID {
 ///
 /// **An approval card** (`ApprovalRow`).
 ///
-/// The card never hides a part of what the owner allows. A card as wide as
-/// the row with `surface` behind, corners of `approvalRadius` and a border
-/// of 1 in `approvalWaitingBorder`. Inside the border, `approvalPadding` at
-/// each side, from the top:
-/// 1. The title line, `approvalTitleHeight` high: the SF Symbol
-///    `apple.terminal` of `approvalIcon` in `orange`, `approvalTitleGap`,
-///    and the title in `Theme.Font.ui(approvalTitleSize)`, `soft`. With a
-///    `host`, the title is followed by " on" ("Run a command on"), then
-///    `approvalTitleGap`, a round dot of `approvalHostDot` in the color of
-///    the host (`colorHex`; `mute` when it is no color), `approvalHostGap`,
-///    and the name of the host in the same size, medium, in `text`. With no
-///    host the line ends after the title ("Run a command").
+/// The card never hides a part of what the owner allows. A card at the left
+/// of the row, at most `approvalMaxWidth` wide, in the web's warm look
+/// (`makeApproval`): corners of `approvalRadius`, a ring of 1 in
+/// `approvalWarm` at 20 percent. Inside the ring, `approvalPadding` at each
+/// side, from the top:
+/// 1. The title line, `approvalTitleHeight` high: a round dot of
+///    `approvalIcon` in `approvalWarm` with a ring of `approvalDotRing`,
+///    `approvalTitleGap`, the title in `Theme.Font.ui(approvalTitleSize,
+///    .medium)`, `text`, and with a `host` "on <name>" in
+///    `approvalWarmSoft`, `approvalTitleGap` after it. Card A925: the
+///    title stays whole and "on <name>" is cut first, with "…" at its end
+///    and its whole text as its tooltip; when not even "on", the first
+///    letter of the name and "…" fit, it is left out and the title's
+///    tooltip is "<title> on <name>". A title too long for the line alone
+///    is cut with "…" too.
 /// 2. With a `summary.detail`: `approvalDetailTop`, then the detail on one
 ///    line of the height `approvalDetailHeight`: a label with the
 ///    identifier `approvalDetail(requestID)` in
 ///    `Theme.Font.ui(approvalDetailSize)`, `soft`, cut with "…" when it does
 ///    not fit, with the whole detail as its tooltip. It is what the agent
 ///    says, so it is outside the box.
-/// 3. `approvalBoxTop`, then the box: `bg` behind, corners of
-///    `approvalBoxRadius`, a line of 1 in `line` inside its edge, and
-///    `approvalBoxPaddingX` and `approvalBoxPaddingY` around its text. The
+/// 3. `approvalBoxTop`, then the box: `approvalBoxFill` behind, corners of
+///    `approvalBoxRadius`, and `approvalBoxPaddingX` and `approvalBoxPaddingY` around its text. The
 ///    text is an `NSTextView` with the identifier `approvalBox(requestID)`
 ///    that is not editable and can be selected. Its string is the whole
 ///    input: "$ " when `boxIsCommand`, then `summary.box`, then, with a
 ///    `summary.body`, one empty line and the body ("\n\n" between the
 ///    two). Nothing is cut and nothing is left out. It is in
 ///    `Theme.Font.mono(approvalBoxSize)` with the line height
-///    `approvalBoxLineHeight`: "$ " in `mute`, the box in `text`, the body
+///    `approvalBoxLineHeight`: "$ " in `approvalWarm` at 75 percent, the box in `text`, the body
 ///    in `soft`. It wraps at the width of the box. The box is as high as
 ///    its laid out lines, at most `approvalBoxMaxLines` of them. With more
 ///    lines the text scrolls up and down inside the box (an `NSScrollView`
@@ -169,7 +178,9 @@ public enum ChatBlockID {
 ///    reached.
 /// 4. The notes, each a label of one line, `approvalNoteHeight` high, in
 ///    `Theme.Font.ui(approvalNoteSize)`, with `approvalNoteTop` between the
-///    box and the first one. In this order, each only when it holds:
+///    box and the first one (card A925: cut with "…" at the inner right
+///    edge, with its whole text as its tooltip). In this order, each only
+///    when it holds:
 ///    - More laid out lines than `approvalBoxMaxLines`: "<n> lines: scroll
 ///      to read all" in `mute`, with the identifier
 ///      `approvalLinesNote(requestID)`. `n` is the count of laid out lines.
@@ -179,12 +190,13 @@ public enum ChatBlockID {
 ///      show whole." in `orange`, with the identifier
 ///      `approvalCutNote(requestID)`.
 /// 5. `approvalButtonsTop`, then the buttons, `approvalButtonHeight` high,
-///    round at both ends, `approvalButtonGap` apart, from the left: "Allow"
-///    (the identifier `allow(requestID)`, `Theme.Color.text` behind, the
-///    word in `Theme.Font.ui(approvalButtonSize, approvalAllowWeight)` in
-///    `bg`, `approvalAllowPaddingX` at each side) and "Deny" (the identifier
-///    `deny(requestID)`, nothing behind, the word in `approvalDenyWeight`
-///    in `soft`, `approvalDenyPaddingX` at each side). "Allow" sends
+///    with corners of `approvalButtonRadius`: "Allow" at the left (the
+///    identifier `allow(requestID)`, `Theme.Color.text` behind, the word in
+///    `Theme.Font.ui(approvalButtonSize, approvalAllowWeight)` in `bg`,
+///    `approvalAllowPaddingX` at each side) and "Deny" at the right end
+///    (the identifier `deny(requestID)`, nothing behind, the word in
+///    `approvalDenyWeight` in `approvalWarmSoft`, `approvalDenyPaddingX` at
+///    each side). "Allow" sends
 ///    `.answer(requestID: requestID, allow: true)`, "Deny" sends it with
 ///    false. With `summary.inputCut`, "Allow" is not enabled and has the
 ///    opacity `approvalOffOpacity`: only "Deny" works. There is no third
@@ -193,34 +205,28 @@ public enum ChatBlockID {
 ///
 ///    An engine question (`engineQuestion` is set, CONTRACTS-4.md 11.5) has
 ///    an `EngineQuestionButtons` in place of these two, as wide as the
-///    card inside its padding and as high as its `fittingSize`: the server
+///    card inside its padding and as high as its `fittingSize` at that
+///    `width` (card A925: its buttons wrap): the server
 ///    of the request (the title is the top line of the card), then "Allow once", "Always" and
 ///    "Deny", only those of its options. A click sends
 ///    `.decide(requestID: requestID, option: option)`. With
 ///    `summary.inputCut`, "Allow once" and "Always" are not enabled and
 ///    have the opacity `approvalOffOpacity`.
-/// 6. On the card with `isFirst`, at the right end of the line of the
-///    buttons: the hint, a view with the identifier `hint` that holds the
-///    key cap "↵", the word "allow", the key cap "esc" and the word "deny",
-///    `hintGap` apart. With `summary.inputCut` it holds only "esc" and
-///    "deny". The words are `Theme.Font.ui(hintSize)` in `mute`. A key cap
-///    is `Theme.Font.ui(keyCapSize, .medium)` in `soft`, with
-///    `keyCapBackground` behind, a border of 1 in `line`, corners of
-///    `keyCapRadius`, and `keyCapPaddingX` and `keyCapPaddingY` around its
-///    text. The keys themselves are not handled here (card A23, which never
-///    allows a row with `inputCut` by a key). A card that is not the first
-///    has no such view.
+/// No hint of the keys: the keys themselves are handled by card A23, which
+/// never allows a row with `inputCut` by a key.
 ///
 /// **The buttons of part 5 (card A38).** A row with `buttons` (a request
-/// of part 5, CONTRACTS-5.md 18.3) has, in the place of step 5 and step 6:
+/// of part 5, CONTRACTS-5.md 18.3) has, in the place of step 5:
 /// - `approvalButtonsTop`, then one button for each entry of `buttons`, in
 ///   order, from the left, `approvalButtonGap` apart, `approvalButtonHeight`
-///   high, round at both ends. A button has the identifier
-///   `choice(requestID, button.id)` and its `title`. The style `.allow` is
-///   the look of "Allow" (`Theme.Color.text` behind, the title in
-///   `approvalAllowWeight` in `bg`, `approvalAllowPaddingX` at each side);
-///   `.deny` is the look of "Deny" (nothing behind, `approvalDenyWeight` in
-///   `soft`, `approvalDenyPaddingX`). A title is never cut. A click sends
+///   high, with corners of `approvalButtonRadius`. A button has the identifier
+///   `choice(requestID, button.id)` and its `title`. The first of the style
+///   `.allow` is the look of "Allow" (`Theme.Color.text` behind, the title
+///   in `approvalAllowWeight` in `bg`, `approvalAllowPaddingX` at each
+///   side), a later one the web's "Always allow" (`hover` behind, `text`,
+///   `approvalSecondaryPaddingX`); `.deny` is the look of "Deny" (nothing
+///   behind, `approvalDenyWeight` in `approvalWarmSoft`,
+///   `approvalDenyPaddingX`). A title is never cut. A click sends
 ///   `.choose(requestID: requestID, answer: button.answer)`.
 /// - With `summary.inputCut`, every button of the style `.allow` is not
 ///   enabled and has the opacity `approvalOffOpacity`; the buttons of the
@@ -234,9 +240,7 @@ public enum ChatBlockID {
 ///   `denyNote(requestID)`, `approvalNoteHeight` high, in
 ///   `Theme.Font.ui(approvalNoteSize)`, `mute`, starting at the left edge
 ///   of the first button of the style `.deny` (at the inner left edge when
-///   none has it).
-/// - No hint, also on the first card: the hint of the keys is for the two
-///   buttons of part 3.
+///   none has it), cut with "…" at the inner right edge as the notes are.
 /// - The `description` of the request (the reason of the agent) is the
 ///   `detail` line of step 2, as for every tool: `ApprovalSummary` already
 ///   puts it there.
@@ -265,15 +269,30 @@ public enum ChatBlockViews {
     /// - Parameters:
     ///   - width: the width of the content of the column (648 in a wide window).
     ///   - host: the machine of the chat, for an approval card. `nil`: not known.
+    ///   - off: card A945b. Not `nil`: the workspace of the chat moves or
+    ///     moved (CONTRACTS-8.md 7.12). Every button of an approval card is
+    ///     off, with the opacity `approvalOffOpacity` and this reason as its
+    ///     tooltip.
+    ///   - chatSize: card A951. The chat text size of the Appearance page
+    ///     (`AppearanceSettings.chatSize`): the title of a tool group and the
+    ///     line of what the agent thought keep their ratio to it, as the web's
+    ///     text keeps its ratio to `--chat-size`. At `Theme.Chat.textSize`,
+    ///     every size is the theme's own.
     ///   - onAction: called for each click, with nothing else done.
-    public static func makeView(for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    public static func makeView(
+        for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, off: String? = nil, chatSize: CGFloat = Theme.Chat.textSize,
+        onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
+        let scale = chatSize / Theme.Chat.textSize
         switch row {
         case .tools(let tools):
-            return makeTools(tools, width: width, expanded: expanded, onAction: onAction)
+            return makeTools(tools, width: width, expanded: expanded, scale: scale, onAction: onAction)
         case .reasoning(let reasoning):
-            return makeReasoning(reasoning, width: width, expanded: expanded, onAction: onAction)
+            return makeReasoning(reasoning, width: width, expanded: expanded, scale: scale, onAction: onAction)
         case .approval(let approval):
-            return makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+            let card = makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+            if let off { turnOffButtons(in: card, reason: off) }
+            return card
         default:
             return BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: 0))
         }
@@ -283,12 +302,12 @@ public enum ChatBlockViews {
     /// set, exactly: the list caches it. Text is measured with the font,
     /// the width and the line height that the view uses. 0 for a row of
     /// another kind.
-    public static func height(for row: ChatRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
+    public static func height(for row: ChatRow, width: CGFloat, expanded: Set<String>, chatSize: CGFloat = Theme.Chat.textSize) -> CGFloat {
         switch row {
         case .tools(let tools):
             return toolsHeight(tools, expanded: expanded)
         case .reasoning(let reasoning):
-            return reasoningHeight(reasoning, width: width, expanded: expanded)
+            return reasoningHeight(reasoning, width: width, expanded: expanded, scale: chatSize / Theme.Chat.textSize)
         case .approval(let approval):
             return approvalHeight(approval, width: width, expanded: expanded)
         default:
@@ -300,43 +319,52 @@ public enum ChatBlockViews {
 
     private static func toolsHeight(_ tools: ToolsRow, expanded: Set<String>) -> CGFloat {
         guard expanded.contains(tools.id) else { return Theme.Chat.toolHeadHeight }
-        var height = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop + CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight
+        var height = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop + 2 * Theme.Chat.toolBoxPaddingY + CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight
         for line in tools.lines where isLineOpen(line, expanded) {
             height += detailHeight(line, expanded)
         }
         return height
     }
 
-    private static func makeTools(_ tools: ToolsRow, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    private static func makeTools(
+        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
         let open = expanded.contains(tools.id)
 
         let head = HeadControl(id: ChatBlockID.toolsToggle(tools.id))
         head.onClick = { onAction(.toggle(tools.id)) }
-        head.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Chat.toolHeadHeight)
+        // Card A912. In the web's look the head reaches out of the column at
+        // its left, and its chevron stands in line with the text (456).
+        let inset = Theme.Chat.toolHeadInset
+        head.frame = NSRect(x: -inset, y: 0, width: width + inset, height: Theme.Chat.toolHeadHeight)
         head.wantsLayer = true
         head.layer?.cornerRadius = Theme.Chat.toolHeadRadius
-        layoutHead(head, tools: tools, open: open)
+        layoutHead(head, tools: tools, open: open, scale: scale)
         view.addSubview(head)
 
         guard open else { return view }
 
-        let lineX = Theme.Chat.toolRuleLeft + Theme.Chat.toolRuleIndent
-        let linesTop = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop
-        let rule = BlockFlipView(frame: NSRect(x: Theme.Chat.toolRuleLeft, y: linesTop, width: 1, height: CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight))
-        rule.wantsLayer = true
-        rule.layer?.backgroundColor = Theme.Color.line.cgColor
-        view.addSubview(rule)
+        // The web's open group: its lines in a soft box (470).
+        var linesTop = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop
+        let box = BlockFlipView(frame: NSRect(x: 0, y: linesTop, width: width, height: view.frame.height - linesTop))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = Theme.Chat.toolBox.cgColor
+        box.layer?.cornerRadius = Theme.Chat.toolBoxRadius
+        view.addSubview(box)
+        let lineX = Theme.Chat.toolBoxPaddingX
+        linesTop += Theme.Chat.toolBoxPaddingY
+        let lineWidth = width - 2 * lineX
 
         let column = verbColumn(tools.lines)
         var y = linesTop
         for line in tools.lines {
-            let row = makeToolLine(line, column: column, width: width - lineX, onAction: onAction)
+            let row = makeToolLine(line, column: column, width: lineWidth, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
             y += Theme.Chat.toolLineHeight
             if isLineOpen(line, expanded) {
-                let detail = makeToolDetail(line, width: width - lineX, expanded: expanded, onAction: onAction)
+                let detail = makeToolDetail(line, width: lineWidth, expanded: expanded, onAction: onAction)
                 detail.frame.origin = NSPoint(x: lineX, y: y)
                 view.addSubview(detail)
                 y += detail.frame.height
@@ -345,25 +373,44 @@ public enum ChatBlockViews {
         return view
     }
 
-    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool) {
+    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool, scale: CGFloat) {
         let height = Theme.Chat.toolHeadHeight
+        let inset = Theme.Chat.toolHeadInset
         let chevron = symbol(open ? "chevron.down" : "chevron.right", size: Theme.Chat.toolChevron, color: Theme.Color.mute)
-        chevron.frame.origin = NSPoint(x: 0, y: (height - chevron.frame.height) / 2)
+        chevron.frame.origin = NSPoint(x: inset, y: (height - chevron.frame.height) / 2)
         head.addSubview(chevron)
 
-        let title = oneLineLabel(tools.title, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute)
-        let titleWidth = title.fittingSize.width
-        title.frame = NSRect(x: Theme.Chat.toolChevron + Theme.Chat.toolGap, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        // The web's title is `soft` (456), `text` under the pointer. Card
+        // A951: its size follows the chat text size.
+        let rest = Theme.Color.soft
+        let font = Theme.Font.ui(Theme.Chat.toolSize * scale)
+        let title = oneLineLabel(tools.title, font: font, color: rest, truncating: true)
+        let titleX = inset + Theme.Chat.toolChevron + Theme.Chat.toolGap
+        let status = headStatus(tools, room: head.frame.width - titleX, scale: scale)
+        // Card A925. The state keeps its room at the right end, `toolGap`
+        // after the title; the title takes what is left, cut with "…" at
+        // its end (the web's `truncate`), and shows only from a "…" up.
+        let end = status.map { head.frame.width - $0.frame.width - Theme.Chat.toolGap } ?? head.frame.width
+        let titleWidth = max(0, min(title.fittingSize.width, end - titleX))
+        if titleWidth < title.fittingSize.width { title.toolTip = tools.title }
+        title.isHidden = titleWidth < oneLineLabel("…", font: font, color: rest).fittingSize.width
+        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         head.addSubview(title)
         head.hoverTitle = title
+        head.restColor = rest
 
-        if let status = headStatus(tools) {
+        if let status {
             status.frame.origin = NSPoint(x: head.frame.width - status.frame.width, y: (height - status.frame.height) / 2)
             head.addSubview(status)
         }
     }
 
-    private static func headStatus(_ tools: ToolsRow) -> NSView? {
+    /// The state at the right end of a head, at most `room` wide (card
+    /// A925: in a pane at its narrowest, "done" leaves its check alone and
+    /// a word is cut with "…", so the state never reaches the chevron).
+    /// Card A951: its words keep their ratio to the title, at the chat text size.
+    private static func headStatus(_ tools: ToolsRow, room: CGFloat, scale: CGFloat) -> NSView? {
+        let statusFont = Theme.Font.ui(Theme.Chat.toolStatusSize * scale)
         let headHeight = Theme.Chat.toolHeadHeight
         let container = BlockFlipView(frame: NSRect(x: 0, y: 0, width: 0, height: headHeight))
         var x: CGFloat = 0
@@ -372,23 +419,35 @@ public enum ChatBlockViews {
             container.addSubview(sub)
             x += sub.frame.width
         }
+        func word(_ text: String, _ color: NSColor) -> NSTextField {
+            let label = oneLineLabel(text, font: statusFont, color: color, truncating: true)
+            if label.frame.width > room - x {
+                label.frame.size.width = max(0, room - x)
+                label.toolTip = text
+            }
+            return label
+        }
         if tools.lines.count == 1 {
             switch tools.lines[0].status {
             case .running:
                 add(spinner(Theme.Chat.toolSpinner))
             case .done:
                 add(symbol("checkmark", size: Theme.Chat.toolCheck, color: Theme.Color.add))
-                x += Theme.Chat.toolCheckGap
-                add(oneLineLabel("done", font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.add))
+                // The web's check is green and its word quiet (461).
+                let done = oneLineLabel("done", font: statusFont, color: Theme.Color.mute)
+                if x + Theme.Chat.toolCheckGap + done.frame.width <= room {
+                    x += Theme.Chat.toolCheckGap
+                    add(done)
+                }
             case .failed, .declined:
-                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.del))
+                add(word(tools.lines[0].status.label, Theme.Color.del))
             case .cancelled:
-                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute))
+                add(word(tools.lines[0].status.label, Theme.Color.mute))
             case .waiting:
-                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.orange))
+                add(word(tools.lines[0].status.label, Theme.Color.orange))
             }
         } else if tools.failed > 0 {
-            add(oneLineLabel("\(tools.failed) failed", font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.del))
+            add(word("\(tools.failed) failed", Theme.Color.del))
         } else if tools.running {
             add(spinner(Theme.Chat.toolSpinner))
         }
@@ -419,9 +478,16 @@ public enum ChatBlockViews {
 
         let status = lineStatus(line)
         let statusWidth = status?.frame.width ?? 0
-        let name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.body, truncating: true)
-        let nameX = column + Theme.Chat.toolGap
-        let nameWidth = max(0, width - nameX - statusWidth - Theme.Chat.toolGap)
+        let name: NSTextField
+        if line.isPath {
+            // The web names a file by its name, in the interface font (418).
+            let file = (line.name as NSString).lastPathComponent
+            name = oneLineLabel(file.isEmpty ? line.name : file, font: Theme.Font.ui(Theme.Chat.toolPathSize), color: Theme.Color.text, truncating: true, tooltip: line.name)
+        } else {
+            name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.text, truncating: true)
+        }
+        let nameX = column + Theme.Chat.toolLineGap
+        let nameWidth = max(0, width - nameX - statusWidth - Theme.Chat.toolLineGap)
         name.frame = NSRect(x: nameX, y: (height - name.fittingSize.height) / 2, width: nameWidth, height: name.fittingSize.height)
         control.addSubview(name)
 
@@ -434,8 +500,10 @@ public enum ChatBlockViews {
 
     private static func lineStatus(_ line: ToolLine) -> NSView? {
         if line.status == .running { return spinner(Theme.Chat.toolSpinner) }
-        let label = oneLineLabel(line.status.label, font: Theme.Font.mono(Theme.Chat.toolMetaSize), color: lineColor(line.status))
-        return label
+        // The web's line ends with its result in `mute` (427). A call that
+        // went well says nothing more: only the other states speak.
+        guard line.status != .done else { return nil }
+        return oneLineLabel(line.status.label, font: Theme.Font.ui(Theme.Chat.toolMetaSize), color: lineColor(line.status))
     }
 
     private static func lineColor(_ status: ToolLineStatus) -> NSColor {
@@ -555,14 +623,21 @@ public enum ChatBlockViews {
 
     // MARK: - Reasoning
 
-    private static func reasoningHeight(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
-        guard expanded.contains(reasoning.id), !reasoning.redacted, !reasoning.text.isEmpty else { return Theme.Chat.reasoningLineHeight }
-        return Theme.Chat.reasoningLineHeight + wrappedHeight(reasoningAttributed(reasoning.text), width: width)
+    // Card A951: the line of what the agent thought follows the chat text
+    // size (the web's `calc(var(--chat-size) - 0.5px)`, here its ratio).
+    private static func reasoningHeight(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat) -> CGFloat {
+        let line = Theme.Chat.reasoningLineHeight * scale
+        guard expanded.contains(reasoning.id), !reasoning.redacted, !reasoning.text.isEmpty else { return line }
+        return line + wrappedHeight(reasoningAttributed(reasoning.text, scale: scale), width: width)
     }
 
-    private static func makeReasoning(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
-        let height = Theme.Chat.reasoningLineHeight
-        let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: reasoningHeight(reasoning, width: width, expanded: expanded)))
+    private static func makeReasoning(
+        _ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
+        let height = Theme.Chat.reasoningLineHeight * scale
+        let font = Theme.Font.ui(Theme.Chat.reasoningSize * scale)
+        let view = BlockFlipView(
+            frame: NSRect(x: 0, y: 0, width: width, height: reasoningHeight(reasoning, width: width, expanded: expanded, scale: scale)))
         let open = expanded.contains(reasoning.id) && !reasoning.redacted && !reasoning.text.isEmpty
 
         let toggle = BlockControl(id: ChatBlockID.reasoningToggle(reasoning.id))
@@ -570,26 +645,24 @@ public enum ChatBlockViews {
         toggle.onClick = { onAction(.toggle(reasoning.id)) }
         toggle.frame = NSRect(x: 0, y: 0, width: width, height: height)
 
-        let icon = symbol("circle.dashed", size: Theme.Chat.reasoningIcon, color: Theme.Color.mute)
-        icon.frame.origin = NSPoint(x: 0, y: (height - icon.frame.height) / 2)
-        toggle.addSubview(icon)
-
-        let title = oneLineLabel(reasoning.title, font: Theme.Font.ui(Theme.Chat.reasoningSize), color: Theme.Color.mute)
-        let titleX = Theme.Chat.reasoningIcon + Theme.Chat.reasoningGap
+        // Card A912. The web's thought is a sentence with no icon (555):
+        // "Thought." in `soft`, then the text in `mute`.
+        let titleText = reasoning.title.hasSuffix(".") ? reasoning.title : reasoning.title + "."
+        let title = oneLineLabel(titleText, font: font, color: Theme.Color.soft)
         let titleWidth = title.fittingSize.width
-        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        title.frame = NSRect(x: 0, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         toggle.addSubview(title)
 
         if !open {
-            let preview = oneLineLabel(reasoning.preview, font: Theme.Font.ui(Theme.Chat.reasoningSize), color: Theme.Color.faint, truncating: true)
-            let previewX = titleX + titleWidth + Theme.Chat.reasoningGap
+            let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.mute, truncating: true)
+            let previewX = titleWidth + Theme.Chat.reasoningGap
             preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)
             toggle.addSubview(preview)
         }
         view.addSubview(toggle)
 
         if open {
-            let attr = reasoningAttributed(reasoning.text)
+            let attr = reasoningAttributed(reasoning.text, scale: scale)
             let textHeight = wrappedHeight(attr, width: width)
             let text = NSTextView(frame: NSRect(x: 0, y: height, width: width, height: textHeight))
             text.isEditable = false
@@ -606,20 +679,35 @@ public enum ChatBlockViews {
         return view
     }
 
-    private static func reasoningAttributed(_ text: String) -> NSAttributedString {
+    private static func reasoningAttributed(_ text: String, scale: CGFloat) -> NSAttributedString {
         NSAttributedString(string: text, attributes: [
-            .font: Theme.Font.ui(Theme.Chat.reasoningSize),
+            .font: Theme.Font.ui(Theme.Chat.reasoningSize * scale),
             .foregroundColor: Theme.Color.mute,
-            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.reasoningTextLineHeight),
+            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.reasoningTextLineHeight * scale),
         ])
     }
 
     // MARK: - Approval
 
+    /// Card A945b. Every button of an approval card (Allow, Deny, a choice
+    /// of part 5, an option of an engine question) off, with the reason.
+    /// Its labels are text fields, not buttons: they stay as they are.
+    private static func turnOffButtons(in view: NSView, reason: String) {
+        for child in view.subviews {
+            if let button = child as? NSButton {
+                button.isEnabled = false
+                button.alphaValue = Theme.Chat.approvalOffOpacity
+                button.toolTip = reason
+            } else {
+                turnOffButtons(in: child, reason: reason)
+            }
+        }
+    }
+
     private static func approvalHeight(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
         _ = expanded
-        let summary = approval.summary
-        let inner = width - 2 * (1 + Theme.Chat.approvalPadding)
+        let summary = shownSummary(approval.summary)
+        let inner = min(width, Theme.Chat.approvalMaxWidth) - 2 * (1 + Theme.Chat.approvalPadding)
         let boxTextWidth = inner - 2 * Theme.Chat.approvalBoxPaddingX
         var height = 2 * (1 + Theme.Chat.approvalPadding) + Theme.Chat.approvalTitleHeight
         if summary.detail != nil { height += Theme.Chat.approvalDetailTop + Theme.Chat.approvalDetailHeight }
@@ -631,48 +719,79 @@ public enum ChatBlockViews {
         }
         height += Theme.Chat.approvalButtonsTop
         if let question = approval.engineQuestion {
-            height += ceil(EngineQuestionButtons(request: question).fittingSize.height)
+            height += ceil(engineButtons(question, width: inner).fittingSize.height)
         } else {
             height += Theme.Chat.approvalButtonHeight
         }
         return height
     }
 
+    /// Card A912. The approval card in the web's look (503 to 531): at most
+    /// `approvalMaxWidth` wide, a warm wash from `orange` at 10.5 percent to
+    /// 6 percent, a ring of `orange` at 20 percent and a warm shadow; the
+    /// title in `text` after a warm dot, "on <machine>" in `soft`; the box on
+    /// `approvalBoxFill` with no line; "Allow" a light pill at the left and
+    /// "Deny" a plain word at the right end. No hint of the keys.
     private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
-        let summary = approval.summary
-        let card = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: approvalHeight(approval, width: width, expanded: expanded)))
+        let summary = shownSummary(approval.summary)
+        let height = approvalHeight(approval, width: width, expanded: expanded)
+        let cardWidth = min(width, Theme.Chat.approvalMaxWidth)
+        // The row is as wide as the column; the card sits at its left.
+        let row = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let card = BlockFlipView(frame: NSRect(x: 0, y: 0, width: cardWidth, height: height))
+        let warm = Theme.Chat.approvalWarm
+        let radius = Theme.Chat.approvalRadius
         card.wantsLayer = true
-        card.layer?.backgroundColor = Theme.Color.surface.cgColor
-        card.layer?.cornerRadius = Theme.Chat.approvalRadius
+        card.layer?.cornerRadius = radius
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = Theme.Chat.approvalWaitingBorder.cgColor
+        card.layer?.borderColor = warm.withAlphaComponent(0.2).cgColor
+        // The wash is laid on the chat's color, so the card is opaque. The
+        // web's warm shadow under the card (506) is not drawn: a row of the
+        // list draws nothing outside its bounds.
+        let wash = WashView(frame: card.bounds, top: Theme.mix(warm, Theme.Color.bg, 0.105), bottom: Theme.mix(warm, Theme.Color.bg, 0.06), radius: radius)
+        card.addSubview(wash)
+        row.addSubview(card)
 
         let inset = 1 + Theme.Chat.approvalPadding
-        let inner = width - 2 * inset
+        let inner = cardWidth - 2 * inset
         var y = inset
 
+        // The title line: a warm dot with a soft ring, the title, the machine.
         let titleHeight = Theme.Chat.approvalTitleHeight
-        let icon = symbol("apple.terminal", size: Theme.Chat.approvalIcon, color: Theme.Color.orange)
-        icon.frame.origin = NSPoint(x: inset, y: y + (titleHeight - icon.frame.height) / 2)
-        card.addSubview(icon)
+        let dotSize = Theme.Chat.approvalIcon
+        let ring = Theme.Chat.approvalDotRing
+        let halo = BlockFlipView(frame: NSRect(x: inset - ring, y: y + (titleHeight - dotSize) / 2 - ring, width: dotSize + 2 * ring, height: dotSize + 2 * ring))
+        halo.wantsLayer = true
+        halo.layer?.cornerRadius = halo.frame.width / 2
+        halo.layer?.backgroundColor = warm.withAlphaComponent(0.18).cgColor
+        let dot = BlockFlipView(frame: NSRect(x: ring, y: ring, width: dotSize, height: dotSize))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = dotSize / 2
+        dot.layer?.backgroundColor = warm.cgColor
+        halo.addSubview(dot)
+        card.addSubview(halo)
 
-        var x = inset + Theme.Chat.approvalIcon + Theme.Chat.approvalTitleGap
-        let title = oneLineLabel(summary.title + (host != nil ? " on" : ""), font: Theme.Font.ui(Theme.Chat.approvalTitleSize), color: Theme.Color.soft)
-        title.frame = NSRect(x: x, y: y + (titleHeight - title.fittingSize.height) / 2, width: title.fittingSize.width, height: title.fittingSize.height)
+        var x = inset + dotSize + Theme.Chat.approvalTitleGap
+        let title = oneLineLabel(summary.title, font: Theme.Font.ui(Theme.Chat.approvalTitleSize, .medium), color: Theme.Color.text, truncating: true, tooltip: summary.title)
+        let titleWidth = min(title.fittingSize.width, inset + inner - x)
+        title.frame = NSRect(x: x, y: y + (titleHeight - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         card.addSubview(title)
-        x += title.fittingSize.width
-
+        x += titleWidth + Theme.Chat.approvalTitleGap
         if let host {
-            x += Theme.Chat.approvalTitleGap
-            let dot = BlockFlipView(frame: NSRect(x: x, y: y + (titleHeight - Theme.Chat.approvalHostDot) / 2, width: Theme.Chat.approvalHostDot, height: Theme.Chat.approvalHostDot))
-            dot.wantsLayer = true
-            dot.layer?.cornerRadius = Theme.Chat.approvalHostDot / 2
-            dot.layer?.backgroundColor = (NSColor(hexString: host.colorHex) ?? Theme.Color.mute).cgColor
-            card.addSubview(dot)
-            x += Theme.Chat.approvalHostDot + Theme.Chat.approvalHostGap
-            let name = oneLineLabel(host.name, font: Theme.Font.ui(Theme.Chat.approvalTitleSize, .medium), color: Theme.Color.text)
-            name.frame = NSRect(x: x, y: y + (titleHeight - name.fittingSize.height) / 2, width: name.fittingSize.width, height: name.fittingSize.height)
-            card.addSubview(name)
+            // Card A925. The machine gives way first, cut with "…" at its
+            // end. With no room for "on" and a first letter of it, it is
+            // left out, never shown as "o…"; the title's tooltip names it.
+            let font = Theme.Font.ui(Theme.Chat.approvalTitleSize)
+            let room = inset + inner - x
+            let name = oneLineLabel("on \(host.name)", font: font, color: Theme.Chat.approvalWarmSoft, truncating: true)
+            let shortest = oneLineLabel("on \(host.name.prefix(1))…", font: font, color: Theme.Chat.approvalWarmSoft).fittingSize.width
+            if room >= min(name.fittingSize.width, shortest) {
+                if room < name.fittingSize.width { name.toolTip = name.stringValue }
+                name.frame = NSRect(x: x, y: y + (titleHeight - name.fittingSize.height) / 2, width: min(name.fittingSize.width, room), height: name.fittingSize.height)
+                card.addSubview(name)
+            } else {
+                title.toolTip = "\(summary.title) \(name.stringValue)"
+            }
         }
         y += titleHeight
 
@@ -690,39 +809,14 @@ public enum ChatBlockViews {
         let boxHeight = approvalBoxHeight(summary, boxTextWidth: boxTextWidth)
         let box = BlockFlipView(frame: NSRect(x: inset, y: y, width: inner, height: 2 * Theme.Chat.approvalBoxPaddingY + boxHeight))
         box.wantsLayer = true
-        box.layer?.backgroundColor = Theme.Color.bg.cgColor
+        box.layer?.backgroundColor = Theme.Chat.approvalBoxFill.cgColor
         box.layer?.cornerRadius = Theme.Chat.approvalBoxRadius
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = Theme.Color.line.cgColor
         card.addSubview(box)
-
         let laidOut = approvalLaidOutLines(summary, boxTextWidth: boxTextWidth)
-        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: boxTextWidth, height: CGFloat(max(laidOut, 1)) * Theme.Chat.approvalBoxLineHeight))
-        text.isEditable = false
-        text.isSelectable = true
-        text.drawsBackground = false
-        text.textContainerInset = .zero
-        text.textContainer?.lineFragmentPadding = 0
-        text.textContainer?.widthTracksTextView = true
-        text.isHorizontallyResizable = false
-        text.isVerticallyResizable = true
-        text.maxSize = NSSize(width: boxTextWidth, height: 1_000_000)
-        text.textStorage?.setAttributedString(approvalBoxAttributed(summary))
-        text.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.approvalBox(approval.requestID))
-        let scroll = NSScrollView(frame: NSRect(x: Theme.Chat.approvalBoxPaddingX, y: Theme.Chat.approvalBoxPaddingY, width: boxTextWidth, height: boxHeight))
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = false
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.contentView.drawsBackground = false
-        scroll.documentView = text
-        box.addSubview(scroll)
+        box.addSubview(approvalBoxScroll(summary, requestID: approval.requestID, laidOut: laidOut, boxTextWidth: boxTextWidth, boxHeight: boxHeight))
         y += 2 * Theme.Chat.approvalBoxPaddingY + boxHeight
 
-        let noteCount = approvalNoteCount(summary, boxTextWidth: boxTextWidth)
-        if noteCount > 0 {
+        if approvalNoteCount(summary, boxTextWidth: boxTextWidth) > 0 {
             y += Theme.Chat.approvalNoteTop
             if laidOut > Theme.Chat.approvalBoxMaxLines {
                 y = addNote(card, at: y, text: "\(laidOut) lines: scroll to read all", color: Theme.Color.mute, id: ChatBlockID.approvalLinesNote(approval.requestID))
@@ -737,13 +831,12 @@ public enum ChatBlockViews {
 
         if !approval.buttons.isEmpty {
             addPartFiveButtons(approval, to: card, at: y, inner: inner, onAction: onAction)
-            return card
+            return row
         }
-
         y += Theme.Chat.approvalButtonsTop
         if let question = approval.engineQuestion {
-            addEngineButtons(question, to: card, x: inset, y: y, width: inner, inputCut: summary.inputCut, isFirst: approval.isFirst, onAction: onAction)
-            return card
+            addEngineButtons(question, to: card, x: inset, y: y, width: inner, inputCut: summary.inputCut, onAction: onAction)
+            return row
         }
         let allow = approvalButton("Allow", id: ChatBlockID.allow(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), color: Theme.Color.bg, fill: Theme.Color.text, paddingX: Theme.Chat.approvalAllowPaddingX) { onAction(.answer(requestID: approval.requestID, allow: true)) }
         if summary.inputCut {
@@ -752,16 +845,37 @@ public enum ChatBlockViews {
         }
         allow.frame.origin = NSPoint(x: inset, y: y)
         card.addSubview(allow)
-
-        let deny = approvalButton("Deny", id: ChatBlockID.deny(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalDenyWeight), color: Theme.Color.soft, fill: nil, paddingX: Theme.Chat.approvalDenyPaddingX) { onAction(.answer(requestID: approval.requestID, allow: false)) }
-        deny.frame.origin = NSPoint(x: inset + allow.frame.width + Theme.Chat.approvalButtonGap, y: y)
+        let deny = approvalButton("Deny", id: ChatBlockID.deny(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalDenyWeight), color: Theme.Chat.approvalWarmSoft, fill: nil, paddingX: Theme.Chat.approvalDenyPaddingX) { onAction(.answer(requestID: approval.requestID, allow: false)) }
+        deny.frame.origin = NSPoint(x: max(allow.frame.maxX + Theme.Chat.approvalButtonGap, inset + inner - deny.frame.width), y: y)
         card.addSubview(deny)
+        return row
+    }
 
-        if approval.isFirst, let hint = makeHint(inputCut: summary.inputCut) {
-            hint.frame.origin = NSPoint(x: inset + inner - hint.frame.width, y: y + (Theme.Chat.approvalButtonHeight - hint.frame.height) / 2)
-            card.addSubview(hint)
-        }
-        return card
+    /// The text of the box of a card, in its scroll view: see step 3 of the
+    /// approval card in the doc comment of `ChatBlockViews`.
+    private static func approvalBoxScroll(_ summary: ApprovalSummary, requestID: String, laidOut: Int, boxTextWidth: CGFloat, boxHeight: CGFloat) -> NSScrollView {
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: boxTextWidth, height: CGFloat(max(laidOut, 1)) * Theme.Chat.approvalBoxLineHeight))
+        text.isEditable = false
+        text.isSelectable = true
+        text.drawsBackground = false
+        text.textContainerInset = .zero
+        text.textContainer?.lineFragmentPadding = 0
+        text.textContainer?.widthTracksTextView = true
+        text.isHorizontallyResizable = false
+        text.isVerticallyResizable = true
+        text.maxSize = NSSize(width: boxTextWidth, height: 1_000_000)
+        text.textStorage?.setAttributedString(approvalBoxAttributed(summary))
+        text.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.approvalBox(requestID))
+        let scroll = NSScrollView(frame: NSRect(x: Theme.Chat.approvalBoxPaddingX, y: Theme.Chat.approvalBoxPaddingY, width: boxTextWidth, height: boxHeight))
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.contentView.drawsBackground = false
+        scroll.documentView = text
+        return scroll
     }
 
     /// Card A38. The height of the buttons of a card of part 5, from the end
@@ -782,13 +896,11 @@ public enum ChatBlockViews {
         let top = y + Theme.Chat.approvalButtonsTop
         let places = partFiveButtonPlaces(approval.buttons, inner: inner)
         let requestID = approval.requestID
-        for (button, place) in zip(approval.buttons, places) {
+        let looks = partFiveLooks(approval.buttons)
+        for ((button, place), look) in zip(zip(approval.buttons, places), looks) {
             let isAllow = button.style == .allow
             let view = approvalButton(
-                button.title, id: ChatBlockID.choice(requestID, button.id),
-                font: Theme.Font.ui(Theme.Chat.approvalButtonSize, isAllow ? Theme.Chat.approvalAllowWeight : Theme.Chat.approvalDenyWeight),
-                color: isAllow ? Theme.Color.bg : Theme.Color.soft, fill: isAllow ? Theme.Color.text : nil,
-                paddingX: isAllow ? Theme.Chat.approvalAllowPaddingX : Theme.Chat.approvalDenyPaddingX
+                ChatRows.mark(button.title), id: ChatBlockID.choice(requestID, button.id), font: look.font, color: look.color, fill: look.fill, paddingX: look.paddingX
             ) { onAction(.choose(requestID: requestID, answer: button.answer)) }
             if isAllow, approval.summary.inputCut {
                 view.isEnabled = false
@@ -800,23 +912,38 @@ public enum ChatBlockViews {
         guard let text = approval.denyNote else { return }
         let firstDeny = zip(approval.buttons, places).first { $0.0.style == .deny }
         let rows = CGFloat((places.last?.row ?? 0) + 1)
-        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: Theme.Color.mute)
+        let noteX = firstDeny?.1.x ?? 0
+        let note = noteLabel(text, color: Theme.Color.mute, room: inner - noteX)
         let noteY = top + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap + Theme.Chat.approvalDenyNoteTop
-        note.frame = NSRect(x: inset + (firstDeny?.1.x ?? 0), y: noteY, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        note.frame.origin = NSPoint(x: inset + noteX, y: noteY)
         note.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.denyNote(requestID))
         card.addSubview(note)
     }
 
     /// The row and the left edge (from the inner left edge) of each button.
+    /// The look of each button of a card of part 5: "allow" is the light
+    /// pill, "deny" a plain word. Card A912: in the web's look a second
+    /// "allow" is the web's "Always allow", `hover` behind and `text`.
+    private static func partFiveLooks(_ buttons: [ApprovalButton]) -> [(font: NSFont, color: NSColor, fill: NSColor?, paddingX: CGFloat)] {
+        var allowSeen = false
+        return buttons.map { button in
+            guard button.style == .allow else {
+                return (Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalDenyWeight), Theme.Chat.approvalWarmSoft, nil, Theme.Chat.approvalDenyPaddingX)
+            }
+            defer { allowSeen = true }
+            if allowSeen {
+                return (Theme.Font.ui(Theme.Chat.approvalButtonSize), Theme.Color.text, Theme.Color.hover, Theme.Chat.approvalSecondaryPaddingX)
+            }
+            return (Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), Theme.Color.bg, Theme.Color.text, Theme.Chat.approvalAllowPaddingX)
+        }
+    }
+
     private static func partFiveButtonPlaces(_ buttons: [ApprovalButton], inner: CGFloat) -> [(row: Int, x: CGFloat)] {
         var places: [(row: Int, x: CGFloat)] = []
         var row = 0
         var x: CGFloat = 0
-        for button in buttons {
-            let isAllow = button.style == .allow
-            let font = Theme.Font.ui(Theme.Chat.approvalButtonSize, isAllow ? Theme.Chat.approvalAllowWeight : Theme.Chat.approvalDenyWeight)
-            let padding = isAllow ? Theme.Chat.approvalAllowPaddingX : Theme.Chat.approvalDenyPaddingX
-            let width = ceil((button.title as NSString).size(withAttributes: [.font: font]).width) + 2 * padding
+        for (button, look) in zip(buttons, partFiveLooks(buttons)) {
+            let width = ceil((ChatRows.mark(button.title) as NSString).size(withAttributes: [.font: look.font]).width) + 2 * look.paddingX
             if x > 0, x + width > inner {
                 row += 1
                 x = 0
@@ -832,10 +959,10 @@ public enum ChatBlockViews {
     /// "Deny". A button sends `.decide` with its option. With `inputCut`
     /// only "Deny" works, as on the card of the agent.
     private static func addEngineButtons(
-        _ question: PWApprovalRequested, to card: NSView, x: CGFloat, y: CGFloat, width: CGFloat, inputCut: Bool, isFirst: Bool,
+        _ question: PWApprovalRequested, to card: NSView, x: CGFloat, y: CGFloat, width: CGFloat, inputCut: Bool,
         onAction: @escaping @MainActor (ChatListAction) -> Void
     ) {
-        let buttons = EngineQuestionButtons(request: question)
+        let buttons = engineButtons(question, width: width)
         let requestID = question.requestID
         buttons.onAnswer = { option in onAction(.decide(requestID: requestID, option: option)) }
         let height = ceil(buttons.fittingSize.height)
@@ -849,11 +976,13 @@ public enum ChatBlockViews {
                 control.alphaValue = Theme.Chat.approvalOffOpacity
             }
         }
-        if isFirst, let hint = makeHint(inputCut: inputCut) {
-            let rowTop = y + height - Theme.Chat.approvalButtonHeight
-            hint.frame.origin = NSPoint(x: x + width - hint.frame.width, y: rowTop + (Theme.Chat.approvalButtonHeight - hint.frame.height) / 2)
-            card.addSubview(hint)
-        }
+    }
+
+    /// The buttons of an engine question in rows that fit `width` (card A925).
+    private static func engineButtons(_ question: PWApprovalRequested, width: CGFloat) -> EngineQuestionButtons {
+        let buttons = EngineQuestionButtons(request: question)
+        buttons.width = width
+        return buttons
     }
 
     private static func control(in root: NSView, id: String) -> NSControl? {
@@ -865,11 +994,23 @@ public enum ChatBlockViews {
     }
 
     private static func addNote(_ card: NSView, at y: CGFloat, text: String, color: NSColor, id: String) -> CGFloat {
-        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: color)
-        note.frame = NSRect(x: 1 + Theme.Chat.approvalPadding, y: y, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        let inset = 1 + Theme.Chat.approvalPadding
+        let note = noteLabel(text, color: color, room: card.frame.width - 2 * inset)
+        note.frame.origin = NSPoint(x: inset, y: y)
         note.identifier = NSUserInterfaceItemIdentifier(id)
         card.addSubview(note)
         return y + Theme.Chat.approvalNoteHeight
+    }
+
+    /// A note of a card, `approvalNoteHeight` high and at most `room` wide.
+    /// Card A925: a longer one is cut with "…" at its end, with its whole
+    /// text as its tooltip.
+    private static func noteLabel(_ text: String, color: NSColor, room: CGFloat) -> NSTextField {
+        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: color, truncating: true)
+        let width = note.fittingSize.width
+        if room < width { note.toolTip = text }
+        note.frame.size = NSSize(width: max(0, min(width, room)), height: Theme.Chat.approvalNoteHeight)
+        return note
     }
 
     private static func approvalButton(_ title: String, id: String, font: NSFont, color: NSColor, fill: NSColor?, paddingX: CGFloat, onClick: @escaping @MainActor () -> Void) -> BlockControl {
@@ -880,53 +1021,11 @@ public enum ChatBlockViews {
         if let fill {
             button.wantsLayer = true
             button.layer?.backgroundColor = fill.cgColor
-            button.layer?.cornerRadius = Theme.Chat.approvalButtonHeight / 2
+            button.layer?.cornerRadius = Theme.Chat.approvalButtonRadius
             button.layer?.masksToBounds = true
         }
         button.onClick = onClick
         return button
-    }
-
-    private static func makeHint(inputCut: Bool) -> NSView? {
-        let container = BlockFlipView(frame: .zero)
-        container.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.hint)
-        var x: CGFloat = 0
-        var top = CGFloat.greatestFiniteMagnitude
-        var bottom: CGFloat = 0
-        func add(_ sub: NSView) {
-            sub.frame.origin = NSPoint(x: x, y: 0)
-            container.addSubview(sub)
-            x += sub.frame.width
-            top = min(top, 0)
-            bottom = max(bottom, sub.frame.height)
-        }
-        let parts: [(String, Bool)] = inputCut ? [("esc", true), ("deny", false)] : [("↵", true), ("allow", false), ("esc", true), ("deny", false)]
-        var first = true
-        for (text, cap) in parts {
-            if !first { x += Theme.Chat.hintGap }
-            first = false
-            add(cap ? keyCap(text) : oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.hintSize), color: Theme.Color.mute))
-        }
-        guard x > 0 else { return nil }
-        let height = bottom
-        for sub in container.subviews {
-            sub.frame.origin.y = (height - sub.frame.height) / 2
-        }
-        container.frame = NSRect(x: 0, y: 0, width: x, height: height)
-        return container
-    }
-
-    private static func keyCap(_ text: String) -> NSView {
-        let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.keyCapSize, .medium), color: Theme.Color.soft)
-        let cap = BlockFlipView(frame: NSRect(x: 0, y: 0, width: label.fittingSize.width + 2 * Theme.Chat.keyCapPaddingX, height: label.fittingSize.height + 2 * Theme.Chat.keyCapPaddingY))
-        cap.wantsLayer = true
-        cap.layer?.backgroundColor = Theme.Chat.keyCapBackground.cgColor
-        cap.layer?.cornerRadius = Theme.Chat.keyCapRadius
-        cap.layer?.borderWidth = 1
-        cap.layer?.borderColor = Theme.Color.line.cgColor
-        label.frame.origin = NSPoint(x: Theme.Chat.keyCapPaddingX, y: Theme.Chat.keyCapPaddingY)
-        cap.addSubview(label)
-        return cap
     }
 
     private static func approvalLaidOutLines(_ summary: ApprovalSummary, boxTextWidth: CGFloat) -> Int {
@@ -947,6 +1046,92 @@ public enum ChatBlockViews {
         return count
     }
 
+    /// What the card shows for a command approval of Codex. The engine sends
+    /// its input as the JSON `{"command":…,"cwd":…}` and no other key
+    /// (CONTRACTS-5.md 9.2, `tool_name` `shell`); the card shows "$ <command>"
+    /// as the web does, with the script of `<shell> -lc <script>`, and the
+    /// folder on the detail line ("in <cwd>", in full: the card does not know
+    /// the workspace's folder). The row has no tool name, so the shape is the
+    /// test: exactly these two keys, both text, under a title of a tool
+    /// ("Use …"). Anything else, an extra key included, shows as it is, whole.
+    ///
+    /// Card A969. The parse gives back what the JSON escaped (ESC, a
+    /// carriage return, a tab): the command and the folder are marked as
+    /// `ChatRows` marks an input (`⟨U+001B⟩`), and the note of long runs of
+    /// white space is for the text shown, not for the JSON.
+    static func shownSummary(_ summary: ApprovalSummary) -> ApprovalSummary {
+        guard !summary.boxIsCommand, summary.title.hasPrefix("Use "), let data = summary.box.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            Set(object.keys) == ["command", "cwd"],
+            let command = object["command"] as? String, let cwd = object["cwd"] as? String
+        else { return summary }
+        var shown = summary
+        let script = shellScript(of: command) ?? command
+        shown.box = ChatRows.mark(script)
+        shown.boxIsCommand = true
+        shown.hasHiddenSpace = ChatRows.hiddenRuns(script) || ChatRows.hiddenRuns(cwd)
+        let folder = cwd.isEmpty ? nil : "in \(ChatRows.mark(cwd))"
+        shown.detail = [folder, summary.detail].compactMap { $0 }.joined(separator: " · ")
+        if shown.detail?.isEmpty == true { shown.detail = nil }
+        return shown
+    }
+
+    /// The script of `/bin/zsh`, `/bin/bash` or `/bin/sh` with `-lc` or `-c`
+    /// and one more word, when `command` splits into exactly these three
+    /// words with no doubt (quotes closed, nothing that a shell would expand
+    /// or run outside a quote). Otherwise nil: the card shows the command as
+    /// it came.
+    static func shellScript(of command: String) -> String? {
+        var words: [String] = []
+        var word = ""
+        var started = false
+        var quote: Character?
+        var escaped = false
+        let unsafe = Set("|&;<>()$`*?[]{}~#!\n\r")
+        for char in command {
+            if escaped {
+                // In double quotes only these four stay escaped; any other keeps its backslash.
+                if quote == "\"", !"\\\"$`".contains(char) { word.append("\\") }
+                word.append(char)
+                escaped = false
+            } else if quote == "'" {
+                if char == "'" { quote = nil } else { word.append(char) }
+            } else if quote == "\"" {
+                if char == "\"" {
+                    quote = nil
+                } else if char == "\\" {
+                    escaped = true
+                } else if char == "$" || char == "`" {
+                    return nil
+                } else {
+                    word.append(char)
+                }
+            } else if char == "'" || char == "\"" {
+                quote = char
+                started = true
+            } else if char == "\\" {
+                escaped = true
+                started = true
+            } else if char == " " {
+                if started {
+                    words.append(word)
+                    word = ""
+                    started = false
+                }
+            } else if unsafe.contains(char) || char == "\t" {
+                return nil
+            } else {
+                word.append(char)
+                started = true
+            }
+        }
+        if started { words.append(word) }
+        guard quote == nil, !escaped, words.count == 3, ["/bin/zsh", "/bin/bash", "/bin/sh"].contains(words[0]),
+            words[1] == "-lc" || words[1] == "-c"
+        else { return nil }
+        return words[2]
+    }
+
     private static func approvalBoxAttributed(_ summary: ApprovalSummary) -> NSAttributedString {
         let mono = Theme.Font.mono(Theme.Chat.approvalBoxSize)
         let style = paragraphStyle(lineHeight: Theme.Chat.approvalBoxLineHeight)
@@ -954,7 +1139,8 @@ public enum ChatBlockViews {
         func append(_ text: String, _ color: NSColor) {
             result.append(NSAttributedString(string: text, attributes: [.font: mono, .foregroundColor: color, .paragraphStyle: style]))
         }
-        if summary.boxIsCommand { append("$ ", Theme.Color.mute) }
+        // The web's prompt is the warm color of the card, softened (518).
+        if summary.boxIsCommand { append("$ ", Theme.Chat.approvalWarm.withAlphaComponent(0.75)) }
         append(summary.box, Theme.Color.text)
         if let body = summary.body { append("\n\n" + body, Theme.Color.soft) }
         return result
@@ -1092,6 +1278,8 @@ private class BlockControl: NSButton {
 @MainActor
 private final class HeadControl: BlockControl {
     var hoverTitle: NSTextField?
+    /// The title's color while the pointer is not over the head.
+    var restColor = Theme.Color.mute
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1104,8 +1292,35 @@ private final class HeadControl: BlockControl {
 
     private func setHover(_ on: Bool) {
         layer?.backgroundColor = on ? Theme.Chat.toolHeadHover.cgColor : NSColor.clear.cgColor
-        hoverTitle?.textColor = on ? Theme.Color.text : Theme.Color.mute
+        hoverTitle?.textColor = on ? Theme.Color.text : restColor
     }
+}
+
+/// Card A912. The warm wash of a waiting approval card: a gradient from
+/// `top` to `bottom`, in the card's corners.
+@MainActor
+private final class WashView: NSView {
+    private let gradient = CAGradientLayer()
+
+    init(frame: NSRect, top: NSColor, bottom: NSColor, radius: CGFloat) {
+        super.init(frame: frame)
+        gradient.colors = [top.cgColor, bottom.cgColor]
+        gradient.cornerRadius = radius
+        // The layer of a flipped view is flipped too: its first color is at its top.
+        gradient.startPoint = CGPoint(x: 0.5, y: 0)
+        gradient.endPoint = CGPoint(x: 0.5, y: 1)
+        wantsLayer = true
+    }
+
+    override func makeBackingLayer() -> CALayer { gradient }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("WashView is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// The wash takes no click: the parts of the card are over it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Draws the attributed title as it is, centered, in every state.

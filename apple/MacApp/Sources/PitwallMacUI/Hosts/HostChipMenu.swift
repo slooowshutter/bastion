@@ -16,6 +16,8 @@ public enum HostChipMenuID {
     public static let addPhone = "hostchip.addPhone"
     /// Part 8 (card A802): "Add a machine…".
     public static let addMachine = "hostchip.addMachine"
+    /// Card A977: "Connect again".
+    public static let connectAgain = "hostchip.connectAgain"
 }
 
 // Card A408. The items of the device tool in the menu of a host
@@ -99,6 +101,21 @@ extension HostChipMenu {
         menu.autoenablesItems = false
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(item("Add a machine…", id: HostChipMenuID.addMachine, on: false, enabled: true, action: MenuAction(open)))
+        return menu
+    }
+
+    /// Card A977. The item "Connect again" (`HostChipMenuID.connectAgain`),
+    /// first in `menu`, with a separator after it when `menu` has items. On
+    /// while the host is not connected and no connection to it runs
+    /// (`enabled`). It has a target and an action of its own, so
+    /// `performActionForItem(at:)` picks it as a click does. A pick calls
+    /// `connect` one time.
+    public static func addConnectAgainItem(to menu: NSMenu?, enabled: Bool, connect: @escaping @MainActor () -> Void) -> NSMenu {
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+        menu.insertItem(item("Connect again", id: HostChipMenuID.connectAgain, on: false, enabled: enabled, action: MenuAction(connect)), at: 0)
         return menu
     }
 

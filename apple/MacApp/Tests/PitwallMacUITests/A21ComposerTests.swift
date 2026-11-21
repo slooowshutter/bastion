@@ -110,7 +110,8 @@ private func pick(_ menu: NSMenu?, _ id: String) -> Bool {
 
     let view = try #require(bench.textView)
     #expect(view.string.isEmpty && view.isEditable && !view.isRichText)
-    #expect(text(composer, ComposerID.placeholder) == "Ask for a change, @ for files, / for skills" && isShown(composer, ComposerID.placeholder))
+    // Card A921: the web's placeholder (712) in place of the default one.
+    #expect(text(composer, ComposerID.placeholder) == "Ask for a change" && isShown(composer, ComposerID.placeholder))
     #expect(shownText(find(composer, ComposerID.model)).contains("Opus 5.5") && shownText(find(composer, ComposerID.effort)).contains("Extra high"))
     #expect(text(composer, ComposerID.host) == "Runs on Home Mac")
     #expect(isShown(composer, ComposerID.send) && !bench.enabled(ComposerID.send), "nothing to send yet")
@@ -119,10 +120,10 @@ private func pick(_ menu: NSMenu?, _ id: String) -> Bool {
     #expect(cutLabels(composer).isEmpty, "\(cutLabels(composer))")
     #expect(strays(composer).isEmpty, "\(strays(composer))")
 
-    // The box is in the middle, 712 wide, 24 above the bottom.
+    // The web's box is in the middle, 1024 wide, 16 above the bottom.
     let box = try #require(find(composer, ComposerID.box))
     let frame = topFrame(box, in: composer)
-    #expect(abs(frame.minX - 400) <= 0.5 && abs(frame.width - Look.composerMaxWidth) <= 0.5)
+    #expect(abs(frame.minX - (bench.width - Look.composerMaxWidth) / 2) <= 0.5 && abs(frame.width - Look.composerMaxWidth) <= 0.5)
     #expect(abs(frame.minY) <= 0.5 && abs(frame.height - boxHeight(lines: 2)) <= 0.5)
 
     // On the black of the window, for the picture that the lead puts beside the design.
@@ -134,8 +135,10 @@ private func pick(_ menu: NSMenu?, _ id: String) -> Bool {
     let png = try Snapshotter.png(of: page, size: size)
     try png.write(to: shotsDir.appendingPathComponent("a21-composer.png"))
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.005)
-    let ink = try #require(inkBounds(of: png))
-    #expect(abs(ink.minX - 400) <= 1.5 && abs(ink.maxX - 1112) <= 1.5 && abs(ink.minY) <= 1.5 && abs(ink.maxY - boxHeight(lines: 2)) <= 1.5, "\(ink)")
+    // Everything drawn is in the box (its ground and ring are the web's
+    // quiet `raised` and white at 5 percent: the ink from the theme's ground).
+    let ink = try #require(inkBounds(of: png, background: Theme.Color.bg))
+    #expect(ink.minX >= frame.minX - 0.5 && ink.maxX <= frame.maxX + 0.5 && ink.minY >= -0.5 && ink.maxY <= boxHeight(lines: 2) + 0.5, "\(ink)")
 
     // A narrow pane: 16 at each side.
     let narrow = Bench(reference, width: 500)

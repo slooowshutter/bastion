@@ -31,9 +31,9 @@ private let a713Start = TerminalSizeRule.Size(cols: 80, rows: 24)
     try await a35Until("the host has the size of the view of t-2") { await bench.host.size(of: "t-2") == shown }
     #expect(await bench.host.resizes(of: "t-2").last == shown)
     // The view of the other tab is not in the window: its frame never
-    // changes, and the host still gets its size.
+    // changes, and the host still gets its size. (Card A920: in the dock a
+    // tab behind has no frame of its own, so its grid may be the host's.)
     let hidden = try bench.grid("t-1")
-    #expect(hidden != a713Start)
     try await a35Until("the host has the size of the view of t-1") { await bench.host.size(of: "t-1") == hidden }
     #expect(bench.app.surface(of: "t-1")?.isYielded == false)
 
@@ -59,7 +59,7 @@ private let a713Start = TerminalSizeRule.Size(cols: 80, rows: 24)
     // host gets the size of the view at the reconnect.
     await bench.host.holdHello()
     await bench.host.cutNewest()
-    try await a35Until("the tab is not live") { bench.app.shell.model.tabs.first { $0.id == "t-2" }?.status != .live }
+    try await a35Until("the tab is not live") { bench.app.host.model.tabs.first { $0.id == "t-2" }?.status != .live }
     bench.resizeWindow(NSSize(width: 1100, height: 700))
     let resized = try bench.grid("t-2")
     #expect(resized != smaller)
@@ -80,13 +80,13 @@ private let a713Start = TerminalSizeRule.Size(cols: 80, rows: 24)
     // A tab switch: the other view takes the frame of the window, and the
     // host gets its size. Back again: nothing changes, nothing is sent.
     bench.app.select("t-1")
-    bench.app.shell.layoutSubtreeIfNeeded()
+    bench.dock.rootView.layoutSubtreeIfNeeded()
     let other = try bench.grid("t-1")
     try await a35Until("the host has the size of the view of t-1") { await bench.host.size(of: "t-1") == other }
     try await bench.settle()
     sent = await bench.host.resizes(of: "t-1").count + bench.host.resizes(of: "t-2").count
     bench.app.select("t-2")
-    bench.app.shell.layoutSubtreeIfNeeded()
+    bench.dock.rootView.layoutSubtreeIfNeeded()
     try await bench.settle()
     #expect(await bench.host.size(of: "t-2") == (try bench.grid("t-2")))
     #expect(await bench.host.size(of: "t-1") == other)

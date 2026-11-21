@@ -2,387 +2,49 @@ import AppKit
 import PitwallKit
 
 // Card A40. The agents sheet: the registry of a host with the status of
-// each entry, and the form that adds or edits one. The rows and the checks
+// each entry, and the form that adds or edits one. Card A948: the list is
+// the Settings window's Agents page (`Settings/Pages/Agents*.swift`), which
+// keeps the model and the actions below; the form stays here for the tests
+// of its typing (A40TypingTests). The rows and the checks
 // are `AgentRegistry` and `AgentDraft` (PitwallKit). Every size, font and
 // color is in `Theme.Sheet` and `Theme.Color`; the sheets follow the sheets
 // of part 6 (`ArchiveSheet`). CONTRACTS-5.md 18.4.
 
-// MARK: - The list
+// MARK: - The rows (card A948: the Settings window's Agents page)
 
-/// What the agents sheet shows. Its owner (card A42) makes it from the
-/// registry, the answers of `check_agent` and the chats of the host.
+/// What "Installed" of the Agents page shows for a host. Its owner (card A42,
+/// then A948) makes it from the registry, the answers of `check_agent` and
+/// the chats of the host. The sheet that showed it is gone (card A948).
 public struct AgentsSheetModel: Equatable, Sendable {
     public var hostName = ""
     /// `AgentRegistry.rows`.
     public var rows: [AgentRow] = []
-    /// Why the host refused the last command of the sheet. Empty: it did not.
-    public var error = ""
+    /// The version that `check_agent` found, by `agent_id`; none for an agent
+    /// that was not checked or not found.
+    public var versions: [String: String] = [:]
+    /// Why the host refused the last command of a row, by `agent_id`.
+    public var rowErrors: [String: String] = [:]
+    /// The form of an entry, open on the page. `nil`: none.
+    public var form: AgentEditModel?
 
     public init() {}
 }
 
-/// What the owner did in the agents sheet.
+/// What the owner did on the rows of "Installed".
 public enum AgentsSheetAction: Equatable, Sendable {
-    /// "Add an agent": the owner of the view shows `AgentEditSheet` with
-    /// an empty `AgentDraft`.
+    /// "Add an agent": the form of a new entry, an empty `AgentDraft`.
     case add
-    /// "Edit" of a row: `AgentEditSheet` with `AgentDraft(agent:)`.
+    /// "Edit" of a row: its form, `AgentDraft(agent:)`.
     case edit(agentID: String)
     /// "Remove" of a row: `remove_agent`.
     case remove(agentID: String)
+    /// The command of a row that is not built in, typed in its field: the
+    /// same `upsert_agent` as "Save" of its form, with only the command
+    /// changed, when the draft has no problem. `hostID` is the host of the
+    /// row: when the page shows another host now, nothing is sent (card A948b).
+    case setCommand(hostID: String, agentID: String, command: String)
     /// A button of 18.1 under a blocked status.
     case line(agentID: String, AgentLineAction)
-    case done
-}
-
-public enum AgentsSheetID {
-    public static let heading = "agents.heading"
-    public static let text = "agents.text"
-    /// The row of an entry and its parts, by the `agent_id`.
-    public static func row(_ id: String) -> String { "agents.row.\(id)" }
-    public static func name(_ id: String) -> String { "agents.name.\(id)" }
-    public static func kind(_ id: String) -> String { "agents.kind.\(id)" }
-    public static func command(_ id: String) -> String { "agents.command.\(id)" }
-    public static func status(_ id: String) -> String { "agents.status.\(id)" }
-    /// The label "Built in" of a built-in row.
-    public static func builtIn(_ id: String) -> String { "agents.builtIn.\(id)" }
-    public static func edit(_ id: String) -> String { "agents.edit.\(id)" }
-    public static func remove(_ id: String) -> String { "agents.remove.\(id)" }
-    /// The button at `index` of `AgentRow.buttons`.
-    public static func button(_ id: String, _ index: Int) -> String { "agents.button.\(id).\(index)" }
-    public static let problem = "agents.problem"
-    public static let add = "agents.add"
-    public static let done = "agents.done"
-}
-
-/// The agents sheet: a view of `AgentsSheet.size`, on `surface`, with
-/// `Theme.Sheet.padding` around.
-///
-/// The view is "dumb": a click sends an action through `onAction` and
-/// changes nothing. Every button is an `NSControl`. The view lays out with
-/// no window on the screen, in `layout()`, from `bounds`. A label of one
-/// line is as wide as its `fittingSize`, or it cuts its text with "…".
-/// A sheet button has the look of `Theme.Sheet` ("A button": `raised`,
-/// the main one `text` behind and its title in `bg`, one that destroys
-/// `del` behind and its title in `bg`).
-///
-/// **The layout**, from the top:
-/// 1. The heading (`AgentsSheetID.heading`): "Agents", as the title of a
-///    sheet (`titleSize`, semibold, `text`, a line of `titleHeight`). Then
-///    `titleBottom`.
-/// 2. The text (`AgentsSheetID.text`): "The agents that a chat on
-///    <hostName> can run. Three are built in." in `Theme.Font.ui(textSize)`,
-///    `body`, the line height `textLineHeight`, on as many lines as it needs.
-/// 3. `gap`, then the list, which takes the height that is left above the
-///    problem line and the buttons: a scroll view (a vertical scroller of
-///    the overlay style) on `raised` with corners of `fieldRadius`, one row
-///    for each entry of `rows`, in order, and a line of 1 in `line` between
-///    two rows. A row (`AgentsSheetID.row(id)`) has `fieldPaddingX` at
-///    each side and `agentRowPaddingY` above and under its lines; its
-///    lines are `agentLineHeight` high and `rowLineGap` apart:
-///    - The name (`AgentsSheetID.name(id)`) in `Theme.Font.ui(textSize,
-///      .semibold)`, `text`, and on the same line, `agentRowGap` after it,
-///      the kind (`AgentsSheetID.kind(id)`, `kindText`) in
-///      `Theme.Font.ui(metaSize)`, `mute`.
-///    - The command (`AgentsSheetID.command(id)`, `commandText`) in
-///      `Theme.Font.mono(agentCommandSize)`, `soft`, cut in its middle.
-///    - The status (`AgentsSheetID.status(id)`, `statusText`) in
-///      `Theme.Font.ui(metaSize)`, `amber` when `statusIsProblem`, else
-///      `mute`.
-///    - When `buttons` is not empty, one more line under them,
-///      `agentRowButtonHeight` high: one small button for each
-///      (`AgentsSheetID.button(id, index)`, its title, `buttonGap` apart,
-///      the look of a sheet button at that height, in
-///      `Theme.Font.ui(metaSize, .medium)`). A click sends `.line(agentID:
-///      id, button.action)`.
-///
-///    So a row is 2 times `agentRowPaddingY` + 3 times `agentLineHeight` +
-///    2 times `rowLineGap` high, + `rowLineGap` + `agentRowButtonHeight`
-///    with buttons. At its right, centered in the height of its first
-///    three lines: for a built-in entry the label "Built in"
-///    (`AgentsSheetID.builtIn(id)`, `Theme.Font.ui(metaSize)`, `mute`);
-///    else "Remove" (`AgentsSheetID.remove(id)`, a sheet button with the
-///    title `removeTitle`; it destroys, `del` behind, when `canRemove`; it
-///    is not enabled, in the look of a button that is off, when not) and,
-///    `buttonGap` to its left, "Edit" (`AgentsSheetID.edit(id)`). They send
-///    `.remove(agentID:)` and `.edit(agentID:)`. The lines of the row end
-///    `gap` before them. The list never has no row (three are built in).
-/// 4. When `error` is not empty, `gap` under the list, the problem
-///    (`AgentsSheetID.problem`) in `Theme.Font.ui(problemSize)`, `del`,
-///    cut with "…".
-/// 5. At the bottom: "Add an agent" (`AgentsSheetID.add`) at the left, a
-///    sheet button, which sends `.add`; "Done" (`AgentsSheetID.done`) at the
-///    right, the main button, which sends `.done`.
-@MainActor
-public final class AgentsSheet: NSView {
-    public static let size = NSSize(width: 640, height: 560)
-
-    private var storedModel: AgentsSheetModel
-
-    private let headingField = shellLabel("Agents", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
-    private let textField = wrappingLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.body)
-    private let listScroll = NSScrollView()
-    private let listDocument = FlippedView()
-    private let problemField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let addButton = AgentSheetButton(size: Theme.Sheet.buttonSize)
-    private let doneButton = AgentSheetButton(size: Theme.Sheet.buttonSize)
-
-    private var rowViews: [AgentRowView] = []
-    private var separators: [NSView] = []
-
-    /// What the view shows. A new value never sends an action.
-    public var model: AgentsSheetModel {
-        get { storedModel }
-        set {
-            storedModel = newValue
-            refresh()
-        }
-    }
-
-    public var onAction: (@MainActor (AgentsSheetAction) -> Void)?
-
-    public init(model: AgentsSheetModel) {
-        storedModel = model
-        super.init(frame: NSRect(origin: .zero, size: AgentsSheet.size))
-        build()
-        refresh()
-    }
-
-    @available(*, unavailable)
-    public required init?(coder: NSCoder) {
-        fatalError("AgentsSheet is made in code")
-    }
-
-    public override var isFlipped: Bool { true }
-
-    public override func draw(_ dirtyRect: NSRect) {
-        Theme.Color.surface.setFill()
-        dirtyRect.fill()
-    }
-
-    // MARK: Building
-
-    private func build() {
-        headingField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.heading)
-        headingField.lineBreakMode = .byTruncatingMiddle
-        textField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.text)
-        problemField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.problem)
-
-        listScroll.drawsBackground = true
-        listScroll.backgroundColor = Theme.Color.raised
-        listScroll.borderType = .noBorder
-        listScroll.hasVerticalScroller = true
-        listScroll.scrollerStyle = .overlay
-        listScroll.autohidesScrollers = true
-        listScroll.wantsLayer = true
-        listScroll.layer?.cornerRadius = Theme.Sheet.fieldRadius
-        listScroll.layer?.masksToBounds = true
-        listScroll.documentView = listDocument
-
-        addButton.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.add)
-        addButton.show(title: "Add an agent", style: .normal, enabled: true)
-        addButton.onPress = { [weak self] in self?.onAction?(.add) }
-        doneButton.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.done)
-        doneButton.show(title: "Done", style: .main, enabled: true)
-        doneButton.onPress = { [weak self] in self?.onAction?(.done) }
-
-        for view in [headingField, textField, listScroll, problemField, addButton, doneButton] { addSubview(view) }
-    }
-
-    private func refresh() {
-        textField.stringValue = "The agents that a chat on \(storedModel.hostName) can run. Three are built in."
-        problemField.stringValue = storedModel.error
-        problemField.isHidden = storedModel.error.isEmpty
-
-        for view in rowViews { view.removeFromSuperview() }
-        for view in separators { view.removeFromSuperview() }
-        rowViews = []
-        separators = []
-        for (index, row) in storedModel.rows.enumerated() {
-            let view = AgentRowView(row: row) { [weak self] action in self?.onAction?(action) }
-            listDocument.addSubview(view)
-            rowViews.append(view)
-            if index < storedModel.rows.count - 1 {
-                let line = shellLine()
-                listDocument.addSubview(line)
-                separators.append(line)
-            }
-        }
-        needsLayout = true
-    }
-
-    // MARK: Layout
-
-    public override func layout() {
-        super.layout()
-        let pad = Theme.Sheet.padding
-        let content = max(0, bounds.width - 2 * pad)
-
-        var y = pad
-        headingField.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.titleHeight)
-        y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
-
-        let textHeight = wrappedHeight(textField, width: content, minimum: Theme.Sheet.textLineHeight)
-        textField.preferredMaxLayoutWidth = content
-        textField.frame = NSRect(x: pad, y: y, width: content, height: textHeight)
-        y += textHeight + Theme.Sheet.gap
-
-        let buttonsY = bounds.height - pad - Theme.Sheet.buttonHeight
-        var listBottom = buttonsY - Theme.Sheet.gap
-        if !problemField.isHidden {
-            let problemY = listBottom - Theme.Sheet.textLineHeight
-            problemField.frame = NSRect(x: pad, y: problemY, width: content, height: Theme.Sheet.textLineHeight)
-            listBottom = problemY - Theme.Sheet.gap
-        } else {
-            problemField.frame = .zero
-        }
-        listScroll.frame = NSRect(x: pad, y: y, width: content, height: max(0, listBottom - y))
-
-        var rowY: CGFloat = 0
-        for (index, view) in rowViews.enumerated() {
-            let height = AgentRowView.height(of: view.row)
-            view.frame = NSRect(x: 0, y: rowY, width: content, height: height)
-            rowY += height
-            if index < separators.count {
-                separators[index].frame = NSRect(x: 0, y: rowY, width: content, height: 1)
-                rowY += 1
-            }
-        }
-        listDocument.frame = NSRect(x: 0, y: 0, width: content, height: rowY)
-
-        let doneWidth = AgentSheetButton.width(of: "Done", size: Theme.Sheet.buttonSize)
-        doneButton.frame = NSRect(x: bounds.width - pad - doneWidth, y: buttonsY, width: doneWidth, height: Theme.Sheet.buttonHeight)
-        let addWidth = AgentSheetButton.width(of: "Add an agent", size: Theme.Sheet.buttonSize)
-        addButton.frame = NSRect(x: pad, y: buttonsY, width: addWidth, height: Theme.Sheet.buttonHeight)
-    }
-}
-
-/// One row of the list: three lines at the left, "Edit" and "Remove" (or
-/// "Built in") at the right, and a line of small buttons under a blocked
-/// status.
-@MainActor
-private final class AgentRowView: FlippedView {
-    let row: AgentRow
-    private let nameField: NSTextField
-    private let kindField: NSTextField
-    private let commandField: NSTextField
-    private let statusField: NSTextField
-    private let builtInField: NSTextField?
-    private let editButton: AgentSheetButton?
-    private let removeButton: AgentSheetButton?
-    private let lineButtons: [AgentSheetButton]
-
-    /// 2 times the padding + 3 lines + 2 gaps, and the line of buttons.
-    static func height(of row: AgentRow) -> CGFloat {
-        let plain = 2 * Theme.Sheet.agentRowPaddingY + firstLinesHeight
-        return row.buttons.isEmpty ? plain : plain + Theme.Sheet.rowLineGap + Theme.Sheet.agentRowButtonHeight
-    }
-
-    private static var firstLinesHeight: CGFloat {
-        3 * Theme.Sheet.agentLineHeight + 2 * Theme.Sheet.rowLineGap
-    }
-
-    init(row: AgentRow, send: @escaping @MainActor (AgentsSheetAction) -> Void) {
-        self.row = row
-        let id = row.id
-        nameField = shellLabel(row.name, font: Theme.Font.ui(Theme.Sheet.textSize, .semibold), color: Theme.Color.text)
-        kindField = shellLabel(row.kindText, font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
-        commandField = shellLabel(row.commandText, font: Theme.Font.mono(Theme.Sheet.agentCommandSize), color: Theme.Color.soft)
-        statusField = shellLabel(
-            row.statusText, font: Theme.Font.ui(Theme.Sheet.metaSize), color: row.statusIsProblem ? Theme.Color.amber : Theme.Color.mute)
-        if row.isBuiltIn {
-            builtInField = shellLabel("Built in", font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
-            editButton = nil
-            removeButton = nil
-        } else {
-            builtInField = nil
-            let edit = AgentSheetButton(size: Theme.Sheet.buttonSize)
-            edit.show(title: "Edit", style: .inRow, enabled: true)
-            edit.onPress = { send(.edit(agentID: id)) }
-            let remove = AgentSheetButton(size: Theme.Sheet.buttonSize)
-            remove.show(title: row.removeTitle, style: row.canRemove ? .destructive : .normal, enabled: row.canRemove)
-            remove.onPress = { send(.remove(agentID: id)) }
-            editButton = edit
-            removeButton = remove
-        }
-        lineButtons = row.buttons.map { button in
-            let view = AgentSheetButton(size: Theme.Sheet.metaSize)
-            view.show(title: button.title, style: .inRow, enabled: true)
-            view.onPress = { send(.line(agentID: id, button.action)) }
-            return view
-        }
-        super.init(frame: .zero)
-
-        identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.row(id))
-        nameField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.name(id))
-        kindField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.kind(id))
-        commandField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.command(id))
-        commandField.lineBreakMode = .byTruncatingMiddle
-        statusField.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.status(id))
-        builtInField?.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.builtIn(id))
-        editButton?.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.edit(id))
-        removeButton?.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.remove(id))
-        for (index, button) in lineButtons.enumerated() {
-            button.identifier = NSUserInterfaceItemIdentifier(AgentsSheetID.button(id, index))
-        }
-        var views: [NSView] = [nameField, kindField, commandField, statusField]
-        views += [builtInField, editButton, removeButton].compactMap { $0 }
-        views += lineButtons
-        for view in views { addSubview(view) }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("AgentRowView is made in code")
-    }
-
-    override func layout() {
-        super.layout()
-        let padX = Theme.Sheet.fieldPaddingX
-        let padY = Theme.Sheet.agentRowPaddingY
-        let lineHeight = Theme.Sheet.agentLineHeight
-        let block = Self.firstLinesHeight
-        var textRight = bounds.width - padX
-
-        if let builtInField {
-            let size = fittedSize(builtInField)
-            let x = bounds.width - padX - size.width
-            builtInField.frame = NSRect(x: x, y: padY + (block - size.height) / 2, width: size.width, height: size.height)
-            textRight = x
-        } else if let editButton, let removeButton {
-            let buttonY = padY + (block - Theme.Sheet.buttonHeight) / 2
-            let removeWidth = AgentSheetButton.width(of: removeButton.title, size: Theme.Sheet.buttonSize)
-            let editWidth = AgentSheetButton.width(of: editButton.title, size: Theme.Sheet.buttonSize)
-            let removeX = bounds.width - padX - removeWidth
-            removeButton.frame = NSRect(x: removeX, y: buttonY, width: removeWidth, height: Theme.Sheet.buttonHeight)
-            let editX = removeX - Theme.Sheet.buttonGap - editWidth
-            editButton.frame = NSRect(x: editX, y: buttonY, width: editWidth, height: Theme.Sheet.buttonHeight)
-            textRight = editX
-        }
-        let available = max(0, textRight - Theme.Sheet.gap - padX)
-
-        func place(_ field: NSTextField, x: CGFloat, y: CGFloat, width: CGFloat) {
-            let height = fittedSize(field).height
-            field.frame = NSRect(x: x, y: y + (lineHeight - height) / 2, width: max(0, width), height: height)
-        }
-        let firstY = padY
-        let secondY = firstY + lineHeight + Theme.Sheet.rowLineGap
-        let thirdY = secondY + lineHeight + Theme.Sheet.rowLineGap
-        let nameWidth = min(fittedSize(nameField).width, available)
-        place(nameField, x: padX, y: firstY, width: nameWidth)
-        let kindX = padX + nameWidth + Theme.Sheet.agentRowGap
-        place(kindField, x: kindX, y: firstY, width: min(fittedSize(kindField).width, available - (kindX - padX)))
-        place(commandField, x: padX, y: secondY, width: available)
-        place(statusField, x: padX, y: thirdY, width: available)
-
-        var x = padX
-        let buttonsY = thirdY + lineHeight + Theme.Sheet.rowLineGap
-        for button in lineButtons {
-            let width = AgentSheetButton.width(of: button.title, size: Theme.Sheet.metaSize)
-            button.frame = NSRect(x: x, y: buttonsY, width: width, height: Theme.Sheet.agentRowButtonHeight)
-            x += width + Theme.Sheet.buttonGap
-        }
-    }
 }
 
 // MARK: - The form

@@ -17,6 +17,11 @@ public struct AppConfig: Sendable {
     /// The root of the Local engine. The path of its socket is at most 103
     /// bytes long, so this folder cannot be deep.
     public var localRoot: URL
+    /// Card A940. The first start with no workspace opens the tab "Get
+    /// started". On for the app (`standard`); a test that starts an app
+    /// turns it on when it looks at that tab, so the others see the dock
+    /// of their card.
+    public var opensGetStarted = false
 
     public init(enginePath: URL, toolPath: URL, hostsFile: URL, localRoot: URL) {
         self.enginePath = enginePath
@@ -30,11 +35,13 @@ public struct AppConfig: Sendable {
     public static func standard(bin: URL) -> AppConfig {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Pitwall")
-        return AppConfig(
+        var config = AppConfig(
             enginePath: bin.appendingPathComponent("pitwalld"),
             toolPath: bin.appendingPathComponent("pitwall"),
             hostsFile: support.appendingPathComponent("hosts.json"),
             localRoot: support.appendingPathComponent("local"))
+        config.opensGetStarted = true
+        return config
     }
 }
 
@@ -69,6 +76,9 @@ public enum PrivateFile {
 /// for a password at each new build.
 public struct FileTokenStore: TokenStore {
     private let url: URL
+    /// Card A976b. One queue for this store and its copies: two changes of
+    /// the file never cross.
+    public let tokenQueue = TokenQueue()
 
     public init(url: URL) {
         self.url = url
@@ -90,7 +100,7 @@ public struct FileTokenStore: TokenStore {
     }
 }
 
-/// The app behind the window. It owns the shell view and changes its model.
+/// The app behind the window. It owns its window (`host`) and changes its model.
 @MainActor
 public final class AppModel {
     /// What the app holds for one host.
@@ -125,9 +135,24 @@ public final class AppModel {
         /// `Welcome.host_id` of the last connection: the Local engine keeps
         /// none in the host file (`firstWelcome`).
         var welcomeHostID = ""
+        /// Card A947. `Welcome.build` and `Welcome.os` of the last
+        /// connection, for the Machines page: kept, never sent anywhere.
+        var welcomeBuild = ""
+        var welcomeOS = ""
+        /// Card A976. The token that `connect` read for this connection: a
+        /// forward to the host carries it (CONTRACTS-6.md 11.2), and the
+        /// Keychain is not asked again on the main thread.
+        var token: String
+        /// Card A977. The next try of a host that refused this app with
+        /// `UPDATE_REQUIRED`; `nil` for every other host.
+        var updateRetry: Task<Void, Never>? = nil
     }
 
-    public let shell: FocusShellView
+    /// The window of the app: the dock (cards A911 and A920).
+    public let host: any AppHost
+    /// The same dock, for what only the dock has: its tab Workspaces, its
+    /// "+" and the views of its terminals.
+    private let dock: DockAppHost
     /// The workspaces, the list, the sheets and their commands (card A16).
     public let work: WorkController
     /// The chat of the selected workspace (card A23).
@@ -144,10 +169,14 @@ public final class AppModel {
     /// time, CONTRACTS-8.md section 9), and the one move sheet.
     let moveRunner: MoveRunner
     let moves: MoveController
+    /// Card A940. The onboarding's tab "Get started".
+    public let getStarted: GetStartedController
     /// The notifications of the chats (card A31). A test gives its own.
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
     }
+    /// Card A924. The dot of each chat that the notifier got last.
+    private var notifiedDots: [String: AgentDot] = [:]
     /// True while the app is the active app of the Mac. A test sets its own.
     public var appIsActive: @MainActor () -> Bool = { NSApp?.isActive ?? false }
     /// Opens Screen Sharing for a host (card A34). A test sets its own.
@@ -173,26 +202,27 @@ public final class AppModel {
     public private(set) var lastNotice: String?
 
     /// `defaults`: where the chat screen keeps the selected chat, the seen
-    /// position and the draft of each chat.
-    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard) {
+    /// position and the draft of each chat. `dock`: the window of the app
+    /// (card A911; since card A920 the only one).
+    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard, dock: DockAppHost) {
         self.config = config
         self.tokens = tokens
         self.engine = LocalEngine(
             config: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot),
             tokens: tokens)
-        self.shell = FocusShellView(
-            model: ShellModel(
-                title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [],
-                selectedTabID: nil, drawer: nil))
-        self.work = WorkController(shell: shell)
-        self.chat = ChatController(shell: shell, defaults: defaults)
-        self.review = ReviewController(shell: shell)
-        self.usage = UsageController(shell: shell)
-        self.archive = ArchiveController(shell: shell)
+        let host: any AppHost = dock
+        self.host = host
+        self.dock = dock
+        self.work = WorkController(shell: host)
+        self.chat = ChatController(shell: host, defaults: defaults)
+        self.review = ReviewController(shell: host)
+        self.usage = UsageController(shell: host)
+        self.archive = ArchiveController(shell: host)
         // The log of a move names commands, files and sizes: never the bytes of a chunk, never a token.
         self.moveRunner = MoveRunner(log: { line in NSLog("Pitwall: move: %@", line) })
         self.moves = MoveController(runner: moveRunner)
-        shell.onAction = { [weak self] action in self?.handle(action) }
+        self.getStarted = GetStartedController(defaults: defaults)
+        host.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         work.changed = { [weak self] in self?.render() }
@@ -202,9 +232,11 @@ public final class AppModel {
             self?.render()
         }
         work.focusTerminal = { [weak self] in self?.focusContent() }
+        // Card A949: "New login" of the Account page opened its terminal in the window, which comes in front.
+        work.bringForward = { [weak self] in self?.bringAppForward(self?.host.window) }
         work.chatSheetIsOpen = { [weak self] in
             (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
-                || (self?.archive.hasSheet ?? false) || self?.serversSheet != nil || (self?.pairing.hasSheet ?? false)
+                || (self?.archive.hasSheet ?? false) || (self?.pairing.hasSheet ?? false)
                 || (self?.moveSheetIsOpen ?? false)
         }
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
@@ -220,7 +252,7 @@ public final class AppModel {
         }
         archive.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
-                || self?.serversSheet != nil || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
+                || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
@@ -233,10 +265,11 @@ public final class AppModel {
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         chat.changed = { [weak self] in self?.render() }
         chat.notice = { [weak self] text in self?.notice(text) }
-        // The peek takes Return and Escape too: no approval is answered under it.
+        // Card A948: the agents of a host are the Settings window's Agents page.
+        chat.part5.openAgentsPage = { [weak self] _ in self?.openSettings(.agents) }
         chat.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true || self?.usage.hasSheet == true
-                || self?.archive.hasSheet == true || self?.serversSheet != nil || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
+            self?.work.sheet != nil || self?.review.hasSheet == true || self?.usage.hasSheet == true
+                || self?.archive.hasSheet == true || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         // Card A42: the terminals, the editor and the Files drawer that the
@@ -278,20 +311,20 @@ public final class AppModel {
         }
         review.forwardProblem = { [weak self] hostID in self?.forwardProblem(hostID) }
         review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
+        // Card A949: the Settings window's Account page, with the organization of the workspace on the screen.
         review.openOrganizationSettings = { [weak self] organizationID in
-            self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
+            guard let self, let hostID = self.work.selected?.hostID ?? self.work.currentHostID else { return }
+            self.work.openOrganizationSettings(organizationID, onHost: hostID)
         }
-        review.showWorkspaces = { [weak self] in
-            guard let self, !self.work.isListOpen else { return }
-            self.work.toggleList()
-        }
+        // The dock's list is always open: its tab comes forward.
+        review.showWorkspaces = { [weak self] in self?.dock.showWorkspaces() }
         review.openDrawer = { [weak self] kind in
             self?.drawer = kind
             self?.render()
         }
         review.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true || self?.archive.hasSheet == true
-                || self?.serversSheet != nil || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
+                || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         review.tools = { [weak self] in self?.toolsDrawerModel() }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
@@ -322,9 +355,24 @@ public final class AppModel {
             let work = self?.hosts[hostID]?.work
             return (work?.chats ?? [], work?.agents ?? [])
         }
-        shell.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
+        host.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
+        dock.plusSource = DockPlusSource(
+            agents: { [weak self] in self?.plusAgents() },
+            newChat: { [weak self] agent in self?.plusNewChat(agent) },
+            machines: { [weak self] in self?.plusMachines() },
+            newTerminal: { [weak self] hostID in self?.plusNewTerminal(onHost: hostID) },
+            newTerminalSized: { [weak self] hostID, room in self?.plusNewTerminal(onHost: hostID, room: room) })
+        // Card A911: each terminal of the dock is a tab with its own view,
+        // and closing that tab closes the terminal.
+        dock.join(
+            work: work, chat: chat, review: review,
+            terminalView: { [weak self] terminalID in self?.terminalView(terminalID, self?.surface(of: terminalID)) },
+            closeTerminal: { [weak self] terminalID in
+                Task { await self?.closeTerminal(terminalID) }
+            })
         wireMoves()
+        wireGetStarted()
     }
 
     /// Where a forward to a port of a workspace goes (CONTRACTS-6.md
@@ -333,7 +381,7 @@ public final class AppModel {
     private func forwardTarget(_ hostID: String, _ workspaceID: String, _ port: UInt16) -> ForwardTarget? {
         guard let record = hosts[hostID]?.record, case .webSocket(let url) = record.endpoint else { return nil }
         // `forwardProblem` refused a host with no token before this is asked.
-        guard let token = (try? tokens.token(forHost: hostID)) ?? nil, !token.isEmpty else { return nil }
+        guard let token = hosts[hostID]?.token, !token.isEmpty else { return nil }
         return ForwardTarget(socketURL: url, deviceID: record.deviceID, token: token, workspaceID: workspaceID, port: port)
     }
 
@@ -341,19 +389,26 @@ public final class AppModel {
     /// token on this Mac (a forward with an empty token would open a dead
     /// page). `nil` for the Local engine and for a host with its token.
     func forwardProblem(_ hostID: String) -> String? {
-        guard let record = hosts[hostID]?.record, case .webSocket = record.endpoint else { return nil }
-        if let token = (try? tokens.token(forHost: hostID)) ?? nil, !token.isEmpty { return nil }
-        return "\(record.name) has no token on this Mac. Pair it again."
+        guard let host = hosts[hostID], case .webSocket = host.record.endpoint, host.token.isEmpty else { return nil }
+        return "\(host.record.name) has no token on this Mac. Pair it again."
     }
 
     // MARK: - Notifications, "Next Unread" and the host chip (cards A31 and A34)
 
     private func wireNotifier() {
         notifier.onOpen = { [weak self] chatID, workspaceID in
-            self?.showChat(chatID, inWorkspace: workspaceID)
-            NSApp?.activate(ignoringOtherApps: true)
-            self?.shell.window?.makeKeyAndOrderFront(nil)
+            guard let self else { return }
+            self.showChat(chatID, inWorkspace: workspaceID)
+            self.bringAppForward(self.host.window)
         }
+    }
+
+    /// Card A963. Brings the app in front with its window, after a click on
+    /// a notification: the app takes the focus and its window comes in
+    /// front. A test gives its own: it must never take the owner's focus.
+    public var bringAppForward: @MainActor (NSWindow?) -> Void = { window in
+        NSApp?.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 
     /// Shows a chat: its workspace is selected, and the chat in it.
@@ -362,6 +417,32 @@ public final class AppModel {
         chat.show(chatID, inWorkspace: workspaceID)
         work.show(workspaceID: workspaceID, onHost: hostID)
         chat.focusComposer()
+    }
+
+    /// Card A924. The notifications of the dots of now. Every chat with a
+    /// pane on the screen counts as looked at, not only the chat in front.
+    /// `NotifyRule` takes one chat on the screen, so the notifier first
+    /// gets the other chats on the screen with the dots it got last (no
+    /// change, no notification), then each of them with its new dot, as
+    /// the chat on the screen of its own pass.
+    private func notify(_ dots: [ChatDotInfo]) {
+        let active = appIsActive()
+        let now = Date()
+        let screen = chat.chatsOnScreen
+        let others = active ? Array(screen.dropFirst()) : []
+        var current = dots.map { info -> ChatDotInfo in
+            var info = info
+            if others.contains(info.id), let before = notifiedDots[info.id] { info.dot = before }
+            return info
+        }
+        notifier.update(current: current, onScreenChatID: screen.first, appActive: active, now: now)
+        for chatID in others {
+            guard let index = current.firstIndex(where: { $0.id == chatID }), let info = dots.first(where: { $0.id == chatID }), current[index].dot != info.dot
+            else { continue }
+            current[index].dot = info.dot
+            notifier.update(current: current, onScreenChatID: chatID, appActive: active, now: now)
+        }
+        notifiedDots = Dictionary(dots.map { ($0.id, $0.dot) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// True when "Next Unread" has a chat to show (the menu item is on).
@@ -384,7 +465,7 @@ public final class AppModel {
     /// host on the tailnet. `nil` for the Local engine: this Mac is the screen.
     /// `hostID` `nil`: the host of the chip.
     public func hostChipMenu(forHost hostID: String? = nil) -> NSMenu? {
-        guard let hostID = hostID ?? shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+        guard let hostID = hostID ?? host.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
         return HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
     }
 
@@ -403,22 +484,24 @@ public final class AppModel {
     /// is on the screen, else the composer of the chat.
     private func focusContent() {
         if let id = selectedTabID, let view = surface(of: id), view.window != nil {
-            shell.window?.makeFirstResponder(view)
+            host.window?.makeFirstResponder(view)
         } else {
             chat.focusComposer()
         }
     }
 
     /// The app as people run it: the tokens of its hosts are in the Keychain.
-    /// With `tokensFile`, for a try: the tokens are in that file.
-    public convenience init(config: AppConfig, tokensFile: URL? = nil) {
+    /// With `tokensFile`, for a try: the tokens are in that file. `dock`:
+    /// the window of the app (card A911).
+    public convenience init(config: AppConfig, tokensFile: URL? = nil, dock: DockAppHost) {
         if let tokensFile {
             // A try keeps what it remembers of its chats away from the
             // settings of the installed app.
             self.init(
-                config: config, tokens: FileTokenStore(url: tokensFile), defaults: UserDefaults(suiteName: "dev.pitwall.try") ?? .standard)
+                config: config, tokens: FileTokenStore(url: tokensFile), defaults: UserDefaults(suiteName: "dev.pitwall.try") ?? .standard,
+                dock: dock)
         } else {
-            self.init(config: config, tokens: KeychainTokenStore(service: AppModel.keychainService))
+            self.init(config: config, tokens: KeychainTokenStore(service: AppModel.keychainService), dock: dock)
         }
     }
 
@@ -430,13 +513,22 @@ public final class AppModel {
         var records = try file.load()
         startDeviceRequests()
         let local = try await startLocalEngine(records.first { $0.isLocal })
+        // Card A976c: that start may wait for a Keychain prompt while the app
+        // quits; `stop` may have looked at the engine before it ran (A976d).
+        guard !stopping else {
+            await engine.stop()
+            return
+        }
         if let index = records.firstIndex(where: { $0.id == local.id }) {
             records[index] = local
         } else {
             records.insert(local, at: 0)
             try file.save(records)
         }
-        order = records.map(\.id)
+        // Card A976b: the reads of the start may wait for a Keychain prompt; a
+        // host added in that time keeps its place, after those of the file.
+        let ids = records.map(\.id)
+        order = ids + order.filter { !ids.contains($0) }
         presence.start()
         for record in records {
             try await connect(record)
@@ -454,6 +546,7 @@ public final class AppModel {
         presence.stop()
         for id in order {
             guard let host = hosts[id] else { continue }
+            host.updateRetry?.cancel()
             await host.connection.stop()
             host.listener.cancel()
             host.chatListener.cancel()
@@ -479,6 +572,16 @@ public final class AppModel {
     /// Asks the owner about the files whose text is not saved, when the app
     /// quits: each with the name of its workspace. A test sets its own.
     public var confirmQuit: @MainActor (_ files: [(path: String, workspace: String)]) -> QuitChoice = { files in
+        switch AppModel.quitAlert(files).runModal() {
+        case .alertSecondButtonReturn: return .save
+        case .alertThirdButtonReturn: return .discard
+        default: return .keepEditing
+        }
+    }
+
+    /// The question of `confirmQuit`: "Keep editing", "Save and quit", and "Quit without saving", which loses the
+    /// text (card A963b: marked so).
+    static func quitAlert(_ files: [(path: String, workspace: String)]) -> NSAlert {
         let names = files.map { ($0.path as NSString).lastPathComponent }
         let alert = NSAlert()
         if files.count == 1 {
@@ -491,13 +594,50 @@ public final class AppModel {
         }
         alert.addButton(withTitle: "Keep editing")
         alert.addButton(withTitle: "Save and quit")
-        alert.addButton(withTitle: "Quit without saving")
-        switch alert.runModal() {
-        case .alertSecondButtonReturn: return .save
-        case .alertThirdButtonReturn: return .discard
-        default: return .keepEditing
-        }
+        alert.addButton(withTitle: "Quit without saving").hasDestructiveAction = true
+        return alert
     }
+
+    /// Card A963. Asks the owner about the editors whose text cannot be
+    /// saved here, when the app quits: their workspace moves or moved, so a
+    /// save is refused (card A945c). Two answers: "Keep editing" (that
+    /// editor shows, read-only, with its text to copy) or going on without
+    /// them (`.discard`). Card A963b: `more` is true when other editors are
+    /// asked about next, so this answer does not quit yet. A test sets its own.
+    public var confirmQuitMoved: @MainActor (_ files: [(path: String, workspace: String, reason: String)], _ more: Bool) -> QuitChoice = {
+        files, more in
+        AppModel.quitMovedAlert(files, more: more).runModal() == .alertSecondButtonReturn ? .discard : .keepEditing
+    }
+
+    /// The question of `confirmQuitMoved`: each file with its workspace and why it cannot be saved here; "Keep
+    /// editing", and "Quit without saving" (or "Go on without saving" when `more` questions follow), which loses
+    /// the text and is marked so.
+    static func quitMovedAlert(_ files: [(path: String, workspace: String, reason: String)], more: Bool) -> NSAlert {
+        let names = files.map { ($0.path as NSString).lastPathComponent }
+        let what = files.count == 1 ? names[0] : "\(files.count) files"
+        let alert = NSAlert()
+        alert.messageText = more ? "Go on without saving \(what)?" : "Quit without saving \(what)?"
+        let lines = files.map { AppModel.cannotBeSaved($0.path, workspace: $0.workspace, reason: $0.reason) }
+        alert.informativeText = (lines + (more ? ["The other files that are not saved are asked about next."] : [])).joined(separator: "\n")
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: more ? "Go on without saving" : "Quit without saving").hasDestructiveAction = true
+        return alert
+    }
+
+    /// Card A963. Why the text of an editor cannot be saved at a quit, in the
+    /// move's words, with its workspace (card A963b): "notes.txt in Standings
+    /// tie-break cannot be saved here: the workspace moved to Studio. Copy its
+    /// text first."
+    static func cannotBeSaved(_ path: String, workspace: String, reason: String) -> String {
+        let lower = reason.prefix(1).lowercased() + reason.dropFirst()
+        let move = reason.hasPrefix("Moving") ? "is \(lower)" : lower
+        return "\((path as NSString).lastPathComponent) in \(workspace) cannot be saved here: the workspace \(move). Copy its text first."
+    }
+
+    /// Card A963. The editors of a moving or moved workspace that the owner
+    /// chose to quit without, while the saves of the others run: the quit
+    /// that the saves ask for again does not ask about them a second time.
+    private var quitLeaves: Set<String> = []
 
     /// The saves of "Save and quit", until their answers came.
     private var quitSaves: Task<Void, Never>?
@@ -517,12 +657,32 @@ public final class AppModel {
         let unsaved = review.unsavedEditors
         guard !unsaved.isEmpty else { return true }
         let workspaces = work.hosts().flatMap { host in host.work.workspaces.map { (host.chip.id, $0) } }
-        let files = unsaved.map { item in
-            let workspace = workspaces.first { $0.0 == item.key.hostID && $0.1.workspaceID == item.key.workspaceID }?.1
-            return (path: item.path, workspace: workspace.map(WorkspaceHeader.title) ?? "another workspace")
+        func title(_ key: ReviewController.Key) -> String {
+            let workspace = workspaces.first { $0.0 == key.hostID && $0.1.workspaceID == key.workspaceID }?.1
+            return workspace.map(WorkspaceHeader.title) ?? "another workspace"
         }
-        switch confirmQuit(files) {
+        func identity(_ item: (key: ReviewController.Key, path: String)) -> String { "\(item.key.hostID)/\(item.key.workspaceID)/\(item.path)" }
+        // Card A963: the text of an editor of a workspace that moves or moved cannot be saved here (A945c). The
+        // owner keeps editing (that editor shows, read-only, to copy its text), or goes on without it. Card A963b:
+        // moved and not moved are told apart once, before any question: the app goes on while a question is up, and
+        // an editor whose workspace starts to move then is still asked about, never left out of both.
+        let reasons = unsaved.map { review.movedReason($0.key) }
+        let moved = zip(unsaved, reasons).compactMap { item, reason in reason.map { (item: item, reason: $0) } }
+        let rest = zip(unsaved, reasons).compactMap { item, reason in reason == nil ? item : nil }
+        let asked = moved.filter { !quitLeaves.contains(identity($0.item)) }
+        if !asked.isEmpty {
+            let files = asked.map { (path: $0.item.path, workspace: title($0.item.key), reason: $0.reason) }
+            guard confirmQuitMoved(files, !rest.isEmpty) == .discard else {
+                quitLeaves = []
+                work.show(workspaceID: asked[0].item.key.workspaceID, onHost: asked[0].item.key.hostID)
+                return false
+            }
+            quitLeaves.formUnion(asked.map { identity($0.item) })
+        }
+        guard !rest.isEmpty else { return true }
+        switch confirmQuit(rest.map { (path: $0.path, workspace: title($0.key)) }) {
         case .keepEditing:
+            quitLeaves = []
             return false
         case .discard:
             return true
@@ -532,12 +692,16 @@ public final class AppModel {
             quitSaves = Task {
                 let failed = await review.saveUnsavedEditors()
                 quitSaves = nil
-                guard let failed else {
+                // An editor of a workspace that moves or moved is no failure: the owner chose to quit without it.
+                let left = failed.flatMap { review.movedReason($0.key) == nil ? $0 : nil }
+                    ?? review.unsavedEditors.first { review.movedReason($0.key) == nil }
+                guard let left else {
                     quitAgain()
                     return
                 }
-                notice("Pitwall did not quit: \((failed.path as NSString).lastPathComponent) was not saved")
-                work.show(workspaceID: failed.key.workspaceID, onHost: failed.key.hostID)
+                quitLeaves = []
+                notice("Pitwall did not quit: \((left.path as NSString).lastPathComponent) was not saved")
+                work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
             }
             return false
         }
@@ -554,6 +718,13 @@ public final class AppModel {
     }
 
     private func startLocalEngine(_ record: HostRecord?) async throws -> HostRecord {
+        // Card A976: the token reads of the engine show as the app's own. The
+        // main queue keeps the order of their two calls.
+        await engine.onTokenRead { [weak self] record, waiting in
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.tokenRead(record, waiting) }
+            }
+        }
         var record = try await engine.start(record: record)
         // The socket is where this app starts the engine, whatever the file says.
         record.endpoint = .local(socketPath: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot).socketPath)
@@ -581,10 +752,33 @@ public final class AppModel {
     /// Connects to a host. A test calls it with `makeConnection` set: a host in memory, no engine.
     func connect(_ record: HostRecord) async throws {
         if !order.contains(record.id) { order.append(record.id) }
-        guard let token = try tokens.token(forHost: record.id) else {
-            notice("\(record.name) has no token on this Mac. Pair it again.")
-            return
+        guard let token = try await tokenToConnect(record) else { return }
+        await attach(record, token: token)
+    }
+
+    /// The token of `record` for a connection, or `nil` after the notice
+    /// "… Pair it again." The read may wait for a Keychain prompt: `nil`
+    /// too when the app quits in that time (card A976b).
+    private func tokenToConnect(_ record: HostRecord) async throws -> String? {
+        let read: String?
+        do {
+            read = try await readToken(of: record)
+        } catch let error where !record.isLocal {
+            // The owner denied the Keychain's prompt, or the Keychain failed:
+            // the host waits for a pairing, as with no token (card A976).
+            NSLog("Pitwall: the token of %@ was not read: %@", record.name, "\(error)")
+            read = nil
         }
+        guard let token = read else {
+            notice("\(record.name) has no token on this Mac. Pair it again.")
+            return nil
+        }
+        return stopping ? nil : token
+    }
+
+    /// The connection of `record` with `token`, its listeners, and its place
+    /// in `hosts`, in place of any host of that ID.
+    private func attach(_ record: HostRecord, token: String) async {
         let dialer = dialer(record)
         // A host takes only a client of its own build. The Local engine is
         // the one of this app. A remote host gets the same programs from the
@@ -612,7 +806,8 @@ public final class AppModel {
             }
         }
         var host = Host(
-            record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener, tools: ToolsStore())
+            record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener, tools: ToolsStore(),
+            token: token)
         // The device tool is for the hosts on the tailnet: the Local engine
         // refuses it on its local socket (CONTRACTS-4.md 14.2 rule 3).
         if !record.isLocal {
@@ -625,10 +820,155 @@ public final class AppModel {
                 }
             }
         }
+        // Card A976b: one live connection for an ID. A host of that ID (a
+        // second connect while the read waited, "Connect again", a machine
+        // added again) ends first; no wait between the last look and the insert.
+        while let old = hosts.removeValue(forKey: id) {
+            await end(old)
+        }
+        guard !stopping else {
+            await end(host)
+            return
+        }
         hosts[id] = host
         await connection.start()
+        // Card A976c: another connect of this ID came while this one started,
+        // or the app quits (A976d).
+        if hosts[id]?.connection !== connection || stopping {
+            await connection.stop()
+            return
+        }
         if !record.isLocal {
             warnWhenUnreachable(id)
+        }
+    }
+
+    /// Card A976b. A host that leaves the app: its timer and its listeners
+    /// first, so that the end of its connection reaches no other host of its
+    /// ID, then its connection.
+    private func end(_ host: Host) async {
+        host.updateRetry?.cancel()
+        host.listener.cancel()
+        host.chatListener.cancel()
+        host.gitListener.cancel()
+        host.deviceListener?.cancel()
+        await host.connection.stop()
+    }
+
+    // MARK: - The Keychain (card A976)
+
+    /// The hosts whose token the app reads now, in the order the reads
+    /// began. The Keychain holds a read until the owner answers its prompt,
+    /// and the status bar's machine item says so in that time.
+    private(set) var keychainWaits: [HostRecord] = []
+
+    /// The token of `record`, read off the main thread: the window draws and
+    /// its menus open while the Keychain waits.
+    private func readToken(of record: HostRecord) async throws -> String? {
+        tokenRead(record, true)
+        defer { tokenRead(record, false) }
+        return try await tokens.readToken(forHost: record.id)
+    }
+
+    /// A token read begins (`waiting`) or ends.
+    private func tokenRead(_ record: HostRecord, _ waiting: Bool) {
+        if waiting {
+            keychainWaits.append(record)
+        } else if let index = keychainWaits.firstIndex(where: { $0.id == record.id }) {
+            keychainWaits.remove(at: index)
+        }
+        render()
+    }
+
+    // MARK: - A refused host, tried again (card A977)
+
+    /// Tests only: how the update retry waits `Limits.updateRetry`. A test
+    /// gives a clock that it moves by hand. A cancelled wait throws.
+    var waitForUpdateRetry: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
+    /// One timer for a host that refused this app with `UPDATE_REQUIRED`:
+    /// after `Limits.updateRetry` its connection starts again, one
+    /// connection attempt, unless the host connected or left the app in
+    /// that time. A new refusal sets the next timer.
+    private func retryAfterUpdate(_ hostID: String) {
+        guard !stopping, var host = hosts[hostID] else { return }
+        host.updateRetry?.cancel()
+        let (connection, wait) = (host.connection, waitForUpdateRetry)
+        host.updateRetry = Task { [weak self] in
+            do {
+                try await wait(.seconds(Limits.updateRetry))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.stopping, let current = self.hosts[hostID], current.connection === connection,
+                current.connectionState == .rejected(.updateRequired)
+            else { return }
+            self.hosts[hostID]?.updateRetry = nil
+            await connection.start()
+        }
+        hosts[hostID] = host
+    }
+
+    /// "Connect again" is on for a host that is not connected and that no
+    /// connection reaches for now: refused, down, or between two tries.
+    static func canConnectAgain(_ state: ConnectionState?) -> Bool {
+        switch state {
+        case .disconnected?, .rejected?, .unverified?, .keyMissing?: true
+        case .connecting?, .handshaking?, .ready?, nil: false
+        }
+    }
+
+    /// "Connect again" of a host's menu, at once, in place of the next timer
+    /// or wait, and with no command lost:
+    /// - refused with `UPDATE_REQUIRED`, or its key missing: the run loop
+    ///   ended at the refusal, so a new one starts, as the timer does;
+    /// - refused otherwise (an unknown device, a revoked one): the owner may
+    ///   have paired it again, so its token is read again, as at launch. The
+    ///   same token starts the same connection again; a new one replaces it;
+    /// - down: a run loop that ended starts again, and one that waits tries now.
+    /// Nothing happens when the host was replaced or connected in the meantime.
+    func connectAgain(_ hostID: String) {
+        guard var host = hosts[hostID], Self.canConnectAgain(host.connectionState) else { return }
+        host.updateRetry?.cancel()
+        host.updateRetry = nil
+        hosts[hostID] = host
+        let (connection, state) = (host.connection, host.connectionState)
+        Task { [weak self] in
+            // Card A976c: the same host, on the same connection, still not connected. A976d: and not one
+            // that the app ended in place (`rejected` renews the Local engine's token so).
+            guard let self, !self.stopping, let current = self.hosts[hostID], current.connection === connection,
+                !current.listener.isCancelled, Self.canConnectAgain(current.connectionState)
+            else { return }
+            switch state {
+            case .rejected(.updateRequired), .keyMissing:
+                await connection.start()
+            case .rejected:
+                let token: String?
+                do {
+                    token = try await self.tokenToConnect(current.record)
+                } catch {
+                    self.notice("\(current.record.name): the app could not connect to it again: \(error)")
+                    return
+                }
+                // The read may have waited for a prompt: the host must still be the same.
+                guard let token, let now = self.hosts[hostID], now.connection === connection, !now.listener.isCancelled,
+                    Self.canConnectAgain(now.connectionState)
+                else { return }
+                guard token == now.token else {
+                    await self.attach(now.record, token: token)
+                    self.render()
+                    return
+                }
+                await connection.start()
+                self.render()
+            default:
+                await connection.start()
+                await connection.dialNow()
+            }
+            // Card A976d: replaced while it started, or the app quits: this connection is nobody's now.
+            if self.hosts[hostID]?.connection !== connection || self.stopping {
+                await connection.stop()
+            }
         }
     }
 
@@ -639,7 +979,11 @@ public final class AppModel {
         switch event {
         case .state(let state):
             host.connectionState = state
-            if state == .ready { host.failure = nil }
+            if state == .ready {
+                host.failure = nil
+                host.updateRetry?.cancel()
+                host.updateRetry = nil
+            }
             hosts[hostID] = host
             if state == .ready { review.reconnected(hostID) }
             if state != .ready {
@@ -667,6 +1011,8 @@ public final class AppModel {
             // A host of an older part has no `move`: it gets no move item (3.4).
             host.features = welcome.features
             host.welcomeHostID = welcome.hostID
+            host.welcomeBuild = welcome.build
+            host.welcomeOS = welcome.os
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
             presence.hostReady(hostID, version: welcome.protocol)
@@ -798,6 +1144,8 @@ public final class AppModel {
             // Which side is too old: the range of the reject (CONTRACTS-7.md 2.2).
             let (connection, name) = (host.connection, host.record.name)
             Task { [weak self] in self?.notice(Self.updateText(await connection.lastReject, hostName: name)) }
+            // Card A977: the update needs nobody on this Mac, so the host is tried again.
+            retryAfterUpdate(hostID)
             return
         }
         host.tokenRenewed = true
@@ -811,7 +1159,7 @@ public final class AppModel {
                 host.chatListener.cancel()
                 host.gitListener.cancel()
                 host.deviceListener?.cancel()
-                try self.tokens.setToken(nil, forHost: record.id)
+                try await self.tokens.writeToken(nil, forHost: record.id)
                 await self.engine.stop()
                 let fresh = try await self.startLocalEngine(record)
                 try await self.connect(fresh)
@@ -829,35 +1177,18 @@ public final class AppModel {
         switch action {
         case .selectTab(let id):
             select(id)
-        case .addTab:
-            addTab()
-        case .toggleDrawer(let kind):
-            drawer = drawer == kind ? nil : kind
-            render()
-            // With a chat in the middle, the keyboard follows the Terminal drawer.
-            if chat.showsChat { focusContent() }
-        case .closeDrawer:
-            drawer = nil
-            render()
-            if chat.showsChat { focusContent() }
-        case .selectRailItem(let id):
-            work.railClick(id)
-        case .railButton:
-            work.toggleList()
-        case .search:
-            break
         }
     }
 
-    /// The "+" of the tab bar. With a workspace selected: a terminal in that
-    /// workspace. Else, with one machine, a terminal there, and with more,
-    /// the menu of the machines.
-    /// Opens or closes the list of the workspaces (the menu item "Workspaces",
-    /// the button at the bottom of the rail).
+    /// The list of the workspaces (the menu item "Workspaces"). The dock's
+    /// list is always open: its tab comes forward (card A911).
     public func toggleWorkspaceList() {
-        work.toggleList()
+        dock.showWorkspaces()
     }
 
+    /// New Terminal (cmd-T). With a workspace selected: a terminal in that
+    /// workspace. Else, with one machine, a terminal there, and with more,
+    /// the menu of the machines.
     public func addTab() {
         // A workspace that moves or moved is read-only (CONTRACTS-8.md 7.12).
         if let selected = work.selected, WorkspaceMoveRows.isReadOnly(selected.workspace) {
@@ -881,22 +1212,100 @@ public final class AppModel {
         let menu = TerminalTabs.newTerminalMenu(hosts: inputs) { [weak self] hostID in
             Task { try? await self?.newTerminal(onHost: hostID) }
         }
-        let place = shell.window.map { shell.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
-        menu.popUp(positioning: nil, at: place, in: shell)
+        // The menu goes into the content of the window.
+        guard let view = host.window?.contentView else { return }
+        let place = view.window.map { view.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
+        menu.popUp(positioning: nil, at: place, in: view)
+    }
+
+    // MARK: The "+" of the dock (card A913)
+
+    /// The agents of a new chat in the selected workspace, the one that "+"
+    /// takes first. `nil` with no workspace, or one that is not ready.
+    private func plusAgents() -> [DockPlusSource.Agent]? {
+        guard let selected = work.selected, selected.workspace.state == .ready else { return nil }
+        let hostID = selected.hostID
+        let lines = AgentChoices.lines(
+            agents: chat.agents(onHost: hostID), statuses: chat.part5.statuses[hostID] ?? [:], hostName: hosts[hostID]?.record.name ?? "")
+        let first = chat.agentForNewChat(inWorkspace: selected.workspace.workspaceID, onHost: hostID, chosen: nil)
+        let agents = lines.map { DockPlusSource.Agent(id: $0.id, name: $0.name, isBlocked: $0.isBlocked) }
+        return agents.filter { $0.id == first } + agents.filter { $0.id != first }
+    }
+
+    private func plusNewChat(_ agent: String?) {
+        guard let selected = work.selected else { return }
+        Task { await self.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID, agent: agent) }
+    }
+
+    /// The machines of a new terminal, as ⌘T: with a workspace, its own
+    /// machine (and it must be ready); else every machine. `nil`: none.
+    private func plusMachines() -> [DockPlusSource.Machine]? {
+        let inputs = tabInputs()
+        let machines = inputs.map {
+            DockPlusSource.Machine(
+                id: $0.chip.id, name: $0.chip.name, colorHex: $0.chip.colorHex, isConnected: $0.connection == .ready,
+                reason: TerminalTabs.reason(for: $0))
+        }
+        if let selected = work.selected {
+            guard selected.workspace.state == .ready else { return nil }
+            return machines.filter { $0.id == selected.hostID }
+        }
+        return machines.isEmpty ? nil : machines
+    }
+
+    /// `room` is the place of the tab that the terminal lands in, when the
+    /// "+" knows it (the dock's group).
+    private func plusNewTerminal(onHost hostID: String, room: CGSize? = nil) {
+        let workspaceID = work.selected?.hostID == hostID ? work.selected?.workspace.workspaceID ?? "" : ""
+        let size = room.flatMap { SwiftTermSurface.grid(fitting: $0, webLook: true) }
+        Task { try? await self.newTerminal(onHost: hostID, workspaceID: workspaceID, size: size) }
+    }
+
+    /// The size that a new terminal will have when nothing says it: the
+    /// grid of the terminal in front, which the new one replaces in the same
+    /// place (design 15's slot). `nil` with no such view: the host's default.
+    private func shownTerminalSize() -> TerminalSizeRule.Size? {
+        guard let id = shownTerminalID, let surface = surface(of: id), surface.window != nil else { return nil }
+        let size = surface.fittedSize
+        return size.cols >= Limits.minTerminalSize && size.rows >= Limits.minTerminalSize ? size : nil
     }
 
     /// Opens a terminal on a host and selects its tab. Returns its ID. With
     /// `workspaceID`, the terminal starts in the folder of that workspace,
-    /// with its environment (CONTRACTS-2.md section 3.4).
+    /// with its environment (CONTRACTS-2.md section 3.4). It opens at `size`,
+    /// the size of the tab it lands in, so its first prompt is drawn once;
+    /// with no `size`, at the size of the terminal in front, else the host's
+    /// default.
     @discardableResult
-    public func newTerminal(onHost hostID: String, folder: String = "", workspaceID: String = "") async throws -> String {
+    public func newTerminal(
+        onHost hostID: String, folder: String = "", workspaceID: String = "", size: TerminalSizeRule.Size? = nil
+    ) async throws -> String {
         guard let host = hosts[hostID] else { throw AppError.noSuchHost(hostID) }
         var open = PWOpenTerminal()
         open.folder = folder
         open.workspaceID = workspaceID
-        let result = try await host.connection.run(.openTerminal(open))
+        if let size = size ?? shownTerminalSize(),
+            (Limits.minTerminalSize...Limits.maxTerminalSize).contains(size.cols),
+            (Limits.minTerminalSize...Limits.maxTerminalSize).contains(size.rows)
+        {
+            open.cols = UInt32(size.cols)
+            open.rows = UInt32(size.rows)
+        }
+        let sized = open.cols > 0
+        if sized { sizedOpensInFlight += 1 }
+        let result: PWCommandResult
+        do {
+            result = try await host.connection.run(.openTerminal(open))
+        } catch {
+            if sized { settleHeldFrames(opened: nil) }
+            throw error
+        }
+        var openedID: String?
+        if case .terminal(let info)? = Optional(result.result) { openedID = info.terminalID }
+        if sized { settleHeldFrames(opened: openedID) }
         switch result.result {
         case .terminal(let info):
+            if sized { openedAtSize.insert(info.terminalID) }
             openedTabID = info.terminalID
             render()
             return info.terminalID
@@ -939,26 +1348,28 @@ public final class AppModel {
     public static let keychainService = "dev.pitwall.hosts"
 
     /// For a try by a script: waits until the host of that name is ready (at
-    /// most 15 seconds) and opens a terminal there.
+    /// most 60 seconds: the lead, train 4: 15 ran out under the whole test
+    /// suite) and opens a terminal there.
     @discardableResult
     public func openTerminal(onHostNamed name: String) async throws -> String {
-        let deadline = ContinuousClock.now + .seconds(15)
+        let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
             if let host = hosts.values.first(where: { $0.record.name == name }), host.connectionState == .ready, host.state.epoch != nil {
                 return try await newTerminal(onHost: host.record.id)
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        throw AppError.host("\(name) was not ready in 15 seconds")
+        throw AppError.host("\(name) was not ready in 60 seconds")
     }
 
     /// For a try by a script: adds the folder at `path` as a project of the
     /// Local engine. With `newWorkspace` it also makes one workspace there,
     /// waits until it is ready (at most 60 seconds) and opens a terminal in it.
     public func openProject(atPath path: String, newWorkspace: Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
+        // The lead, train 4: 15 seconds ran out under the whole test suite.
+        let deadline = ContinuousClock.now + .seconds(60)
         while !hosts.values.contains(where: { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil }) {
-            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 15 seconds") }
+            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 60 seconds") }
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let hostID = hosts.values.first(where: { $0.record.isLocal })?.record.id else { return }
@@ -1015,7 +1426,7 @@ public final class AppModel {
 
     /// The tab after the selected one (`offset` 1) or before it (-1), around the ends.
     public func selectNeighbor(_ offset: Int) {
-        let tabs = shell.model.tabs
+        let tabs = host.model.tabs
         guard !tabs.isEmpty else { return }
         let at = tabs.firstIndex { $0.id == selectedTabID } ?? 0
         select(tabs[(at + offset + tabs.count) % tabs.count].id)
@@ -1114,6 +1525,7 @@ public final class AppModel {
     /// The rule of a terminal starts again, and its banner goes.
     private func forgetSize(_ terminalID: String) {
         sizing[terminalID] = nil
+        openedAtSize.remove(terminalID)
         if views.terminalIDs.contains(terminalID) { views.surface(for: terminalID).isYielded = false }
     }
 
@@ -1171,8 +1583,40 @@ public final class AppModel {
         obey(terminalID, wasYielded: wasYielded, take: take ? size : nil)
     }
 
+    /// The terminals that were opened with a size (`newTerminal`) and whose view is not in a window yet.
+    private var openedAtSize: Set<String> = []
+    /// How many opens with a size wait for their answer, and the grids that
+    /// views without a window told meanwhile.
+    private var sizedOpensInFlight = 0
+    private var heldFrames: [String: TerminalSizeRule.Size] = [:]
+
+    /// An open with a size is answered. The view of the terminal that it
+    /// opened keeps no stand-in grid; the views of others tell theirs now.
+    private func settleHeldFrames(opened: String?) {
+        sizedOpensInFlight -= 1
+        guard sizedOpensInFlight == 0 else { return }
+        let held = heldFrames
+        heldFrames = [:]
+        for (id, grid) in held where id != opened {
+            frameChanged(id, cols: grid.cols, rows: grid.rows)
+        }
+    }
+
     /// The frame of a view gave it a new grid.
     private func frameChanged(_ terminalID: String, cols: Int, rows: Int) {
+        // A terminal opened at the size of its tab: until its view is in a
+        // window, the grid of the view is a stand-in (the size of a view
+        // nobody placed), and sending it would make the shell draw its
+        // prompt again for nothing. The view's place tells the real size.
+        // While an open is on its way the terminal is not known yet: the
+        // frame waits for the answer (`newTerminal`).
+        if openedAtSize.contains(terminalID) {
+            guard views.terminalIDs.contains(terminalID), views.surface(for: terminalID).window != nil else { return }
+            openedAtSize.remove(terminalID)
+        } else if sizedOpensInFlight > 0, views.terminalIDs.contains(terminalID), views.surface(for: terminalID).window == nil {
+            heldFrames[terminalID] = TerminalSizeRule.Size(cols: cols, rows: rows)
+            return
+        }
         guard var sized = sizing[terminalID] else { return resize(terminalID, cols: cols, rows: rows) }
         let grid = TerminalSizeRule.Size(cols: cols, rows: rows)
         // A drag while the connection is down would queue a burst of sizes:
@@ -1238,6 +1682,12 @@ public final class AppModel {
     /// Builds the model of the shell from the stores and shows the view of
     /// the selected tab.
     private func render() {
+        // Card A911. The list of workspaces lives in a tab of the dock: a
+        // choice closes it, as in design 15, and it opens again at once.
+        if !work.isListOpen {
+            work.toggleList()
+            return
+        }
         let inputs = tabInputs()
         // The tab bar shows the terminals of the selected workspace. With no
         // workspace: the terminals that belong to none.
@@ -1288,61 +1738,50 @@ public final class AppModel {
             subtitle: terminal?.folder ?? "",
             hosts: inputs.map(\.chip),
             headerHostID: selected?.hostID ?? inputs.first?.chip.id,
-            // A host with no workspace yet: the rail shows the machines.
-            rail: inputs.isEmpty
-                ? []
-                : [
-                    RailGroup(
-                        items: inputs.map { input in
-                            RailItem(
-                                id: input.chip.id, label: input.chip.name, colorHex: input.chip.colorHex,
-                                selected: input.chip.id == selected?.hostID, pulses: false)
-                        })
-                ],
-            railButtonLabel: "P",
             tabs: tabs,
             selectedTabID: selected?.id,
             drawer: drawer)
-        // The rail of the workspaces and the header of the selected one,
-        // then the dots of the agents and the header of a chat.
-        let model = review.decorate(chat.decorate(work.decorate(base), railHostID: work.currentHostID))
+        // The header of the selected workspace, then the branch of a chat.
+        let model = chat.decorate(work.decorate(base))
         // The shell builds its views again, and the terminal leaves the
         // window for a moment. It keeps the keyboard when it had it: the
         // steps of a new workspace change the model while the owner types.
         let shownView = shownTerminalID.flatMap { surface(of: $0) }
-        let hadKeyboard = shownView.map { (shell.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
-        if shell.model != model {
-            shell.model = model
+        let hadKeyboard = shownView.map { (host.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
+        if host.model != model {
+            host.model = model
         }
+        // The dock has every drawer as a tab: a drawer only brings its tab
+        // forward once, and the next ask does it again.
+        drawer = nil
         work.render()
         chat.render()
-        if drawer == .tools, let shown = chat.shown, toolsAsked != shown.chatID {
+        if host.shownDrawers.contains(.tools), let shown = chat.shown, toolsAsked != shown.chatID {
             readChatTools()
         }
         review.render()
         usage.render()
         archive.render()
         renderMoveSheets()
-        renderOrganizationTabs()
-        renderServersSheet()
         pairing.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
-        shell.unreadCount = NextUnread.count(rail: dots)
-        notifier.update(current: dots, onScreenChatID: chat.shown?.chatID, appActive: appIsActive(), now: Date())
+        host.unreadCount = NextUnread.count(rail: dots)
+        notify(dots)
         presence.chatInFront(chat.shown)
+        getStarted.refresh()
         if hadKeyboard, let shownView, shownView.window != nil {
-            shell.window?.makeFirstResponder(shownView)
+            host.window?.makeFirstResponder(shownView)
         }
         let view = selected.flatMap { surface(of: $0.id) }
         loginViews = loginViews.filter { chat.isAgentTerminal($0.key) }
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
-            shell.setTerminalView(terminalView(selected?.id, view))
+            host.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
             if let view, view.window != nil, work.sheet == nil, !chat.hasSheet, !pairing.hasSheet, !moveSheetIsOpen {
-                shell.window?.makeFirstResponder(view)
+                host.window?.makeFirstResponder(view)
             }
         }
         onChange?()
@@ -1363,17 +1802,20 @@ public final class AppModel {
         return view
     }
 
-    /// Card A42. The agents sheet of the host whose work the window shows:
-    /// the menu of the app (CONTRACTS-5.md 18.4). Not while another sheet
-    /// is over the window.
+    /// Card A42. The agents of the host whose work the window shows: the
+    /// menu of the app (CONTRACTS-5.md 18.4). Card A948: the Settings
+    /// window's Agents page, with that host.
     public func openAgentsSheet() {
-        let otherSheet = work.sheet != nil || review.hasSheet || usage.hasSheet || archive.hasSheet || serversSheet != nil || moveSheetIsOpen
-        guard !otherSheet, let hostID = work.currentHostID ?? order.first else {
+        guard let hostID = work.currentHostID ?? order.first else {
             NSSound.beep()
             return
         }
         chat.openAgentsSheet(onHost: hostID)
     }
+
+    /// Card A948. Opens the Settings window at a page. A test sets its own:
+    /// the real one puts a window on the screen.
+    public var openSettings: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
     private var shownTerminalID: String?
     /// The tab that was selected last in each workspace. The key "" is for
     /// the terminals of no workspace.
@@ -1388,6 +1830,9 @@ public final class AppModel {
     public var openLoginPage: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Posts a notification of the device tool (14.4 rules 6 and 7). A test sets its own.
     public var postDeviceNotice: @MainActor (String) -> Void = { AppModel.postSystemNotice($0) }
+    /// Card A952. Puts a card of the device tool on the screen, above the
+    /// other windows. A test sets its own: no window comes on its screen.
+    var presentDeviceCard: @MainActor (DeviceCardPanel) -> Void = { $0.orderFrontRegardless() }
     /// The list of the chat on the screen, as its host gave it last.
     private var chatTools: (chatID: String, tools: PWChatTools)?
     /// The chat whose list was asked last for the Tools drawer.
@@ -1398,22 +1843,33 @@ public final class AppModel {
     /// The rows that the owner changed since the Tools drawer opened, and
     /// the chat they were changed in: another chat never shows them.
     private var toolsChanged = ChangedToolKeys()
-    /// The organizations ("<host>/<organization>") whose "Tools" tab asked
-    /// for the list of one of their chats since the settings opened.
-    private var organizationToolsAsked: Set<String> = []
     /// The last list read for each organization ("<host>/<organization>"),
-    /// for the "Tools" tab of its settings (11.2).
+    /// for the tools of the Account page (11.2, card A949).
     private var organizationTools: [String: (chatID: String, tools: PWChatTools)] = [:]
-    /// The MCP servers sheet: its host, its model and its view.
-    private var serversSheet: (hostID: String, model: McpServersModel, view: McpServersSheet)?
-    /// The commands of the servers sheet, one after the other: a secret
-    /// goes after the server that it is for.
+    /// Card A949b. The organization whose tools the Account page shows now;
+    /// nil while it shows none. A change of the host's tools reads them again
+    /// only then.
+    private(set) var organizationToolsShown: OrganizationRef?
+    /// Card A948. The MCP servers of the Agents page: their host, the form
+    /// that is open and the error of the last command.
+    private var serversPage: (hostID: String, model: McpServersModel)?
+    /// The commands of the servers, one after the other: a secret goes after
+    /// the server that it is for.
     private var serversQueue: Task<Void, Never>?
     private var loginRunning = false
-    /// The last "Save" of the servers sheet failed: its secrets are not sent.
+    /// The last "Save" of a server failed: its secrets are not sent.
     private var lastSaveFailed = false
-    /// The sub-agents tab of the organization settings that are open.
-    private var subAgents: SubAgentsModel?
+    /// Card A948c. Grow each time a form of the Agents page's servers or
+    /// sub-agents opens or closes: an answer closes or fills its own form,
+    /// never a newer one.
+    private var serversFormNumber = 0
+    private var subAgentsFormNumber = 0
+    /// Card A948. The sub-agents of the Agents page: their host, the
+    /// organization chosen, the form that is open and the last error.
+    private var subAgentsPage: (hostID: String, model: SubAgentsModel)?
+    /// Card A948b. Grows at each "MCP servers…" of a host's menu: the
+    /// Agents page scrolls to the servers.
+    private(set) var serversFocus = 0
     /// The device requests of every host. `nil` when the allow list was not read.
     private var devices: DeviceRequests?
     /// The card of each request that shows. `DeviceRequests` refuses a
@@ -1421,13 +1877,13 @@ public final class AppModel {
     private var devicePanels: [String: DeviceCardPanel] = [:]
     /// "Add a phone" (card A713a): the sheet, fed with each host's connection and `HostState`.
     lazy var pairing: PairingController = {
-        let pairing = PairingController(shell: shell, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
+        let pairing = PairingController(shell: host, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
             self?.hosts[hostID].map { PairingHost(record: $0.record, connection: $0.connection, state: $0.state, isReady: $0.connectionState == .ready) }
         }
         pairing.otherSheetIsOpen = { [weak self] in
             guard let self else { return false }
             return self.work.sheet != nil || self.chat.hasSheet || self.review.hasSheet || self.usage.hasSheet || self.archive.hasSheet
-                || self.serversSheet != nil || self.moveSheetIsOpen
+                || self.moveSheetIsOpen
         }
         return pairing
     }()
@@ -1537,6 +1993,9 @@ public enum McpLoginFlow {
             throw RefusedPage()
         }
         let state = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+        // Card A971c. The host may answer `begin_mcp_login` after the catcher's wait (it was offline): then the
+        // catcher is closed, and a page opened now would send the owner's login to a port that no longer listens.
+        guard catcher.isOpen else { throw LateHost() }
         open(page)
         let redirect = try await catcher.redirect(forState: state)
         return try await connection.finishMcpLogin(
@@ -1567,6 +2026,11 @@ public enum McpLoginFlow {
         case UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"): true
         default: false
         }
+    }
+
+    /// Card A971c. The host answered `begin_mcp_login` after the catcher had closed: no page is opened.
+    public struct LateHost: Error, CustomStringConvertible {
+        public var description: String { "The host answered too late to log in. Try again." }
     }
 
     /// The host gave a login page that the app does not open (8.5 rule 2).
@@ -1686,24 +2150,23 @@ extension AppModel {
 
     /// `session_started` of a chat.
     private func sessionStarted(_ chatID: String) {
-        guard drawer == .tools, chat.shown?.chatID == chatID else { return }
+        guard host.shownDrawers.contains(.tools), chat.shown?.chatID == chatID else { return }
         readChatTools()
     }
 
     /// An event of the `host` stream changed the tools of a host (11.3).
     private func toolsChanged(_ change: ToolsChange, onHost hostID: String) {
-        if drawer == .tools, let shown = chat.shown, shown.hostID == hostID,
+        if host.shownDrawers.contains(.tools), let shown = chat.shown, shown.hostID == hostID,
             let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: hostID),
             change.asksForChat(organizationID: organizationID, workspaceID: shown.workspaceID)
         {
             readChatTools()
         }
-        // The "Tools" tab of the organization settings that are open shows
-        // the list of the last chat of that organization: it is read again.
-        if let sheet = organizationSheet() {
-            let organizationID = sheet.form.organization.organizationID
-            let key = "\(hostID)/\(organizationID)"
-            if let last = organizationTools[key], change.asksForChat(organizationID: organizationID, workspaceID: ""),
+        // The tools of the Account page are the list of the last chat of its
+        // organization: it is read again (card A949), while they show (A949b).
+        if let page = organizationToolsShown, page.hostID == hostID {
+            let key = "\(hostID)/\(page.organizationID)"
+            if let last = organizationTools[key], change.asksForChat(organizationID: page.organizationID, workspaceID: ""),
                 let chat = hosts[hostID]?.work.chats.first(where: { $0.chatID == last.chatID })
             {
                 readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
@@ -1713,12 +2176,17 @@ extension AppModel {
 
     // MARK: The menu of the host chip
 
-    /// The menu of the host chip: "Screen Sharing" for a host on the
-    /// tailnet, "MCP servers…", and the two switches of the device tool for
-    /// a host on the tailnet (14.2 rule 1). Card A806: the move items of
-    /// the selected workspace, or the items of a `MOVED` one.
-    func fullHostChipMenu() -> NSMenu? {
-        guard let hostID = shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+    /// The menu of the host chip: "Connect again" (card A977), "Screen
+    /// Sharing" for a host on the tailnet, "MCP servers…", and the two
+    /// switches of the device tool for a host on the tailnet (14.2 rule 1).
+    /// Card A806: the move items of the selected workspace, or the items of
+    /// a `MOVED` one.
+    ///
+    /// Card A926. `hostID`: the machine of a chip at the top of the tab
+    /// Workspaces, whose menu is this one too; `nil`, the host of the title
+    /// bar's chip.
+    func fullHostChipMenu(forHost chosen: String? = nil) -> NSMenu? {
+        guard let hostID = chosen ?? host.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
         var menu = HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
         menu = HostChipMenu.addServersItem(to: menu) { [weak self] in self?.openServersSheet(onHost: hostID) }
         if !record.isLocal {
@@ -1728,41 +2196,28 @@ extension AppModel {
         }
         menu = pairing.addItem(to: menu, hostID: hostID)
         // Card A806b: "Add a machine…", always on (it runs the tool of this Mac).
-        return HostChipMenu.addMachineItem(to: addMoveItems(to: menu, hostID: hostID)) { [weak self] in self?.openAddMachine() }
-    }
-
-    // MARK: The MCP servers sheet (11.4)
-
-    /// Opens the servers sheet of a host over the window.
-    public func openServersSheet(onHost hostID: String) {
-        guard hosts[hostID] != nil, serversSheet == nil else { return }
-        let view = McpServersSheet(model: McpServersModel())
-        view.onAction = { [weak self] action in self?.serversAction(action) }
-        let overlay = SheetOverlay(content: view, size: McpServersSheet.size)
-        overlay.onCancel = { [weak self] in self?.closeServersSheet() }
-        serversSheet = (hostID, McpServersModel(), view)
-        shell.setSheet(overlay)
-        shell.window?.makeFirstResponder(overlay)
-        renderServersSheet()
-    }
-
-    private func closeServersSheet() {
-        guard serversSheet != nil else { return }
-        serversSheet = nil
-        shell.setSheet(nil)
-        render()
-    }
-
-    /// The servers and organizations of the host into the sheet. The view
-    /// gets a new model only when it changed: a new model builds the list again.
-    private func renderServersSheet() {
-        guard let sheet = serversSheet else { return }
-        // Another sheet took the place of this one.
-        guard sheet.view.superview?.superview === shell, let host = hosts[sheet.hostID] else {
-            serversSheet = nil
-            return
+        let full = HostChipMenu.addMachineItem(to: addMoveItems(to: menu, hostID: hostID)) { [weak self] in self?.openAddMachine() }
+        // Card A977: "Connect again", first, on while the host is not connected.
+        return HostChipMenu.addConnectAgainItem(to: full, enabled: Self.canConnectAgain(hosts[hostID]?.connectionState)) { [weak self] in
+            self?.connectAgain(hostID)
         }
-        var model = sheet.model
+    }
+
+    // MARK: The MCP servers of a host (11.4): the Agents page (card A948)
+
+    /// "MCP servers…" of a host's menu: the Settings window's Agents page,
+    /// with this host, scrolled to its servers.
+    public func openServersSheet(onHost hostID: String) {
+        guard hosts[hostID] != nil else { return }
+        serversFocus += 1
+        chat.openAgentsSheet(onHost: hostID)
+    }
+
+    /// The servers and organizations of a host, with the form and the error
+    /// of the Agents page when it shows that host.
+    func serversModel(onHost hostID: String) -> McpServersModel {
+        var model = serversPage.flatMap { $0.hostID == hostID ? $0.model : nil } ?? McpServersModel()
+        guard let host = hosts[hostID] else { return model }
         model.servers = host.tools.servers
         model.organizations = host.work.organizations
         // The form of a server takes its new `secrets_set`: "Set" after a save.
@@ -1770,70 +2225,82 @@ extension AppModel {
             form.secretsSet = server.secretsSet
             model.form = form
         }
-        guard model != sheet.model else { return }
-        setServersModel { $0 = model }
+        return model
     }
 
-    private func setServersModel(_ change: (inout McpServersModel) -> Void) {
-        guard var sheet = serversSheet else { return }
-        change(&sheet.model)
-        serversSheet = sheet
-        sheet.view.model = sheet.model
+    private func setServersModel(onHost hostID: String, _ change: (inout McpServersModel) -> Void) {
+        var model = serversPage.flatMap { $0.hostID == hostID ? $0.model : nil } ?? McpServersModel()
+        change(&model)
+        serversPage = (hostID, model)
+        render()
     }
 
-    private func serversAction(_ action: McpServersAction) {
-        guard let sheet = serversSheet, let host = hosts[sheet.hostID] else { return }
+    /// Card A948b. What a command of the servers gave, once it came back:
+    /// dropped when the Agents page shows another host now, so a slow reply
+    /// never lands on another machine's page.
+    private func serversReply(onHost hostID: String, _ change: (inout McpServersModel) -> Void) {
+        guard chat.part5.agentsHost == hostID else { return }
+        setServersModel(onHost: hostID, change)
+    }
+
+    /// What the owner did to the MCP servers of a host in the Agents page.
+    func serversAction(_ action: McpServersAction, onHost hostID: String) {
+        guard let host = hosts[hostID] else { return }
         switch action {
         case .add:
+            // Card A948c: an open form is never replaced; it is saved or cancelled first.
+            guard serversModel(onHost: hostID).form == nil else { return }
+            serversFormNumber += 1
             // "On in": by default the organization of the open chat (6.1).
             let organizations = host.work.organizations.map(\.organizationID)
             let ofChat = chat.shown.flatMap { organizationID(ofWorkspace: $0.workspaceID, onHost: $0.hostID) }
             let onIn = ofChat.flatMap { organizations.contains($0) ? $0 : nil } ?? organizations.first ?? ""
-            setServersModel {
+            setServersModel(onHost: hostID) {
                 $0.form = McpServerForm(onIn: onIn)
                 $0.error = ""
             }
         case .edit(let serverID):
-            guard let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
-            setServersModel {
+            guard serversModel(onHost: hostID).form == nil, let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
+            serversFormNumber += 1
+            setServersModel(onHost: hostID) {
                 $0.form = McpServerForm(server: server)
                 $0.error = ""
             }
         case .cancel:
-            guard sheet.model.form != nil else {
-                closeServersSheet()
-                return
-            }
-            setServersModel {
+            serversFormNumber += 1
+            setServersModel(onHost: hostID) {
                 $0.form = nil
                 $0.error = ""
             }
         case .upsert(let server):
-            serversCommand("The server was not saved", save: true) { _ = try await $0.upsertMcpServer(server) }
+            serversCommand("The server was not saved", onHost: hostID, save: serversFormNumber) { _ = try await $0.upsertMcpServer(server) }
         case .setSecret(let serverID, let slot, let value):
             // The value lives in this closure only, until the command is sent (11.4).
-            serversCommand("The secret \(slot) was not saved", afterSave: true) { try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value) }
+            serversCommand("The secret \(slot) was not saved", onHost: hostID, afterSave: true) {
+                try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value)
+            }
         case .setToolState(let organizationID, let key, let state):
-            serversCommand("The server was not turned off in another organization", afterSave: true) {
+            serversCommand("The server was not turned off in another organization", onHost: hostID, afterSave: true) {
                 try await $0.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state)
             }
         case .remove(let serverID):
-            serversCommand("The server was not removed") { try await $0.removeMcpServer(serverID) }
+            serversCommand("The server was not removed", onHost: hostID) { try await $0.removeMcpServer(serverID) }
         case .reconnect(let serverID):
-            serversCommand("The server was not connected again") { _ = try await $0.reconnectMcpServer(serverID) }
+            serversCommand("The server was not connected again", onHost: hostID) { _ = try await $0.reconnectMcpServer(serverID) }
         case .logIn(let serverID):
-            logIn(serverID, onHost: sheet.hostID)
+            logIn(serverID, onHost: hostID)
         }
     }
 
-    /// One command of the servers sheet, after the ones before it.
-    /// `save`: the upsert of "Save", which closes the form when it worked.
-    /// `afterSave`: a secret or a setting that follows it, sent only when
-    /// that upsert worked.
+    /// One command of the servers, after the ones before it. `save`: the
+    /// upsert of "Save" of the form of that number, which closes it when it
+    /// worked (card A948c: that form only). `afterSave`: a secret or a
+    /// setting that follows it, sent only when that upsert worked.
     private func serversCommand(
-        _ what: String, save: Bool = false, afterSave: Bool = false, _ run: @escaping @MainActor (Connection) async throws -> Void
+        _ what: String, onHost hostID: String, save: Int? = nil, afterSave: Bool = false,
+        _ run: @escaping @MainActor (Connection) async throws -> Void
     ) {
-        guard let hostID = serversSheet?.hostID, let connection = hosts[hostID]?.connection else { return }
+        guard let connection = hosts[hostID]?.connection else { return }
         let previous = serversQueue
         serversQueue = Task { [weak self] in
             await previous?.value
@@ -1841,17 +2308,20 @@ extension AppModel {
             if afterSave, self.lastSaveFailed { return }
             do {
                 try await run(connection)
-                if save {
+                if let save {
                     self.lastSaveFailed = false
-                    self.setServersModel {
+                    guard save == self.serversFormNumber else { return }
+                    self.serversFormNumber += 1
+                    self.serversReply(onHost: hostID) {
                         $0.form = nil
                         $0.error = ""
                     }
                 }
             } catch {
-                if save { self.lastSaveFailed = true }
+                if save != nil { self.lastSaveFailed = true }
                 let text = "\(what): \(Self.text(of: error))"
-                self.setServersModel { $0.error = text }
+                // The refusal of a form that the owner closed shows in the notice alone.
+                if save == nil || save == self.serversFormNumber { self.serversReply(onHost: hostID) { $0.error = text } }
                 self.notice(text)
             }
         }
@@ -1865,7 +2335,7 @@ extension AppModel {
             return
         }
         guard let serverURL = URL(string: server.url) else {
-            setServersModel { $0.error = "The URL of \(server.name) is not a URL." }
+            setServersModel(onHost: hostID) { $0.error = "The URL of \(server.name) is not a URL." }
             return
         }
         loginRunning = true
@@ -1874,52 +2344,44 @@ extension AppModel {
         Task { [weak self] in
             do {
                 _ = try await McpLoginFlow.run(serverID: serverID, serverURL: serverURL, on: connection, wait: Limits.oauthLoginWait, open: open)
-                self?.setServersModel { $0.error = "" }
+                self?.serversReply(onHost: hostID) { $0.error = "" }
             } catch {
                 let text = AppModel.text(of: error)
-                self?.setServersModel { $0.error = text }
+                self?.serversReply(onHost: hostID) { $0.error = text }
                 self?.notice("The login of \(server.name) did not finish: \(text)")
             }
             self?.loginRunning = false
         }
     }
 
-    // MARK: The tabs of the organization settings (11.2, 11.7)
+    // MARK: The tools of an organization: the Account page (11.2, card A949)
 
-    /// The organization settings over the window, when they show.
-    private func organizationSheet() -> OrganizationSettingsSheet? {
-        shell.subviews.lazy.compactMap { ($0 as? SheetOverlay)?.content as? OrganizationSettingsSheet }.first
+    /// The tools of an organization of a host, for the Account page: the list
+    /// of the last chat of the organization that was read, at the scope of the
+    /// organization (`organizationToolsModel`). Nil for a host the app does
+    /// not know.
+    func organizationTools(of ref: OrganizationRef) -> ToolsDrawerModel? {
+        guard let host = hosts[ref.hostID] else { return nil }
+        return Self.organizationToolsModel(listed: organizationTools["\(ref.hostID)/\(ref.organizationID)"]?.tools, servers: host.tools.servers)
     }
 
-    /// Gives the organization settings that show their "Tools" and
-    /// "Sub-agents" tabs.
-    private func renderOrganizationTabs() {
-        guard let sheet = organizationSheet() else {
-            subAgents = nil
-            organizationToolsAsked = []
-            return
-        }
-        let organizationID = sheet.form.organization.organizationID
-        guard let match = hosts.first(where: { $0.value.work.organizations.contains { $0.organizationID == organizationID } }) else { return }
-        let hostID = match.key
-        var model = subAgents.flatMap { $0.organizationID == organizationID ? $0 : nil } ?? SubAgentsModel(organizationID: organizationID)
-        model.subagents = match.value.tools.subagents
-        subAgents = model
-        if sheet.subAgentsModel != model { sheet.subAgentsModel = model }
-        let key = "\(hostID)/\(organizationID)"
-        let listed = organizationTools[key]?.tools
-        if listed == nil, organizationToolsAsked.insert(key).inserted,
-            let chat = match.value.work.chats.first(where: { self.organizationID(ofWorkspace: $0.workspaceID, onHost: hostID) == organizationID })
-        {
-            readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
-        }
-        let tools = Self.organizationToolsModel(listed: listed, servers: match.value.tools.servers)
-        if sheet.toolsModel != tools { sheet.toolsModel = tools }
-        sheet.onToolsAction = { [weak self] action in
-            guard case .set(let key, let state) = action else { return }
-            self?.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state, onHost: hostID)
-        }
-        sheet.onSubAgentsAction = { [weak self] action in self?.subAgentsAction(action, onHost: hostID) }
+    /// The Account page shows the tools of `ref` (nil: none, it left or its
+    /// window closed). A new one is read: the list of one of its chats (the
+    /// first of the host's list that is in it). With no chat, the page shows
+    /// the servers alone.
+    func showOrganizationTools(_ ref: OrganizationRef?) {
+        guard ref != organizationToolsShown else { return }
+        organizationToolsShown = ref
+        guard let ref, let host = hosts[ref.hostID],
+            let chat = host.work.chats.first(where: { organizationID(ofWorkspace: $0.workspaceID, onHost: ref.hostID) == ref.organizationID })
+        else { return }
+        readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: ref.hostID)
+    }
+
+    /// A switch or a menu of the Account page's tools: for the organization,
+    /// with no workspace (11.2), as the sheet's "Tools" tab sent it.
+    func setOrganizationTool(_ key: String, to state: PWToolState, of ref: OrganizationRef) {
+        setToolState(organizationID: ref.organizationID, workspaceID: "", key: key, state: state, onHost: ref.hostID)
     }
 
     /// The "Tools" tab of an organization (11.2): the keys of the last chat
@@ -1961,63 +2423,119 @@ extension AppModel {
         return model
     }
 
-    private func setSubAgents(_ change: (inout SubAgentsModel) -> Void) {
-        guard var model = subAgents else { return }
-        change(&model)
-        subAgents = model
+    /// `expected`: the host, the organization and the form that a command was
+    /// sent for (cards A948b, A948c); its reply is dropped when the Agents
+    /// page shows another one now, so a slow reply never lands on another
+    /// organization's page or form. (Card A949: the organization's sheet,
+    /// which had a list of its own, is gone.)
+    private func setSubAgents(expected: (hostID: String, organizationID: String, form: Int)? = nil, _ change: (inout SubAgentsModel) -> Void) {
+        guard var page = subAgentsPage else { return }
+        if let expected,
+            page.hostID != expected.hostID || page.model.organizationID != expected.organizationID || chat.part5.agentsHost != expected.hostID
+                || subAgentsFormNumber != expected.form
+        {
+            return
+        }
+        change(&page.model)
+        subAgentsPage = page
         render()
     }
 
     private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String) {
         guard let connection = hosts[hostID]?.connection else { return }
+        // Card A948c: an open form of the page is never replaced; it is saved or cancelled first.
+        let formIsOpen = subAgentsPage?.hostID == hostID && subAgentsPage?.model.form != nil
         switch action {
         case .add:
+            guard !formIsOpen else { return }
+            subAgentsFormNumber += 1
             setSubAgents {
                 $0.form = SubAgentForm(organizationID: $0.organizationID)
                 $0.error = ""
             }
         case .cancel:
+            subAgentsFormNumber += 1
             setSubAgents {
                 $0.form = nil
                 $0.error = ""
             }
         case .read(let subagentID):
-            subAgentsCommand("The sub-agent was not read", on: connection) { connection in
+            guard !formIsOpen else { return }
+            subAgentsFormNumber += 1
+            subAgentsCommand("The sub-agent was not read", on: connection, onHost: hostID) { connection in
                 let subagent = try await connection.readSubAgent(subagentID)
                 return { $0.form = SubAgentForm(subagent: subagent) }
             }
         case .upsert(let subagent):
-            subAgentsCommand("The sub-agent was not saved", on: connection) { connection in
+            subAgentsCommand("The sub-agent was not saved", on: connection, onHost: hostID) { connection in
                 _ = try await connection.upsertSubAgent(subagent)
                 return { $0.form = nil }
             }
         case .remove(let subagentID):
-            subAgentsCommand("The sub-agent was not removed", on: connection) { connection in
+            subAgentsCommand("The sub-agent was not removed", on: connection, onHost: hostID) { connection in
                 try await connection.removeSubAgent(subagentID)
                 return { $0.form = nil }
             }
         }
     }
 
-    /// Runs a command of the sub-agents tab, then changes its model with
+    /// Runs a command of a list of sub-agents, then changes its model with
     /// what the command gave, or shows the error.
     private func subAgentsCommand(
-        _ what: String, on connection: Connection,
+        _ what: String, on connection: Connection, onHost hostID: String,
         _ run: @escaping @MainActor (Connection) async throws -> @MainActor (inout SubAgentsModel) -> Void
     ) {
+        // The list the command is for: its reply goes there only.
+        let expected = subAgentsPage.map { (hostID: hostID, organizationID: $0.model.organizationID, form: subAgentsFormNumber) }
         Task { [weak self] in
             do {
                 let change = try await run(connection)
-                self?.setSubAgents {
+                self?.setSubAgents(expected: expected) {
                     change(&$0)
                     $0.error = ""
                 }
             } catch {
                 let text = "\(what): \(AppModel.text(of: error))"
-                self?.setSubAgents { $0.error = text }
+                self?.setSubAgents(expected: expected) { $0.error = text }
                 self?.notice(text)
             }
         }
+    }
+
+    // MARK: The sub-agents of the Agents page (card A948)
+
+    /// The sub-agents of one organization of a host, for the Agents page:
+    /// the organization chosen there, else the one of the selected
+    /// workspace, else the first, as the organization settings show one.
+    /// Nil for a host with no organization.
+    func subAgentsModel(onHost hostID: String) -> SubAgentsModel? {
+        guard let host = hosts[hostID] else { return nil }
+        let organizations = host.work.organizations.map(\.organizationID)
+        guard let first = organizations.first else { return nil }
+        let chosen = subAgentsPage.flatMap { $0.hostID == hostID && organizations.contains($0.model.organizationID) ? $0.model : nil }
+        let ofWorkspace = work.selected.flatMap { $0.hostID == hostID ? organizationID(ofWorkspace: $0.workspace.workspaceID, onHost: hostID) : nil }
+        var model = chosen ?? SubAgentsModel(organizationID: ofWorkspace.flatMap { organizations.contains($0) ? $0 : nil } ?? first)
+        model.subagents = host.tools.subagents
+        return model
+    }
+
+    /// The Agents page shows the sub-agents of another organization: its
+    /// form closes.
+    func chooseSubAgentsOrganization(_ organizationID: String, onHost hostID: String) {
+        guard hosts[hostID]?.work.organizations.contains(where: { $0.organizationID == organizationID }) == true else { return }
+        subAgentsPage = (hostID, SubAgentsModel(organizationID: organizationID))
+        subAgentsFormNumber += 1
+        render()
+    }
+
+    /// What the owner did to the sub-agents of the Agents page: the same
+    /// commands as the tab of the organization settings.
+    func subAgentsPageAction(_ action: SubAgentsAction, onHost hostID: String) {
+        guard let model = subAgentsModel(onHost: hostID) else { return }
+        if subAgentsPage?.hostID != hostID || subAgentsPage?.model.organizationID != model.organizationID {
+            subAgentsPage = (hostID, model)
+        }
+        subAgentsAction(action, onHost: hostID)
     }
 
     // MARK: The device tool (14.2, 14.4)
@@ -2032,7 +2550,8 @@ extension AppModel {
 
     /// The requests of the device tool, with the allow list of this Mac
     /// beside the host file. With no allow list the device tool stays off.
-    private func startDeviceRequests() {
+    /// `start` calls it; a test with hosts in memory calls it itself.
+    func startDeviceRequests() {
         guard devices == nil else { return }
         let file = config.hostsFile.deletingLastPathComponent().appendingPathComponent("device-allow.json")
         do {
@@ -2063,37 +2582,49 @@ extension AppModel {
     }
 
     /// Writes the part 4 fields of a record into the host file. The other
-    /// records and fields stay as the file has them.
-    private func saveRecord(_ record: HostRecord) {
+    /// records and fields stay as the file has them. Card A952b: the reason
+    /// when it was not written, else nil.
+    @discardableResult
+    private func saveRecord(_ record: HostRecord) -> String? {
         let file = HostRecordFile(url: config.hostsFile)
         do {
             var records = try file.load()
             guard let index = records.firstIndex(where: { $0.id == record.id }) else {
-                notice("\(record.name) is not in the host file: its device tool settings were not saved.")
-                return
+                let text = "\(record.name) is not in the host file: its device tool settings were not saved."
+                notice(text)
+                return text
             }
             records[index].firstHostID = record.firstHostID
             records[index].deviceTool = record.deviceTool
             try file.save(records)
+            return nil
         } catch {
-            notice("The host file was not saved: \(error)")
+            let text = "The host file was not saved: \(error)"
+            notice(text)
+            return text
         }
     }
 
-    /// A switch of the device tool in the menu of a host.
-    private func setDeviceSwitches(_ switches: DeviceToolSwitches, ofHost hostID: String) {
-        guard var host = hosts[hostID] else { return }
+    /// A switch of the device tool in the menu of a host. Card A952b: the
+    /// reason when the host file was not written (the switch holds in this
+    /// run of the app), else nil.
+    @discardableResult
+    private func setDeviceSwitches(_ switches: DeviceToolSwitches, ofHost hostID: String) -> String? {
+        guard var host = hosts[hostID] else { return nil }
         host.record.deviceTool = switches
         hosts[hostID] = host
-        saveRecord(host.record)
+        let saved = saveRecord(host.record)
         guard let devices else {
             notice("The device tool is off: its allow list was not read.")
-            return
+            return saved ?? "The device tool is off: its allow list was not read."
         }
         let connection = host.connection
         let expected = host.record.firstHostID ?? ""
         Task { await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: expected) }
         perform(devices.setSwitches(switches, hostRecord: hostID), host: hostID)
+        // Card A952: the Approvals page shows the switches.
+        render()
+        return saved
     }
 
     /// What the `device` stream of a host told.
@@ -2159,6 +2690,8 @@ extension AppModel {
         panel.onDecision = { [weak self] decision in
             guard let self, let devices = self.devices else { return }
             self.perform(devices.answer(requestID: requestID, decision: decision), host: hostID)
+            // Card A952: "Always" adds to the list that the Approvals page shows.
+            if decision == .always { self.render() }
         }
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let frame = screen.visibleFrame
@@ -2166,7 +2699,7 @@ extension AppModel {
             let step = CGFloat(devicePanels.count) * Theme.Sheet.padding
             panel.setFrameTopLeftPoint(NSPoint(x: frame.maxX - panel.frame.width - Theme.Sheet.padding - step, y: frame.maxY - Theme.Sheet.padding - step))
         }
-        panel.orderFrontRegardless()
+        presentDeviceCard(panel)
         devicePanels[requestID] = panel
         if isNew { postDeviceNotice("\(card.hostShortName) asks to run a command on this Mac.") }
     }
@@ -2465,6 +2998,14 @@ extension AppModel {
         work.moveBar = { [weak self] selection in self?.moveBar(selection) }
         work.moveBarAction = { [weak self] button, selection in self?.moveBarAction(button, selection) }
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        // The lead, A935: the composer of a moving or moved workspace names the other host.
+        chat.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        // The lead, A945c's check: the review and the archive name the other host as the chat does.
+        review.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        archive.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+        // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
+        work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
+        work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
     }
 
     /// The connection of a record for a move, or `nil` when it is not ready.
@@ -2509,7 +3050,32 @@ extension AppModel {
     /// "Move to ▸", "Take offline" and "Send back to <host>".
     fileprivate func addMoveItems(to menu: NSMenu?, hostID: String) -> NSMenu? {
         guard let selected = work.selected, selected.hostID == hostID else { return menu }
+        return addMoveItems(to: menu, workspace: selected.workspace, hostID: hostID)
+    }
+
+    /// Card A926. The menu of a row of the tab Workspaces: the move items of
+    /// its workspace, as the machine's menu has them for the selected one.
+    /// `nil` when it has none.
+    fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String) -> NSMenu? {
+        guard let workspace = hosts[hostID]?.work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
+        let menu = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
+        return menu?.items.isEmpty == false ? menu : nil
+    }
+
+    /// Card A926. The places that the selected workspace can move to now,
+    /// for the command bar: the items of the machine's menu that are on,
+    /// in their order, each opening the move sheet as its pick does.
+    func moveTargets() -> [PaletteActions.Target] {
+        guard let selected = work.selected, !aMoveRuns, !moveSheetIsOpen else { return [] }
         let workspace = selected.workspace
+        let hostID = selected.hostID
+        return WorkspaceMoveMenu.items(for: workspace, on: hostID, hosts: moveHosts.menuHosts, moveRuns: aMoveRuns).filter(\.isOn).map { item in
+            PaletteActions.Target(title: item.title) { [weak self] in self?.openMove(item, workspace, from: hostID) }
+        }
+    }
+
+    /// The move items of `workspace` on `hostID`, added to `menu`.
+    private func addMoveItems(to menu: NSMenu?, workspace: PWWorkspace, hostID: String) -> NSMenu? {
         let all = moveHosts
         guard workspace.state == .moved else {
             let items = WorkspaceMoveMenu.items(for: workspace, on: hostID, hosts: all.menuHosts, moveRuns: aMoveRuns)
@@ -2763,7 +3329,7 @@ extension AppModel {
     // MARK: The old copy sheet
 
     private func openOldCopy(_ kind: OldCopyModel.Kind, _ workspace: PWWorkspace, on hostID: String) {
-        let otherSheet = work.sheet != nil || chat.hasSheet || review.hasSheet || usage.hasSheet || archive.hasSheet || serversSheet != nil
+        let otherSheet = work.sheet != nil || chat.hasSheet || review.hasSheet || usage.hasSheet || archive.hasSheet
         guard !moveSheetIsOpen, !otherSheet, !pairing.hasSheet else {
             NSSound.beep()
             return
@@ -2848,21 +3414,22 @@ extension AppModel {
             }
         } else if let overlay = moveOverlay {
             moveOverlay = nil
-            if overlay.view.superview === shell { shell.setSheet(nil) }
+            if host.shownSheet === overlay.view { host.setSheet(nil) }
         }
     }
 
     private func presentMoveSheet(_ content: NSView, size: NSSize, cancel: @escaping @MainActor () -> Void) {
-        let view = SheetOverlay(content: content, size: size)
+        // Card A926: a dialog in the web's look, over the scrim of the dock's other sheets.
+        let view = SheetOverlay(dialog: content, size: size)
         view.onCancel = cancel
         moveOverlay = (view, size.height)
-        shell.setSheet(view)
-        shell.window?.makeFirstResponder(view)
+        host.setSheet(view)
+        host.window?.makeFirstResponder(view)
     }
 
     /// The keys go to the field of the name that the sheet asks for now.
     private func focusOldCopyField() {
-        guard let sheet = oldCopy, let overlay = moveOverlay?.view, let window = shell.window else { return }
+        guard let sheet = oldCopy, let overlay = moveOverlay?.view, let window = host.window else { return }
         let id = sheet.model.changedFiles == nil ? OldCopyID.name : OldCopyID.nameAgain
         guard let field = Self.moveView(in: overlay, withID: id) else { return }
         window.makeFirstResponder(field)
@@ -2889,14 +3456,15 @@ extension AppModel {
     /// Opens the sheet, unless another sheet is over the window.
     func openAddMachine() {
         guard addMachine == nil, !moveSheetIsOpen, work.sheet == nil, !chat.hasSheet, !review.hasSheet, !usage.hasSheet, !archive.hasSheet,
-            serversSheet == nil, !pairing.hasSheet
+            !pairing.hasSheet
         else { return }
         let controller = AddMachineController(hostsFile: config.hostsFile, tokens: tokens, deviceName: Self.deviceName) { [weak self] command in
             guard let self else { return AsyncThrowingStream { $0.finish() } }
             return self.startMachineRun(command)
         }
         let view = AddMachineSheet(model: controller.model)
-        let overlay = SheetOverlay(content: view, size: AddMachineSheet.size)
+        // Card A926: a dialog in the web's look, as high as what it shows.
+        let overlay = SheetOverlay(dialog: view, size: AddMachineSheet.size)
         overlay.onCancel = { [weak self] in self?.closeAddMachine() }
         view.onAction = { [weak self, weak controller] action in
             switch action {
@@ -2913,8 +3481,8 @@ extension AppModel {
             Task { await self?.machineAdded(record) }
         }
         addMachine = (controller, view, overlay)
-        shell.setSheet(overlay)
-        shell.window?.makeFirstResponder(Self.moveView(in: overlay, withID: AddMachineID.name) ?? overlay)
+        host.setSheet(overlay)
+        host.window?.makeFirstResponder(Self.moveView(in: overlay, withID: AddMachineID.name) ?? overlay)
     }
 
     /// Closes the sheet and ends the tool. The controller of a closed sheet
@@ -2924,7 +3492,7 @@ extension AppModel {
         addMachine = nil
         endMachineRun()
         open.controller.changed = {}
-        if open.overlay.superview === shell { shell.setSheet(nil) }
+        if host.shownSheet === open.overlay { host.setSheet(nil) }
         render()
     }
 
@@ -2962,6 +3530,7 @@ extension AppModel {
         let current = hosts[record.id]?.record ?? record
         if let old = hosts[record.id] {
             hosts[record.id] = nil
+            old.updateRetry?.cancel()
             await old.connection.stop()
             old.listener.cancel()
             old.chatListener.cancel()
@@ -2996,5 +3565,217 @@ extension AppModel {
             }
             self?.notice("\(record.name) was not ready in 15 seconds: no terminal was opened.")
         }
+    }
+}
+
+// MARK: - Card A940: the tab "Get started"
+
+extension AppModel {
+    /// Help → Get Started: the onboarding's tab comes back, in front.
+    public func showGetStarted() {
+        getStarted.show()
+    }
+
+    /// Card A940b. "Log in" of Get started: `open_agent_login` for the
+    /// account that its check asked about, and the terminal shows with its
+    /// line, as the agent menu does it (`ChatController.openAgentTerminal`).
+    /// The menu takes the account of a workspace; the tab has none, so it
+    /// names the account itself. The terminal is a login of the chat's
+    /// wiring: when it closes, the chat checks that account again too.
+    fileprivate func openGetStartedLogin(_ agentID: String, account: String, onHost hostID: String) async -> GetStartedFailure? {
+        guard let connection = hosts[hostID]?.connection else {
+            return GetStartedFailure(code: .unspecified, message: "no connection to this host")
+        }
+        do {
+            let terminal = try await connection.openAgentLogin(agentID, account: account)
+            let line = NoticeActions.loginLine(agent: chat.agentEntry(agentID, onHost: hostID), status: chat.part5.statuses[hostID]?[agentID])
+            chat.part5.logins[terminal.terminalID] = AgentTerminal(hostID: hostID, agentID: agentID, account: account, line: line, chatID: nil, isLogin: true)
+            chat.showTerminal(hostID, terminal.terminalID)
+            return nil
+        } catch {
+            let failure = GetStartedFailure(code: (error as? CommandError)?.code ?? .unspecified, message: GetStartedController.text(of: error))
+            notice("The login of \(agentID) did not open: \(failure.message)")
+            return failure
+        }
+    }
+
+    /// The tab reads the hosts of the app and uses its own flows: "Add a
+    /// machine…", the agent's login as the agent menu does it, a GitHub
+    /// login, and the sheet "Add a project".
+    fileprivate func wireGetStarted() {
+        var source = GetStartedSource()
+        source.machines = { [weak self] in
+            guard let self else { return [] }
+            return self.order.compactMap { id in
+                guard let host = self.hosts[id] else { return nil }
+                return GetStartedFacts.Machine(
+                    id: id, name: host.record.name, isLocal: host.record.isLocal, isReady: host.connectionState == .ready && host.state.epoch != nil)
+            }
+        }
+        // The first start is about This Mac: its engine sent its first state.
+        source.loaded = { [weak self] in
+            self?.hosts.values.contains { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil } ?? false
+        }
+        source.work = { [weak self] hostID in self?.hosts[hostID]?.work }
+        source.checkAgent = { [weak self] hostID, agentID, account in
+            guard let connection = self?.hosts[hostID]?.connection else {
+                throw GetStartedFailure(code: .unspecified, message: "no connection to this host")
+            }
+            let status = try await connection.checkAgent(agentID, account: account)
+            // The agent menu reads the same answer.
+            self?.chat.part5.statuses[hostID, default: [:]][agentID] = status
+            return status
+        }
+        source.run = { [weak self] hostID, command in
+            guard let connection = self?.hosts[hostID]?.connection else {
+                return .failure(GetStartedFailure(code: .unspecified, message: "no connection to this host"))
+            }
+            do {
+                switch try await connection.run(command).result {
+                case .error(let error)?: return .failure(GetStartedFailure(code: error.code, message: error.message))
+                case let result?: return .success(result)
+                case nil: return .failure(GetStartedFailure(code: .unspecified, message: "an answer with no result"))
+                }
+            } catch {
+                return .failure(GetStartedFailure(code: .unspecified, message: "\(error)"))
+            }
+        }
+        source.agentTerminals = { [weak self] in Set(self?.chat.part5.logins.keys.map { $0 } ?? []) }
+        source.addMachine = { [weak self] in self?.openAddMachine() }
+        source.logIn = { [weak self] hostID, agentID, account in
+            guard let self else { return GetStartedFailure(code: .unspecified, message: "the app is gone") }
+            return await self.openGetStartedLogin(agentID, account: account, onHost: hostID)
+        }
+        source.showTerminal = { [weak self] terminalID in self?.work.showTerminal(terminalID) }
+        source.addProject = { [weak self] hostID, clone in
+            guard let self else { return }
+            self.work.selectHost(hostID)
+            self.work.send(WorkspaceListAction.addProject)
+            if clone { self.work.send(AddProjectAction.setMode(.clone)) }
+        }
+        source.copy = { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        getStarted.opensAtFirstStart = config.opensGetStarted
+        getStarted.source = source
+        getStarted.dock = dock
+    }
+}
+
+// MARK: - Card A947: the Machines page of the Settings window
+
+extension AppModel {
+    /// What the app knows of one host, for the Machines page: its words and
+    /// its state, read from what the app keeps. Never its token, never its
+    /// address.
+    struct MachineFacts: Equatable, Sendable {
+        var id: String
+        var name: String
+        /// The Local engine: this Mac.
+        var isLocal: Bool
+        var connection: ConnectionState
+        /// Why it is not connected, in the words of the "+" menu
+        /// (`TerminalTabs.reason`); empty while ready.
+        var reason: String
+        /// A try to connect failed, and none worked since.
+        var failed: Bool
+        /// `Welcome.build` and `Welcome.os` of its last connection; empty
+        /// before one.
+        var build: String
+        var os: String
+        /// Its workspaces that are neither archived nor moved away; nil
+        /// before its first snapshot.
+        var workspaces: Int?
+        /// It can take a phone now, as its "Add a phone…" in the chip menu:
+        /// another host, ready on version 2 or more (CONTRACTS-7.md 4.5).
+        var canApprove: Bool
+    }
+
+    /// Every host of the app, in the order of the host file: the chip
+    /// menu's order.
+    var machineFacts: [MachineFacts] {
+        let inputs = Dictionary(tabInputs().map { ($0.chip.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.compactMap { id in
+            guard let host = hosts[id], let input = inputs[id] else { return nil }
+            let record = host.record
+            let ready = host.connectionState == .ready
+            let workspaces = host.state.epoch == nil
+                ? nil : host.work.workspaces.filter { !WorkController.isArchived($0) && $0.state != .moved }.count
+            return MachineFacts(
+                id: id, name: record.name, isLocal: record.isLocal, connection: host.connectionState, reason: TerminalTabs.reason(for: input),
+                failed: host.failure != nil, build: host.welcomeBuild, os: host.welcomeOS, workspaces: workspaces,
+                canApprove: !record.isLocal && ready && (pairing.protocolVersion(ofHost: id) ?? 0) > 1)
+        }
+    }
+}
+
+// MARK: - Card A952: the Approvals page of the Settings window
+
+extension AppModel {
+    /// What the Approvals page shows of the device tool of one host
+    /// (CONTRACTS-4.md 14.2, 14.6): its two switches, and the commands that
+    /// "Always" allowed on this Mac. The list is this Mac's; the host never
+    /// sees it.
+    struct AlwaysAllowFacts: Equatable {
+        var hostID: String
+        var name: String
+        /// "Let agents on <host> run commands on this Mac".
+        var enabled: Bool
+        /// "Allow 'Always' for <host>": a card offers "Always", and the list
+        /// is used.
+        var allowAlways: Bool
+        /// The commands of the list for this host, in the order they were added.
+        var entries: [DeviceAllowList.Entry]
+        var isFull: Bool
+    }
+
+    /// The device tool of every host but the Local engine (whose own
+    /// commands need no card), in the host file's order. Nil while the allow
+    /// list was not read: the device tool is off then.
+    var alwaysAllow: [AlwaysAllowFacts]? {
+        guard let devices else { return nil }
+        let list = devices.allowList
+        return order.compactMap { id in
+            guard let host = hosts[id], !host.record.isLocal else { return nil }
+            let switches = deviceSwitches(of: host.record)
+            return AlwaysAllowFacts(
+                hostID: id, name: host.record.name, enabled: switches.enabled, allowAlways: switches.allowAlways, entries: list.entries(hostRecord: id),
+                isFull: list.isFull(hostRecord: id))
+        }
+    }
+
+    /// "Allow 'Always'" of a host, as its menu sets it: the cards of that
+    /// host that show change at once. Card A952b: off at any time; on only
+    /// while the device tool of that host is on, as its menu allows. The
+    /// reason when it did not change or was not saved, else nil.
+    @discardableResult
+    func setAllowAlways(_ on: Bool, ofHost hostID: String) -> String? {
+        guard let record = hosts[hostID]?.record, !record.isLocal else { return nil }
+        var switches = record.deviceTool ?? DeviceToolSwitches()
+        guard switches.allowAlways != on else { return nil }
+        guard !on || switches.enabled else {
+            return "Agents on \(record.name) do not run commands on this Mac: turn that on in the menu of \(record.name) first."
+        }
+        switches.allowAlways = on
+        return setDeviceSwitches(switches, ofHost: hostID)
+    }
+
+    /// "Remove" of a command of the list: the next time, that command asks
+    /// first. The reason when the file was not written, else nil.
+    func removeAllowed(_ entry: DeviceAllowList.Entry) -> String? {
+        guard let devices else { return "The device tool is off: its allow list was not read." }
+        do {
+            try devices.removeAllowed(hostRecord: entry.hostRecord, command: entry.command, cwd: entry.cwd)
+        } catch {
+            return "The command was not removed: \(AppModel.text(of: error))"
+        }
+        render()
+        return nil
+    }
+
+    /// The cards of the device tool of a host that show now.
+    func deviceCards(ofHost hostID: String) -> [DeviceCard] {
+        devices?.cards(hostRecord: hostID) ?? []
     }
 }

@@ -64,7 +64,7 @@ struct A710Setup {
     /// the app was started for an action, with no scene: the model only
     /// reads its records, nothing is active.
     static func make(
-        session: PWSessionReset = phoneSession(), bundle: String? = "dev.pitwall.phone", center: A710Center = A710Center(),
+        session: PWSessionReset = phoneSession(), bundle: String? = "com.marclamy.bastion", center: A710Center = A710Center(),
         actionWait: TimeInterval = 5, inFront: Bool = false, gate: A710Gate = A710Gate(), start: Bool = true
     ) async throws -> A710Setup {
         let folder = try PhoneTempFolder().make()

@@ -172,7 +172,7 @@ struct A719Setup {
         let lines = A719Lines()
         let gate = A719Gate()
         let handler = PushHandler(
-            model: model, enabled: enabled, environment: environment, topic: "dev.pitwall.phone",
+            model: model, enabled: enabled, environment: environment, topic: "com.marclamy.bastion",
             permission: {
                 await gate.pass()
                 return permission.value

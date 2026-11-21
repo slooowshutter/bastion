@@ -21,7 +21,7 @@ use pitwall_work::push_rows::{
 };
 
 const HOST: &str = "11111111-2222-4333-8444-555555555555";
-const TOPIC: &str = "dev.pitwall.phone";
+const TOPIC: &str = "com.marclamy.bastion";
 
 /// A sender that records each push and answers what the test set for its
 /// token (`Sent` by default).

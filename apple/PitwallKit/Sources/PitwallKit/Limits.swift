@@ -25,6 +25,11 @@ public enum Limits {
     /// A connection that stayed ready this long starts the reconnect waits
     /// again from the first one, in seconds.
     public static let stableAfter: TimeInterval = 5
+    /// Card A977. A host that refused the app with `UPDATE_REQUIRED` is tried
+    /// again this often, in seconds: one connection attempt each time, until
+    /// it connects or leaves the app. Its update needs nobody on this Mac;
+    /// every other refusal waits for the owner.
+    public static let updateRetry: TimeInterval = 60
     /// Terminal output that a connection read and that no view took yet, in
     /// bytes (4 MiB). Above it the connection stops reading its socket.
     public static let clientOutputHeldBytes = 4_194_304
@@ -168,6 +173,12 @@ public enum Limits {
     public static let oauthLoginWait: TimeInterval = 600
     /// One request to the catcher, in bytes (`OAUTH_CATCHER_REQUEST_MAX_BYTES`).
     public static let oauthCatcherRequestMaxBytes = 16_384
+    /// Card A971c. How long a connection to the catcher may take to send its request head, from its opening, in
+    /// seconds (`OAUTH_CATCHER_IDLE`): a browser sends it at once.
+    public static let oauthCatcherIdle: TimeInterval = 5
+    /// Card A971c. The connections the catcher holds at once, and the callbacks that wait for the flow's state
+    /// (`OAUTH_CATCHER_CONNECTIONS_MAX`): a browser opens one or two; any process of the Mac may connect.
+    public static let oauthCatcherConnectionsMax = 8
     /// A description in the tools panel, in bytes (`TOOL_DESCRIPTION_SHOW_BYTES`).
     public static let toolDescriptionShowBytes = 512
     /// Sub-agents of one organization and family (`SUBAGENTS_MAX`).
@@ -257,6 +268,37 @@ public enum Limits {
     /// The files of one package, shared folders included, in bytes
     /// (`MOVE_PACKAGE_MAX_BYTES`).
     public static let movePackageMaxBytes: UInt64 = 4_294_967_296
+
+    // Search: CONTRACTS-9.md section 5. Each is also in `limits.rs`.
+
+    /// A query of `search_files`, in UTF-8 bytes (`SEARCH_QUERY_MAX_BYTES`
+    /// of CONTRACTS-9.md section 5).
+    public static let searchQueryMaxBytes = 1_024
+    /// Characters of a trimmed query before a search runs: a shorter one
+    /// asks nothing and clears the list (`SEARCH_QUERY_MIN_CHARS` of
+    /// CONTRACTS-9.md section 5).
+    public static let searchQueryMinChars = 2
+    /// Lines of one `search_results` (`SEARCH_LINES_MAX` of CONTRACTS-9.md
+    /// section 5).
+    public static let searchLinesMax = 500
+    /// The text of one line in a result, in bytes (`SEARCH_LINE_MAX_BYTES`
+    /// of CONTRACTS-9.md section 5).
+    public static let searchLineMaxBytes = 1_000
+    /// What of one line the engine scans for matches, in bytes
+    /// (`SEARCH_LINE_SCAN_MAX_BYTES` of CONTRACTS-9.md section 5).
+    public static let searchLineScanMaxBytes = 65_536
+    /// Encoded `files` of one result, in bytes (768 KiB,
+    /// `SEARCH_RESULT_BYTES` of CONTRACTS-9.md section 5).
+    public static let searchResultBytes = 786_432
+    /// Matching lines that the engine counts before the count stops
+    /// (`SEARCH_COUNT_MAX` of CONTRACTS-9.md section 5).
+    public static let searchCountMax = 50_000
+    /// One search, in seconds (`SEARCH_TIMEOUT` of CONTRACTS-9.md section 5).
+    public static let searchTimeout: TimeInterval = 10
+    /// From the last key to the search, in seconds (`SEARCH_DEBOUNCE` of
+    /// CONTRACTS-9.md section 5).
+    public static let searchDebounce: TimeInterval = 0.25
+
     /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
     public static let moveOriginMaxBytes = 2_048
     /// A project, organization, account or GitHub login name, in characters

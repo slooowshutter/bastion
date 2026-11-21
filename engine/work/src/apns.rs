@@ -31,7 +31,7 @@ use crate::push_rows::{Push, PushAnswer, PushError, PushSender};
 /// The lead's decision for E708: the sender sends only for the topic of the
 /// phone app. A row with another topic is refused with no call to Apple, so
 /// a device can never make the host push to the bundle of another app.
-const PHONE_TOPIC: &str = "dev.pitwall.phone";
+const PHONE_TOPIC: &str = "com.marclamy.bastion";
 
 /// The most of `curl`'s standard output that is kept: Apple's body and the
 /// status line of `--write-out`. Apple answers nothing, or a short JSON

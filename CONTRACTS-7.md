@@ -88,6 +88,7 @@ On a connection of version 1, neither side sends a message, a `oneof` arm, a fie
 | `HostEvent` arms `pair_offer_upserted`, `pair_offer_ended` | Not sent. The `host` stream of that subscription numbers its own events: each event that it sends has the `seq` of the one before plus 1, from the `seq` of its snapshot. Reason: a gap stops the stream (CONTRACTS.md 6.1 rule 4), and the `host` stream has no position across subscriptions (6.4), so the numbers of one subscription need not be those of the engine |
 | `Command` arms `begin_pairing`, `end_pairing`, `answer_pair`, `register_push`, `remove_push`, `set_presence`, `set_push_key`; `CommandResult.pairing_offer` | A client never sends them. A host that gets one on a connection of version 1 answers `INVALID_ARGUMENT` "This command needs protocol 2.". The Mac app shows "Add a phone" off on such a host, with "Update Pitwall on <host name> to add a phone." (not reachable in part 7, 2.3) |
 | Enums `DeviceKind`, `PairOutcome`, `PairDecision`, `PushEnvironment` | Only inside new messages |
+| `Command` arm 98 `search_files`, `CommandResult` arm 65 `search_results` (CONTRACTS-9.md section 3) | A client never sends them. A host answers `INVALID_ARGUMENT` "This command needs protocol 2." |
 
 So a client of version 1 gets nothing of part 7: no offer shows on an old Mac app, and no push follows a presence that it never sent (7.4).
 
@@ -657,7 +658,7 @@ Built now against a fake of Apple's service, switched on later with one key file
 ```
 url = "https://api.push.apple.com/3/device/<token>"
 header = "authorization: bearer <token of Apple>"
-header = "apns-topic: dev.pitwall.phone"
+header = "apns-topic: com.marclamy.bastion"
 header = "apns-push-type: alert"
 header = "apns-priority: 10"
 header = "apns-expiration: <seconds>"
@@ -709,7 +710,7 @@ The phone registers the categories `PW_APPROVAL` ("Allow" with `.authenticationR
 - For an action, the app finds the host record whose `firstHostID` is `h`, uses its open connection or connects with its key (usable after the first unlock, 3.5), and sends `answer_approval { chat_id: c, request_id: r }` (CONTRACTS-3.md 8): for "Deny", `decision` `DENY`; for "Allow", `decision` `ALLOW_ONCE`, or, when the request had `choices`, the `choice_id` of its first choice of kind `ALLOW_ONCE`. No `done` within `NOTIFY_ACTION_WAIT`, or an error: a local notification "Your answer did not reach <host name>. Open Pitwall to answer it." whose tap opens the chat.
 - A tap on the notification itself opens the app on that chat.
 
-In the Simulator, without the account: `xcrun simctl push booted dev.pitwall.phone tests/fixtures/push/approval.apns` (the body above, with `"Simulator Target Bucket": "dev.pitwall.phone"`; card A719) shows the notification with its one button "Deny".
+In the Simulator, without the account: `xcrun simctl push booted com.marclamy.bastion tests/fixtures/push/approval.apns` (the body above, with `"Simulator Target Bucket": "com.marclamy.bastion"`; card A719) shows the notification with its one button "Deny".
 
 **Decided after the check of A710 (the lead, 16 Nov).** (a) The model and the one delegate exist before the launch of the app finishes, with no scene: `PitwallPhoneApp.init` calls `PhoneRoot.launchAtStart` (`App/`, one call), so an action that iOS delivers to an app it starts in the background is handled. (b) The owner pressed a button, so every action that the phone refuses or loses ends with the local notification "Your answer did not reach <host name>. Open Pitwall to answer it." (whose tap opens the chat): a host that the phone does not know (<host name> is then "your Mac"), an action with no request ID, a chat that the host does not list, no `done` within `NOTIFY_ACTION_WAIT`, and an error. Only an answer that is already on its way, one that was answered already, and a request that does not wait any more end with no word. (c) "Allow" is answered only for an approval that a notification of this run of the app showed with that button; a push never has it (7.3), and an "Allow" from anything else is a refusal as in (b). (d) When `NOTIFY_ACTION_WAIT` passes, the command is dropped, and the connection of that record is stopped and started again (PitwallKit cannot cancel one command), so it is never sent after the owner was told that it did not reach. A connection that an action had to start stops again when the actions are done and the app is not active.
 
@@ -1135,9 +1136,9 @@ The host for these is `cargo run -p pitwall-cli --example p7_host -- --root <tem
 
 ### 16.2 What needs the owner's hands
 
-1. **A real iPhone**: to install the app on it, a signed build with his Apple developer account (a development certificate and a provisioning profile for `dev.pitwall.phone`).
+1. **A real iPhone**: to install the app on it, a signed build with his Apple developer account (a development certificate and a provisioning profile for `com.marclamy.bastion`).
 2. **Tailscale on the iPhone**, logged in as the same Tailscale user as the hosts.
-3. **Push**: in his developer account, the Push Notifications capability for `dev.pitwall.phone` and the `aps-environment` entitlement in the build; `PitwallPush` set to `YES`; an APNs key (`AuthKey_<KEY_ID>.p8`), then on each host `pitwall push key <file> --team <TEAM_ID>`. The file stays on his Mac, never in the repository. To try first: that `ring` reads that file (it refuses a PKCS#8 key with no public key; then `set_push_key` says "This is not a push key of Apple."), and that `/usr/bin/curl -V` lists `HTTP2` on each host.
+3. **Push**: in his developer account, the Push Notifications capability for `com.marclamy.bastion` and the `aps-environment` entitlement in the build; `PitwallPush` set to `YES`; an APNs key (`AuthKey_<KEY_ID>.p8`), then on each host `pitwall push key <file> --team <TEAM_ID>`. The file stays on his Mac, never in the repository. To try first: that `ring` reads that file (it refuses a PKCS#8 key with no public key; then `set_push_key` says "This is not a push key of Apple."), and that `/usr/bin/curl -V` lists `HTTP2` on each host.
 4. **TestFlight**: a record in App Store Connect, an upload, himself as tester.
 5. **What only a real phone shows**: the key in the Secure Enclave, the camera reading the QR code, a push to a phone whose app was killed, "Allow" with Face ID from the locked screen, "Deny" from the locked screen in the time that iOS gives an action, iOS ending the background task, what a short name resolves to through MagicDNS, and that `getifaddrs` shows the `utun` address of Tailscale to another app on iOS (5.2 step 0: only a `utun` interface counts; if iOS hides it, `TailnetCheck` must change before the first real pairing).
 6. **The first pairing**: "Add a phone" on his Mac, the QR code read by the iPhone Camera, then "Allow" on his Mac: that click is the approval.
@@ -1148,7 +1149,7 @@ The host for these is `cargo run -p pitwall-cli --example p7_host -- --root <tem
 - One APNs key for that App ID only, for the Sandbox (builds installed from Xcode): "Bastion push sandbox". The real engine accepted the file (`pitwall push key`, on a test host that was then removed). A second key, "Bastion push production" (TestFlight and App Store), is prepared and waits for his click. Apple has no key for one app and both environments; the engine holds one key at a time.
 - The files are on his Mac, outside every repository and outside the build folders.
 
-**Still open before a real push:** the bundle ID of the app (`apple/PhoneApp/project.yml`) and the push topic that the sender uses must change from `dev.pitwall.phone` to `com.marclamy.bastion`, as one small card with its tests. The frozen session of `tests/fixtures/protocol/v2/` keeps the old topic: it is a recording. Until then points 1 and 3 above read with the new ID.
+**Done on 20 Nov 2026** (the owner asked for it): the bundle ID of the app (`apple/PhoneApp/project.yml`) and the one topic that the sender accepts (`PHONE_TOPIC`, `engine/work/src/apns.rs`) are `com.marclamy.bastion`, and the tests, the push fixture and the scripts of `tests/p7/` follow. Nothing else is renamed: the Keychain service `dev.pitwall.phone.keys` (a new name would lose the device keys of a paired phone), the subsystem of the logs, the name of the URL type, and the bundle IDs of the two test targets stay. The frozen session of `tests/fixtures/protocol/v2/` keeps the old topic: it is a recording. The examples in the comments of the schema keep it too (a change there would make `pitwall.pb.swift` again for no use).
 
 ## 17. What the lead decided
 

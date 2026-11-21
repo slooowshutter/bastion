@@ -9,9 +9,9 @@ import Testing
 
 private typealias Look = Theme.Review
 
-private let paneSize = NSSize(
-    width: Theme.Metric.referenceSize.width - Theme.Metric.railWidth - Theme.Metric.iconBarWidth,
-    height: Theme.Metric.referenceSize.height - Theme.Metric.headerHeight)
+/// Card A921: the size of design 15's middle pane, kept as the tests' own
+/// size (its rail, icon bar and header left `Theme`).
+private let paneSize = NSSize(width: 1424, height: 897)
 
 private let revisionA = String(repeating: "a1", count: 32)
 private let revisionB = String(repeating: "b2", count: 32)
@@ -69,24 +69,23 @@ private final class Bench {
     #expect(code.text == a26SampleCode && code.isEditable && code.language == .typescript)
     #expect(view.text == a26SampleCode && !view.isDirty && bench.seen.actions.isEmpty)
     #expect(text(view, EditorID.path) == "web/lib/scoring/score-fight.ts")
-    #expect(isShown(view, EditorID.save) && !isOn(view, EditorID.save), "nothing to save yet")
-    #expect(shownText(find(view, EditorID.save)).contains("Save") && isOn(view, EditorID.close))
+    // Card A921: the web's "Save" shows only while there is something to save.
+    #expect(!isShown(view, EditorID.save) && !isOn(view, EditorID.save), "nothing to save yet")
+    #expect(isOn(view, EditorID.close))
     #expect(!isShown(view, EditorID.notice) && !isShown(view, EditorID.conflict) && !isShown(view, EditorID.reload))
     #expect(text(view, EditorID.language) == "TypeScript" && text(view, EditorID.lineEnds) == "LF" && text(view, EditorID.state) == "Saved on Home Mac")
     #expect(shownText(view).contains("UTF-8"))
 
     // The code is between the head and the foot, over the whole width.
     let frame = topFrame(code, in: view)
-    #expect(abs(frame.minY - Look.peekHeadHeight) <= 1.5 && abs(frame.maxY - (paneSize.height - Look.peekFootHeight)) <= 1.5 && abs(frame.width - paneSize.width) <= 0.5)
-    let save = topFrame(try #require(find(view, EditorID.save)), in: view)
+    #expect(abs(frame.minY - Theme.Code.headHeight) <= 1.5 && abs(frame.maxY - (paneSize.height - Theme.Code.footHeight)) <= 1.5 && abs(frame.width - paneSize.width) <= 0.5)
     let closeButton = topFrame(try #require(find(view, EditorID.close)), in: view)
-    #expect(abs(closeButton.maxX - (paneSize.width - Look.peekHeadPaddingRight)) <= 1.5 && abs(closeButton.minX - save.maxX - Look.peekButtonsGap) <= 1)
-    #expect(abs(save.height - Look.peekButtonHeight) <= 0.5)
+    #expect(abs(closeButton.maxX - (paneSize.width - Theme.Code.buttonRight)) <= 1.5 && abs(closeButton.height - Theme.Code.button) <= 0.5)
     #expect(cutLabels(view).isEmpty, "\(cutLabels(view))")
     #expect(strays(view).isEmpty, "\(strays(view))")
 
     let png = try shoot(view, size: paneSize, as: "a26c-editor.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: paneSize.width / 2, y: 4)), Theme.Color.surface))
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: paneSize.width / 2, y: 4)), Theme.Color.bg), "the web's head has no ground of its own")
     #expect(close(Snapshotter.color(in: png, at: NSPoint(x: paneSize.width - 80, y: paneSize.height / 2)), Theme.Color.bg))
     #expect(press(view, EditorID.close) && bench.seen.actions == [.close])
 }
@@ -146,8 +145,9 @@ private final class Bench {
     // The notice is between the head and the code.
     let notice = topFrame(try #require(find(view, EditorID.notice)), in: view)
     let code = topFrame(try #require(bench.code), in: view)
-    #expect(notice.minY >= Look.peekHeadHeight && notice.maxY <= Look.peekHeadHeight + Theme.Code.noticeHeight + 1 && abs(code.minY - (Look.peekHeadHeight + Theme.Code.noticeHeight)) <= 1.5)
-    #expect(abs(notice.minX - Theme.Code.noticePaddingX) <= 2)
+    let head = Theme.Code.headHeight
+    #expect(notice.minY >= head && notice.maxY <= head + Theme.Code.noticeHeight + 1 && abs(code.minY - (head + Theme.Code.noticeHeight)) <= 1.5)
+    #expect(abs(notice.minX - Theme.Code.headPaddingX) <= 2)
 
     bench.set { $0.document?.readOnly = .tooLarge }
     #expect(text(view, EditorID.notice) == "Read-only: the file is larger than 512 KB. This is its first part.")
@@ -204,7 +204,7 @@ private final class Bench {
     let leftFrame = topFrame(left, in: view)
     let rightFrame = topFrame(right, in: view)
     #expect(abs(leftFrame.width - rightFrame.width) <= 1.5 && leftFrame.maxX <= rightFrame.minX && abs(leftFrame.minY - rightFrame.minY) <= 0.5)
-    #expect(abs(leftFrame.minY - (Look.peekHeadHeight + Theme.Code.noticeHeight + Look.peekFootHeight)) <= 2)
+    #expect(abs(leftFrame.minY - (Theme.Code.headHeight + Theme.Code.noticeHeight + Theme.Code.conflictTitleHeight)) <= 2)
     #expect(!isOn(view, EditorID.save), "no plain save while the conflict shows")
     #expect(!bench.key("s") && !bench.key("f") && bench.seen.actions.isEmpty)
     #expect(strays(view).isEmpty, "\(strays(view))")

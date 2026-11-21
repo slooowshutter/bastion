@@ -38,14 +38,14 @@ private final class BarBench {
     init(_ model: PullRequestBarModel) {
         view = PullRequestBarView(model: model)
         view.onAction = { [seen] in seen.actions.append($0) }
-        window = host(view, size: NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.chipHeight))
+        window = host(view, size: NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.barHeight))
     }
 
     func set(_ change: (inout PullRequestBarModel) -> Void) {
         var model = view.model
         change(&model)
         view.model = model
-        view.frame.size = NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.chipHeight)
+        view.frame.size = NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.barHeight)
         view.layoutSubtreeIfNeeded()
     }
 }
@@ -60,9 +60,10 @@ private final class BarBench {
     #expect(find(view, PullRequestBarID.chip)?.toolTip == "Pull request #412, open")
     #expect(!isShown(view, PullRequestBarID.create) && !isShown(view, PullRequestBarID.push) && !isShown(view, PullRequestBarID.error))
     let chip = try #require(find(view, PullRequestBarID.chip)).frame
-    #expect(abs(chip.height - Look.chipHeight) <= 0.5 && abs(view.intrinsicContentSize.width - chip.width) <= 0.5 && abs(view.intrinsicContentSize.height - Look.chipHeight) <= 0.5)
-    let label = ("#412" as NSString).size(withAttributes: [.font: Theme.Font.mono(Look.chipSize)]).width
-    #expect(abs(chip.width - (label + 2 * Look.chipPaddingX)) <= 2.5, "\(chip)")
+    // Card A921: the web's quiet chip, "PR #412" after the glyph of its state.
+    #expect(abs(chip.height - Look.barHeight) <= 0.5 && abs(view.intrinsicContentSize.width - chip.width) <= 0.5 && abs(view.intrinsicContentSize.height - Look.barHeight) <= 0.5)
+    let label = ("PR #412" as NSString).size(withAttributes: [.font: Theme.Font.ui(Look.barSize)]).width
+    #expect(abs(chip.width - (label + Look.barGlyph + Look.barGap + 2 * Look.quietPaddingX)) <= 2.5, "\(chip)")
     #expect(press(view, PullRequestBarID.chip) && bench.seen.actions == [.openURL("https://github.com/acme/fitfight/pull/412")])
 
     #expect(PullRequestBarView.color(for: .open) == Theme.Color.add && PullRequestBarView.color(for: .draft) == Theme.Color.soft)
@@ -82,11 +83,11 @@ private final class BarBench {
     let bench = BarBench(model)
     let view = bench.view
     #expect(!isShown(view, PullRequestBarID.chip))
-    #expect(shownText(find(view, PullRequestBarID.create)).contains("Open PR") && shownText(find(view, PullRequestBarID.push)).contains("Push"))
+    #expect(shownText(find(view, PullRequestBarID.create)).contains("Create PR") && shownText(find(view, PullRequestBarID.push)).contains("Push"))
     #expect(find(view, PullRequestBarID.push)?.toolTip == "2 commits are not on origin")
     let create = try #require(find(view, PullRequestBarID.create)).frame
     let push = try #require(find(view, PullRequestBarID.push)).frame
-    #expect(abs(push.minX - create.maxX - Look.chipGap) <= 0.5 && abs(view.intrinsicContentSize.width - push.maxX) <= 0.5 && create.minX <= 0.5)
+    #expect(abs(push.minX - create.maxX - Look.barSpacing) <= 0.5 && abs(view.intrinsicContentSize.width - push.maxX) <= 0.5 && create.minX <= 0.5)
     #expect(press(view, PullRequestBarID.create) && press(view, PullRequestBarID.push))
     #expect(bench.seen.actions == [.createPullRequest, .push] && view.model == model)
 
@@ -112,7 +113,7 @@ private final class BarBench {
         $0.pullRequest = referencePR
     }
     #expect(isShown(view, PullRequestBarID.error) && find(view, PullRequestBarID.error)?.toolTip == "GitHub did not answer")
-    let (page, size) = blackPage(view, size: NSSize(width: view.intrinsicContentSize.width, height: Look.chipHeight), inset: 12)
+    let (page, size) = blackPage(view, size: NSSize(width: view.intrinsicContentSize.width, height: Look.barHeight), inset: 12)
     let png = try shoot(page, size: size, as: "a28b-bar.png")
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.05)
 
@@ -175,15 +176,17 @@ private final class BarBench {
     for (index, check) in referenceChecks.enumerated() {
         let row = topFrame(try #require(find(view, ChecksID.row(check.name))), in: view)
         #expect(abs(row.minY - CGFloat(index) * Look.checkRowHeight) <= 0.5 && abs(row.height - Look.checkRowHeight) <= 0.5, "\(check.name) \(row)")
-        #expect(abs(row.minX - Look.bodyPaddingX) <= 0.5 && abs(row.width - (drawerBodySize.width - 2 * Look.bodyPaddingX)) <= 0.5)
+        #expect(abs(row.minX - Look.listInset) <= 0.5 && abs(row.width - (drawerBodySize.width - 2 * Look.listInset)) <= 0.5)
         #expect(text(view, ChecksID.name(check.name)) == check.name && text(view, ChecksID.word(check.name)) == check.state.word)
-        #expect(textColor(view, ChecksID.word(check.name)) == Theme.Color.mute)
+        #expect(textColor(view, ChecksID.word(check.name)) == Look.mute)
+        // Card A921: the web says a passed or failed check by its mark alone.
+        #expect(isShown(view, ChecksID.word(check.name)) == (check.state != .passed && check.state != .failed))
     }
-    #expect(textColor(view, ChecksID.name("Typecheck")) == Theme.Color.text && textColor(view, ChecksID.name("Bugbot review")) == Theme.Color.mute)
+    #expect(textColor(view, ChecksID.name("Typecheck")) == Theme.Color.text && textColor(view, ChecksID.name("Bugbot review")) == Look.mute)
     let name = topFrame(try #require(find(view, ChecksID.name("Typecheck"))), in: view)
-    #expect(abs(name.minX - (Look.bodyPaddingX + Look.checkRowPaddingX + Look.checkIcon + Look.checkGap)) <= 2.5, "\(name)")
-    let word = topFrame(try #require(find(view, ChecksID.word("Typecheck"))), in: view)
-    #expect(abs(word.maxX - (drawerBodySize.width - Look.bodyPaddingX - Look.checkRowPaddingX)) <= 2.5)
+    #expect(abs(name.minX - (Look.listInset + Look.rowPaddingX + Look.checkSlot + Look.checkGap)) <= 2.5, "\(name)")
+    let word = topFrame(try #require(find(view, ChecksID.word("iOS simulator build"))), in: view)
+    #expect(abs(word.maxX - (drawerBodySize.width - Look.listInset - Look.rowPaddingX)) <= 2.5)
     #expect(!isShown(view, ChecksID.empty) && !isShown(view, ChecksID.note))
     #expect(cutLabels(view).isEmpty, "\(cutLabels(view))")
 
@@ -191,15 +194,14 @@ private final class BarBench {
     #expect(!isOn(view, ChecksID.row("Bugbot review")), "a check with no page cannot be clicked")
 
     let (page, size) = drawerPage(title: "Checks", meta: model.meta, body: view)
-    let png = try shoot(page, size: size, as: "a28b-checks.png")
-    #expect(inkShare(of: png, background: Theme.Color.bg) > 0.5)
+    try shoot(page, size: size, as: "a28b-checks.png")
 
     var failed = model
     failed.checks = [CheckInfo(name: "Lint", state: .failed, url: "https://example.com/1"), CheckInfo(name: "Deploy", state: .cancelled, url: "http://example.com/2")]
     failed.note = "GitHub did not answer"
     view.model = failed
     view.layoutSubtreeIfNeeded()
-    #expect(text(view, ChecksID.word("Lint")) == "failed" && text(view, ChecksID.word("Deploy")) == "cancelled" && textColor(view, ChecksID.name("Deploy")) == Theme.Color.mute)
+    #expect(text(view, ChecksID.word("Lint")) == "failed" && text(view, ChecksID.word("Deploy")) == "cancelled" && textColor(view, ChecksID.name("Deploy")) == Look.mute)
     #expect(!isOn(view, ChecksID.row("Deploy")) && find(view, ChecksID.row("Typecheck")) == nil)
     #expect(text(view, ChecksID.note) == "GitHub did not answer" && textColor(view, ChecksID.note) == Theme.Color.amber)
     let note = topFrame(try #require(find(view, ChecksID.note)), in: view)

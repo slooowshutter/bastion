@@ -3435,7 +3435,7 @@ The center of the owner's ask: "directly the page with the link".
 | A form or a rule on the server (a check, a limit, a permission) | The page that uses it, plus the cases to try: "an empty name is refused", "an 11th fight in one day is refused". With no page, "Try it" runs the call or the test that the agent wrote, and shows the answer |
 | An email or a notification | The agent's preview of it, or "Send it to me" at the owner's own address |
 | A change in the database | The data browser (12) opened on that table |
-| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it |
+| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it. Full design: 56 |
 | A component with a Storybook story | The story's address |
 | A PR | The PR drawer (8), with the test links of its workspace on top |
 
@@ -6013,13 +6013,550 @@ Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked
 2. A project with no verify skill: who writes it? Proposed: the agent proposes it at "Set up this project", the owner accepts it.
 3. Read the two linked posts before 52.4 goes into PLAN.md? Proposed: yes.
 
-## 53. A notepad for each project and each chat, and a tool that searches earlier messages
+## 53. Dillon Mulroy's post on X, run by itself: a button or a schedule, with its own screen
+
+Asked by the owner on 20 Nov (notes, dm-1). Idea only, no build.
+
+**Source.** A post by Dillon Mulroy on X, 20 Nov 2026 ([post](https://x.com/dillon_mulroy/status/2123761892787175459)). Not read yet: X refused the web fetch, and the owner's Chrome showed an error page. The owner sent the link with no other words, so what the post describes is still to write here.
+
+**What the owner wants.**
+
+- What the post describes, added to Pitwall.
+- A button that does it, and a schedule (cron) that does it with no click.
+- A good screen around it, so it is not only a command.
+
+**Still to do for this section.**
+
+- Read the post, then write what it says in this project's words, and what Pitwall takes from it.
+- Say where the button goes, what the schedule runs on (the home machine of section 5 or the cloud), and what the screen shows.
+- Give it a part of PLAN.md.
+
+## 54. Watch for known holes (CVEs) in every project, and say it first: the fix, its size in lines, and its impact
+
+Asked by the owner on 21 Nov (notes, cve-1). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall watches the CVEs by itself, and says that a project has a hole before the owner asks.
+- With each hole, an action to take.
+- With each action, a guess of how many lines it changes, and its impact.
+
+**What exists already, and what is new.** Three parts of this list touch it, and all three wait. 15.2 (the security check) finds known holes once a week with the audit command of the package manager. 15.3 ("Dependencies") updates packages once a week. 19.4 ("A vulnerability") starts when the owner shares a post about a hole. This section is the push: a new advisory that matches a lock file of a project reaches the owner within the hour, already sorted, with the fix and its size.
+
+**What the best do, and what we take.** From what is known; to check against their pages before this goes into PLAN.md.
+
+| Product | What it does | What we take |
+|---|---|---|
+| Dependabot alerts (GitHub) | Matches the GitHub advisory database to the dependency graph of a repository. An alert per hole, and a PR with the update | The alert and the PR. Not the noise: it does not check that the code calls the part that has the hole, so most alerts are for code never run |
+| OSV.dev and `osv-scanner` (Google) | A free, open database that merges the advisories of each ecosystem (RustSec, GitHub, PyPI, Go and others). One query with a list of names and versions gives back the holes. `osv-scanner` reads lock files | The source. One batch query, and only names and versions leave the machine |
+| `govulncheck`, Semgrep Supply Chain, Endor Labs, Snyk | Reachability: is the function that has the hole called from this code? | The filter that cuts most of the noise, done here by an agent that reads the code |
+| CISA KEV and EPSS | KEV lists the holes exploited in the wild. EPSS gives the chance of an exploit in the next 30 days | The order of the list, and when to notify |
+| Socket.dev | Malware and suspicious new versions of packages, not only CVEs | Later, a section of its own (open question 4) |
+
+What none of them does: say how big the fix is, in lines of the project's code, before it is written. That is the new part.
+
+**How it would work.**
+
+| Part | Proposal |
+|---|---|
+| Watch | The engine on the home machine (section 5) reads the lock files of each project (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `bun.lock`, `yarn.lock`, `Package.resolved`, `uv.lock`, `poetry.lock`, `go.sum`) and asks OSV.dev in one batch. Every hour, and at once when a lock file changes. No agent, no usage: a plain HTTP query |
+| Sort | Dropped: holes already fixed in the locked version, and withdrawn advisories. Lowered: a dev dependency or a build tool that does not ship in the app. Order: exploited in the wild (KEV), then reached, then EPSS, then the severity |
+| Reach | An agent, read only, for each hole that passed the sort. It finds the calls to the function or module named in the advisory. Answer: reached, with each `file:line`; not reached, with how it looked; or unknown |
+| Action | One of three. Update to the fixed version. A workaround when no fixed version exists (a setting, a check on the input, or a swap to another package). Or "nothing to do", with the reason, when it is not reached |
+| Lines | Lock files are not counted: they are generated. Lines of the project's own code: 0 for a patch or minor update with no change of API. For a major update, the agent reads the changelog of the package between the two versions, lists the removed or changed APIs, counts their uses in the code, and gives a range: "10 to 30 lines in 4 files". After the fix, the real count goes next to the guess, so the guesses can be checked and improve |
+| Impact | Two sides. The hole: the severity, exploited or not, reached or not, what an attacker gets, and which part it is in (the server, the phone app, a build tool only). The fix: the files and screens it touches, the tests that cover them, and the risk of the update (major or minor, how old the new version is) |
+| Tell | A notification on the phone and the Mac when the hole is exploited in the wild, or critical and reached. The rest: a list on the screen of the project, and a line in the weekly summary (15.3). As in 15.2: never a GitHub issue, and a PR title does not describe the hole |
+| Act | "Fix it": a workspace with the update, the gate run, and a draft PR. The same hole in several projects: one button, one card per project (19.4). "Ignore": with a reason, and a date when it comes back |
+
+**An alert, as the owner would see it.** An invented example, not a real hole.
+
+> **shop / api** · High · exploited in the wild · reached
+> `fastjson-x` 2.3.1: a crafted request runs code on the server (CVE-2026-NNNNN).
+> Called in `src/routes/upload.ts:42` and `src/routes/import.ts:17`.
+> Fix: update to 3.0.2, a major update. About 15 to 25 lines in 2 files: `parse()` takes options now.
+> Touches: upload and import. Covered by 6 tests.
+> [Fix it] [Ignore until…]
+
+**This repository today, 21 Nov.** Eight lock files are tracked: `engine/Cargo.lock` (208 crates), three `Package.resolved` in `apple/`, one in `tests/chatlist/`, two `package-lock.json` (`testing-ui/`, `design/explorer/`), and one `Cargo.lock` in `research/`. `scripts/gate.sh` runs `cargo deny check licenses` only, not `advisories`: nothing checks this repository for known holes today.
+
+**First step, before any code.**
+
+1. Run `osv-scanner` on the eight lock files, and `cargo deny check advisories` on the engine.
+2. For each hole found, guess by hand: reached or not, and the lines of the fix. Then fix one and compare. This shows whether the guess of lines is worth building.
+
+**Left out, and why.**
+
+- A database of our own: OSV.dev and GitHub's are free and already merged.
+- Paid scanners: OSV.dev and an agent that reads the code cover one person's projects.
+- Merging a fix with no click: each fix waits for the owner's yes, as every card.
+- Scans of the live app, containers or the host's system packages: that is not the code of a project, and 15.2 already says no to anything against the live app.
+
+**Open questions, each with a proposal.**
+
+1. Which projects are watched? Proposed: every project added to Pitwall, with a switch per project.
+2. How often? Proposed: every hour, and at once when a lock file changes.
+3. A project that already has Dependabot: still watched? Proposed: yes, Pitwall adds the reach and the size, and the alert links to the Dependabot PR when there is one.
+4. Malware in packages (as Socket.dev does), not only CVEs? Proposed: later, a section of its own.
+5. Give it a part of PLAN.md. Proposed: after 15.2, as it shares its engine and its rules.
+
+## 55. The projects folder: list every project, propose a review of each, and sort what it finds into big rocks and small rocks
+
+Asked by the owner on 21 Nov (notes, cve-2). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall recommends that the user gives it the folder where they keep all their projects.
+- It lists them.
+- It proposes to review them: optimization, security, and the like.
+- It sorts what it finds into big rocks and small rocks.
+
+"Big rocks and small rocks" is read here as the jar of rocks: the few big changes that matter go first, and the many small fixes fill the gaps around them. To confirm (open question 1).
+
+**What exists already.** 3.4 asks the macOS permission for the projects folder, but only reads it one time, so that macOS asks. Section 18 wants "Add a project" to list the repositories at once. Section 50 finds an icon in each project. Section 54 watches the lock files, but only of the projects already added. Nobody looks at the whole folder and says what is in it.
+
+**The owner's folder, counted on 21 Nov** (`~/Documents/Code`, read only, two levels deep):
+
+| Count | Repositories |
+|---|---|
+| All | 169 (93 at the top level) |
+| A commit in the last 90 days | 30 |
+| No remote: the only copy is this Mac | 33 |
+| Changes not committed (untracked files count) | 111 |
+| A lock file at the root, so section 54 can watch it | 104 |
+
+So the list is worth having on its own, and a review of all 169 is not: the review starts with the 30 that are alive.
+
+**How it would work.**
+
+| Step | Proposal |
+|---|---|
+| Ask | In "Set up this Mac" (3.4), the row of the projects folder becomes a question: "Where do you keep your projects?" With a guess already filled in: the folder that holds the most git repositories among `~/Documents/Code`, `~/Code`, `~/Developer`, `~/Projects` and `~/src`. One click to confirm, Finder to change it, and more than one folder is fine. Also in the settings, later |
+| List | No agent, no usage. Each folder with a `.git`, two levels deep. A row per project: its icon (50), the date of the last commit, the languages, the lock files, GitHub or no remote, the changes not committed. Sorted by the last commit. A project is not added to Pitwall until the owner picks it |
+| Free checks | Still no agent, results at once: the known holes from the lock files (54), no remote (the only copy is this Mac), changes not committed for more than 30 days, and secrets in tracked files (a scan of patterns, no value shown) |
+| Propose | One card: "30 projects had a commit in the last 90 days. Review them?" With the usage it will take, guessed before the start. The others: one at a time, on demand |
+| Review | An agent, read only, one per project, at most 3 at the same time. The security check of 15.2, and an optimization pass: unused dependencies, dead code, heavy bundles, queries in a loop, migrations with no index, slow builds and tests. Each finding has a file and a line, the guess of lines of 54, and its impact |
+| Sort | Small rock: one fix, one PR, a guess of 50 lines or fewer in 3 files or fewer, and no choice to make. Big rock: anything else, for example a move to a major version, a file to split, or a choice between two libraries |
+| Act | Small rocks: "Fix the small rocks" makes one card per fix, at most 3 draft PRs open per project, as in 15.2. Big rocks: one card each with a plan, and nothing starts before the owner's yes. The same rock in several projects (the same old package in 12 of them): one button, one card per project (19.4) |
+
+**The screen "All projects".** A row per project: icon, name, last commit, and two counts: big rocks and small rocks. Above the list, the rocks shared by several projects. A project opens on its rocks: big ones first, each with its lines and its impact.
+
+**Left out, and why.**
+
+- A review of every project by default: 169 agent runs for projects that are mostly asleep. The usage goes to the 30 alive ones, the rest on demand.
+- Adding every repository found as a Pitwall project: the list is only a list until the owner picks.
+- A fix of any kind with no click: as in every section, a card waits for the owner's yes.
+
+**First step, before any code.** Review by hand 3 of the 30 alive projects, with one agent each and the rules of the table. Count the big and small rocks found, the usage, and how many the owner would fix. That shows whether the review is worth its usage.
+
+**Open questions, each with a proposal.**
+
+1. "Big rocks and small rocks": is the jar of rocks what the owner means? Proposed: yes, as above.
+2. The line between small and big: 50 lines in 3 files, and no choice to make? Proposed: yes, changed when the guesses of 54 are checked.
+3. The review again later? Proposed: yes, as a habit (15), only on projects with a commit since the last review.
+4. Projects that are not git repositories? Proposed: not listed; a folder becomes a project with `git init`, from "Add a project".
+
+## 56. Questions on one sheet, answered by looking: pictures and live pages side by side, and a Compare page in the Dashboard
+
+Asked by the owner on 21 Nov (notes, ask-1). Idea only, no build.
+
+**What the owner wants.**
+
+- An agent asks its questions as one list, and the owner answers all of them on one sheet, laid out well.
+- A question can be answered by looking: rendered pictures, or the UIs themselves side by side.
+- A browser page in the Dashboard: several designs side by side, or one browser that renders the site.
+
+**What exists already.**
+
+- "Needs you" (30.5) has decide items: one question, its options as buttons, the proposal marked, and "Take every default". But one question is one item, so a chat that asks 6 things makes 6 items, apart and in no order.
+- 30.4 gives "several versions of one design" one row: "one link for each version and their pictures side by side". No layout, no live page, and no answer from it.
+- The Dashboard of the web reference has a "Needs you" page (`testing-ui/app/dashboard/pages/needs-you.tsx`), one row for each agent that waits.
+- 41.7 and 42 show an agent's own browser: a small picture, or a live view. 16 opens an HTML file in a web view with no network.
+- The engine runs Claude Code with `--permission-prompt-tool stdio` (ARCHITECTURE.md), so an `AskUserQuestion` call already reaches it as a `can_use_tool` request, with the questions as data (CONTRACTS-3.md, tool kind `QUESTION`). Today it shows as an approval: "Allow" or "Deny".
+- The owner's rule for open decisions: a numbered list, a proposal for each, and silence means the proposal stands.
+
+**What the best do, and what we take.** Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | 1 to 4 questions in one call, 2 to 4 options each, a free answer ("Other"), one or several choices. An option can carry a `preview`: a Markdown box in the terminal, or a self-contained HTML fragment for apps built on the Agent SDK (`previewFormat: "html"`, no scripts). With previews, the options list on the left and the preview of the one in focus on the right. Previews only on single-choice questions | The data, as it comes. Pitwall draws the HTML previews, which a terminal cannot |
+| Conductor (its question tool, seen in a chat on 21 Nov) | Up to 4 questions and 4 options, each option with an optional `preview`. "Other" is added by itself | The same shape, so nothing new for an agent to learn |
+| Codex, `request_user_input` | A question tool, in Plan mode only unless a feature flag is on | The same sheet when Codex asks |
+| Cursor, Plan mode | Questions before a plan, each with choices or a text box, and each can be skipped. The forum asks for a free answer everywhere, and reports "select all" jumping to the next question after one click | Skip a question and its proposal stands. Nothing moves on by itself |
+| Codex app, its browser (Apr 2026) | A browser inside the app. Comment mode: click an element or drag an area, write, and Codex acts on the comments. No sign-ins | A comment pinned to an element, sent to the chat |
+| Polypane | Panes side by side, each its own size. Scroll, clicks, hover and typing are synced across panes, with a switch. A form POST is never sent twice | The Compare page: panes, synced scroll and path, never a second POST |
+| Chromatic, UI Review | Before and after side by side: one-up, two-up and a diff, on the keys 1, 2 and 3. Accept on `a`, deny on `d` | Views on keys, and a pick on a key |
+
+**What nobody does.** One sheet that mixes plain questions with the live pages of several branches side by side, and sends every answer back to the chat at once. Pitwall can, because it runs each workspace's app and knows its port (30.4).
+
+Sources:
+
+- [Claude Code: user input in the Agent SDK, with `previewFormat`](https://code.claude.com/docs/en/agent-sdk/user-input)
+- [The prompt of `AskUserQuestion`, a mirror of the source](https://tangled.org/oppi.li/claude-code/blob/main/tools/AskUserQuestionTool/prompt.ts)
+- [Codex: `request_user_input` outside Plan mode](https://community.openai.com/t/feature-request-allow-request-user-input-in-default-mode/1395392)
+- [Cursor: Plan mode](https://cursor.com/docs/agent/plan-mode), [Cursor forum: "select all" jumps ahead](https://forum.cursor.com/t/plan-mode-bug-select-all-that-apply-question-auto-advances-after-one-click/143705)
+- [Codex: the in-app browser](https://developers.openai.com/codex/app/browser)
+- [Polypane: synced interactions](https://polypane.app/docs/synced-interactions/), [Polypane: layouts](https://polypane.app/docs/layouts/)
+- [Chromatic: test and review](https://www.chromatic.com/docs/test)
+
+### 56.1 The sheet
+
+One sheet for each ask of one chat. It is a decide item of "Needs you" (30) that holds several questions, so it shows in the same list, on the phone and on top of the workspace's chat.
+
+| Part | What it shows |
+|---|---|
+| Top | The chat and the workspace that ask, how long they have waited, and one line of context from the agent: "Before I build the billing page" |
+| Each question | Its number, the question, one line on why it matters, then its options. Markdown is drawn: code, tables, and links to files, which open in the viewer (16) |
+| The proposal | Marked, and already picked. A question the owner does not touch keeps it |
+| A free answer | A text box under the options, with the mic. A free answer replaces the pick: "the header of 3 with the colors of 7" |
+| "Talk about it" | A switch on each question: the agent answers that point in the chat before it acts on it (the owner's "still to discuss"). The other answers go ahead |
+| Bottom | "Send answers" (cmd-Enter), with the count: "6 questions, 2 changed, 4 proposals". With nothing changed, it is "Take every default" |
+
+- **All at once.** Every question is on screen, answered in any order. Nothing jumps ahead.
+- **Keys.** Up and down move between questions, 1 to 4 pick an option, Tab goes to the free answer.
+- **What goes back.** One message to the chat that asked, numbered, each line the question in short and its answer, with "(proposal)" when it was not changed. For `AskUserQuestion`, the engine answers the tool call itself, with the answers as data, so the agent goes on in the same turn.
+- **Not all seen.** "Send answers" still sends: those questions keep their proposal, and the message says so. A question with no proposal must be answered, and the button says which one.
+
+### 56.2 Options you can see: pictures and live pages side by side
+
+| Kind of option | What it is | How it shows |
+|---|---|---|
+| Text | A label and one line | A row |
+| Picture | A screenshot or an image file of the worktree | A card |
+| Live page | An address of a workspace's running app (`/signup` on that workspace's port), or the preview deploy of its PR | A card with the page running in it |
+| HTML | A fragment from the agent (Claude Code's `preview` in `html`) | A card, scripts off, no network (as 16) |
+| Code | A short diff or snippet | A card with the code |
+
+- **Side by side.** The cards of one question sit in one row, at the same width, with their label under them. 2 to 4 fit across, more scroll sideways. Text options stay a list.
+- **The same size, a fair look.** Every live card draws at the same page size (the laptop's by default, a switch for a phone 390 wide) and is scaled down to fit. Pictures are cut to the same height, with "Full" to see all of one.
+- **From several workspaces.** The ten designs of `testing-ui/` came from ten workspaces. A live card names its workspace and opens that workspace's own port. When its app does not run: "Start", as in 30.4.
+- **Bigger.** A click opens one card alone, full size. "Compare" opens every card of the question in the Compare page (56.3), and "Choose" there answers the question.
+
+### 56.3 Compare: a browser page in the Dashboard
+
+A page of the Dashboard, next to "Needs you", that any workspace can also open as a tab.
+
+- **One to four panes,** side by side. Each is a browser with its own address bar, label and size: Phone (390), Tablet (834), Laptop (1440) or Fit. With one pane, it is simply the browser that renders the site. More than four: the row scrolls sideways, as in Polypane.
+- **What a pane opens.** A port of a workspace, the preview deploy of a PR, or a file of a worktree (HTML or a picture). The address bar suggests them by workspace: "FitFight, auth, :4312". Any other address is typed by the owner, never filled in by an agent (30.4).
+- **Synced.** Scroll and path are synced by default: go to `/pricing` in one pane and every pane goes to `/pricing` of its own app. One switch for each of scroll, path, clicks and typing. A form POST is never sent again by the other panes.
+- **Views,** on keys: 1 side by side; 2 one at a time, flipped with the left and right arrows, the fastest way to see a small change; 3 two panes as a diff of pixels, the changed parts in the accent color.
+- **Pick and comment.** "Choose" on a pane answers the question it came from. Comment mode: click an element or drag an area, then write or speak. The note, a picture of the area and the path of the element go to the chat that built that pane (point and tell, 5.2).
+- **A set is a link.** The panes, their sizes and the path make one `pitwall://compare` link, so a sheet, Chief or the phone opens the same set.
+- **Logins.** The panes of one workspace share its cookies, so one login holds for all of them. Two workspaces never share.
+- **On the phone.** One pane at a time, swiped in the same order, through the `tailscale serve` link of each port (30.4).
+
+### 56.4 Where a sheet comes from
+
+| Source | Found by | Note |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | The engine, at once: the `can_use_tool` request | At most 4 questions. Pitwall asks for HTML previews. How the program in stream mode takes `previewFormat` is to check, maybe in the `initialize` request that the engine already sends |
+| Codex, `request_user_input` | The engine, from the app-server event | Plan mode, or the feature flag |
+| `ask_owner`, a tool of Pitwall's MCP server (38) | The engine | For every agent: any number of questions, options of every kind of 56.2, a proposal each. The only way to ask with live pages |
+| A numbered list of open questions, each with a proposal, at the end of an agent's message | Plain code, when the chat goes quiet (30.5) | The shape of this file. The start line of every chat (28.1) asks for it when the agent has no question tool |
+
+### 56.5 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `AskUserQuestion` shown as a sheet and answered with data, not "Allow" and "Deny" | Engine (CONTRACTS-3.md) and app |
+| 2 | The sheet: several questions, proposals, free answers, one message back | App, a decide item of 30 |
+| 3 | Picture, HTML and code cards side by side | App |
+| 4 | Live cards: one web view each, scaled, through the port forward | App |
+| 5 | `ask_owner` | Engine, the MCP server of 38 |
+| 6 | Compare: panes, sizes, synced scroll and path, the three views | App, the Dashboard |
+| 7 | Comment mode, synced clicks and typing, the pixel diff | App |
+
+Each pane and each live card is a `WKWebView`. Sync is a small script in each page that reports its scroll and path, and the app moves the other panes. Scroll is synced as a share of the page height, so pages of different lengths drift a little; syncing to the nearest heading fixes it if it matters.
+
+**Left out, and why.**
+
+- A design tool (layers, drawing). The panes show what the code draws, and changes go through the agent.
+- Any site of the web in a pane by default. Only the workspace's own addresses, as in 30.4: an agent can be fooled into opening a fake login page.
+- More than four panes across. Past four, each is too small to judge, so the row scrolls.
+- Scores or votes for each design. One pick, and the free answer mixes them.
+
+**First step.** In the Dashboard of the web reference (`testing-ui/app/dashboard`), a sheet of 5 questions with fake data, two of them with live cards of the designs in `testing-ui/app/preview/`, and a Compare page with those designs in panes. The owner answers it once and says what is missing.
+
+**Open questions, each with a proposal.**
+
+1. The name of the page: "Compare", "Browser" or "Preview"? Proposed: "Compare". With one pane it is still the browser.
+2. Must an agent gather all its questions in one sheet, or can it ask one at once when it is stuck? Proposed: one that stops the agent shows at once, as a sheet of one. The rest wait for the end of the step, in one sheet.
+3. Live cards on the phone: live, or pictures? Proposed: pictures taken by the engine, with "Open live" one tap away. It saves battery and data.
+4. Can a Compare pane open any site, for example a competitor's page next to ours? Proposed: yes, when the owner types the address. Never from an agent.
+5. A part of PLAN.md? Proposed: with "Needs you" (30), in the Pit wall part.
+
+**Every point of the ask, and where it is.**
+
+| The owner asked | Where |
+|---|---|
+| An agent asks its questions as a list | 56.1 |
+| All of them answered, laid out well | 56.1 |
+| Decide from rendered pictures | 56.2 |
+| Or from the UIs side by side | 56.2, 56.3 |
+| A browser page with several designs side by side | 56.3 |
+| Or one browser that renders the site | 56.3, one pane |
+| In the Dashboard | 56.3, a page next to "Needs you" |
+| Add it to the to-do | This section |
+
+## 57. Network: how much data goes between the Macs, and a page that shows it
+
+Asked by the owner on 21 Nov (notes, bw-1 and bw-2): how much data the host sends to the laptop, of what kind, the bandwidth that it needs, and a place that records these numbers and shows them, with other numbers of the same kind.
+
+### 57.1 Measured on 21 Nov
+
+**Source.** The owner's Claude Code transcripts on the 16, his laptop (`~/.claude/projects`), 17 Jul to 21 Nov 2026: 709 chats over 200 KB, 651 of them from Conductor workspaces. All ran on the 16, so nothing went over a network. A transcript holds what the chat stream of ARCHITECTURE.md 5.4 will carry once the agent runs on a host, so its size is the measure. 357 chats were longer than 10 minutes. Their busy minutes:
+
+| One chat, one busy minute | Data | Bandwidth |
+|---|---|---|
+| Typical (median) | 50 KB | 7 kbit/s |
+| Heavy (p90) | 450 KB | 60 kbit/s |
+| Rare (p99) | 2.4 MB | 320 kbit/s |
+| Worst of 15,939 minutes | 11.6 MB | 1.5 Mbit/s |
+
+- **Images are 58% of all bytes**: screenshots in tool results. They make every peak. A transcript holds them in base64, so on the wire (binary protobuf) they are about 25% smaller.
+- Over its whole life, idle time included, the median chat is 0.5 KB/s and the p90 chat 2.6 KB/s. 8 chats for 10 hours: about 150 MB a day at the median, 750 MB at p90.
+- The numbers are an upper bound: a transcript also holds lines that the engine does not send to the app.
+- Not measured: the overhead of streamed text (`item.delta`). A test run of `claude` in stream mode failed on 21 Nov. Estimated at 1 to 2 KB/s at full speed.
+
+### 57.2 What crosses the network, by kind
+
+Code, git objects, builds and the agents stay on the host. Only what the window shows crosses.
+
+| Kind | Carried by | Expected rate |
+|---|---|---|
+| Chat events: text, thinking, tool calls and results, approvals, usage | `session:<id>`, binary protobuf | 57.1 |
+| Images in tool results | Inside chat events | The peaks of 57.1 |
+| Terminal bytes, open tabs only | `term:<id>`, raw bytes with a 16-byte header | Idle shell: about 0. Build log: 10 to 200 KB/s in bursts. A flood stops at 1 MiB not acknowledged, then a snapshot (about 0.5 MB) |
+| Reconnect catch-up | The same streams | Up to 32 MiB of terminal bytes, or a snapshot |
+| Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
+| Host status: workspaces, agent status, ports, usage | `host` | About 0 |
+| Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
+| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9) | 1 to 10 Mbit/s while it is watched (estimated) |
+
+**Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
+
+### 57.3 What is recorded
+
+- **Bytes.** The engine counts the bytes of each frame that it sends and receives, for each connection, by kind (the rows of 57.2), in memory. The port forward counts in its copy loop. Once a minute it writes one row for each kind that moved, in the host database: `{minute, device, workspace, kind, bytes_out, bytes_in, frames}`. Rows by minute are kept 30 days, then one row for each day.
+- **Round trip.** The app already sends a `Ping` every 10 seconds and gets a `Pong` (`proto/pitwall/v1/pitwall.proto`). The app keeps the time of each one: median and p95 for each hour.
+- **The link.** Direct or through the Tailscale relay, and which relay: from `tailscale status --json` on the client, once a minute (the field names are to check). A change is one line in the log.
+- **Drops.** Each drop and reconnect with its reason, and the time to catch up: from the reconnect to the last stream that leaves "catching up" (ARCHITECTURE.md 5.3).
+- **Skips.** Each time a slow viewer gets a snapshot in place of the terminal bytes (ARCHITECTURE.md 6.4). A count for each hour.
+- **The phone.** Its own bytes on mobile data and on Wi-Fi, by month, from the same counters on the host, by device.
+
+### 57.4 The page
+
+A "Network" page for each machine, in the devices page of section 3.
+
+| Part | What it shows |
+|---|---|
+| Now | Down and up for each connected device, a live line of the last 10 minutes. The round trip now, and "Direct" or "Relay (Frankfurt)" |
+| By kind | One bar for each kind of 57.2: today, 7 days, 30 days |
+| By workspace | The workspaces that moved the most bytes, and the top chat of each |
+| Link quality | Round trip median and p95 for each hour, drops, catch-up time, skips |
+| Key to echo | The time from a key to its echo in a terminal, from section 48. Shown here because the network is most of it |
+| The phone | Data on mobile data this month |
+
+- A small chip in the window footer only when something is wrong: "Relay, 140 ms" or "Slow link". Nothing when all is well.
+- A button "Copy as text" puts the page into the clipboard for an agent.
+
+### 57.5 Rules
+
+- Counts, sizes and times only. Never the content of a frame, a file name or a chat text (the same rule as 17.6 and 48).
+- The rows stay on the host and the numbers on the app's Mac. Nothing is sent anywhere.
+- The counters cost one addition for each frame. No sampling.
+
+### 57.6 Related sections
+
+- 17, row 3: the log already plans one line for each message, with its kind and size. 57 adds the totals by minute and the page.
+- 48: the speed of the app. Key to echo is shared.
+- 36 and 37: the use of AI (tokens, limits). 57 is the network side.
+
+### 57.7 First step, before the page
+
+1. Add the counters and the rows by minute of 57.3 in the engine, and the round trip in the app. No page.
+2. Use Pitwall for a week from outside the home, the phone included, then read the rows with one SQL query and put the real numbers in 57.1.
+3. Then decide 57.8, question 3.
+
+### 57.8 Open questions, each with a proposal
+
+1. Where the page lives? Proposed: one "Network" tab for each machine in the devices page (section 3), and the footer chip.
+2. The phone on mobile data: a setting "Load images only when tapped"? Proposed: yes, on by default on mobile data. Images are 58% of the bytes.
+3. Compression? Proposed: no, unless the week of 57.7 shows that the phone needs it. Then the reserved `zstd` flag of the frame header, only for text frames over 4 KiB (research/05-protocol-security.md). Tool results are text and shrink a lot; images do not.
+4. A warning when a link is slow? Proposed: the footer chip only, never a pop-up.
+5. Other numbers on the same page: memory, CPU and disk of each machine (17.2, row 6)? Proposed: yes, as one more part, "Machine", read from the same rows. One page then answers "why is it slow".
+
+## 58. Cloud providers: the state of each deploy, its build log and the logs of the live app, inside Pitwall
+
+Asked by the owner on 21 Nov (notes, cloud-1): the logs of the cloud providers, for example the state of a Vercel deploy "and all that stuff", seen inside the app and not on the provider's site.
+
+**The problem.** A deploy fails, or a page throws errors in production, and the owner finds out in a Vercel tab of the browser or from an email. To act, the owner copies the log into the chat of the agent. Section 35 already plans one row, "Preview deploy", with its state and a link, read from GitHub (35.4, row 7). Nothing shows the build log, the logs of the live app, the production deploy, or a provider that is down.
+
+### 58.1 What the owner uses (scan of 21 Nov)
+
+In `~/Documents/Code` on the 16, 130 folders:
+
+| Provider | Projects | Found by | CLI on the 16 |
+|---|---|---|---|
+| Vercel | 9 linked, 8 with a `vercel.json` | `.vercel/project.json` (`projectId`, `orgId`) | `vercel` 49.2.0, logged in |
+| Supabase | 16 with a `supabase/` folder | The folder, and the project of `supabase link` (where it is kept: to check) | `supabase` 2.109.1 |
+| Cloudflare Workers | 1 | `wrangler.toml` or `wrangler.jsonc` | Not installed |
+| Netlify, Fly.io, Railway, Render | 0 | `netlify.toml`, `fly.toml`, `railway.json` or `railway.toml`, `render.yaml` | Not installed |
+
+So Vercel comes first, then Supabase. The others come when a project uses them.
+
+### 58.2 What the best do, and what we take
+
+Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| The Vercel dashboard | Each deploy with its state and its build log. Runtime logs filtered by level, path, status code and time | The same three views, for every provider, in one place |
+| Menu bar apps: Deplog, DeployBar, Deploy Status for Vercel, Menuflare | A colored icon for the last deploy, a notice when one is ready or fails. Deplog adds GitHub Actions and explains a failed build. Menuflare covers Cloudflare, Vercel and Railway in one list | One list across providers. A notice for failures only |
+| `vercel logs` | Runtime logs with `--query 'level:error'`, `--since`, `--until` and `--json`, up to 10,000 lines. Vercel's changelog calls it "optimized for agents". `--follow` is deprecated: the CLI no longer streams | The words of its filters. The agent of the chat can run it too |
+| Vercel MCP (`mcp.vercel.com`, OAuth) | `list_deployments`, `get_deployment` and `get_runtime_logs` for an agent | Agents can use it today through the MCP page (section 1). Pitwall's page is for the owner's eyes |
+| Vercel and Netlify on GitHub | A deployment status on each commit, with its state and its link (35.1) | The state of every deploy with no provider login (58.3, level 0) |
+
+**What nobody does.** None of them ties a failed deploy or a production error to the workspace and the chat that made the change. Pitwall knows the branch and the commit of each deploy, so it can say "Failed: the build of `lusaka`, from the chat 'Signup page'", and give the log to that agent in one click.
+
+Sources:
+
+- [Vercel: list deployments](https://vercel.com/docs/rest-api/reference/endpoints/deployments/list-deployments), [deployment events](https://vercel.com/docs/rest-api/reference/endpoints/deployments/get-deployment-events), [runtime logs of a deploy](https://vercel.com/docs/rest-api/reference/endpoints/logs/get-logs-for-a-deployment), [webhooks](https://vercel.com/docs/webhooks), [`vercel logs`](https://vercel.com/docs/cli/logs), [`vercel logs` for agents](https://vercel.com/changelog/vercel-logs-cli-command-now-optimized-for-agents-with-historical-log), [Vercel MCP tools](https://vercel.com/docs/agent-resources/vercel-mcp/tools)
+- [Supabase: `logs.all` replaced by the logs endpoint](https://supabase.com/changelog/48235-migration-of-supabase-management-api-logs-all-analytics-endpoint-to-logs-endpoint)
+- [Cloudflare: Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference), [Workers Logs and its query API](https://developers.cloudflare.com/changelog/2025-04-09-qb-workers-logs-ga)
+- [Netlify API](https://docs.netlify.com/api/get-started), [Railway public API](https://docs.railway.com/integrations/api), [Fly.io: logs API options](https://fly.io/docs/monitoring/logs-api-options/), [Render API](https://render.com/docs/api)
+- [GitHub: deployment statuses](https://docs.github.com/en/rest/deployments/statuses)
+- [Deplog](https://community.vercel.com/t/monitor-vercel-deployments-on-your-mac-menu-bar/5643), [DeployBar](https://www.producthunt.com/products/deploybar), [Menuflare](https://apps.apple.com/us/app/menuflare/id6757204127)
+
+### 58.3 How the engine gets the data: three levels
+
+The engine on the host reads the providers. Each level adds to the one before.
+
+| Level | Login | What it gives |
+|---|---|---|
+| **0. GitHub only** | The `gh` login that section 8 already needs | The deployment statuses that the provider posts on GitHub: `queued`, `in_progress`, `success`, `failure`, `error`, `inactive`, with the link of the deploy (`environment_url`) and often of its log (`log_url`). Vercel and Netlify post them when the repository is connected. Preview and production |
+| **1. The provider's CLI, logged in on the host** (21.6) | None more | What the CLI prints. `vercel inspect <url> --logs`: the build log. `vercel logs --json`: runtime logs. `vercel list --status ERROR`: the failed deploys, as text only (`vercel list` has no JSON in 49.2.0). The other CLIs: to check tool by tool. Pitwall never reads the CLI's own token file (21.8) |
+| **2. A token in the vault** (21.6, option B) | One token for each provider, read-only or for one team when the provider allows it | The provider's API, the table below: every deploy, the build log live, runtime logs, by project |
+
+The APIs, checked on 21 Nov:
+
+| Provider | Deploys | Build log | Runtime logs | Live |
+|---|---|---|---|---|
+| Vercel | `GET /v7/deployments` | `GET /v3/deployments/{id}/events` | `GET /v1/projects/{project}/deployments/{id}/runtime-logs` | `follow=1` on the events streams the build. Runtime logs: to check |
+| Supabase | No deploys. Edge Functions and migrations | None | `GET /v1/projects/{ref}/analytics/endpoints/logs`, in ClickHouse SQL, 24 hours at most for each query, scope `analytics:read`. The old `logs.all` answers `410 Gone` since 23 Sep 2026 | Poll |
+| Cloudflare Workers | Workers Builds: `GET /accounts/{account}/builds/workers/{script}/builds`. A user token only | `GET /accounts/{account}/builds/builds/{build}/logs` | Workers Logs, a query API, kept 7 days | `wrangler tail` |
+| Netlify | `GET /sites/{site}/deploys`, by state and branch | No read endpoint found in Netlify's own pages. To check | None | Poll |
+| Railway | GraphQL, `backboard.railway.com/graphql/v2` | A subscription | A subscription for deploy, environment and HTTP logs | WebSocket |
+| Fly.io | Machines API (`api.machines.dev/v1`), with no logs | None | `GET /api/v1/apps/{app}/logs`: what `fly logs` calls, not documented | NATS, or poll with `next_token` |
+| Render | `GET /v1/services/{service}/deploys` | Through `/v1/logs` | `GET /v1/logs` | WebSocket, `/v1/logs/subscribe` |
+
+The rows of Railway and Render come from third-party copies of their schemas. To check on their own pages before the build.
+
+- **Polling, not webhooks.** Vercel sends webhooks (`deployment.created`, `deployment.succeeded`, `deployment.error`, `deployment.canceled`, `deployment.promoted`), but a webhook needs a public address, and the host sits at home behind Tailscale. So the engine polls: every 10 seconds while a deploy builds and someone watches it (a window or the phone), every 2 minutes otherwise. Runtime logs only while their view is open, and one count of errors every 5 minutes for the Deploys page.
+- **The status of each provider.** Each status page answers one JSON with no login (`/api/v2/status.json`). Checked on 21 Nov for Vercel, Netlify, Cloudflare, Supabase, Fly.io and Render. Railway's gives HTML: its JSON is to find. Read every 5 minutes, only for the providers in use.
+
+### 58.4 Which workspace made the deploy
+
+- A deploy carries its branch and its commit: on Vercel `meta.githubCommitRef` and `meta.githubCommitSha`, on GitHub the `ref` and `sha` of the deployment (field names to check). The engine matches the branch to a workspace, and the commit to the chat whose agent made it, when the engine saw that commit.
+- A deploy of the main branch is production. It belongs to the project, not to a workspace.
+- A project is linked to its provider project once: read from `.vercel/project.json`, else picked by the owner from the provider's list.
+
+### 58.5 Where it shows
+
+**In the workspace.**
+
+- Row 7 of 35.4, "Preview deploy", grows: the state, the age, the link, and two buttons, "Build log" and "Logs".
+- A chip in the bar of 41, after the servers: "▲ Preview · Ready · 2 min", red when it failed. A click opens the deploy panel.
+- A failed build: "Fix with the agent" sends its error lines (each line with an error, and the last 200 lines) to the agent of the chat that made the commit, as row 6 of 35.4 does for CI.
+
+**The deploy panel.** A pane, like a terminal tab, read only.
+
+```
+ ▲ Vercel · fitfight · Preview · lusaka · a1b2c3d                          ✕ Failed 1 min ago
+ ┌ Build ─ Logs ─ Details ─────────────────────────────────────────────────────────────────┐
+ │ 14:02:11  Installing dependencies…                                                      │
+ │ 14:02:40  ▲ Next.js 16.0.3                                                              │
+ │ 14:03:05  Type error: Property 'email' does not exist on type 'User'.                   │  red
+ │           app/signup/page.tsx:42:18                                                     │  opens the file
+ │ 14:03:05  Error: Command "next build" exited with 1                                     │  red
+ └─────────────────────────────────────────────────────────────────────────────────────────┘
+   Fix with the agent        Open in Vercel        Copy as text
+```
+
+- **Build:** the build log, live while it builds. Errors in red. A path with a line number opens the file (section 11).
+- **Logs:** the runtime logs of this deploy. Filters: level, status code (`5xx`), path, text, and time (30 minutes, 1 hour, 24 hours, or a range). The lines of one request are grouped. Live while open, when the provider allows it.
+- **Details:** the commit and its chat, the time to build, the domains, Preview or Production.
+
+**A "Deploys" page in the Dashboard,** beside "Needs you" (30) and "Compare" (56).
+
+| Part | What it shows |
+|---|---|
+| Production | One row for each project: the provider, the live deploy, its state and age, the errors of the last hour from the runtime logs, and a small line of the last 24 hours |
+| Previews | The deploys of open workspaces, newest first, with the workspace and the chat |
+| Supabase | For each project, the errors of the last hour by source: API, Postgres, Auth, Edge Functions, Storage |
+| Providers | The status of each provider in use: "Vercel: all good", or the title of the incident with its link |
+
+**Notices.**
+
+- A production deploy fails: a notice on the Mac and the phone, and an item in "Needs you" (30).
+- A preview deploy fails: the dot of the workspace turns red (35.3). No notice. The agent sees it in the brief.
+- A provider has an incident: a line on the Deploys page, and a chip in the window footer, as 57.4 does for a slow link. No notice.
+
+**For agents.** The brief of the workspace (5.2, `.context/brief.md`) gets a `deploy:` line with the state and the link. "Copy as text" gives the panel as text.
+
+### 58.6 Rules
+
+- **Tokens.** Read-only, or for one team or project, when the provider allows it. Kept as in 21.6 option B: the Keychain of the host, never shown, never in a log (17.6).
+- **Logs hold the data of the owner's users.** Runtime logs hold paths, IP addresses, user agents, and what the app printed, sometimes an email or a token. They are read on demand and kept in memory while the view is open. The host keeps only the counts of errors. Nothing goes anywhere but the owner's devices.
+- **Logs are untrusted text.** Any visitor of the site writes the path, the headers and the form fields that land in a log. When a log goes to an agent ("Fix with the agent"), it goes as quoted data, with anything shaped like a token masked (17.6). An instruction found in a log is never a reason to act (7.3).
+- **Read only at first.** No redeploy, rollback or setting change from Pitwall in the first version (58.10, question 2).
+
+### 58.7 How it would be built
+
+- One engine part, "cloud", with one small reader for each provider. Vercel first, the others when a project uses them (58.1).
+- Level 0 needs only the PR query of section 8, so the deploy row works before any token.
+- The counts of errors go in the host database by minute, like the rows of 57.3.
+- The panel uses the log reader of section 17: filters, search, "Copy as text".
+- Depends on: 8 (the PR query), 21.6 option B (the vault) for level 2, 35 (the row), 41 (the bar).
+
+### 58.8 First test, before any code
+
+1. With the `vercel` CLI on the 16, for the 9 Vercel projects: list the last deploys, read the build log of the last failed one, and the production errors of the last 24 hours. Note what each command gives and how long it takes.
+2. With a Vercel token: the same through the API. Check whether Vercel has a read-only token, how long it keeps runtime logs on the owner's plan, and whether they stream live.
+3. For one Supabase project: the errors of the last hour, with one SQL query on the logs endpoint.
+4. Then decide question 1 of 58.10.
+
+### 58.9 Left out, and why
+
+- **Webhooks:** they need a public address. Later, if Pitwall ever has one.
+- **AWS, Google Cloud, Azure:** each is a world of its own (CloudWatch, Cloud Logging). Later, when a project uses one.
+- **A store of logs, searched over weeks:** the provider keeps them. Pitwall is a window, not a log store.
+- **Error trackers (Sentry and others):** close, but not infrastructure. The same panel later.
+
+### 58.10 Open questions, each with a proposal
+
+1. Level 1 or level 2 for Vercel? Proposed: level 0 at once, with no login; level 1 for the build log of a failed deploy; level 2 when the owner pastes a token. A Vercel login through OAuth (a Vercel integration) when other people use Pitwall.
+2. Actions: redeploy, promote, rollback, cancel? Proposed: not in the first version. Then "Redeploy" and "Rollback" for production, each after a confirm, and only when the ship level of the repository allows it (7.4).
+3. A notice when production errors jump? Proposed: yes, once the counts of 58.7 have a week of history: 3 times the usual rate for 10 minutes.
+4. A log drain, the provider pushing every log to the host, to keep them longer? Proposed: no. It needs a public address, and it stores the data of the owner's users.
+5. Where does the Deploys page live? Proposed: in the Dashboard, beside "Needs you". The project in the sidebar shows a red dot when production fails.
+
+### 58.11 Related sections
+
+- 8: the PR feed, where the Vercel bot comments and "Deployed to Preview" already show.
+- 17: the log of Pitwall itself. 58 is the logs of the owner's own apps.
+- 21: the CLI tools and their logins. 21.6 option B is the vault for the tokens.
+- 30: "Needs you", for a failed production deploy.
+- 35: row 7, "Preview deploy", which 58 fills.
+- 41: the bar, with one chip for the deploy.
+- 57: the Network page. Both read rows by minute from the host database.
+
+## 59. A notepad for each project and each chat, and a tool that searches earlier messages
 
 Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzaville.md`, in the owner's words:
 
 > Add inside also the to-do that we should have, we should explore the option to have like a scratchpad or like a notepad about the every single project and maybe conversation. And maybe like a tool to grep previous messages from the previous turns
 
-"Explore the option": idea only, no build. Two parts: notepads (53.1) and a search of earlier messages for agents (53.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
+"Explore the option": idea only, no build. Two parts: notepads (59.1) and a search of earlier messages for agents (59.2). Builds on section 45 (the owner's notes, word for word, and where agents save what they learn): 45 keeps what the owner said; this section adds a page that the owner and the agents write in every day, and a way to find the exact words of any earlier turn.
 
 **The problem.** Two gaps.
 
@@ -6040,12 +6577,12 @@ Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzavil
 | Every chat in Pitwall's folder (section 20) | The journal and the common history of every chat, for every agent | The store to search, with no tool on it |
 | The command bar (31.2) and find in chat (cmd-F) | Chats by name, words in one chat, for the owner | Not the words inside other chats. Not for agents |
 
-### 53.1 The notepads
+### 59.1 The notepads
 
 | Notepad | What it is for | Where it lives | Who reads it |
 |---|---|---|---|
 | **Project** | What every chat of the project should know: the owner's notes, and facts that agents found and that outlive a chat | `state/projects/<projectID>/notes.md` on the host. In each worktree, `.context/notes/project.md` links to it, so every workspace of the project shares one file | Every new chat of the project, at start: the first 200 lines. The rest when an agent opens the file |
-| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (53.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
+| **Chat** | The working notes of one chat: the goal, what was tried, what failed, the exact values. Anthropic calls this "structured note-taking" (59.3) | `.context/notes/<chatID>.md` in the worktree | The agent of the chat, again after each compaction and after a change of agent (section 20). The other chats of the workspace can open it |
 
 **The page has two parts.** "From the owner" on top: only the owner writes there, from the app or the phone. "From agents" below: each line dated, with the workspace that wrote it. The owner can change or delete any line. The start instruction (ARCHITECTURE.md 22.3) tells agents to add under "From agents" and never to change the owner's part. The engine keeps every version of the file, so a bad edit is undone in one click.
 
@@ -6075,7 +6612,7 @@ Asked by the owner on 16 Nov, note 83 in `notes/2026-11-16-owner-notes-brazzavil
 
 **Kept short.** Past 200 lines, the tab shows the count in orange, and Chief proposes a cleanup as a "Needs you" item (section 30): lines that are done, repeated, or belong in the memory of section 32 (a rule for every project) or in `AGENTS.md`.
 
-### 53.2 The search of earlier messages, for agents
+### 59.2 The search of earlier messages, for agents
 
 Two tools of the engine, through the tool hub (section 1), so Claude Code on every account, Codex and OpenCode all get them:
 
@@ -6099,13 +6636,13 @@ How it shows in the chat, as one tool call (section 25):
 
 - **After a compaction.** The engine adds one line to the summary: the turns before it can be searched with `search_messages`. For Claude Code, a `SessionStart` hook with the source `compact` can add it. To check in the contract suite, and the same for Codex.
 - **Before asking the owner.** The start instruction says: search first when the owner may already have said it. The same rule as Chief and the memory (32.3).
-- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (53.3).
+- **Chief** searches every project. Other agents stop at their project, as Claude.ai does with the chats of a project (59.3).
 
 **For the owner too.** cmd-F in a chat finds words in the turns before a compaction, which Claude Code's own view hides. The command bar (31.2) shows a "Messages" group under the chats, from the same index.
 
 **How it searches.** Words: a full-text index in the engine's SQLite (FTS5, built into SQLite, no new dependency). It is contentless: SQLite keeps only the index, and the text stays in the journal, so the rule of "no second copy of the content" (ARCHITECTURE.md 4.5) holds. A regex: the engine scans the journal of the scope with `grep-searcher` (ARCHITECTURE.md section 9), then decodes the lines that match. That is slower, and fine for one chat or one workspace. No model, so no tokens, except the results the agent reads.
 
-### 53.3 What the best do, and what we take
+### 59.3 What the best do, and what we take
 
 Checked on 16 Nov, from search results. Read each page again before the build.
 
@@ -6129,14 +6666,14 @@ Sources:
 - [Cursor docs: @Past Chats](https://docs.cursor.com/context/@-symbols/@-past-chats), and [Cursor forum: What happened to Past Chats?](https://forum.cursor.com/t/what-happened-to-past-chats/143666)
 - [Claude Code issue 27242: no way to read the context before a compaction](https://claudeissues.com/issue/27242-bug-no-working-mechanism-to-review-previous-context-after-compaction-plan-mode-c)
 
-### 53.4 How it would be built
+### 59.4 How it would be built
 
 - **Notepads.** The engine makes `state/projects/<projectID>/notes.md` with the project, and the link `.context/notes/project.md` with each workspace (ARCHITECTURE.md 22.3). It keeps a version at each change, and adds the first 200 lines and the path of the chat notepad to the start instruction. The app: the Notes tab and "Add to notes". The phone: the same page.
 - **Search.** One contentless FTS5 table, filled by the decoder as it makes the events of the common history. Two tools in the hub. One line after each compaction.
 - **Order.** The notepads need only the engine and the app, so they can come at any time. The search needs the common history of section 20: Claude chats first, from the journal of part 3, then Codex and OpenCode with their decoders (part 5).
 - **What works today, with no code.** An agent can already `rg` its own files in `~/.claude/projects`. The first test below uses that.
 
-### 53.5 Left out, and why
+### 59.5 Left out, and why
 
 - **Search by meaning** (embeddings): words and a regex first, as for the memory (32.2). The agent can try other words, and the details it looks for (an error, a path, a name) are exact strings. Add an index by meaning only if words are not enough.
 - **A summary of an old chat as context**, as Cursor's `@Past Chats` did: the brief (5.2) and the card (44) already give it. The tool gives the words.
@@ -6144,12 +6681,12 @@ Sources:
 - **A third notepad for each workspace:** the chat notepads of a workspace sit in the same `.context/notes/` folder, and the card (44) is the workspace's page. Open question 2.
 - **A rich editor:** Markdown with a preview, as in Conductor.
 
-### 53.6 First test, before any code
+### 59.6 First test, before any code
 
 1. **Notepads.** In 2 FitFight workspaces, `.context/notes/project.md` links to one file. The start text of each chat tells the agent to read it and add to it. One week. Pass: the owner finds at least 3 lines that would otherwise have been said again, and no agent changed a line of the owner's part.
 2. **Search.** A skill that runs `rg` on the `.jsonl` files of one project in `~/.claude/projects` and prints the text of the matching messages. In a long chat, after a compaction, ask the agent for an exact detail from before it. Pass: the agent finds it with at most 2 searches and does not ask the owner. Measure the size of an FTS5 index over the 10 GB of `~/.claude/projects` (section 20.1).
 
-### 53.7 Open questions, each with a proposal
+### 59.7 Open questions, each with a proposal
 
 1. **"Every single project":** the repository with all its workspaces? Proposed: yes, one notepad for each project, shared by its workspaces.
 2. **"Maybe conversation":** a notepad for each chat, or for each workspace? Proposed: each chat, as the owner said. The chats of one workspace share the folder, so they can read each other's notes.
@@ -6159,18 +6696,18 @@ Sources:
 6. **One section with 45, or two?** Proposed: two. Section 45 is the record of the owner's words and is never rewritten. The notepad is a page that changes every day. One Notes tab shows both.
 7. **Which part of PLAN.md?** Proposed: the notepads with the card (44). The search with section 20, since it reads the common history.
 
-### 53.8 Every point of note 83, and where it is
+### 59.8 Every point of note 83, and where it is
 
 | The owner asked | Where |
 |---|---|
-| Explore the option | Idea only, no build. 53.6, the first test |
-| A scratchpad or a notepad | 53.1 |
-| About every single project | 53.1, the project notepad. Open question 1 |
-| And maybe conversation | 53.1, the chat notepad. Open question 2 |
-| A tool to grep previous messages | 53.2, `search_messages` with words or a regex |
-| From the previous turns | 53.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
+| Explore the option | Idea only, no build. 59.6, the first test |
+| A scratchpad or a notepad | 59.1 |
+| About every single project | 59.1, the project notepad. Open question 1 |
+| And maybe conversation | 59.1, the chat notepad. Open question 2 |
+| A tool to grep previous messages | 59.2, `search_messages` with words or a regex |
+| From the previous turns | 59.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
 
-## 54. Still to do for this list
+## 60. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.

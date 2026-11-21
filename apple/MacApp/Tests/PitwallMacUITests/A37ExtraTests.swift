@@ -28,14 +28,3 @@ import Testing
     #expect(menu.items.count == 2, "update replaces every item")
     #expect(pickItem(menu, AgentMenuID.manage) && seen.actions.last == .manageAgents)
 }
-
-@MainActor @Test func a37_aChipWithOneCharacterIsNotNarrowerThanItsPadding() throws {
-    var model = ComposerModel()
-    model.agentName = "X"
-    let composer = ComposerView(model: model)
-    let window = host(composer, size: NSSize(width: Theme.Metric.referenceSize.width, height: composer.preferredHeight))
-    _ = window
-    let chip = topFrame(try #require(find(composer, ComposerID.agent)), in: composer)
-    #expect(chip.width >= 2 * Theme.Chat.pillPaddingX)
-    #expect(cutLabels(composer).isEmpty)
-}

@@ -54,7 +54,7 @@ private func upToTheBox(lines: Int) -> CGFloat {
     let seen = Seen<ChatListAction>()
     let view = make(row, seen: seen)
     #expect(fits(view, row), "\(cutLabels(view)) \(strays(view))")
-    #expect(find(view, ChatBlockID.allow("0:0")) == nil && find(view, ChatBlockID.deny("0:0")) == nil && find(view, ChatBlockID.hint) == nil)
+    #expect(find(view, ChatBlockID.allow("0:0")) == nil && find(view, ChatBlockID.deny("0:0")) == nil)
 
     // One button for each choice, in order, in one row.
     let frames = try choices.map { topFrame(try #require(find(view, ChatBlockID.choice("0:0", $0.id))), in: view) }
@@ -74,7 +74,9 @@ private func upToTheBox(lines: Int) -> CGFloat {
     let (page, size) = blackPage(view, size: view.frame.size, inset: 16)
     let png = try shoot(page, size: size, as: "a38-choices.png")
     #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 16 + frames[0].minX + Look.approvalButtonHeight / 2, y: 16 + frames[0].midY + 8)), Theme.Color.text), "the look of Allow")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 16 + frames[2].minX + 3, y: 16 + frames[2].midY)), Theme.Color.surface), "the look of Deny: nothing behind")
+    // Card A921: the web's card is a warm wash; nothing is behind Deny, so it shows the card beside it.
+    let beside = Snapshotter.color(in: png, at: NSPoint(x: 16 + frames[2].maxX + 3, y: 16 + frames[2].midY))
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: 16 + frames[2].minX + 3, y: 16 + frames[2].midY)), beside ?? .clear, tolerance: 2), "the look of Deny: nothing behind")
 }
 
 @MainActor @Test func a38_theCardOfCodexWithItsReasonAndDenyAndStop() throws {

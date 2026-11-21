@@ -131,77 +131,30 @@ public enum OldCopyID {
     public static let problem = "oldCopy.problem"
     public static let remove = "oldCopy.remove"
     public static let cancel = "oldCopy.cancel"
+    /// Card A926. The close button of the dialog's header.
+    public static let dismiss = "oldCopy.dismiss"
 }
 
-/// A button of the sheet, as `DeleteWorkspaceSheet` draws its own: no
-/// border, a dark pill. The button that destroys has `del` behind and its
-/// word in `bg`; off, `raised` behind and the word in `mute`.
+/// The sheet, card A926: a dialog over the dock window in the language of
+/// the web's Settings window (`Theme.Dialog`). The header with the heading
+/// (`title`) and its close button; what the removal does; the field of the
+/// name under its label; after a refusal of a changed copy the second text,
+/// with the dot of a warning, and a second field; the problem; at the foot
+/// "Cancel" and "Remove", the button that destroys (enabled as
+/// `canRemove`). "Dumb": typing and clicks send actions; the model decides.
 @MainActor
-private final class OldCopyButton: NSButton {
-    var onPress: (@MainActor () -> Void)?
-    private let destructive: Bool
-
-    init(destructive: Bool) {
-        self.destructive = destructive
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("OldCopyButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    func show(_ title: String, enabled: Bool) {
-        self.title = title
-        isEnabled = enabled
-        let background: NSColor
-        let foreground: NSColor
-        if destructive {
-            background = enabled ? Theme.Color.del : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        } else {
-            background = Theme.Color.raised
-            foreground = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: foreground])
-    }
-
-    @objc private func fire() {
-        onPress?()
-    }
-}
-
-/// The sheet, in the look of `DeleteWorkspaceSheet`: the heading (`title`),
-/// what the removal does, the field of the name, and after a refusal of a
-/// changed copy the second text and a second field; "Remove" (enabled as
-/// `canRemove`, `del` behind) and "Cancel". "Dumb": typing and clicks send
-/// actions; the model decides.
-@MainActor
-public final class OldCopyView: NSView {
+public final class OldCopyView: NSView, DialogSizing {
     public static var size: NSSize {
-        NSSize(width: 440, height: 280)
+        NSSize(width: width, height: OldCopyView.height(changed: false, second: "", error: false))
     }
 
-    /// The height that the content needs: the size of the delete sheet, more
-    /// when the second text and field show.
+    /// The height that the content needs: more when the second text and
+    /// field show, and with a problem.
     public var neededHeight: CGFloat {
-        guard model.changedFiles != nil else { return Self.size.height }
-        let content = Self.size.width - 2 * Theme.Sheet.padding
-        return Self.size.height + Theme.Sheet.gap + Self.height(of: model.secondText, width: content)
-            + Theme.Sheet.labelGap + Theme.Sheet.fieldHeight + (model.error.isEmpty ? 0 : Theme.Sheet.gap + Theme.Sheet.textLineHeight)
+        Self.height(changed: model.changedFiles != nil, second: model.secondText, error: !model.error.isEmpty, body: model.bodyText)
     }
+
+    var dialogHeight: CGFloat { neededHeight }
 
     /// A new value never sends an action. A field follows the model only
     /// when that part of the model changed, so what the owner typed stays.
@@ -217,25 +170,29 @@ public final class OldCopyView: NSView {
 
     public var onAction: ((OldCopyAction) -> Void)?
 
-    private let headingLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
-    private let textLabel = NSTextField(labelWithString: "")
-    private let nameLabel = shellLabel(
-        "Type the name of the workspace to remove it", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
-    private let secondLabel = NSTextField(labelWithString: "")
-    private let problemLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let nameBox = OldCopyView.makeFieldBox()
-    private let againBox = OldCopyView.makeFieldBox()
-    private let nameField = OldCopyView.makeField()
-    private let againField = OldCopyView.makeField()
-    private let removeButton = OldCopyButton(destructive: true)
-    private let cancelButton = OldCopyButton(destructive: false)
+    private let header = DialogHeader(closeID: OldCopyID.dismiss)
+    private let textLabel = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
+    private let nameLabel = DialogText.label("Type the name of the workspace to remove it", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let secondLabel = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.text, line: Theme.Dialog.textLine)
+    private let problemLabel = DialogText.label("", size: Theme.Dialog.textSize, color: Theme.Color.del)
+    private let nameBox: DialogField
+    private let againBox: DialogField
+    private var nameField: NSTextField { nameBox.field }
+    private var againField: NSTextField { againBox.field }
+    private let removeButton = DialogButton()
+    private let cancelButton = DialogButton()
 
     public init(model: OldCopyModel) {
         self.model = model
+        nameBox = DialogField(placeholder: model.workspaceName)
+        againBox = DialogField(placeholder: model.workspaceName)
         super.init(frame: NSRect(origin: .zero, size: OldCopyView.size))
 
-        headingLabel.identifier = NSUserInterfaceItemIdentifier(OldCopyID.heading)
-        headingLabel.lineBreakMode = .byTruncatingMiddle
+        header.titleField.identifier = NSUserInterfaceItemIdentifier(OldCopyID.heading)
+        header.closeButton.onPress = { [weak self] in
+            guard let self, !self.model.isRemoving else { return }
+            self.onAction?(.cancel)
+        }
         textLabel.identifier = NSUserInterfaceItemIdentifier(OldCopyID.text)
         nameField.identifier = NSUserInterfaceItemIdentifier(OldCopyID.name)
         secondLabel.identifier = NSUserInterfaceItemIdentifier(OldCopyID.second)
@@ -243,15 +200,8 @@ public final class OldCopyView: NSView {
         problemLabel.identifier = NSUserInterfaceItemIdentifier(OldCopyID.problem)
         removeButton.identifier = NSUserInterfaceItemIdentifier(OldCopyID.remove)
         cancelButton.identifier = NSUserInterfaceItemIdentifier(OldCopyID.cancel)
-        for label in [textLabel, secondLabel] {
-            label.lineBreakMode = .byWordWrapping
-            label.maximumNumberOfLines = 0
-            label.cell?.wraps = true
-        }
         nameField.setAccessibilityLabel(nameLabel.stringValue)
         againField.setAccessibilityLabel("Type the name again to remove it anyway")
-        nameField.placeholderString = model.workspaceName
-        againField.placeholderString = model.workspaceName
         nameField.stringValue = model.typed
         againField.stringValue = model.typedAgain
 
@@ -270,9 +220,7 @@ public final class OldCopyView: NSView {
             self.onAction?(.cancel)
         }
 
-        nameBox.addSubview(nameField)
-        againBox.addSubview(againField)
-        for view in [headingLabel, textLabel, nameLabel, nameBox, secondLabel, againBox, problemLabel, removeButton, cancelButton] {
+        for view in [header, textLabel, nameLabel, nameBox, secondLabel, againBox, problemLabel, removeButton, cancelButton] {
             addSubview(view)
         }
         refresh()
@@ -286,24 +234,35 @@ public final class OldCopyView: NSView {
     public override var isFlipped: Bool { true }
 
     public override func draw(_ dirtyRect: NSRect) {
-        Theme.Color.surface.setFill()
-        dirtyRect.fill()
+        DialogGround.draw(bounds, footLine: nil)
+        guard model.changedFiles != nil, !secondLabel.frame.isEmpty else { return }
+        // The second question is a warning: the dot of the web's states, in amber.
+        let dot = Theme.Dialog.dot
+        Theme.Color.amber.setFill()
+        NSBezierPath(
+            ovalIn: NSRect(
+                x: Theme.Dialog.inset + (Theme.Dialog.markSlot - dot) / 2, y: secondLabel.frame.minY + (Theme.Dialog.textLine - dot) / 2, width: dot,
+                height: dot)
+        ).fill()
     }
 
     // MARK: - From the model
 
     private func refresh() {
         let asksAgain = model.changedFiles != nil
-        headingLabel.stringValue = model.title
-        textLabel.attributedStringValue = OldCopyView.paragraph(model.bodyText, color: Theme.Color.body)
-        secondLabel.attributedStringValue = OldCopyView.paragraph(model.secondText, color: Theme.Color.body)
+        header.titleField.stringValue = model.title
+        textLabel.set(model.bodyText)
+        secondLabel.set(model.secondText)
         secondLabel.isHidden = !asksAgain
         againBox.isHidden = !asksAgain
         problemLabel.stringValue = model.error
         problemLabel.isHidden = model.error.isEmpty
         setFrameSize(NSSize(width: Self.size.width, height: neededHeight))
-        removeButton.show(model.isRemoving ? "Removing…" : "Remove", enabled: model.canRemove)
-        cancelButton.show("Cancel", enabled: !model.isRemoving)
+        removeButton.show(title: model.isRemoving ? "Removing…" : "Remove", style: .destructive, enabled: model.canRemove)
+        cancelButton.show(title: "Cancel", style: .normal, enabled: !model.isRemoving)
+        needsDisplay = true
+        // The overlay sizes the dialog from what it shows.
+        superview?.needsLayout = true
     }
 
     @objc private func nameChanged() {
@@ -316,101 +275,74 @@ public final class OldCopyView: NSView {
 
     // MARK: - Layout
 
+    /// The width of the dialog, and its column of text.
+    private static let width: CGFloat = 480
+    private static var column: CGFloat { width - 2 * Theme.Dialog.inset }
+    private static var noteX: CGFloat { Theme.Dialog.markSlot + Theme.Dialog.markGap }
+
+    /// The height of the dialog for its texts.
+    private static func height(changed: Bool, second: String, error: Bool, body: String = OldCopyView.longestBody) -> CGFloat {
+        var height = Theme.Dialog.header + Theme.Dialog.top
+        height += paragraphHeight(body, color: Theme.Color.soft, width: column) + Theme.Dialog.rowPadding + Theme.Dialog.rowPadding
+        height += Theme.Dialog.labelLine + Theme.Dialog.headingBottom + Theme.Dialog.fieldHeight
+        if changed {
+            height += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            height += paragraphHeight(second, color: Theme.Color.text, width: column - noteX) + Theme.Dialog.rowPadding + Theme.Dialog.fieldHeight
+        }
+        if error { height += Theme.Dialog.rowPadding + Theme.Dialog.textLine }
+        return height + Theme.Dialog.rowPadding + DialogGround.foot
+    }
+
+    /// The longer of the two bodies, for the size of a sheet with no model.
+    private static let longestBody =
+        "This removes the old copy of a workspace from the host: its folder, and its chats and checkpoints there. The moved workspace is not touched. Its branch stays. This cannot be undone."
+
+    private static func paragraphHeight(_ text: String, color: NSColor, width: CGFloat) -> CGFloat {
+        DialogText.height(
+            DialogText.attributed(text, font: DialogText.font(Theme.Dialog.textSize), color: color, line: Theme.Dialog.textLine), width: width,
+            line: Theme.Dialog.textLine)
+    }
+
     public override func layout() {
         super.layout()
-        let pad = Theme.Sheet.padding
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Theme.Dialog.header)
+        let pad = Theme.Dialog.inset
         let content = max(0, bounds.width - 2 * pad)
 
-        var y = pad
-        headingLabel.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.titleHeight)
-        y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
-
-        let textHeight = OldCopyView.height(of: model.bodyText, width: content)
+        var y = Theme.Dialog.header + Theme.Dialog.top
+        let textHeight = textLabel.height(forWidth: content)
         textLabel.frame = NSRect(x: pad, y: y, width: content, height: textHeight)
-        y += textHeight + Theme.Sheet.gap
+        y += textHeight + 2 * Theme.Dialog.rowPadding
 
-        nameLabel.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.labelHeight)
-        y += Theme.Sheet.labelHeight + Theme.Sheet.labelGap
-        place(nameBox, nameField, y: y, width: content)
-        y += Theme.Sheet.fieldHeight
+        let label = fittedSize(nameLabel)
+        nameLabel.frame = NSRect(x: pad, y: y + ((Theme.Dialog.labelLine - label.height) / 2).rounded(), width: content, height: label.height)
+        y += Theme.Dialog.labelLine + Theme.Dialog.headingBottom
+        nameBox.frame = NSRect(x: pad, y: y, width: content, height: Theme.Dialog.fieldHeight)
+        y += Theme.Dialog.fieldHeight
 
         if model.changedFiles != nil {
-            y += Theme.Sheet.gap
-            let height = OldCopyView.height(of: model.secondText, width: content)
-            secondLabel.frame = NSRect(x: pad, y: y, width: content, height: height)
-            y += height + Theme.Sheet.labelGap
-            place(againBox, againField, y: y, width: content)
-            y += Theme.Sheet.fieldHeight
+            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            let x = pad + Self.noteX
+            let height = secondLabel.height(forWidth: content - Self.noteX)
+            secondLabel.frame = NSRect(x: x, y: y, width: content - Self.noteX, height: height)
+            y += height + Theme.Dialog.rowPadding
+            againBox.frame = NSRect(x: pad, y: y, width: content, height: Theme.Dialog.fieldHeight)
+            y += Theme.Dialog.fieldHeight
+        } else {
+            secondLabel.frame = .zero
+            againBox.frame = .zero
         }
         if !problemLabel.isHidden {
-            problemLabel.frame = NSRect(x: pad, y: y + Theme.Sheet.gap, width: content, height: Theme.Sheet.textLineHeight)
+            let text = fittedSize(problemLabel)
+            problemLabel.frame = NSRect(
+                x: pad, y: y + Theme.Dialog.rowPadding + ((Theme.Dialog.textLine - text.height) / 2).rounded(), width: content, height: text.height)
         }
 
-        let buttonsY = bounds.height - pad - Theme.Sheet.buttonHeight
-        let removeWidth = buttonWidth(removeButton.title)
-        removeButton.frame = NSRect(
-            x: bounds.width - pad - removeWidth, y: buttonsY, width: removeWidth, height: Theme.Sheet.buttonHeight)
-        let cancelWidth = buttonWidth("Cancel")
+        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
+        let removeWidth = max(DialogButton.width(of: "Remove", style: .destructive), DialogButton.width(of: "Removing…", style: .destructive))
+        removeButton.frame = NSRect(x: bounds.width - pad - removeWidth, y: buttonsY, width: removeWidth, height: Theme.Dialog.buttonHeight)
+        let cancelWidth = DialogButton.width(of: "Cancel")
         cancelButton.frame = NSRect(
-            x: removeButton.frame.minX - Theme.Sheet.buttonGap - cancelWidth, y: buttonsY,
-            width: cancelWidth, height: Theme.Sheet.buttonHeight)
-    }
-
-    private func place(_ box: NSView, _ field: NSTextField, y: CGFloat, width: CGFloat) {
-        box.frame = NSRect(x: Theme.Sheet.padding, y: y, width: width, height: Theme.Sheet.fieldHeight)
-        let height = min(Theme.Sheet.fieldHeight, fittedSize(field).height)
-        field.frame = NSRect(
-            x: Theme.Sheet.fieldPaddingX, y: (Theme.Sheet.fieldHeight - height) / 2,
-            width: max(0, width - 2 * Theme.Sheet.fieldPaddingX), height: height)
-    }
-
-    private func buttonWidth(_ title: String) -> CGFloat {
-        shellTextSize(title, font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium)).width + Theme.Sheet.buttonPaddingX * 2
-    }
-
-    // MARK: - The controls
-
-    private static func paragraphStyle() -> NSMutableParagraphStyle {
-        let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = Theme.Sheet.textLineHeight
-        style.maximumLineHeight = Theme.Sheet.textLineHeight
-        return style
-    }
-
-    private static func paragraph(_ text: String, color: NSColor) -> NSAttributedString {
-        NSAttributedString(
-            string: text,
-            attributes: [.font: Theme.Font.ui(Theme.Sheet.textSize), .foregroundColor: color, .paragraphStyle: paragraphStyle()])
-    }
-
-    private static func height(of text: String, width: CGFloat) -> CGFloat {
-        let rect = (text as NSString).boundingRect(
-            with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: Theme.Font.ui(Theme.Sheet.textSize), .paragraphStyle: paragraphStyle()])
-        return ceil(rect.height)
-    }
-
-    private static func makeFieldBox() -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = Theme.Color.raised.cgColor
-        box.layer?.cornerRadius = Theme.Sheet.fieldRadius
-        return box
-    }
-
-    private static func makeField() -> NSTextField {
-        let field = NSTextField(frame: .zero)
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.isEditable = true
-        field.isSelectable = true
-        field.focusRingType = .none
-        field.usesSingleLineMode = true
-        field.maximumNumberOfLines = 1
-        field.lineBreakMode = .byTruncatingTail
-        field.font = Theme.Font.ui(Theme.Sheet.textSize)
-        field.textColor = Theme.Color.text
-        return field
+            x: removeButton.frame.minX - Theme.Dialog.buttonGap - cancelWidth, y: buttonsY, width: cancelWidth, height: Theme.Dialog.buttonHeight)
     }
 }

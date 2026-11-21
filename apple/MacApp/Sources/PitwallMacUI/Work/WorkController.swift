@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PitwallKit
 
 // Card A16 (lead). The views of part 2 joined to the hosts: which workspace
@@ -15,8 +16,6 @@ public enum WorkShellID {
     public static func host(_ id: String) -> String { "work.host.\(id)" }
     /// The dimmed backdrop of a sheet. It exists only while a sheet is open.
     public static let sheet = "work.sheet"
-    /// The error of the host under the fields of the organization sheet.
-    public static let sheetError = "work.sheet.error"
     public static let discardText = "discard.text"
     public static let discardCancel = "discard.cancel"
     public static let discardConfirm = "discard.confirm"
@@ -26,8 +25,6 @@ public enum WorkShellID {
 enum WorkMetric {
     // Wide enough for a failed row: its step text beside "Try again" and "Discard".
     static let panelWidth: CGFloat = 360
-    static let chipRowHeight: CGFloat = 44
-    static let chipHeight: CGFloat = 24
     static let sheetRadius: CGFloat = 12
     static let discardSize = NSSize(width: 460, height: 124)
 }
@@ -55,18 +52,29 @@ struct CommandFailure: Error, Equatable {
     var message: String
 }
 
+/// Card A927. A project of a host, as the Settings window's Projects page names it.
+public struct ProjectSettingsRef: Hashable, Sendable {
+    public var hostID: String
+    public var projectID: String
+
+    public init(hostID: String, projectID: String) {
+        self.hostID = hostID
+        self.projectID = projectID
+    }
+}
+
+/// Card A927. The Settings window's Projects page (card A949: and its Account page) draws again at each change of the hosts (`render`) and of what
+/// it shows of a project (`send(_: ProjectSettingsAction)`).
 @MainActor
-public final class WorkController {
+public final class WorkController: ObservableObject {
     /// The sheet over the window. One at a time.
     public enum Sheet: Equatable, Sendable {
         case addProject(AddProjectModel)
-        case projectSettings(ProjectSettingsForm, error: String?)
-        case organizationSettings(OrganizationForm, error: String?)
         /// The question before `discard_workspace`.
         case discard(workspaceID: String)
     }
 
-    private let shell: FocusShellView
+    private let shell: any WorkShell
 
     /// The hosts in their order, with what each said about its work.
     var hosts: @MainActor () -> [WorkHost] = { [] }
@@ -95,6 +103,10 @@ public final class WorkController {
     /// Card A806. The name of the record whose `Welcome.host_id` is this
     /// one, for the line of a `MOVED` row.
     var hostName: @MainActor (_ hostID: String) -> String? = { _ in nil }
+    /// Card A926. The menu of a machine at the top of the list (its right
+    /// click), and of a row of the list: part 8's items. `nil`: none.
+    var hostMenu: @MainActor (_ hostID: String) -> NSMenu? = { _ in nil }
+    var rowMenu: @MainActor (_ workspaceID: String, _ hostID: String) -> NSMenu? = { _, _ in nil }
 
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
@@ -118,7 +130,61 @@ public final class WorkController {
     private var panel: WorkPanelView?
     private var overlay: SheetOverlay?
 
-    public init(shell: FocusShellView) {
+    /// Card A927. Opens the Settings window at a page. A test gives its own, so that no window comes on the screen.
+    var openSettings: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
+    /// The project that the owner chose for the Projects page (the heading's button, the page's picker), and the
+    /// workspace selected then.
+    private var settingsChoice: (project: ProjectSettingsRef, workspaceID: String?)?
+    /// The project of `notes`.
+    private var notesProject: ProjectSettingsRef?
+    /// A refused value or an error of the host, by row, for `notesProject` alone.
+    private var notes: [String: String] = [:]
+    /// Counts the visits of the page, so that the answer of a save made in one before changes nothing.
+    private var settingsNumber = 0
+    /// Card A927b. The last form sent for each project, until the host has its values: the next change of the
+    /// page starts from it, so that a second save made before the host's update never sends the first one's
+    /// row back as it was.
+    private var settingsSent: [ProjectSettingsRef: SentSettings] = [:]
+    /// Counts the saves, so that each answer knows whether it is the last one's.
+    private var saveNumber = 0
+
+    /// Card A949. The organization that the owner chose for the Account page (an opener, the page's picker), and
+    /// the workspace selected then.
+    private var organizationChoice: (organization: OrganizationRef, workspaceID: String?)?
+    /// A refused value or an error of the host, by organization, then by row.
+    private var organizationNotes: [OrganizationRef: [String: String]] = [:]
+    /// The rows whose note is no problem (card A949b: a login made while the owner moved on).
+    private var organizationInfo: [OrganizationRef: Set<String>] = [:]
+    /// Counts the visits of the Account page: the answer of a command sent in one before shows nothing.
+    private var organizationVisit = 0
+    /// The last form sent for each organization, until the host has its values (as `settingsSent`).
+    private var organizationSent: [OrganizationRef: SentOrganization] = [:]
+    private var organizationSaves = 0
+    /// Card A949. Brings the app's window in front of the Settings window: "New login" opened its terminal there.
+    /// The app sets it; a test gives its own.
+    var bringForward: @MainActor () -> Void = {}
+
+    /// A form sent with `update_organization`, as the host has it once saved.
+    private struct SentOrganization {
+        var form: OrganizationForm
+        var number: Int
+        /// The organization as its host had it when the form went: once the host's is another one, the host has
+        /// sent its update.
+        var hostAtSend: PWOrganization
+        var inFlight = true
+    }
+
+    /// A form sent with `update_project`, as the host has it once saved (`ProjectSettingsForm.asSaved`).
+    private struct SentSettings {
+        var form: ProjectSettingsForm
+        var number: Int
+        /// The project as its host had it when the form went: once the host's project is another one, the host
+        /// has sent its update, and its project is the newer.
+        var hostAtSend: PWProject
+        var inFlight = true
+    }
+
+    public init(shell: any WorkShell) {
         self.shell = shell
     }
 
@@ -174,15 +240,9 @@ public final class WorkController {
         return state
     }
 
-    /// The model of the shell with the workspaces in its rail, and with the
-    /// header of the selected workspace. A host with no workspace keeps the
-    /// rail that the model has.
+    /// The model of the shell with the header of the selected workspace.
     public func decorate(_ model: ShellModel) -> ShellModel {
         var model = model
-        let rail = RailBuilder.groups(sections, selected: selectedWorkspaceID)
-        if !rail.isEmpty {
-            model.rail = rail
-        }
         if let selected {
             model = WorkspaceHeader.apply(to: model, workspace: selected.workspace, project: selected.project, hostID: selected.hostID)
         }
@@ -192,6 +252,8 @@ public final class WorkController {
     /// Puts the bar, the panel and the sheet into the shell, as the state
     /// says now. A view that is there already is kept and gets the new data.
     public func render() {
+        // Card A927. The Settings window's Projects page reads the hosts again.
+        objectWillChange.send()
         renderBar()
         renderPanel()
         renderSheet()
@@ -217,7 +279,7 @@ public final class WorkController {
         moveBarView = nil
         guard let selected, let model = WorkspaceBarModel.make(selected.workspace) ?? WorkspaceBarModel.archiving(selected.workspace) else {
             bar = nil
-            shell.setBar(nil)
+            shell.setBar(nil, height: 0)
             return
         }
         if let bar {
@@ -233,7 +295,7 @@ public final class WorkController {
     private func renderPanel() {
         guard isListOpen else {
             panel = nil
-            shell.setPanel(nil)
+            shell.setPanel(nil, width: 0)
             return
         }
         let view: WorkPanelView
@@ -243,9 +305,19 @@ public final class WorkController {
             view = WorkPanelView()
             view.onSelectHost = { [weak self] id in self?.selectHost(id) }
             view.list.onAction = { [weak self] action in self?.send(action) }
+            view.hostMenu = { [weak self] id in self?.hostMenu(id) }
+            view.list.rowMenu = { [weak self] id in
+                guard let self, let hostID = self.currentHostID else { return nil }
+                return self.rowMenu(id, hostID)
+            }
             panel = view
         }
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        // Card A926. The rows of part 8 in the web's list: a workspace that
+        // moves or moved is read-only, one that moves has the turning arc.
+        let workspaces = work(of: currentHostID)?.workspaces ?? []
+        view.list.moveStates = Dictionary(
+            workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
@@ -273,32 +345,6 @@ public final class WorkController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 present(view, size: AddProjectSheet.size)
             }
-        case .projectSettings(let form, let error):
-            if let view = overlay?.content as? ProjectSettingsSheet {
-                if view.form != form { view.form = form }
-                if view.hostError != error { view.hostError = error }
-            } else {
-                let project = state.projects.first { $0.projectID == form.projectID }
-                let view = ProjectSettingsSheet(
-                    form: form, organizations: state.organizations,
-                    sourceText: ProjectSettingsForm.sourceText(project?.settingsSource ?? .unspecified, error: project?.settingsError ?? ""))
-                view.hostError = error
-                view.onAction = { [weak self] action in self?.send(action) }
-                present(view, size: ProjectSettingsSheet.size)
-            }
-        case .organizationSettings(let form, let error):
-            if let view = overlay?.content as? OrganizationSettingsSheet {
-                if view.form != form { view.form = form }
-                if view.logins != state.gitLogins { view.logins = state.gitLogins }
-            } else {
-                let view = OrganizationSettingsSheet(form: form, logins: state.gitLogins)
-                view.onAction = { [weak self] action in self?.send(action) }
-                present(view, size: OrganizationSettingsSheet.size)
-                // This sheet has no place for an error of the host. It
-                // shows on the row of its buttons, left of "Cancel".
-                overlay?.errorAnchor = Self.view(in: view, withID: OrganizationSettingsID.cancel)
-            }
-            overlay?.error = error
         case .discard:
             if !(overlay?.content is DiscardSheet) {
                 let view = DiscardSheet()
@@ -307,15 +353,6 @@ public final class WorkController {
                 present(view, size: WorkMetric.discardSize)
             }
         }
-    }
-
-    /// The first view under `root` with this identifier.
-    private static func view(in root: NSView, withID id: String) -> NSView? {
-        if root.identifier?.rawValue == id { return root }
-        for child in root.subviews {
-            if let hit = view(in: child, withID: id) { return hit }
-        }
-        return nil
     }
 
     private func present(_ content: NSView, size: NSSize) {
@@ -376,12 +413,12 @@ public final class WorkController {
         case .discard(let workspaceID):
             open(.discard(workspaceID: workspaceID), onHost: hostID)
         case .projectSettings(let projectID):
-            guard let project = work(of: hostID)?.projects.first(where: { $0.projectID == projectID }) else { return }
-            open(.projectSettings(ProjectSettingsForm(project: project), error: nil), onHost: hostID)
+            // Card A927. The Settings window at Projects, with this project.
+            guard work(of: hostID)?.projects.contains(where: { $0.projectID == projectID }) == true else { return }
+            send(ProjectSettingsAction.choose(hostID: hostID, projectID: projectID))
+            openSettings(.projects)
         case .organizationSettings(let organizationID):
-            // The section "No organization" has no organization to change.
-            guard let organization = work(of: hostID)?.organizations.first(where: { $0.organizationID == organizationID }) else { return }
-            open(.organizationSettings(OrganizationForm(organization: organization), error: nil), onHost: hostID)
+            openOrganizationSettings(organizationID, onHost: hostID)
         }
     }
 
@@ -667,101 +704,388 @@ public final class WorkController {
         }
     }
 
-    // MARK: - The settings of a project
+    // MARK: - The settings of a project (card A927: the Settings window's Projects page)
+
+    /// Every project of every host, the selected workspace's first, then each host's in the order it lists
+    /// them: what the page's picker lists.
+    public var settingsProjects: [ProjectSettingsRef] {
+        let all = hosts().flatMap { host in host.work.projects.map { ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID) } }
+        guard let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) else {
+            return all
+        }
+        return [own] + all.filter { $0 != own }
+    }
+
+    /// The project that the page shows: the one chosen last while the workspace selected then is still the
+    /// selected one (as the web's page starts again at the workspace's project), else the selected workspace's,
+    /// else the first. Nil when no host has a project.
+    public var settingsProject: ProjectSettingsRef? {
+        let all = settingsProjects
+        if let choice = settingsChoice, choice.workspaceID == selectedWorkspaceID, all.contains(choice.project) { return choice.project }
+        return all.first
+    }
+
+    /// A project as its host has it now, with the host's name and organizations.
+    public func settingsHost(of ref: ProjectSettingsRef) -> (project: PWProject, hostName: String, organizations: [PWOrganization])? {
+        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+            let project = host.work.projects.first(where: { $0.projectID == ref.projectID })
+        else { return nil }
+        return (project, host.chip.name, host.work.organizations)
+    }
+
+    /// What the Projects page shows beside the host's values, by its row (`ProjectSettingsID`), or
+    /// `ProjectSettingsID.problem` for the line under its title: a value that the form refused, or the host's
+    /// error of the last save. Those of the project shown only.
+    public var settingsNotes: [String: String] {
+        notesProject != nil && notesProject == settingsProject ? notes : [:]
+    }
+
+    /// Sets the note of a row of `ref`; a note of another project forgets those of the one before.
+    private func note(_ row: String, _ text: String?, of ref: ProjectSettingsRef) {
+        if notesProject != ref {
+            notesProject = ref
+            notes = [:]
+        }
+        notes[row] = text
+        objectWillChange.send()
+    }
+
+    /// The form that a change of the page starts from: the last form sent while it is on its way, or answered
+    /// before the host's update came; else the project as its host has it. Card A927c: once the host's project
+    /// changed after the send, whatever its values (its update, a hand edit of pitwall.json), the host's wins.
+    public func settingsForm(of ref: ProjectSettingsRef) -> ProjectSettingsForm? {
+        guard let project = settingsHost(of: ref)?.project else { return nil }
+        guard let sent = settingsSent[ref] else { return ProjectSettingsForm(project: project) }
+        if sent.inFlight { return sent.form }
+        guard project == sent.hostAtSend else {
+            settingsSent[ref] = nil
+            return ProjectSettingsForm(project: project)
+        }
+        return sent.form
+    }
+
+    /// True while a save of `ref` is on its way to its host: the page's switch waits for a new command then.
+    public func isSaving(_ ref: ProjectSettingsRef) -> Bool {
+        settingsSent[ref]?.inFlight == true
+    }
 
     public func send(_ action: ProjectSettingsAction) {
-        guard case .projectSettings = sheet else { return }
         switch action {
-        case .change(let next):
-            sheet = .projectSettings(next, error: nil)
-            changed()
+        case .choose(let hostID, let projectID):
+            let ref = ProjectSettingsRef(hostID: hostID, projectID: projectID)
+            if ref != settingsProject { forgetSettingsNotes() }
+            settingsChoice = (ref, selectedWorkspaceID)
+            objectWillChange.send()
+        case .change(let form, let row):
+            guard let ref = settingsProject, ref.projectID == form.projectID else { return }
+            change(form, row: row, of: ref, shown: true)
+        case .leave(let form, let row, let hostID):
+            change(form, row: row, of: ProjectSettingsRef(hostID: hostID, projectID: form.projectID), shown: false)
         case .save(let update):
-            let number = sheetNumber
-            let hostID = sheetHostID
-            Task {
-                switch await self.run(.updateProject(update), onHost: hostID) {
-                case .success(.project):
-                    if number == self.sheetNumber { self.closeSheet() }
-                case .success:
-                    self.failProjectSettings(sheet: number, "The host sent no project.")
-                case .failure(let failure):
-                    self.failProjectSettings(sheet: number, failure.message)
-                }
-            }
+            guard let ref = settingsProject, ref.projectID == update.projectID, let project = settingsHost(of: ref)?.project else { return }
+            save(update, form: nil, ofRows: ProjectSettingsForm.rows(changedBy: update, from: project), to: ref)
         case .cancel:
-            closeSheet()
+            forgetSettingsNotes()
+            objectWillChange.send()
         }
     }
 
-    private func failProjectSettings(sheet number: Int, _ message: String) {
-        // The form of now: the owner may have typed on while the host worked.
-        guard number == sheetNumber, case .projectSettings(let form, _) = sheet else { return }
-        sheet = .projectSettings(form, error: message)
-        changed()
+    /// A row's change of `ref`: checked as the sheet checked it, then saved when it changes anything. `shown`:
+    /// false for a field that left the page, whose refusal or error is not shown (nor any note touched).
+    private func change(_ form: ProjectSettingsForm, row: String, of ref: ProjectSettingsRef, shown: Bool) {
+        guard let base = settingsForm(of: ref) else { return }
+        switch form.update() {
+        case .failure(let problem):
+            // Refused as the sheet refused it: nothing goes to the host.
+            if shown { note(problem.row, problem.message, of: ref) }
+        case .success(let update):
+            // The same values written another way change nothing.
+            if form.sameValues(as: base) {
+                if shown { note(row, nil, of: ref) }
+            } else {
+                save(update, form: form, ofRows: [row], to: ref, shown: shown)
+            }
+        }
     }
 
-    // MARK: - The settings of an organization
+    /// Sends `update_project` to the project's host. The notes of the rows it changes go; its error shows on its
+    /// one row, or under the page's title when it changes several or none (not at all when not `shown`). `form`:
+    /// what the next change starts from while this one is on its way.
+    private func save(_ update: PWUpdateProject, form: ProjectSettingsForm?, ofRows rows: [String], to ref: ProjectSettingsRef, shown: Bool = true) {
+        if shown {
+            note(ProjectSettingsID.problem, nil, of: ref)
+            for row in rows { note(row, nil, of: ref) }
+        }
+        let row = rows.count == 1 ? rows[0] : ProjectSettingsID.problem
+        saveNumber += 1
+        let save = saveNumber
+        if let form, let project = settingsHost(of: ref)?.project {
+            settingsSent[ref] = SentSettings(form: form.asSaved(), number: save, hostAtSend: project)
+        }
+        objectWillChange.send()
+        let number = settingsNumber
+        Task {
+            let message: String
+            let result = await self.run(.updateProject(update), onHost: ref.hostID)
+            let last = self.settingsSent[ref]?.number == save
+            switch result {
+            case .success(.project):
+                // Saved. The host publishes its update before it answers: once it is here, the host's project is
+                // the one to start from, and this form goes (`settingsForm`).
+                if last {
+                    self.settingsSent[ref]?.inFlight = false
+                    _ = self.settingsForm(of: ref)
+                }
+                self.objectWillChange.send()
+                return
+            case .success: message = "The host sent no project."
+            case .failure(let failure): message = failure.message
+            }
+            // Not saved: the next change starts from the host's values again.
+            if last { self.settingsSent[ref] = nil }
+            // The answer of a save made in a visit of the page that is over, or by a field that left it, shows
+            // nothing.
+            guard shown, number == self.settingsNumber else {
+                self.objectWillChange.send()
+                return
+            }
+            let said = message.last.map { ".!?".contains($0) } == true ? message : "\(message)."
+            self.note(row, "\(self.name(of: ref.hostID)) did not save it: \(said)", of: ref)
+        }
+    }
+
+    private func forgetSettingsNotes() {
+        notes = [:]
+        notesProject = nil
+        settingsNumber += 1
+    }
+
+    // MARK: - The settings of an organization (card A949: the Settings window's Account page)
+
+    /// Opens the Settings window at Account with this organization of `hostID`: the heading's button in the list,
+    /// the review's "Organization settings". The section "No organization" has no organization to change.
+    public func openOrganizationSettings(_ organizationID: String, onHost hostID: String) {
+        let ref = OrganizationRef(hostID: hostID, organizationID: organizationID)
+        guard organizationHost(of: ref) != nil else { return }
+        send(OrganizationSettingsAction.choose(ref))
+        openSettings(.account)
+    }
+
+    /// The organization of the selected workspace's project. Nil when no workspace is selected, or its project
+    /// has none.
+    public var selectedOrganization: OrganizationRef? {
+        guard let selected, let organizationID = selected.project?.organizationID, !organizationID.isEmpty else { return nil }
+        let ref = OrganizationRef(hostID: selected.hostID, organizationID: organizationID)
+        return organizationHost(of: ref) == nil ? nil : ref
+    }
+
+    /// Every organization of every host, the selected workspace's first, then each host's in the order it lists
+    /// them: what the Account page's picker lists.
+    public var settingsOrganizations: [OrganizationRef] {
+        let all = hosts().flatMap { host in host.work.organizations.map { OrganizationRef(hostID: host.chip.id, organizationID: $0.organizationID) } }
+        guard let own = selectedOrganization else { return all }
+        return [own] + all.filter { $0 != own }
+    }
+
+    /// The organization that the Account page shows: the one chosen last while the workspace selected then is
+    /// still the selected one (as the Projects page), else the selected workspace's, else the first. Nil when no
+    /// host has one.
+    public var settingsOrganization: OrganizationRef? {
+        let all = settingsOrganizations
+        if let choice = organizationChoice, choice.workspaceID == selectedWorkspaceID, all.contains(choice.organization) { return choice.organization }
+        return all.first
+    }
+
+    /// An organization as its host has it now, with the host's name and its GitHub logins.
+    public func organizationHost(of ref: OrganizationRef) -> (organization: PWOrganization, hostName: String, logins: [PWGitLogin])? {
+        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+            let organization = host.work.organizations.first(where: { $0.organizationID == ref.organizationID })
+        else { return nil }
+        return (organization, host.chip.name, host.work.gitLogins)
+    }
+
+    /// What the rows of `ref` show beside its values, by row (`OrganizationSettingsID`): a value that the form
+    /// refused, or the host's error of the row's last command, in this visit of the page.
+    public func organizationNotes(of ref: OrganizationRef) -> [String: String] {
+        organizationNotes[ref] ?? [:]
+    }
+
+    /// The form that a row's change starts from: the last one sent while it is on its way, or answered before the
+    /// host's update came; else the organization as its host has it. Once the host's organization changed after
+    /// the send, the host's wins. (`update_organization` replaces every field: a second change made before the
+    /// host's update never sends the first one's row back as it was.)
+    public func organizationForm(of ref: OrganizationRef) -> OrganizationForm? {
+        guard let organization = organizationHost(of: ref)?.organization else { return nil }
+        guard let sent = organizationSent[ref] else { return OrganizationForm(organization: organization) }
+        if sent.inFlight { return sent.form }
+        guard organization == sent.hostAtSend else {
+            organizationSent[ref] = nil
+            return OrganizationForm(organization: organization)
+        }
+        return sent.form
+    }
 
     public func send(_ action: OrganizationSettingsAction) {
-        guard case .organizationSettings = sheet else { return }
-        let number = sheetNumber
-        let hostID = sheetHostID
         switch action {
-        case .change(let next):
-            sheet = .organizationSettings(next, error: nil)
-            changed()
-        case .save(let update):
-            Task {
-                switch await self.run(.updateOrganization(update), onHost: hostID) {
-                case .success(.organization):
-                    if number == self.sheetNumber { self.closeSheet() }
-                case .success:
-                    self.failOrganizationSettings(sheet: number, "The host sent no organization.")
-                case .failure(let failure):
-                    self.failOrganizationSettings(sheet: number, failure.message)
-                }
-            }
-        case .newLogin(let name):
-            var create = PWCreateGitLogin()
-            create.name = name
-            Task {
-                switch await self.run(.createGitLogin(create), onHost: hostID) {
-                case .success(.gitLogin(let login)):
-                    guard number == self.sheetNumber else { return }
-                    // The host opened the terminal "GitHub login". It belongs
-                    // to no workspace, so the window shows that group of
-                    // tabs, with nothing over it: the owner types
-                    // `gh auth login` there.
-                    self.selectedWorkspaceID = nil
-                    self.isListOpen = false
-                    self.showTerminal(login.terminalID)
-                    self.closeSheet()
-                case .success:
-                    self.failOrganizationSettings(sheet: number, "The host sent no login.")
-                case .failure(let failure):
-                    self.failOrganizationSettings(sheet: number, failure.message)
-                }
-            }
-        case .checkLogin(let gitLoginID):
+        case .choose(let ref):
+            // Card A949b: the notes are each organization's; an answer on its way still lands on its own (not on the
+            // one shown now), and shows when the page comes back to it.
+            organizationChoice = (ref, selectedWorkspaceID)
+            objectWillChange.send()
+        case .change(let form, let row, let ref, let quiet):
+            changeOrganization(form, row: row, of: ref, quiet: quiet)
+        case .newLogin(let name, let ref):
+            newLogin(name, for: ref)
+        case .checkLogin(let gitLoginID, let ref):
             guard !gitLoginID.isEmpty else { return }
+            noteOrganization(OrganizationSettingsID.login, nil, of: ref)
             var check = PWCheckGitLogin()
             check.gitLoginID = gitLoginID
+            let visit = organizationVisit
             Task {
-                // The answer itself comes as an event of the host: the menu
-                // of the sheet shows the new state of the login.
-                if case .failure(let failure) = await self.run(.checkGitLogin(check), onHost: hostID) {
-                    self.failOrganizationSettings(sheet: number, failure.message)
+                // The answer itself comes as an event of the host: the row shows the new state of the login.
+                if case .failure(let failure) = await self.run(.checkGitLogin(check), onHost: ref.hostID) {
+                    self.failOrganization(OrganizationSettingsID.login, "did not check the login", failure.message, of: ref, visit: visit)
                 }
             }
         case .cancel:
-            closeSheet()
+            forgetOrganizationNotes()
+            objectWillChange.send()
         }
     }
 
-    private func failOrganizationSettings(sheet number: Int, _ message: String) {
-        guard number == sheetNumber, case .organizationSettings(let form, _) = sheet else { return }
-        sheet = .organizationSettings(form, error: message)
-        changed()
+    /// A row's change of `ref`: checked as the sheet checked it, then saved when it changes anything. `quiet`: a
+    /// field that left the page, whose refusal or error shows nowhere.
+    private func changeOrganization(_ form: OrganizationForm, row: String, of ref: OrganizationRef, quiet: Bool) {
+        guard let base = organizationForm(of: ref), form.organization.organizationID == ref.organizationID else { return }
+        switch form.update() {
+        case .failure(let problem):
+            // Refused as the sheet refused it: nothing goes to the host.
+            if !quiet { noteOrganization(row, problem.message, of: ref) }
+        case .success(let update):
+            // The same values written another way change nothing.
+            if case .success(let before) = base.update(), before == update {
+                if !quiet { noteOrganization(row, nil, of: ref) }
+                return
+            }
+            saveOrganization(update, row: row, of: ref, quiet: quiet)
+        }
+    }
+
+    /// Sends `update_organization` to the organization's host. The row's note goes; its error shows on the row
+    /// (not at all when `quiet`, nor once the page's visit is over).
+    private func saveOrganization(_ update: PWUpdateOrganization, row: String, of ref: OrganizationRef, quiet: Bool) {
+        if !quiet { noteOrganization(row, nil, of: ref) }
+        organizationSaves += 1
+        let save = organizationSaves
+        if let organization = organizationHost(of: ref)?.organization {
+            organizationSent[ref] = SentOrganization(form: OrganizationForm(organization: update.organization), number: save, hostAtSend: organization)
+        }
+        objectWillChange.send()
+        let visit = organizationVisit
+        Task {
+            let message: String
+            let result = await self.run(.updateOrganization(update), onHost: ref.hostID)
+            let last = self.organizationSent[ref]?.number == save
+            switch result {
+            case .success(.organization):
+                // Saved. The host publishes its update before it answers: once it is here, the host's organization is
+                // the one to start from, and this form goes (`organizationForm`).
+                if last {
+                    self.organizationSent[ref]?.inFlight = false
+                    _ = self.organizationForm(of: ref)
+                }
+                self.objectWillChange.send()
+                return
+            case .success: message = "it sent no organization."
+            case .failure(let failure): message = failure.message
+            }
+            // Not saved: the next change starts from the host's values again.
+            if last { self.organizationSent[ref] = nil }
+            guard !quiet else {
+                self.objectWillChange.send()
+                return
+            }
+            self.failOrganization(row, "did not save it", message, of: ref, visit: visit)
+        }
+    }
+
+    /// "New login": the host makes it and opens its terminal "GitHub login", which belongs to no workspace. The
+    /// window shows that group of tabs with nothing over it, in front of the Settings window: the owner types
+    /// `gh auth login` there. The page goes on showing the organization.
+    private func newLogin(_ name: String, for ref: OrganizationRef) {
+        noteOrganization(OrganizationSettingsID.newLogin, nil, of: ref)
+        var create = PWCreateGitLogin()
+        create.name = name
+        let visit = organizationVisit
+        // Card A949b: what the window and the page showed at the click. A selection made since is the owner's: a
+        // slow answer never undoes it, and says where the login's terminal is instead.
+        let selectedThen = selectedWorkspaceID
+        let shownThen = settingsOrganization
+        Task {
+            switch await self.run(.createGitLogin(create), onHost: ref.hostID) {
+            case .success(.gitLogin(let login)):
+                // An answer of a visit that is over shows nothing.
+                guard visit == self.organizationVisit else { return }
+                guard self.selectedWorkspaceID == selectedThen, self.settingsOrganization == shownThen else {
+                    self.noteOrganization(
+                        OrganizationSettingsID.newLogin,
+                        "The login “\(login.name)” is made. Its terminal “GitHub login” waits among the terminals of no workspace: run gh auth login there.",
+                        of: ref, info: true)
+                    return
+                }
+                // With no workspace selected, the page would start again at the first organization: it keeps this one.
+                if self.settingsOrganization == ref { self.organizationChoice = (ref, nil) }
+                self.selectedWorkspaceID = nil
+                self.isListOpen = false
+                self.showTerminal(login.terminalID)
+                self.changed()
+                self.bringForward()
+            case .success:
+                self.failOrganization(OrganizationSettingsID.newLogin, "did not make the login", "it sent no login.", of: ref, visit: visit)
+            case .failure(let failure):
+                self.failOrganization(OrganizationSettingsID.newLogin, "did not make the login", failure.message, of: ref, visit: visit)
+            }
+        }
+    }
+
+    /// Sets the note of a row of `ref`, or clears it. `info`: it says what happened, it is no problem.
+    private func noteOrganization(_ row: String, _ text: String?, of ref: OrganizationRef, info: Bool = false) {
+        organizationNotes[ref, default: [:]][row] = text
+        if info, text != nil {
+            organizationInfo[ref, default: []].insert(row)
+        } else {
+            organizationInfo[ref]?.remove(row)
+        }
+        objectWillChange.send()
+    }
+
+    /// The rows of `ref` whose note says what happened, not a problem.
+    public func organizationInfoRows(of ref: OrganizationRef) -> Set<String> {
+        organizationInfo[ref] ?? []
+    }
+
+    /// Card A949b. A row's change that did not go: the organization's host is not connected. The row says so, and
+    /// keeps what was typed for a later Return.
+    public func organizationNotSent(_ row: String, of ref: OrganizationRef) {
+        noteOrganization(row, "\(name(of: ref.hostID)) is not connected, so it was not saved.", of: ref)
+    }
+
+    /// A host's error on a row of `ref`: "Home Mac did not save it: …". `visit`: the visit of the page that the
+    /// command was sent in; once it is over, the answer shows nothing.
+    private func failOrganization(_ row: String, _ what: String, _ message: String, of ref: OrganizationRef, visit: Int) {
+        guard visit == organizationVisit else {
+            objectWillChange.send()
+            return
+        }
+        let end = message.last.map { ".!?".contains($0) } == true ? message : "\(message)."
+        noteOrganization(row, "\(name(of: ref.hostID)) \(what): \(end)", of: ref)
+    }
+
+    private func forgetOrganizationNotes() {
+        organizationNotes = [:]
+        organizationInfo = [:]
+        organizationVisit += 1
     }
 
     // MARK: - Sheets and commands
@@ -819,6 +1143,8 @@ public final class WorkController {
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
     var onSelectHost: (@MainActor (String) -> Void)?
+    /// Card A926. The menu of a machine's chip, on its right click.
+    var hostMenu: (@MainActor (String) -> NSMenu?)?
 
     private var chips: [HostChipButton] = []
     private var shownHosts: [HostChip] = []
@@ -830,6 +1156,9 @@ final class WorkPanelView: FlippedView {
     private let archived = ArchivedListView(rows: [])
     private let archivedScroll = NSScrollView()
     private let archivedLine = shellLine()
+    /// Card A914. The foot of the list in the web's look: the organization
+    /// of the selected workspace.
+    private let footer = ListFooterView()
 
     init() {
         super.init(frame: .zero)
@@ -853,6 +1182,8 @@ final class WorkPanelView: FlippedView {
         archivedLine.isHidden = true
         addSubview(archivedScroll)
         addSubview(archivedLine)
+        footer.isHidden = true
+        addSubview(footer)
     }
 
     func showArchived(_ rows: [ArchivedRow], onAction: @escaping @MainActor (ArchivedListAction) -> Void) {
@@ -874,76 +1205,181 @@ final class WorkPanelView: FlippedView {
         if hosts != shownHosts || currentHostID != shownHostID {
             shownHosts = hosts
             shownHostID = currentHostID
-            for chip in chips {
-                chip.removeFromSuperview()
-            }
-            // One host needs no choice.
-            chips = hosts.count > 1
-                ? hosts.map { host in
-                    let chip = HostChipButton(host: host, selected: host.id == currentHostID)
-                    chip.onClick = { [weak self] in self?.onSelectHost?(host.id) }
-                    addSubview(chip)
-                    return chip
-                }
-                : []
-            needsLayout = true
+            makeChips()
         }
         if list.sections != sections { list.sections = sections }
         if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+        // Card A914. The usual machine is the first host: the list of
+        // another one names it on each row, as the web's rows away from home.
+        let machine = hosts.first?.id == currentHostID ? nil : hosts.first { $0.id == currentHostID }
+        if list.machine != machine { list.machine = machine }
+        let organization = sections.first { section in
+            section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } }
+        }
+        if footer.name != organization?.name {
+            footer.name = organization?.name
+            needsLayout = true
+        }
     }
 
+    /// The chips of the hosts shown, made again.
+    private func makeChips() {
+        for chip in chips {
+            chip.removeFromSuperview()
+        }
+        // One host needs no choice.
+        chips = shownHosts.count > 1
+            ? shownHosts.map { host in
+                let chip = HostChipButton(host: host, selected: host.id == shownHostID)
+                chip.onClick = { [weak self] in self?.onSelectHost?(host.id) }
+                chip.contextMenu = { [weak self] in self?.hostMenu?(host.id) }
+                addSubview(chip)
+                return chip
+            }
+            : []
+        needsLayout = true
+    }
+
+    /// Card A910. The colors of `Theme` again, after the dock's window
+    /// changed its theme: the panel, its lines, and the chips and the rows,
+    /// which take theirs when they are made.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        list.applyColors()
+        list.layer?.backgroundColor = Theme.Color.surface.cgColor
+        for line in [chipLine, edgeLine, archivedLine] {
+            line.layer?.backgroundColor = Theme.Color.line.cgColor
+        }
+        makeChips()
+        footer.applyColors()
+        needsLayout = true
+    }
+
+    /// Card A914. The web's look: the machines in one quiet line with no
+    /// rule under it, the list, the group "Archived", and the footer at the
+    /// bottom.
     override func layout() {
         super.layout()
         let width = bounds.width - 1
+        let inset = Theme.List.inset
         var top: CGFloat = 0
         if !chips.isEmpty {
-            var x: CGFloat = 16
+            var x = inset
             for chip in chips {
                 let chipWidth = chip.measuredWidth()
-                chip.frame = NSRect(
-                    x: x, y: (WorkMetric.chipRowHeight - WorkMetric.chipHeight) / 2, width: chipWidth, height: WorkMetric.chipHeight)
-                x += chipWidth + 6
+                chip.frame = NSRect(x: x, y: Theme.List.machineTop, width: chipWidth, height: Theme.List.machineHeight)
+                x += chipWidth + Theme.List.machineGap
             }
-            top = WorkMetric.chipRowHeight
+            top = Theme.List.machineTop + Theme.List.machineHeight
         }
-        chipLine.isHidden = chips.isEmpty
-        chipLine.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
-        // The group "Archived" at the bottom, at most a third of the panel.
+        chipLine.isHidden = true
+        footer.isHidden = footer.name == nil
+        let foot = footer.isHidden ? 0 : Theme.List.footerHeight + Theme.List.footerBottom
+        footer.frame = NSRect(
+            x: inset, y: bounds.height - Theme.List.footerBottom - Theme.List.footerHeight, width: max(0, width - 2 * inset),
+            height: Theme.List.footerHeight)
         let wanted = archived.preferredHeight
-        let shown = wanted == 0 ? 0 : min(wanted + 8, ((bounds.height - top) / 3).rounded())
+        let shown = wanted == 0 ? 0 : min(wanted + 8, ((bounds.height - top - foot) / 3).rounded())
         archivedScroll.isHidden = wanted == 0
         archivedLine.isHidden = wanted == 0
-        archivedScroll.frame = NSRect(x: 0, y: bounds.height - shown, width: width, height: shown)
+        archivedScroll.frame = NSRect(x: 0, y: bounds.height - foot - shown, width: width, height: shown)
         archived.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
         archivedScroll.documentView?.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
-        archivedLine.frame = NSRect(x: 0, y: bounds.height - shown, width: width, height: 1)
-        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown))
+        archivedLine.frame = NSRect(x: 0, y: bounds.height - foot - shown, width: width, height: 1)
+        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown - foot))
         edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
     }
 }
 
-/// One host at the top of the panel: its dot and its name. The chip of the
-/// host that the list shows is raised.
+/// Card A914. The foot of the list in the web's look (its `WorkspacesPanel`
+/// footer): the initial of the organization of the selected workspace in a
+/// small square on `press`, and its name in `soft`. The web shows at its
+/// right the share of the account's 5-hour window used; the list does not
+/// know it (the usage sheet asks the host only while it is open, and the
+/// chats keep their limits to themselves), so the name stands alone.
+@MainActor
+private final class ListFooterView: FlippedView {
+    /// The name of the organization. `nil`: no workspace is selected, and
+    /// the footer is hidden.
+    var name: String? {
+        didSet {
+            nameField.stringValue = name ?? ""
+            initialField.stringValue = name?.first.map { String($0).uppercased() } ?? ""
+            toolTip = name
+            setAccessibilityLabel(name)
+            needsLayout = true
+        }
+    }
+
+    private let square = NSView()
+    private let initialField = shellLabel("", font: Theme.Font.ui(Theme.List.initialSize, .medium), color: Theme.Color.text)
+    private let nameField = FadingLabel.make("", font: Theme.Font.ui(Theme.List.footerNameSize), color: Theme.Color.soft)
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkID.footer)
+        nameField.identifier = NSUserInterfaceItemIdentifier(WorkID.footerName)
+        square.wantsLayer = true
+        square.layer?.cornerRadius = Theme.List.initialRadius
+        square.addSubview(initialField)
+        addSubview(square)
+        addSubview(nameField)
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ListFooterView is made in code")
+    }
+
+    func applyColors() {
+        square.layer?.backgroundColor = Theme.Color.hover.cgColor
+        initialField.textColor = Theme.Color.text
+        nameField.textColor = Theme.Color.soft
+    }
+
+    override func layout() {
+        super.layout()
+        let side = Theme.List.initialSide
+        let left = Theme.List.rowPaddingX
+        square.frame = NSRect(x: left, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        let initial = fittedSize(initialField)
+        initialField.frame = NSRect(
+            x: ((side - initial.width) / 2).rounded(), y: ((side - initial.height) / 2).rounded(), width: initial.width, height: initial.height)
+        let nameLeft = left + side + Theme.List.footerGap
+        let size = fittedSize(nameField)
+        nameField.frame = NSRect(
+            x: nameLeft, y: ((bounds.height - size.height) / 2).rounded(), width: max(0, bounds.width - Theme.List.rowPaddingX - nameLeft),
+            height: size.height)
+    }
+}
+
+/// One host at the top of the panel. Card A914, the web's look: no dot and
+/// no border; the machine shown in `text` on `press`, another in `mute`,
+/// on `tint` under the pointer.
 @MainActor
 private final class HostChipButton: ShellButton {
-    private let dot = NSView()
     private let label: NSTextField
+    private let selected: Bool
+    /// Card A926. The machine's menu (part 8's items), on a right click.
+    var contextMenu: (@MainActor () -> NSMenu?)?
+    /// The menu while it is open: a menu keeps its targets weakly.
+    private var shownMenu: NSMenu?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        shownMenu = contextMenu?()
+        return shownMenu
+    }
 
     init(host: HostChip, selected: Bool) {
-        label = shellLabel(
-            host.name, font: Theme.Font.ui(Theme.Metric.headerMetaSize, selected ? .medium : .regular),
-            color: selected ? Theme.Color.text : Theme.Color.soft)
+        self.selected = selected
+        label = shellLabel(host.name, font: Theme.Font.ui(Theme.List.machineSize), color: selected ? Theme.Color.text : Theme.List.mute)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(WorkShellID.host(host.id))
         toolTip = host.name
-        layer?.cornerRadius = WorkMetric.chipHeight / 2
+        setAccessibilityLabel(host.name)
+        layer?.cornerRadius = Theme.List.machineRadius
         layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
-        layer?.borderWidth = selected ? 0 : 1
-        layer?.borderColor = Theme.Color.line.cgColor
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = (NSColor(hexString: host.colorHex) ?? Theme.Color.mute).cgColor
-        dot.layer?.cornerRadius = Theme.Metric.tabDot / 2
-        addSubview(dot)
         addSubview(label)
     }
 
@@ -953,15 +1389,38 @@ private final class HostChipButton: ShellButton {
     }
 
     func measuredWidth() -> CGFloat {
-        10 + Theme.Metric.tabDot + 6 + fittedSize(label).width + 10
+        fittedSize(label).width + 2 * Theme.List.machinePaddingX
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !selected else {
+            super.mouseEntered(with: event)
+            return
+        }
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+        label.textColor = Theme.Color.soft
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard !selected else {
+            super.mouseExited(with: event)
+            return
+        }
+        layer?.backgroundColor = nil
+        label.textColor = Theme.List.mute
     }
 
     override func layout() {
         super.layout()
-        let side = Theme.Metric.tabDot
         let size = fittedSize(label)
-        dot.frame = NSRect(x: 10, y: (bounds.height - side) / 2, width: side, height: side)
-        label.frame = NSRect(x: 10 + side + 6, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        label.frame = NSRect(
+            x: Theme.List.machinePaddingX, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
     }
 }
 
@@ -972,44 +1431,65 @@ private final class HostChipButton: ShellButton {
 final class SheetOverlay: FlippedView {
     let content: NSView
     private let size: NSSize
-    private let errorField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.del)
     /// Escape closes the sheet.
     var onCancel: (@MainActor () -> Void)?
 
-    /// The button of the sheet that the error stands beside: on its row,
-    /// from the left edge of the sheet up to the button.
-    var errorAnchor: NSView? {
-        didSet { needsLayout = true }
-    }
-
-    /// An error of the host for a sheet that has no place of its own for
-    /// one. It shows only with an `errorAnchor`.
-    var error: String? {
-        didSet {
-            errorField.stringValue = error ?? ""
-            errorField.isHidden = error == nil
-            needsLayout = true
-        }
-    }
+    /// Card A926. A dialog in the web's look (`Theme.Dialog`): its corners,
+    /// its ring and its shadow; as high as it says (`DialogSizing`), up to
+    /// the height of `size`, its top where the tallest would have it.
+    private let isDialog: Bool
 
     init(content: NSView, size: NSSize) {
         self.content = content
         self.size = size
+        isDialog = false
         super.init(frame: .zero)
+        build(radius: WorkMetric.sheetRadius, ring: Theme.Color.lineStrong)
+    }
+
+    /// Card A926. The overlay of a dialog of part 8: the scrim of the
+    /// dock's other sheets, and the dialog drawn as the web's (1840).
+    init(dialog content: NSView, size: NSSize) {
+        self.content = content
+        self.size = size
+        isDialog = true
+        super.init(frame: .zero)
+        build(radius: Theme.Dialog.radius, ring: Theme.Dialog.white(Theme.Dialog.ringAlpha))
+    }
+
+    private func build(radius: CGFloat, ring: NSColor) {
         identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheet)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        // Card A970: the theme's scrim (A958), as the pairing sheet's.
+        layer?.backgroundColor = Theme.Dialog.scrim.cgColor
 
         content.wantsLayer = true
-        content.layer?.cornerRadius = WorkMetric.sheetRadius
+        content.layer?.cornerRadius = radius
         content.layer?.masksToBounds = true
         content.layer?.borderWidth = 1
-        content.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        content.layer?.borderColor = ring.cgColor
         addSubview(content)
+    }
 
-        errorField.identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheetError)
-        errorField.isHidden = true
-        addSubview(errorField)
+    /// The shadow under a dialog, drawn on the scrim (a picture of the
+    /// window draws it too).
+    override func draw(_ dirtyRect: NSRect) {
+        guard isDialog else { return }
+        Depth.outer([Theme.Dialog.shadow], of: content.frame, radius: Theme.Dialog.radius, fill: Theme.Dialog.ground)
+    }
+
+    /// The frame of the content: in the middle, or for a dialog with its
+    /// top where the tallest one would have it, so it grows downwards.
+    private func contentFrame() -> NSRect {
+        let width = min(size.width, bounds.width)
+        let tallest = min(size.height, bounds.height)
+        guard isDialog, let sizing = content as? DialogSizing else {
+            return NSRect(x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - tallest) / 2).rounded(), width: width, height: tallest)
+        }
+        let room = max(0, min(tallest, bounds.height - 2 * Theme.Dialog.margin))
+        let height = min(room, ceil(sizing.dialogHeight))
+        let top = max(0, ((bounds.height - room) / 2).rounded())
+        return NSRect(x: ((bounds.width - width) / 2).rounded(), y: top, width: width, height: height)
     }
 
     @available(*, unavailable)
@@ -1038,21 +1518,11 @@ final class SheetOverlay: FlippedView {
 
     override func layout() {
         super.layout()
-        let width = min(size.width, bounds.width)
-        let height = min(size.height, bounds.height)
-        content.frame = NSRect(
-            x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
-        guard let errorAnchor else {
-            errorField.frame = .zero
-            return
+        let frame = contentFrame()
+        if content.frame != frame {
+            content.frame = frame
+            needsDisplay = true
         }
-        content.layoutSubtreeIfNeeded()
-        let anchor = errorAnchor.convert(errorAnchor.bounds, to: self)
-        let errorSize = fittedSize(errorField)
-        let left = content.frame.minX + 24
-        errorField.frame = NSRect(
-            x: left, y: (anchor.midY - errorSize.height / 2).rounded(),
-            width: max(0, min(errorSize.width, anchor.minX - 12 - left)), height: errorSize.height)
     }
 }
 

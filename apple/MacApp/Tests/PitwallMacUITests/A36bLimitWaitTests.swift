@@ -63,28 +63,31 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     #expect(isOn(view, LimitWaitID.continueOn("spare")) && isOn(view, LimitWaitID.wait))
 }
 
-@MainActor @Test func a36b_theSettingOfTheOrganization() throws {
-    let view = AccountChangeSettingView(value: .automatic)
-    let seen = Seen<AccountChangeSettingAction>()
-    view.onAction = { seen.actions.append($0) }
-    let size = NSSize(width: 512, height: AccountChangeSettingView.height)
-    let window = host(view, size: size)
-    _ = window
-    #expect(text(view, AccountChangeSettingID.label) == "Change account at a limit")
-    #expect(text(view, AccountChangeSettingID.help) == "At a limit, a chat goes on with the next account that has usage.")
-    let items = choiceItems(menuOf(view, AccountChangeSettingID.menu))
-    #expect(items.map(\.id) == ["automatic", "manual"] && items.map(\.item.title) == ["Automatic", "Manual"])
-    #expect((find(view, AccountChangeSettingID.menu) as? NSPopUpButton)?.selectedItem?.representedObject as? String == "automatic")
-    let popup = topFrame(try #require(find(view, AccountChangeSettingID.menu)), in: view)
-    #expect(abs(popup.maxX - size.width) <= 2.5 && abs(popup.width - 140) <= 0.5)
-    #expect(cutLabels(view).isEmpty && strays(view).isEmpty)
+/// Card A949: the setting is a row of the Account page, which takes the organization's value and sends a pick
+/// of the other one.
+@MainActor @Test func a36b_theSettingOfTheOrganization() async throws {
+    var organization = a949Work()
+    organization.accountChange = ""
+    let rig = A949Rig(organizations: [organization])
+    let host = try await rig.connect()
+    let window = try A949Window(source: rig.source)
+    defer { window.finish() }
+    let root = try window.root
+    #expect(AccountRow.accountChange.label == "Change account at a limit")
+    #expect(AccountRow.accountChange.description == "Automatic: a chat at a limit goes on with the next account that has room. Manual: it waits until you choose.")
+    #expect(try a949Titles(root, OrganizationSettingsID.accountChange) == ["Automatic\tNext account", "Manual\tYou choose"])
+    #expect(try a949Ticked(root, OrganizationSettingsID.accountChange) == "Automatic\tNext account", "empty is automatic")
 
-    #expect(pickItem(menuOf(view, AccountChangeSettingID.menu), "automatic") && seen.actions.isEmpty)
-    #expect(pickItem(menuOf(view, AccountChangeSettingID.menu), "manual") && seen.actions == [.choose(.manual)])
-    #expect(view.value == .automatic && (find(view, AccountChangeSettingID.menu) as? NSPopUpButton)?.selectedItem?.representedObject as? String == "automatic", "the owner sets the new value")
-    view.value = .manual
-    #expect(text(view, AccountChangeSettingID.help) == "At a limit, a chat waits until you choose.")
-    #expect((find(view, AccountChangeSettingID.menu) as? NSPopUpButton)?.selectedItem?.representedObject as? String == "manual")
-    let (page, pageSize) = blackPage(view, size: size, inset: 12)
-    try shoot(page, size: pageSize, as: "a36b-setting.png")
+    // A pick of the value that shows sends nothing; the other one is sent.
+    #expect(try a949Choose(root, OrganizationSettingsID.accountChange, "Automatic") && rig.actions.isEmpty)
+    #expect(try a949Choose(root, OrganizationSettingsID.accountChange, "Manual"))
+    try await waitUntil("update_organization", seconds: 30) { await A949Rig.updates(host).count == 1 }
+    let update = try #require(await A949Rig.updates(host).first)
+    #expect(update.organization.accountChange == "manual")
+    // The host's value shows.
+    rig.apply(update)
+    window.layout()
+    #expect(try a949Ticked(window.root, OrganizationSettingsID.accountChange) == "Manual\tYou choose")
+    try window.shot("a36b-setting-graphite.png", at: OrganizationSettingsID.accountChange)
+    await rig.stop()
 }

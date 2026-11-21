@@ -340,10 +340,11 @@ private final class A713QuietPoster: NotificationPoster {
 
 /// The Mac app's model in a window that is never shown, joined to one
 /// scripted host on the tailnet. No engine starts: the config only names
-/// where it would be.
+/// where it would be. Card A920: the window is the dock's.
 @MainActor
 final class A713Bench {
     let app: AppModel
+    let dock: DockAppHost
     let host: A713Host
     let window: NSWindow
     let record: HostRecord
@@ -363,18 +364,18 @@ final class A713Bench {
         await host.set(reject: reject)
         self.host = host
         let root = URL(fileURLWithPath: "/tmp/pw-a713-\(UUID().uuidString.prefix(8))")
+        let dock = dockHost()
+        self.dock = dock
         app = AppModel(
             config: AppConfig(
                 enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"),
                 hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-            tokens: A713Tokens(), defaults: try #require(UserDefaults(suiteName: suite)))
+            tokens: A713Tokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
         app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A713QuietPoster() })
-        // A titled window that is never shown: its number reaches the key
+        // The dock's titled window, never shown: its number reaches the key
         // events of the tests, as in the tests of card A714.
-        _ = NSApplication.shared
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: Theme.Metric.referenceSize), styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = app.shell
-        app.shell.layoutSubtreeIfNeeded()
+        window = try #require(dock.window)
+        dock.rootView.layoutSubtreeIfNeeded()
         record = HostRecord(
             id: "host-1", name: name, shortName: name, colorHex: "#5b8def",
             endpoint: .webSocket(url: URL(string: "ws://100.64.0.1:7433/pitwall") ?? URL(fileURLWithPath: "/")), deviceID: "device-mac")
@@ -394,7 +395,7 @@ final class A713Bench {
     /// Waits until every terminal of the host is live in the window.
     func untilLive(_ count: Int) async throws {
         try await a35Until("\(count) live tabs") {
-            self.app.shell.model.tabs.count == count && self.app.shell.model.tabs.allSatisfy { $0.status == .live }
+            self.app.host.model.tabs.count == count && self.app.host.model.tabs.allSatisfy { $0.status == .live }
         }
     }
 
@@ -404,10 +405,10 @@ final class A713Bench {
         return TerminalSizeRule.Size(cols: surface.cols, rows: surface.rows)
     }
 
-    /// The owner makes the window this size, and the shell lays it out.
+    /// The owner makes the window this size, and the dock lays it out.
     func resizeWindow(_ size: NSSize) {
         window.setContentSize(size)
-        app.shell.layoutSubtreeIfNeeded()
+        dock.rootView.layoutSubtreeIfNeeded()
     }
 
     /// Lets the tasks of the model run, then waits for a positive sign: a

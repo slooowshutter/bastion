@@ -99,14 +99,14 @@ public enum PullRequestBarAction: Equatable, Sendable {
     /// A click on the chip: its URL. The owner of the view opens it in the
     /// browser.
     case openURL(String)
-    /// "Open PR": the owner of the view shows the pull request sheet.
+    /// "Create PR": the owner of the view shows the pull request sheet.
     case createPullRequest
     /// "Push": `push_branch` with no force.
     case push
 }
 
 public enum PullRequestBarID {
-    /// The chip "#<number>".
+    /// The chip "PR #<number>".
     public static let chip = "prbar.chip"
     public static let create = "prbar.create"
     public static let push = "prbar.push"
@@ -114,10 +114,10 @@ public enum PullRequestBarID {
     public static let error = "prbar.error"
 }
 
-/// The part of the header about the pull request: a row of chips, each
-/// `Theme.Review.chipHeight` high with corners of `chipRadius`,
-/// `chipPaddingX` at each side, `raised` behind and `hover` under the
-/// pointer, `chipGap` apart. The view is as high as a chip. It is "dumb":
+/// The part of the title bar about the pull request, in the web's look
+/// (card A916, `Theme.Review.bar…`): a row of chips, each `barHeight` high
+/// with corners of `barRadius`, `barSpacing` apart, the words in
+/// `Theme.Font.ui(barSize)`. The view is as high as a chip. It is "dumb":
 /// a click sends an action and changes nothing. Every chip is an
 /// `NSControl`. From the left, each only when its rule holds:
 ///
@@ -125,28 +125,30 @@ public enum PullRequestBarID {
 ///    empty: the SF Symbol `exclamationmark.triangle` of 12 in `amber`,
 ///    with `error` as its tooltip. It is an image view, no button.
 /// 2. **The chip of the pull request** (`PullRequestBarID.chip`), when
-///    there is one: "#<number>" in `Theme.Font.mono(chipSize)`, in the
-///    color of its state (CONTRACTS-6.md 5.5): open `add`, draft `soft`,
-///    merged `blue`, closed `mute`. Its tooltip is "Pull request
-///    #<number>, <state>" with the state as "open", "draft", "merged" or
-///    "closed". A click sends `.openURL(url)`. With a URL that
+///    there is one: a quiet chip, `quietPaddingX` at each side, nothing
+///    behind until the pointer is over it (`hoverWash`): Lucide's
+///    `git-pull-request` of `barGlyph` in the color of its state
+///    (CONTRACTS-6.md 5.5: open `add`, draft `soft`, merged `blue`, closed
+///    `mute`), `barGap`, then "PR #<number>" in `soft`. Its tooltip is
+///    "Pull request #<number>, <state>" with the state as "open", "draft",
+///    "merged" or "closed". A click sends `.openURL(url)`. With a URL that
 ///    `isOpenableURL` refuses, the chip is not enabled.
-/// 3. **"Open PR"** (`PullRequestBarID.create`), when there is no pull
+/// 3. **"Create PR"** (`PullRequestBarID.create`), when there is no pull
 ///    request, or the one there is merged or closed, and `canCreate` is
-///    true: the title in `Theme.Font.ui(chipSize, .medium)`, `text`. A
-///    click sends `.createPullRequest`.
+///    true: on `raised` (`barHover` under the pointer), `barPaddingX` at
+///    each side, the glyph in `soft` and the words in `text`. A click
+///    sends `.createPullRequest`.
 /// 4. **"Push"** (`PullRequestBarID.push`), when `unpushed` is above 0:
-///    the title "Push" in the same font, `text`; its tooltip is "1 commit
-///    is not on origin" or "<n> commits are not on origin". While
-///    `isPushing` its title is "Pushing…", in `mute`, and it is not
-///    enabled. A click sends `.push`.
+///    "Push" on `raised`, in `text`; its tooltip is "1 commit is not on
+///    origin" or "<n> commits are not on origin". While `isPushing` its
+///    title is "Pushing…", in `mute`, and it is not enabled. A click sends
+///    `.push`.
 ///
 /// With nothing to show the view is empty and its width is 0.
 @MainActor
 public final class PullRequestBarView: NSView {
     /// The width of the warning mark: the SF Symbol of 12.
     private static let warningWidth: CGFloat = 12
-
     private var storedModel: PullRequestBarModel
     private let errorView = NSImageView()
     private let chipButton = BarChipButton()
@@ -198,23 +200,26 @@ public final class PullRequestBarView: NSView {
         fatalError("PullRequestBarView is made in code")
     }
 
-    /// The width of the chips with their gaps, and `chipHeight`.
+    /// The width of the chips with their gaps, and `barHeight`.
     public override var intrinsicContentSize: NSSize {
         var width: CGFloat = 0
         var first = true
         for part in parts() {
-            if !first { width += Theme.Review.chipGap }
+            if !first { width += gap }
             width += part.size.width
             first = false
         }
-        return NSSize(width: width, height: Theme.Review.chipHeight)
+        return NSSize(width: width, height: Theme.Review.barHeight)
     }
+
+    /// Between two chips.
+    private var gap: CGFloat { Theme.Review.barSpacing }
 
     public override func layout() {
         super.layout()
         var x: CGFloat = 0
         for (index, part) in parts().enumerated() {
-            if index > 0 { x += Theme.Review.chipGap }
+            if index > 0 { x += gap }
             part.view.frame = NSRect(
                 x: x, y: (bounds.height - part.size.height) / 2, width: part.size.width, height: part.size.height)
             x += part.size.width
@@ -231,9 +236,20 @@ public final class PullRequestBarView: NSView {
         }
     }
 
+    /// Card A916. The colors of a new theme, which `Theme.style` holds already.
+    func applyColors() {
+        applyModel()
+        needsLayout = true
+    }
+
     /// Writes the model into the chips, their titles, colors, tooltips and
     /// enabled state. Sends no action.
+    /// Writes the model into the chips, their titles, colors, tooltips and
+    /// enabled state, in the web's words and colors (card A916). Sends no
+    /// action.
     private func applyModel() {
+        let look = Theme.Review.self
+        let font = Theme.Font.ui(look.barSize)
         let showsWarning = !storedModel.error.isEmpty
         errorView.isHidden = !showsWarning
         errorView.toolTip = showsWarning ? storedModel.error : nil
@@ -243,8 +259,8 @@ public final class PullRequestBarView: NSView {
         if let pullRequest = storedModel.pullRequest {
             chipButton.isHidden = false
             chipButton.toolTip = "Pull request #\(pullRequest.number), \(pullRequest.state.rawValue)"
-            chipButton.setChipTitle(
-                "#\(pullRequest.number)", font: Theme.Font.mono(Theme.Review.chipSize), color: Self.color(for: pullRequest.state))
+            chipButton.setChipTitle("PR #\(pullRequest.number)", font: font, color: Theme.Color.soft)
+            chipButton.useTheWebsLook(glyph: Self.color(for: pullRequest.state), fill: .clear, hover: Theme.Color.hoverWash, paddingX: look.quietPaddingX)
             chipButton.isEnabled = isOpenableURL(pullRequest.url)
         } else {
             chipButton.isHidden = true
@@ -255,15 +271,14 @@ public final class PullRequestBarView: NSView {
         let showsCreate = storedModel.canCreate && leavesRoom
         createButton.isHidden = !showsCreate
         createButton.isEnabled = showsCreate
-        createButton.setChipTitle("Open PR", font: Theme.Font.ui(Theme.Review.chipSize, .medium), color: Theme.Color.text)
+        createButton.setChipTitle("Create PR", font: font, color: Theme.Color.text)
+        createButton.useTheWebsLook(glyph: Theme.Color.soft, fill: Theme.Color.raised, hover: look.barHover, paddingX: look.barPaddingX)
 
         let showsPush = storedModel.unpushed > 0
         pushButton.isHidden = !showsPush
+        pushButton.useTheWebsLook(glyph: nil, fill: Theme.Color.raised, hover: look.barHover, paddingX: look.barPaddingX)
         if showsPush {
-            pushButton.setChipTitle(
-                storedModel.isPushing ? "Pushing…" : "Push",
-                font: Theme.Font.ui(Theme.Review.chipSize, .medium),
-                color: storedModel.isPushing ? Theme.Color.mute : Theme.Color.text)
+            pushButton.setChipTitle(storedModel.isPushing ? "Pushing…" : "Push", font: font, color: storedModel.isPushing ? Theme.Color.mute : Theme.Color.text)
             pushButton.isEnabled = !storedModel.isPushing
             pushButton.toolTip = storedModel.unpushed == 1 ? "1 commit is not on origin" : "\(storedModel.unpushed) commits are not on origin"
         } else {
@@ -274,25 +289,9 @@ public final class PullRequestBarView: NSView {
 
     /// The shown parts from the left with the size each takes.
     private func parts() -> [(view: NSView, size: NSSize)] {
-        var out: [(NSView, NSSize)] = []
-        if !errorView.isHidden {
-            out.append((errorView, NSSize(width: Self.warningWidth, height: Self.warningWidth)))
+        [errorView, chipButton, createButton, pushButton].filter { !$0.isHidden }.map { view in
+            (view, view === errorView ? NSSize(width: Self.warningWidth, height: Self.warningWidth) : (view as? BarChipButton)?.webSize ?? .zero)
         }
-        if !chipButton.isHidden {
-            out.append((chipButton, chipSize(chipButton.attributedTitle.string, font: Theme.Font.mono(Theme.Review.chipSize))))
-        }
-        if !createButton.isHidden {
-            out.append((createButton, chipSize(createButton.attributedTitle.string, font: Theme.Font.ui(Theme.Review.chipSize, .medium))))
-        }
-        if !pushButton.isHidden {
-            out.append((pushButton, chipSize(pushButton.attributedTitle.string, font: Theme.Font.ui(Theme.Review.chipSize, .medium))))
-        }
-        return out
-    }
-
-    /// The size of a chip: its title, `chipPaddingX` at each side.
-    private func chipSize(_ title: String, font: NSFont) -> NSSize {
-        NSSize(width: shellTextSize(title, font: font).width + 2 * Theme.Review.chipPaddingX, height: Theme.Review.chipHeight)
     }
 
     /// The SF Symbol of the warning, in the size of the contract.
@@ -325,6 +324,28 @@ private final class BarChipButton: ShellButton {
         attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
     }
 
+    /// Card A916. The web's look of the title bar: `fill` behind, `hover`
+    /// under the pointer, corners of `barRadius`, `paddingX` at each side;
+    /// with a `glyph` color, Lucide's `git-pull-request` in it before the
+    /// title, `barGap` apart. `nil` until `applyModel` sets it.
+    private(set) var web: (glyph: NSColor?, fill: NSColor, hover: NSColor, paddingX: CGFloat)?
+    private var hovered = false
+
+    func useTheWebsLook(glyph: NSColor?, fill: NSColor, hover: NSColor, paddingX: CGFloat) {
+        web = (glyph, fill, hover, paddingX)
+        layer?.cornerRadius = Theme.Review.barRadius
+        layer?.backgroundColor = (hovered ? hover : fill).cgColor
+        needsDisplay = true
+    }
+
+    /// The size of the chip in the web's look: its glyph, its title, its paddings.
+    var webSize: NSSize {
+        guard let web else { return .zero }
+        let look = Theme.Review.self
+        let glyph = web.glyph == nil ? 0 : look.barGlyph + look.barGap
+        return NSSize(width: 2 * web.paddingX + glyph + ceil(attributedTitle.size().width), height: look.barHeight)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -333,11 +354,13 @@ private final class BarChipButton: ShellButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        layer?.backgroundColor = Theme.Color.hover.cgColor
+        hovered = true
+        layer?.backgroundColor = (web?.hover ?? Theme.Color.hover).cgColor
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = Theme.Color.raised.cgColor
+        hovered = false
+        layer?.backgroundColor = (web?.fill ?? Theme.Color.raised).cgColor
     }
 }
 
@@ -345,6 +368,19 @@ private final class BarChipButton: ShellButton {
 /// nothing else: the background of a chip is its layer.
 private final class BarChipCell: NSButtonCell {
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        if let web = (controlView as? BarChipButton)?.web {
+            // Card A916: the glyph, then the title, from the left padding.
+            let look = Theme.Review.self
+            var x = cellFrame.minX + web.paddingX
+            if let glyph = web.glyph {
+                let box = NSRect(x: x, y: cellFrame.midY - look.barGlyph / 2, width: look.barGlyph, height: look.barGlyph)
+                DockGlyph.pullRequest.draw(in: box, size: look.barGlyph, color: glyph)
+                x = box.maxX + look.barGap
+            }
+            let size = attributedTitle.size()
+            attributedTitle.draw(in: NSRect(x: x, y: cellFrame.midY - size.height / 2, width: size.width, height: size.height))
+            return
+        }
         _ = drawTitle(attributedTitle, withFrame: cellFrame, in: controlView)
     }
 
@@ -368,6 +404,10 @@ public struct ForcePushModel: Equatable, Sendable {
     public var isPushing = false
     /// Why the push with force failed. Empty: it did not.
     public var error = ""
+    /// Card A945c. Not `nil`: the workspace moves or moved, and its host
+    /// takes no push (CONTRACTS-8.md 7.12). "Push with force" is off, with
+    /// this reason as its tooltip.
+    public var offReason: String?
 
     public init() {}
 }
@@ -403,7 +443,9 @@ public enum ForcePushID {
 /// 5. At the bottom right: "Push with force" (`ForcePushID.push`: a button
 ///    that destroys, `del` behind and its title in `bg`) and, `buttonGap`
 ///    to its left, "Cancel" (`ForcePushID.cancel`). While `isPushing` the
-///    first one reads "Pushing…" and is not enabled. "Cancel" is always
+///    first one reads "Pushing…" and is not enabled; with an `offReason`
+///    it is not enabled either, is drawn `raised` with its title in `mute`,
+///    and that reason is its tooltip and the problem's line. "Cancel" is always
 ///    enabled. They send `.forcePush` and `.cancel`.
 @MainActor
 public final class ForcePushSheet: NSView {
@@ -518,13 +560,18 @@ public final class ForcePushSheet: NSView {
     /// Writes the model into the views. Sends no action.
     private func applyModel() {
         branchField.stringValue = storedModel.branch
-        problemField.stringValue = storedModel.error
-        problemField.isHidden = storedModel.error.isEmpty
+        // Card A945c: the reason of a workspace that moves or moved shows in the line, as an error does.
+        let problem = storedModel.offReason ?? storedModel.error
+        problemField.stringValue = problem
+        problemField.isHidden = problem.isEmpty
 
+        // Off for a move, it looks off: `raised` behind and its title in `mute`, as the archive's button.
+        let off = storedModel.offReason != nil
         pushButton.configure(
             title: storedModel.isPushing ? "Pushing…" : "Push with force",
-            background: Theme.Color.del, titleColor: Theme.Color.bg)
-        pushButton.isEnabled = !storedModel.isPushing
+            background: off ? Theme.Color.raised : Theme.Color.del, titleColor: off ? Theme.Color.mute : Theme.Color.bg)
+        pushButton.isEnabled = !storedModel.isPushing && !off
+        pushButton.toolTip = storedModel.offReason
         cancelButton.configure(title: "Cancel", background: Theme.Color.raised, titleColor: Theme.Color.text)
         cancelButton.isEnabled = true
     }
@@ -649,6 +696,8 @@ public enum ChecksID {
     public static func row(_ name: String) -> String { "checks.row.\(name)" }
     public static func name(_ name: String) -> String { "checks.name.\(name)" }
     public static func word(_ name: String) -> String { "checks.word.\(name)" }
+    /// Card A915. The mark of the state of a check, in the web's look.
+    public static func mark(_ name: String) -> String { "checks.mark.\(name)" }
     public static let note = "checks.note"
     public static let empty = "checks.empty"
 }
@@ -657,41 +706,44 @@ public enum ChecksID {
 /// (the head with "Checks" and `model.meta`). The view is "dumb" and lays
 /// out with no window on the screen.
 ///
-/// **The list**: one row for each check, from the top, with
-/// `bodyPaddingX` at each side, in a scroll view with a vertical scroller
-/// of the overlay style, down to the note or to the bottom. A row is a
-/// button (an `NSControl`) with the identifier `ChecksID.row(name)`,
-/// `checkRowHeight` high, with corners of `rowRadius` and `hoverWash`
-/// behind it while the pointer is over it. A click sends `.openURL(url)`;
-/// with a URL that `isOpenableURL` refuses, the row is not enabled. From
-/// the left, `checkRowPaddingX` from the edge and `checkGap` apart:
-/// - the icon of the state, `checkIcon` wide: passed, the SF Symbol
-///   `checkmark` in `add`; pending, `circle.dashed` in `amber` (it pulses
-///   as a working dot: SHEET.md, "Motion"); failed, `xmark.circle` in
-///   `del`; skipped and cancelled, `slash.circle` in `faint`;
-/// - the name (`ChecksID.name(name)`) in `Theme.Font.ui(checkNameSize)`:
-///   `text`, and `mute` for a skipped or cancelled check; cut with "…".
+/// **The list** (card A915, the web's `ChecksPanel`, `Theme.Review`): one
+/// row for each check, from the top, `listInset` from each side, on the
+/// panel's own ground, in a scroll view with a vertical scroller of the
+/// overlay style, down to the note or to the bottom. A row is a button (an
+/// `NSControl`) with the identifier `ChecksID.row(name)`, `checkRowHeight`
+/// high, with corners of `rowRadius` and `hoverWash` behind it while the
+/// pointer is over it. A click sends `.openURL(url)`; with a URL that
+/// `isOpenableURL` refuses, the row is not enabled. Its tooltip is the
+/// word of its state. From the left, `rowPaddingX` from the edge and
+/// `checkGap` apart:
+/// - the mark of the state (`ChecksID.mark(name)`) in a slot of
+///   `checkSlot`: a check or a cross of `checkIcon` with a line of
+///   `checkStroke` in the web's green or red, the arc of `Working` for a
+///   running check, a circle with a minus in the web's `faint` for a
+///   skipped or cancelled one;
+/// - the name (`ChecksID.name(name)`) in `Theme.Font.ui(textSize)`: `text`,
+///   and the web's `mute` for a skipped or cancelled check; cut with "…".
 ///
-/// At the right, `checkRowPaddingX` from the edge: the word of the state
-/// (`ChecksID.word(name)`: `state.word`) in
-/// `Theme.Font.mono(checkMetaSize)`, `mute`. The name ends `checkGap`
-/// before it.
+/// At the right, `rowPaddingX` from the edge, for a running, skipped or
+/// cancelled check: the word of the state (`ChecksID.word(name)`:
+/// `state.word`, drawn with a capital) in `metaFont`, the web's `mute`. A
+/// passed or failed check says its state by its mark alone. The name ends
+/// `checkGap` before the word.
 ///
 /// **The note** (`ChecksID.note`), when not empty: `noteHeight` high at
-/// the bottom, `bodyPaddingX` + `checkRowPaddingX` from the left,
-/// `Theme.Font.ui(noteSize)`, `amber`, cut with "…".
+/// the bottom, `listInset` + `rowPaddingX` from the left,
+/// `Theme.Font.ui(metaSize)`, `amber`, cut with "…".
 ///
 /// **With no check**, a label with the identifier `ChecksID.empty` shows
-/// `model.emptyText`, centered, `emptyTop` under the top, in
-/// `Theme.Font.ui(emptySize)`, `mute`.
+/// `model.emptyText` as the web's `Quiet` (`quietLabel`, `placeQuiet`).
 @MainActor
 public final class ChecksDrawerView: NSView {
     private var storedModel: ChecksDrawerModel
 
     private let scroll = NSScrollView()
     private let content = FlippedView()
-    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.amber)
-    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.emptySize), color: Theme.Color.mute)
+    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.amber)
+    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.quietTitleSize), color: Theme.Color.soft)
     private var rows: [CheckRowButton] = []
 
     public var model: ChecksDrawerModel {
@@ -715,8 +767,7 @@ public final class ChecksDrawerView: NSView {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.automaticallyAdjustsContentInsets = false
-        content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.Color.surface.cgColor
+        // The web's `ChecksPanel` (1075): the list on the panel's own ground.
         scroll.documentView = content
         addSubview(scroll)
 
@@ -727,6 +778,7 @@ public final class ChecksDrawerView: NSView {
         emptyLabel.alignment = .center
         addSubview(emptyLabel)
 
+        quietLabel(emptyLabel, detail: false)
         applyModel()
     }
 
@@ -737,30 +789,35 @@ public final class ChecksDrawerView: NSView {
 
     public override var isFlipped: Bool { true }
 
+    /// Card A915. The list `px-2` with rows `h-8`; the note at the bottom.
     public override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let width = bounds.width
         let height = bounds.height
-        let padding = Theme.Review.bodyPaddingX
-        let contentWidth = max(0, width - 2 * padding)
+        let contentWidth = max(0, width - 2 * look.listInset)
         let noteHeight = storedModel.note.isEmpty ? 0 : Theme.Review.noteHeight
         let areaHeight = max(0, height - noteHeight)
-
-        let rowsHeight = CGFloat(rows.count) * Theme.Review.checkRowHeight
-        scroll.frame = NSRect(x: padding, y: 0, width: contentWidth, height: areaHeight)
+        let rowsHeight = CGFloat(rows.count) * look.checkRowHeight
+        scroll.frame = NSRect(x: look.listInset, y: 0, width: contentWidth, height: areaHeight)
         content.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(rowsHeight, areaHeight))
         for (index, row) in rows.enumerated() {
-            row.frame = NSRect(
-                x: 0, y: CGFloat(index) * Theme.Review.checkRowHeight, width: contentWidth, height: Theme.Review.checkRowHeight)
+            row.frame = NSRect(x: 0, y: CGFloat(index) * look.checkRowHeight, width: contentWidth, height: look.checkRowHeight)
         }
-
         if noteHeight > 0 {
             noteLabel.frame = NSRect(
-                x: padding + Theme.Review.checkRowPaddingX, y: height - noteHeight,
-                width: max(0, contentWidth - Theme.Review.checkRowPaddingX), height: noteHeight)
+                x: look.listInset + look.rowPaddingX, y: height - noteHeight, width: max(0, contentWidth - look.rowPaddingX), height: noteHeight)
         }
+        placeQuiet(title: emptyLabel, in: bounds)
+    }
 
-        emptyLabel.frame = NSRect(x: 0, y: Theme.Review.emptyTop, width: width, height: fittedSize(emptyLabel).height)
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the ground of the list, the labels, and the rows, made again.
+    func applyColors() {
+        noteLabel.textColor = Theme.Color.amber
+        emptyLabel.textColor = Theme.Color.soft
+        rebuildRows()
+        needsLayout = true
     }
 
     /// Writes the model into the rows, the note and the empty text. Sends
@@ -794,16 +851,19 @@ public final class ChecksDrawerView: NSView {
 /// state.
 @MainActor
 private final class CheckRowButton: ShellButton {
-    private let iconView = NSImageView()
-    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.checkNameSize), color: Theme.Color.text)
-    private let wordField = shellLabel("", font: Theme.Font.mono(Theme.Review.checkMetaSize), color: Theme.Color.mute)
+    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.textSize), color: Theme.Color.text)
+    private let wordField: NSTextField
+    /// Card A915. The web's row (1081): Lucide's marks, or its `Working`.
+    private let markView = CheckMarkView()
 
     override init(frame frameRect: NSRect) {
+        // The word keeps its text (`state.word`) and is drawn as the web writes it: "Skipped".
+        let word = TypesetLabel.make("", font: Theme.Review.metaFont, color: Theme.Review.mute)
+        word.shown = { $0.prefix(1).uppercased() + $0.dropFirst() }
+        wordField = word
         super.init(frame: frameRect)
         layer?.cornerRadius = Theme.Review.rowRadius
-        iconView.wantsLayer = true
-        iconView.imageScaling = .scaleProportionallyDown
-        addSubview(iconView)
+        addSubview(markView)
         addSubview(nameField)
         addSubview(wordField)
     }
@@ -811,21 +871,7 @@ private final class CheckRowButton: ShellButton {
     func configure(check: CheckInfo) {
         identifier = NSUserInterfaceItemIdentifier(ChecksID.row(check.name))
         isEnabled = isOpenableURL(check.url)
-
-        iconView.image = symbol(for: check.state)
-        iconView.contentTintColor = Self.color(for: check.state)
-        if check.state == .pending {
-            pulse()
-        } else {
-            iconView.layer?.removeAnimation(forKey: "pulse")
-        }
-
-        nameField.stringValue = check.name
-        nameField.identifier = NSUserInterfaceItemIdentifier(ChecksID.name(check.name))
-        nameField.textColor = check.state == .skipped || check.state == .cancelled ? Theme.Color.mute : Theme.Color.text
-
-        wordField.stringValue = check.state.word
-        wordField.identifier = NSUserInterfaceItemIdentifier(ChecksID.word(check.name))
+        configureTheWebsWay(check)
     }
 
     override func updateTrackingAreas() {
@@ -843,56 +889,126 @@ private final class CheckRowButton: ShellButton {
         layer?.backgroundColor = nil
     }
 
+    /// Card A915. The mark of the state in `checkSlot`; the name in `text`
+    /// (`mute` when skipped or cancelled); at the right, in `mute`, the word
+    /// of a state that the mark does not say alone ("Running", "Skipped",
+    /// "Cancelled"). The web shows a check's time there; a check of the
+    /// schema has none, so a passed or failed one shows its mark only.
+    private func configureTheWebsWay(_ check: CheckInfo) {
+        markView.state = check.state
+        markView.identifier = NSUserInterfaceItemIdentifier(ChecksID.mark(check.name))
+        nameField.stringValue = check.name
+        nameField.identifier = NSUserInterfaceItemIdentifier(ChecksID.name(check.name))
+        nameField.textColor = check.state == .skipped || check.state == .cancelled ? Theme.Review.mute : Theme.Color.text
+        wordField.stringValue = check.state.word
+        wordField.identifier = NSUserInterfaceItemIdentifier(ChecksID.word(check.name))
+        wordField.isHidden = check.state == .passed || check.state == .failed
+        toolTip = check.state.word.prefix(1).uppercased() + check.state.word.dropFirst()
+    }
+
     override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let width = bounds.width
         let height = bounds.height
-        var x = Theme.Review.checkRowPaddingX
-        iconView.frame = NSRect(
-            x: x, y: (height - Theme.Review.checkIcon) / 2, width: Theme.Review.checkIcon, height: Theme.Review.checkIcon)
-        x += Theme.Review.checkIcon + Theme.Review.checkGap
-
-        let wordSize = fittedSize(wordField)
-        let wordX = width - Theme.Review.checkRowPaddingX - wordSize.width
-        wordField.frame = NSRect(x: wordX, y: (height - wordSize.height) / 2, width: wordSize.width, height: wordSize.height)
-
+        var x = look.rowPaddingX
+        markView.frame = NSRect(x: x, y: ((height - look.checkSlot) / 2).rounded(), width: look.checkSlot, height: look.checkSlot)
+        x += look.checkSlot + look.checkGap
+        var right = width - look.rowPaddingX
+        if !wordField.isHidden {
+            let wordSize = fittedSize(wordField)
+            wordField.frame = NSRect(x: right - wordSize.width, y: ((height - wordSize.height) / 2).rounded() + 1, width: wordSize.width, height: wordSize.height)
+            right -= wordSize.width + look.checkGap
+        }
         let nameSize = fittedSize(nameField)
-        let nameWidth = max(0, min(nameSize.width, wordX - Theme.Review.checkGap - x))
-        nameField.frame = NSRect(x: x, y: (height - nameSize.height) / 2, width: nameWidth, height: nameSize.height)
+        nameField.frame = NSRect(x: x, y: ((height - nameSize.height) / 2).rounded(), width: max(0, min(nameSize.width, right - x)), height: nameSize.height)
+    }
+}
+
+/// Card A915. The mark of a check in the web's `ChecksPanel` (1083 to
+/// 1086): a check of 14 with a line of 2 in green, a cross in red, the
+/// web's `Working` (the list's arc, which turns) for a check that runs, a
+/// circle with a minus in `faint` for a skipped or cancelled one. Its
+/// accessibility label says the state.
+@MainActor
+private final class CheckMarkView: FlippedView {
+    var state: CheckInfo.State = .passed {
+        didSet { update() }
+    }
+    private var arc: CALayer?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
     }
 
-    /// The pulse of a check that runs: a layer animation, never a wait.
-    private func pulse() {
-        guard let layer = iconView.layer, layer.animation(forKey: "pulse") == nil else { return }
-        let animation = CABasicAnimation(keyPath: "opacity")
-        animation.fromValue = 1.0
-        animation.toValue = 0.35
-        animation.duration = 0.8
-        animation.autoreverses = true
-        animation.repeatCount = .infinity
-        layer.add(animation, forKey: "pulse")
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("CheckMarkView is made in code")
     }
 
-    private static func color(for state: CheckInfo.State) -> NSColor {
-        switch state {
-        case .passed: Theme.Color.add
-        case .pending: Theme.Color.amber
-        case .failed: Theme.Color.del
-        case .skipped, .cancelled: Theme.Color.faint
+    private func update() {
+        setAccessibilityLabel(state.word)
+        arc?.removeFromSuperlayer()
+        arc = nil
+        if state == .pending { addArc() }
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        if state == .pending { addArc() }
+    }
+
+    /// The web's `Working`, as the list of workspaces draws it: a ring at
+    /// 28 percent with a quarter in `soft` that turns, still when the
+    /// person asked for less motion.
+    private func addArc() {
+        arc?.removeFromSuperlayer()
+        let side = Theme.List.arc
+        let line = Theme.List.arcLine
+        let box = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+        let holder = CALayer()
+        holder.frame = box
+        let path = CGPath(ellipseIn: CGRect(x: line / 2, y: line / 2, width: side - line, height: side - line), transform: nil)
+        let track = CAShapeLayer()
+        track.frame = holder.bounds
+        track.path = path
+        track.fillColor = nil
+        track.lineWidth = line
+        track.strokeColor = Theme.Color.soft.withAlphaComponent(Theme.List.arcTrackAlpha).cgColor
+        let head = CAShapeLayer()
+        head.frame = holder.bounds
+        head.path = path
+        head.fillColor = nil
+        head.lineWidth = line
+        head.strokeColor = Theme.Color.soft.cgColor
+        head.strokeStart = 0
+        head.strokeEnd = 0.25
+        head.lineCap = .round
+        if Motion.moves {
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.fromValue = 0
+            turn.toValue = -2 * CGFloat.pi
+            turn.duration = Theme.List.arcTurn
+            turn.repeatCount = .infinity
+            head.add(turn, forKey: "turn")
         }
+        holder.addSublayer(track)
+        holder.addSublayer(head)
+        layer?.addSublayer(holder)
+        arc = holder
     }
 
-    private func symbol(for state: CheckInfo.State) -> NSImage? {
-        let name: String
+    override func draw(_ dirtyRect: NSRect) {
+        let look = Theme.Review.self
         switch state {
-        case .passed: name = "checkmark"
-        case .pending: name = "circle.dashed"
-        case .failed: name = "xmark.circle"
-        case .skipped, .cancelled: name = "slash.circle"
+        case .passed: ReviewGlyph.check.draw(in: bounds, size: look.checkIcon, stroke: look.checkStroke, color: look.green)
+        case .failed: ReviewGlyph.cross.draw(in: bounds, size: look.checkIcon, stroke: look.checkStroke, color: look.red)
+        case .skipped, .cancelled: ReviewGlyph.circleMinus.draw(in: bounds, size: look.checkIcon, stroke: look.iconStroke, color: look.faint)
+        case .pending: break
         }
-        let configuration = NSImage.SymbolConfiguration(pointSize: Theme.Review.checkIcon, weight: .regular)
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-        image?.isTemplate = true
-        return image
     }
 }

@@ -105,7 +105,7 @@ private func a713Drag(_ bench: A713Bench) throws -> TerminalSizeRule.Size {
     await bench.host.resizeByOtherDevice("t-1", to: TerminalSizeRule.Size(cols: 40, rows: 12))
     try await a35Until("the view yields") { surface.isYielded }
     await bench.host.endTerminal("t-1")
-    try await a35Until("the tab ended") { bench.app.shell.model.tabs.first?.status == .ended }
+    try await a35Until("the tab ended") { bench.app.host.model.tabs.first?.status == .ended }
     #expect(!surface.isYielded)
     await bench.stop()
 }

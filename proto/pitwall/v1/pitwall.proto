@@ -481,6 +481,9 @@ message Command {
     MoveInBegin move_in_begin = 95;
     MoveWrite move_write = 96;
     MoveInFinish move_in_finish = 97;
+    // Search (CONTRACTS-9.md section 1). Protocol 2 only. Answers
+    // `search_results`.
+    SearchFiles search_files = 98;
   }
 }
 
@@ -568,6 +571,9 @@ message CommandResult {
     MoveInStatus move_in_status = 63;
     // For move_write.
     MoveWritten move_written = 64;
+    // Search (CONTRACTS-9.md section 1). Protocol 2 only.
+    // For search_files.
+    SearchResults search_results = 65;
   }
 }
 
@@ -3010,4 +3016,66 @@ message MoveWritten {
 // The result is the workspace, READY.
 message MoveInFinish {
   string move_id = 1;
+}
+
+// ====================================================================== search
+// The Search tab of the dock: every line of a workspace that holds a text
+// (CONTRACTS-9.md). Every message here exists in protocol 2 only: none
+// travels on a connection of protocol 1 (CONTRACTS-9.md section 3).
+
+// Every line of the files of a workspace that holds `query`, found as plain
+// text with no regard to case (CONTRACTS-9.md 1.1). The result is
+// `search_results`.
+message SearchFiles {
+  string workspace_id = 1;
+  // The text to find, as typed: at most SEARCH_QUERY_MAX_BYTES of UTF-8, no
+  // NUL, line end or other control character. Fewer than
+  // SEARCH_QUERY_MIN_CHARS characters after the spaces at both ends are
+  // trimmed: an empty result, `complete` true, and nothing runs.
+  string query = 2;
+}
+
+message SearchResults {
+  // In the byte order of the paths. At most SEARCH_LINES_MAX lines in all,
+  // and at most SEARCH_RESULT_BYTES of encoded `files`: the engine stops at
+  // the first line that would pass either (CONTRACTS-9.md 1.1.3).
+  repeated SearchFile files = 1;
+  // Every match that the search counted, also those of the lines after
+  // `files` and those after the cut of a line.
+  uint32 match_count = 2;
+  // Every matching line that the search counted.
+  uint32 line_count = 3;
+  // Every file with a match that the search counted.
+  uint32 file_count = 4;
+  // False: the count stopped before the end, at SEARCH_COUNT_MAX matching
+  // lines or at SEARCH_TIMEOUT. The counts are those until then.
+  bool complete = 5;
+}
+
+message SearchFile {
+  // Relative to the folder of the workspace, with "/" between parts.
+  string path = 1;
+  // In line order. A file can come with only its first lines (1.1.3).
+  repeated SearchLine lines = 2;
+}
+
+message SearchLine {
+  // The number of the line in its file, from 1.
+  uint32 line = 1;
+  // The whole line without its line end, cut at SEARCH_LINE_MAX_BYTES at a
+  // character boundary.
+  string text = 2;
+  // The matches in `text`, in order, not overlapping (CONTRACTS-9.md
+  // 1.1.5). A match that does not end inside `text` is not here.
+  repeated SearchRange ranges = 3;
+  // `text` is cut: the line is longer.
+  bool cut = 4;
+}
+
+// One match, in bytes of `SearchLine.text` (UTF-8). It covers whole
+// characters, and its length can differ from the query's.
+message SearchRange {
+  uint32 start = 1;
+  // Not included.
+  uint32 end = 2;
 }

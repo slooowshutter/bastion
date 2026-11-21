@@ -9,7 +9,7 @@ import XCTest
 /// what did not come.
 @MainActor
 enum Sim {
-    static let bundleID = "dev.pitwall.phone"
+    static let bundleID = "com.marclamy.bastion"
     static let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     /// A value of the script, or `fallback`.

@@ -38,15 +38,22 @@ private func extraCollect(_ tool: MachineTool) async -> (lines: [MachineLine], e
 
 private let extraEnd = #"{"kind":"end","ready":true,"os":"linux","arch":"arm64","host_name":"b","address":"100.64.0.7","engine":""}"#
 
+// The lead (20 Nov): `TOOL_OUTPUT_MAX_BYTES` is the line limit of the
+// machine tool on the client too (CONTRACTS-8.md section 12, S8c). This test
+// was written before S8c and sent a line of 100,000 bytes that it expected
+// whole; the contract drops a line over the limit. A long line under the
+// limit comes whole, one over it is dropped, and the next line still reads.
 @Test(.timeLimit(.minutes(1))) func a808_longLine() async throws {
     let folder = try extraFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let pad = String(repeating: "x", count: 100_000)
-    let line = #"{"kind":"check","name":"git","ok":true,"required":true,"value":"\#(pad)","text":"","command":""}"#
-    let program = try extraScript(in: folder, body: "printf '%s\\n' '\(line)'")
+    let under = String(repeating: "x", count: Limits.toolOutputMaxBytes - 1_000)
+    let over = String(repeating: "y", count: Limits.toolOutputMaxBytes + 1_000)
+    let check = { (pad: String) in #"{"kind":"check","name":"git","ok":true,"required":true,"value":"\#(pad)","text":"","command":""}"# }
+    let program = try extraScript(in: folder, body: "printf '%s\\n' '\(check(under))' '\(check(over))' '\(check("z"))'")
     let run = await extraCollect(MachineTool(program: program, log: { _ in }))
     #expect(run.error == nil)
-    if case .check(let check)? = run.lines.first { #expect(check.value.count == 100_000) } else { Issue.record("no check line") }
+    let values = run.lines.compactMap { line -> Int? in if case .check(let check) = line { return check.value.count }; return nil }
+    #expect(values == [under.count, 1], "the line over the limit is dropped, the next one reads")
 }
 
 @Test(.timeLimit(.minutes(1))) func a808_lastLineWithoutEnd() async throws {
