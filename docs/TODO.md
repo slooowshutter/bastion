@@ -4496,6 +4496,8 @@ The app's AI can bring a person's request to Chief, answer follow-up questions w
 
 **Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
 
+Feedback from the users of an app built with this SDK, sorted by an agent and ranked by effort and impact, is section 71.
+
 ## 40. An agent tool to report app bugs and send feedback to Chief
 
 Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
@@ -7288,7 +7290,7 @@ The owner wants sections 64 and 65 in one place, in the Pitwall app, on the Mac 
 
 **Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 63) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 63.4 points here.
 
-**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Both are idea only, not started. What the page shows first stays open (66.1).
+**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Feedback from the users of the owner's apps, through the SDK, ranked by effort and impact, is section 71. Both are idea only, not started. What the page shows first stays open (66.1).
 
 ### 66.1 Open questions
 
@@ -7352,7 +7354,55 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link from a message to a workspace.
 
-## 69. Still to do for this list
+## 71. Feedback from the users of an app, through the SDK: an agent sorts it, and the dashboard ranks it by effort and impact (21 Nov)
+
+Also in sections 39 (the SDK), 40 (an agent tool that sends feedback about Pitwall itself), 43 (every ask carries its door, `sdk` among them), 65 (feedback as a tool of the agent) and 66 (the user dashboard).
+
+Asked by the owner on 21 Nov, in a chat (typed quickly: typos fixed, one false start left out):
+
+> It would be nice if the app also has, when we have the SDK available, it would be nice if we can make also like a feedback thing, so that you can receive like feedback from people like on the app, and everything will get analyzed and automatically connected to your agent that would do classification of feedback inside this app directly, and we can make a nice design API for the SDK, something very cool where they can just make a SDK design, and we can even make that for them. And then in the dashboard we could see stuff about it with most feedback received and classified either effort and impact score
+
+Idea only, no build. Not started. Not in PLAN.md. It waits for the SDK of section 39, which does not exist yet.
+
+**What is new compared with sections 39, 40 and 65.** Section 39 lets a user of the owner's app talk to Chief. Section 40 sends bug reports about Pitwall itself. Section 65 is the owner's own feedback on a suggestion. This section is feedback from the people who use an app built with the SDK: many short messages, not one conversation, sorted by an agent and ranked on a dashboard.
+
+**What he asked.**
+
+1. **Collect.** Once the SDK exists, an app built with it can receive feedback from its users, inside that app.
+2. **Analyse and classify.** Every piece of feedback is analysed automatically and goes to an agent in Pitwall that classifies it, inside Pitwall.
+3. **A well-designed SDK API.** The feedback part of the SDK should be simple and "very cool" to use. Pitwall could also design the feedback UI for the app, so the app's developer does not have to.
+4. **The dashboard.** On the dashboard (section 66), the feedback received, classified, with the most common first, and an effort score and an impact score for each.
+
+### 71.1 What others do
+
+Read on 21 Nov, from each tool's own page.
+
+| Tool | What it does with feedback | What we could take |
+|---|---|---|
+| Sentry User Feedback | A widget in the app, bottom right by default, with a screenshot on by default and, when Session Replay is on, up to 30 seconds of the session before the widget opened. An API (`captureFeedback`) for an app that builds its own form: only the message is required. No AI sorting on that page ([docs](https://docs.sentry.io/platforms/javascript/user-feedback/)) | A ready widget and an API for a custom form, side by side. Context sent with the message, not asked from the user |
+| Linear, customer requests | Feedback from Intercom, Zendesk, Front, Slack or Asks becomes a "customer request" on an issue, with the user's own words, the source link, the name and the time. Views sort by number of customers, revenue or tier ([docs](https://linear.app/docs/customer-requests)) | The user's original words kept on the item. "Most feedback received" as a count of people on one item |
+| Canny Autopilot | AI pulls feedback from sources (Intercom, Zendesk, app stores, Gong, an API) into an inbox. The admin approves each one as a new post or as a vote on an existing post. It spots likely duplicates and suggests a merge, and can run without review ([help](https://help.canny.io/en/articles/8202451-autopilot)) | The agent proposes, the owner approves. Duplicates merged into one item that counts votes |
+| RICE scoring (Intercom) | Reach, Impact, Confidence, Effort. Impact on a scale from 0.25 (minimal) to 3 (massive), effort in person-months. Effort divides the total, so the score is impact per time worked ([Intercom](https://www.intercom.com/blog/rice-simple-prioritization-for-product-managers/)) | One known way to turn effort and impact into one order. Not chosen |
+
+### 71.2 Open questions
+
+None of these is decided.
+
+1. Which SDK. Proposed reading: the SDK of section 39, for the owner's own apps. Whether it is also for apps that are not his is not said.
+2. What the SDK offers: a ready feedback widget, an API for the app's own form, or both. What "Pitwall designs it for them" means: a generated component in the app's own code (a PR, through section 39), a widget that Pitwall hosts, or a design the developer copies.
+3. What is sent with a message: a screenshot, the screen or route, the app version, the device, the user's identity and role (39.2). What the end user agrees to, and what is redacted (17.6).
+4. Which agent classifies: Chief, or a separate agent that Chief starts. When it runs: on each message, or in batches.
+5. The classes. Bug, feature request, praise, question, and the part of the app it is about, are possible ones. Not chosen. Whether the owner can edit the list.
+6. Duplicates. Whether the agent merges two messages that ask for the same thing into one item, and whether the owner approves each merge.
+7. Effort and impact. Who scores them, the agent or the owner. On what scale. Whether effort comes from the code (the agent reads the repository) or is a guess. Whether "most feedback received" is a third number, or part of impact as RICE's reach is.
+8. What happens next. Whether a sorted item can become an issue (as in section 40), a task in "Needs you" (section 30) or a request to Chief (section 39), and whether the user who sent it hears back.
+9. The dashboard. Whether this is a block of the dashboard of section 66, one page per app, or both. How it sits beside the owner's own feedback of section 65.
+
+### 71.3 Status
+
+Idea only. Not started. Not in PLAN.md. No SDK, no widget, no classifying agent, no scores and no dashboard block.
+
+## 72. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7363,3 +7413,4 @@ Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link fr
 - Ideas added 20 Nov, all idea only and not started: 67 and 68. They are not in PLAN.md. Section 67 is usage and conversations on the dashboard of section 66. Section 68 is a general chat with Chief on that dashboard. 67 points at 25 and at part 6. 68 points at 5 and at 5.8. One sentence in section 25 points at 67. One sentence in 5.8 points at 68. Section 66 points at both.
 - On 21 Nov, in the merge with main (PR #63), the sections added from 13 to 20 Nov moved after main's 59, in the same order: 33 became 60, 34 became 61, 35 became 62, 36 became 63, 38 became 64, 39 became 65, 40 became 66, 41 became 67 and 42 became 68. Main's own 3.6 (open a device) kept its number, so the guest idea became 3.7 and the Grok Bot VM 3.8. The answers in the owner notes keep the numbers of their day.
 - Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.
+- Idea added 21 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked by effort and impact on the dashboard of section 66. It is not in PLAN.md. Numbers 69 and 70 are left to the voice agent sections of PRs #86 and #87, which are not merged yet. One sentence in section 39 and one in section 66 point at 71.
