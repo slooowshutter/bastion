@@ -15,3 +15,9 @@ Answer (checked in his browser and on this Mac, 21 Nov): App Store Connect has n
 > do everything that is there to be done pls
 
 Read as: the name that people see is Bastion everywhere (the App Store Connect record, TestFlight, the home screen, the texts of the iPhone app and of the Mac app); the code, programs, folders and the `pitwall` command keep the name Pitwall, (the code rename stays off, 17 Nov). Done: the App Store Connect record "Bastion IDE" (the name "Bastion" alone is taken on the App Store; the home screen shows "Bastion"), English (U.S.), SKU `bastion`, App ID `com.marclamy.bastion`; the internal TestFlight group "Marc" with automatic distribution, him as its tester; the iPhone app with the bundle ID `com.marclamy.bastion`, team `C92DPD8ME2`, automatic signing, the Bastion icon, push on (`aps-environment`, `PitwallPush` YES), no export question; `apple/PhoneApp/testflight.sh` archives and uploads (an App Store Connect API key of the team, because Xcode on this Mac has no account signed in); the engine's push topic `com.marclamy.bastion`; the Mac app's visible name Bastion. Left for his own click: "Register" then "Download" of the key "Bastion push production" (Production, topic `com.marclamy.bastion`), prepared in his browser.
+
+## tf-3, 21 Nov 2026: where the phone's first screen finds its code
+
+> Okay, so I have the episodes. Add a scan the phone on your Mac or type with your Mac shows. What do I find all those information?
+
+Read as: "I have the app. It says scan the code on your Mac or type what your Mac shows. Where do I find that?" Answer: in the Mac app, on the host "14" (the Mac "charlot", the only host that listens on the tailnet), the menu of the host chip in the header, "Add a phone…": the sheet shows the QR code, the host address and the code; the phone scans or types them, then "Allow" on the Mac. "This Mac" cannot take a phone: the role `local` has no tailnet listener (`pitwalld.rs`).
