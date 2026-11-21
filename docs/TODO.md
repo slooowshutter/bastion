@@ -2123,7 +2123,7 @@ The grid of section 12.2 shows an image, not the text of its bytes.
 - **Editing Word, spreadsheets, slides and PDFs.** View only. "Open with the default app" is for edits.
 - **A tree view for JSON.** The code view folds it.
 - **Math and Mermaid diagrams in Markdown.** Mermaid needs its JavaScript library in a web view, a new dependency (AGENTS.md rule 4). Open question 5.
-- **Notebooks (`.ipynb`).** Later, if asked. They show as JSON until then.
+- **Notebooks (`.ipynb`).** Asked on 19 Nov: see section 51.
 - **A hex view for other binary files.** The card and "Open with the default app" cover them.
 - **Comparing two versions of a PDF or a Word file.** Later, if asked.
 - **Putting a new image into a database cell by drop.** Later, with the edits of 12.3.
@@ -3435,7 +3435,7 @@ The center of the owner's ask: "directly the page with the link".
 | A form or a rule on the server (a check, a limit, a permission) | The page that uses it, plus the cases to try: "an empty name is refused", "an 11th fight in one day is refused". With no page, "Try it" runs the call or the test that the agent wrote, and shows the answer |
 | An email or a notification | The agent's preview of it, or "Send it to me" at the owner's own address |
 | A change in the database | The data browser (12) opened on that table |
-| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it |
+| Several versions of one design (the ten designs of `testing-ui/`) | One item: one link for each version and their pictures side by side. Choosing one is a decide item joined to it. Full design: 56 |
 | A component with a Storybook story | The story's address |
 | A PR | The PR drawer (8), with the test links of its workspace on top |
 
@@ -3748,7 +3748,7 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 1. Does each agent see the other's whole chat, or only its final answer? Proposed: only the final answer and the diff, so each one stays independent and the cost stays low.
 2. Who merges the brainstorm into one list? Proposed: Chief, or the agent that did not write last.
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
-4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else.
+4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else. **Decided on 20 Nov (52.6, decision 3):** off by default everywhere, on for a project only when the score of the reviewer shows that the pair finds more.
 
 ## 34. A new workspace shows each step of its setup in a terminal, not one wait
 
@@ -5310,7 +5310,7 @@ Asked by the owner on 17 Nov, in a chat. Links: https://github.com/antithesishq/
 **Where it fits.**
 
 1. The web apps that agents build in a workspace. A workspace already runs its dev server (section 41). Pitwall could offer "Explore with Bombadil" against that address, as one more check next to the tests (section 33). A broken rule comes back with its short list of steps and the screenshot, so an agent can fix it. This is the strongest use: it finds bugs that no one wrote a test for.
-2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency, so it needs the owner's yes.
+2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency: the owner said yes on 20 Nov, for tests only (52.6, decision 4).
 
 **Open questions, each with a proposal.**
 
@@ -5438,7 +5438,7 @@ Then `check-card.sh` drops its "REVIEW" lines for `unwrap`, `expect`, `!` and `t
 | A snapshot plus the rest equals a straight replay, for random terminal bytes (today: recorded bytes only) | `pitwall-term` |
 | A migration then a read gives back what was written | `pitwall-store` |
 
-The tool is the `proptest` crate, as a dev-dependency only: a new dependency, so it needs the owner's yes. Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
+The tool is the `proptest` crate, as a dev-dependency only: a new dependency, which the owner accepted on 20 Nov (52.6, decision 4). Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
 
 **5. Formal verification with TLA+.** A TLA+ spec describes a protocol as states and steps. The model checker (TLC) tries every order of steps up to a size, and prints the shortest path to a broken invariant. The Pitwall flows where an order bug hides, by value:
 
@@ -5469,7 +5469,7 @@ Specs go in a new `formal/` folder, one file for each flow, each with a state ch
 
 1. Part A in one card of the lead: no new tool, and almost nothing to fix (3 `expect` calls).
 2. The feature map and the driver script of the Mac app (B1), then the proofs in each review (B3).
-3. `proptest` for the codec and resume (B4), after the owner's yes.
+3. `proptest` for the codec and resume (B4). The owner said yes on 20 Nov (52.6).
 4. TLA+ for resume (B5), after the owner's yes for Java.
 5. Part C: each feature into a part of PLAN.md.
 
@@ -5566,7 +5566,991 @@ Inside one kind: square first, then the larger size, then the shorter path (`pub
 4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
 5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
 
-## 51. Still to do for this list
+## 51. Notebooks with an agent inside: write what you want in a cell, @ a cell, the agent writes, runs and fixes it
+
+Asked by the owner on 19 Nov, in the owner's words:
+
+> could ahve a claud ein jupyter notebooks running in teh file!!! you say what you wanna say inside each cell (code/markdown/more...) can tag those cells like in cursor when you @ a file with like here it can ref the block. the agent can also suggest stuff but you make it good.. etc..
+> add this in the todo.md with rbainstorm this idea
+>
+> also to parallel reseach on if an agent can do research about the project of jupyter notebook and we can write in rust a fster server for it? right in the app?do they have testing and benchmarks they have we could use for base undertanding of how it works?
+
+**What exists already.** Nothing. Section 16.5 left notebooks out ("Later, if asked. They show as JSON until then."). This is the ask. The agents already edit `.ipynb` files blind: Claude Code has a `NotebookEdit` tool, and the owner then opens the file in another app to see the result. The engine has no kernel, and the protocol has no notebook command.
+
+**The idea in one line.** The notebook is the conversation. The owner writes the ask inside the notebook, next to the cells it is about, and the agent answers with cells: code that it wrote, ran and checked. The ask stays in the file above its answer, so a notebook keeps why each cell exists, not only what it does.
+
+### 51.1 What it is
+
+1. A `.ipynb` file opens in Pitwall as cells, with their outputs: text, tables, charts, errors. Not as JSON.
+2. The cells run in a real Jupyter kernel on the host, in the workspace's folder and Python environment.
+3. **Every cell can carry an ask**, whatever its kind: the owner writes in plain words what the cell must do, and the agent writes the code or the text of the cell from it. The cell has two faces, the ask and the result, and cmd-J flips between them, as the Chatbook of Notebook Intelligence does with Ctrl-J. The ask stays in the cell, so the notebook keeps why each cell exists.
+4. **An Ask cell** for a bigger ask, one that needs several cells: "Load `@sales.csv`, keep 2026, plot revenue by month." The agent answers under it with code cells and markdown cells, runs them, reads the outputs, fixes what fails, and stops when the result is right.
+5. **cmd-K on any cell** asks for a change to that cell only: "make it a bar chart", "this is slow, vectorize it". The answer is a diff in the cell.
+6. **@ refers to anything in the notebook**, as Cursor's `@file`: a cell by its name, its output, its error, a variable of the kernel, a file of the workspace.
+7. **The agent suggests, the owner decides.** Every change of the agent shows as a proposal on its cell, kept or dropped with one click, unless the owner lets it apply by itself (section 7, modes).
+8. **"Make it good"**: one action turns a messy exploration into a clean notebook, and proves it by running it from an empty kernel (51.7).
+9. The file stays a normal `.ipynb`. It opens in JupyterLab, VS Code and on GitHub with nothing lost. The ask of a cell is in its metadata there, and an Ask cell is a Markdown cell.
+
+### 51.2 The cells
+
+| Kind | What the owner writes | What runs | In the `.ipynb` |
+|---|---|---|---|
+| Code | Python, or the language of the kernel | The kernel | A code cell |
+| Markdown | Text, headings, math | Nothing. Drawn as rich text | A Markdown cell |
+| Ask | Words for the agent, with @ references, for an answer of several cells | The agent | A Markdown cell, with `metadata.pitwall.kind = "ask"`. Other apps show the words as text |
+| SQL (later) | A query, on a connection of section 12 | The engine, on the database. The result comes back as a dataframe named by the owner, so the next code cell uses it | A code cell with `%%sql`, so it also runs in Jupyter with the `jupysql` extension |
+| Shell (later) | A command | The kernel, with `!` | A code cell starting with `!` |
+
+- **The ask of a cell** is kept in `metadata.pitwall.ask`, with a hash of the code that the agent made from it. When the owner then changes the code by hand, the cell shows "Edited by hand" in grey, and "Write again from the ask" stays one click away. The owner's code is never replaced without a click.
+- Each cell has a short name, shown in grey in its corner: the one the owner gives, or else one the agent gives when it writes the cell (`load_sales`, `plot_by_month`), or else its number. The name is what @ shows.
+- References use the cell's `id`, which every notebook has since nbformat 4.5. A reference stays right when cells move, and survives a save in another app.
+- An Ask cell and the cells that answered it are a group: a thin bar on the left joins them. Folding the Ask folds its answer. Deleting the Ask asks whether to delete the answer too.
+
+### 51.3 @ references
+
+Typing `@` opens a list, filtered as the owner types, in this order: cells of this notebook, variables of the kernel, files of the workspace. A picked item becomes a pill, as the pill of section 11.
+
+| Pill | Means | What the agent gets |
+|---|---|---|
+| `@load_sales` | A cell | Its source, its outputs (cut at a limit), and whether it ran since its last edit |
+| `@load_sales.out` | The output of a cell | The output alone. A chart is sent as an image, so the agent sees the chart it drew |
+| `@load_sales.error` | The error of the last run | The full traceback, and the source of the lines in it |
+| `@df` | A variable of the kernel | Its type, and a short view of it: shape, columns and their types, the first rows, the count of empty values. Asked from the kernel at the time of the ask, so it is what exists now, not what the code says |
+| `@sales.csv` | A file of the workspace | As in the chat: the path, and the first lines for a text file |
+| `@above` | All the cells above this one | Their sources and short outputs |
+
+- A pill that points to a cell that was deleted turns grey and red: "cell deleted". The ask still sends, without it.
+- Pasting cells into the chat of the workspace makes the same pills, so a chat outside the notebook can talk about its cells too. A selection sent to the agent always carries the cell's id and name, never only its text: without the id, Claude Code reads the whole notebook to find it (issue 46013).
+- **What the agent sees, the owner controls.** Each cell has "Hide from the agent" (secrets, a huge output, a dead end) and "Pin" (always sent), as Solveit does. Under each ask, folded, "Sent to the agent": the cells, the outputs and the rows that went to the model for that ask.
+
+### 51.4 What the agent sees and does
+
+The agent is a normal chat of the workspace (Claude Code or Codex, picked as any chat), with the notebook attached. It works through **notebook tools that the engine gives it**, not by writing the file:
+
+| Tool | Does |
+|---|---|
+| `notebook_summary` | One short view of the whole notebook: each cell's id, name, kind, whether it ran, failed or is stale, the kinds of its outputs, and the variables of the kernel. The agent reads this first, and the cells it needs after |
+| `notebook_read_cells` | The sources and outputs of some cells. Long outputs are cut, with a pointer to read more. Images are sent as images, made smaller (768 px at most, as ipyai does), so the agent sees its charts |
+| `notebook_scratch` | Runs code in the kernel without adding a cell, to try things first. The notebook keeps only the steps that worked, as marimo pair's scratchpad does |
+| `notebook_propose` | A batch of changes (new cells, edits, deletions, moves), checked as one before the owner sees it: syntax, a name defined in two cells, a name removed but still used below. A batch that fails a check is refused whole, with the cells named, as marimo pair does. A batch that passes shows as proposals (51.5) |
+| `notebook_run` | Runs cells, when the mode allows (51.6), and returns their outputs, errors and images. After an error it tells the agent to fix it before it runs more cells, as VS Code's tool does |
+| `notebook_variables` | The variables of the kernel, with the short view of 51.3 |
+| `notebook_restart_and_run_all` | The proof of 51.7 |
+
+**Why tools, and never a write of the file.** This is the first lesson of every product that tried (51.9). When the agent writes the `.ipynb` on disk, the open notebook does not show it (Claude Code issue 15379, open since Dec 2025), its edits cannot be undone (Cursor, Feb 2026), and the file comes out broken or noisy: Cursor's `EditNotebook` strips every cell id, and Claude Code's `NotebookEdit` rewrites cells that it did not touch (issue 100982, open). The open notebook in Pitwall is live (outputs stream, the kernel holds state), and the owner types in it while the agent works. With the tools, the engine is the only writer of the file, as with every other save (file saves carry a revision, decided).
+
+- The tools reach the agent through the MCP server of Pitwall (section 38), with `--mcp-config`. While a notebook is open, the agent starts with `--disallowedTools NotebookEdit`. Both are official flags: the `claude` binary stays unchanged.
+- An agent can still write the file through its shell (open Claude Code bugs show it does). The engine watches the file, and turns an outside write into proposals on the cells, never a silent overwrite. Nobody does this today: jupyter-live-content calls it unsolved.
+
+**The loop for one ask.**
+
+1. The agent reads the summary, the ask and its pills.
+2. It tries code in the scratch, when it needs to look at the data first.
+3. It proposes the cells in one batch, under the ask.
+4. It runs them, when the mode allows (51.6). An error goes back to it with the traceback, and it fixes the cell. At most a few tries, then it stops and says what it tried.
+5. It looks at the outputs, charts included, and checks them against the ask: the axis has months, the total is not zero.
+6. It writes one line under the answer, in grey: what it did, and anything it is not sure of ("dropped 12 rows with no date").
+
+The owner sees each step live: the cell that is being written, the cell that runs, its output as it comes. The view follows the agent from cell to cell. A scroll of the owner stops the follow, and "Follow the agent" brings it back, as Positron and VS Code do.
+
+### 51.5 How a change shows
+
+- **A new cell** of the agent shows with a soft colored edge and "Proposed" at its top, until the owner keeps it.
+- **A change to a cell** shows as a diff inside the cell: removed lines in red, added lines in green, as the Changes tab does. Its outputs show the old and the new, side by side, when both exist.
+- **A cell to delete** stays, struck through, with "Delete" and "Keep". When the cell took long to run, or cells below use its variables, it says so first, as marimo does: "This cell took 2 min to run, and 3 cells below use `df`."
+- **Keep** and **Drop** on each cell, and "Keep all" and "Drop all" on the ask. "Next" and "Previous" jump between proposals in a long notebook. cmd-Enter keeps the cell that has the focus.
+- **Undo** goes back one change of the agent, cell by cell, even after Keep. It is Pitwall's own undo, on the engine's notebook, so it works whatever the agent is.
+- **A checkpoint before each ask.** "Back to before this ask" puts the whole notebook back as it was, as Hex does for each thread.
+- When the owner types in a cell that the agent is writing, the agent stops on that cell, and its proposal stays aside, to keep or drop later.
+
+### 51.6 Running cells: who may
+
+The kernel runs any Python, with the same rights as the owner on the host. So "the agent runs a cell" is the same as "the agent runs a command", and the mode of section 7 decides, as for the terminal.
+
+| Mode | The agent may |
+|---|---|
+| Ask first | Propose cells. Each run waits for the owner's Run |
+| Run what it wrote | Run its own cells and the cells above them, by itself. The default |
+| Full | Also restart the kernel, and run every cell |
+
+- **Even in "Run what it wrote", a cell that reaches outside the notebook asks first**: a shell line (`!`, `%pip`), `subprocess`, writing or deleting files, a network call. A plain scan of the code finds them, as the "Confirm if risky" mode of Notebook Intelligence does. "Don't ask again for this ask" stops the questions until the ask is done.
+- A run of the agent shows the same way as the owner's run, with a small mark of the agent.
+- A cell that runs longer than a limit shows a Stop. Stop sends an interrupt to the kernel.
+- The kernel lives on the host, so a run goes on when the laptop sleeps, as an agent does. Its outputs are kept, and show when the laptop comes back.
+
+### 51.7 Suggestions, and "make it good"
+
+Suggestions are quiet. They never change the notebook by themselves. Each one is a small grey chip under the cell that the owner just ran, one click to act, gone at the next run. One cell at a time has chips, never the whole notebook.
+
+| When | Chip |
+|---|---|
+| A cell fails | "Fix" and "Explain". Fix gives the agent the traceback, and it proposes a change to the cell |
+| A dataframe or table shows | Two or three next steps, from its columns: "Plot revenue by month", "Check empty values" |
+| A cell is stale | "Run again" (below) |
+| A chart shows | "Explain this chart" (adds a Markdown cell under it) |
+
+- "Suggest next" on demand (a key, as Positron's cmd-shift-G) shows one proposed next cell in grey under the current one, to keep, edit or drop.
+- An off switch for the chips, for one notebook or for all, that the settings can turn back on. Positron's users asked for exactly this after "don't suggest" hid them for good.
+
+**Stale outputs, shown in a plain `.ipynb`.** An output is a picture of the last run, not of the code now. Each output keeps a hash of the code that made it, and of the cells above it that it used, in `metadata.pitwall`. When either changed, the output gets a grey dot and "Run again". It works after the file is closed and opened again, and the agent's summary says which cells are stale, so it never trusts an old output. Deepnote does this only in its own format, and marimo only by being reactive.
+
+**Try several ways.** On an ask, "Try 3 ways" starts three agents, each in its own copy of the workspace (Pitwall's worktrees), each with its own kernel. Their notebooks show side by side: the cells, the charts, the numbers. The owner keeps one, or takes cells from each. No notebook product does this: it needs parallel workspaces, which are what Pitwall is.
+
+**Make it good.** One button on the notebook, also an action of the command bar (section 31). The agent:
+
+1. Reads the whole notebook and what each Ask wanted.
+2. Proposes a clean version: cells that no longer matter removed, repeated code merged, imports at the top, a heading and a short sentence for each part, names that say what each cell does.
+3. Restarts the kernel and runs every cell from the top, in order.
+4. Shows the result as one review: every change, and a line "Ran from an empty kernel, 14 cells, no error, 38 s". A notebook that does not run from the top is the most common flaw of notebooks, so this line is the proof (section 49).
+
+The owner keeps all, or cell by cell. Undo puts back the messy version.
+
+### 51.8 The file, git and the Changes tab
+
+- **The Changes tab** shows a notebook as cells, not JSON: each changed cell with its diff, its output changes beside it, a chart as the old and new image. "Raw" shows the JSON diff.
+- **Outputs in git.** Kept by default, because GitHub draws them and they are the result. A project setting removes them on save, as `nbstripout` does, for a team that wants small diffs.
+- **Written as Jupyter writes it.** The engine saves the file the way `nbformat.write` does, byte for byte (indent of 1, sorted keys, `source` as a list of lines, a newline at the end), and only the cells that changed change. Noisy diffs from rewritten cells are the top complaint about Claude Code and Cursor on notebooks. Tested against real saves of Jupyter: open, save, compare.
+- **What Pitwall adds to the file**: only `metadata.pitwall` on a cell: its ask, its name, and the hashes of 51.2 and 51.7. No chat text, no token count, nothing private. The chat itself stays in Pitwall's own folder (section 20).
+
+### 51.9 What the best do, and what we take
+
+From `research/2026-11-19-notebook-agents-prior-art.md` (19 Nov, 17 products, each claim with its source).
+
+| Product | What it does | What we take |
+|---|---|---|
+| Notebook Intelligence 6.x, "Chatbook" (Sep 2026, GPL-3.0) | The closest to this idea. Each cell is a prompt or code, Ctrl-J flips it. The prompt, the code made from it and their hashes are in the cell's metadata. Three run modes: always confirm, confirm if risky (a scan of the code), auto-run | The ask inside each cell, the flip, the hashes, the risk scan. Not its code: GPL |
+| marimo, and marimo pair (Claude Code and Codex in the terminal) | Agent cells shown as "staged": Keep or Discard each, accept all, next and previous. The agent tries in a scratchpad in the live kernel, then commits several cells at once; a batch that fails a check is refused whole. `@df` sends a dataframe's columns | Staged proposals, the scratch, the checked batch, `@` of variables |
+| VS Code Copilot | Inserted, deleted and modified cells each look different, Keep or Undo on each. Tools: a summary of the notebook, edit, run, read an output; images go to the model; after an error it must fix before it runs more. The view follows the cell that runs | The look of each kind of change, the shape of the tools, follow mode |
+| Hex | Each cell that the agent touches is a pending change, Confirm or Undo, and one window lists them all. A version is saved at the start of each thread. Deletions ask first. `@` cells, tables, dataframes | The checkpoint for each ask, the list of pending changes |
+| Positron | After a run, one greyed "ghost" next cell to keep or drop. Fix and Explain on a failed cell. A deleted cell leaves an Undo line. Saves outputs but not run counts | The on-demand next cell, Fix and Explain, the quiet rules learned from its users |
+| Deepnote (open format) | Each output keeps a hash of the code that made it | Stale outputs, in plain `.ipynb` |
+| Solveit (Answer.AI) | Dialogs are `.ipynb`. Hide a message from the AI, or pin it | Hide and Pin on a cell |
+| Snowflake Cortex Code Desktop | Works on a plain `.ipynb`: reads outputs, variables, schemas and sample rows, Keep or Undo on each agent cell, asks before a restart of the kernel | Confirms the plan: all of this on a plain `.ipynb` is possible |
+| Claude Code today | `NotebookEdit` writes the file, with no preview. Most of its notebook issues were closed "not planned" in 2026 | What not to do. We give it tools and remove `NotebookEdit` (51.4) |
+| Cursor | `EditNotebook` strips cell ids. Its Review tab shows notebooks as JSON. No undo of agent edits in notebooks (Feb 2026) | What not to do. The Changes tab shows cells (51.8) |
+| Jupyter AI 3 | A chat panel in JupyterLab. Claude Code, Codex and others as `@` personas, through ACP adapters | Nothing yet. The ACP adapter wraps the Agent SDK, not the `claude` binary: to check against the rules of `research/07-terms-compliance.md` before any use |
+
+**What people complain about, and the answer of this section.**
+
+| Complaint | Answer |
+|---|---|
+| The agent says it edited, the notebook shows nothing | One notebook in the engine, for the agent and the view (51.4) |
+| Agent edits cannot be undone | Proposals, Pitwall's own undo, a checkpoint before each ask (51.5) |
+| The file comes out broken, or its diff is huge | One writer, byte for byte as Jupyter (51.8) |
+| The wrong cell was changed | Cells named, and found by their id, never by their number (51.2) |
+| The review shows JSON | The Changes tab shows cells (51.8) |
+| The agent trusts an old output | Stale outputs marked, also in the agent's summary (51.7) |
+| A big notebook fills the agent's context | A summary first, cells on demand, outputs cut, images made smaller (51.4) |
+| Asked before each run, or never asked | Three modes and a risk scan (51.6) |
+| Data goes to the model without the owner knowing | "Sent to the agent" under each ask, and Hide (51.3) |
+
+**What nobody does well, that Pitwall can own.** The official `claude` and `codex` with a real notebook around them, outside JupyterLab. An outside write merged into an open notebook as proposals. Names for `@` that survive a move. Stale outputs in a plain `.ipynb`. A kernel on the host that runs on when the laptop closes. "Done" proven by a run from an empty kernel. Several agents trying several ways at once.
+
+### 51.10 The kernel, and a faster Jupyter server in Rust
+
+From `research/2026-11-19-jupyter-rust-server.md` (19 Nov, sources and measures in it).
+
+**The answer: no Jupyter server at all, in Python or in Rust.** The engine talks to the kernel itself, with Jupyter's kernel protocol (ZeroMQ, five channels, signed messages), and sends everything to the Mac over Pitwall's one WebSocket. `jupyter_server` exists to serve JupyterLab in a browser. Pitwall's client is native, so it needs none of that server's REST and WebSocket API. VS Code, Zed, Positron, nteract and even Project Jupyter's own agent tool (`nb-cli`) already skip `jupyter_server` for local kernels.
+
+**Rust does not make notebooks fast. The kernel is Python.** Measured on the laptop on 19 Nov, with the Python already on it:
+
+| What | Time | Does the engine in Rust change it? |
+|---|---|---|
+| A run of an empty cell, there and back over ZeroMQ | 2 ms | Hardly: already fast |
+| Start a kernel until it is ready | 0.6 s | No: Python loads `ipykernel`. The engine can start one ahead for each workspace |
+| `import numpy, pandas` | 0.64 s | No: user code |
+| A 10 MB print | 53 ms | No: the transport is not the limit |
+| `jupyter_server`'s own hop | 45 ms per message, from a missing `TCP_NODELAY` (issue 1721, open) | Yes, because there is no server |
+| A 33 MB notebook opened through `jupyter_server` | about 30 s (100 ms from a plain web server) | Yes: the engine sends the cells first and the outputs after, and the Mac draws only what shows |
+
+**What the engine in Rust wins, for real.**
+
+1. **No output is lost.** The engine stays on the kernel's output channel and logs each message with a sequence number, so a cell that runs while the laptop is closed keeps all its output, and the Mac catches up when it opens. This is Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, 2015 to 2023, closed with no fix).
+2. One protocol and one WebSocket, as everything else in Pitwall. No Python server to install, keep running, give a port and a token.
+3. The agent's notebook tools (51.4) live in the engine, on the same notebook that the owner sees.
+4. It works the same on a Linux host later.
+
+**How the engine does it.**
+
+| Part | How |
+|---|---|
+| Libraries | `jupyter-protocol` 2.0.3 (the typed messages, BSD-3), `zeromq` 0.7.0 (ZeroMQ in pure Rust, MIT), the `nbformat` crate 3.0.0 (read and write `.ipynb`, BSD-3). All pass `engine/deny.toml`. Not `jupyter-zmq-client` (what Zed uses): it pulls `option-ext`, which is MPL-2.0 and fails `deny.toml` |
+| Find Python | The worktree's `.venv`, then `uv run --with ipykernel` (it adds ipykernel without touching the project's files), then the installed kernelspecs, then conda. Never the system Python. The engine runs under launchd with a short `PATH`, so it finds `uv` and `conda` by their full paths |
+| Start | A new process group, in the worktree. Unix sockets (IPC), not TCP ports: no port clash, and no other process can connect. The kernel is not tied to the engine's life, so an engine restart reconnects to it |
+| Interrupt, restart, crash | SIGINT to the group, or an interrupt message when the kernelspec asks for it. Shutdown, then SIGTERM, then SIGKILL. The engine sees a crash at once and keeps the last lines the kernel printed |
+| Outputs | Logged with a sequence number. Images and big outputs stored once, by content, fetched by the Mac when shown |
+| Versions | ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5. The engine reads the kernel's list of features, never its version number |
+
+**Tests and benchmarks of Jupyter that we reuse.** Jupyter's tests mostly check a kernel, the Python server or the browser UI. What fits:
+
+| Asset | Use |
+|---|---|
+| nbformat's test notebooks and JSON schemas | Every notebook reads, and saves byte for byte as Python's `nbformat.write` does (51.8) |
+| `jupyter_kernel_test` (13 scenarios, and `msgspec_v5`, the rules of every message kind) | Ported to Rust tests against a real ipykernel, and a check of every message the engine receives |
+| `runtimed/kernel-testbed` (23 Rust tests in 4 tiers) | A client test suite written from our side of the protocol. Its list is our list |
+| The fixture kernels of `jupyter_client` (`signalkernel.py`, `problemkernel.py`) | Real kernels that ignore SIGTERM, never answer a shutdown, or die at start: the hard cases of interrupt and crash |
+| runtimed's mock kernel in Rust | Fast tests in `cargo test`, with no Python |
+| `jupyterlab/benchmarks` notebooks (1,000 cells, 50,000 errors, long outputs, big plotly) | Load tests for the engine and the Swift view, with times to beat |
+| nteract's measures of output cost and notebook open | Their method, and their numbers as the bar |
+
+`jupyter_server`'s own test suite does not fit (it tests the Python server in its own process), and no fuzzer of the protocol exists: a `cargo fuzz` of the message decoder is ours to write, since a broken message already crashed runtimed (PR 332).
+
+**Size, estimated.** The engine: 5,000 to 8,000 lines, and 3,000 to 5,000 of tests. The Swift notebook view: 6,000 to 10,000. Widgets later: 2,000 to 4,000, with a web view.
+
+**Widgets matter more than they seem.** `tqdm.auto` draws its progress bar as a widget in any notebook, and Hugging Face uses it for every download. JavaScript charts (plotly, altair, bokeh) need a web view even without widgets. With no web view they show as text. So: text first, then a web view for HTML and widgets, as VS Code does.
+
+**Code to read, not to take.** Kallichore (Positron's kernel supervisor in Rust) is under the Elastic License 2.0, and Zed's REPL under GPL-3.0. nteract's `runtimed` (150,000 lines of Rust, BSD-3) is the closest to this whole idea, a daemon that owns the kernels while agents and the app work on one live notebook, but too big to embed: read its design notes and measures.
+
+**The first try (1 to 2 days).** On the home Mac, against ipykernel 7.4.0: the round trip, an interrupt, a restart, a 10 MB output, and a `kill -9` of the engine followed by a reconnect to the same kernel with no output lost. The pass rules are in section 5 of the research.
+
+**Found on the way.** Pitwall's own engine does not set `TCP_NODELAY` on its WebSocket either (`engine/net/src/ws.rs`). That is the bug that costs Jupyter 45 ms a message. Whether it slows Pitwall's own traffic is not measured yet. The fix is one line.
+
+### 51.11 Open questions, each with a proposal
+
+1. The ask inside each cell, an Ask cell, or both? Proposed: all three ways. The ask of a cell for one cell, the Ask cell for an answer of several cells, cmd-K for "change this cell".
+2. The agent changes the notebook through the engine's tools, or by writing the file? Proposed: the tools (51.4). The file stays one writer.
+3. The agent through MCP tools, or through an ACP adapter as Jupyter AI and marimo do? Proposed: MCP, with the official `claude` and `codex` unchanged. ACP adapters wrap the Agent SDK, not the CLI.
+4. Outputs and data rows go to the model by default? Proposed: yes, because the agent checks its work by them. A switch for one notebook, "Outputs stay private", and "Sent to the agent" under each ask.
+5. The agent runs cells without asking? Proposed: yes for its own cells and the cells above them (51.6), because the run is how it checks its work. The mode of section 7 can turn it off.
+6. Outputs in git by default? Proposed: kept. A project setting strips them.
+7. Notebooks as plain `.py` files too (the `# %%` cells of Jupytext and VS Code, or marimo)? Proposed: later. `.ipynb` first, because it is what other people send.
+8. Other kernels than Python (R, Julia, Deno)? Proposed: any kernel that is installed works, since the protocol is the same. Python is the one tested.
+9. Widgets (sliders, `ipywidgets`, `tqdm` progress bars) and JavaScript charts? Proposed: second step, not "much later", because `tqdm.auto` and Hugging Face downloads draw widgets in every notebook (51.10). A web view for HTML and widgets, as VS Code does, with the widget JavaScript as a new dependency for the owner to approve. Text until then.
+10. Three new crates for the engine: `jupyter-protocol`, `zeromq` and `nbformat` (51.10)? Proposed: yes, all three pass `deny.toml`. A new dependency needs the owner's yes (AGENTS.md rule 4).
+11. Which part of PLAN.md? The owner said "build it" on 19 Nov (note nb-2). Proposed: part 10, "Notebooks", built in the steps of 51.12.
+
+### 51.12 How we build it
+
+Built as parts 7 and 8 were: a lead in its own workspace, a contract, cards with failing tests, builders, one gate, a PR after each merged card.
+
+**Step 0. The first try of the kernel (outside the repository).** A throwaway Rust program in `/tmp`, on `jupyter-protocol` and `zeromq`, that drives a real ipykernel 7.4.0 on the home Mac. It passes when: a run of an empty cell comes back in 2 ms or less; an interrupt stops a cell in under 100 ms; a restart is ready again in under 1 s; a 10 MB print and 100,000 prints arrive whole while the program grows by less than 50 MB; `input()` gets its answer; and after a `kill -9` of the program, a new one reconnects to the same kernel from its connection file and the kernel's variables are still there. It also checks the hard kernels of `jupyter_client` (one that ignores SIGTERM, one that dies at start), the licenses with `engine/deny.toml`, a byte-for-byte round trip of every nbformat test notebook, and what `tqdm`, a slider and a plotly chart show with text only. It decides the three crates (51.11, question 10). Section 5 of the research has each step.
+
+**Step 1. The scope and the contract.** The lead of part 10 gives the scope as a numbered list, and the owner's answers to 51.11 (a question with no answer takes its proposal). Then `CONTRACTS-10.md`, the protobuf messages, the migration, the signature files and the failing acceptance tests, and one Opus check of the contract. A change to a shared file (`proto/`, limits, migrations, `scripts/`) goes to main first, alone.
+
+**Step 2. The cards, in four steps.** Each step works alone, so the owner can use it before the next one starts.
+
+| Step | What the owner gets | Engine | App |
+|---|---|---|---|
+| A. Open and run | Any `.ipynb` opens as cells and runs on the host. A cell that runs while the laptop is closed keeps all its output. No AI yet | The kernel: start, IPC, signing, the five channels, interrupt, restart, crash, reconnect (the hard card: Opus). Find Python and the kernelspecs. The notebook: read, write byte for byte as Jupyter, revisions, outside writes. Outputs: the log with sequence numbers, stored images, catch-up | The notebook view: cells with the editor of part 6, text with colors, images, Markdown, tables, errors, drawn only when on screen. Run, Stop, Restart, the state of the kernel, the choice of Python. The Changes tab shows cells |
+| B. The agent in the notebook | Claude or Codex works in an open notebook. Its changes are proposals | The notebook tools in the tool hub (51.4), the run modes and the risk scan (51.6), `--disallowedTools NotebookEdit`, an outside write turned into proposals | Proposals: the diff in the cell, Keep and Drop, Next and Previous, follow the agent, the checkpoint before each ask |
+| C. Asks in the cells | The ask inside each cell (cmd-J), the Ask cell, cmd-K, @ | What each @ sends: cells, outputs, errors, variables, files. "Sent to the agent" | The ask face of a cell, the Ask cell, the @ list and its pills, Hide and Pin |
+| D. Make it good | Stale outputs, the chips, "Make it good", "Try 3 ways", then HTML, JavaScript charts and widgets | The stale hashes. Three agents and three kernels in three worktrees. Comms for widgets | The chips. The review of "Make it good". Three notebooks side by side. A web view for HTML and widgets |
+
+- **A drill at the end of step A**, on the home Mac: a real notebook of the owner's, a cell that runs 5 minutes, the laptop closed in the middle, then opened. Every output is there.
+- **Who builds:** Sonnet for plain cards and screens, Opus for the kernel card and for the one check of each card. One engine builder and one app builder at a time, one gate at a time.
+- **Size, estimated:** the engine 5,000 to 8,000 lines and 3,000 to 5,000 of tests, the app 6,000 to 10,000, widgets 2,000 to 4,000 more.
+- **When:** steps 0 and 1 are light, and can run beside part 8 now. The builds of step 2 start when part 8's builds end, so the Mac never runs two parts' builders at once (the crash of 15 Nov).
+
+### 51.13 The conversation of 19 Nov, message by message
+
+Every message of the owner word for word, and what the assistant answered, in order. The same messages are in `notes/2026-11-19-owner-notes-notebooks.md`.
+
+**nb-1. The owner: the idea, and the research.** Word for word at the top of this section.
+
+The assistant's answer:
+
+1. Two research agents started at once, each in the background: one on the products that already put AI in notebooks, one on Jupyter's own code, a server in Rust, and Jupyter's tests and benchmarks.
+2. Meanwhile, the brainstorm of the idea was written here (51.1 to 51.8): a notebook that opens as cells and runs on the host; an Ask cell; cmd-K on a cell; @ for cells, outputs, errors, variables and files; every change of the agent as a proposal, with Keep, Drop and Undo; quiet chips for suggestions; "Make it good", which cleans the notebook and proves it by a run from an empty kernel; the agent works through the engine's tools and never writes the file; the file stays a normal `.ipynb`.
+3. Section 16.5 ("Notebooks later, if asked") now points here.
+
+**The first research: AI inside notebooks** (`research/2026-11-19-notebook-agents-prior-art.md`, 17 products). Its five findings, as reported:
+
+1. Never let the agent write the `.ipynb` file. The top complaints all come from direct writes: the open notebook does not refresh (Claude Code issue 15379, open since Dec 2025), agent edits cannot be undone (Cursor, a "critical data loss" thread of Feb 2026), and the file comes out broken or noisy (Cursor's `EditNotebook` strips cell ids; Claude Code issue 100982, open). The good products (marimo, VS Code, Hex, Snowflake) show each change on the live notebook as a pending change with Keep and Discard.
+2. Prompts inside cells already work. Notebook Intelligence 6.x has "Chatbook" (Sep 2026): each cell is a prompt or code, Ctrl-J flips it, the prompt and the code made from it are kept in the cell's metadata, and runs have three modes: always confirm, confirm if risky, auto-run. Solveit and ipyai keep prompts as `.ipynb` cells. The closest to this idea.
+3. Claude Code's own notebook support is thin and not getting better: most of its notebook issues were closed "not planned" in 2026. So: the official `claude` unchanged, a notebook MCP server of Pitwall, `NotebookEdit` removed with `--disallowedTools`, and a watcher of the file, because the agent can still write it through its shell.
+4. marimo pair has the best loop: the agent tries code in a scratchpad in the live kernel, then commits several cells at once, and a batch that fails a check is refused whole.
+5. What nobody does well: merging an outside write into an open notebook with a running kernel, `@cell` names that survive a move, stale outputs in a plain `.ipynb`, a kernel that runs on when the laptop closes, and "restart and run all" as the proof that the work is done.
+
+What changed in the design after it: the ask inside every cell with cmd-J (51.1, 51.2), the tools and the reasons for them (51.4), the scratch and the checked batch (51.4), the checkpoint before each ask and the warning before a costly delete (51.5), the risk scan (51.6), stale outputs by hashes and "Try 3 ways" (51.7), the byte-for-byte writer (51.8), Hide, Pin and "Sent to the agent" (51.3), and the table of 51.9.
+
+**The second research: a Jupyter server in Rust** (`research/2026-11-19-jupyter-rust-server.md`). Its answer, as reported:
+
+- Do not build a faster `jupyter_server`. Build a small kernel supervisor in the engine that talks to ipykernel itself, over ZeroMQ, and sends everything to the Mac over Pitwall's one WebSocket. `jupyter-protocol` 2.0.3 (BSD-3) and `zeromq` 0.7.0 (MIT, pure Rust). Unix sockets, not TCP ports. The engine is the only writer of the notebook, so no CRDT. The agents work through tools of the hub.
+- Size: 5,000 to 8,000 lines in the engine with its tests apart, 6,000 to 10,000 in the Swift notebook view. Widgets later, in a web view.
+- Tests to reuse: nbformat's test notebooks and schemas, the scenarios and message rules of `jupyter_kernel_test`, `runtimed/kernel-testbed` (23 Rust tests) and its mock kernel in Rust, the misbehaving test kernels of `jupyter_client`, and the notebooks of `jupyterlab/benchmarks` as load tests. `jupyter_server`'s own tests do not fit, and no fuzzer of the protocol exists.
+
+Its three surprises:
+
+1. Local kernels already skip `jupyter_server`: VS Code, Zed, Positron (Kallichore, in Rust), nteract (a Rust daemon of 150,000 lines) and Project Jupyter's own agent tool `nb-cli` all talk to the kernel directly. Deno went further in June 2026: it dropped the Rust crates for about 800 lines of its own ZeroMQ.
+2. Speed is not the win. Measured on the laptop with the Python already on it: 2 ms for a cell there and back, 53 ms for a 10 MB print, about 0.6 s to start a kernel, 0.64 s to import numpy and pandas. That time is Python, which Rust cannot change. Jupyter's worst latency bug is a missing `TCP_NODELAY` (45 ms a message in place of 4.5 ms), and Pitwall's engine does not set it either: not measured yet, a fix of one line. The real win is that outputs are kept while the laptop is closed, Jupyter's most famous complaint (jupyter/jupyter issue 83, 68 people, closed in 2023 with no fix).
+3. A license trap: `jupyter-zmq-client`, the helper crate of Zed, pulls `option-ext`, which is MPL-2.0 and fails `engine/deny.toml`. Kallichore is under the Elastic License 2.0: to read only. And ipykernel 7.4.0 says protocol 5.3 but uses features of 5.5, so the engine reads the kernel's list of features, never its version number.
+
+What it changed here: 51.10, open questions 9 to 11 (widgets sooner, the three crates, the part).
+
+**nb-2. The owner: build it.**
+
+> okay we shuld still build the thing in whatever language then how do we do this
+
+The assistant's answer: build it in Rust in the engine, not for speed but so that no output is lost. Proposed as part 10, "Notebooks", built as parts 7 and 8 were (51.12): step 0, the first try of the kernel; step 1, the contract; step 2, the cards in four steps (A open and run, B the agent in the notebook, C asks in the cells, D make it good). The owner's two messages went into `notes/`, and a line for part 10 into `PLAN.md`.
+
+The five calls asked of the owner. An unanswered call takes its default.
+
+| # | Call | Default | State |
+|---|---|---|---|
+| 1 | Name it part 10, "Notebooks" (same as 51.11, question 11) | Yes | 🟠 waiting |
+| 2 | The three crates `jupyter-protocol`, `zeromq` and `nbformat` (same as 51.11, question 10) | Yes, when step 0 passes | 🟠 waiting |
+| 3 | Start step 0 now, beside part 8 | Yes, on the home Mac (Tailscale up), else on the laptop | 🟠 waiting |
+| 4 | The open questions of 51.11 | Their proposals | 🟠 waiting |
+| 5 | The builds of step A start when part 8's builds end | Yes | 🟠 waiting |
+
+**nb-3. The owner: put it all here.**
+
+> let'a dd all i atelkdda bout and the whole cnovo in todo md
+
+The assistant's answer: this section, the first message completed word for word at the top of section 51, and the note in `notes/`.
+
+## 52. Verification: how the Claude Code team checks the work of agents, and what we take
+
+Asked by the owner on 17 Nov (notes, vf-1): a link to add here, with no other words. The decisions of 52.6 were added on 20 Nov (vf-2). Idea only, no build.
+
+**Source.** "How the Claude Code team thinks about verification", Addy Osmani, claude.dev blog, 16 Nov 2026 ([article](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/)), read on 17 Nov. It leans on two older posts, not read yet: [how code review works at Anthropic](https://claude.dev/blog/solving-code-review-at-anthropic/) and [verification loops with skills](https://claude.com/blog/building-verification-loops-in-claude-code-with-skills). The text below is in this project's words.
+
+**Why it matters here.** It is the "how" of section 5. A person who must check everything can run one or two agents. With checks that the agents run themselves, and that bring back proof, the person runs dozens, and reads the proof instead of every diff. The person's job becomes saying what "done" looks like. About 90% of the Claude Code team's code is written and reviewed by Claude (their number). Osmani is already in the table of 5.4: "verification, not generation, is the real constraint".
+
+**Next to sections 47 and 49.** Section 49 (the talk "All Code Is Slop") already holds the feature map, the driver script, proof in the review, property tests in the engine, TLA+, release fuzz, "make it a check" and the revert rate. Section 47 holds Bombadil. This section does not repeat them. It adds what the article has and they do not: how the checks are kept out of reach of the change, the checklist triggered by the diff, one tuned reviewer, the stamp and the commit gate, the score of the reviewer, and the rule for flaky tests.
+
+### 52.1 What the article says
+
+| Practice | What the team does |
+|---|---|
+| Run the change, not only its tests | The app is run end to end before a commit: the Chrome extension for the web, an iOS or Android MCP for mobile, computer use for the desktop, the service on the laptop for a backend. "You would not ship an iOS change without trying it in the simulator" |
+| A `verify` skill | In `.claude/skills/` of the repository, as near to the code as possible, as many as needed. Claude runs it before each commit. It is the smoke test, so it is made fast and reliable, and Claude is asked to stress-test it |
+| End-to-end tests first | If only one kind: these. A real user flow either works or not, and a failure says which step broke, with a trace and a screenshot. A unit test can pass while the feature is broken |
+| A feature map | Every feature from the user's side: its path, shortcut, selector and expected result. It guides the agent and grades it |
+| Property tests | State something that must always hold. A library (fast-check, Hypothesis, proptest) tries thousands of inputs to break it. Four shapes: a round trip (encode, then decode, gives the start), an invariant (a balance never below zero), idempotence (twice is the same as once), and equivalence (fast code gives what simple code gives). Their inputs do not share the agent's blind spots |
+| Differential tests | For a rewrite: the old system is the judge. Same inputs to both, every difference is a bug or a breaking change. Inputs are random or a sample of real traffic, noise like spaces is ignored, and a list holds the differences that are wanted |
+| Three rounds, then a person | Claude runs the checks and fixes what fails. After three failed rounds it stops and calls a person. The check says why it calls, so the person does not have to find it in the diff |
+| A checklist triggered by the diff | 39 items. Each has a trigger that can be read in a diff, a check, and the incidents behind it. Claude checks only the items whose trigger matches, usually 3 to 10. Example: when the format of a session changes, does an old saved session still load? |
+| One reviewer, tuned | A second, more expensive reviewer on top of the first is often worse than tuning the first. A `REVIEW.md` says what to look at. Each round starts from what the earlier rounds found |
+| A change cannot change its own check | `REVIEW.md` is read from the main branch, never from the pull request. The rules that block changes live where the change cannot reach |
+| Review only the current commit | A push during a review makes the review worthless |
+| Cheap checks first | Tests, build and lint run before the pull request. A hook can run the tests when Claude finishes, or a `/goal` can be a passing test suite |
+| A stamp on each commit | Each commit says how it was checked, "none" included, so the unchecked ones can be found |
+| A commit gate with three modes | It blocks a commit when the session ran no `/code-review` or `/verify`. Off, observe (it only logs what it would block, to see false alarms first) and enforce. After two blocks in a session, the next commit passes, so Claude never gets stuck |
+| Grade the reviewers | Changes reverted after merge, changes a maintainer refused, and a set of clean changes of the same size as a control. The formal test rebuilds each repository as it was, with a one-sentence answer key for each known bug. It counts what is found at each stage, so a bug that is found and then lost shows up. Findings are tagged Important, Nit or Pre-existing |
+| Misses become rules | Two ways. A pattern in review comments or reverts that shows up in at least two PRs and can be seen in a diff: three agents try to prove it wrong, then a person accepts it in a PR. Or: three bug finders run on the PR of a known incident; if two find the bug it is catchable, and a small diff that all miss is a gap for `REVIEW.md` |
+| Flaky tests | Claude may not skip them, add a sleep, or retry until green. A flaky test teaches an agent to run it again instead of fixing the code. If the cause is not found, the test is deleted and the reason written down |
+| Prune | Tests, checks and rule files only grow unless someone cuts them. The team cuts them on a schedule |
+
+One number: in Anthropic's tests on generating structured files, a separate grader with a rubric raised success by up to 10 points, most on the hardest tasks.
+
+One number: in Anthropic's tests on generating structured files, a separate grader with a rubric raised success by up to 10 points, most on the hardest tasks.
+
+### 52.2 This repository today, and the gaps
+
+| Practice | Here today | Gap |
+|---|---|---|
+| A change cannot change its own check | Strong. A builder runs in a sandbox where `scripts/`, `tasks/` and `AGENTS.md` are read-only. Rule 3 forbids changing a test. `check-card.sh` refuses a diff outside "You may change" | The lead is not in the sandbox: one commit of the lead can change `scripts/gate.sh` and code together |
+| Run the change | The gate runs the Rust and Swift tests, the snapshot tests of the Mac app and a screenshot in fixture mode. Part 7 has a UI test target for the iPhone. Section 49 B1 plans a feature map and a driver script on the fixture | Nothing starts the real engine and the app together and drives a flow. The owner's first try (section 18) hit an app that could not reach the 14, which no fixture can show |
+| Three rounds, then a person | Two failed rounds, then the lead writes the card (IMPLEMENTATION.md sections 3 and 14). The builder's report ends with "Not sure" | Matches |
+| A checklist triggered by the diff | The lead's review list (IMPLEMENTATION.md section 6) has 5 items, all checked every time. The traps of past incidents sit in comments of `gate.sh`, in cards and in private memories that builders cannot read. Section 49 A turns the rules that a tool can check into lint rules | No list for what needs judgment, with the trigger and the incident. 52.3, point 2 |
+| One reviewer, tuned; rounds build on each other | The lead reviews every card. A checker reads only the lead's hard parts. `start-card.sh <ID> --again <notes file>` sends the numbered notes to the same session | Matches. Section 33 went the other way: decided in 52.6 |
+| Review only the current commit | `merge-card.sh` merges what the card folder holds at merge time, files not yet committed included | Nothing ties the merge to the diff that the lead read. Low risk while the builder has stopped |
+| Cheap checks first | The card gate (`--rust`, `--swift`) for the builder, the full gate before the merge, one full gate at a time on the Mac | Matches |
+| A stamp on each commit | The card gets a `Status:` line and the review notes | Commits say nothing about how they were checked |
+| Flaky tests | Rule 3 forbids deleting a test. The spawn flake of card E3 was fixed at its cause (commit `7b4dc31f`), and the SIGINT trap of the gate too (14 Nov) | No written rule for the lead when the cause is not found |
+| Property tests | Frames make a round trip across Rust and Swift through golden files, one fixed sample each. Section 49 B4 lists the first properties | `proptest` was waiting for the owner's yes: given in 52.6 |
+| Differential tests | `proto-compat.py` checks that today's schema only adds to the frozen schema of protocol 2 (card E713, PR #60) | Matches: the old schema is the judge |
+| Grade the reviewers, misses become rules | Not measured. A miss becomes a fix and sometimes a memory, by hand. Section 49 C plans the revert rate and "make it a check" | 52.4 |
+
+### 52.3 What we take for this repository
+
+1. **A `verify` skill**, at `.claude/skills/verify/SKILL.md`. It is the skill form of 49 B1: it calls the driver script on the feature map, and adds one run against a real engine, not the fixture (add a project, open a workspace, start a chat, type in the terminal). Screenshots go to `.context/proof/`, and it says what passed and what did not. The iPhone app: the same flow in the Simulator. Builders cannot build the app bundle in their sandbox, so the lead runs it after each merge, before the push. It is made fast and run ten times before anyone trusts it.
+2. **`REVIEW.md` at the root**: the checklist triggered by the diff, for what a lint rule cannot catch (49 A takes the rest). The lead reads it from `main` (`git show origin/main:REVIEW.md`), never from the branch under review. When a check of this list can become a lint rule or a test, it moves there and leaves the list. First items, each from a real incident here:
+
+   | Trigger in the diff | Check | Incident |
+   |---|---|---|
+   | `scripts/gate.sh`, or anything that starts the gate | SIGINT is back at its default before the tests run | 14 Nov: a gate started with `&` failed `e03_pty` and `e06_session` all night |
+   | `PITWALL_BUILD` | Which of its two meanings: the build folder of the card scripts, or the build string of the engine | A path of this Mac could reach every engine, and its `hello` (comment in `gate.sh`) |
+   | `proto/`, or a frame type | It only adds to protocol 2, and `proto-compat.py` passes | Protocol 2 frozen as v2 (card E713, PR #60) |
+   | `scripts/builder.sb` or `scripts/sandboxed.sh` | Home folder reads stay an allow list, not only a deny list | Review of 13 Nov, finding 9: a list of what to refuse is never complete |
+   | A Swift package that uses SwiftTerm | `DEVELOPER_DIR` points to the release Xcode | SwiftTerm does not build with the Xcode beta |
+
+3. **A stamp on each commit of the lead**, as a git trailer: `Verified: full gate | card gate | verify skill | none`. `git log --grep='Verified: none'` lists what nobody checked.
+4. **Two lines in IMPLEMENTATION.md section 6.** A change to the gate, or to a test that the gate runs, is a commit of its own, like a change of contract. And flaky tests: fix the cause; if it is not found, the lead (never a builder) deletes the test and writes the reason in the commit. Never a sleep, never a retry.
+5. **The review names the commit that it read**, and `merge-card.sh` refuses a card whose branch or folder changed since.
+
+### 52.4 What we take for Pitwall, the product
+
+The same loop, for every project of the owner. Proof above the diff, the revert rate and "make it a check" are in 49 C. This adds:
+
+| Feature | What it does | Builds on |
+|---|---|---|
+| A verify skill for each project | "Set up this project" proposes one: how to start the app, how to drive it (browser, Simulator, `agent-desktop`), and what proves it works. It lives in the repository, near the code. Before "done", the agent runs it, and its proof is what 49 C shows above the diff | 28.6, 27, 41, 49 C |
+| A commit gate, with three modes | For each project: off, observe or enforce. It blocks a commit when the session ran no review and no verify. It starts in observe, so the owner sees the false alarms before they cost anything. After two blocks in a session the next commit passes, with a note | 7 |
+| A stamp on each commit | The `Verified:` trailer of 52.3, shown in the PR feed and on the workspace card, with a filter "not verified" | 8, 44 |
+| Three rounds, then "Needs you" | An agent fixes a failing check up to three times, then stops. The item in "Needs you" names the check and says why it fails | 30, 33 |
+| Misses become rules, by themselves | "Make it a check" (49 C) waits for the owner to press it. This one does not: a weekly habit of Chief reads the owner's review comments and the reverts of each project. A pattern seen in at least two PRs, and visible in a diff, becomes a proposal. Three agents try to prove it wrong. The owner accepts it from "Needs you", and it lands as a check, or in the project's `REVIEW.md`, by a PR | 15, 30, 45.2, 49 C |
+| A score for the reviewer | Next to the revert rate of 49 C: the changes that the owner sent back, and clean changes as a control, to catch a reviewer that flags too much | 5.3 (factory numbers), 37, 49 C |
+| Checks out of reach of the change | The review rules and the hidden scenarios are read from the main branch, never from the branch under review | 5.3 (hidden scenarios) |
+| A stale review | A review belongs to one commit. A push after it marks the review stale in the PR feed | 8 |
+
+### 52.5 Left out, and why
+
+- The team's 39 items themselves: they are about Claude Code (old sessions that must still load), not this project. We take the shape.
+- A full test of the reviewer like Anthropic's, with each repository rebuilt as it was and an answer key for each bug: too big for one person. The score of 52.4 is the small version.
+- A hook that runs the full gate at the end of every turn: it takes about 3 minutes and only one runs at a time on this Mac. The card gate, which the builder runs before its report, already does this job.
+
+### 52.6 Decisions of the owner, 20 Nov
+
+Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked to add them here (vf-2).
+
+| # | Decision | What changes |
+|---|---|---|
+| 1 | The first step in this repository is the `verify` skill and `REVIEW.md` of 52.3 | 52.7 |
+| 2 | The same loop goes into Pitwall for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
+| 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
+| 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
+
+### 52.7 First step, before any code
+
+1. Write the `verify` skill of 52.3 and run it once on today's `main`: the Mac app with a real engine, one flow, the screenshots. Count what it finds that the gate did not.
+2. Start `REVIEW.md` with the five items of 52.3.
+
+### 52.8 Open questions, each with a proposal
+
+1. Does the commit gate of 52.4 apply to commits that the owner makes by hand? Proposed: no, only to agent sessions.
+2. A project with no verify skill: who writes it? Proposed: the agent proposes it at "Set up this project", the owner accepts it.
+3. Read the two linked posts before 52.4 goes into PLAN.md? Proposed: yes.
+
+## 53. Dillon Mulroy's post on X, run by itself: a button or a schedule, with its own screen
+
+Asked by the owner on 20 Nov (notes, dm-1). Idea only, no build.
+
+**Source.** A post by Dillon Mulroy on X, 20 Nov 2026 ([post](https://x.com/dillon_mulroy/status/2123761892787175459)). Not read yet: X refused the web fetch, and the owner's Chrome showed an error page. The owner sent the link with no other words, so what the post describes is still to write here.
+
+**What the owner wants.**
+
+- What the post describes, added to Pitwall.
+- A button that does it, and a schedule (cron) that does it with no click.
+- A good screen around it, so it is not only a command.
+
+**Still to do for this section.**
+
+- Read the post, then write what it says in this project's words, and what Pitwall takes from it.
+- Say where the button goes, what the schedule runs on (the home machine of section 5 or the cloud), and what the screen shows.
+- Give it a part of PLAN.md.
+
+## 54. Watch for known holes (CVEs) in every project, and say it first: the fix, its size in lines, and its impact
+
+Asked by the owner on 21 Nov (notes, cve-1). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall watches the CVEs by itself, and says that a project has a hole before the owner asks.
+- With each hole, an action to take.
+- With each action, a guess of how many lines it changes, and its impact.
+
+**What exists already, and what is new.** Three parts of this list touch it, and all three wait. 15.2 (the security check) finds known holes once a week with the audit command of the package manager. 15.3 ("Dependencies") updates packages once a week. 19.4 ("A vulnerability") starts when the owner shares a post about a hole. This section is the push: a new advisory that matches a lock file of a project reaches the owner within the hour, already sorted, with the fix and its size.
+
+**What the best do, and what we take.** From what is known; to check against their pages before this goes into PLAN.md.
+
+| Product | What it does | What we take |
+|---|---|---|
+| Dependabot alerts (GitHub) | Matches the GitHub advisory database to the dependency graph of a repository. An alert per hole, and a PR with the update | The alert and the PR. Not the noise: it does not check that the code calls the part that has the hole, so most alerts are for code never run |
+| OSV.dev and `osv-scanner` (Google) | A free, open database that merges the advisories of each ecosystem (RustSec, GitHub, PyPI, Go and others). One query with a list of names and versions gives back the holes. `osv-scanner` reads lock files | The source. One batch query, and only names and versions leave the machine |
+| `govulncheck`, Semgrep Supply Chain, Endor Labs, Snyk | Reachability: is the function that has the hole called from this code? | The filter that cuts most of the noise, done here by an agent that reads the code |
+| CISA KEV and EPSS | KEV lists the holes exploited in the wild. EPSS gives the chance of an exploit in the next 30 days | The order of the list, and when to notify |
+| Socket.dev | Malware and suspicious new versions of packages, not only CVEs | Later, a section of its own (open question 4) |
+
+What none of them does: say how big the fix is, in lines of the project's code, before it is written. That is the new part.
+
+**How it would work.**
+
+| Part | Proposal |
+|---|---|
+| Watch | The engine on the home machine (section 5) reads the lock files of each project (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `bun.lock`, `yarn.lock`, `Package.resolved`, `uv.lock`, `poetry.lock`, `go.sum`) and asks OSV.dev in one batch. Every hour, and at once when a lock file changes. No agent, no usage: a plain HTTP query |
+| Sort | Dropped: holes already fixed in the locked version, and withdrawn advisories. Lowered: a dev dependency or a build tool that does not ship in the app. Order: exploited in the wild (KEV), then reached, then EPSS, then the severity |
+| Reach | An agent, read only, for each hole that passed the sort. It finds the calls to the function or module named in the advisory. Answer: reached, with each `file:line`; not reached, with how it looked; or unknown |
+| Action | One of three. Update to the fixed version. A workaround when no fixed version exists (a setting, a check on the input, or a swap to another package). Or "nothing to do", with the reason, when it is not reached |
+| Lines | Lock files are not counted: they are generated. Lines of the project's own code: 0 for a patch or minor update with no change of API. For a major update, the agent reads the changelog of the package between the two versions, lists the removed or changed APIs, counts their uses in the code, and gives a range: "10 to 30 lines in 4 files". After the fix, the real count goes next to the guess, so the guesses can be checked and improve |
+| Impact | Two sides. The hole: the severity, exploited or not, reached or not, what an attacker gets, and which part it is in (the server, the phone app, a build tool only). The fix: the files and screens it touches, the tests that cover them, and the risk of the update (major or minor, how old the new version is) |
+| Tell | A notification on the phone and the Mac when the hole is exploited in the wild, or critical and reached. The rest: a list on the screen of the project, and a line in the weekly summary (15.3). As in 15.2: never a GitHub issue, and a PR title does not describe the hole |
+| Act | "Fix it": a workspace with the update, the gate run, and a draft PR. The same hole in several projects: one button, one card per project (19.4). "Ignore": with a reason, and a date when it comes back |
+
+**An alert, as the owner would see it.** An invented example, not a real hole.
+
+> **shop / api** · High · exploited in the wild · reached
+> `fastjson-x` 2.3.1: a crafted request runs code on the server (CVE-2026-NNNNN).
+> Called in `src/routes/upload.ts:42` and `src/routes/import.ts:17`.
+> Fix: update to 3.0.2, a major update. About 15 to 25 lines in 2 files: `parse()` takes options now.
+> Touches: upload and import. Covered by 6 tests.
+> [Fix it] [Ignore until…]
+
+**This repository today, 21 Nov.** Eight lock files are tracked: `engine/Cargo.lock` (208 crates), three `Package.resolved` in `apple/`, one in `tests/chatlist/`, two `package-lock.json` (`testing-ui/`, `design/explorer/`), and one `Cargo.lock` in `research/`. `scripts/gate.sh` runs `cargo deny check licenses` only, not `advisories`: nothing checks this repository for known holes today.
+
+**First step, before any code.**
+
+1. Run `osv-scanner` on the eight lock files, and `cargo deny check advisories` on the engine.
+2. For each hole found, guess by hand: reached or not, and the lines of the fix. Then fix one and compare. This shows whether the guess of lines is worth building.
+
+**Left out, and why.**
+
+- A database of our own: OSV.dev and GitHub's are free and already merged.
+- Paid scanners: OSV.dev and an agent that reads the code cover one person's projects.
+- Merging a fix with no click: each fix waits for the owner's yes, as every card.
+- Scans of the live app, containers or the host's system packages: that is not the code of a project, and 15.2 already says no to anything against the live app.
+
+**Open questions, each with a proposal.**
+
+1. Which projects are watched? Proposed: every project added to Pitwall, with a switch per project.
+2. How often? Proposed: every hour, and at once when a lock file changes.
+3. A project that already has Dependabot: still watched? Proposed: yes, Pitwall adds the reach and the size, and the alert links to the Dependabot PR when there is one.
+4. Malware in packages (as Socket.dev does), not only CVEs? Proposed: later, a section of its own.
+5. Give it a part of PLAN.md. Proposed: after 15.2, as it shares its engine and its rules.
+
+## 55. The projects folder: list every project, propose a review of each, and sort what it finds into big rocks and small rocks
+
+Asked by the owner on 21 Nov (notes, cve-2). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall recommends that the user gives it the folder where they keep all their projects.
+- It lists them.
+- It proposes to review them: optimization, security, and the like.
+- It sorts what it finds into big rocks and small rocks.
+
+"Big rocks and small rocks" is read here as the jar of rocks: the few big changes that matter go first, and the many small fixes fill the gaps around them. To confirm (open question 1).
+
+**What exists already.** 3.4 asks the macOS permission for the projects folder, but only reads it one time, so that macOS asks. Section 18 wants "Add a project" to list the repositories at once. Section 50 finds an icon in each project. Section 54 watches the lock files, but only of the projects already added. Nobody looks at the whole folder and says what is in it.
+
+**The owner's folder, counted on 21 Nov** (`~/Documents/Code`, read only, two levels deep):
+
+| Count | Repositories |
+|---|---|
+| All | 169 (93 at the top level) |
+| A commit in the last 90 days | 30 |
+| No remote: the only copy is this Mac | 33 |
+| Changes not committed (untracked files count) | 111 |
+| A lock file at the root, so section 54 can watch it | 104 |
+
+So the list is worth having on its own, and a review of all 169 is not: the review starts with the 30 that are alive.
+
+**How it would work.**
+
+| Step | Proposal |
+|---|---|
+| Ask | In "Set up this Mac" (3.4), the row of the projects folder becomes a question: "Where do you keep your projects?" With a guess already filled in: the folder that holds the most git repositories among `~/Documents/Code`, `~/Code`, `~/Developer`, `~/Projects` and `~/src`. One click to confirm, Finder to change it, and more than one folder is fine. Also in the settings, later |
+| List | No agent, no usage. Each folder with a `.git`, two levels deep. A row per project: its icon (50), the date of the last commit, the languages, the lock files, GitHub or no remote, the changes not committed. Sorted by the last commit. A project is not added to Pitwall until the owner picks it |
+| Free checks | Still no agent, results at once: the known holes from the lock files (54), no remote (the only copy is this Mac), changes not committed for more than 30 days, and secrets in tracked files (a scan of patterns, no value shown) |
+| Propose | One card: "30 projects had a commit in the last 90 days. Review them?" With the usage it will take, guessed before the start. The others: one at a time, on demand |
+| Review | An agent, read only, one per project, at most 3 at the same time. The security check of 15.2, and an optimization pass: unused dependencies, dead code, heavy bundles, queries in a loop, migrations with no index, slow builds and tests. Each finding has a file and a line, the guess of lines of 54, and its impact |
+| Sort | Small rock: one fix, one PR, a guess of 50 lines or fewer in 3 files or fewer, and no choice to make. Big rock: anything else, for example a move to a major version, a file to split, or a choice between two libraries |
+| Act | Small rocks: "Fix the small rocks" makes one card per fix, at most 3 draft PRs open per project, as in 15.2. Big rocks: one card each with a plan, and nothing starts before the owner's yes. The same rock in several projects (the same old package in 12 of them): one button, one card per project (19.4) |
+
+**The screen "All projects".** A row per project: icon, name, last commit, and two counts: big rocks and small rocks. Above the list, the rocks shared by several projects. A project opens on its rocks: big ones first, each with its lines and its impact.
+
+**Left out, and why.**
+
+- A review of every project by default: 169 agent runs for projects that are mostly asleep. The usage goes to the 30 alive ones, the rest on demand.
+- Adding every repository found as a Pitwall project: the list is only a list until the owner picks.
+- A fix of any kind with no click: as in every section, a card waits for the owner's yes.
+
+**First step, before any code.** Review by hand 3 of the 30 alive projects, with one agent each and the rules of the table. Count the big and small rocks found, the usage, and how many the owner would fix. That shows whether the review is worth its usage.
+
+**Open questions, each with a proposal.**
+
+1. "Big rocks and small rocks": is the jar of rocks what the owner means? Proposed: yes, as above.
+2. The line between small and big: 50 lines in 3 files, and no choice to make? Proposed: yes, changed when the guesses of 54 are checked.
+3. The review again later? Proposed: yes, as a habit (15), only on projects with a commit since the last review.
+4. Projects that are not git repositories? Proposed: not listed; a folder becomes a project with `git init`, from "Add a project".
+
+## 56. Questions on one sheet, answered by looking: pictures and live pages side by side, and a Compare page in the Dashboard
+
+Asked by the owner on 21 Nov (notes, ask-1). Idea only, no build.
+
+**What the owner wants.**
+
+- An agent asks its questions as one list, and the owner answers all of them on one sheet, laid out well.
+- A question can be answered by looking: rendered pictures, or the UIs themselves side by side.
+- A browser page in the Dashboard: several designs side by side, or one browser that renders the site.
+
+**What exists already.**
+
+- "Needs you" (30.5) has decide items: one question, its options as buttons, the proposal marked, and "Take every default". But one question is one item, so a chat that asks 6 things makes 6 items, apart and in no order.
+- 30.4 gives "several versions of one design" one row: "one link for each version and their pictures side by side". No layout, no live page, and no answer from it.
+- The Dashboard of the web reference has a "Needs you" page (`testing-ui/app/dashboard/pages/needs-you.tsx`), one row for each agent that waits.
+- 41.7 and 42 show an agent's own browser: a small picture, or a live view. 16 opens an HTML file in a web view with no network.
+- The engine runs Claude Code with `--permission-prompt-tool stdio` (ARCHITECTURE.md), so an `AskUserQuestion` call already reaches it as a `can_use_tool` request, with the questions as data (CONTRACTS-3.md, tool kind `QUESTION`). Today it shows as an approval: "Allow" or "Deny".
+- The owner's rule for open decisions: a numbered list, a proposal for each, and silence means the proposal stands.
+
+**What the best do, and what we take.** Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | 1 to 4 questions in one call, 2 to 4 options each, a free answer ("Other"), one or several choices. An option can carry a `preview`: a Markdown box in the terminal, or a self-contained HTML fragment for apps built on the Agent SDK (`previewFormat: "html"`, no scripts). With previews, the options list on the left and the preview of the one in focus on the right. Previews only on single-choice questions | The data, as it comes. Pitwall draws the HTML previews, which a terminal cannot |
+| Conductor (its question tool, seen in a chat on 21 Nov) | Up to 4 questions and 4 options, each option with an optional `preview`. "Other" is added by itself | The same shape, so nothing new for an agent to learn |
+| Codex, `request_user_input` | A question tool, in Plan mode only unless a feature flag is on | The same sheet when Codex asks |
+| Cursor, Plan mode | Questions before a plan, each with choices or a text box, and each can be skipped. The forum asks for a free answer everywhere, and reports "select all" jumping to the next question after one click | Skip a question and its proposal stands. Nothing moves on by itself |
+| Codex app, its browser (Apr 2026) | A browser inside the app. Comment mode: click an element or drag an area, write, and Codex acts on the comments. No sign-ins | A comment pinned to an element, sent to the chat |
+| Polypane | Panes side by side, each its own size. Scroll, clicks, hover and typing are synced across panes, with a switch. A form POST is never sent twice | The Compare page: panes, synced scroll and path, never a second POST |
+| Chromatic, UI Review | Before and after side by side: one-up, two-up and a diff, on the keys 1, 2 and 3. Accept on `a`, deny on `d` | Views on keys, and a pick on a key |
+
+**What nobody does.** One sheet that mixes plain questions with the live pages of several branches side by side, and sends every answer back to the chat at once. Pitwall can, because it runs each workspace's app and knows its port (30.4).
+
+Sources:
+
+- [Claude Code: user input in the Agent SDK, with `previewFormat`](https://code.claude.com/docs/en/agent-sdk/user-input)
+- [The prompt of `AskUserQuestion`, a mirror of the source](https://tangled.org/oppi.li/claude-code/blob/main/tools/AskUserQuestionTool/prompt.ts)
+- [Codex: `request_user_input` outside Plan mode](https://community.openai.com/t/feature-request-allow-request-user-input-in-default-mode/1395392)
+- [Cursor: Plan mode](https://cursor.com/docs/agent/plan-mode), [Cursor forum: "select all" jumps ahead](https://forum.cursor.com/t/plan-mode-bug-select-all-that-apply-question-auto-advances-after-one-click/143705)
+- [Codex: the in-app browser](https://developers.openai.com/codex/app/browser)
+- [Polypane: synced interactions](https://polypane.app/docs/synced-interactions/), [Polypane: layouts](https://polypane.app/docs/layouts/)
+- [Chromatic: test and review](https://www.chromatic.com/docs/test)
+
+### 56.1 The sheet
+
+One sheet for each ask of one chat. It is a decide item of "Needs you" (30) that holds several questions, so it shows in the same list, on the phone and on top of the workspace's chat.
+
+| Part | What it shows |
+|---|---|
+| Top | The chat and the workspace that ask, how long they have waited, and one line of context from the agent: "Before I build the billing page" |
+| Each question | Its number, the question, one line on why it matters, then its options. Markdown is drawn: code, tables, and links to files, which open in the viewer (16) |
+| The proposal | Marked, and already picked. A question the owner does not touch keeps it |
+| A free answer | A text box under the options, with the mic. A free answer replaces the pick: "the header of 3 with the colors of 7" |
+| "Talk about it" | A switch on each question: the agent answers that point in the chat before it acts on it (the owner's "still to discuss"). The other answers go ahead |
+| Bottom | "Send answers" (cmd-Enter), with the count: "6 questions, 2 changed, 4 proposals". With nothing changed, it is "Take every default" |
+
+- **All at once.** Every question is on screen, answered in any order. Nothing jumps ahead.
+- **Keys.** Up and down move between questions, 1 to 4 pick an option, Tab goes to the free answer.
+- **What goes back.** One message to the chat that asked, numbered, each line the question in short and its answer, with "(proposal)" when it was not changed. For `AskUserQuestion`, the engine answers the tool call itself, with the answers as data, so the agent goes on in the same turn.
+- **Not all seen.** "Send answers" still sends: those questions keep their proposal, and the message says so. A question with no proposal must be answered, and the button says which one.
+
+### 56.2 Options you can see: pictures and live pages side by side
+
+| Kind of option | What it is | How it shows |
+|---|---|---|
+| Text | A label and one line | A row |
+| Picture | A screenshot or an image file of the worktree | A card |
+| Live page | An address of a workspace's running app (`/signup` on that workspace's port), or the preview deploy of its PR | A card with the page running in it |
+| HTML | A fragment from the agent (Claude Code's `preview` in `html`) | A card, scripts off, no network (as 16) |
+| Code | A short diff or snippet | A card with the code |
+
+- **Side by side.** The cards of one question sit in one row, at the same width, with their label under them. 2 to 4 fit across, more scroll sideways. Text options stay a list.
+- **The same size, a fair look.** Every live card draws at the same page size (the laptop's by default, a switch for a phone 390 wide) and is scaled down to fit. Pictures are cut to the same height, with "Full" to see all of one.
+- **From several workspaces.** The ten designs of `testing-ui/` came from ten workspaces. A live card names its workspace and opens that workspace's own port. When its app does not run: "Start", as in 30.4.
+- **Bigger.** A click opens one card alone, full size. "Compare" opens every card of the question in the Compare page (56.3), and "Choose" there answers the question.
+
+### 56.3 Compare: a browser page in the Dashboard
+
+A page of the Dashboard, next to "Needs you", that any workspace can also open as a tab.
+
+- **One to four panes,** side by side. Each is a browser with its own address bar, label and size: Phone (390), Tablet (834), Laptop (1440) or Fit. With one pane, it is simply the browser that renders the site. More than four: the row scrolls sideways, as in Polypane.
+- **What a pane opens.** A port of a workspace, the preview deploy of a PR, or a file of a worktree (HTML or a picture). The address bar suggests them by workspace: "FitFight, auth, :4312". Any other address is typed by the owner, never filled in by an agent (30.4).
+- **Synced.** Scroll and path are synced by default: go to `/pricing` in one pane and every pane goes to `/pricing` of its own app. One switch for each of scroll, path, clicks and typing. A form POST is never sent again by the other panes.
+- **Views,** on keys: 1 side by side; 2 one at a time, flipped with the left and right arrows, the fastest way to see a small change; 3 two panes as a diff of pixels, the changed parts in the accent color.
+- **Pick and comment.** "Choose" on a pane answers the question it came from. Comment mode: click an element or drag an area, then write or speak. The note, a picture of the area and the path of the element go to the chat that built that pane (point and tell, 5.2).
+- **A set is a link.** The panes, their sizes and the path make one `pitwall://compare` link, so a sheet, Chief or the phone opens the same set.
+- **Logins.** The panes of one workspace share its cookies, so one login holds for all of them. Two workspaces never share.
+- **On the phone.** One pane at a time, swiped in the same order, through the `tailscale serve` link of each port (30.4).
+
+### 56.4 Where a sheet comes from
+
+| Source | Found by | Note |
+|---|---|---|
+| Claude Code, `AskUserQuestion` | The engine, at once: the `can_use_tool` request | At most 4 questions. Pitwall asks for HTML previews. How the program in stream mode takes `previewFormat` is to check, maybe in the `initialize` request that the engine already sends |
+| Codex, `request_user_input` | The engine, from the app-server event | Plan mode, or the feature flag |
+| `ask_owner`, a tool of Pitwall's MCP server (38) | The engine | For every agent: any number of questions, options of every kind of 56.2, a proposal each. The only way to ask with live pages |
+| A numbered list of open questions, each with a proposal, at the end of an agent's message | Plain code, when the chat goes quiet (30.5) | The shape of this file. The start line of every chat (28.1) asks for it when the agent has no question tool |
+
+### 56.5 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `AskUserQuestion` shown as a sheet and answered with data, not "Allow" and "Deny" | Engine (CONTRACTS-3.md) and app |
+| 2 | The sheet: several questions, proposals, free answers, one message back | App, a decide item of 30 |
+| 3 | Picture, HTML and code cards side by side | App |
+| 4 | Live cards: one web view each, scaled, through the port forward | App |
+| 5 | `ask_owner` | Engine, the MCP server of 38 |
+| 6 | Compare: panes, sizes, synced scroll and path, the three views | App, the Dashboard |
+| 7 | Comment mode, synced clicks and typing, the pixel diff | App |
+
+Each pane and each live card is a `WKWebView`. Sync is a small script in each page that reports its scroll and path, and the app moves the other panes. Scroll is synced as a share of the page height, so pages of different lengths drift a little; syncing to the nearest heading fixes it if it matters.
+
+**Left out, and why.**
+
+- A design tool (layers, drawing). The panes show what the code draws, and changes go through the agent.
+- Any site of the web in a pane by default. Only the workspace's own addresses, as in 30.4: an agent can be fooled into opening a fake login page.
+- More than four panes across. Past four, each is too small to judge, so the row scrolls.
+- Scores or votes for each design. One pick, and the free answer mixes them.
+
+**First step.** In the Dashboard of the web reference (`testing-ui/app/dashboard`), a sheet of 5 questions with fake data, two of them with live cards of the designs in `testing-ui/app/preview/`, and a Compare page with those designs in panes. The owner answers it once and says what is missing.
+
+**Open questions, each with a proposal.**
+
+1. The name of the page: "Compare", "Browser" or "Preview"? Proposed: "Compare". With one pane it is still the browser.
+2. Must an agent gather all its questions in one sheet, or can it ask one at once when it is stuck? Proposed: one that stops the agent shows at once, as a sheet of one. The rest wait for the end of the step, in one sheet.
+3. Live cards on the phone: live, or pictures? Proposed: pictures taken by the engine, with "Open live" one tap away. It saves battery and data.
+4. Can a Compare pane open any site, for example a competitor's page next to ours? Proposed: yes, when the owner types the address. Never from an agent.
+5. A part of PLAN.md? Proposed: with "Needs you" (30), in the Pit wall part.
+
+**Every point of the ask, and where it is.**
+
+| The owner asked | Where |
+|---|---|
+| An agent asks its questions as a list | 56.1 |
+| All of them answered, laid out well | 56.1 |
+| Decide from rendered pictures | 56.2 |
+| Or from the UIs side by side | 56.2, 56.3 |
+| A browser page with several designs side by side | 56.3 |
+| Or one browser that renders the site | 56.3, one pane |
+| In the Dashboard | 56.3, a page next to "Needs you" |
+| Add it to the to-do | This section |
+
+## 57. Network: how much data goes between the Macs, and a page that shows it
+
+Asked by the owner on 21 Nov (notes, bw-1 and bw-2): how much data the host sends to the laptop, of what kind, the bandwidth that it needs, and a place that records these numbers and shows them, with other numbers of the same kind.
+
+### 57.1 Measured on 21 Nov
+
+**Source.** The owner's Claude Code transcripts on the 16, his laptop (`~/.claude/projects`), 17 Jul to 21 Nov 2026: 709 chats over 200 KB, 651 of them from Conductor workspaces. All ran on the 16, so nothing went over a network. A transcript holds what the chat stream of ARCHITECTURE.md 5.4 will carry once the agent runs on a host, so its size is the measure. 357 chats were longer than 10 minutes. Their busy minutes:
+
+| One chat, one busy minute | Data | Bandwidth |
+|---|---|---|
+| Typical (median) | 50 KB | 7 kbit/s |
+| Heavy (p90) | 450 KB | 60 kbit/s |
+| Rare (p99) | 2.4 MB | 320 kbit/s |
+| Worst of 15,939 minutes | 11.6 MB | 1.5 Mbit/s |
+
+- **Images are 58% of all bytes**: screenshots in tool results. They make every peak. A transcript holds them in base64, so on the wire (binary protobuf) they are about 25% smaller.
+- Over its whole life, idle time included, the median chat is 0.5 KB/s and the p90 chat 2.6 KB/s. 8 chats for 10 hours: about 150 MB a day at the median, 750 MB at p90.
+- The numbers are an upper bound: a transcript also holds lines that the engine does not send to the app.
+- Not measured: the overhead of streamed text (`item.delta`). A test run of `claude` in stream mode failed on 21 Nov. Estimated at 1 to 2 KB/s at full speed.
+
+### 57.2 What crosses the network, by kind
+
+Code, git objects, builds and the agents stay on the host. Only what the window shows crosses.
+
+| Kind | Carried by | Expected rate |
+|---|---|---|
+| Chat events: text, thinking, tool calls and results, approvals, usage | `session:<id>`, binary protobuf | 57.1 |
+| Images in tool results | Inside chat events | The peaks of 57.1 |
+| Terminal bytes, open tabs only | `term:<id>`, raw bytes with a 16-byte header | Idle shell: about 0. Build log: 10 to 200 KB/s in bursts. A flood stops at 1 MiB not acknowledged, then a snapshot (about 0.5 MB) |
+| Reconnect catch-up | The same streams | Up to 32 MiB of terminal bytes, or a snapshot |
+| Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
+| Host status: workspaces, agent status, ports, usage | `host` | About 0 |
+| Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
+| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9) | 1 to 10 Mbit/s while it is watched (estimated) |
+
+**Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
+
+### 57.3 What is recorded
+
+- **Bytes.** The engine counts the bytes of each frame that it sends and receives, for each connection, by kind (the rows of 57.2), in memory. The port forward counts in its copy loop. Once a minute it writes one row for each kind that moved, in the host database: `{minute, device, workspace, kind, bytes_out, bytes_in, frames}`. Rows by minute are kept 30 days, then one row for each day.
+- **Round trip.** The app already sends a `Ping` every 10 seconds and gets a `Pong` (`proto/pitwall/v1/pitwall.proto`). The app keeps the time of each one: median and p95 for each hour.
+- **The link.** Direct or through the Tailscale relay, and which relay: from `tailscale status --json` on the client, once a minute (the field names are to check). A change is one line in the log.
+- **Drops.** Each drop and reconnect with its reason, and the time to catch up: from the reconnect to the last stream that leaves "catching up" (ARCHITECTURE.md 5.3).
+- **Skips.** Each time a slow viewer gets a snapshot in place of the terminal bytes (ARCHITECTURE.md 6.4). A count for each hour.
+- **The phone.** Its own bytes on mobile data and on Wi-Fi, by month, from the same counters on the host, by device.
+
+### 57.4 The page
+
+A "Network" page for each machine, in the devices page of section 3.
+
+| Part | What it shows |
+|---|---|
+| Now | Down and up for each connected device, a live line of the last 10 minutes. The round trip now, and "Direct" or "Relay (Frankfurt)" |
+| By kind | One bar for each kind of 57.2: today, 7 days, 30 days |
+| By workspace | The workspaces that moved the most bytes, and the top chat of each |
+| Link quality | Round trip median and p95 for each hour, drops, catch-up time, skips |
+| Key to echo | The time from a key to its echo in a terminal, from section 48. Shown here because the network is most of it |
+| The phone | Data on mobile data this month |
+
+- A small chip in the window footer only when something is wrong: "Relay, 140 ms" or "Slow link". Nothing when all is well.
+- A button "Copy as text" puts the page into the clipboard for an agent.
+
+### 57.5 Rules
+
+- Counts, sizes and times only. Never the content of a frame, a file name or a chat text (the same rule as 17.6 and 48).
+- The rows stay on the host and the numbers on the app's Mac. Nothing is sent anywhere.
+- The counters cost one addition for each frame. No sampling.
+
+### 57.6 Related sections
+
+- 17, row 3: the log already plans one line for each message, with its kind and size. 57 adds the totals by minute and the page.
+- 48: the speed of the app. Key to echo is shared.
+- 36 and 37: the use of AI (tokens, limits). 57 is the network side.
+
+### 57.7 First step, before the page
+
+1. Add the counters and the rows by minute of 57.3 in the engine, and the round trip in the app. No page.
+2. Use Pitwall for a week from outside the home, the phone included, then read the rows with one SQL query and put the real numbers in 57.1.
+3. Then decide 57.8, question 3.
+
+### 57.8 Open questions, each with a proposal
+
+1. Where the page lives? Proposed: one "Network" tab for each machine in the devices page (section 3), and the footer chip.
+2. The phone on mobile data: a setting "Load images only when tapped"? Proposed: yes, on by default on mobile data. Images are 58% of the bytes.
+3. Compression? Proposed: no, unless the week of 57.7 shows that the phone needs it. Then the reserved `zstd` flag of the frame header, only for text frames over 4 KiB (research/05-protocol-security.md). Tool results are text and shrink a lot; images do not.
+4. A warning when a link is slow? Proposed: the footer chip only, never a pop-up.
+5. Other numbers on the same page: memory, CPU and disk of each machine (17.2, row 6)? Proposed: yes, as one more part, "Machine", read from the same rows. One page then answers "why is it slow".
+
+## 58. Cloud providers: the state of each deploy, its build log and the logs of the live app, inside Pitwall
+
+Asked by the owner on 21 Nov (notes, cloud-1): the logs of the cloud providers, for example the state of a Vercel deploy "and all that stuff", seen inside the app and not on the provider's site.
+
+**The problem.** A deploy fails, or a page throws errors in production, and the owner finds out in a Vercel tab of the browser or from an email. To act, the owner copies the log into the chat of the agent. Section 35 already plans one row, "Preview deploy", with its state and a link, read from GitHub (35.4, row 7). Nothing shows the build log, the logs of the live app, the production deploy, or a provider that is down.
+
+### 58.1 What the owner uses (scan of 21 Nov)
+
+In `~/Documents/Code` on the 16, 130 folders:
+
+| Provider | Projects | Found by | CLI on the 16 |
+|---|---|---|---|
+| Vercel | 9 linked, 8 with a `vercel.json` | `.vercel/project.json` (`projectId`, `orgId`) | `vercel` 49.2.0, logged in |
+| Supabase | 16 with a `supabase/` folder | The folder, and the project of `supabase link` (where it is kept: to check) | `supabase` 2.109.1 |
+| Cloudflare Workers | 1 | `wrangler.toml` or `wrangler.jsonc` | Not installed |
+| Netlify, Fly.io, Railway, Render | 0 | `netlify.toml`, `fly.toml`, `railway.json` or `railway.toml`, `render.yaml` | Not installed |
+
+So Vercel comes first, then Supabase. The others come when a project uses them.
+
+### 58.2 What the best do, and what we take
+
+Checked on 21 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| The Vercel dashboard | Each deploy with its state and its build log. Runtime logs filtered by level, path, status code and time | The same three views, for every provider, in one place |
+| Menu bar apps: Deplog, DeployBar, Deploy Status for Vercel, Menuflare | A colored icon for the last deploy, a notice when one is ready or fails. Deplog adds GitHub Actions and explains a failed build. Menuflare covers Cloudflare, Vercel and Railway in one list | One list across providers. A notice for failures only |
+| `vercel logs` | Runtime logs with `--query 'level:error'`, `--since`, `--until` and `--json`, up to 10,000 lines. Vercel's changelog calls it "optimized for agents". `--follow` is deprecated: the CLI no longer streams | The words of its filters. The agent of the chat can run it too |
+| Vercel MCP (`mcp.vercel.com`, OAuth) | `list_deployments`, `get_deployment` and `get_runtime_logs` for an agent | Agents can use it today through the MCP page (section 1). Pitwall's page is for the owner's eyes |
+| Vercel and Netlify on GitHub | A deployment status on each commit, with its state and its link (35.1) | The state of every deploy with no provider login (58.3, level 0) |
+
+**What nobody does.** None of them ties a failed deploy or a production error to the workspace and the chat that made the change. Pitwall knows the branch and the commit of each deploy, so it can say "Failed: the build of `lusaka`, from the chat 'Signup page'", and give the log to that agent in one click.
+
+Sources:
+
+- [Vercel: list deployments](https://vercel.com/docs/rest-api/reference/endpoints/deployments/list-deployments), [deployment events](https://vercel.com/docs/rest-api/reference/endpoints/deployments/get-deployment-events), [runtime logs of a deploy](https://vercel.com/docs/rest-api/reference/endpoints/logs/get-logs-for-a-deployment), [webhooks](https://vercel.com/docs/webhooks), [`vercel logs`](https://vercel.com/docs/cli/logs), [`vercel logs` for agents](https://vercel.com/changelog/vercel-logs-cli-command-now-optimized-for-agents-with-historical-log), [Vercel MCP tools](https://vercel.com/docs/agent-resources/vercel-mcp/tools)
+- [Supabase: `logs.all` replaced by the logs endpoint](https://supabase.com/changelog/48235-migration-of-supabase-management-api-logs-all-analytics-endpoint-to-logs-endpoint)
+- [Cloudflare: Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference), [Workers Logs and its query API](https://developers.cloudflare.com/changelog/2025-04-09-qb-workers-logs-ga)
+- [Netlify API](https://docs.netlify.com/api/get-started), [Railway public API](https://docs.railway.com/integrations/api), [Fly.io: logs API options](https://fly.io/docs/monitoring/logs-api-options/), [Render API](https://render.com/docs/api)
+- [GitHub: deployment statuses](https://docs.github.com/en/rest/deployments/statuses)
+- [Deplog](https://community.vercel.com/t/monitor-vercel-deployments-on-your-mac-menu-bar/5643), [DeployBar](https://www.producthunt.com/products/deploybar), [Menuflare](https://apps.apple.com/us/app/menuflare/id6757204127)
+
+### 58.3 How the engine gets the data: three levels
+
+The engine on the host reads the providers. Each level adds to the one before.
+
+| Level | Login | What it gives |
+|---|---|---|
+| **0. GitHub only** | The `gh` login that section 8 already needs | The deployment statuses that the provider posts on GitHub: `queued`, `in_progress`, `success`, `failure`, `error`, `inactive`, with the link of the deploy (`environment_url`) and often of its log (`log_url`). Vercel and Netlify post them when the repository is connected. Preview and production |
+| **1. The provider's CLI, logged in on the host** (21.6) | None more | What the CLI prints. `vercel inspect <url> --logs`: the build log. `vercel logs --json`: runtime logs. `vercel list --status ERROR`: the failed deploys, as text only (`vercel list` has no JSON in 49.2.0). The other CLIs: to check tool by tool. Pitwall never reads the CLI's own token file (21.8) |
+| **2. A token in the vault** (21.6, option B) | One token for each provider, read-only or for one team when the provider allows it | The provider's API, the table below: every deploy, the build log live, runtime logs, by project |
+
+The APIs, checked on 21 Nov:
+
+| Provider | Deploys | Build log | Runtime logs | Live |
+|---|---|---|---|---|
+| Vercel | `GET /v7/deployments` | `GET /v3/deployments/{id}/events` | `GET /v1/projects/{project}/deployments/{id}/runtime-logs` | `follow=1` on the events streams the build. Runtime logs: to check |
+| Supabase | No deploys. Edge Functions and migrations | None | `GET /v1/projects/{ref}/analytics/endpoints/logs`, in ClickHouse SQL, 24 hours at most for each query, scope `analytics:read`. The old `logs.all` answers `410 Gone` since 23 Sep 2026 | Poll |
+| Cloudflare Workers | Workers Builds: `GET /accounts/{account}/builds/workers/{script}/builds`. A user token only | `GET /accounts/{account}/builds/builds/{build}/logs` | Workers Logs, a query API, kept 7 days | `wrangler tail` |
+| Netlify | `GET /sites/{site}/deploys`, by state and branch | No read endpoint found in Netlify's own pages. To check | None | Poll |
+| Railway | GraphQL, `backboard.railway.com/graphql/v2` | A subscription | A subscription for deploy, environment and HTTP logs | WebSocket |
+| Fly.io | Machines API (`api.machines.dev/v1`), with no logs | None | `GET /api/v1/apps/{app}/logs`: what `fly logs` calls, not documented | NATS, or poll with `next_token` |
+| Render | `GET /v1/services/{service}/deploys` | Through `/v1/logs` | `GET /v1/logs` | WebSocket, `/v1/logs/subscribe` |
+
+The rows of Railway and Render come from third-party copies of their schemas. To check on their own pages before the build.
+
+- **Polling, not webhooks.** Vercel sends webhooks (`deployment.created`, `deployment.succeeded`, `deployment.error`, `deployment.canceled`, `deployment.promoted`), but a webhook needs a public address, and the host sits at home behind Tailscale. So the engine polls: every 10 seconds while a deploy builds and someone watches it (a window or the phone), every 2 minutes otherwise. Runtime logs only while their view is open, and one count of errors every 5 minutes for the Deploys page.
+- **The status of each provider.** Each status page answers one JSON with no login (`/api/v2/status.json`). Checked on 21 Nov for Vercel, Netlify, Cloudflare, Supabase, Fly.io and Render. Railway's gives HTML: its JSON is to find. Read every 5 minutes, only for the providers in use.
+
+### 58.4 Which workspace made the deploy
+
+- A deploy carries its branch and its commit: on Vercel `meta.githubCommitRef` and `meta.githubCommitSha`, on GitHub the `ref` and `sha` of the deployment (field names to check). The engine matches the branch to a workspace, and the commit to the chat whose agent made it, when the engine saw that commit.
+- A deploy of the main branch is production. It belongs to the project, not to a workspace.
+- A project is linked to its provider project once: read from `.vercel/project.json`, else picked by the owner from the provider's list.
+
+### 58.5 Where it shows
+
+**In the workspace.**
+
+- Row 7 of 35.4, "Preview deploy", grows: the state, the age, the link, and two buttons, "Build log" and "Logs".
+- A chip in the bar of 41, after the servers: "▲ Preview · Ready · 2 min", red when it failed. A click opens the deploy panel.
+- A failed build: "Fix with the agent" sends its error lines (each line with an error, and the last 200 lines) to the agent of the chat that made the commit, as row 6 of 35.4 does for CI.
+
+**The deploy panel.** A pane, like a terminal tab, read only.
+
+```
+ ▲ Vercel · fitfight · Preview · lusaka · a1b2c3d                          ✕ Failed 1 min ago
+ ┌ Build ─ Logs ─ Details ─────────────────────────────────────────────────────────────────┐
+ │ 14:02:11  Installing dependencies…                                                      │
+ │ 14:02:40  ▲ Next.js 16.0.3                                                              │
+ │ 14:03:05  Type error: Property 'email' does not exist on type 'User'.                   │  red
+ │           app/signup/page.tsx:42:18                                                     │  opens the file
+ │ 14:03:05  Error: Command "next build" exited with 1                                     │  red
+ └─────────────────────────────────────────────────────────────────────────────────────────┘
+   Fix with the agent        Open in Vercel        Copy as text
+```
+
+- **Build:** the build log, live while it builds. Errors in red. A path with a line number opens the file (section 11).
+- **Logs:** the runtime logs of this deploy. Filters: level, status code (`5xx`), path, text, and time (30 minutes, 1 hour, 24 hours, or a range). The lines of one request are grouped. Live while open, when the provider allows it.
+- **Details:** the commit and its chat, the time to build, the domains, Preview or Production.
+
+**A "Deploys" page in the Dashboard,** beside "Needs you" (30) and "Compare" (56).
+
+| Part | What it shows |
+|---|---|
+| Production | One row for each project: the provider, the live deploy, its state and age, the errors of the last hour from the runtime logs, and a small line of the last 24 hours |
+| Previews | The deploys of open workspaces, newest first, with the workspace and the chat |
+| Supabase | For each project, the errors of the last hour by source: API, Postgres, Auth, Edge Functions, Storage |
+| Providers | The status of each provider in use: "Vercel: all good", or the title of the incident with its link |
+
+**Notices.**
+
+- A production deploy fails: a notice on the Mac and the phone, and an item in "Needs you" (30).
+- A preview deploy fails: the dot of the workspace turns red (35.3). No notice. The agent sees it in the brief.
+- A provider has an incident: a line on the Deploys page, and a chip in the window footer, as 57.4 does for a slow link. No notice.
+
+**For agents.** The brief of the workspace (5.2, `.context/brief.md`) gets a `deploy:` line with the state and the link. "Copy as text" gives the panel as text.
+
+### 58.6 Rules
+
+- **Tokens.** Read-only, or for one team or project, when the provider allows it. Kept as in 21.6 option B: the Keychain of the host, never shown, never in a log (17.6).
+- **Logs hold the data of the owner's users.** Runtime logs hold paths, IP addresses, user agents, and what the app printed, sometimes an email or a token. They are read on demand and kept in memory while the view is open. The host keeps only the counts of errors. Nothing goes anywhere but the owner's devices.
+- **Logs are untrusted text.** Any visitor of the site writes the path, the headers and the form fields that land in a log. When a log goes to an agent ("Fix with the agent"), it goes as quoted data, with anything shaped like a token masked (17.6). An instruction found in a log is never a reason to act (7.3).
+- **Read only at first.** No redeploy, rollback or setting change from Pitwall in the first version (58.10, question 2).
+
+### 58.7 How it would be built
+
+- One engine part, "cloud", with one small reader for each provider. Vercel first, the others when a project uses them (58.1).
+- Level 0 needs only the PR query of section 8, so the deploy row works before any token.
+- The counts of errors go in the host database by minute, like the rows of 57.3.
+- The panel uses the log reader of section 17: filters, search, "Copy as text".
+- Depends on: 8 (the PR query), 21.6 option B (the vault) for level 2, 35 (the row), 41 (the bar).
+
+### 58.8 First test, before any code
+
+1. With the `vercel` CLI on the 16, for the 9 Vercel projects: list the last deploys, read the build log of the last failed one, and the production errors of the last 24 hours. Note what each command gives and how long it takes.
+2. With a Vercel token: the same through the API. Check whether Vercel has a read-only token, how long it keeps runtime logs on the owner's plan, and whether they stream live.
+3. For one Supabase project: the errors of the last hour, with one SQL query on the logs endpoint.
+4. Then decide question 1 of 58.10.
+
+### 58.9 Left out, and why
+
+- **Webhooks:** they need a public address. Later, if Pitwall ever has one.
+- **AWS, Google Cloud, Azure:** each is a world of its own (CloudWatch, Cloud Logging). Later, when a project uses one.
+- **A store of logs, searched over weeks:** the provider keeps them. Pitwall is a window, not a log store.
+- **Error trackers (Sentry and others):** close, but not infrastructure. The same panel later.
+
+### 58.10 Open questions, each with a proposal
+
+1. Level 1 or level 2 for Vercel? Proposed: level 0 at once, with no login; level 1 for the build log of a failed deploy; level 2 when the owner pastes a token. A Vercel login through OAuth (a Vercel integration) when other people use Pitwall.
+2. Actions: redeploy, promote, rollback, cancel? Proposed: not in the first version. Then "Redeploy" and "Rollback" for production, each after a confirm, and only when the ship level of the repository allows it (7.4).
+3. A notice when production errors jump? Proposed: yes, once the counts of 58.7 have a week of history: 3 times the usual rate for 10 minutes.
+4. A log drain, the provider pushing every log to the host, to keep them longer? Proposed: no. It needs a public address, and it stores the data of the owner's users.
+5. Where does the Deploys page live? Proposed: in the Dashboard, beside "Needs you". The project in the sidebar shows a red dot when production fails.
+
+### 58.11 Related sections
+
+- 8: the PR feed, where the Vercel bot comments and "Deployed to Preview" already show.
+- 17: the log of Pitwall itself. 58 is the logs of the owner's own apps.
+- 21: the CLI tools and their logins. 21.6 option B is the vault for the tokens.
+- 30: "Needs you", for a failed production deploy.
+- 35: row 7, "Preview deploy", which 58 fills.
+- 41: the bar, with one chip for the deploy.
+- 57: the Network page. Both read rows by minute from the host database.
+
+## 59. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
