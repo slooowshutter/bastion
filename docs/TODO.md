@@ -6560,26 +6560,30 @@ Asked by the owner on 21 Nov, on a voice call. **High priority, to build tonight
 
 ### 59.1 What version 1 does
 
-- **A voice agent in the iPhone app and the Mac app.** It runs on a cloud voice model and talks to Chief: it passes what the owner says to Chief and speaks Chief's answers (shape B of 5.8.2).
+- **A voice agent in the iPhone app and the Mac app.** It runs on ElevenLabs and talks to Chief: it passes what the owner says to Chief and speaks Chief's answers (shape B of 5.8.2).
 - **Music keeps playing.** The app's audio session mixes with other apps (`mixWithOthers`), or lowers the music while the agent speaks (`duckOthers`), in place of stopping it. Today voice apps stop his music. With headphones, the mic does not hear the music.
 - **Works with the phone locked**, like a call: background audio keeps the mic and the voice running with the screen off.
 - **Brainstorm by voice.** What he says while walking is saved into the app: ideas (19), and orders for a workspace through Chief.
 - **A minimal dashboard, also in the iOS app.** The workspaces, and for each one what is done and what is not done, so he can ask "what is being done?" and see it.
 
-### 59.2 Left for section 60
+### 59.2 The voice stack: ElevenLabs (decided)
 
-A local voice model, a custom lock-screen view with a live transcript, every Chief tool on the voice agent, and the full choice of voice vendor.
+The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." ElevenLabs Agents, with Claude as the model behind the voice, and ElevenLabs' iOS SDK and tools in the app. These details come from a separate look at vendors, to check while building.
 
-### 59.3 To check while building (from the call, not checked in Apple's docs)
+### 59.3 Left for section 60
+
+A local voice model, a custom lock-screen view with a live transcript, every Chief tool on the voice agent, and a cheaper voice stack.
+
+### 59.4 To check while building (from the call, not checked in Apple's docs)
 
 - AirPods may drop to a lower-quality call mode while the mic is on, so the music sounds worse during the talk.
 - How long iOS keeps background audio running, and the battery cost of an hour of walking.
+- The latency of ElevenLabs on a walk, with music on.
 
-### 59.4 Open questions
+### 59.5 Open questions
 
-1. Which cloud voice vendor for version 1: ElevenLabs or another of 5.8.1? Being looked at separately. Test the latency on a walk, with music on.
-2. "The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?
-3. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use?
+1. "The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?
+2. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use?
 
 ## 60. Still to do for this list
 
