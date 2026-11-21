@@ -91,6 +91,19 @@ started=$SECONDS
 
 # A card gate builds and tests the crates or packages that the card changes
 # and what depends on them. The full gate runs everything (changed-scope.py).
+# SwiftPM does not always compile a package that uses PitwallKit again when
+# only PitwallKit changed. An old object then fails to link or crashes the
+# test run: seen two times on 11 Nov in MacApp's tests, and on 21 Nov in
+# PhoneApp (SIGSEGV on the old field offsets of an actor that gained a stored
+# property). So every source and test of the package counts as changed
+# whenever a source of PitwallKit is newer than its last run.
+pitwallkit_changed() {
+    local stamp="apple/$1/.build/.pitwallkit-seen"
+    if [ ! -e "$stamp" ] || [ -n "$(find apple/PitwallKit/Sources -name '*.swift' -newer "$stamp" -print -quit)" ]; then
+        find "apple/$1/Sources" "apple/$1/Tests" -name '*.swift' -exec touch {} +
+        mkdir -p "apple/$1/.build" && touch "$stamp"
+    fi
+}
 rust_scope="--workspace"; swift_scope="PitwallKit MacApp PhoneApp"
 if [ "$only" = --rust ]; then
     rust_scope="$(python3 scripts/changed-scope.py rust)" || rust_scope="--workspace"
@@ -193,15 +206,7 @@ if [ "$only" != "--rust" ]; then
         step "PitwallKit test"  swift_test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
     fi
     if in_scope MacApp; then
-        # SwiftPM does not always compile the tests of MacApp again when only
-        # PitwallKit changed. An old object then fails to link or crashes the
-        # test run (seen two times on 11 Nov). So the test sources count as
-        # changed whenever a source of PitwallKit is newer than the last run.
-        stamp=apple/MacApp/.build/.pitwallkit-seen
-        if [ ! -e "$stamp" ] || [ -n "$(find apple/PitwallKit/Sources -name '*.swift' -newer "$stamp" -print -quit)" ]; then
-            find apple/MacApp/Tests -name '*.swift' -exec touch {} +
-            mkdir -p apple/MacApp/.build && touch "$stamp"
-        fi
+        pitwallkit_changed MacApp
         step "MacApp build"     swift build --package-path apple/MacApp
         step "MacApp test"      swift_test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
         if [ "$in_sandbox" = 1 ]; then
@@ -220,6 +225,7 @@ if [ "$only" != "--rust" ]; then
     # No -sdk flag: with it xcodebuild builds the build tool of SwiftTerm for
     # the phone too, and then does not find it.
     if [ -f apple/PhoneApp/Package.swift ] && in_scope PhoneApp; then
+        pitwallkit_changed PhoneApp
         step "PhoneApp build"   swift build --package-path apple/PhoneApp
         step "PhoneApp test"    swift_test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
         if [ "$in_sandbox" = 1 ]; then
