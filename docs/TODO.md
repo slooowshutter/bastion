@@ -6031,7 +6031,131 @@ Asked by the owner on 20 Nov (notes, dm-1). Idea only, no build.
 - Say where the button goes, what the schedule runs on (the home machine of section 5 or the cloud), and what the screen shows.
 - Give it a part of PLAN.md.
 
-## 54. Still to do for this list
+## 54. Watch for known holes (CVEs) in every project, and say it first: the fix, its size in lines, and its impact
+
+Asked by the owner on 21 Nov (notes, cve-1). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall watches the CVEs by itself, and says that a project has a hole before the owner asks.
+- With each hole, an action to take.
+- With each action, a guess of how many lines it changes, and its impact.
+
+**What exists already, and what is new.** Three parts of this list touch it, and all three wait. 15.2 (the security check) finds known holes once a week with the audit command of the package manager. 15.3 ("Dependencies") updates packages once a week. 19.4 ("A vulnerability") starts when the owner shares a post about a hole. This section is the push: a new advisory that matches a lock file of a project reaches the owner within the hour, already sorted, with the fix and its size.
+
+**What the best do, and what we take.** From what is known; to check against their pages before this goes into PLAN.md.
+
+| Product | What it does | What we take |
+|---|---|---|
+| Dependabot alerts (GitHub) | Matches the GitHub advisory database to the dependency graph of a repository. An alert per hole, and a PR with the update | The alert and the PR. Not the noise: it does not check that the code calls the part that has the hole, so most alerts are for code never run |
+| OSV.dev and `osv-scanner` (Google) | A free, open database that merges the advisories of each ecosystem (RustSec, GitHub, PyPI, Go and others). One query with a list of names and versions gives back the holes. `osv-scanner` reads lock files | The source. One batch query, and only names and versions leave the machine |
+| `govulncheck`, Semgrep Supply Chain, Endor Labs, Snyk | Reachability: is the function that has the hole called from this code? | The filter that cuts most of the noise, done here by an agent that reads the code |
+| CISA KEV and EPSS | KEV lists the holes exploited in the wild. EPSS gives the chance of an exploit in the next 30 days | The order of the list, and when to notify |
+| Socket.dev | Malware and suspicious new versions of packages, not only CVEs | Later, a section of its own (open question 4) |
+
+What none of them does: say how big the fix is, in lines of the project's code, before it is written. That is the new part.
+
+**How it would work.**
+
+| Part | Proposal |
+|---|---|
+| Watch | The engine on the home machine (section 5) reads the lock files of each project (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `bun.lock`, `yarn.lock`, `Package.resolved`, `uv.lock`, `poetry.lock`, `go.sum`) and asks OSV.dev in one batch. Every hour, and at once when a lock file changes. No agent, no usage: a plain HTTP query |
+| Sort | Dropped: holes already fixed in the locked version, and withdrawn advisories. Lowered: a dev dependency or a build tool that does not ship in the app. Order: exploited in the wild (KEV), then reached, then EPSS, then the severity |
+| Reach | An agent, read only, for each hole that passed the sort. It finds the calls to the function or module named in the advisory. Answer: reached, with each `file:line`; not reached, with how it looked; or unknown |
+| Action | One of three. Update to the fixed version. A workaround when no fixed version exists (a setting, a check on the input, or a swap to another package). Or "nothing to do", with the reason, when it is not reached |
+| Lines | Lock files are not counted: they are generated. Lines of the project's own code: 0 for a patch or minor update with no change of API. For a major update, the agent reads the changelog of the package between the two versions, lists the removed or changed APIs, counts their uses in the code, and gives a range: "10 to 30 lines in 4 files". After the fix, the real count goes next to the guess, so the guesses can be checked and improve |
+| Impact | Two sides. The hole: the severity, exploited or not, reached or not, what an attacker gets, and which part it is in (the server, the phone app, a build tool only). The fix: the files and screens it touches, the tests that cover them, and the risk of the update (major or minor, how old the new version is) |
+| Tell | A notification on the phone and the Mac when the hole is exploited in the wild, or critical and reached. The rest: a list on the screen of the project, and a line in the weekly summary (15.3). As in 15.2: never a GitHub issue, and a PR title does not describe the hole |
+| Act | "Fix it": a workspace with the update, the gate run, and a draft PR. The same hole in several projects: one button, one card per project (19.4). "Ignore": with a reason, and a date when it comes back |
+
+**An alert, as the owner would see it.** An invented example, not a real hole.
+
+> **shop / api** · High · exploited in the wild · reached
+> `fastjson-x` 2.3.1: a crafted request runs code on the server (CVE-2026-NNNNN).
+> Called in `src/routes/upload.ts:42` and `src/routes/import.ts:17`.
+> Fix: update to 3.0.2, a major update. About 15 to 25 lines in 2 files: `parse()` takes options now.
+> Touches: upload and import. Covered by 6 tests.
+> [Fix it] [Ignore until…]
+
+**This repository today, 21 Nov.** Eight lock files are tracked: `engine/Cargo.lock` (208 crates), three `Package.resolved` in `apple/`, one in `tests/chatlist/`, two `package-lock.json` (`testing-ui/`, `design/explorer/`), and one `Cargo.lock` in `research/`. `scripts/gate.sh` runs `cargo deny check licenses` only, not `advisories`: nothing checks this repository for known holes today.
+
+**First step, before any code.**
+
+1. Run `osv-scanner` on the eight lock files, and `cargo deny check advisories` on the engine.
+2. For each hole found, guess by hand: reached or not, and the lines of the fix. Then fix one and compare. This shows whether the guess of lines is worth building.
+
+**Left out, and why.**
+
+- A database of our own: OSV.dev and GitHub's are free and already merged.
+- Paid scanners: OSV.dev and an agent that reads the code cover one person's projects.
+- Merging a fix with no click: each fix waits for the owner's yes, as every card.
+- Scans of the live app, containers or the host's system packages: that is not the code of a project, and 15.2 already says no to anything against the live app.
+
+**Open questions, each with a proposal.**
+
+1. Which projects are watched? Proposed: every project added to Pitwall, with a switch per project.
+2. How often? Proposed: every hour, and at once when a lock file changes.
+3. A project that already has Dependabot: still watched? Proposed: yes, Pitwall adds the reach and the size, and the alert links to the Dependabot PR when there is one.
+4. Malware in packages (as Socket.dev does), not only CVEs? Proposed: later, a section of its own.
+5. Give it a part of PLAN.md. Proposed: after 15.2, as it shares its engine and its rules.
+
+## 55. The projects folder: list every project, propose a review of each, and sort what it finds into big rocks and small rocks
+
+Asked by the owner on 21 Nov (notes, cve-2). Idea only, no build.
+
+**What the owner wants.**
+
+- Pitwall recommends that the user gives it the folder where they keep all their projects.
+- It lists them.
+- It proposes to review them: optimization, security, and the like.
+- It sorts what it finds into big rocks and small rocks.
+
+"Big rocks and small rocks" is read here as the jar of rocks: the few big changes that matter go first, and the many small fixes fill the gaps around them. To confirm (open question 1).
+
+**What exists already.** 3.4 asks the macOS permission for the projects folder, but only reads it one time, so that macOS asks. Section 18 wants "Add a project" to list the repositories at once. Section 50 finds an icon in each project. Section 54 watches the lock files, but only of the projects already added. Nobody looks at the whole folder and says what is in it.
+
+**The owner's folder, counted on 21 Nov** (`~/Documents/Code`, read only, two levels deep):
+
+| Count | Repositories |
+|---|---|
+| All | 169 (93 at the top level) |
+| A commit in the last 90 days | 30 |
+| No remote: the only copy is this Mac | 33 |
+| Changes not committed (untracked files count) | 111 |
+| A lock file at the root, so section 54 can watch it | 104 |
+
+So the list is worth having on its own, and a review of all 169 is not: the review starts with the 30 that are alive.
+
+**How it would work.**
+
+| Step | Proposal |
+|---|---|
+| Ask | In "Set up this Mac" (3.4), the row of the projects folder becomes a question: "Where do you keep your projects?" With a guess already filled in: the folder that holds the most git repositories among `~/Documents/Code`, `~/Code`, `~/Developer`, `~/Projects` and `~/src`. One click to confirm, Finder to change it, and more than one folder is fine. Also in the settings, later |
+| List | No agent, no usage. Each folder with a `.git`, two levels deep. A row per project: its icon (50), the date of the last commit, the languages, the lock files, GitHub or no remote, the changes not committed. Sorted by the last commit. A project is not added to Pitwall until the owner picks it |
+| Free checks | Still no agent, results at once: the known holes from the lock files (54), no remote (the only copy is this Mac), changes not committed for more than 30 days, and secrets in tracked files (a scan of patterns, no value shown) |
+| Propose | One card: "30 projects had a commit in the last 90 days. Review them?" With the usage it will take, guessed before the start. The others: one at a time, on demand |
+| Review | An agent, read only, one per project, at most 3 at the same time. The security check of 15.2, and an optimization pass: unused dependencies, dead code, heavy bundles, queries in a loop, migrations with no index, slow builds and tests. Each finding has a file and a line, the guess of lines of 54, and its impact |
+| Sort | Small rock: one fix, one PR, a guess of 50 lines or fewer in 3 files or fewer, and no choice to make. Big rock: anything else, for example a move to a major version, a file to split, or a choice between two libraries |
+| Act | Small rocks: "Fix the small rocks" makes one card per fix, at most 3 draft PRs open per project, as in 15.2. Big rocks: one card each with a plan, and nothing starts before the owner's yes. The same rock in several projects (the same old package in 12 of them): one button, one card per project (19.4) |
+
+**The screen "All projects".** A row per project: icon, name, last commit, and two counts: big rocks and small rocks. Above the list, the rocks shared by several projects. A project opens on its rocks: big ones first, each with its lines and its impact.
+
+**Left out, and why.**
+
+- A review of every project by default: 169 agent runs for projects that are mostly asleep. The usage goes to the 30 alive ones, the rest on demand.
+- Adding every repository found as a Pitwall project: the list is only a list until the owner picks.
+- A fix of any kind with no click: as in every section, a card waits for the owner's yes.
+
+**First step, before any code.** Review by hand 3 of the 30 alive projects, with one agent each and the rules of the table. Count the big and small rocks found, the usage, and how many the owner would fix. That shows whether the review is worth its usage.
+
+**Open questions, each with a proposal.**
+
+1. "Big rocks and small rocks": is the jar of rocks what the owner means? Proposed: yes, as above.
+2. The line between small and big: 50 lines in 3 files, and no choice to make? Proposed: yes, changed when the guesses of 54 are checked.
+3. The review again later? Proposed: yes, as a habit (15), only on projects with a commit since the last review.
+4. Projects that are not git repositories? Proposed: not listed; a folder becomes a project with `git init`, from "Add a project".
+
+## 56. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
