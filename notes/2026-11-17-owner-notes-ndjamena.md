@@ -98,3 +98,45 @@ Answer: the four defaults of the lead's list of 18 Nov are settled: the status b
 > - Reviews run alongside building: one Opus check per train for plain screens, one per card for anything that touches files, tokens or deletion.
 
 Answer: the lead runs it so. Each card lists the files it owns, and no two cards in flight share one; the files every card used to touch (`Theme.swift`, `AppModel.swift`, `main.swift`, the command bar's list, the Settings window's sidebar) get extension points first, in one lead change, so that a card adds its own new files instead. A builder whose card's own tests pass reports and takes its next card; the lead cherry-picks into a train branch every 30 minutes, runs the full gate once (`scripts/gate.sh`, every step, all failures listed), takes off the cards whose test prefixes fail, sends them back, and reruns; only a green train is merged and pushed. An Opus check runs per train for screens, and per card for files, tokens or deletion.
+
+## Note 94: go (20 Nov, after the disk-full stop)
+
+> go
+
+Answer: the lead went on with the trains once space was back.
+
+## Note 95: the Time Machine snapshots (20 Nov)
+
+> sure clear it
+
+Answer: the lead cleared the local Time Machine snapshots (`tmutil thinlocalsnapshots`): 664 GB free.
+
+## Note 96: use the app tonight (20 Nov)
+
+> I want to use the app tonight on this Mac. Build this branch's engine and app, update this Mac's local engine to it (say the database version before and after, and where the backup is), and open the app on the real local engine, not the sample data. Then tell me what to click to see: a project, a new workspace, a Claude chat, a Codex chat, a terminal and the review.
+
+Answer: done with build 2e3c670c6578. The local database went from version 2 to 7, backed up in `~/Library/Application Support/Pitwall Backups/2026-11-20 before engine 2e3c670c6578/`, and the keeper was kept.
+
+## Note 97: deploy to the 14 (20 Nov)
+
+> Deploy the same build this Mac runs to the 14: the engine at /opt/pitwall, port 7433. Back up its database first and say the version before and after. Keep the keeper running so its terminals survive. Then check that this Mac's app shows the 14 as connected. Tell me what you did with the test engine at /opt/pitwall-test.
+
+Answer: the 14 went from f4e284411cd4 (database version 3) to 2e3c670c6578 (version 7), backed up on the 14 in `~/pitwall-backups/`. The keeper was kept, and the app connected. /opt/pitwall-test was left untouched.
+
+## Note 98: fix them (20 Nov)
+
+> fix them
+
+Answer: cards A976 (the Keychain off the main thread) and A977 (a host refused with UPDATE_REQUIRED is tried again, plus "Connect again"), merged in train 11 (cdc929d7) with A978 and A979. The app was rebuilt with the same engine programs.
+
+## Note 99: close-out (21 Nov)
+
+> Close-out. I want everything in the main code, then I archive every old workspace and start one fresh workspace for bugs. Do this in order and tell me when it is all done:
+> 1. Merge the new design (PR #64) into main.
+> 2. Merge the phone app ID fix (PR #75).
+> 3. Merge PR #83 (workspace london-v2: Bastion on TestFlight, and the name Bastion everywhere). Bring it up to date with the new design first, so the new screens say Bastion too. That chat is stopped; you own its PR now.
+> 4. Merge the to-do PRs #76 and #63, fixing their conflicts.
+> 5. Save the unsaved work in /Users/marclamy/conductor/workspaces/ide/manila-v1 (the Grok pages) as its own PR and merge it.
+> 6. Run the full gate on main. Then build the app and the engine from main, install them on this Mac, and deploy the engine to the 14. Back up both databases first.
+> 7. Put my bug list in the repo as docs/BUGS.md, starting from /Users/marclamy/conductor/workspaces/ide/caracas-v1/.context/test-findings.md, in my words.
+> One full gate at a time. If a merge needs a decision, take the safe default and note it. At the end, list which workspaces are safe to archive.
