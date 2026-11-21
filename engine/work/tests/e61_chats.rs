@@ -1272,9 +1272,21 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// True while the process lives.
+/// True while the process lives (the checks wait for a killed one to be
+/// reaped with `gone`: the lead, train 8d's gate, 20 Nov).
 fn alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// Waits until `pid` is gone, at most 5 seconds: a process killed at the end
+/// of a command may show for a moment under load until it is reaped, but a
+/// child that really outlives the command is still caught.
+async fn gone(pid: i32, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 /// `list_models` in a task of its own.
@@ -1335,7 +1347,7 @@ async fn e61_stop_chat_ends_the_debug_config_of_a_start_and_its_group() {
     let group = a.group().await;
     a.c.stop_chat(&chat.chat_id).await;
     for pid in &group {
-        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after stop_chat");
+        gone(*pid, &format!("{pid} of the group of `debug config` lives after stop_chat")).await;
     }
     a.c.set("release", "");
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -1361,7 +1373,7 @@ async fn e61_an_archive_ends_the_debug_config_of_a_start_and_its_group() {
     let archived = archive(&a.c.w, &id, choices(&seen, &[])).await.expect("the archive");
     assert_eq!(archived.state, pb::WorkspaceState::Archived as i32);
     for pid in &group {
-        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after the archive");
+        gone(*pid, &format!("{pid} of the group of `debug config` lives after the archive")).await;
     }
     a.c.set("release", "");
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -1435,7 +1447,7 @@ async fn e61_stop_chat_during_the_start_of_list_models_answers_at_once() {
     assert_eq!(code(error.clone()), pb::ErrorCode::FailedPrecondition);
     assert_eq!(error.message, "OpenCode was stopped before it listed its models.");
     for pid in &group {
-        assert!(!alive(*pid), "{pid} lives");
+        gone(*pid, &format!("{pid} lives")).await;
     }
     a.c.set("release", "");
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -1622,7 +1634,7 @@ async fn e61_stop_agents_ends_the_debug_config_of_a_start_and_its_group() {
     let group = a.group().await;
     a.c.w.engine.stop_agents().await;
     for pid in &group {
-        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after stop_agents");
+        gone(*pid, &format!("{pid} of the group of `debug config` lives after stop_agents")).await;
     }
     let late = a.c.folder().join("late.txt");
     let written = std::fs::read(&late).expect("the child wrote").len();
@@ -1655,7 +1667,7 @@ async fn e61_an_archive_after_a_debug_config_that_timed_out_finds_its_group_gone
     let archived = archive(&a.c.w, &id, choices(&seen, &[])).await.expect("the archive");
     assert_eq!(archived.state, pb::WorkspaceState::Archived as i32);
     for pid in &group {
-        assert!(!alive(*pid), "{pid} of the `debug config` that timed out lives after the archive");
+        gone(*pid, &format!("{pid} of the `debug config` that timed out lives after the archive")).await;
     }
 }
 
@@ -1673,7 +1685,7 @@ async fn e61_a_retry_after_a_debug_config_that_timed_out_runs_alone() {
     a.c.retry(&chat.chat_id).await;
     until("the second `debug config`", || a.starts("debug-config").len() == 2).await;
     for pid in &first {
-        assert!(!alive(*pid), "{pid} of the first `debug config` runs beside the second");
+        gone(*pid, &format!("{pid} of the first `debug config` runs beside the second")).await;
     }
     a.c.set("release", "");
 }
@@ -1693,7 +1705,7 @@ async fn e61_a_child_of_a_debug_config_that_ended_does_not_outlive_stop_chat() {
     error_notice(&a.c, &chat.chat_id, "could not read the MCP servers", 1).await;
     a.c.stop_chat(&chat.chat_id).await;
     for pid in &group {
-        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after stop_chat");
+        gone(*pid, &format!("{pid} of the group of `debug config` lives after stop_chat")).await;
     }
     let late = a.c.folder().join("late.txt");
     let written = std::fs::read(&late).expect("the child wrote").len();

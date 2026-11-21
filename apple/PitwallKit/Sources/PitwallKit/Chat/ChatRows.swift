@@ -966,10 +966,11 @@ public enum ChatRows {
         }
 
         let rawBody = body
-        let hasHiddenSpace = hiddenRuns(box) || (rawBody.map(hiddenRuns) ?? false)
+        let hasHiddenSpace = hiddenRuns(title) || hiddenRuns(box) || (rawBody.map(hiddenRuns) ?? false)
         let inputCut = request.inputCut || request.inputJson == #"{"cut":true}"#
+        // Card A975. The title too: an agent's title (ACP's carries the command) is drawn as the box is, marked.
         return ApprovalSummary(
-            title: title, box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut)
+            title: mark(title), box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut)
     }
 
     private static func prettyJSON(_ text: String) -> String {
@@ -997,7 +998,10 @@ public enum ChatRows {
         return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
-    private static func mark(_ text: String) -> String {
+    /// `text` with each scalar that a view would not show replaced by its
+    /// mark `⟨U+XXXX⟩` (see "Marks" of `ApprovalSummary`). Card A969: also
+    /// for a text that a view takes out of an input after a parse.
+    public static func mark(_ text: String) -> String {
         var out = ""
         for scalar in text.unicodeScalars {
             if isHiddenScalar(scalar) {
@@ -1024,7 +1028,9 @@ public enum ChatRows {
         }
     }
 
-    private static func hiddenRuns(_ text: String) -> Bool {
+    /// True when `text`, before the marks, holds a run of white space that
+    /// can push text out of sight (`ApprovalSummary.hasHiddenSpace`).
+    public static func hiddenRuns(_ text: String) -> Bool {
         let scalars = Array(text.unicodeScalars)
         var index = 0
         while index < scalars.count {

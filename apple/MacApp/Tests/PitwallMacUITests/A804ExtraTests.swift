@@ -240,18 +240,6 @@ private actor XHost: MoveHost {
 }
 
 @MainActor
-private func xUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-    let end = ContinuousClock.now + .seconds(10)
-    while !(await condition()) {
-        guard ContinuousClock.now < end else {
-            Issue.record("never: \(what)")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-}
-
-@MainActor
 private func xController(source: XHost, target: XHost, work: WorkState = xWork()) -> MoveController {
     let controller = MoveController(runner: MoveRunner())
     controller.host = { recordID -> (any MoveHost)? in
@@ -283,13 +271,13 @@ private func xOpen(_ controller: MoveController) {
         "target", log: log, checks: [xStatus([xLack(.disk, "old answer")]), xStatus([xLack(.disk, "new answer")])], holdFirstCheck: gate)
     let controller = xController(source: source, target: target)
     xOpen(controller)
-    try await xUntil("the first check is at the target") { await target.checkCalls == 1 }
+    try await a804Until("the first check is at the target") { await target.checkCalls == 1 }
     controller.send(.pickProject("proj-git"))
-    try await xUntil("the new answer") { controller.sheet?.phase == .ready }
+    try await a804Until("the new answer") { controller.sheet?.phase == .ready }
     #expect(controller.sheet?.lackTexts == ["new answer"])
     // The first check answers now, after the second.
     await gate.release()
-    try await xUntil("the old answer came back") { await target.checkReturns == 2 }
+    try await a804Until("the old answer came back") { await target.checkReturns == 2 }
     for _ in 0..<50 { await Task.yield() }
     #expect(controller.sheet?.lackTexts == ["new answer"], "an older answer changes nothing")
     #expect(controller.sheet?.projectID == "proj-git" && controller.sheet?.phase == .ready)
@@ -305,19 +293,19 @@ private func xOpen(_ controller: MoveController) {
     var shown: [(String, String)] = []
     controller.showWorkspace = { shown.append(($0, $1)) }
     xOpen(controller)
-    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    try await a804Until("the check") { controller.sheet?.phase == .ready }
     controller.send(.toggleShared("data"))
     controller.send(.pickProject("proj-other"))
-    try await xUntil("the check with the project") { await target.checkCalls == 2 && controller.sheet?.phase == .ready }
+    try await a804Until("the check with the project") { await target.checkCalls == 2 && controller.sheet?.phase == .ready }
     #expect(controller.sheet?.canMove == true)
     controller.send(.move)
     #expect(controller.sheet?.phase == .moving)
     // The first file is across and the second is held: the bar stands at 10 of 40.
-    try await xUntil("the bar at a quarter") { controller.sheet?.progress?.sent == 10 }
+    try await a804Until("the bar at a quarter") { controller.sheet?.progress?.sent == 10 }
     #expect(controller.sheet?.fraction == 0.25)
     #expect(controller.sheet?.progress?.phase == .carrying && controller.sheet?.canCancel == true)
     await gate.release()
-    try await xUntil("the end") { controller.sheet?.phase == .done }
+    try await a804Until("the end") { controller.sheet?.phase == .done }
     #expect(controller.sheet?.doneText == "Moved. The old copy stays on home-mac until you remove it.")
     #expect(controller.sheet?.fraction == nil)
     let prepares = await source.prepares
@@ -338,9 +326,9 @@ private func xOpen(_ controller: MoveController) {
         "target", log: log, refuse: CommandError(code: .failedPrecondition, message: "the package is not complete"))
     let controller = xController(source: source, target: target)
     xOpen(controller)
-    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    try await a804Until("the check") { controller.sheet?.phase == .ready }
     controller.send(.move)
-    try await xUntil("the refusal") { controller.sheet?.phase == .failed }
+    try await a804Until("the refusal") { controller.sheet?.phase == .failed }
     let model = try #require(controller.sheet)
     #expect(model.error.hasPrefix("The package is not complete.") && model.error.contains("stays in Moving"))
     #expect(model.isPrepared && model.canCancel)
@@ -358,7 +346,7 @@ private func xOpen(_ controller: MoveController) {
     _ = try shoot(sheet, size: MoveSheet.size, as: "a804-failed-prepared.png")
     // "Cancel the move" cancels both sides, the target first, and the sheet closes.
     controller.send(.cancel)
-    try await xUntil("the sheet closes") { controller.sheet == nil }
+    try await a804Until("the sheet closes") { controller.sheet == nil }
     let lines = await log.lines
     #expect(lines == ["target move_cancel", "source move_cancel"])
 }
@@ -372,9 +360,9 @@ private func xOpen(_ controller: MoveController) {
     var shown: [String] = []
     controller.showWorkspace = { id, _ in shown.append(id) }
     xOpen(controller)
-    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    try await a804Until("the check") { controller.sheet?.phase == .ready }
     controller.send(.move)
-    try await xUntil("the bar") { controller.sheet?.progress?.sent == 10 }
+    try await a804Until("the bar") { controller.sheet?.progress?.sent == 10 }
     let sheet = MoveSheet(model: try #require(controller.sheet))
     let window = host(sheet, size: MoveSheet.size)
     defer { window.close() }
@@ -385,7 +373,7 @@ private func xOpen(_ controller: MoveController) {
     controller.send(.close)
     #expect(controller.sheet == nil)
     await gate.release()
-    try await xUntil("the move ended") { shown.count == 1 }
+    try await a804Until("the move ended") { shown.count == 1 }
     #expect(shown == [xWorkspace])
     let lines = await log.lines
     #expect(lines == ["target move_in_finish", "source move_out_finish"])
@@ -396,7 +384,7 @@ private func xOpen(_ controller: MoveController) {
     let controller = xController(
         source: XHost("source", log: log, queued: [xQueuedID]), target: XHost("target", log: log))
     xOpen(controller)
-    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    try await a804Until("the check") { controller.sheet?.phase == .ready }
     let model = try #require(controller.sheet)
     #expect(model.stopsText == "Chat Tie-break rule: stopped now\nTerminal dev server: closed\nA terminal: closed")
     #expect(!model.stopsText.contains(xTerminalID) && !model.stopsText.contains(xTerminalOther))
@@ -413,7 +401,7 @@ private func xOpen(_ controller: MoveController) {
     let target = XHost("target", log: log)
     let controller = xController(source: source, target: target)
     xOpen(controller)
-    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    try await a804Until("the check") { controller.sheet?.phase == .ready }
     controller.send(.cancel)
     #expect(controller.sheet == nil)
     let prepares = await source.prepares
@@ -429,11 +417,11 @@ private func xOpen(_ controller: MoveController) {
     let target = XHost("target", log: log, holdWrite: (file: "worktree.pack", gate: gate))
     let controller = xController(source: source, target: target)
     xOpen(controller)
-    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    try await a804Until("the check") { controller.sheet?.phase == .ready }
     controller.send(.move)
-    try await xUntil("the bar") { controller.sheet?.progress?.sent == 10 }
+    try await a804Until("the bar") { controller.sheet?.progress?.sent == 10 }
     controller.send(.cancel)
-    try await xUntil("the sheet closes") { controller.sheet == nil }
+    try await a804Until("the sheet closes") { controller.sheet == nil }
     let lines = await log.lines
     #expect(lines == ["target move_cancel", "source move_cancel"], "the target first (7.9)")
     // The write that was on its way ends the run; the sheet stays closed.

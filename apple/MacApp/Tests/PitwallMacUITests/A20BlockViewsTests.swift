@@ -18,13 +18,20 @@ private func make(_ row: ChatRow, _ expanded: Set<String> = [], host: HostChip? 
     return view
 }
 
-/// The view has the height that `height(for:)` says, and nothing in it is cut or outside.
+/// The view has the height that `height(for:)` says, and nothing in it is
+/// cut or outside. Card A921: the web's head of a tool group reaches
+/// `toolHeadInset` out of the row at its left on purpose (A912), so the
+/// heads are left out of `strays`.
 @MainActor
 private func fits(_ view: NSView, _ row: ChatRow, _ expanded: Set<String> = [], height: CGFloat? = nil) -> Bool {
     let said = ChatBlockViews.height(for: row, width: width, expanded: expanded)
     let sizeFits = abs(view.frame.width - width) < 0.5 && abs(view.frame.height - said) < 0.5 && abs(said - (height ?? said)) < 0.5
-    return sizeFits && cutLabels(view).isEmpty && strays(view).isEmpty
+    return sizeFits && cutLabels(view).isEmpty && strays(view).filter { !$0.hasPrefix("chat.toolsToggle.") }.isEmpty
 }
+
+/// Card A921: the web's open group puts its lines in a box with
+/// `toolBoxPaddingY` above and under them.
+private let box = 2 * Look.toolBoxPaddingY
 
 private func line(_ id: String, status: ToolLineStatus = .done, command: String = "", output: String = "", cut: Bool = false) -> ToolLine {
     ToolLine(id: id, verb: "Ran", name: "the \(id) step", isPath: false, status: status, command: command, output: output, outputCut: cut, inputJSON: "")
@@ -60,11 +67,13 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     // Open: one line for each call.
     seen.actions = []
     let open = make(four, ["tool-1"], seen: seen)
-    #expect(fits(open, four, ["tool-1"], height: Look.toolHeadHeight + Look.toolLinesTop + 4 * Look.toolLineHeight))
+    #expect(fits(open, four, ["tool-1"], height: Look.toolHeadHeight + Look.toolLinesTop + box + 4 * Look.toolLineHeight))
     let words = shownText(open)
-    for word in ["4 tool calls", "Read", "score-fight.ts", "Searched", "competitionRank", "Edited", "Ran", "npx tsc --noEmit", "done"] {
+    for word in ["4 tool calls", "Read", "score-fight.ts", "Searched", "competitionRank", "Edited", "Ran", "npx tsc --noEmit"] {
         #expect(words.contains(word), "\(word)")
     }
+    // The web's line that went well says nothing more (427).
+    #expect(!words.contains("done"))
     #expect(press(open, ChatBlockID.toolLine("tool-2")) && press(open, ChatBlockID.toolLine("tool-4")) && press(open, ChatBlockID.toolsToggle("tool-1")))
     #expect(seen.actions == [.toggle("tool-2#output"), .toggle("tool-4#output"), .toggle("tool-1")])
     #expect(find(open, ChatBlockID.toolOutput("tool-2")) == nil)
@@ -90,7 +99,7 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     // The command and the six lines of the output.
     let keys: Set<String> = ["tool-5", "tool-5#output"]
     let open = make(tests, keys, seen: seen)
-    #expect(fits(open, tests, keys, height: Look.toolHeadHeight + Look.toolLinesTop + Look.toolLineHeight + 2 * Look.outputSpace + 7 * Look.outputLineHeight))
+    #expect(fits(open, tests, keys, height: Look.toolHeadHeight + Look.toolLinesTop + box + Look.toolLineHeight + 2 * Look.outputSpace + 7 * Look.outputLineHeight))
     #expect(
         text(open, ChatBlockID.toolOutput("tool-5"))
             == "$ npm test -- lib/scoring\n> web@0.1.0 test\n> vitest run lib/scoring\n\n Test Files  2 passed (2)\n      Tests  14 passed (14)\n   Duration  3.1s")
@@ -102,7 +111,7 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     let thirty = (1...30).map { "line \($0)" }.joined(separator: "\n") + "\n"
     let long = group([line("a", output: thirty, cut: true)])
     let preview = make(long, ["a", "a#output"], seen: seen)
-    #expect(fits(preview, long, ["a", "a#output"], height: Look.toolHeadHeight + Look.toolLinesTop + Look.toolLineHeight + 2 * Look.outputSpace + 14 * Look.outputLineHeight))
+    #expect(fits(preview, long, ["a", "a#output"], height: Look.toolHeadHeight + Look.toolLinesTop + box + Look.toolLineHeight + 2 * Look.outputSpace + 14 * Look.outputLineHeight))
     #expect(text(preview, ChatBlockID.toolOutput("a")) == (1...Look.outputPreviewLines).map { "line \($0)" }.joined(separator: "\n"))
     #expect(text(preview, ChatBlockID.showAll("a")) == "Show all 30 lines" && shownText(preview).contains("The output was cut by the host."))
     seen.actions = []
@@ -111,7 +120,7 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
 
     let all: Set<String> = ["a", "a#output", "a#all"]
     let whole = make(long, all)
-    #expect(fits(whole, long, all, height: Look.toolHeadHeight + Look.toolLinesTop + Look.toolLineHeight + 2 * Look.outputSpace + 31 * Look.outputLineHeight))
+    #expect(fits(whole, long, all, height: Look.toolHeadHeight + Look.toolLinesTop + box + Look.toolLineHeight + 2 * Look.outputSpace + 31 * Look.outputLineHeight))
     #expect(text(whole, ChatBlockID.toolOutput("a")) == (1...30).map { "line \($0)" }.joined(separator: "\n"))
     #expect(find(whole, ChatBlockID.showAll("a")) == nil && shownText(whole).contains("The output was cut by the host."))
 
@@ -121,7 +130,7 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     seen.actions = []
     #expect(!press(view, ChatBlockID.toolLine("b")) && press(view, ChatBlockID.toolLine("c")))
     #expect(seen.actions == [.toggle("c#output")] && find(view, ChatBlockID.toolOutput("b")) == nil)
-    #expect(fits(view, bare, ["b", "b#output"], height: Look.toolHeadHeight + Look.toolLinesTop + 2 * Look.toolLineHeight))
+    #expect(fits(view, bare, ["b", "b#output"], height: Look.toolHeadHeight + Look.toolLinesTop + box + 2 * Look.toolLineHeight))
 }
 
 @MainActor @Test func a20_theHeadOfAGroupSaysHowItWent() {
@@ -174,24 +183,25 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     #expect(fits(view, card, height: oneLine + Look.approvalDetailTop + Look.approvalDetailHeight))
     #expect(text(view, ChatBlockID.approvalDetail("req-1")) == "the dev server")
     let words = shownText(view)
-    for word in ["Run a command on", "Home Mac", "$ npm run dev -- --port 3000", "Allow", "Deny", "↵", "allow", "esc", "deny"] {
+    // Card A921: the web's card: "on Home Mac" after the title, and no hint of the keys.
+    for word in ["Run a command", "on Home Mac", "$ npm run dev -- --port 3000", "Allow", "Deny"] {
         #expect(words.contains(word), "\(word)")
     }
-    #expect(!words.contains("Always"), "no third button")
-    #expect(text(view, ChatBlockID.approvalBox("req-1")) == "$ npm run dev -- --port 3000" && find(view, ChatBlockID.hint) != nil)
+    #expect(!words.contains("Always") && !words.contains("esc"), "no third button, no hint of the keys")
+    #expect(text(view, ChatBlockID.approvalBox("req-1")) == "$ npm run dev -- --port 3000")
     #expect(press(view, ChatBlockID.allow("req-1")) && press(view, ChatBlockID.deny("req-1")))
     #expect(seen.actions == [.answer(requestID: "req-1", allow: true), .answer(requestID: "req-1", allow: false)])
     #expect(find(view, ChatBlockID.allow("req-1")) != nil, "a click removes nothing")
 
     // No machine is known: only the title.
     let bare = shownText(make(card, host: nil))
-    #expect(bare.contains("Run a command") && !bare.contains("Run a command on") && !bare.contains("Home Mac"))
+    #expect(bare.contains("Run a command") && !bare.contains("on Home Mac") && !bare.contains("Home Mac"))
 
-    // A second card that waits has its buttons, and no hint of the keys.
+    // A second card that waits has its buttons.
     let second = approval("q2", box: "src/b.ts", command: false, first: false)
     let other = make(second, seen: seen)
     seen.actions = []
-    #expect(fits(other, second, height: oneLine) && find(other, ChatBlockID.hint) == nil && find(other, ChatBlockID.approvalDetail("q2")) == nil)
+    #expect(fits(other, second, height: oneLine) && find(other, ChatBlockID.approvalDetail("q2")) == nil)
     #expect(text(other, ChatBlockID.approvalBox("q2")) == "src/b.ts" && press(other, ChatBlockID.deny("q2")) && press(other, ChatBlockID.allow("q2")))
     #expect(seen.actions == [.answer(requestID: "q2", allow: false), .answer(requestID: "q2", allow: true)])
 }
@@ -254,8 +264,6 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     #expect(!press(off, ChatBlockID.allow("q1")), "Allow is off")
     #expect(press(off, ChatBlockID.deny("q1")))
     #expect(seen.actions == [.answer(requestID: "q1", allow: false)])
-    let hint = shownText(find(off, ChatBlockID.hint))
-    #expect(hint.contains("esc") && hint.contains("deny") && !hint.contains("allow") && !hint.contains("↵"))
     #expect(fits(off, cut, height: base + Look.approvalBoxLineHeight + Look.approvalNoteTop + Look.approvalNoteHeight))
 
     // All three notes.
@@ -295,7 +303,9 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     let png = try Snapshotter.png(of: page, size: size)
     try png.write(to: shotsDir.appendingPathComponent("a20-blocks.png"))
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.01)
-    let ink = try #require(inkBounds(of: png))
-    #expect(ink.minX >= Look.sidePadding - 1 && ink.maxX <= Look.columnWidth - Look.sidePadding + 1, "nothing is drawn outside the rows")
-    #expect(abs(ink.minX - Look.sidePadding) <= 1.5 && abs(ink.maxX - (Look.columnWidth - Look.sidePadding)) <= 1.5, "an approval card is as wide as the row")
+    // Card A921: the rows are `width` (648) wide at `sidePadding` in the
+    // web's column; the ink from the theme's ground.
+    let ink = try #require(inkBounds(of: png, background: Theme.Color.bg))
+    #expect(ink.minX >= Look.sidePadding - 1 && ink.maxX <= Look.sidePadding + width + 1, "nothing is drawn outside the rows")
+    #expect(abs(ink.minX - Look.sidePadding) <= 1.5 && abs(ink.maxX - (Look.sidePadding + width)) <= 1.5, "an approval card is as wide as the row")
 }

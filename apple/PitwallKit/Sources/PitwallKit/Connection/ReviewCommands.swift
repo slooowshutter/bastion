@@ -119,6 +119,19 @@ extension Connection {
         }
     }
 
+    /// Card A923. `search_files` (CONTRACTS-9.md 1.1): every line of the
+    /// workspace that holds `query`, as typed, grouped by file. It is new in
+    /// protocol 2: on a connection of version 1 nothing is sent, and it
+    /// throws what such a host would answer (section 3).
+    public func searchFiles(workspaceID: String, query: String) async throws -> PWSearchResults {
+        guard connectionVersion != 1 else { throw CommandError(code: .invalidArgument, message: "This command needs protocol 2.") }
+        var search = PWSearchFiles()
+        search.workspaceID = workspaceID
+        search.query = query
+        guard case .searchResults(let results) = try await result(of: .searchFiles(search)) else { throw Self.otherKind }
+        return results
+    }
+
     /// `read_file` from offset 0. `maxBytes` 0: only the revision.
     public func readFile(workspaceID: String, path: String, maxBytes: Int = Limits.fileReadMaxBytes) async throws -> PWFileContent {
         var read = PWReadFile()

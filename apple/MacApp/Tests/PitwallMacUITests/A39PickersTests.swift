@@ -128,26 +128,25 @@ private func itemView(_ menu: NSMenu?, holding id: String) -> NSView? {
     #expect(isOn(composer, ComposerID.account) && choiceItems(menuOf(composer, ComposerID.account)).map(\.id) == ["a", "b"])
     #expect(cutLabels(composer).isEmpty && strays(composer).isEmpty, "\(cutLabels(composer)) \(strays(composer))")
 
-    // OpenCode: no `account`, the chip is a label; no list yet, the efforts are Default and the one of the chat.
+    // OpenCode: no `account`, no account control (card A921: the web's row;
+    // design 15's account label went); no list yet, the efforts are Default
+    // and the one of the chat.
     bench.set {
         $0.capabilities = AgentSamples.openCodeChat.capabilities
         $0.modelList = nil
         $0.modelID = "opencode/deepseek-v4.1-flash-free"
         $0.effort = ""
     }
-    let account = try #require(find(composer, ComposerID.account))
-    #expect(!(account is NSControl) && shownText(account) == "Own login")
+    #expect(find(composer, ComposerID.account) == nil || !isShown(composer, ComposerID.account))
     #expect(choiceItems(menuOf(composer, ComposerID.effort)).map(\.id) == [""])
     let effort = topFrame(try #require(find(composer, ComposerID.effort)), in: composer)
-    let chip = topFrame(account, in: composer)
     let attach = topFrame(try #require(find(composer, ComposerID.attach)), in: composer)
-    #expect(abs(chip.minX - effort.maxX - Look.controlGap) <= 0.5 && abs(attach.minX - chip.maxX - Look.controlGap) <= 0.5 && abs(chip.height - Look.pillHeight) <= 0.5)
+    #expect(abs(attach.minX - effort.maxX - Look.controlGap) <= 0.5 && abs(effort.height - Look.pillHeight) <= 0.5)
     let page = TopDownView()
     page.wantsLayer = true
     page.layer?.backgroundColor = Theme.Color.bg.cgColor
     page.addSubview(composer)
-    let png = try shoot(page, size: NSSize(width: Theme.Metric.referenceSize.width, height: composer.preferredHeight), as: "a39-opencode.png")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: chip.minX + 3, y: chip.midY)), Theme.Color.raised), "the account label is a chip on `raised`")
+    try shoot(page, size: NSSize(width: Theme.Metric.referenceSize.width, height: composer.preferredHeight), as: "a39-opencode.png")
 
     // No `effort`: no effort picker. Claude Code without `model_list`: the picker of part 3.
     bench.set { $0.capabilities = ["model_list"] }

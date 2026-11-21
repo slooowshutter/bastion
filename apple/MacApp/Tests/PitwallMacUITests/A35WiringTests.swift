@@ -45,105 +45,102 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
 // MARK: - The window of the fixture
 
 @MainActor @Test func a35_theFixtureWindowShowsEachDrawerOfDesign15() throws {
+    // Card A920: each drawer is a tab of the dock, brought forward as
+    // design 15's icon bar opened it.
     for kind in [DrawerKind.files, .changes, .checks] {
-        let window = try Fixture.chatWindow(drawer: kind)
-        let shell = window.shell
-        _ = host(shell, size: Theme.Metric.referenceSize)
-        let png = try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-drawer-\(kind.rawValue).png")
-        let drawer = try #require(find(shell, ShellID.drawer))
-        #expect(find(drawer, ShellID.drawerEmptyText)?.isHidden != false, "the body of \(kind) is not the line of part 1")
+        let window = try FixtureDock.chat(drawer: kind)
+        let root = window.root
+        let png = try shoot(root, size: Theme.Metric.referenceSize, as: "a35-drawer-\(kind.rawValue).png")
+        #expect(window.view.model.group(holding: kind.rawValue)?.active == kind.rawValue)
+        let drawer = try #require(window.dock.panelView(kind.rawValue))
         let words = shownText(drawer)
         switch kind {
         case .files:
-            #expect(text(shell, ShellID.drawerMeta) == "fitfight")
-            #expect(words.contains("score-fight.ts") && words.contains("AGENTS.md") && find(drawer, FilesID.filter) != nil)
+            // The tree holds the sample's files (the tab is lower than design 15's drawer: some are below its fold).
+            let tree = try #require(find(drawer, FilesID.table)?.enclosingScrollView?.superview as? FilesDrawerView)
+            let paths = tree.model.rows.map(\.id)
+            #expect(paths.contains(Fixture.reviewFile) && paths.contains("AGENTS.md") && find(drawer, FilesID.filter) != nil)
+            #expect(words.contains(".github"), "the first rows show")
         case .changes:
-            #expect(text(shell, ShellID.drawerMeta) == "3 files")
             #expect(words.contains("route.ts") && words.contains("tiedWith: number;"))
         case .checks:
-            #expect(text(shell, ShellID.drawerMeta) == "3 of 4 passed")
             #expect(words.contains("Typecheck") && words.contains("iOS simulator build") && words.contains("running"))
         case .terminal, .tools: break
         }
-        // The header of design 15: the counts of the diff left of the host chip.
-        let header = try #require(find(shell, ShellID.header))
-        let counts = topFrame(try #require(find(shell, ReviewID.part("counts"))), in: shell)
-        let chip = topFrame(try #require(find(header, ShellID.hostChip)), in: shell)
-        #expect(text(shell, ChangesID.added) == "+32" && text(shell, ChangesID.removed) == "-4")
-        #expect(counts.maxX <= chip.minX - Theme.Review.headerGap + 1 && counts.maxX >= chip.minX - 2 * Theme.Review.headerGap)
-        #expect(text(shell, PullRequestBarID.chip) == "#412")
-        let tabs = topFrame(try #require(find(shell, ChatShellID.header)), in: shell)
-        #expect(tabs.maxX < topFrame(try #require(find(shell, ShellID.headerRight)), in: shell).minX, "the parts do not cover the chat tabs")
-        // The count of the changed files on the icon of the Changes drawer.
-        #expect(shell.changesCount == 3 && find(shell, ShellID.changesBadge)?.isHidden == false)
+        // The header: the counts of the diff and the pull request, in the title bar.
+        #expect(text(reviewHeader(root), ChangesID.added) == "+32" && text(reviewHeader(root), ChangesID.removed) == "-4")
+        #expect(text(root, PullRequestBarID.chip) == "PR #412")
+        #expect(find(root, ReviewID.header)?.superview === root, "the parts are in the title bar")
+        // The count of the changed files on the tab of Changes.
+        #expect(window.dock.changesCount == 3 && window.view.panel("changes")?.aside == "3")
         #expect(strays(drawer).isEmpty, "\(strays(drawer))")
         #expect(inkShare(of: png, background: Theme.Color.bg) > 0.02)
     }
-    // The window with no drawer keeps its header parts and shows the count of the rail.
-    let window = try Fixture.chatWindow()
-    _ = host(window.shell, size: Theme.Metric.referenceSize)
-    try shoot(window.shell, size: Theme.Metric.referenceSize, as: "a35-chat.png")
-    #expect(window.shell.unreadCount == 4, "needs you 1, unread 2, error 1")
-    #expect(text(window.shell, UnreadID.badgeText) == "4")
+    // The window keeps its header parts and shows the count of the chats that wait.
+    let window = try FixtureDock.chat()
+    try shoot(window.root, size: Theme.Metric.referenceSize, as: "a35-chat.png")
+    #expect(window.dock.unreadCount == 4, "needs you 1, unread 2, error 1")
+    #expect(window.view.panel(DockWorkShell.panelID)?.aside == "4")
 }
 
 @MainActor @Test func a35_aDrawerKeepsItsBodyWhenTheModelOfTheShellChanges() throws {
-    let window = try Fixture.chatWindow(drawer: .files)
-    let shell = window.shell
-    let nsWindow = host(shell, size: Theme.Metric.referenceSize)
-    let panel = try #require(find(shell, ShellID.drawer))
-    let filter = try #require(find(shell, FilesID.filter))
+    let window = try FixtureDock.chat(drawer: .files)
+    let root = window.root
+    let nsWindow = try #require(window.dock.window)
+    let panel = try #require(window.dock.panelView("files"))
+    let filter = try #require(find(root, FilesID.filter))
     #expect(nsWindow.makeFirstResponder(filter))
-    // A dot of the rail changes: the shell builds its views again.
-    var model = shell.model
-    model.rail[0].items[1].pulses.toggle()
-    shell.model = model
-    shell.layoutSubtreeIfNeeded()
-    #expect(find(shell, ShellID.drawer) === panel && find(shell, FilesID.filter) === filter, "the same views")
+    // The model changes (card A921: its subtitle; design 15's rail went):
+    // the window shows the new model.
+    var model = window.shown
+    model.subtitle += " again"
+    window.dock.model = model
+    root.layoutSubtreeIfNeeded()
+    #expect(window.dock.panelView("files") === panel && find(root, FilesID.filter) === filter, "the same views")
     #expect(filter.window === nsWindow && (nsWindow.firstResponder as? NSView)?.isDescendant(of: filter) == true, "the filter keeps the keyboard")
-    // Another drawer is another panel, and the Terminal drawer has no body of the review.
-    #expect(press(shell, ShellID.tool(.terminal)))
-    shell.layoutSubtreeIfNeeded()
-    let terminal = try #require(find(shell, ShellID.drawer))
-    #expect(terminal !== panel && find(terminal, FilesID.filter) == nil && find(terminal, ShellID.tabBar) != nil)
+    // Another drawer is another tab, and the terminal's tab has no body of the review.
+    window.show(.terminal)
+    let terminal = try #require(window.dock.panelView("term:t-tests"))
+    #expect(window.view.model.group(holding: "term:t-tests")?.active == "term:t-tests")
+    #expect(terminal !== panel && find(terminal, FilesID.filter) == nil)
 }
 
 @MainActor @Test func a35_aDrawerWithNothingToShowSaysWhatToDo() throws {
     // No workspace: the drawer says so and opens the list.
-    let window = try Fixture.chatWindow(drawer: .files)
-    let shell = window.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
+    let window = try FixtureDock.chat(drawer: .files)
+    let root = window.root
     window.work.railClick(Fixture.chatWorkspaceID)
-    shell.layoutSubtreeIfNeeded()
-    #expect(text(shell, ReviewID.hintText) == "No workspace is open.")
-    #expect(find(shell, ShellID.headerRight) == nil)
-    #expect(press(shell, ReviewID.hintButton) && window.work.isListOpen)
-    try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-drawer-no-workspace.png")
+    window.show(.files)
+    #expect(text(root, ReviewID.hintText) == "No workspace is open.")
+    #expect(find(root, ReviewID.header) == nil)
+    #expect(press(root, ReviewID.hintButton) && window.work.isListOpen)
+    #expect(window.view.model.group(holding: DockWorkShell.panelID)?.active == DockWorkShell.panelID, "the list in front")
+    try shoot(root, size: Theme.Metric.referenceSize, as: "a35-drawer-no-workspace.png")
 
     // A plain folder has no git: Changes says so and offers the files.
-    let plain = try Fixture.window(drawer: .changes)
-    _ = host(plain.shell, size: Theme.Metric.referenceSize)
+    let plain = try FixtureDock.work(drawer: .changes)
     plain.work.railClick(Fixture.workspaceID)
     plain.work.railClick("w-notes")
-    plain.shell.layoutSubtreeIfNeeded()
-    #expect(text(plain.shell, ReviewID.hintText)?.contains("plain folder") == true)
-    #expect(press(plain.shell, ReviewID.hintButton))
-    #expect(plain.shell.model.drawer == .files)
+    plain.show(.changes)
+    #expect(text(plain.root, ReviewID.hintText)?.contains("plain folder") == true)
+    #expect(press(plain.root, ReviewID.hintButton))
+    plain.root.layoutSubtreeIfNeeded()
+    #expect(plain.view.model.group(holding: "files")?.active == "files", "Files in front")
 
     // A workspace that is being made.
     plain.work.railClick("w-lisbon")
-    plain.shell.layoutSubtreeIfNeeded()
-    #expect(text(plain.shell, ReviewID.hintText)?.contains("is being set up") == true)
-    #expect(find(plain.shell, ReviewID.hintButton)?.isHidden == true)
+    plain.show(.changes)
+    #expect(text(plain.root, ReviewID.hintText)?.contains("is being set up") == true)
+    #expect(find(plain.root, ReviewID.hintButton)?.isHidden == true)
 
     // One whose setup failed: "Try again", as its bar has it.
     plain.work.railClick("w-osaka")
-    plain.shell.layoutSubtreeIfNeeded()
-    #expect(text(plain.shell, ReviewID.hintText)?.contains("The setup of this workspace failed") == true)
-    #expect(text(plain.shell, ReviewID.hintButton) == "Try again" && isOn(plain.shell, ReviewID.hintButton))
+    plain.show(.changes)
+    #expect(text(plain.root, ReviewID.hintText)?.contains("The setup of this workspace failed") == true)
+    #expect(text(plain.root, ReviewID.hintButton) == "Try again" && isOn(plain.root, ReviewID.hintButton))
 }
 
-// MARK: - Files, the peek and the editor
+// MARK: - Files and the editor
 
 @MainActor @Test func a35_theFilesDrawerListsEveryPageAndAFileOpensInThePeek() async throws {
     let content = Shared("export const a = 1;\n")
@@ -159,51 +156,43 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         #expect(await bench.commands { if case .listFiles(let list) = $0 { list } else { nil } }.isEmpty, "no list before the drawer opens")
-        #expect(press(shell, ShellID.tool(.files)))
+        bench.window.show(.files)
         try await a35Until("the list of both pages") { bench.review.listing?.items.count == 3 }
         let lists = await bench.commands { if case .listFiles(let list) = $0 { list } else { nil } }
         #expect(lists.map(\.after) == ["", "web/a.ts"] && lists.allSatisfy { $0.workspaceID == a35Workspace })
         bench.layout()
-        #expect(find(shell, FilesID.row("AGENTS.md")) != nil && find(shell, FilesID.row("web")) != nil)
+        #expect(find(root, FilesID.row("AGENTS.md")) != nil && find(root, FilesID.row("web")) != nil)
 
-        // A click on the folder opens it; a click on a file opens the peek.
-        let view = try #require(find(shell, FilesID.table)?.enclosingScrollView?.superview as? FilesDrawerView)
+        // A click on the folder opens it; a click on a file opens it (card
+        // A920: in the editor, its tab with the chats; design 15's peek is gone).
+        let view = try #require(find(root, FilesID.table)?.enclosingScrollView?.superview as? FilesDrawerView)
         view.activate(row: try #require(view.model.rows.firstIndex { $0.id == "web" }))
         #expect(view.model.rows.map(\.id) == ["web", "web/a.ts", "web/b.ts", "AGENTS.md"])
         view.activate(row: try #require(view.model.rows.firstIndex { $0.id == "web/a.ts" }))
-        try await a35Until("the peek shows the file") { (find(shell, PeekID.code) as? CodeView)?.text == content.value }
+        try await a35Until("the editor shows the file") { (find(root, ReviewID.editor) as? EditorView)?.text == content.value }
         let reads = await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }
         #expect(reads.count == 1 && reads[0].path == "web/a.ts" && reads[0].workspaceID == a35Workspace && reads[0].offset == 0)
         #expect(reads[0].maxBytes == UInt32(Limits.fileReadMaxBytes))
-        #expect(text(shell, PeekID.path) == "web/a.ts" && text(shell, PeekID.host) == "Home Mac")
-        #expect(view.model.selectedPath == "web/a.ts", "the tree marks the open file")
-        // The peek is over the middle pane and the drawer.
-        let peek = try #require(find(shell, ShellID.peek))
-        let drawer = try #require(find(shell, ShellID.drawer))
-        #expect(shell.subviews.firstIndex(of: peek) ?? 0 > shell.subviews.firstIndex(of: drawer) ?? 0)
-        #expect(topFrame(peek, in: shell) == topFrame(try #require(find(shell, ShellID.middle)), in: shell))
         bench.layout()
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-peek.png")
+        #expect(text(root, EditorID.path)?.contains("a.ts") == true && text(root, EditorID.state)?.contains("Home Mac") == true)
+        #expect(view.model.selectedPath == "web/a.ts", "the tree marks the open file")
+        let file = DockReviewHost.filePanelID("web/a.ts")
+        #expect(bench.window.view.model.group(holding: file)?.active == file, "the file's tab is in front")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-file.png")
 
         // The file changed on disk: the poll of the revision reads it again.
         content.value = "export const a = 2;\n"
         revision.value = "r2"
         bench.review.pollOpenFile()
-        try await a35Until("the peek shows the new text") { (find(shell, PeekID.code) as? CodeView)?.text == content.value }
+        try await a35Until("the editor shows the new text") { (find(root, ReviewID.editor) as? EditorView)?.text == content.value }
         let polls = await bench.commands { if case .readFile(let read) = $0, read.maxBytes == 0 { read } else { nil } }
         #expect(polls.count == 1 && polls[0].path == "web/a.ts", "the poll asks for the revision only")
 
-        // A second file, the back button, and Escape.
+        // A second file takes the editor.
         bench.review.send(FilesDrawerAction.open("AGENTS.md"))
-        try await a35Until("the second file") { text(shell, PeekID.path) == "AGENTS.md" }
-        #expect(find(shell, PeekID.tab("web/a.ts")) != nil && find(shell, PeekID.tab("AGENTS.md")) != nil)
-        #expect(press(shell, PeekID.back))
-        #expect(text(shell, PeekID.path) == "web/a.ts")
-        #expect(bench.review.handleKey(try bench.key(escapeKey, "\u{1B}")))
-        #expect(find(shell, ShellID.peek) == nil && !bench.review.hasPeek)
-        #expect(!bench.review.handleKey(try bench.key(escapeKey, "\u{1B}")), "with no peek the key goes on")
+        try await a35Until("the second file") { text(root, EditorID.path)?.contains("AGENTS.md") == true }
     }
 }
 
@@ -224,24 +213,24 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
-        bench.review.openPeek("notes.txt", line: nil)
-        try await a35Until("the peek has the file") { (find(shell, PeekID.code) as? CodeView)?.text == "one\ntwo\n" }
-        // "Open full": the editor is in the place of the chat, and the peek is gone.
-        #expect(press(shell, PeekID.openFull))
+        let root = bench.root
+        // Card A920: the file opens in the editor, its tab in front with the chats (design 15's peek and its "Open full" are gone).
+        bench.review.openFile("notes.txt", line: nil)
+        try await a35Until("the editor has the file") { (find(root, ReviewID.editor) as? EditorView)?.text == "one\ntwo\n" }
         bench.layout()
-        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
-        #expect(find(shell, ShellID.peek) == nil)
-        #expect(topFrame(editor, in: shell) == topFrame(try #require(find(shell, ChatShellID.pane)), in: shell))
-        #expect(editor.text == "one\ntwo\n" && text(shell, EditorID.path)?.contains("notes.txt") == true)
+        let editor = try #require(find(root, ReviewID.editor) as? EditorView)
+        let tab = DockReviewHost.filePanelID("notes.txt")
+        #expect(bench.window.view.model.group(holding: tab)?.active == tab)
+        #expect(bench.window.view.model.group(holding: tab)?.id == bench.window.view.model.group(holding: "chat:\(Fixture.chatIDs[0])")?.id, "with the chats")
+        #expect(editor.text == "one\ntwo\n" && text(root, EditorID.path)?.contains("notes.txt") == true)
         let reads = await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }
-        #expect(reads.count == 1, "the editor takes what the peek read")
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-editor.png")
+        #expect(reads.count == 1, "the file is read once")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-editor.png")
 
         // A save writes the bytes with the line ends of the file and the revision that was read.
         try a35Type(editor, "one\ntwo\nthree\n")
         #expect(bench.review.editorIsDirty)
-        #expect(press(shell, EditorID.save))
+        #expect(press(root, EditorID.save))
         try await a35Until("the save is written") { editor.model.document?.revision == disk.value.revision && disk.value.revision != "r1" }
         var writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
         #expect(writes.count == 1 && writes[0].path == "notes.txt" && writes[0].workspaceID == a35Workspace)
@@ -258,16 +247,16 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         #expect(editor.model.document?.revision == saved && editor.text == "mine\n", "the text of the owner is not replaced")
 
         // His save answers `written` false: both texts show.
-        #expect(press(shell, EditorID.save))
+        #expect(press(root, EditorID.save))
         try await a35Until("the conflict shows") { editor.model.conflict != nil }
         #expect(editor.model.conflict == EditorModel.Conflict(theirs: "theirs\n", revision: "r-agent"))
         writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
         #expect(writes.count == 2 && writes[1].baseRevision == saved && disk.value.text == "theirs\r\n", "nothing was written")
         bench.layout()
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-editor-conflict.png")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-editor-conflict.png")
 
         // "Keep mine" writes again with the revision of theirs.
-        #expect(press(shell, EditorID.keepMine))
+        #expect(press(root, EditorID.keepMine))
         try await a35Until("mine is written") { disk.value.text == "mine\r\n" }
         try await a35Until("the conflict is gone") { editor.model.conflict == nil && !editor.model.isSaving }
         writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
@@ -277,9 +266,9 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         disk.value = ("again\r\n", "r-again")
         refuse.value = true
         try a35Type(editor, "x\n")
-        #expect(press(shell, EditorID.save))
+        #expect(press(root, EditorID.save))
         try await a35Until("a second conflict") { editor.model.conflict != nil }
-        #expect(press(shell, EditorID.takeTheirs))
+        #expect(press(root, EditorID.takeTheirs))
         try await a35Until("theirs is the document") { editor.model.document?.text == "again\n" && editor.model.conflict == nil }
         #expect(editor.text == "again\n")
 
@@ -289,7 +278,7 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
             return nil
         })
         try a35Type(editor, "kept\n")
-        #expect(press(shell, EditorID.save))
+        #expect(press(root, EditorID.save))
         try await a35Until("the error shows") { editor.model.error == "Not saved: the workspace is not ready" }
         #expect(editor.text == "kept\n" && bench.review.editorIsDirty)
 
@@ -299,10 +288,10 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
             asked.append(path)
             return asked.count > 1
         }
-        #expect(press(shell, EditorID.close))
-        #expect(find(shell, ShellID.cover) != nil, "\"Keep editing\": the editor stays")
-        #expect(press(shell, EditorID.close))
-        #expect(find(shell, ShellID.cover) == nil && asked == ["notes.txt", "notes.txt"])
+        #expect(press(root, EditorID.close))
+        #expect(find(root, ReviewID.editor) != nil, "\"Keep editing\": the editor stays")
+        #expect(press(root, EditorID.close))
+        #expect(find(root, ReviewID.editor) == nil && asked == ["notes.txt", "notes.txt"])
     }
 }
 
@@ -325,35 +314,41 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
+        // Card A961: while the Changes drawer shows, the review reads the diff again every `listPollInterval`
+        // (CONTRACTS-6.md 4.3, proved by the tests of A917 and A918). Under the whole suite the steps below
+        // took longer than that, and the poll's diff counted as the turn's: here it never comes, so each diff
+        // counted is one that this test asks for.
+        bench.review.listPollInterval = .infinity
         // The counts are read when the workspace shows, with no drawer open.
-        try await a35Until("the counts of the header") { text(shell, ChangesID.added) == "+1.2k" }
-        #expect(text(shell, ChangesID.removed) == "-2" && shell.changesCount == 2)
+        try await a35Until("the counts of the header") { text(reviewHeader(root), ChangesID.added) == "+1.2k" }
+        #expect(text(reviewHeader(root), ChangesID.removed) == "-2" && bench.window.dock.changesCount == 2)
         let asked = await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }
         #expect(asked.count == 1 && asked[0].workspaceID == a35Workspace)
         #expect(await bench.commands { if case .diffFile(let file) = $0 { file } else { nil } }.isEmpty, "no diff of a file before the drawer opens")
 
         // The drawer: the list, and the diff of the first file with its old path.
-        #expect(press(shell, ShellID.tool(.changes)))
-        try await a35Until("the diff of the first file") { shownText(find(shell, ShellID.drawer)).contains("added web/new.ts") }
+        bench.window.show(.changes)
+        try await a35Until("the diff of the first file") { shownText(bench.window.dock.panelView("changes")).contains("added web/new.ts") }
         var fileDiffs = await bench.commands { if case .diffFile(let file) = $0 { file } else { nil } }
         #expect(fileDiffs.last?.path == "web/new.ts" && fileDiffs.last?.oldPath == "web/old.ts" && fileDiffs.last?.workspaceID == a35Workspace)
-        #expect(text(shell, ShellID.drawerMeta) == "2 files")
+        #expect(bench.window.view.panel("changes")?.aside == "2", "2 files")
 
         // A click on the other file asks for its diff.
-        #expect(press(shell, ChangesID.file("web/z.ts")))
-        try await a35Until("the diff of the second file") { shownText(find(shell, ShellID.drawer)).contains("added web/z.ts") }
+        #expect(press(root, ChangesID.file("web/z.ts")))
+        try await a35Until("the diff of the second file") { shownText(bench.window.dock.panelView("changes")).contains("added web/z.ts") }
         fileDiffs = await bench.commands { if case .diffFile(let file) = $0 { file } else { nil } }
         #expect(fileDiffs.last?.path == "web/z.ts" && fileDiffs.last?.oldPath == "")
 
-        // A click on a line of the diff opens the file in the peek at that line.
-        let view = try #require(find(shell, ChangesID.diff)?.enclosingScrollView?.superview as? ChangesDrawerView)
+        // A click on a line of the diff opens the file at that line (card
+        // A920: in the editor, design 15's peek is gone).
+        let view = try #require(find(root, ChangesID.diff)?.enclosingScrollView?.superview as? ChangesDrawerView)
         view.activateDiffRow(2)
-        try await a35Until("the peek at line 4") { (find(shell, PeekID.code) as? CodeView)?.cursorLine == 4 }
-        #expect(text(shell, PeekID.path) == "web/z.ts")
+        try await a35Until("the editor at line 4") { (find(root, EditorID.code) as? CodeView)?.cursorLine == 4 }
+        #expect(text(root, EditorID.path)?.contains("z.ts") == true)
         let reads = await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }
         #expect(reads.last?.path == "web/z.ts")
-        bench.review.send(PeekAction.close)
+        (find(root, ReviewID.editor) as? EditorView)?.onAction?(.close)
 
         // The end of a turn that edited files reads the diff again; one that did not edit does not.
         let before = await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }.count
@@ -384,8 +379,9 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         try await a35Until("the events came") { bench.chat.model?.state.lastSeq == 3 }
         #expect(await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }.count == before, "not at each call, and not for a turn that only read")
         await bench.host.sendSession(event(4, turn: "t2", .turnCompleted(PWTurnCompleted())), of: chat.chatID)
-        try await a35Until("the diff is read again") { text(shell, ChangesID.added) == "+7" }
-        #expect(shell.changesCount == 1 && text(shell, ShellID.drawerMeta) == "1 file")
+        try await a35Until("the diff is read again") { text(reviewHeader(root), ChangesID.added) == "+7" }
+        #expect(await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }.count == before + 1, "once, for the turn that edited")
+        #expect(bench.window.dock.changesCount == 1 && bench.window.view.panel("changes")?.aside == "1", "1 file")
     }
 }
 
@@ -429,61 +425,61 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         // The workspace on the screen is watched on its `git:` stream.
         try await a35Until("the stream is subscribed") { await bench.host.subscribed.contains("git:\(a35Workspace)") }
-        try await a35Until("Push shows") { isShown(shell, PullRequestBarID.push) }
-        #expect(isShown(shell, PullRequestBarID.create), "a GitHub origin and a login: Open PR")
-        #expect(find(shell, PullRequestBarID.chip)?.isHidden != false)
+        try await a35Until("Push shows") { isShown(root, PullRequestBarID.push) }
+        #expect(isShown(root, PullRequestBarID.create), "a GitHub origin and a login: Open PR")
+        #expect(find(root, PullRequestBarID.chip)?.isHidden != false)
 
         // "Push": no force. Origin moved: the confirmation of a push with force.
-        #expect(press(shell, PullRequestBarID.push))
-        try await a35Until("the confirmation shows") { find(shell, ForcePushID.push) != nil }
+        #expect(press(root, PullRequestBarID.push))
+        try await a35Until("the confirmation shows") { find(root, ForcePushID.push) != nil }
         var pushes = await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }
         #expect(pushes.count == 1 && !pushes[0].force && pushes[0].workspaceID == a35Workspace)
-        #expect(text(shell, ForcePushID.branch)?.contains("bern/standings-tie-break") == true && bench.review.hasSheet)
+        #expect(text(root, ForcePushID.branch)?.contains("bern/standings-tie-break") == true && bench.review.hasSheet)
         bench.layout()
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-force-push.png")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-force-push.png")
 
         // "Push with force": `force` true. It works: the sheet closes and the button goes.
         pushAnswer.value = .pullRequest(pullRequest(7))
-        #expect(press(shell, ForcePushID.push))
+        #expect(press(root, ForcePushID.push))
         try await a35Until("the push with force is done") { !bench.review.hasSheet }
         pushes = await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }
         #expect(pushes.count == 2 && pushes[1].force)
-        #expect(find(shell, WorkShellID.sheet) == nil)
-        #expect(text(shell, PullRequestBarID.chip) == "#7" && !isShown(shell, PullRequestBarID.push), "the answer of the push shows at once")
+        #expect(find(root, WorkShellID.sheet) == nil)
+        #expect(text(root, PullRequestBarID.chip) == "PR #7" && !isShown(root, PullRequestBarID.push), "the answer of the push shows at once")
 
         // Any other refusal is no offer of force: it is said, with its text.
         await bench.host.sendGit(gitState(unpushed: 1), of: a35Workspace)
-        try await a35Until("Push shows again") { isShown(shell, PullRequestBarID.push) }
+        try await a35Until("Push shows again") { isShown(root, PullRequestBarID.push) }
         pushAnswer.value = a35Error(.failedPrecondition, "this project has no GitHub origin")
-        #expect(press(shell, PullRequestBarID.push))
+        #expect(press(root, PullRequestBarID.push))
         try await a35Until("the refusal shows") { bench.chat.lastError == "The push failed: this project has no GitHub origin" }
-        #expect(!bench.review.hasSheet && find(shell, ForcePushID.push) == nil)
-        #expect(isShown(shell, PullRequestBarID.error))
+        #expect(!bench.review.hasSheet && find(root, ForcePushID.push) == nil)
+        #expect(isShown(root, PullRequestBarID.error))
 
         // The stream: a pull request, behind, and an error of the ask.
         await bench.host.sendGit(
             gitState(behind: 3, pullRequest: pullRequest(412, .draft, checks: [("ci / test", .failed, "https://ci.example/1"), ("lint", .passed, "http://plain.example/2")])),
             of: a35Workspace)
-        try await a35Until("the chip of the pull request") { text(shell, PullRequestBarID.chip) == "#412" }
-        #expect(close((find(shell, PullRequestBarID.chip) as? NSButton)?.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.soft), "a draft is soft")
-        #expect(text(shell, BehindID.text) == "Behind origin/main by 3" && isShown(shell, BehindID.rebase))
-        #expect(!isShown(shell, PullRequestBarID.push) && !isShown(shell, PullRequestBarID.create))
+        try await a35Until("the chip of the pull request") { text(root, PullRequestBarID.chip) == "PR #412" }
+        #expect(close((find(root, PullRequestBarID.chip) as? NSButton)?.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.soft), "a draft is soft")
+        #expect(text(root, BehindID.text) == "Behind origin/main by 3" && isShown(root, BehindID.rebase))
+        #expect(!isShown(root, PullRequestBarID.push) && !isShown(root, PullRequestBarID.create))
         bench.layout()
-        #expect(cutLabels(try #require(find(shell, ShellID.header))).isEmpty)
+        #expect(cutLabels(try #require(find(root, ReviewID.header))).isEmpty)
 
         // A click on the chip opens its address.
-        #expect(press(shell, PullRequestBarID.chip))
+        #expect(press(root, PullRequestBarID.chip))
         #expect(bench.opened == [URL(string: "https://github.com/fitfight/fitfight/pull/412")])
 
         // The Checks drawer: the checks of the stream; only an https address opens.
-        #expect(press(shell, ShellID.tool(.checks)))
+        bench.window.show(.checks)
         bench.layout()
-        #expect(text(shell, ShellID.drawerMeta) == "1 of 2 passed")
-        #expect(text(shell, ChecksID.word("ci / test")) == "failed" && text(shell, ChecksID.word("lint")) == "passed")
-        #expect(press(shell, ChecksID.row("ci / test")))
+        #expect(bench.window.view.panel("checks")?.aside == "1/2", "1 of 2 passed")
+        #expect(text(root, ChecksID.word("ci / test")) == "failed" && text(root, ChecksID.word("lint")) == "passed")
+        #expect(press(root, ChecksID.row("ci / test")))
         #expect(bench.opened.last == URL(string: "https://ci.example/1"))
         let count = bench.opened.count
         bench.review.send(ChecksDrawerAction.openURL("http://plain.example/2"))
@@ -494,7 +490,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         bench.window.work.railClick("ws-strava")
         try await a35Until("the old stream is let go") { await bench.host.unsubscribed.contains("git:\(a35Workspace)") }
         try await a35Until("the new stream is watched") { await bench.host.subscribed.contains("git:ws-strava") }
-        #expect(find(shell, PullRequestBarID.chip)?.isHidden != false, "the state of the workspace before does not show")
+        #expect(find(root, PullRequestBarID.chip)?.isHidden != false, "the state of the workspace before does not show")
     }
 }
 
@@ -508,40 +504,40 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         // The Checks drawer of a branch with no pull request offers to make one.
-        try await a35Until("the drawer offers a pull request") { text(shell, ReviewID.hintText) == "This branch has no pull request." }
-        #expect(press(shell, ReviewID.hintButton))
+        try await a35Until("the drawer offers a pull request") { text(root, ReviewID.hintText) == "This branch has no pull request." }
+        #expect(press(root, ReviewID.hintButton))
         try await a35Until("the sheet counts the files that are not committed") { bench.review.pullRequestSheet?.uncommitted == 2 }
         bench.layout()
         // The title of the newest chat, and the titles of the chats in the body.
-        #expect((find(shell, PullRequestSheetID.title) as? NSTextField)?.stringValue == "Tie badge copy")
-        let body = try #require(find(shell, PullRequestSheetID.body) as? NSTextView)
-        #expect(body.string == "Made with Bastion.\n\n- `Tie badge copy`\n- `Review before merge`\n- `Tie-break rule`")
-        #expect(text(shell, PullRequestSheetID.branches) == "bern/standings-tie-break into main")
-        #expect(text(shell, PullRequestSheetID.uncommitted) == PullRequestDraft.uncommittedText(2))
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-pr-sheet.png")
+        #expect((find(root, PullRequestSheetID.title) as? NSTextField)?.stringValue == "Tie badge copy")
+        let body = try #require(find(root, PullRequestSheetID.body) as? NSTextView)
+        #expect(body.string == "Made with Pitwall.\n\n- `Tie badge copy`\n- `Review before merge`\n- `Tie-break rule`")
+        #expect(text(root, PullRequestSheetID.branches) == "bern/standings-tie-break into main")
+        #expect(text(root, PullRequestSheetID.uncommitted) == PullRequestDraft.uncommittedText(2))
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-pr-sheet.png")
 
         // The owner edits, and "Create" sends his text.
-        let title = try #require(find(shell, PullRequestSheetID.title) as? NSTextField)
+        let title = try #require(find(root, PullRequestSheetID.title) as? NSTextField)
         title.stringValue = "  Ties share a rank "
         NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: title)
-        #expect(press(shell, PullRequestSheetID.draft))
-        #expect(press(shell, PullRequestSheetID.create))
-        try await a35Until("the refusal shows in the sheet") { text(shell, PullRequestSheetID.problem) == "the branch has no commit to propose" }
+        #expect(press(root, PullRequestSheetID.draft))
+        #expect(press(root, PullRequestSheetID.create))
+        try await a35Until("the refusal shows in the sheet") { text(root, PullRequestSheetID.problem) == "the branch has no commit to propose" }
         var creates = await bench.commands { if case .createPullRequest(let create) = $0 { create } else { nil } }
         #expect(creates.count == 1 && creates[0].title == "Ties share a rank" && creates[0].draft && creates[0].workspaceID == a35Workspace)
         #expect(creates[0].body == body.string)
-        #expect((find(shell, PullRequestSheetID.title) as? NSTextField)?.stringValue == "  Ties share a rank ", "what the owner wrote stays")
+        #expect((find(root, PullRequestSheetID.title) as? NSTextField)?.stringValue == "  Ties share a rank ", "what the owner wrote stays")
 
         // It works: the sheet closes and the chip shows before the stream says so.
         answer.value = .pullRequest(pullRequest(9, .draft))
-        #expect(press(shell, PullRequestSheetID.create))
+        #expect(press(root, PullRequestSheetID.create))
         try await a35Until("the sheet closes") { !bench.review.hasSheet }
         creates = await bench.commands { if case .createPullRequest(let create) = $0 { create } else { nil } }
-        #expect(creates.count == 2 && find(shell, WorkShellID.sheet) == nil)
-        #expect(text(shell, PullRequestBarID.chip) == "#9")
-        #expect(text(shell, ChecksID.empty) == "This pull request has no check.")
+        #expect(creates.count == 2 && find(root, WorkShellID.sheet) == nil)
+        #expect(text(root, PullRequestBarID.chip) == "PR #9")
+        #expect(text(root, ChecksID.empty) == "This pull request has no check.")
     }
 }
 
@@ -564,9 +560,9 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
-        try await a35Until("Behind shows") { text(shell, BehindID.text) == "Behind origin/main by 2" }
-        #expect(press(shell, BehindID.rebase))
+        let root = bench.root
+        try await a35Until("Behind shows") { text(root, BehindID.text) == "Behind origin/main by 2" }
+        #expect(press(root, BehindID.rebase))
         try await a35Until("the prompt was sent") { await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count == 1 }
         let sent = await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }
         #expect(sent[0].chatID == Fixture.chatIDs[0] && sent[0].blocks.map(\.text) == [Rebase.prompt(base: "origin/main")])
@@ -591,7 +587,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         var record = PWChat()
         record.chatID = Fixture.chatIDs[0]
         record.workspaceID = a35Workspace
@@ -610,32 +606,32 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         bench.chat.render()
         bench.layout()
         // The accounts of the organization "Fitfight" for `claude`.
-        let composer = try #require(find(shell, ChatShellID.pane)).subviews.compactMap { $0 as? ComposerView }.first
+        let composer = try #require(find(root, ChatShellID.pane)).subviews.compactMap { $0 as? ComposerView }.first
         // The list of the fixture has the chat on the default account "a".
         #expect(composer?.model.accounts == ["a", "Claude Max 1", "Claude Max 2"] && composer?.model.account == "a")
-        #expect(isShown(shell, ComposerID.account))
+        #expect(isShown(root, ComposerID.account))
 
         // A choice of the picker: the confirmation, with the costs. Nothing is sent yet.
         bench.chat.send(ComposerAction.pickAccount("Claude Max 2"))
         bench.layout()
-        #expect(bench.chat.hasSheet && text(shell, AccountChangeID.text)?.contains("Claude Max 2") == true)
-        #expect(text(shell, AccountChangeID.cost(0))?.hasSuffix(ChatAccounts.costs[0]) == true)
+        #expect(bench.chat.hasSheet && text(root, AccountChangeID.text)?.contains("Claude Max 2") == true)
+        #expect(text(root, AccountChangeID.cost(0))?.hasSuffix(ChatAccounts.costs[0]) == true)
         #expect(await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }.isEmpty)
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-account-change.png")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-account-change.png")
 
         // "Continue": `update_chat` with the account. The host refuses: the sheet says why.
-        #expect(press(shell, AccountChangeID.confirm))
-        try await a35Until("the refusal shows") { text(shell, AccountChangeID.problem)?.contains("is not logged in on this host") == true }
+        #expect(press(root, AccountChangeID.confirm))
+        try await a35Until("the refusal shows") { text(root, AccountChangeID.problem)?.contains("is not logged in on this host") == true }
         var updates = await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }
         #expect(updates.count == 1 && updates[0].chatID == record.chatID && updates[0].account == "Claude Max 2" && updates[0].hasAccount)
         #expect(!updates[0].hasTitle && !updates[0].hasModel && !updates[0].hasEffort)
         refuse.value = false
-        #expect(press(shell, AccountChangeID.confirm))
+        #expect(press(root, AccountChangeID.confirm))
         try await a35Until("the sheet closes") { !bench.chat.hasSheet }
-        #expect(find(shell, WorkShellID.sheet) == nil)
+        #expect(find(root, WorkShellID.sheet) == nil)
         // Cancel sends nothing.
         bench.chat.send(ComposerAction.pickAccount("Claude Max 2"))
-        #expect(press(shell, AccountChangeID.cancel) && !bench.chat.hasSheet)
+        #expect(press(root, AccountChangeID.cancel) && !bench.chat.hasSheet)
         updates = await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }
         #expect(updates.count == 2)
 
@@ -647,18 +643,18 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         event.turnID = "t1"
         event.body = .sessionState(changed)
         await bench.host.sendSession(event, of: record.chatID)
-        try await a35Until("the limit line shows") { find(shell, LimitWaitID.text) != nil }
+        try await a35Until("the limit line shows") { find(root, LimitWaitID.text) != nil }
         bench.layout()
-        #expect(text(shell, LimitWaitID.text) == "Account a is at its limit. The time of its reset is not known.")
-        #expect(isOn(shell, LimitWaitID.continueOn("Claude Max 1")))
-        #expect(isOn(shell, LimitWaitID.continueOn("Claude Max 2")) && isOn(shell, LimitWaitID.wait))
-        let line = topFrame(try #require(find(shell, LimitWaitID.text)?.superview), in: shell)
-        let box = topFrame(try #require(find(shell, ComposerID.box)), in: shell)
+        #expect(text(root, LimitWaitID.text) == "Account a is at its limit. The time of its reset is not known.")
+        #expect(isOn(root, LimitWaitID.continueOn("Claude Max 1")))
+        #expect(isOn(root, LimitWaitID.continueOn("Claude Max 2")) && isOn(root, LimitWaitID.wait))
+        let line = topFrame(try #require(find(root, LimitWaitID.text)?.superview), in: root)
+        let box = topFrame(try #require(find(root, ComposerID.box)), in: root)
         #expect(line.maxY <= box.minY && line.width == box.width, "above the composer, as wide as its box")
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-limit-wait.png")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-limit-wait.png")
 
         // "Continue on account": the change, then the turn again, in this order.
-        #expect(press(shell, LimitWaitID.continueOn("Claude Max 2")))
+        #expect(press(root, LimitWaitID.continueOn("Claude Max 2")))
         try await a35Until("the turn starts again") { await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count == 1 }
         let order = await bench.host.commands.compactMap { command -> String? in
             switch command.body {
@@ -670,34 +666,26 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(order.suffix(2) == ["update Claude Max 2", "retry \(record.chatID)"])
 
         // "Wait" hides the line, and nothing starts.
-        try await a35Until("the buttons are on again") { isOn(shell, LimitWaitID.wait) }
-        #expect(press(shell, LimitWaitID.wait))
+        try await a35Until("the buttons are on again") { isOn(root, LimitWaitID.wait) }
+        #expect(press(root, LimitWaitID.wait))
         bench.layout()
-        #expect(find(shell, LimitWaitID.text) == nil)
+        #expect(find(root, LimitWaitID.text) == nil)
         #expect(await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count == 1)
     }
 }
 
+/// Card A949: "Change account at a limit" is a row of the Account page, which sends the organization at once.
 @MainActor @Test func a35_theOrganizationSettingSendsAccountChange() async throws {
     try await withA35 { bench in
-        let shell = bench.shell
         bench.window.work.connection = { _ in bench.connection }
         bench.window.open(.organization)
-        bench.layout()
-        // "Change account at a limit" is in the sheet, on "Automatic".
-        let menu = try #require(find(shell, AccountChangeSettingID.menu) as? NSPopUpButton)
-        #expect(menu.titleOfSelectedItem == "Automatic" && isShown(shell, AccountChangeSettingID.label))
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-organization.png")
-        #expect(strays(try #require(find(shell, WorkShellID.sheet))).isEmpty)
-        #expect(pickItem(menu.menu, "manual"))
-        bench.layout()
-        guard case .organizationSettings(let form, _) = bench.window.work.sheet else {
-            Issue.record("the sheet is gone")
-            return
-        }
-        #expect(form.organization.accountChange == "manual")
-        #expect((find(shell, AccountChangeSettingID.menu) as? NSPopUpButton)?.titleOfSelectedItem == "Manual")
-        #expect(press(shell, OrganizationSettingsID.save))
+        let page = try A949Window(source: AccountSource(work: bench.window.work, isConnected: { _ in true }))
+        defer { page.finish() }
+        let root = try page.root
+        // "Change account at a limit" is on the page, on "Automatic".
+        #expect(try a949Ticked(root, OrganizationSettingsID.accountChange)?.hasPrefix("Automatic") == true)
+        try page.shot("a35-organization-graphite.png", at: OrganizationSettingsID.accountChange)
+        #expect(try a949Choose(root, OrganizationSettingsID.accountChange, "Manual"))
         try await a35Until("the organization was sent") { await bench.commands { if case .updateOrganization(let update) = $0 { update } else { nil } }.count == 1 }
         let sent = await bench.commands { if case .updateOrganization(let update) = $0 { update } else { nil } }
         #expect(sent[0].organization.accountChange == "manual" && sent[0].organization.organizationID == "o2")
@@ -708,7 +696,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
 
 @MainActor @Test func a35_thePortsOfTheHostStreamAreLinksAndAClickForwardsThenOpensTheBrowser() async throws {
     try await withA35 { bench in
-        let shell = bench.shell
+        let root = bench.root
         // The window gets the ports as `AppModel` does, from the `host` stream.
         var ports = PortsState()
         bench.review.ports = { _ in ports }
@@ -725,10 +713,10 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(PortsStore.reduce(&ports, message))
         bench.review.render()
         bench.layout()
-        #expect(shownText(find(shell, PortLinksID.link(3000))) == "localhost:3000" && shownText(find(shell, PortLinksID.link(5173))) == "localhost:5173")
+        #expect(shownText(find(root, PortLinksID.link(3000))) == "localhost:3000" && shownText(find(root, PortLinksID.link(5173))) == "localhost:5173")
 
         // A port of this Mac needs no forward: the browser opens at once.
-        #expect(press(shell, PortLinksID.link(3000)))
+        #expect(press(root, PortLinksID.link(3000)))
         try await a35Until("the browser opens") { bench.opened == [URL(string: "http://localhost:3000")] }
         #expect(await bench.review.forwarder.forwards.isEmpty)
 
@@ -745,8 +733,8 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         let local = try #require(forwards.first?.localPort)
         #expect(bench.opened.last == URL(string: "http://localhost:\(local)"))
         bench.layout()
-        #expect(shownText(find(shell, PortLinksID.link(5173))) == "localhost:\(local)", "the link shows the port of the forward")
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-ports.png")
+        #expect(shownText(find(root, PortLinksID.link(5173))) == "localhost:\(local)", "the link shows the port of the forward")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-ports.png")
 
         // A second click opens the browser again, with no second forward.
         await bench.review.openPort(5173)
@@ -756,7 +744,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         bench.review.send(PortLinksAction.close(port: 5173))
         try await a35Until("the forward is closed") { await bench.review.forwarder.forwards.isEmpty }
         bench.layout()
-        #expect(shownText(find(shell, PortLinksID.link(5173))) == "localhost:5173")
+        #expect(shownText(find(root, PortLinksID.link(5173))) == "localhost:5173")
 
         // The port stops listening: its link goes.
         listening.ports.removeLast()
@@ -764,7 +752,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         PortsStore.reduce(&ports, message)
         bench.review.render()
         bench.layout()
-        #expect(find(shell, PortLinksID.link(5173)) == nil && find(shell, PortLinksID.link(3000)) != nil)
+        #expect(find(root, PortLinksID.link(5173)) == nil && find(root, PortLinksID.link(3000)) != nil)
     }
 }
 
@@ -838,7 +826,8 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         let failed = await load { _ in }
         #expect(failed.error == "the span is too long" && failed.rows.isEmpty && !failed.isLoading)
 
-        // The menu item "Usage": the sheet of card A32b opens and fills from the host.
+        // The menu item "Usage" (card A928): the Settings window opens at its Usage page, which asks the host
+        // when it shows and fills from it. Nothing goes over the window.
         #expect(AppModel.usageIsBuilt)
         await bench.host.set(answer: { command in
             switch command.body {
@@ -860,25 +849,35 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
             default: return nil
             }
         })
-        let usage = UsageController(shell: bench.shell)
+        let usage = UsageController(shell: bench.window.dock)
+        var opened: [SettingsPageID] = []
+        usage.openPage = { opened.append($0) }
         usage.now = { now }
         usage.timeZone = zone
         usage.host = { ("home", bench.connection) }
-        usage.changed = { usage.render() }
+        // "Usage" asks at once (card A928b): the ledger's tokens, and the summary's week by workspace.
+        let start = await queries().count
         usage.open()
-        #expect(usage.hasSheet && usage.model?.isLoading == true)
-        try await a35Until("the sheet has the rows of the host") { usage.model?.rows.count == 3 && usage.model?.isLoading == false }
-        bench.layout()
-        #expect(find(bench.shell, UsageSheetID.heading) != nil && find(bench.shell, UsageSheetID.chart) != nil)
-        try shoot(bench.shell, size: Theme.Metric.referenceSize, as: "a35-usage.png")
+        #expect(opened == [.usage] && !usage.hasSheet && usage.model?.isLoading == true && find(bench.root, WorkShellID.sheet) == nil)
+        try await a35Until("the usage has the rows of the host") {
+            let count = await queries().count
+            return usage.model?.rows.count == 3 && usage.model?.isLoading == false && count == start + 2
+        }
+        // The page shows and asks again, and draws the host's rows.
+        let page = try a928UsagePage(usage)
+        try await a35Until("the page has the rows of the host") {
+            let count = await queries().count
+            return usage.model?.rows.count == 3 && usage.model?.isLoading == false && count == start + 4
+        }
+        page.layoutSubtreeIfNeeded()
+        #expect(find(page, UsageSheetID.chart) != nil)
+        try shoot(page, size: page.bounds.size, as: "a35-usage.png")
         // A tab asks again, for the keys of that view.
         let before = await queries().count
-        #expect(press(bench.shell, UsageSheetID.tab(.tools)))
+        #expect(press(page, UsageSheetID.tab(.tools)))
         try await a35Until("the tools are asked") { await queries().count == before + 1 }
         #expect(await queries().last?.groupBy == [.tool, .source] && usage.model?.view == .tools)
-        // The close button takes the sheet away.
-        #expect(press(bench.shell, UsageSheetID.close))
-        #expect(!usage.hasSheet && find(bench.shell, WorkShellID.sheet) == nil)
+        #expect(!usage.hasSheet && find(bench.root, WorkShellID.sheet) == nil)
     }
 }
 
@@ -913,28 +912,17 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
-        // A read that fails: the peek says so, with "Try again".
-        fails.value = true
-        bench.review.openPeek("notes.txt", line: nil)
-        try await a35Until("the peek says that the read failed") { text(shell, PeekID.status) == "Not read: the disk did not answer" }
-        bench.layout()
-        #expect(isOn(shell, PeekID.retry))
-        fails.value = false
-        #expect(press(shell, PeekID.retry))
-        try await a35Until("the peek shows the file") { (find(shell, PeekID.code) as? CodeView)?.text == "one\n" }
-        #expect(find(shell, PeekID.retry)?.isHidden == true)
-        bench.review.send(PeekAction.close)
-
-        // The same in the editor, which has no document yet.
+        let root = bench.root
+        // A read that fails: the editor, which has no document yet, says so
+        // with "Try again" (card A920: design 15's peek, which said it too, is gone).
         fails.value = true
         bench.review.openEditor("notes.txt")
-        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
+        let editor = try #require(find(root, ReviewID.editor) as? EditorView)
         try await a35Until("the editor says that the read failed") { editor.model.error == "The file was not read: the disk did not answer" }
         bench.layout()
-        #expect(isOn(shell, EditorID.reload) && text(shell, EditorID.reload) == "Try again")
+        #expect(isOn(root, EditorID.reload) && text(root, EditorID.reload) == "Try again")
         fails.value = false
-        #expect(press(shell, EditorID.reload))
+        #expect(press(root, EditorID.reload))
         try await a35Until("the editor has the file") { editor.text == "one\n" && editor.model.error.isEmpty }
 
         // An agent deletes the file while the owner edits it: a notice with two ways on.
@@ -943,9 +931,9 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         bench.review.pollOpenFile()
         try await a35Until("the editor says that the file is gone") { editor.model.deleted }
         bench.layout()
-        #expect(text(shell, EditorID.notice) == "This file was deleted on disk." && editor.text == "one\nmine\n")
-        #expect(isOn(shell, EditorID.saveAsNew) && isOn(shell, EditorID.noticeClose))
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-editor-deleted.png")
+        #expect(text(root, EditorID.notice) == "This file was deleted on disk." && editor.text == "one\nmine\n")
+        #expect(isOn(root, EditorID.saveAsNew) && isOn(root, EditorID.noticeClose))
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-editor-deleted.png")
         // No poll asks again while it is gone.
         let reads = await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }.count
         bench.review.pollOpenFile()
@@ -953,17 +941,17 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }.count == reads)
 
         // "Save as new file" sends `create` with no revision.
-        #expect(press(shell, EditorID.saveAsNew))
+        #expect(press(root, EditorID.saveAsNew))
         try await a35Until("the new file is written") { editor.model.document?.revision == "r-new" && !editor.model.deleted }
         let writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
         #expect(writes.count == 1 && writes[0].create && writes[0].baseRevision.isEmpty && String(decoding: writes[0].data, as: UTF8.self) == "one\nmine\n")
-        #expect(!bench.review.editorIsDirty && find(shell, EditorID.saveAsNew)?.isHiddenOrHasHiddenAncestor == true)
+        #expect(!bench.review.editorIsDirty && find(root, EditorID.saveAsNew)?.isHiddenOrHasHiddenAncestor == true)
     }
 }
 
 @MainActor @Test func a35_noForwardForAHostWithNoTokenOrForAPortThatIsNotListed() async throws {
     try await withA35 { bench in
-        let shell = bench.shell
+        let root = bench.root
         var ports = PortsState()
         bench.review.ports = { _ in ports }
         var listening = PWWorkspacePorts()
@@ -989,7 +977,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(await bench.review.forwarder.forwards.isEmpty && bench.opened.isEmpty)
         #expect(bench.chat.lastError == "Home Mac has no token on this Mac. Pair it again.")
         bench.layout()
-        #expect(find(shell, PortLinksID.link(5173))?.toolTip?.contains("Pair it again") == true)
+        #expect(find(root, PortLinksID.link(5173))?.toolTip?.contains("Pair it again") == true)
     }
 }
 
@@ -1005,7 +993,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         let chatID = Fixture.chatIDs[0]
         var hosts = bench.review.hosts()
         for index in hosts.indices where hosts[index].chip.id == Fixture.workHostID {
@@ -1020,16 +1008,18 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         bench.chat.sampleState = { _ in nil }
         bench.window.work.changed()
         bench.layout()
-        #expect(isOn(shell, LimitWaitID.continueOn("Claude Max 1")))
+        #expect(isOn(root, LimitWaitID.continueOn("Claude Max 1")))
 
         // The answer of the host waits. The owner looks at another chat and comes back.
         await bench.host.hold { if case .updateChat = $0.body { true } else { false } }
-        #expect(press(shell, LimitWaitID.continueOn("Claude Max 1")))
+        #expect(press(root, LimitWaitID.continueOn("Claude Max 1")))
         try await a35Until("the change is at the host") { await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }.count == 1 }
-        #expect(press(shell, ChatTabsID.tab(Fixture.chatIDs[1])))
-        #expect(press(shell, ChatTabsID.tab(chatID)))
+        // What a click on a chat's tab sends (the dock's tab, design 15's chat tab).
+        bench.chat.send(ChatTabsAction.select(Fixture.chatIDs[1]))
+        bench.chat.send(ChatTabsAction.select(chatID))
         bench.layout()
-        #expect(!isOn(shell, LimitWaitID.continueOn("Claude Max 1")), "the choice is still on its way: its buttons are off")
+        #expect(bench.chat.shown?.chatID == chatID)
+        #expect(!isOn(root, LimitWaitID.continueOn("Claude Max 1")), "the choice is still on its way: its buttons are off")
         bench.chat.send(LimitWaitAction.continueOn(account: "Claude Max 1"))
         await bench.host.release()
         try await a35Until("the turn is asked again") { await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count == 1 }
@@ -1064,55 +1054,55 @@ private func lost(_ path: String, _ why: PWLostWhy, bytes: UInt64 = 10) -> PWLos
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         let archive = bench.window.archive
         #expect(archive.blocked == nil && AppModel.archiveIsBuilt)
         // The menu item: the sheet opens at once, and fills from `preview_archive`.
         archive.open()
         #expect(archive.hasSheet && bench.window.work.chatSheetIsOpen())
         bench.layout()
-        #expect(text(shell, ArchiveSheetID.heading) == "Archive Standings tie-break?" && isShown(shell, ArchiveSheetID.loading))
+        #expect(text(root, ArchiveSheetID.heading) == "Archive Standings tie-break?" && isShown(root, ArchiveSheetID.loading))
         try await a35Until("the preview fills the sheet") { archive.sheet?.plan?.entries.count == 3 }
         bench.layout()
         let previews = await bench.commands { if case .previewArchive(let preview) = $0 { preview } else { nil } }
         #expect(previews.count == 1 && previews[0].workspaceID == a35Workspace)
-        #expect(text(shell, ArchiveSheetID.detail("export.csv"))?.hasPrefix("Git would change its bytes") == true)
-        #expect(text(shell, ArchiveSheetID.stops) == "This stops 1 chat that runs (Review before merge).")
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-archive-sheet.png")
+        #expect(text(root, ArchiveSheetID.detail("export.csv"))?.hasPrefix("Git would change its bytes") == true)
+        #expect(text(root, ArchiveSheetID.stops) == "This stops 1 chat that runs (Review before merge).")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-archive-sheet.png")
 
         // A choice of a row, then "Archive": one choice for each entry.
-        #expect(pickItem(menuOf(shell, ArchiveSheetID.choice("logs/")), LostChoice.delete.rawValue))
+        #expect(pickItem(menuOf(root, ArchiveSheetID.choice("logs/")), LostChoice.delete.rawValue))
         bench.layout()
         #expect(archive.sheet?.plan?.choice(for: "logs/") == .delete)
         // A file came after the preview: nothing was moved, the list is asked again, and the choice stays.
         entries.change { $0.append(lost("new.bin", .tooLarge)) }
-        #expect(press(shell, ArchiveSheetID.archive))
+        #expect(press(root, ArchiveSheetID.archive))
         try await a35Until("the list of now") { archive.sheet?.plan?.entries.count == 4 && archive.sheet?.isArchiving == false }
         bench.layout()
         var sent = await bench.host.commands.filter { if case .archiveWorkspace = $0.body { true } else { false } }
         #expect(sent.count == 1 && sent[0].archiveWorkspace.workspaceID == a35Workspace)
         #expect(sent[0].archiveWorkspace.choices.map(\.path) == ["big.bin", "export.csv", "logs/"])
         #expect(sent[0].archiveWorkspace.choices.map(\.choice) == [.keep, .keep, .delete])
-        #expect(text(shell, ArchiveSheetID.problem)?.hasPrefix("Files changed since this list was made.") == true)
+        #expect(text(root, ArchiveSheetID.problem)?.hasPrefix("Files changed since this list was made.") == true)
         #expect(archive.sheet?.plan?.choice(for: "logs/") == .delete && archive.sheet?.plan?.choice(for: "new.bin") == .keep)
         #expect(await bench.commands { if case .previewArchive(let preview) = $0 { preview } else { nil } }.count == 2)
 
         // A step fails: the sheet stays with the reason, and "Archive" sends a new command.
         answer.value = a35Error(.toolFailed, "the checkpoint failed: nothing was archived")
-        #expect(press(shell, ArchiveSheetID.archive))
+        #expect(press(root, ArchiveSheetID.archive))
         try await a35Until("the failure shows") { archive.sheet?.error.hasPrefix("the checkpoint failed: nothing was archived") == true }
         bench.layout()
-        #expect(isOn(shell, ArchiveSheetID.archive) && isOn(shell, ArchiveSheetID.cancel), "a next step: try again, or cancel")
+        #expect(isOn(root, ArchiveSheetID.archive) && isOn(root, ArchiveSheetID.cancel), "a next step: try again, or cancel")
         var done = PWWorkspace()
         done.workspaceID = a35Workspace
         done.state = .archived
         answer.value = .workspace(done)
-        #expect(press(shell, ArchiveSheetID.archive))
+        #expect(press(root, ArchiveSheetID.archive))
         try await a35Until("the sheet closes") { !archive.hasSheet }
         sent = await bench.host.commands.filter { if case .archiveWorkspace = $0.body { true } else { false } }
         #expect(sent.count == 3 && Set(sent.map(\.commandID)).count == 3, "each send has its own command_id (decision 33)")
         #expect(sent[2].archiveWorkspace.choices.count == 4)
-        #expect(find(shell, WorkShellID.sheet) == nil)
+        #expect(find(root, WorkShellID.sheet) == nil)
     }
 }
 
@@ -1128,39 +1118,31 @@ private func lost(_ path: String, _ why: PWLostWhy, bytes: UInt64 = 10) -> PWLos
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         let archive = bench.window.archive
-        // The archived workspaces are not in the rail and not in the list: they are a group under it.
-        #expect(!shell.model.rail.flatMap(\.items).contains { $0.id == "ws-onboarding" })
-        bench.window.work.toggleList()
-        bench.layout()
-        #expect(find(shell, WorkID.row("ws-onboarding")) == nil)
-        #expect(text(shell, ArchivedListID.count) == "2" && text(shell, ArchivedListID.name("ws-onboarding")) == "Onboarding copy")
-        #expect(text(shell, ArchivedListID.meta("ws-onboarding")) == "9 Nov" && text(shell, ArchivedListID.meta("ws-push-tokens")) == "3 Oct")
-        let rows = findAll(shell, prefix: "archived.row.").map { topFrame($0, in: shell) }
-        #expect(rows.count == 2 && rows[0].minY < rows[1].minY, "the newest archive first")
-        let panel = topFrame(try #require(find(shell, WorkShellID.panel)), in: shell)
-        #expect(rows.allSatisfy { panel.contains($0) } && abs(rows[1].maxY - panel.maxY) < 16, "at the bottom of the list")
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-list-archived.png")
+        // The archived workspaces are not in the list: they are a group of their own.
+        // Card A920: the dock's group (the end of its list, in the web's look,
+        // `a919_`) sends what design 15's group under the list sent: its
+        // buttons are the archive's actions here, and its rows the archive's.
+        #expect(find(root, WorkID.row("ws-onboarding")) == nil)
+        let archived = archive.rows(ofHost: Fixture.workHostID)
+        #expect(archived.map(\.id) == ["ws-onboarding", "ws-push-tokens"], "the newest archive first")
+        #expect(archived.map(\.name) == ["Onboarding copy", "Push token cleanup"] && archived.map(\.date) == ["9 Nov", "3 Oct"])
 
-        // "Restore": the row says so while the host works; a refusal shows in the row, with its buttons.
+        // "Restore": the row says so while the host works; a refusal shows in the row.
         await bench.host.hold { if case .restoreWorkspace = $0.body { true } else { false } }
-        #expect(press(shell, ArchivedListID.restore("ws-onboarding")))
+        archive.send(.restore("ws-onboarding"), onHost: Fixture.workHostID)
         try await a35Until("the restore is at the host") { await bench.commands { if case .restoreWorkspace(let restore) = $0 { restore } else { nil } }.count == 1 }
-        bench.layout()
-        #expect(text(shell, ArchivedListID.meta("ws-onboarding")) == "Restoring…" && !isShown(shell, ArchivedListID.restore("ws-onboarding")))
+        #expect(archive.rows(ofHost: Fixture.workHostID).first?.state == .restoring)
         await bench.host.release()
         try await a35Until("the refusal shows in the row") { archive.rows(ofHost: Fixture.workHostID).first?.state == .failed("the branch has new commits since the archive: make a new workspace from it") }
-        bench.layout()
-        #expect(isOn(shell, ArchivedListID.restore("ws-onboarding")) && isOn(shell, ArchivedListID.delete("ws-onboarding")))
-        #expect(find(shell, ArchivedListID.meta("ws-onboarding"))?.toolTip?.contains("make a new workspace from it") == true)
 
         // It works the second time, as a new command: the window shows the workspace.
         var back = PWWorkspace()
         back.workspaceID = "ws-onboarding"
         back.state = .ready
         restoreAnswer.value = .workspace(back)
-        #expect(press(shell, ArchivedListID.restore("ws-onboarding")))
+        archive.send(.restore("ws-onboarding"), onHost: Fixture.workHostID)
         try await a35Until("the second restore is done") { bench.window.work.selectedWorkspaceID == "ws-onboarding" }
         let restores = await bench.host.commands.filter { if case .restoreWorkspace = $0.body { true } else { false } }
         #expect(restores.count == 2 && restores[0].commandID != restores[1].commandID && restores[1].restoreWorkspace.workspaceID == "ws-onboarding")
@@ -1171,39 +1153,36 @@ private func lost(_ path: String, _ why: PWLostWhy, bytes: UInt64 = 10) -> PWLos
         #expect(bench.window.work.selected?.workspace.workspaceID == "ws-onboarding" && archive.rows(ofHost: Fixture.workHostID).map(\.id) == ["ws-push-tokens"])
 
         // "Delete" asks for the name first, and sends it.
-        bench.window.work.toggleList()
+        archive.send(.delete("ws-push-tokens"), onHost: Fixture.workHostID)
         bench.layout()
-        #expect(press(shell, ArchivedListID.delete("ws-push-tokens")))
-        bench.layout()
-        #expect(archive.hasSheet && text(shell, DeleteWorkspaceID.heading)?.contains("Push token cleanup") == true)
-        #expect(!isOn(shell, DeleteWorkspaceID.delete), "nothing is deleted before the name is typed")
+        #expect(archive.hasSheet && text(root, DeleteWorkspaceID.heading)?.contains("Push token cleanup") == true)
+        #expect(!isOn(root, DeleteWorkspaceID.delete), "nothing is deleted before the name is typed")
         #expect(await bench.commands { if case .deleteWorkspace(let delete) = $0 { delete } else { nil } }.isEmpty)
-        let field = try #require(find(shell, DeleteWorkspaceID.name) as? NSTextField)
+        let field = try #require(find(root, DeleteWorkspaceID.name) as? NSTextField)
         field.stringValue = "Push token cleanup"
         NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-delete-sheet.png")
-        #expect(press(shell, DeleteWorkspaceID.delete))
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-delete-sheet.png")
+        #expect(press(root, DeleteWorkspaceID.delete))
         try await a35Until("the refusal shows in the sheet") { archive.deleteSheet?.error == "the name does not match" && archive.deleteSheet?.isDeleting == false }
         bench.layout()
-        #expect(field.stringValue == "Push token cleanup" && isOn(shell, DeleteWorkspaceID.delete), "the name stays, and Delete tries again")
+        #expect(field.stringValue == "Push token cleanup" && isOn(root, DeleteWorkspaceID.delete), "the name stays, and Delete tries again")
         deleteAnswer.value = .done(PWDone())
-        #expect(press(shell, DeleteWorkspaceID.delete))
+        #expect(press(root, DeleteWorkspaceID.delete))
         try await a35Until("the sheet closes") { !archive.hasSheet }
         let deletes = await bench.host.commands.filter { if case .deleteWorkspace = $0.body { true } else { false } }
         #expect(deletes.count == 2 && deletes[0].commandID != deletes[1].commandID)
         #expect(deletes[1].deleteWorkspace.workspaceID == "ws-push-tokens" && deletes[1].deleteWorkspace.name == "Push token cleanup")
 
         // An archive that stopped at a step: the bar says so, with "Try again" and no "Discard".
-        bench.window.work.toggleList()
         a35ChangeWork(bench) { work in
             for index in work.workspaces.indices where work.workspaces[index].workspaceID == "ws-onboarding" {
                 work.workspaces[index].state = .archiving
                 work.workspaces[index].error.message = "git worktree remove failed"
             }
         }
-        #expect(text(shell, WorkspaceBarID.text) == "The archive stopped: git worktree remove failed")
-        #expect(find(shell, WorkspaceBarID.discard) == nil && archive.blocked == nil)
-        #expect(press(shell, WorkspaceBarID.retry))
+        #expect(text(root, WorkspaceBarID.text) == "The archive stopped: git worktree remove failed")
+        #expect(find(root, WorkspaceBarID.discard) == nil && archive.blocked == nil)
+        #expect(press(root, WorkspaceBarID.retry))
         try await a35Until("the archive is sent again") { await bench.commands { if case .archiveWorkspace(let archive) = $0 { archive } else { nil } }.count == 1 }
         let again = await bench.commands { if case .archiveWorkspace(let archive) = $0 { archive } else { nil } }
         #expect(again[0].workspaceID == "ws-onboarding")
@@ -1212,7 +1191,7 @@ private func lost(_ path: String, _ why: PWLostWhy, bytes: UInt64 = 10) -> PWLos
         a35ChangeWork(bench) { work in
             for index in work.workspaces.indices where work.workspaces[index].workspaceID == "ws-onboarding" { work.workspaces[index].error.message = "" }
         }
-        #expect(text(shell, WorkspaceBarID.text) == "Archiving…" && find(shell, WorkspaceBarID.retry) == nil)
+        #expect(text(root, WorkspaceBarID.text) == "Archiving…" && find(root, WorkspaceBarID.retry) == nil)
         #expect(archive.blocked == "This workspace is being archived.")
     }
 }

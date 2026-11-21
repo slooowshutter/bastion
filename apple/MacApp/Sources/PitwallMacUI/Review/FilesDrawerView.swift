@@ -107,53 +107,52 @@ public enum FilesID {
 /// one line is as wide as its `fittingSize` (its `intrinsicContentSize` is
 /// some points too narrow), or it cuts its text with "…".
 ///
-/// **The layout**, from the top, with `bodyPaddingX` at each side:
-/// 1. The filter: `filterHeight` high, `raised` behind, corners of
-///    `rowRadius`. Inside, `filterPaddingX` from the left: the SF Symbol
-///    `magnifyingglass` of `filterIcon` in `mute`, `filterGap`, and a text
-///    field with the identifier `FilesID.filter` up to `filterPaddingX`
-///    from the right: no border, no background, no focus ring,
-///    `Theme.Font.ui(filterTextSize)` in `text`, the placeholder "Filter
-///    files" in `mute`. Then `filterBottom`.
-/// 2. The list: an `NSTableView` with the identifier `FilesID.table` in a
-///    scroll view (no border, no background, the vertical scroller of the
-///    overlay style), down to the note or to the bottom. One column, no
-///    head, no grid, a row height of `treeRowHeight`, no space between
-///    rows, no selection highlight of AppKit. It has one row for each
-///    entry of `model.rows`: a table of 200,000 rows makes only the views
-///    of the rows on the screen. Under the last row the scroll view has
-///    `bodyPaddingBottom` of empty space.
-/// 3. With a note: a label with the identifier `FilesID.note`,
-///    `noteHeight` high, `Theme.Font.ui(noteSize)` in `mute`, cut with "…".
+/// **The layout** (card A915, the web's `FilesPanel`, `Theme.Review`), from
+/// the top:
+/// 1. The filter, `filterInset` from each side: `filterHeight` high,
+///    `raised` behind, corners of `filterRadius`. Inside, `filterPaddingX`
+///    from the left: the web's search glyph of `filterIcon` in `mute`,
+///    `filterGap`, and a text field with the identifier `FilesID.filter`
+///    up to `filterPaddingX` from the right: no border, no background, no
+///    focus ring, `Theme.Font.ui(filterTextSize)` in `text`, the
+///    placeholder "Filter files" in the web's `mute`. Then `filterBottom`.
+/// 2. The list, `listInset` from each side: an `NSTableView` with the
+///    identifier `FilesID.table` in a scroll view (no border, no
+///    background, the vertical scroller of the overlay style), down to the
+///    note or to the bottom. One column, no head, no grid, a row height of
+///    `treeRowHeight`, no space between rows, no selection highlight of
+///    AppKit. It has one row for each entry of `model.rows`: a table of
+///    200,000 rows makes only the views of the rows on the screen. Under
+///    the last row the scroll view has `treeBottom` of empty space.
+/// 3. With a note: a label with the identifier `FilesID.note`, `noteHeight`
+///    high, `rowPaddingX` in from the list, `Theme.Font.ui(metaSize)` in
+///    the web's `mute`, cut with "…".
 ///
 /// While `model.rows` is empty, the list is hidden and a label with the
-/// identifier `FilesID.empty` shows `model.emptyText`, centered, `emptyTop`
-/// under the filter, in `Theme.Font.ui(emptySize)`, `mute`. With rows that
-/// label is hidden.
+/// identifier `FilesID.empty` shows `model.emptyText` as the web's `Quiet`
+/// (`quietLabel`, `placeQuiet`), in the room under the filter. With rows
+/// that label is hidden.
 ///
 /// **A row** is a view with the identifier `FilesID.row(id)`, as wide as
 /// the list, with corners of `rowRadius`. `hover` is behind it when its
-/// `id` is `model.selectedPath`, `hoverWash` while the pointer is over it,
-/// else nothing. From the left, each part centered in the height:
+/// `id` is `model.selectedPath`, else `hoverWash` while the pointer is over
+/// it, else nothing. From the left, each part centered in the height:
 /// 1. `treeIndentBase` + `depth` times `treeIndentStep` of space.
-/// 2. A place of `treeChevron`: for a folder the SF Symbol `chevron.right`
-///    (closed) or `chevron.down` (open) in `faint`; empty for the others.
-/// 3. `treeGap`, then an icon of `treeIcon`: for a folder the SF Symbol
-///    `folder` in `mute`; for a submodule `shippingbox` in `mute`; for a
-///    link `arrow.up.right.square` in `soft`; for a file `doc.text` when
-///    its name ends in ".md", `curlybraces` when it ends in ".json", else
-///    `doc`, in `soft`.
-/// 4. `treeGap`, then the name: a label with the identifier
-///    `FilesID.name(id)`, `Theme.Font.ui(treeTextSize)`, cut with "…".
-/// 5. In the list of the filter (`dir` is not empty): `treeGap`, then the
-///    label `FilesID.dir(id)` with `dir`, `Theme.Font.ui(treeDirSize)`,
-///    `mute`, cut with "…". The name is never cut before the folder is.
-/// 6. At the right end, `treeRowPaddingRight` from the edge: the label
-///    `FilesID.mark(id)` with `state.mark`, `Theme.Font.mono(treeMarkSize)`.
-///    With an empty mark there is no such label.
-///
-/// **The color** of the name and of the mark is `color(for:)` of the state
-/// of the row. The name of the selected row is `text`.
+/// 2. For a folder, Lucide's chevron of `chevron` (right when closed, down
+///    when open); for a file, the web's `FileGlyph` of `glyph`; for a link
+///    or a submodule, the SF Symbol `arrow.up.right.square` or
+///    `shippingbox`; all in the web's `mute`.
+/// 3. `rowGap`, then the name: a label with the identifier
+///    `FilesID.name(id)`, `Theme.Font.ui(textSize)`, cut with "…": a
+///    folder's in `soft` (`text` under the pointer), a file's in
+///    `color(for:)` of its state (`text` when it is the selected one).
+/// 4. In the list of the filter (`dir` is not empty): `rowGap`, then the
+///    label `FilesID.dir(id)` with `dir`, `Theme.Font.ui(metaSize)`, the
+///    web's `mute`, cut with "…". The name is never cut before the folder is.
+/// 5. At the right end, `rowPaddingX` from the edge, for a changed file: a
+///    dot of `markDot` in `color(for:)` of its state, with the identifier
+///    `FilesID.mark(id)` and the state as its tooltip and accessibility
+///    label. With an empty mark there is no dot.
 ///
 /// **A click** on a row does what `activate(row:)` does.
 ///
@@ -170,13 +169,13 @@ public final class FilesDrawerView: NSView {
     private var hoveredID: String?
 
     private let filterBox = FlippedView()
-    private let filterIconView = NSImageView()
     private let filterField = NSTextField()
     private let scroll = NSScrollView()
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("files.column"))
-    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
-    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.emptySize), color: Theme.Color.mute)
+    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.mute)
+    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.quietTitleSize), color: Theme.Color.soft)
+    private let searchGlyph = ReviewGlyphView()
 
     /// What the view shows. A new value never sends an action and never
     /// changes the text of the filter. A new value keeps the place of the
@@ -194,13 +193,7 @@ public final class FilesDrawerView: NSView {
 
         filterBox.wantsLayer = true
         filterBox.layer?.backgroundColor = Theme.Color.raised.cgColor
-        filterBox.layer?.cornerRadius = Theme.Review.rowRadius
         addSubview(filterBox)
-
-        filterIconView.image = symbolImage("magnifyingglass", size: Theme.Review.filterIcon)
-        filterIconView.contentTintColor = Theme.Color.mute
-        filterIconView.imageScaling = .scaleProportionallyDown
-        filterBox.addSubview(filterIconView)
 
         filterField.identifier = NSUserInterfaceItemIdentifier(FilesID.filter)
         filterField.isBordered = false
@@ -226,14 +219,12 @@ public final class FilesDrawerView: NSView {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Theme.Review.bodyPaddingBottom, right: 0)
 
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.style = .plain
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.headerView = nil
-        table.rowHeight = Theme.Review.treeRowHeight
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.selectionHighlightStyle = .none
         table.backgroundColor = .clear
@@ -258,7 +249,40 @@ public final class FilesDrawerView: NSView {
         emptyLabel.alignment = .center
         addSubview(emptyLabel)
 
+        wearTheWebsLook()
         apply(storedModel)
+    }
+
+    /// Card A915. The web's `FilesPanel` (913): the filter as its search
+    /// field (1113), the rows of `Tree` (`h-7`), the empty text as its `Quiet`.
+    private func wearTheWebsLook() {
+        let look = Theme.Review.self
+        filterBox.layer?.cornerRadius = look.filterRadius
+        searchGlyph.glyph = .search
+        searchGlyph.size = look.filterIcon
+        searchGlyph.stroke = look.iconStroke
+        searchGlyph.color = look.mute
+        filterBox.addSubview(searchGlyph)
+        filterField.placeholderAttributedString = NSAttributedString(
+            string: "Filter files", attributes: [.font: Theme.Font.ui(look.textSize), .foregroundColor: look.mute])
+        table.rowHeight = look.treeRowHeight
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: look.treeBottom, right: 0)
+        noteLabel.font = Theme.Font.ui(look.metaSize)
+        noteLabel.textColor = look.mute
+        quietLabel(emptyLabel, detail: false)
+        // The web's rows answer the pointer (`hover:bg-[var(--tint)]`).
+        scroll.addTrackingArea(
+            NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    /// Card A915. The row under the pointer takes `tint`, as the web's.
+    public override func mouseMoved(with event: NSEvent) {
+        let row = table.row(at: table.convert(event.locationInWindow, from: nil))
+        setHover(row >= 0 && row < storedModel.rows.count ? storedModel.rows[row].id : nil)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        setHover(nil)
     }
 
     @available(*, unavailable)
@@ -272,48 +296,48 @@ public final class FilesDrawerView: NSView {
 
     public override var isFlipped: Bool { true }
 
+    /// Card A915. The filter `px-3 pb-2`, `h-8` with its icon and text
+    /// `px-3 gap-2.5`; the tree `px-2` under it; the note at the bottom.
     public override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let width = bounds.width
         let height = bounds.height
-        let pad = Theme.Review.bodyPaddingX
-        let contentWidth = max(0, width - 2 * pad)
-
-        filterBox.frame = NSRect(x: pad, y: 0, width: contentWidth, height: Theme.Review.filterHeight)
-        let icon = Theme.Review.filterIcon
-        filterIconView.frame = NSRect(x: Theme.Review.filterPaddingX, y: (Theme.Review.filterHeight - icon) / 2, width: icon, height: icon)
-        let fieldX = Theme.Review.filterPaddingX + icon + Theme.Review.filterGap
+        let filterWidth = max(0, width - 2 * look.filterInset)
+        filterBox.frame = NSRect(x: look.filterInset, y: 0, width: filterWidth, height: look.filterHeight)
+        searchGlyph.frame = NSRect(x: look.filterPaddingX, y: (look.filterHeight - look.filterIcon) / 2, width: look.filterIcon, height: look.filterIcon)
+        let fieldX = look.filterPaddingX + look.filterIcon + look.filterGap
         let fieldSize = fittedSize(filterField)
         filterField.frame = NSRect(
-            x: fieldX, y: (Theme.Review.filterHeight - fieldSize.height) / 2,
-            width: max(0, contentWidth - fieldX - Theme.Review.filterPaddingX), height: fieldSize.height)
+            x: fieldX, y: ((look.filterHeight - fieldSize.height) / 2).rounded(), width: max(0, filterWidth - fieldX - look.filterPaddingX),
+            height: fieldSize.height)
 
-        let listTop = Theme.Review.filterHeight + Theme.Review.filterBottom
+        let contentWidth = max(0, width - 2 * look.listInset)
+        let listTop = look.filterHeight + look.filterBottom
         let hasNote = !storedModel.note.isEmpty
         let listBottom = hasNote ? max(listTop, height - Theme.Review.noteHeight) : height
-        scroll.frame = NSRect(x: pad, y: listTop, width: contentWidth, height: max(0, listBottom - listTop))
+        scroll.frame = NSRect(x: look.listInset, y: listTop, width: contentWidth, height: max(0, listBottom - listTop))
         if contentWidth > 0 {
             column.width = contentWidth
             table.frame.size.width = contentWidth
         }
-
-        noteLabel.frame = NSRect(x: pad, y: height - Theme.Review.noteHeight, width: contentWidth, height: Theme.Review.noteHeight)
-
-        let emptySize = fittedSize(emptyLabel)
-        emptyLabel.frame = NSRect(x: 0, y: listTop + Theme.Review.emptyTop, width: width, height: emptySize.height)
+        noteLabel.frame = NSRect(
+            x: look.listInset + look.rowPaddingX, y: height - Theme.Review.noteHeight, width: max(0, contentWidth - look.rowPaddingX),
+            height: Theme.Review.noteHeight)
+        placeQuiet(title: emptyLabel, in: NSRect(x: 0, y: listTop, width: width, height: max(0, height - listTop)))
     }
 
-    /// The color of a name and of its mark, by the state of the file:
-    /// `clean`: `soft`. `modified` and `renamed`: `amber` (design 15,
-    /// line 622). `added` and `untracked`: `add`. `deleted` and
-    /// `conflict`: `del`. `ignored`: `mute`. A folder is `clean`.
+    /// Card A915. The color of a name and of its mark in the web's tree:
+    /// a file in `text`; a changed one in its state's color (`modified`
+    /// and `renamed` in `amber`, `added` and `untracked` in the web's
+    /// green, `deleted` and `conflict` in its red, `ignored` in its `mute`).
     public static func color(for state: FileState) -> NSColor {
         switch state {
-        case .clean: Theme.Color.soft
+        case .clean: Theme.Color.text
         case .modified, .renamed: Theme.Color.amber
-        case .added, .untracked: Theme.Color.add
-        case .deleted, .conflict: Theme.Color.del
-        case .ignored: Theme.Color.mute
+        case .added, .untracked: Theme.Review.green
+        case .deleted, .conflict: Theme.Review.red
+        case .ignored: Theme.Review.mute
         }
     }
 
@@ -325,6 +349,21 @@ public final class FilesDrawerView: NSView {
         guard row >= 0, row < storedModel.rows.count else { return }
         let target = storedModel.rows[row]
         onAction?(target.kind == .folder ? .toggleFolder(target.id) : .open(target.id))
+    }
+
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the filter and the labels, and the rows, made again (the
+    /// place of the scroll stays).
+    func applyColors() {
+        let look = Theme.Review.self
+        filterBox.layer?.backgroundColor = Theme.Color.raised.cgColor
+        filterField.textColor = Theme.Color.text
+        searchGlyph.color = look.mute
+        filterField.placeholderAttributedString = NSAttributedString(
+            string: "Filter files", attributes: [.font: Theme.Font.ui(look.textSize), .foregroundColor: look.mute])
+        noteLabel.textColor = look.mute
+        emptyLabel.textColor = Theme.Color.soft
+        table.reloadData()
     }
 
     /// Puts the keyboard in the filter field (the owner calls it when the
@@ -393,14 +432,6 @@ public final class FilesDrawerView: NSView {
         activate(row: table.clickedRow)
     }
 
-    /// The image of an SF Symbol, drawn as a template so its color is the
-    /// one of its view.
-    private func symbolImage(_ name: String, size: CGFloat) -> NSImage? {
-        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-        image?.isTemplate = true
-        return image
-    }
 }
 
 extension FilesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
@@ -411,7 +442,7 @@ extension FilesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row >= 0, row < storedModel.rows.count else { return nil }
         let target = storedModel.rows[row]
-        let view = FileRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: Theme.Review.treeRowHeight))
+        let view = FileRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: tableView.rowHeight))
         view.configure(target, selected: target.id == storedModel.selectedPath, hovered: target.id == hoveredID)
         return view
     }
@@ -421,26 +452,28 @@ extension FilesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
 /// folder (in the list of the filter) and the mark, centered in the height.
 @MainActor
 private final class FileRowView: FlippedView {
-    private let chevronView = NSImageView()
     private let iconView = NSImageView()
-    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.treeTextSize), color: Theme.Color.soft)
-    private let dirField = shellLabel("", font: Theme.Font.ui(Theme.Review.treeDirSize), color: Theme.Color.mute)
-    private let markField = shellLabel("", font: Theme.Font.mono(Theme.Review.treeMarkSize), color: Theme.Color.soft)
+    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.textSize), color: Theme.Color.soft)
+    private let dirField = shellLabel("", font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.mute)
 
     private var depth = 0
     private var isSelected = false
+    /// Card A915. The web's row of `Tree` (867): Lucide's chevron and file
+    /// glyphs, and the mark of a changed file as a dot.
+    private let glyphView = ReviewGlyphView()
+    private let markDot = ReviewGlyphView()
+    private var kind = FileTreeRow.Kind.file
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.cornerRadius = Theme.Review.rowRadius
-        for view in [chevronView, iconView] {
-            view.imageScaling = .scaleProportionallyDown
-            addSubview(view)
-        }
+        iconView.imageScaling = .scaleProportionallyDown
+        addSubview(glyphView)
+        addSubview(iconView)
         addSubview(nameField)
         addSubview(dirField)
-        addSubview(markField)
+        addSubview(markDot)
     }
 
     @available(*, unavailable)
@@ -454,78 +487,87 @@ private final class FileRowView: FlippedView {
         identifier = NSUserInterfaceItemIdentifier(FilesID.row(row.id))
         nameField.identifier = NSUserInterfaceItemIdentifier(FilesID.name(row.id))
         dirField.identifier = NSUserInterfaceItemIdentifier(FilesID.dir(row.id))
-        markField.identifier = NSUserInterfaceItemIdentifier(FilesID.mark(row.id))
+        configureTheWebsWay(row, hovered: hovered)
+    }
 
+    func setHovered(_ hovered: Bool) {
+        // The web's: the open file on `press`, another row under the
+        // pointer on `tint`, a folder's name in `text` then.
+        layer?.backgroundColor = (isSelected ? Theme.Color.hover : (hovered ? Theme.Color.hoverWash : nil))?.cgColor
+        if kind == .folder { nameField.textColor = hovered ? Theme.Color.text : Theme.Color.soft }
+    }
+
+    /// Card A915. A folder: its chevron (down when open) in `mute`, its
+    /// name in `soft`. A file: its glyph in `mute`, its name in
+    /// `FilesDrawerView.color(for:)` (`text` when it is the open one), its folder at 12
+    /// in `mute` in the list of the filter, and a changed file's dot at the
+    /// right in its state's color, which says the state to a reader.
+    private func configureTheWebsWay(_ row: FileTreeRow, hovered: Bool) {
+        let look = Theme.Review.self
+        kind = row.kind
         nameField.stringValue = row.name
-        nameField.textColor = selected ? Theme.Color.text : FilesDrawerView.color(for: row.state)
-
-        chevronView.image = row.kind == .folder ? image(row.isOpen ? "chevron.down" : "chevron.right", size: Theme.Review.treeChevron) : nil
-        chevronView.contentTintColor = Theme.Color.faint
-
-        let (symbol, color) = icon(row)
-        iconView.image = image(symbol, size: Theme.Review.treeIcon)
-        iconView.contentTintColor = color
+        switch row.kind {
+        case .folder:
+            glyphView.glyph = row.isOpen ? .chevronDown : .chevronRight
+            glyphView.size = look.chevron
+            glyphView.stroke = look.iconStroke
+            nameField.textColor = Theme.Color.soft
+        case .file:
+            glyphView.glyph = ReviewGlyph.file(row.name)
+            glyphView.size = look.glyph
+            glyphView.stroke = look.glyphStroke
+            nameField.textColor = isSelected ? Theme.Color.text : FilesDrawerView.color(for: row.state)
+        case .link, .submodule:
+            nameField.textColor = isSelected ? Theme.Color.text : FilesDrawerView.color(for: row.state)
+        }
+        glyphView.color = look.mute
+        glyphView.isHidden = row.kind == .link || row.kind == .submodule
+        iconView.isHidden = !glyphView.isHidden
+        if !iconView.isHidden {
+            iconView.image = image(row.kind == .link ? "arrow.up.right.square" : "shippingbox", size: look.filterIcon)
+            iconView.contentTintColor = look.mute
+        }
 
         dirField.stringValue = row.dir
-        if row.dir.isEmpty {
-            dirField.removeFromSuperview()
-        } else if dirField.superview == nil {
-            addSubview(dirField)
-        }
+        dirField.textColor = look.mute
+        dirField.isHidden = row.dir.isEmpty
 
-        markField.stringValue = row.state.mark
-        markField.textColor = FilesDrawerView.color(for: row.state)
-        if row.state.mark.isEmpty {
-            markField.removeFromSuperview()
-        } else if markField.superview == nil {
-            addSubview(markField)
-        }
+        markDot.glyph = .dot
+        markDot.size = look.markDot
+        markDot.color = FilesDrawerView.color(for: row.state)
+        markDot.isHidden = row.state.mark.isEmpty
+        markDot.identifier = row.state.mark.isEmpty ? nil : NSUserInterfaceItemIdentifier(FilesID.mark(row.id))
+        markDot.toolTip = row.state.mark.isEmpty ? nil : row.state.rawValue.capitalized
+        markDot.setAccessibilityElement(!row.state.mark.isEmpty)
+        markDot.setAccessibilityRole(.image)
+        markDot.setAccessibilityLabel(row.state.rawValue.capitalized)
 
         setHovered(hovered)
         needsLayout = true
     }
 
-    func setHovered(_ hovered: Bool) {
-        let color: NSColor? = hovered ? Theme.Color.hoverWash : (isSelected ? Theme.Color.hover : nil)
-        layer?.backgroundColor = color?.cgColor
-    }
-
+    /// Card A915. `12 + depth × 16` from the left, the glyph, `gap-2`, the
+    /// name, the folder; the dot `pr-3` from the right.
     override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let height = bounds.height
         let width = bounds.width
-        var x = Theme.Review.treeIndentBase + CGFloat(depth) * Theme.Review.treeIndentStep
+        var x = look.treeIndentBase + CGFloat(depth) * look.treeIndentStep
+        let side = kind == .folder ? look.chevron : look.glyph
+        glyphView.frame = NSRect(x: x, y: ((height - side) / 2).rounded(), width: side, height: side)
+        iconView.frame = NSRect(x: x, y: ((height - look.filterIcon) / 2).rounded(), width: look.glyph, height: look.filterIcon)
+        x += side + look.rowGap
 
-        chevronView.frame = NSRect(x: x, y: (height - Theme.Review.treeChevron) / 2, width: Theme.Review.treeChevron, height: Theme.Review.treeChevron)
-        x += Theme.Review.treeChevron + Theme.Review.treeGap
-        iconView.frame = NSRect(x: x, y: (height - Theme.Review.treeIcon) / 2, width: Theme.Review.treeIcon, height: Theme.Review.treeIcon)
-        x += Theme.Review.treeIcon + Theme.Review.treeGap
-
-        let markSize = fittedSize(markField)
-        let markX = width - Theme.Review.treeRowPaddingRight - markSize.width
-        markField.frame = NSRect(x: markX, y: (height - markSize.height) / 2, width: markSize.width, height: markSize.height)
+        let right = width - look.rowPaddingX
+        markDot.frame = NSRect(x: right - look.markDot, y: ((height - look.markDot) / 2).rounded(), width: look.markDot, height: look.markDot)
+        let end = markDot.isHidden ? right : right - look.markDot - look.rowGap
 
         let nameSize = fittedSize(nameField)
-        let nameMax = max(0, markX - Theme.Review.treeGap - x)
-        let nameWidth = min(nameSize.width, nameMax)
-        nameField.frame = NSRect(x: x, y: (height - nameSize.height) / 2, width: nameWidth, height: nameSize.height)
-
-        if dirField.superview != nil {
-            let dirSize = fittedSize(dirField)
-            let dirX = nameField.frame.maxX + Theme.Review.treeGap
-            dirField.frame = NSRect(x: dirX, y: (height - dirSize.height) / 2, width: max(0, markX - Theme.Review.treeGap - dirX), height: dirSize.height)
-        }
-    }
-
-    private func icon(_ row: FileTreeRow) -> (String, NSColor) {
-        switch row.kind {
-        case .folder: ("folder", Theme.Color.mute)
-        case .submodule: ("shippingbox", Theme.Color.mute)
-        case .link: ("arrow.up.right.square", Theme.Color.soft)
-        case .file:
-            if row.name.hasSuffix(".md") { ("doc.text", Theme.Color.soft) }
-            else if row.name.hasSuffix(".json") { ("curlybraces", Theme.Color.soft) }
-            else { ("doc", Theme.Color.soft) }
+        nameField.frame = NSRect(x: x, y: ((height - nameSize.height) / 2).rounded(), width: min(nameSize.width, max(0, end - x)), height: nameSize.height)
+        if !dirField.isHidden {
+            let dirX = nameField.frame.maxX + look.rowGap
+            dirField.frame = NSRect(x: dirX, y: nameField.frame.minY + 1, width: max(0, end - dirX), height: fittedSize(dirField).height)
         }
     }
 

@@ -763,7 +763,15 @@ fn not_answered(args: &MachineArgs, error: &MachineError, update: bool) -> Optio
 async fn log(line: &str) {
     let mut err = tokio::io::stderr();
     let line = format!("{}\n", line.replace('\n', " "));
-    if let Err(error) = err.write_all(line.as_bytes()).await {
+    // tokio writes standard error on a thread of its own: without the flush
+    // a status returned at once can end the process before the line is out
+    // (e801b saw an empty standard error with status 2, 21 Nov).
+    if let Err(error) = async {
+        err.write_all(line.as_bytes()).await?;
+        err.flush().await
+    }
+    .await
+    {
         tracing::warn!(%error, "standard error could not be written");
     }
 }

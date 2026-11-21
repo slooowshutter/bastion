@@ -76,12 +76,62 @@ public struct HostRecordFile: Sendable {
     }
 }
 
-/// Where device tokens live.
+/// Where device tokens live. A call may wait for the person (a Keychain
+/// prompt): the app reads and writes through `readToken` and `writeToken`,
+/// off its main thread, on the store's `tokenQueue` (cards A976, A976b).
 public protocol TokenStore: Sendable {
     /// The token of the host, or `nil` when there is none.
     func token(forHost hostID: String) throws -> String?
     /// Stores the token, or removes it with `nil`.
     func setToken(_ token: String?, forHost hostID: String) throws
+    /// Card A976b. The serial queue of this store's reads and writes, made
+    /// with the store, so its copies share it: the app has one store, and
+    /// two Keychain prompts never show at once. Another store has its own,
+    /// and never waits for this one.
+    var tokenQueue: TokenQueue { get }
+}
+
+/// Card A976. A serial queue of token reads and writes. The Keychain holds a
+/// call until the person answers its prompt ("Pitwall wants to use…"): the
+/// call waits here, never on the main thread nor on a thread of Swift's pool.
+public final class TokenQueue: Sendable {
+    private let queue = DispatchQueue(label: "dev.pitwall.tokens")
+
+    public init() {}
+
+    /// Runs `work` on the queue and waits for it there: the caller's thread
+    /// is free in that time. Its error comes back as it was thrown.
+    ///
+    /// Card A976c. On the caller's actor (`isolation`) up to `queue.async`:
+    /// the work begins with no thread of Swift's pool, which other work can
+    /// hold for long. The answer comes back to that actor; Swift's runtime
+    /// passes it through its pool on the way, as for every continuation.
+    public func run<T: Sendable>(
+        isolation: isolated (any Actor)? = #isolation, _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation(isolation: isolation) { continuation in
+            queue.async { continuation.resume(with: Result { try work() }) }
+        }
+    }
+}
+
+extension TokenStore {
+    /// A store that keeps no queue (a test's store in memory, with its own
+    /// lock) gets a new one for each call: nothing it does waits for another
+    /// store.
+    public var tokenQueue: TokenQueue { TokenQueue() }
+
+    /// `token(forHost:)` on the `tokenQueue`: the app calls this one. On
+    /// the caller's actor up to the queue (card A976c).
+    public func readToken(forHost hostID: String, isolation: isolated (any Actor)? = #isolation) async throws -> String? {
+        try await tokenQueue.run(isolation: isolation) { try self.token(forHost: hostID) }
+    }
+
+    /// `setToken(_:forHost:)` on the `tokenQueue`: the app calls this one.
+    /// On the caller's actor up to the queue (card A976c).
+    public func writeToken(_ token: String?, forHost hostID: String, isolation: isolated (any Actor)? = #isolation) async throws {
+        try await tokenQueue.run(isolation: isolation) { try self.setToken(token, forHost: hostID) }
+    }
 }
 
 /// A status of the `Security` framework that is not a plain success or a
@@ -97,6 +147,8 @@ struct KeychainError: Error, CustomStringConvertible {
 /// log or the defaults.
 public struct KeychainTokenStore: TokenStore {
     private let service: String
+    /// Card A976b. One queue for this store and its copies: one prompt at a time.
+    public let tokenQueue = TokenQueue()
 
     public init(service: String) {
         self.service = service

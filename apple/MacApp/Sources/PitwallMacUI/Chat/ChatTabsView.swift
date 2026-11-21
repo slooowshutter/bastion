@@ -319,8 +319,8 @@ private final class ChatAgentArrowButton: ShellButton {
 /// round view of `tabDot` with the identifier `ChatTabsID.dot(id)`. Its
 /// layer has the color as `backgroundColor`: `.needsYou` `orange`,
 /// `.working` `amber`, `.error` `del`, `.unread` `blue`. A `.working` dot
-/// pulses as the working dot of the rail does (`RailRowButton` in
-/// `Shell/ShellControls.swift`): a `CABasicAnimation` of the opacity of its
+/// pulses as the working dot of design 15's rail did: a
+/// `CABasicAnimation` of the opacity of its
 /// layer from 1 to 0.35 in 0.8 seconds, with `autoreverses` and no end,
 /// under the key "pulse". The tooltip of the dot is `dot.label`. An `.idle`
 /// tab has no dot view.

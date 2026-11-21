@@ -258,27 +258,33 @@ public enum MoveSheetID {
     public static let done = "move.done"
     public static let move = "move.move"
     public static let cancel = "move.cancel"
+    /// "Hide" while the move runs, and, card A926, the close button of the
+    /// dialog's header.
+    public static let hide = "move.hide"
+    public static let dismiss = "move.dismiss"
 }
 
-/// The sheet: a view of `MoveSheet.size` in the look of the archive sheet
-/// (`Theme.Sheet`, `Theme.Color`). "Dumb": a click, a box or a pick sends
-/// an action through `onAction`; the model decides. Every control is an
-/// `NSControl` with its identifier of `MoveSheetID`; a box of a shared
-/// folder is an `NSButton` of the check box type, on as `checked` says and
-/// enabled as `enabled` says; the two pickers are `NSPopUpButton`s whose
-/// items carry the ID as `representedObject`. "Move" is enabled as
-/// `canMove`, "Cancel" always (its action decides). The view lays out with
-/// no window.
+/// The sheet, card A926: a dialog over the dock window in the language of
+/// the web's Settings window (`Theme.Dialog`). "Dumb": a click, a switch or
+/// a pick sends an action through `onAction`; the model decides. Every
+/// control is an `NSControl` with its identifier of `MoveSheetID`; the
+/// switch of a shared folder is an `NSButton` of the check box type, on as
+/// `checked` says and enabled as `enabled` says; the two pickers are
+/// `NSPopUpButton`s whose items carry the ID as `representedObject`. "Move"
+/// is enabled as `canMove`, "Cancel" always (its action decides). The view
+/// lays out with no window.
 ///
-/// **The layout**, with `Theme.Sheet.padding` around, from the top: the
-/// heading; a body that scrolls (the line of what travels, the shared
-/// folders with a box each, the folded "Stays in the old copy on <source>",
-/// what the move stops, the queued and the new-session chats, each lack,
-/// the pickers); under it, pinned, the line that says what is on its way,
-/// the bar, the end line or the problem; at the bottom right "Move" and
-/// "Cancel". Only the stays have a list of their own, 5 rows high at most.
+/// **The layout**: the header with the heading and its close button (as
+/// Escape: the sheet goes, a move goes on); the page, which scrolls: the
+/// two machines of the move, the line of what travels, the shared folders
+/// under their heading as rows with a switch, the folded "Stays in the old
+/// copy on <source>" whose list scrolls in a box 5 rows high at most, what
+/// the move stops, the queued and the new-session chats and each lack as
+/// notes with a dot of their color, the pickers as rows; under it, pinned,
+/// the line that says what is on its way with the web's bar, the end line
+/// or the problem; at the foot, at the right, "Hide", "Cancel" and "Move".
 @MainActor
-public final class MoveSheet: NSView {
+public final class MoveSheet: NSView, DialogSizing {
     public static var size: NSSize {
         NSSize(width: 600, height: 620)
     }
@@ -293,37 +299,40 @@ public final class MoveSheet: NSView {
     /// of the owner.
     private var staysOpen = false
 
-    private let headingField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
-    private let loadingField = shellLabel("Looking at the files…", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.mute)
-    private let bodyScroll = NSScrollView()
-    private let bodyDocument = FlippedView()
-    private let travelField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.body)
-    private let sharedHeading = shellLabel(
-        "Shared folders. Check the ones that go too:", font: Theme.Font.ui(Theme.Sheet.textSize, .semibold), color: Theme.Color.text)
-    private let sharedBox = FlippedView()
-    private let keptSharedField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
+    private let header = DialogHeader(closeID: MoveSheetID.dismiss)
+    private let page = NSScrollView()
+    private let document = FlippedView()
+    private let route = MoveRoute()
+    private let loadingMark = DialogMark(.run, name: "")
+    private let loadingField = DialogText.label("Looking at the files…", size: Theme.Dialog.textSize, color: Theme.Color.soft)
+    private let travelField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let sharedHeading = DialogText.label(
+        "Shared folders. Check the ones that go too:", size: Theme.Dialog.headingSize, weight: .medium, color: Theme.Color.text)
+    private let keptSharedField = DialogText.wrapping(size: Theme.Dialog.detailSize, color: Theme.Color.soft, line: Theme.Dialog.detailLine)
     private let staysButton = MoveDisclosure()
     private let staysScroll = NSScrollView()
     private let staysDocument = FlippedView()
-    private let stopsField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.amber)
-    private let queuedField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.amber)
-    private let newSessionField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
-    private let organizationLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
+    private let stopsNote = MoveNote(color: Theme.Color.amber)
+    private let queuedNote = MoveNote(color: Theme.Color.amber)
+    private let newSessionNote = MoveNote(color: Theme.Color.soft)
+    private let organizationLabel = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
     private let organizationMenu = MovePickMenu()
-    private let projectLabel = shellLabel("", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
+    private let projectLabel = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
     private let projectMenu = MovePickMenu()
-    private let progressField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
-    private let bar = MoveBar()
-    private let doneField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.add)
-    private let problemField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let moveButton = MoveSheetButton()
-    private let cancelButton = MoveSheetButton()
-    private let hideButton = MoveSheetButton()
+    private let progressField = DialogText.label("", size: Theme.Dialog.textSize, color: Theme.Color.soft)
+    private let bar = DialogBar()
+    private let doneMark = DialogMark(.ok, name: "Moved")
+    private let doneField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let problemField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.del, line: Theme.Dialog.textLine)
+    private let moveButton = DialogButton()
+    private let cancelButton = DialogButton()
+    private let hideButton = DialogButton()
 
     private var sharedViews: [MoveSharedRowView] = []
-    private var sharedLines: [NSView] = []
-    private var staysRows: [NSTextField] = []
-    private var lackFields: [NSTextField] = []
+    private var staysRows: [MoveStayRow] = []
+    private var lackNotes: [MoveNote] = []
+    /// Where the line over the buttons is, while the page scrolls under it.
+    private var footLine: CGFloat?
 
     public init(model: MoveSheetModel) {
         self.model = model
@@ -340,21 +349,17 @@ public final class MoveSheet: NSView {
     public override var isFlipped: Bool { true }
 
     public override func draw(_ dirtyRect: NSRect) {
-        Theme.Color.surface.setFill()
-        dirtyRect.fill()
+        DialogGround.draw(bounds, footLine: footLine)
     }
 
     // MARK: Building
 
     private func build() {
-        headingField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.heading)
-        headingField.lineBreakMode = .byTruncatingMiddle
+        header.titleField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.heading)
+        header.closeButton.onPress = { [weak self] in self?.onAction?(.close) }
         travelField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.travel)
-
-        sharedBox.wantsLayer = true
-        sharedBox.layer?.backgroundColor = Theme.Color.raised.cgColor
-        sharedBox.layer?.cornerRadius = Theme.Sheet.fieldRadius
         keptSharedField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.keptShared)
+        loadingMark.setAccessibilityElement(false)
 
         staysButton.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.staysTitle)
         staysButton.onPress = { [weak self] in
@@ -364,19 +369,19 @@ public final class MoveSheet: NSView {
         }
         staysScroll.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.stays)
         staysScroll.drawsBackground = true
-        staysScroll.backgroundColor = Theme.Color.raised
+        staysScroll.backgroundColor = Theme.Color.hoverWash
         staysScroll.borderType = .noBorder
         staysScroll.hasVerticalScroller = true
         staysScroll.scrollerStyle = .overlay
         staysScroll.autohidesScrollers = true
         staysScroll.wantsLayer = true
-        staysScroll.layer?.cornerRadius = Theme.Sheet.fieldRadius
+        staysScroll.layer?.cornerRadius = Theme.Dialog.boxRadius
         staysScroll.layer?.masksToBounds = true
         staysScroll.documentView = staysDocument
 
-        stopsField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.stops)
-        queuedField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.queued)
-        newSessionField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.newSession)
+        stopsNote.field.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.stops)
+        queuedNote.field.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.queued)
+        newSessionNote.field.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.newSession)
 
         organizationMenu.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.organization)
         projectMenu.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.project)
@@ -390,7 +395,7 @@ public final class MoveSheet: NSView {
         moveButton.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.move)
         moveButton.onPress = { [weak self] in self?.onAction?(.move) }
         // The sheet goes while the move goes on; its row shows the bar.
-        hideButton.identifier = NSUserInterfaceItemIdentifier("move.hide")
+        hideButton.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.hide)
         hideButton.onPress = { [weak self] in self?.onAction?(.close) }
         cancelButton.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.cancel)
         cancelButton.onPress = { [weak self] in
@@ -399,20 +404,20 @@ public final class MoveSheet: NSView {
             self.onAction?(ends ? .close : .cancel)
         }
 
-        bodyScroll.drawsBackground = false
-        bodyScroll.borderType = .noBorder
-        bodyScroll.hasVerticalScroller = true
-        bodyScroll.scrollerStyle = .overlay
-        bodyScroll.autohidesScrollers = true
-        bodyScroll.documentView = bodyDocument
+        page.drawsBackground = false
+        page.borderType = .noBorder
+        page.hasVerticalScroller = true
+        page.scrollerStyle = .overlay
+        page.autohidesScrollers = true
+        page.documentView = document
 
         for view in [
-            travelField, sharedHeading, sharedBox, keptSharedField, staysButton, staysScroll, stopsField, queuedField, newSessionField,
-            organizationLabel, organizationMenu, projectLabel, projectMenu,
+            route, loadingMark, loadingField, travelField, sharedHeading, keptSharedField, staysButton, staysScroll, stopsNote, queuedNote,
+            newSessionNote, organizationLabel, organizationMenu, projectLabel, projectMenu, doneMark, doneField,
         ] {
-            bodyDocument.addSubview(view)
+            document.addSubview(view)
         }
-        for view in [headingField, loadingField, bodyScroll, progressField, bar, doneField, problemField, moveButton, cancelButton, hideButton] {
+        for view in [header, page, progressField, bar, problemField, moveButton, cancelButton, hideButton] {
             addSubview(view)
         }
     }
@@ -423,28 +428,30 @@ public final class MoveSheet: NSView {
         let m = model
         let name = m.workspaceName
         switch m.phase {
-        case .moving: headingField.stringValue = "Moving \(name) to \(m.targetName)"
-        case .done: headingField.stringValue = "\(name) is on \(m.targetName)"
-        case .failed: headingField.stringValue = "The move of \(name) stopped"
-        default: headingField.stringValue = "Move \(name) to \(m.targetName)?"
+        case .moving: header.titleField.stringValue = "Moving \(name) to \(m.targetName)"
+        case .done: header.titleField.stringValue = "\(name) is on \(m.targetName)"
+        case .failed: header.titleField.stringValue = "The move of \(name) stopped"
+        default: header.titleField.stringValue = "Move \(name) to \(m.targetName)?"
         }
-        // The boxes and pickers answer while the owner can still choose.
+        route.show(from: m.sourceName, to: m.targetName)
+        // The switches and pickers answer while the owner can still choose.
         let choosing = m.phase == .looking || m.phase == .ready
-        bodyScroll.isHidden = m.phase == .done
+        let done = m.phase == .done
 
         loadingField.isHidden = m.phase != .looking
+        loadingMark.isHidden = loadingField.isHidden
         // After a pick, the target is the one that is looked at again.
         loadingField.stringValue = m.check == nil ? "Looking at the files…" : "Checking \(m.targetName)…"
-        setText(travelField, m.travelText)
+        setText(travelField, done ? "" : m.travelText)
 
-        refreshShared(m, enabled: choosing)
-        setText(keptSharedField, m.keptSharedText)
-        refreshStays(m)
-        setText(stopsField, m.stopsText)
-        setText(queuedField, m.queuedText)
-        setText(newSessionField, m.newSessionText)
-        refreshLacks(m)
-        refreshPickers(m, enabled: choosing)
+        refreshShared(m, enabled: choosing, hidden: done)
+        setText(keptSharedField, done ? "" : m.keptSharedText)
+        refreshStays(m, hidden: done)
+        stopsNote.show(done ? "" : m.stopsText)
+        queuedNote.show(done ? "" : m.queuedText)
+        newSessionNote.show(done ? "" : m.newSessionText)
+        refreshLacks(m, hidden: done)
+        refreshPickers(m, enabled: choosing, hidden: done)
 
         let running = m.phase == .moving
         progressField.isHidden = !running
@@ -453,6 +460,7 @@ public final class MoveSheet: NSView {
         bar.fraction = m.fraction ?? 0
 
         setText(doneField, m.doneText)
+        doneMark.isHidden = doneField.isHidden
         setText(problemField, m.error)
 
         let buttons = buttonStates(m)
@@ -463,15 +471,17 @@ public final class MoveSheet: NSView {
         cancelButton.isHidden = buttons.cancel == nil
         if let state = buttons.cancel { cancelButton.show(title: state.title, style: state.style, enabled: true) }
         needsLayout = true
+        // The overlay sizes the dialog from what it shows.
+        superview?.needsLayout = true
     }
 
-    private func setText(_ field: NSTextField, _ text: String) {
-        field.stringValue = text
+    private func setText(_ field: DialogParagraph, _ text: String) {
+        field.set(text)
         field.isHidden = text.isEmpty
     }
 
     private func buttonStates(_ m: MoveSheetModel) -> (
-        move: (title: String, enabled: Bool)?, cancel: (title: String, style: MoveSheetButton.Style)?
+        move: (title: String, enabled: Bool)?, cancel: (title: String, style: DialogButton.Style)?
     ) {
         switch m.phase {
         case .looking, .ready:
@@ -501,29 +511,17 @@ public final class MoveSheet: NSView {
         }
     }
 
-    private func refreshShared(_ m: MoveSheetModel, enabled: Bool) {
-        let rows = m.sharedRows
+    private func refreshShared(_ m: MoveSheetModel, enabled: Bool, hidden: Bool) {
+        let rows = hidden ? [] : m.sharedRows
         sharedHeading.isHidden = rows.isEmpty
-        sharedBox.isHidden = rows.isEmpty
         if sharedViews.map(\.path) != rows.map(\.id) {
             for view in sharedViews { view.removeFromSuperview() }
-            for line in sharedLines { line.removeFromSuperview() }
-            sharedViews = []
-            sharedLines = []
-            for (index, row) in rows.enumerated() {
+            sharedViews = rows.map { row in
                 let view = MoveSharedRowView(path: row.id)
-                view.checkbox.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.shared(row.id))
-                view.onToggle = { [weak self] path in
-                    guard let self else { return }
-                    self.onAction?(.toggleShared(path))
-                }
-                sharedBox.addSubview(view)
-                sharedViews.append(view)
-                if index < rows.count - 1 {
-                    let line = shellLine()
-                    sharedBox.addSubview(line)
-                    sharedLines.append(line)
-                }
+                view.toggle.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.shared(row.id))
+                view.onToggle = { [weak self] path in self?.onAction?(.toggleShared(path)) }
+                document.addSubview(view)
+                return view
             }
         }
         for (view, row) in zip(sharedViews, rows) {
@@ -531,57 +529,41 @@ public final class MoveSheet: NSView {
         }
     }
 
-    private func refreshStays(_ m: MoveSheetModel) {
+    private func refreshStays(_ m: MoveSheetModel, hidden: Bool) {
         let entries = m.stays
-        let title = m.staysTitle
+        let title = hidden ? "" : m.staysTitle
         staysButton.isHidden = title.isEmpty
-        staysButton.show(title: title, open: staysOpen)
+        staysButton.show(title: title, count: entries.count, open: staysOpen)
         staysButton.setAccessibilityExpanded(staysOpen)
         staysScroll.isHidden = title.isEmpty || !staysOpen
-        guard staysRows.map(\.stringValue) != entries else { return }
+        guard staysRows.map(\.entry) != entries else { return }
         for row in staysRows { row.removeFromSuperview() }
         staysRows = entries.map { entry in
-            let field = shellLabel("", font: Theme.Font.mono(12.5), color: Theme.Color.text)
-            field.lineBreakMode = .byTruncatingMiddle
-            field.attributedStringValue = MoveSheet.staysLine(entry)
-            staysDocument.addSubview(field)
-            return field
+            let row = MoveStayRow(entry)
+            staysDocument.addSubview(row)
+            return row
         }
     }
 
-    /// "<name> · <size>": the name in the code font, the size in the small
-    /// quiet one.
-    private static func staysLine(_ entry: String) -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingMiddle
-        let line = NSMutableAttributedString(
-            string: entry,
-            attributes: [.font: Theme.Font.mono(12.5), .foregroundColor: Theme.Color.text, .paragraphStyle: paragraph])
-        if let dot = entry.range(of: " · ", options: .backwards) {
-            let tail = NSRange(dot.lowerBound..<entry.endIndex, in: entry)
-            line.addAttributes([.font: Theme.Font.ui(Theme.Sheet.metaSize), .foregroundColor: Theme.Color.mute], range: tail)
-        }
-        return line
-    }
-
-    private func refreshLacks(_ m: MoveSheetModel) {
-        let texts = m.lackTexts
-        if lackFields.map(\.stringValue) != texts {
-            for field in lackFields { field.removeFromSuperview() }
-            lackFields = texts.enumerated().map { index, text in
-                let field = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.del)
-                field.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.lack(index))
-                field.stringValue = text
+    private func refreshLacks(_ m: MoveSheetModel, hidden: Bool) {
+        let texts = hidden ? [] : m.lackTexts
+        if lackNotes.map(\.field.stringValue) != texts {
+            for note in lackNotes { note.removeFromSuperview() }
+            lackNotes = texts.enumerated().map { index, text in
+                let note = MoveNote(color: Theme.Color.del)
+                note.field.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.lack(index))
+                note.show(text)
                 // Before the pickers, so VoiceOver reads the lack first.
-                bodyDocument.addSubview(field, positioned: .below, relativeTo: organizationLabel)
-                return field
+                document.addSubview(note, positioned: .below, relativeTo: organizationLabel)
+                return note
             }
         }
     }
 
-    private func refreshPickers(_ m: MoveSheetModel, enabled: Bool) {
-        organizationLabel.isHidden = !m.showsOrganizationPicker
-        organizationMenu.isHidden = !m.showsOrganizationPicker
+    private func refreshPickers(_ m: MoveSheetModel, enabled: Bool, hidden: Bool) {
+        let organization = m.showsOrganizationPicker && !hidden
+        organizationLabel.isHidden = !organization
+        organizationMenu.isHidden = !organization
         organizationLabel.stringValue = "Organization on \(m.targetName)"
         organizationMenu.setAccessibilityLabel(organizationLabel.stringValue)
         organizationMenu.configure(
@@ -591,8 +573,9 @@ public final class MoveSheet: NSView {
             self?.onAction?(.pickOrganization(id))
             self?.restorePickers()
         }
-        projectLabel.isHidden = !m.showsProjectPicker
-        projectMenu.isHidden = !m.showsProjectPicker
+        let project = m.showsProjectPicker && !hidden
+        projectLabel.isHidden = !project
+        projectMenu.isHidden = !project
         projectLabel.stringValue = "Project on \(m.targetName)"
         projectMenu.setAccessibilityLabel(projectLabel.stringValue)
         projectMenu.configure(
@@ -613,233 +596,291 @@ public final class MoveSheet: NSView {
 
     public override func layout() {
         super.layout()
-        let pad = Theme.Sheet.padding
-        let gap = Theme.Sheet.gap
-        let content = max(0, bounds.width - pad * 2)
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Theme.Dialog.header)
+        let inset = Theme.Dialog.inset
+        let content = max(0, bounds.width - 2 * inset)
+        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
+        let pinned = layoutPinned(x: inset, width: content, bottom: buttonsY - Theme.Dialog.footTop)
+        let pageBottom = buttonsY - Theme.Dialog.footTop - pinned
+        page.frame = NSRect(x: 0, y: Theme.Dialog.header, width: bounds.width, height: max(0, pageBottom - Theme.Dialog.header))
+        let height = layoutPage(width: bounds.width)
+        document.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(height, page.frame.height))
+        let line = height > page.frame.height + 0.5 ? pageBottom : nil
+        if line != footLine {
+            footLine = line
+            needsDisplay = true
+        }
 
-        var y = pad
-        headingField.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.titleHeight)
-        y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
+        var right = bounds.width - inset
+        for button in [moveButton, cancelButton, hideButton] where !button.isHidden {
+            let width = DialogButton.width(of: button.title, style: button.style)
+            button.frame = NSRect(x: right - width, y: buttonsY, width: width, height: Theme.Dialog.buttonHeight)
+            right = button.frame.minX - Theme.Dialog.buttonGap
+        }
+    }
 
-        let buttonsY = bounds.height - pad - Theme.Sheet.buttonHeight
-        let pinnedHeight = layoutPinned(pad: pad, content: content, bottom: buttonsY)
-        let bodyBottom = buttonsY - (pinnedHeight > 0 ? pinnedHeight + gap : 0) - gap
+    /// The pinned lines over the buttons, bottom up from `bottom`: what is
+    /// on its way with its bar, then the problem. Answers their height with
+    /// the space over them.
+    private func layoutPinned(x: CGFloat, width: CGFloat, bottom: CGFloat) -> CGFloat {
+        var y = bottom
+        if !problemField.isHidden {
+            let height = min(3 * problemField.line, problemField.height(forWidth: width))
+            y -= height
+            problemField.frame = NSRect(x: x, y: y, width: width, height: height)
+            y -= Theme.Dialog.rowPadding
+        } else {
+            problemField.frame = .zero
+        }
+        if !bar.isHidden {
+            y -= Theme.Dialog.barHeight
+            bar.frame = NSRect(x: x, y: y, width: width, height: Theme.Dialog.barHeight)
+            y -= MoveMetric.barGap + Theme.Dialog.textLine
+            let text = fittedSize(progressField)
+            progressField.frame = NSRect(x: x, y: y + ((Theme.Dialog.textLine - text.height) / 2).rounded(), width: width, height: text.height)
+            y -= Theme.Dialog.rowPadding
+        } else {
+            bar.frame = .zero
+            progressField.frame = .zero
+        }
+        return bottom - y
+    }
 
-        // Before the check, the line of the wait stands where the body will be.
-        let waiting = loadingField.isHidden == false && model.check == nil
-        if waiting {
-            loadingField.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.labelHeight)
-        } else if loadingField.isHidden {
+    /// Lays the page out for the dialog's `width`; answers its height.
+    private func layoutPage(width: CGFloat) -> CGFloat {
+        let inset = Theme.Dialog.inset
+        let content = max(0, width - 2 * inset)
+        var y = Theme.Dialog.top
+        route.frame = NSRect(x: inset, y: y, width: content, height: route.height)
+        y += route.height + Theme.Dialog.rowPadding
+
+        func paragraph(_ field: DialogParagraph) {
+            guard !field.isHidden else {
+                field.frame = .zero
+                return
+            }
+            let height = field.height(forWidth: content)
+            field.frame = NSRect(x: inset, y: y, width: content, height: height)
+            y += height + Theme.Dialog.rowPadding
+        }
+        if !loadingField.isHidden {
+            let slot = Theme.Dialog.markSlot
+            loadingMark.frame = NSRect(x: inset, y: y + ((Theme.Dialog.textLine - slot) / 2).rounded(), width: slot, height: slot)
+            let text = fittedSize(loadingField)
+            loadingField.frame = NSRect(
+                x: inset + slot + Theme.Dialog.markGap, y: y + ((Theme.Dialog.textLine - text.height) / 2).rounded(),
+                width: max(0, content - slot - Theme.Dialog.markGap), height: text.height)
+            y += Theme.Dialog.textLine + Theme.Dialog.rowPadding
+        } else {
+            loadingMark.frame = .zero
             loadingField.frame = .zero
         }
-        if model.phase == .done {
-            doneField.frame = NSRect(x: pad, y: y, width: content, height: MoveSheet.wrapHeight(doneField, width: content, line: Theme.Sheet.textLineHeight))
+        if !doneField.isHidden {
+            let slot = Theme.Dialog.markSlot
+            let text = max(0, content - slot - Theme.Dialog.markGap)
+            let height = doneField.height(forWidth: text)
+            doneMark.frame = NSRect(x: inset, y: y + ((Theme.Dialog.labelLine - slot) / 2).rounded(), width: slot, height: slot)
+            doneField.frame = NSRect(x: inset + slot + Theme.Dialog.markGap, y: y, width: text, height: height)
+            y += height + Theme.Dialog.rowPadding
+        } else {
+            doneMark.frame = .zero
+            doneField.frame = .zero
         }
-        bodyScroll.frame = NSRect(x: pad, y: y, width: content, height: max(0, bodyBottom - y))
-        let documentHeight = layoutBody(width: content)
-        bodyDocument.frame = NSRect(x: 0, y: 0, width: content, height: max(documentHeight, bodyScroll.frame.height))
+        paragraph(travelField)
 
-        let moveWidth = MoveSheet.buttonWidth(moveButton.title)
-        let cancelWidth = MoveSheet.buttonWidth(cancelButton.title)
-        var right = bounds.width - pad
-        if !moveButton.isHidden {
-            moveButton.frame = NSRect(x: right - moveWidth, y: buttonsY, width: moveWidth, height: Theme.Sheet.buttonHeight)
-            right = moveButton.frame.minX - Theme.Sheet.buttonGap
+        if !sharedHeading.isHidden {
+            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            sharedHeading.frame = NSRect(x: inset, y: y, width: content, height: Theme.Dialog.headingLine)
+            y += Theme.Dialog.headingLine + Theme.Dialog.headingBottom
+            for view in sharedViews {
+                view.frame = NSRect(x: inset, y: y, width: content, height: MoveSharedRowView.height)
+                y += MoveSharedRowView.height
+            }
+            y += Theme.Dialog.headingBottom
+        } else {
+            sharedHeading.frame = .zero
         }
-        if !cancelButton.isHidden {
-            cancelButton.frame = NSRect(x: right - cancelWidth, y: buttonsY, width: cancelWidth, height: Theme.Sheet.buttonHeight)
-            right = cancelButton.frame.minX - Theme.Sheet.buttonGap
-        }
-        if !hideButton.isHidden {
-            let hideWidth = MoveSheet.buttonWidth("Hide")
-            hideButton.frame = NSRect(x: right - hideWidth, y: buttonsY, width: hideWidth, height: Theme.Sheet.buttonHeight)
-        }
-    }
+        paragraph(keptSharedField)
 
-    /// The pinned lines under the body, bottom up from `bottom` (the top of
-    /// the buttons). Answers their height with the gaps between them.
-    private func layoutPinned(pad: CGFloat, content: CGFloat, bottom: CGFloat) -> CGFloat {
-        let gap = Theme.Sheet.gap
-        var items: [(views: [NSView], height: CGFloat)] = []
-        if !loadingField.isHidden, model.check != nil { items.append(([loadingField], Theme.Sheet.labelHeight)) }
-        if !progressField.isHidden {
-            items.append(([progressField, bar], Theme.Sheet.textLineHeight + 8 + MoveBar.height))
-        }
-        // After the move the line stands alone under the heading.
-        if !doneField.isHidden, model.phase != .done { items.append(([doneField], MoveSheet.wrapHeight(doneField, width: content, line: Theme.Sheet.textLineHeight))) }
-        if !problemField.isHidden {
-            let lines = min(3, Int(MoveSheet.wrapHeight(problemField, width: content, line: Theme.Sheet.textLineHeight) / Theme.Sheet.textLineHeight))
-            items.append(([problemField], CGFloat(max(1, lines)) * Theme.Sheet.textLineHeight))
-        }
-        guard !items.isEmpty else { return 0 }
-        let total = items.reduce(0) { $0 + $1.height } + gap * CGFloat(items.count - 1)
-        var y = bottom - gap - total
-        for item in items {
-            if item.views.count == 2 {
-                item.views[0].frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.textLineHeight)
-                item.views[1].frame = NSRect(x: pad, y: y + Theme.Sheet.textLineHeight + 8, width: content, height: MoveBar.height)
-            } else if let view = item.views.first {
-                view.frame = NSRect(x: pad, y: y, width: content, height: item.height)
-            }
-            y += item.height + gap
-        }
-        return total
-    }
-
-    /// Stacks the parts of the body that show, `gap` apart. Answers the
-    /// height of the document.
-    private func layoutBody(width: CGFloat) -> CGFloat {
-        let gap = Theme.Sheet.gap
-        var y: CGFloat = 0
-        func place(_ view: NSView, _ height: CGFloat) {
-            view.frame = NSRect(x: 0, y: y, width: width, height: height)
-            y += height + gap
-        }
-        func wrapped(_ field: NSTextField, line: CGFloat = Theme.Sheet.textLineHeight) {
-            guard !field.isHidden else { field.frame = .zero; return }
-            place(field, MoveSheet.wrapHeight(field, width: width, line: line))
-        }
-        wrapped(travelField)
-        if !sharedBox.isHidden {
-            sharedHeading.frame = NSRect(x: 0, y: y, width: width, height: Theme.Sheet.labelHeight)
-            y += Theme.Sheet.labelHeight + Theme.Sheet.labelGap
-            let count = CGFloat(sharedViews.count)
-            let boxHeight = count * Theme.Sheet.rowHeight + max(0, count - 1)
-            sharedBox.frame = NSRect(x: 0, y: y, width: width, height: boxHeight)
-            for (index, view) in sharedViews.enumerated() {
-                view.frame = NSRect(x: 0, y: CGFloat(index) * (Theme.Sheet.rowHeight + 1), width: width, height: Theme.Sheet.rowHeight)
-            }
-            for (index, line) in sharedLines.enumerated() {
-                line.frame = NSRect(x: 0, y: CGFloat(index) * (Theme.Sheet.rowHeight + 1) + Theme.Sheet.rowHeight, width: width, height: 1)
-            }
-            y += boxHeight + gap
-        }
-        wrapped(keptSharedField, line: Theme.Sheet.labelHeight)
         if !staysButton.isHidden {
-            place(staysButton, Theme.Sheet.agentRowButtonHeight)
-            // An open list sits close under its head; a folded one has the usual gap.
-            if !staysScroll.isHidden { y -= gap - Theme.Sheet.labelGap }
+            staysButton.frame = NSRect(x: inset, y: y, width: content, height: MoveDisclosure.height)
+            y += MoveDisclosure.height + (staysScroll.isHidden ? Theme.Dialog.rowPadding : Theme.Dialog.headingBottom)
         } else {
             staysButton.frame = .zero
         }
         if !staysScroll.isHidden {
-            let rowHeight = Theme.Usage.tableRowHeight
-            let all = CGFloat(staysRows.count) * rowHeight
-            place(staysScroll, min(all, rowHeight * 5.5))
-            for (index, field) in staysRows.enumerated() {
-                let height = fittedSize(field).height
-                field.frame = NSRect(
-                    x: Theme.Sheet.fieldPaddingX, y: CGFloat(index) * rowHeight + (rowHeight - height) / 2,
-                    width: max(0, width - Theme.Sheet.fieldPaddingX * 2), height: height)
+            let row = MoveStayRow.height
+            let all = CGFloat(staysRows.count) * row
+            let shown = min(all, row * MoveMetric.staysRows)
+            staysScroll.frame = NSRect(x: inset, y: y, width: content, height: shown)
+            staysDocument.frame = NSRect(x: 0, y: 0, width: content, height: all)
+            for (index, view) in staysRows.enumerated() {
+                view.frame = NSRect(x: 0, y: CGFloat(index) * row, width: content, height: row)
             }
-            staysDocument.frame = NSRect(x: 0, y: 0, width: width, height: all)
+            y += shown + Theme.Dialog.rowPadding
         } else {
             staysScroll.frame = .zero
         }
-        wrapped(stopsField)
-        wrapped(queuedField)
-        wrapped(newSessionField)
-        for field in lackFields { wrapped(field) }
-        for (label, menu) in [(organizationLabel, organizationMenu), (projectLabel, projectMenu)] where !menu.isHidden {
-            label.frame = NSRect(x: 0, y: y, width: width, height: Theme.Sheet.labelHeight)
-            menu.frame = NSRect(
-                x: 0, y: y + Theme.Sheet.labelHeight + Theme.Sheet.labelGap, width: width, height: Theme.Sheet.fieldHeight)
-            y += Theme.Sheet.labelHeight + Theme.Sheet.labelGap + Theme.Sheet.fieldHeight + gap
+
+        for note in [stopsNote, queuedNote, newSessionNote] + lackNotes {
+            guard !note.isHidden else {
+                note.frame = .zero
+                continue
+            }
+            let height = note.height(forWidth: content)
+            note.frame = NSRect(x: inset, y: y, width: content, height: height)
+            y += height + Theme.Dialog.rowPadding
         }
-        return max(0, y - gap)
+
+        for (label, menu) in [(organizationLabel, organizationMenu), (projectLabel, projectMenu)] where !menu.isHidden {
+            // A row (`SettingRow`): the label at the left, the picker at the right.
+            let rowHeight = Theme.Dialog.menuHeight
+            let menuWidth = min(Theme.Dialog.menuWidth, content / 2)
+            let text = fittedSize(label)
+            label.frame = NSRect(
+                x: inset, y: y + ((rowHeight - text.height) / 2).rounded(), width: max(0, content - menuWidth - Theme.Dialog.rowGap), height: text.height)
+            menu.frame = NSRect(x: inset + content - menuWidth, y: y, width: menuWidth, height: rowHeight)
+            y += rowHeight + Theme.Dialog.rowPadding
+        }
+        return y
     }
 
-    // MARK: Small parts
-
-    private static func wrapLabel(font: NSFont, color: NSColor) -> NSTextField {
-        let field = shellLabel("", font: font, color: color)
-        field.maximumNumberOfLines = 0
-        field.lineBreakMode = .byWordWrapping
-        field.usesSingleLineMode = false
-        field.cell?.wraps = true
-        field.cell?.isScrollable = false
-        return field
-    }
-
-    private static func wrapHeight(_ field: NSTextField, width: CGFloat, line: CGFloat) -> CGFloat {
-        guard width > 0, !field.stringValue.isEmpty else { return line }
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byWordWrapping
-        let rect = (field.stringValue as NSString).boundingRect(
-            with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: field.font ?? Theme.Font.ui(Theme.Sheet.textSize), .paragraphStyle: style])
-        // Lines of the sheet are a fixed height apart: count whole ones.
-        let font = field.font ?? Theme.Font.ui(Theme.Sheet.textSize)
-        let natural = ceil(font.ascender - font.descender + font.leading)
-        let lines = max(1, Int((ceil(rect.height) / max(1, natural)).rounded()))
-        return CGFloat(lines) * line
-    }
-
-    private static func buttonWidth(_ title: String) -> CGFloat {
-        shellTextSize(title, font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium)).width + Theme.Sheet.buttonPaddingX * 2
+    var dialogHeight: CGFloat {
+        // The page's height at the dialog's width; the pinned lines and the foot as `layout` places them.
+        let content = layoutPage(width: MoveSheet.size.width)
+        let pinned = layoutPinned(x: 0, width: MoveSheet.size.width - 2 * Theme.Dialog.inset, bottom: 0)
+        needsLayout = true
+        return min(MoveSheet.size.height, Theme.Dialog.header + content + pinned + DialogGround.foot)
     }
 }
 
-/// The bar of the bytes: a track of `raised` and a fill in `blue`.
+/// Ours: the numbers of the move's dialog that the web's parts do not give.
+private enum MoveMetric {
+    /// The list of what stays shows this many rows, then scrolls.
+    static let staysRows: CGFloat = 5.5
+    /// Between the line of what is on its way and its bar.
+    static let barGap: CGFloat = 8
+}
+
+/// The two machines of the move, as the web's machines (`MachinesSection`):
+/// the source's tile and name, an arrow, the target's.
 @MainActor
-private final class MoveBar: NSView {
-    static let height: CGFloat = 6
+private final class MoveRoute: FlippedView {
+    private let fromTile = DialogTile(.server)
+    private let toTile = DialogTile(.server)
+    private let fromField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let toField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let arrow = NSImageView()
 
-    var fraction: Double = 0 {
-        didSet {
-            needsDisplay = true
-            setAccessibilityValue("\(Int((fraction * 100).rounded())) percent")
-        }
-    }
+    let height = Theme.Dialog.tile
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.progressIndicator)
+    init() {
+        super.init(frame: .zero)
+        arrow.image = DialogGlyph.arrowRight.image(size: Theme.Dialog.mark, color: Theme.Color.soft)
+        arrow.imageScaling = .scaleNone
+        for view in [fromTile, fromField, arrow, toTile, toField] { addSubview(view) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("MoveBar is made in code")
+        fatalError("MoveRoute is made in code")
     }
 
-    override var isFlipped: Bool { true }
+    func show(from source: String, to target: String) {
+        fromField.stringValue = source
+        toField.stringValue = target
+        setAccessibilityElement(true)
+        setAccessibilityLabel("From \(source) to \(target)")
+        needsLayout = true
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let track = NSBezierPath(roundedRect: bounds, xRadius: MoveBar.height / 2, yRadius: MoveBar.height / 2)
-        Theme.Color.raised.setFill()
-        track.fill()
-        let fill = NSRect(x: 0, y: 0, width: max(MoveBar.height, bounds.width * CGFloat(fraction)), height: bounds.height)
-        guard fraction > 0 else { return }
-        Theme.Color.blue.setFill()
-        NSBezierPath(roundedRect: fill, xRadius: MoveBar.height / 2, yRadius: MoveBar.height / 2).fill()
+    override func layout() {
+        super.layout()
+        let side = Theme.Dialog.tile
+        let gap = Theme.Dialog.markGap
+        let arrowRoom = Theme.Dialog.mark + 2 * Theme.Dialog.rowGap
+        // Each machine has half of what the arrow leaves.
+        let half = max(0, (bounds.width - arrowRoom) / 2)
+        func place(_ tile: DialogTile, _ field: NSTextField, x: CGFloat) {
+            tile.frame = NSRect(x: x, y: 0, width: side, height: side)
+            let text = fittedSize(field)
+            field.frame = NSRect(x: x + side + gap, y: ((side - text.height) / 2).rounded(), width: min(text.width, max(0, half - side - gap)), height: text.height)
+        }
+        place(fromTile, fromField, x: 0)
+        let arrowX = min(fromField.frame.maxX, half) + Theme.Dialog.rowGap
+        arrow.frame = NSRect(x: arrowX, y: ((side - Theme.Dialog.mark) / 2).rounded(), width: Theme.Dialog.mark, height: Theme.Dialog.mark)
+        place(toTile, toField, x: arrow.frame.maxX + Theme.Dialog.rowGap)
     }
 }
 
-/// One row of the shared folders: the box and the path at the left, the
-/// size at the right.
+/// A note of the move: a dot of its color (`size-[7px]`, the web's state
+/// dots) at its first line, and its text in `text`, wrapped.
+@MainActor
+private final class MoveNote: FlippedView {
+    let field = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.text, line: Theme.Dialog.textLine)
+    private let color: NSColor
+
+    init(color: NSColor) {
+        self.color = color
+        super.init(frame: .zero)
+        addSubview(field)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("MoveNote is made in code")
+    }
+
+    func show(_ text: String) {
+        field.set(text)
+        isHidden = text.isEmpty
+        needsLayout = true
+    }
+
+    private var textX: CGFloat { Theme.Dialog.markSlot + Theme.Dialog.markGap }
+
+    func height(forWidth width: CGFloat) -> CGFloat {
+        field.height(forWidth: max(0, width - textX))
+    }
+
+    override func layout() {
+        super.layout()
+        field.frame = NSRect(x: textX, y: 0, width: max(0, bounds.width - textX), height: bounds.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dot = Theme.Dialog.dot
+        color.setFill()
+        NSBezierPath(ovalIn: NSRect(x: (Theme.Dialog.markSlot - dot) / 2, y: (Theme.Dialog.textLine - dot) / 2, width: dot, height: dot)).fill()
+    }
+}
+
+/// One shared folder as a row of the web's settings: its path in the code
+/// face and its size under it at the left, the web's switch at the right.
 @MainActor
 private final class MoveSharedRowView: FlippedView {
+    static let height: CGFloat = Theme.Dialog.labelLine + Theme.Dialog.detailGap + Theme.Dialog.detailLine + 2 * MoveSharedRowView.paddingY
+    /// Ours: the folders' rows are `py-2`, closer than a setting's.
+    private static let paddingY: CGFloat = 8
+
     let path: String
-    let checkbox = NSButton()
-    private let detailField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
+    let toggle = DialogSwitch(frame: .zero)
+    private let pathField = DialogText.label("", size: Theme.Dialog.codeSize, color: Theme.Color.text, mono: true)
+    private let detailField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
     var onToggle: ((String) -> Void)?
-    private var enabledNow = true
     private var checkedNow = false
 
     init(path: String) {
         self.path = path
         super.init(frame: .zero)
-        checkbox.setButtonType(.switch)
-        checkbox.appearance = NSAppearance(named: .darkAqua)
-        checkbox.focusRingType = .none
-        checkbox.target = self
-        checkbox.action = #selector(clicked)
-        checkbox.lineBreakMode = .byTruncatingMiddle
-        detailField.lineBreakMode = .byTruncatingTail
-        detailField.alignment = .right
-        addSubview(checkbox)
+        toggle.target = self
+        toggle.action = #selector(clicked)
+        pathField.lineBreakMode = .byTruncatingMiddle
+        pathField.stringValue = path
+        toggle.setAccessibilityLabel(path)
+        addSubview(pathField)
         addSubview(detailField)
+        addSubview(toggle)
     }
 
     @available(*, unavailable)
@@ -848,20 +889,13 @@ private final class MoveSharedRowView: FlippedView {
     }
 
     func show(_ row: MoveSharedRow, enabled: Bool) {
-        enabledNow = row.enabled && enabled
         checkedNow = row.checked
-        checkbox.isEnabled = enabledNow
-        checkbox.state = row.checked ? .on : .off
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingMiddle
-        checkbox.attributedTitle = NSAttributedString(
-            string: row.id,
-            attributes: [
-                .font: Theme.Font.mono(12.5), .foregroundColor: row.enabled ? Theme.Color.text : Theme.Color.mute,
-                .paragraphStyle: paragraph,
-            ])
-        checkbox.setAccessibilityHelp(row.enabled ? row.detail : "too many files to move")
-        // A folder above the limit of a pack has no box to check: say why.
+        toggle.isEnabled = row.enabled && enabled
+        toggle.state = row.checked ? .on : .off
+        toggle.needsDisplay = true
+        pathField.textColor = row.enabled ? Theme.Color.text : Theme.Color.soft
+        toggle.setAccessibilityHelp(row.enabled ? row.detail : "too many files to move")
+        // A folder above the limit of a pack has no switch to turn on: say why.
         detailField.stringValue = row.enabled ? row.detail : "\(MoveSharedRowView.bytesOnly(row.detail))+ · too many files to move"
         needsLayout = true
     }
@@ -874,80 +908,119 @@ private final class MoveSharedRowView: FlippedView {
 
     @objc private func clicked() {
         onToggle?(path)
-        // The click flipped the box itself: the model decides.
-        checkbox.state = checkedNow ? .on : .off
+        // The click flipped the switch itself: the model decides.
+        toggle.state = checkedNow ? .on : .off
+        toggle.needsDisplay = true
     }
 
     override func layout() {
         super.layout()
-        let pad = Theme.Sheet.fieldPaddingX
-        let detailWidth = min(fittedSize(detailField).width, bounds.width / 2)
+        let width = Theme.Dialog.switchWidth
+        toggle.frame = NSRect(
+            x: bounds.width - width, y: ((bounds.height - Theme.Dialog.switchHeight) / 2).rounded(), width: width, height: Theme.Dialog.switchHeight)
+        let column = max(0, toggle.frame.minX - Theme.Dialog.rowGap)
+        let top = Self.paddingY
+        let path = fittedSize(pathField)
+        pathField.frame = NSRect(x: 0, y: top + ((Theme.Dialog.labelLine - path.height) / 2).rounded(), width: min(path.width, column), height: path.height)
+        let detail = fittedSize(detailField)
         detailField.frame = NSRect(
-            x: bounds.width - pad - detailWidth, y: (bounds.height - fittedSize(detailField).height) / 2, width: detailWidth,
-            height: fittedSize(detailField).height)
-        let boxHeight = Theme.Sheet.fieldHeight
-        let left = pad - 2
-        checkbox.frame = NSRect(
-            x: left, y: (bounds.height - boxHeight) / 2, width: max(0, detailField.frame.minX - Theme.Sheet.gap - left), height: boxHeight)
+            x: 0, y: top + Theme.Dialog.labelLine + Theme.Dialog.detailGap + ((Theme.Dialog.detailLine - detail.height) / 2).rounded(), width: column,
+            height: detail.height)
     }
 }
 
-/// The head of the folded list: a small arrow and its title.
+/// The head of the folded list, as a heading of the web's list: a chevron,
+/// its title, and the count of its entries in `soft`.
 @MainActor
-private final class MoveDisclosure: NSButton {
-    var onPress: (@MainActor () -> Void)?
+private final class MoveDisclosure: HoverControl {
+    static let height: CGFloat = 28
 
-    init() {
+    private let titleField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let countField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
+    private var open = false
+
+    override init() {
+        super.init()
+        addSubview(titleField)
+        addSubview(countField)
+    }
+
+    func show(title: String, count: Int, open: Bool) {
+        self.open = open
+        titleField.stringValue = title
+        countField.stringValue = "\(count)"
+        attributedTitle = NSAttributedString(string: "")
+        setAccessibilityLabel(title)
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let glyph = Theme.Dialog.menuGlyph
+        let left = glyph + 6
+        let text = fittedSize(titleField)
+        let count = fittedSize(countField)
+        let width = min(text.width, max(0, bounds.width - left - count.width - 8))
+        titleField.frame = NSRect(x: left, y: ((bounds.height - text.height) / 2).rounded(), width: width, height: text.height)
+        countField.frame = NSRect(x: titleField.frame.maxX + 8, y: ((bounds.height - count.height) / 2).rounded() + 1, width: count.width, height: count.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let glyph = Theme.Dialog.menuGlyph
+        let box = NSRect(x: 0, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
+        (open ? DialogGlyph.chevronDown : DialogGlyph.chevronRight).draw(in: box, size: glyph, color: isHovered ? Theme.Color.text : Theme.Color.soft)
+    }
+}
+
+/// One entry of what stays: its name in the code face at the left, its
+/// size in `soft` at the right.
+@MainActor
+private final class MoveStayRow: FlippedView {
+    /// Ours: the rows of the list in its box.
+    static let height: CGFloat = 28
+
+    let entry: String
+    private let nameField: NSTextField
+    private let sizeField: NSTextField
+
+    init(_ entry: String) {
+        self.entry = entry
+        // "<name> · <size>", as the model gives it: the size after the last dot.
+        let parts = entry.range(of: " · ", options: .backwards).map { (String(entry[..<$0.lowerBound]), String(entry[$0.upperBound...])) }
+        nameField = DialogText.label(parts?.0 ?? entry, size: Theme.Dialog.codeSize, color: Theme.Color.text, mono: true)
+        nameField.lineBreakMode = .byTruncatingMiddle
+        sizeField = DialogText.label(parts?.1 ?? "", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
         super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        imagePosition = .imageLeading
-        alignment = .left
-        target = self
-        action = #selector(fire)
+        setAccessibilityElement(true)
+        setAccessibilityLabel(entry)
+        addSubview(nameField)
+        addSubview(sizeField)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("MoveDisclosure is made in code")
+        fatalError("MoveStayRow is made in code")
     }
 
-    override var isFlipped: Bool { true }
-
-    func show(title: String, open: Bool) {
-        let symbol = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
-        image = symbol?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
-        contentTintColor = Theme.Color.soft
-        self.title = title
-        attributedTitle = NSAttributedString(
-            string: " \(title)", attributes: [.font: Theme.Font.ui(Theme.Sheet.textSize, .medium), .foregroundColor: Theme.Color.soft])
-    }
-
-    @objc private func fire() {
-        onPress?()
+    override func layout() {
+        super.layout()
+        let pad = Theme.Dialog.boxPadding
+        let size = fittedSize(sizeField)
+        sizeField.frame = NSRect(x: bounds.width - pad - size.width, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+        let name = fittedSize(nameField)
+        nameField.frame = NSRect(
+            x: pad, y: ((bounds.height - name.height) / 2).rounded(), width: min(name.width, max(0, sizeField.frame.minX - 12 - pad)), height: name.height)
     }
 }
 
-/// A picker of the sheet: an item for each choice, with its ID as
-/// `representedObject`. While nothing is chosen, a first item with no ID
-/// names what to do.
+/// A picker of the sheet (the web's `Select`): an item for each choice,
+/// with its ID as `representedObject`. While nothing is chosen, a first
+/// item with no ID names what to do.
 @MainActor
-private final class MovePickMenu: NSPopUpButton {
+private final class MovePickMenu: DialogMenu {
     private var onPick: ((String) -> Void)?
     private var key: [String] = []
-
-    init() {
-        super.init(frame: .zero, pullsDown: false)
-        isBordered = true
-        font = Theme.Font.ui(Theme.Sheet.textSize)
-        appearance = NSAppearance(named: .darkAqua)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("MovePickMenu is made in code")
-    }
 
     func configure(
         choices: [(id: String, title: String)], selected: String, placeholder: String, enabled: Bool,
@@ -973,6 +1046,7 @@ private final class MovePickMenu: NSPopUpButton {
         }
         select(selected)
         isEnabled = enabled
+        needsDisplay = true
     }
 
     func select(_ id: String) {
@@ -982,53 +1056,11 @@ private final class MovePickMenu: NSPopUpButton {
             return
         }
         selectItem(at: index)
+        needsDisplay = true
     }
 
     @objc private func itemPicked(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         onPick?(id)
-    }
-}
-
-/// A button of the sheet, as the archive sheet draws its own: the main
-/// button has `text` behind and its word in `bg`; else `raised` behind and
-/// `text` (`mute` when it is off).
-@MainActor
-private final class MoveSheetButton: NSButton {
-    enum Style { case main, normal }
-
-    var onPress: (@MainActor () -> Void)?
-
-    init() {
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("MoveSheetButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    func show(title: String, style: Style, enabled: Bool) {
-        self.title = title
-        isEnabled = enabled
-        let main = style == .main
-        let background = main && enabled ? Theme.Color.text : Theme.Color.raised
-        let foreground = main && enabled ? Theme.Color.bg : (enabled ? Theme.Color.text : Theme.Color.mute)
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(
-            string: title, attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: foreground])
-    }
-
-    @objc private func fire() {
-        onPress?()
     }
 }

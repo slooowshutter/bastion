@@ -48,7 +48,7 @@ public struct PairingHost {
 ///   with the two clocks given here; `tick()` draws again now.
 @MainActor
 public final class PairingController {
-    private let shell: FocusShellView
+    private let shell: any AppHost
     private let host: @MainActor (String) -> PairingHost?
     private let clock: @MainActor () -> Date
     private let uptime: @MainActor () -> TimeInterval
@@ -74,7 +74,7 @@ public final class PairingController {
     /// `notice`: the log of the app, for a command that failed. It never
     /// gets the code or the link.
     public init(
-        shell: FocusShellView, clock: @escaping @MainActor () -> Date = { Date() },
+        shell: any AppHost, clock: @escaping @MainActor () -> Date = { Date() },
         uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         notice: @escaping @MainActor (String) -> Void, host: @escaping @MainActor (String) -> PairingHost?
     ) {
@@ -463,7 +463,7 @@ public final class PairingController {
         guard let sheet, sheet.number == number else { return }
         self.sheet = nil
         if !sheet.fixed, sheet.end == nil, let begun = sheet.begun { endPairing(begun.offerID, onHost: sheet.hostID) }
-        if sheet.overlay.superview === shell { shell.setSheet(nil) }
+        if shell.shownSheet === sheet.overlay { shell.setSheet(nil) }
         openWaiting()
     }
 
@@ -533,7 +533,7 @@ private final class PairOverlay: NSView {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(PairingControllerID.sheet)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        layer?.backgroundColor = Theme.Dialog.scrim.cgColor
         box.wantsLayer = true
         box.layer?.backgroundColor = Theme.Color.surface.cgColor
         box.layer?.cornerRadius = WorkMetric.sheetRadius

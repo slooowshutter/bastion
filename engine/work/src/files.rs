@@ -376,9 +376,9 @@ pub fn git_state(xy: &str) -> pb::FileGitState {
 
 /// One path of a list, before its kind and its size are known.
 #[derive(Clone)]
-struct Item {
+pub(crate) struct Item {
     /// The bytes of the relative path, with `/`.
-    path: Vec<u8>,
+    pub(crate) path: Vec<u8>,
     /// `None`: an untracked path; `symlink_metadata` decides its kind.
     kind: Option<pb::FileKind>,
     git: pb::FileGitState,
@@ -1008,7 +1008,15 @@ fn walk_root_dir(
 /// and the `rebuildable` entries of the project are not entered; a link, a
 /// FIFO, a socket and a device are not listed; a leftover write file is not
 /// listed. The walk stops at `limit` files.
-fn walk_folder(dir: &Path, prefix: &[u8], project: &ProjectRow, items: &mut Vec<Item>, skipped: &mut u32, cut: &mut bool, limit: usize) {
+pub(crate) fn walk_folder(
+    dir: &Path,
+    prefix: &[u8],
+    project: &ProjectRow,
+    items: &mut Vec<Item>,
+    skipped: &mut u32,
+    cut: &mut bool,
+    limit: usize,
+) {
     if *cut {
         return;
     }

@@ -158,10 +158,13 @@ public enum ChangesID {
 /// one for its file. The view draws nothing behind itself.
 @MainActor
 public final class DiffCountView: NSView {
-    private let addedField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.add)
-    private let removedField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.del)
+    private let addedField: NSTextField
+    private let removedField: NSTextField
     private var addedCount: UInt64
     private var removedCount: UInt64
+    /// Card A915. The space between the two counts: one space of the font,
+    /// or the web's `countGap`.
+    private let gap: CGFloat?
 
     public var added: UInt64 {
         get { addedCount }
@@ -180,9 +183,32 @@ public final class DiffCountView: NSView {
     }
 
     public init(added: UInt64, removed: UInt64) {
+        addedField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.add)
+        removedField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.del)
+        gap = nil
         addedCount = added
         removedCount = removed
         super.init(frame: .zero)
+        finishInit()
+    }
+
+    /// Card A915. The web's `Counts` (305): the row's face at `metaSize`
+    /// with figures of one width, "+12" in green, "−3" in red `countGap`
+    /// after it. The text of the second label stays `DiffCount.removedText`;
+    /// it is drawn with the minus sign of the web.
+    init(webAdded added: UInt64, removed: UInt64) {
+        addedField = shellLabel("", font: Theme.Review.metaFont, color: Theme.Review.green)
+        let minus = TypesetLabel.make("", font: Theme.Review.metaFont, color: Theme.Review.red)
+        minus.shown = { $0.replacingOccurrences(of: "-", with: "\u{2212}") }
+        removedField = minus
+        gap = Theme.Review.countGap
+        addedCount = added
+        removedCount = removed
+        super.init(frame: .zero)
+        finishInit()
+    }
+
+    private func finishInit() {
         addedField.identifier = NSUserInterfaceItemIdentifier(ChangesID.added)
         removedField.identifier = NSUserInterfaceItemIdentifier(ChangesID.removed)
         addSubview(addedField)
@@ -203,7 +229,7 @@ public final class DiffCountView: NSView {
         let addedSize = fittedSize(addedField)
         let removedSize = fittedSize(removedField)
         return NSSize(
-            width: addedSize.width + spaceWidth + removedSize.width,
+            width: addedSize.width + (gap ?? spaceWidth) + removedSize.width,
             height: max(addedSize.height, removedSize.height))
     }
 
@@ -213,7 +239,7 @@ public final class DiffCountView: NSView {
         let removedSize = fittedSize(removedField)
         let height = max(addedSize.height, removedSize.height)
         addedField.frame = NSRect(x: 0, y: 0, width: addedSize.width, height: height)
-        removedField.frame = NSRect(x: addedSize.width + spaceWidth, y: 0, width: removedSize.width, height: height)
+        removedField.frame = NSRect(x: addedSize.width + (gap ?? spaceWidth), y: 0, width: removedSize.width, height: height)
     }
 
     /// The width of one space of the monospaced font of the counts.
@@ -238,73 +264,73 @@ public final class DiffCountView: NSView {
 /// with "…".
 ///
 /// **With no file**, a label with the identifier `ChangesID.empty` shows
-/// `model.emptyText`, centered, `emptyTop` under the top, in
-/// `Theme.Font.ui(emptySize)`, `mute`, and nothing else shows.
+/// `model.emptyText` as the web's `Quiet` (`quietLabel`, `placeQuiet`), and
+/// nothing else shows.
 ///
-/// **The layout** with files, from the top:
+/// **The layout** with files (card A915, the web's `ChangesPanel` and
+/// `Diff`, `Theme.Review`), from the top:
 ///
-/// 1. **The list of files**, with `bodyPaddingX` at each side: one row for
-///    each file, `changeRowHeight` high, in a scroll view with no scroller
+/// 1. **The list of files**, `listInset` from each side: one row for each
+///    file, `changeRowHeight` high, in a scroll view with no scroller
 ///    shown. The list is as high as its rows, and at most
 ///    `changeListMaxShare` of the height of the view: then it scrolls. A
 ///    row is a button (an `NSControl`) with the identifier
 ///    `ChangesID.file(path)` and corners of `rowRadius`: `hover` behind
 ///    the row of `model.selectedPath`, `hoverWash` under the pointer, else
-///    nothing. A click sends `.select(path)`. From the left,
-///    `changeRowPaddingX` from the edge and `changeGap` apart:
-///    - the icon of the file, `changeIcon` wide, in `soft`: the SF Symbol
-///      `doc.text` for a name that ends in ".md", `curlybraces` for
-///      ".json", else `doc`;
-///    - the name (after the last "/") in `Theme.Font.ui(changeNameSize)`:
-///      `text`, and for a deleted file `mute` with a line through it;
+///    nothing. A click sends `.select(path)`. From the left, `rowPaddingX`
+///    from the edge and `rowGap` apart:
+///    - the web's `FileGlyph` of the file, `glyph` wide, in the web's `mute`;
+///    - the name (after the last "/") in `Theme.Font.ui(textSize)`: `text`
+///      when selected, else `soft`, and for a deleted file the web's `mute`
+///      with a line through it;
 ///    - the folder (the path before the last "/", empty at the top) in
-///      `Theme.Font.ui(changeDirSize)`, `mute`, cut with "…". For a rename
-///      it reads "from <oldPath>". The name is never cut before the
-///      folder is.
+///      `Theme.Font.ui(metaSize)`, the web's `mute`, cut with "…". For a
+///      rename it reads "from <old name>" when the folder stayed, else
+///      "from <old folder>". The name is never cut before the folder is.
 ///
-///    At the right, `changeRowPaddingX` from the edge: a `DiffCountView`
-///    with the identifier `ChangesID.counts(path)` and the counts of the
-///    file. A binary file has there the word "binary" in
-///    `Theme.Font.mono(countSize)`, `mute`, in a label with the same
-///    identifier.
+///    At the right, `rowPaddingX` from the edge: a `DiffCountView` (the
+///    web's `Counts`) with the identifier `ChangesID.counts(path)` and the
+///    counts of the file. A binary file has there "Binary", a file moved
+///    with no change "Moved", in `metaFont`, the web's `mute`, in a label
+///    with the same identifier.
 /// 2. With a note: the label `ChangesID.note`, `noteHeight` high, at
-///    `bodyPaddingX` + `changeRowPaddingX` from the left,
-///    `Theme.Font.ui(noteSize)`, `mute`, cut with "…".
-/// 3. `changeListBottom`, then a line of 1 in `line` over the whole width.
+///    `listInset` + `rowPaddingX` from the left, `Theme.Font.ui(metaSize)`,
+///    the web's `mute`, cut with "…".
+/// 3. `changeListBottom`, then, only while the list scrolls, a line of 1
+///    in `line` over the whole width.
 /// 4. **The diff**, down to the bottom, on `bg`: an `NSTableView` with the
 ///    identifier `ChangesID.diff` in a scroll view (no border, scrollers
-///    of the overlay style, both directions). One column, no head, no
-///    grid, no space between rows, no selection highlight of AppKit. One
-///    row for each entry of `model.diffRows`; only the rows on the screen
-///    have a view. `diffPaddingY` of empty space is above the first row
-///    and under the last. The column is as wide as the widest row, and at
-///    least as wide as the drawer: long lines scroll sideways and never
-///    wrap. Every text is `Theme.Font.mono(diffSize)`. The view of a row
-///    has the identifier `ChangesID.diffRow(index)`:
-///    - **A hunk row** is `hunkRowHeight` high: the head line in `mute`,
-///      `hunkPaddingX` from the left, centered in the height.
-///    - **A line row** is `diffLineHeight` high. From the left: the number
-///      of the old side, then the number of the new side, each in a
-///      column of `diffNumberWidth`, right aligned with
-///      `diffNumberPaddingRight` at its right, in `faint` (an empty place
-///      for a side that the line does not have); the sign in a column of
-///      `diffSignWidth`: "+" in `add`, "-" in `del`, nothing for a line of
-///      context; the text of the line; `diffPaddingRight`. An added line
-///      has `diffAddBackground` behind the whole row and its text in
-///      `diffAddText`; a removed line `diffDelBackground` and
-///      `diffDelText`; a line of context nothing behind it and its text in
-///      `soft`. A tab of the text is drawn as four spaces.
-///    - **A note row** (`DiffLine.Kind.note`) is `diffLineHeight` high: "\"
-///      and a space and the text of the note, in `faint`, where the text
-///      of a line starts.
+///    of the overlay style, both directions), its right `fade` dissolving.
+///    One column, no head, no grid, no space between rows, no selection
+///    highlight of AppKit. One row for each entry of `model.diffRows`;
+///    only the rows on the screen have a view. `diffBottom` of empty space
+///    is under the last row. The column is as wide as the widest row, and
+///    at least as wide as the view: long lines scroll sideways and never
+///    wrap. The code is `Theme.Font.mono(codeSize)`. The view of a row has
+///    the identifier `ChangesID.diffRow(index)`:
+///    - **A hunk row** is the place of the hunk (`DiffRowView.place`: its
+///      head with no "@@ … @@", or "From line <n>") in the web's `mute`,
+///      `placeLeft` from the left, on a line of `lineHeight`, with
+///      `placeBelow` under it and `placeAbove` above it after a hunk.
+///    - **A line row** is `lineHeight` high. From the left: one number (the
+///      new side's, the old side's for a removed line) in a column of
+///      `numberWidth`, right aligned, in the web's `faint`, or in the
+///      line's green or red at `toneAlpha`; the mark in a column of
+///      `signWidth`: "+" in the web's green, "−" in its red, nothing for a
+///      line of context; the code in the colors of the editor on `body`;
+///      `codeRight`. An added line has `addWash` behind the whole row, a
+///      removed line `delWash`. A tab of the text is drawn as four spaces.
+///    - **A note row** (`DiffLine.Kind.note`) is `lineHeight` high: "\"
+///      and a space and the text of the note, in the web's `faint`, where
+///      the code of a line starts.
 ///
 ///    A click on a row does what `activateDiffRow` does.
 /// 5. **The note of the diff**: a label with the identifier
-///    `ChangesID.diffNote`, `Theme.Font.ui(noteSize)`, `mute`. While
-///    `hunks` is empty it is centered in the width, `emptyTop` under the
-///    line of step 3. With hunks it is a bar of `noteHeight` at the bottom
-///    of the view, on `surface`, with a line of 1 in `line` above it and
-///    its text `hunkPaddingX` from the left. With an empty note it is hidden.
+///    `ChangesID.diffNote`, `Theme.Font.ui(noteSize)`, the web's `mute`,
+///    `placeLeft` from the left. While `hunks` is empty it stands
+///    `noteTop` under the list. With hunks it is a bar of `noteHeight` at
+///    the bottom of the view, with a line of 1 in `line` above it. With an
+///    empty note it is hidden.
 @MainActor
 public final class ChangesDrawerView: NSView {
     private var storedModel: ChangesDrawerModel
@@ -312,14 +338,15 @@ public final class ChangesDrawerView: NSView {
 
     private let listScroll = NSScrollView()
     private let listContent = FlippedView()
-    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
+    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Review.mute)
     private let rule = shellLine()
     private let diffScroll = NSScrollView()
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("changes.column"))
     private let diffNoteRule = shellLine()
-    private let diffNoteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
-    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.emptySize), color: Theme.Color.mute)
+    private let diffNoteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Review.mute)
+    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.quietTitleSize), color: Theme.Color.soft)
+    private let fade = DiffFadeView()
 
     /// What the view shows. A new value never sends an action. A new
     /// value with the same `selectedPath` keeps the scroll place of the
@@ -360,14 +387,12 @@ public final class ChangesDrawerView: NSView {
         diffScroll.autohidesScrollers = true
         diffScroll.scrollerStyle = .overlay
         diffScroll.automaticallyAdjustsContentInsets = false
-        diffScroll.contentInsets = NSEdgeInsets(top: Theme.Review.diffPaddingY, left: 0, bottom: Theme.Review.diffPaddingY, right: 0)
 
         column.resizingMask = []
         table.addTableColumn(column)
         table.style = .plain
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.headerView = nil
-        table.rowHeight = Theme.Review.diffLineHeight
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.selectionHighlightStyle = .none
         table.backgroundColor = .clear
@@ -395,7 +420,20 @@ public final class ChangesDrawerView: NSView {
         emptyLabel.alignment = .center
         addSubview(emptyLabel)
 
+        wearTheWebsLook()
         apply(storedModel)
+    }
+
+    /// Card A915. The web's `ChangesPanel` and `Diff`: the notes in its
+    /// sizes and `mute`, the diff in the editor's size with no space above
+    /// it, its right end dissolving, and the empty text as its `Quiet`.
+    private func wearTheWebsLook() {
+        let look = Theme.Review.self
+        quietLabel(emptyLabel, detail: false)
+        diffScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: look.diffBottom, right: 0)
+        table.rowHeight = look.lineHeight
+        // Over the code and under the scrollers, which stay in sight.
+        diffScroll.addSubview(fade, positioned: .above, relativeTo: diffScroll.contentView)
     }
 
     @available(*, unavailable)
@@ -405,48 +443,70 @@ public final class ChangesDrawerView: NSView {
 
     public override var isFlipped: Bool { true }
 
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the labels, the lines, the ground of the diff, and the rows
+    /// of the files and of the diff, made again (the place of the scroll
+    /// stays).
+    func applyColors() {
+        for label in [noteLabel, diffNoteLabel] { label.textColor = Theme.Review.mute }
+        emptyLabel.textColor = Theme.Color.soft
+        fade.needsDisplay = true
+        for line in [rule, diffNoteRule] { line.layer?.backgroundColor = Theme.Color.line.cgColor }
+        diffScroll.backgroundColor = Theme.Color.bg
+        rebuildFileRows()
+        table.reloadData()
+        needsLayout = true
+    }
+
+    /// Card A915. The layout of the web's `ChangesPanel` (938): the list
+    /// `px-2 pb-2.5`, at most `changeListMaxShare` of the height, with a
+    /// line under it only when it scrolls; the diff under it, down to the
+    /// bottom; a note in place of the diff `px-5 pt-2`, at the left.
     public override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let width = bounds.width
         let height = bounds.height
-        let pad = Theme.Review.bodyPaddingX
-        let contentWidth = max(0, width - 2 * pad)
+        let contentWidth = max(0, width - 2 * look.listInset)
 
-        let rowsHeight = CGFloat(storedModel.files.count) * Theme.Review.changeRowHeight
-        let listHeight = min(rowsHeight, height * Theme.Review.changeListMaxShare)
-        listScroll.frame = NSRect(x: pad, y: 0, width: contentWidth, height: listHeight)
+        let rowsHeight = CGFloat(storedModel.files.count) * look.changeRowHeight
+        let listHeight = min(rowsHeight, (height * look.changeListMaxShare).rounded())
+        listScroll.frame = NSRect(x: look.listInset, y: 0, width: contentWidth, height: listHeight)
         listContent.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(rowsHeight, listHeight))
         for (index, row) in listContent.subviews.enumerated() {
-            row.frame = NSRect(x: 0, y: CGFloat(index) * Theme.Review.changeRowHeight, width: contentWidth, height: Theme.Review.changeRowHeight)
+            row.frame = NSRect(x: 0, y: CGFloat(index) * look.changeRowHeight, width: contentWidth, height: look.changeRowHeight)
         }
 
         var y = listHeight
         if !storedModel.note.isEmpty {
-            noteLabel.frame = NSRect(x: pad + Theme.Review.changeRowPaddingX, y: y, width: max(0, contentWidth - Theme.Review.changeRowPaddingX), height: Theme.Review.noteHeight)
+            noteLabel.frame = NSRect(x: look.listInset + look.rowPaddingX, y: y, width: max(0, contentWidth - look.rowPaddingX), height: Theme.Review.noteHeight)
             y += Theme.Review.noteHeight
         }
-        y += Theme.Review.changeListBottom
+        y += look.changeListBottom
+        let scrolls = rowsHeight > listHeight + 0.5
+        rule.isHidden = storedModel.files.isEmpty || !scrolls
         rule.frame = NSRect(x: 0, y: y, width: width, height: 1)
-        y += 1
+        if scrolls { y += 1 }
 
         updateColumnWidth()
 
         let bar = !storedModel.hunks.isEmpty && !storedModel.diffNote.isEmpty ? Theme.Review.noteHeight : 0
         diffScroll.frame = NSRect(x: 0, y: y, width: width, height: max(0, height - y - bar))
+        fade.frame = NSRect(x: max(0, width - look.fade), y: 0, width: min(look.fade, width), height: diffScroll.frame.height)
+        fade.isHidden = storedModel.hunks.isEmpty
 
         if !storedModel.diffNote.isEmpty {
+            diffNoteLabel.alignment = .left
             if storedModel.hunks.isEmpty {
-                diffNoteLabel.alignment = .center
-                diffNoteLabel.frame = NSRect(x: 0, y: y + Theme.Review.emptyTop, width: width, height: Theme.Review.noteHeight)
+                diffNoteLabel.frame = NSRect(
+                    x: look.placeLeft, y: y + look.noteTop, width: max(0, width - 2 * look.placeLeft), height: fittedSize(diffNoteLabel).height)
             } else {
-                diffNoteLabel.alignment = .left
-                diffNoteLabel.frame = NSRect(x: Theme.Review.hunkPaddingX, y: height - bar, width: max(0, width - 2 * Theme.Review.hunkPaddingX), height: bar)
+                diffNoteLabel.frame = NSRect(x: look.placeLeft, y: height - bar, width: max(0, width - 2 * look.placeLeft), height: bar)
             }
         }
         diffNoteRule.frame = NSRect(x: 0, y: height - bar - 1, width: width, height: 1)
 
-        emptyLabel.frame = NSRect(x: 0, y: Theme.Review.emptyTop, width: width, height: fittedSize(emptyLabel).height)
-
+        placeQuiet(title: emptyLabel, in: bounds)
         fillVisibleRows()
     }
 
@@ -533,24 +593,26 @@ public final class ChangesDrawerView: NSView {
 
     /// The width a row needs, measured from its longest text and not by
     /// laying the row out.
+    /// Card A915: the place of a hunk from `placeLeft`, a line after its
+    /// number and its mark, and `codeRight` after the text.
     private func rowWidth(_ row: DiffRow) -> CGFloat {
+        let look = Theme.Review.self
+        let text: String
+        let start: CGFloat
         switch row {
-        case .hunk(let header, _):
-            return Theme.Review.hunkPaddingX + measured(header) + Theme.Review.hunkPaddingX
+        case .hunk(let header, let newStart):
+            text = DiffRowView.place(header, newStart: newStart)
+            start = look.placeLeft
         case .line(let line, _):
-            let start = 2 * Theme.Review.diffNumberWidth + Theme.Review.diffSignWidth
-            let text = line.kind == .note ? "\\ " + line.text : line.text
-            return start + measured(text) + Theme.Review.diffPaddingRight
+            text = line.kind == .note ? "\\ " + line.text : line.text
+            start = look.numberWidth + look.signWidth
         }
-    }
-
-    /// The width of a monospaced text: one character, four for a tab.
-    private func measured(_ text: String) -> CGFloat {
         let characters = text.contains("\t") ? text.replacingOccurrences(of: "\t", with: "    ").count : text.count
-        return CGFloat(characters) * Self.characterWidth
+        return start + CGFloat(characters) * Self.characterWidth + look.codeRight
     }
 
-    private static let characterWidth: CGFloat = ("0" as NSString).size(withAttributes: [.font: Theme.Font.mono(Theme.Review.diffSize)]).width
+    private static let characterWidth: CGFloat =
+        ("0" as NSString).size(withAttributes: [.font: Theme.Font.mono(Theme.Review.codeSize)]).width
 
     /// Gives the rows on the screen their views, and only them.
     private func fillVisibleRows() {
@@ -575,16 +637,17 @@ extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row >= 0, row < cachedRows.count else { return nil }
         let view = DiffRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: height(of: row)))
-        view.configure(cachedRows[row])
+        view.configure(cachedRows[row], language: storedModel.selectedPath.flatMap { CodeLanguage.of(path: $0) })
         view.identifier = NSUserInterfaceItemIdentifier(ChangesID.diffRow(row))
         return view
     }
 
     /// The height of the row at this place: a hunk head is taller.
     private func height(of row: Int) -> CGFloat {
-        guard row >= 0, row < cachedRows.count else { return Theme.Review.diffLineHeight }
-        if case .hunk = cachedRows[row] { return Theme.Review.hunkRowHeight }
-        return Theme.Review.diffLineHeight
+        // Card A915. The place of a hunk: 6 under it, and 16 above it after a hunk.
+        let look = Theme.Review.self
+        guard row >= 0, row < cachedRows.count, case .hunk = cachedRows[row] else { return look.lineHeight }
+        return (row == 0 ? 0 : look.placeAbove) + look.lineHeight + look.placeBelow
     }
 }
 
@@ -592,21 +655,21 @@ extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
 /// the folder and the counts.
 @MainActor
 private final class ChangeRowButton: ShellButton {
-    private let iconView = NSImageView()
-    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.changeNameSize), color: Theme.Color.text)
-    private let dirField = shellLabel("", font: Theme.Font.ui(Theme.Review.changeDirSize), color: Theme.Color.mute)
-    private let binaryField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.mute)
+    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.textSize), color: Theme.Color.text)
+    private let dirField = shellLabel("", font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.mute)
+    private let binaryField = shellLabel("", font: Theme.Review.metaFont, color: Theme.Color.mute)
     private var countsView: DiffCountView?
     private var countsHost: NSView?
     private var isSelected = false
     private var isHovered = false
     private var tracking: NSTrackingArea?
+    /// Card A915. The web's row (941): its glyph in place of a symbol.
+    private let glyphView = ReviewGlyphView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         layer?.cornerRadius = Theme.Review.rowRadius
-        iconView.imageScaling = .scaleProportionallyDown
-        addSubview(iconView)
+        addSubview(glyphView)
         addSubview(nameField)
         addSubview(dirField)
     }
@@ -614,41 +677,7 @@ private final class ChangeRowButton: ShellButton {
     func configure(file: ChangedFile, selected: Bool) {
         identifier = NSUserInterfaceItemIdentifier(ChangesID.file(file.path))
         isSelected = selected
-
-        let name = file.path.split(separator: "/").last.map(String.init) ?? file.path
-        let folder = file.path.lastIndex(of: "/").map { String(file.path[..<$0]) } ?? ""
-        if file.status == .deleted {
-            nameField.attributedStringValue = NSAttributedString(
-                string: name,
-                attributes: [
-                    .font: Theme.Font.ui(Theme.Review.changeNameSize),
-                    .foregroundColor: Theme.Color.mute,
-                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                ])
-        } else {
-            nameField.stringValue = name
-            nameField.textColor = Theme.Color.text
-        }
-        dirField.stringValue = file.status == .renamed ? "from \(file.oldPath)" : folder
-
-        iconView.image = symbol(for: name)
-        iconView.contentTintColor = Theme.Color.soft
-
-        countsHost?.removeFromSuperview()
-        countsView = nil
-        if file.binary {
-            binaryField.stringValue = "binary"
-            binaryField.identifier = NSUserInterfaceItemIdentifier(ChangesID.counts(file.path))
-            countsHost = binaryField
-        } else {
-            let view = DiffCountView(added: UInt64(file.added ?? 0), removed: UInt64(file.removed ?? 0))
-            view.identifier = NSUserInterfaceItemIdentifier(ChangesID.counts(file.path))
-            countsView = view
-            countsHost = view
-        }
-        if let countsHost { addSubview(countsHost) }
-        updateBackground()
-        needsLayout = true
+        configureTheWebsWay(file)
     }
 
     override func updateTrackingAreas() {
@@ -670,65 +699,101 @@ private final class ChangeRowButton: ShellButton {
     }
 
     private func updateBackground() {
-        let color: NSColor? = isHovered ? Theme.Color.hoverWash : (isSelected ? Theme.Color.hover : nil)
-        layer?.backgroundColor = color?.cgColor
+        // The web's: the selected file on `press`, another under the pointer on `tint`.
+        layer?.backgroundColor = (isSelected ? Theme.Color.hover : (isHovered ? Theme.Color.hoverWash : nil))?.cgColor
     }
 
+    /// Card A915. The web's row (941 to 972): the glyph in `mute`; the name
+    /// in `text` when selected, else `soft` (a deleted one in `mute`, struck
+    /// through); the folder at 12 in `mute`, or where a moved file came
+    /// from; at the right the counts, or "Binary", or "Moved".
+    private func configureTheWebsWay(_ file: ChangedFile) {
+        let look = Theme.Review.self
+        let name = (file.path as NSString).lastPathComponent
+        let folder = (file.path as NSString).deletingLastPathComponent
+        glyphView.glyph = ReviewGlyph.file(name)
+        glyphView.color = look.mute
+        let nameColor = file.status == .deleted ? look.mute : (isSelected ? Theme.Color.text : Theme.Color.soft)
+        var attributes: [NSAttributedString.Key: Any] = [.font: Theme.Font.ui(look.textSize), .foregroundColor: nameColor]
+        if file.status == .deleted { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        nameField.attributedStringValue = NSAttributedString(string: name, attributes: attributes)
+        nameField.lineBreakMode = .byTruncatingTail
+        if file.status == .renamed, !file.oldPath.isEmpty {
+            // As the web says it: the old name when the folder stayed, else the old folder.
+            let oldFolder = (file.oldPath as NSString).deletingLastPathComponent
+            dirField.stringValue = "from " + (oldFolder == folder ? (file.oldPath as NSString).lastPathComponent : oldFolder)
+        } else {
+            dirField.stringValue = folder
+        }
+        dirField.textColor = look.mute
+
+        countsHost?.removeFromSuperview()
+        countsView = nil
+        let moved = file.status == .renamed && (file.added ?? 0) == 0 && (file.removed ?? 0) == 0
+        if file.binary || moved {
+            binaryField.stringValue = file.binary ? "Binary" : "Moved"
+            binaryField.textColor = look.mute
+            binaryField.identifier = NSUserInterfaceItemIdentifier(ChangesID.counts(file.path))
+            countsHost = binaryField
+        } else {
+            let view = DiffCountView(webAdded: UInt64(file.added ?? 0), removed: UInt64(file.removed ?? 0))
+            view.identifier = NSUserInterfaceItemIdentifier(ChangesID.counts(file.path))
+            countsView = view
+            countsHost = view
+        }
+        if let countsHost { addSubview(countsHost) }
+        updateBackground()
+        needsLayout = true
+    }
+
+    /// Card A915. `px-3 gap-2`: the glyph, the name, the folder taking the
+    /// room that is left, the counts at the right. The name is cut only
+    /// when the folder has no room left.
     override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let width = bounds.width
         let height = bounds.height
-        var x = Theme.Review.changeRowPaddingX
-        iconView.frame = NSRect(x: x, y: (height - Theme.Review.changeIcon) / 2, width: Theme.Review.changeIcon, height: Theme.Review.changeIcon)
-        x += Theme.Review.changeIcon + Theme.Review.changeGap
+        var x = look.rowPaddingX
+        glyphView.frame = NSRect(x: x, y: ((height - look.glyph) / 2).rounded(), width: look.glyph, height: look.glyph)
+        x += look.glyph + look.rowGap
 
-        var right = width - Theme.Review.changeRowPaddingX
+        var right = width - look.rowPaddingX
         if let countsHost {
             let size = countsHost is DiffCountView ? countsHost.intrinsicContentSize : fittedSize(binaryField)
-            countsHost.frame = NSRect(x: right - size.width, y: (height - size.height) / 2, width: size.width, height: size.height)
-            right -= size.width + Theme.Review.changeGap
+            countsHost.frame = NSRect(x: right - size.width, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height)
+            right -= size.width + look.rowGap
         }
 
         let nameSize = fittedSize(nameField)
-        let nameMax = max(0, right - x)
-        let nameWidth = min(nameSize.width, nameMax)
-        nameField.frame = NSRect(x: x, y: (height - nameSize.height) / 2, width: nameWidth, height: nameSize.height)
-        x = nameField.frame.maxX + Theme.Review.changeGap
-
+        nameField.frame = NSRect(x: x, y: ((height - nameSize.height) / 2).rounded(), width: min(nameSize.width, max(0, right - x)), height: nameSize.height)
+        x = nameField.frame.maxX + look.rowGap
         let dirSize = fittedSize(dirField)
-        dirField.frame = NSRect(x: x, y: (height - dirSize.height) / 2, width: max(0, right - x), height: dirSize.height)
+        // The folder sits on the name's base line: its face is a point smaller.
+        dirField.frame = NSRect(x: x, y: nameField.frame.minY + 1, width: max(0, right - x), height: dirSize.height)
     }
 
-    private func symbol(for name: String) -> NSImage? {
-        let symbol = name.hasSuffix(".md") ? "doc.text" : (name.hasSuffix(".json") ? "curlybraces" : "doc")
-        let configuration = NSImage.SymbolConfiguration(pointSize: Theme.Review.changeIcon, weight: .regular)
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-        image?.isTemplate = true
-        return image
-    }
 }
 
 /// One row of the diff: the head line of a hunk, a line with its two line
 /// numbers and its sign, or a note.
 @MainActor
 private final class DiffRowView: FlippedView {
-    private let font = Theme.Font.mono(Theme.Review.diffSize)
-    private let oldField: NSTextField
+    /// Card A915. The web's row: one column of numbers, the editor's size.
+    private let font = Theme.Font.mono(Theme.Review.codeSize)
     private let newField: NSTextField
     private let signField: NSTextField
     private let textField: NSTextField
     private var isHunk = false
 
     override init(frame frameRect: NSRect) {
-        oldField = shellLabel("", font: font, color: Theme.Color.faint)
         newField = shellLabel("", font: font, color: Theme.Color.faint)
         signField = shellLabel("", font: font, color: Theme.Color.soft)
         textField = shellLabel("", font: font, color: Theme.Color.soft)
         super.init(frame: frameRect)
         wantsLayer = true
-        oldField.alignment = .right
         newField.alignment = .right
-        addSubview(oldField)
+        signField.alignment = .center
         addSubview(newField)
         addSubview(signField)
         addSubview(textField)
@@ -739,59 +804,364 @@ private final class DiffRowView: FlippedView {
         fatalError("DiffRowView is made in code")
     }
 
-    func configure(_ row: DiffRow) {
+    /// The name of a hunk's place, as the web writes it (1001): the head
+    /// with no "@@ … @@", or "From line <n>" when nothing follows it.
+    static func place(_ header: String, newStart: Int) -> String {
+        guard header.hasPrefix("@@"), let close = header.range(of: "@@", range: header.index(header.startIndex, offsetBy: 2)..<header.endIndex) else {
+            return header
+        }
+        let rest = header[close.upperBound...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? "From line \(newStart)" : rest
+    }
+
+    /// `language`: the one of the file, for the web's colors of the code.
+    /// Card A915. The web's line (1021 to 1044): the place of a hunk in
+    /// `mute`; a line's number (the new one, the old one for a removed
+    /// line) in `faint`, or in the line's green or red at 60 percent; its
+    /// mark "+" or "−" in that color; the code in the colors of the editor
+    /// on `body`; an added line on the green wash, a removed one on the red.
+    func configure(_ row: DiffRow, language: CodeLanguage? = nil) {
+        let look = Theme.Review.self
         switch row {
-        case .hunk(let header, _):
+        case .hunk(let header, let newStart):
             isHunk = true
-            oldField.stringValue = ""
             newField.stringValue = ""
             signField.stringValue = ""
-            textField.stringValue = header
-            textField.textColor = Theme.Color.mute
+            textField.stringValue = Self.place(header, newStart: newStart)
+            textField.textColor = look.mute
             layer?.backgroundColor = nil
-        case .line(let line, _):
+            toolTip = "Open at line \(newStart)"
+        case .line(let line, let target):
             isHunk = false
-            oldField.stringValue = line.oldLine.map(String.init) ?? ""
-            newField.stringValue = line.newLine.map(String.init) ?? ""
+            // As the web's title of a line (1051): where a click opens the file.
+            toolTip = target.map { "Open at line \($0)" }
+            let tone: NSColor? = line.kind == .added ? look.green : (line.kind == .removed ? look.red : nil)
+            newField.stringValue = line.kind == .note ? "" : (line.newLine ?? line.oldLine).map(String.init) ?? ""
+            newField.textColor = tone?.withAlphaComponent(look.toneAlpha) ?? look.faint
+            signField.stringValue = line.kind == .added ? "+" : (line.kind == .removed ? "\u{2212}" : "")
+            signField.textColor = tone ?? look.faint
+            layer?.backgroundColor = (line.kind == .added ? look.addWash : (line.kind == .removed ? look.delWash : nil))?.cgColor
             if line.kind == .note {
-                signField.stringValue = ""
                 textField.stringValue = "\\ " + line.text
-                textField.textColor = Theme.Color.faint
-                layer?.backgroundColor = nil
+                textField.textColor = look.faint
             } else {
-                switch line.kind {
-                case .added:
-                    signField.stringValue = "+"
-                    signField.textColor = Theme.Color.add
-                    textField.textColor = Theme.Review.diffAddText
-                    layer?.backgroundColor = Theme.Review.diffAddBackground.cgColor
-                case .removed:
-                    signField.stringValue = "-"
-                    signField.textColor = Theme.Color.del
-                    textField.textColor = Theme.Review.diffDelText
-                    layer?.backgroundColor = Theme.Review.diffDelBackground.cgColor
-                default:
-                    signField.stringValue = ""
-                    textField.textColor = Theme.Color.soft
-                    layer?.backgroundColor = nil
-                }
-                textField.stringValue = line.text.contains("\t") ? line.text.replacingOccurrences(of: "\t", with: "    ") : line.text
+                let text = line.text.contains("\t") ? line.text.replacingOccurrences(of: "\t", with: "    ") : line.text
+                textField.attributedStringValue = Self.colored(text, language: language, font: font)
             }
         }
     }
 
+    /// The code of a line in the colors of the editor (`Theme.Code`), its
+    /// plain text in the theme's `body`.
+    private static func colored(_ text: String, language: CodeLanguage?, font: NSFont) -> NSAttributedString {
+        let string = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: Theme.Color.body])
+        let length = string.length
+        for span in SyntaxRules.spans(text, language: language) where span.start >= 0 && span.start + span.length <= length {
+            let color: NSColor
+            switch span.color {
+            case .comment: color = Theme.Code.comment
+            case .keyword: color = Theme.Code.keyword
+            case .string: color = Theme.Code.string
+            case .number: color = Theme.Code.number
+            }
+            string.addAttribute(.foregroundColor, value: color, range: NSRange(location: span.start, length: span.length))
+        }
+        return string
+    }
+
+    /// The height of one line of the code's face in a label, to centre it in its row.
+    private static let textHeight: CGFloat = fittedSize(shellLabel("0", font: Theme.Font.mono(Theme.Review.codeSize), color: .clear)).height
+
     override func layout() {
         super.layout()
+        let look = Theme.Review.self
         let width = bounds.width
         let height = bounds.height
+        let text = Self.textHeight
         if isHunk {
-            textField.frame = NSRect(x: Theme.Review.hunkPaddingX, y: 0, width: max(0, width - 2 * Theme.Review.hunkPaddingX), height: height)
+            // The place sits in the line of `lineHeight` above its space of `placeBelow`.
+            let band = height - look.placeBelow - look.lineHeight
+            textField.frame = NSRect(
+                x: look.placeLeft, y: band + ((look.lineHeight - text) / 2).rounded(), width: max(0, width - look.placeLeft - look.codeRight), height: text)
             return
         }
-        oldField.frame = NSRect(x: 0, y: 0, width: Theme.Review.diffNumberWidth - Theme.Review.diffNumberPaddingRight, height: height)
-        newField.frame = NSRect(x: Theme.Review.diffNumberWidth, y: 0, width: Theme.Review.diffNumberWidth - Theme.Review.diffNumberPaddingRight, height: height)
-        let textX = 2 * Theme.Review.diffNumberWidth
-        signField.frame = NSRect(x: textX, y: 0, width: Theme.Review.diffSignWidth, height: height)
-        textField.frame = NSRect(x: textX + Theme.Review.diffSignWidth, y: 0, width: max(0, width - textX - Theme.Review.diffSignWidth - Theme.Review.diffPaddingRight), height: height)
+        let y = ((height - text) / 2).rounded()
+        newField.frame = NSRect(x: 0, y: y, width: look.numberWidth, height: text)
+        signField.frame = NSRect(x: look.numberWidth, y: y, width: look.signWidth, height: text)
+        let codeX = look.numberWidth + look.signWidth
+        textField.frame = NSRect(x: codeX, y: y, width: max(0, width - codeX - look.codeRight), height: text)
     }
+}
+
+// MARK: - Card A915: the web's parts, shared by Changes, Files and Checks
+
+/// The line icons of the web's panels, as Lucide draws them on a 24-point
+/// grid (`FileGlyph` 317, the chevron of `Tree`, the marks of
+/// `ChecksPanel`, the icon of the search field). Drawn in a flipped view.
+enum ReviewGlyph {
+    /// `file-code`, `braces` and `file-text`: the three faces of `FileGlyph`.
+    case code, braces, text
+    case chevronRight, chevronDown, search
+    case check, cross, circleMinus
+    /// A changed file's mark in the tree: a round dot, filled.
+    case dot
+
+    /// `FileGlyph`'s choice: `braces` for ".json", `file-text` for ".md"
+    /// and ".txt", else `file-code`.
+    static func file(_ name: String) -> ReviewGlyph {
+        name.hasSuffix(".json") ? .braces : (name.hasSuffix(".md") || name.hasSuffix(".txt")) ? .text : .code
+    }
+
+    @MainActor
+    func draw(in box: CGRect, size: CGFloat, stroke: CGFloat, color: NSColor) {
+        if self == .code {
+            // The dock's tab draws the same `file-code`, with the web's line of 1.5.
+            DockGlyph.file.draw(in: box, size: size, color: color)
+            return
+        }
+        let scale = size / 24
+        let origin = CGPoint(x: box.midX - size / 2, y: box.midY - size / 2)
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: origin.x + x * scale, y: origin.y + y * scale) }
+        // A quarter of a circle from `a` to `b` around `c`, as a curve.
+        func quarter(_ path: NSBezierPath, to b: CGPoint, around c: CGPoint) {
+            let a = path.currentPoint
+            let k: CGFloat = 0.5523
+            path.curve(
+                to: b, controlPoint1: CGPoint(x: a.x + k * (b.x - c.x), y: a.y + k * (b.y - c.y)),
+                controlPoint2: CGPoint(x: b.x + k * (a.x - c.x), y: b.y + k * (a.y - c.y)))
+        }
+        let path = NSBezierPath()
+        switch self {
+        case .code:
+            return
+        case .braces:
+            // `M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1`
+            path.move(to: at(8, 3))
+            path.line(to: at(7, 3))
+            quarter(path, to: at(5, 5), around: at(7, 5))
+            path.line(to: at(5, 10))
+            quarter(path, to: at(3, 12), around: at(3, 10))
+            quarter(path, to: at(5, 14), around: at(3, 14))
+            path.line(to: at(5, 19))
+            quarter(path, to: at(7, 21), around: at(7, 19))
+            path.line(to: at(8, 21))
+            // `M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1`
+            path.move(to: at(16, 21))
+            path.line(to: at(17, 21))
+            quarter(path, to: at(19, 19), around: at(17, 19))
+            path.line(to: at(19, 14))
+            quarter(path, to: at(21, 12), around: at(21, 14))
+            quarter(path, to: at(19, 10), around: at(21, 10))
+            path.line(to: at(19, 5))
+            quarter(path, to: at(17, 3), around: at(17, 5))
+            path.line(to: at(16, 3))
+        case .text:
+            // The page of `file-code` with its fold, and three lines of text.
+            path.move(to: at(6, 22))
+            quarter(path, to: at(4, 20), around: at(6, 20))
+            path.line(to: at(4, 4))
+            quarter(path, to: at(6, 2), around: at(6, 4))
+            path.line(to: at(14, 2))
+            path.line(to: at(20, 8))
+            path.line(to: at(20, 20))
+            quarter(path, to: at(18, 22), around: at(18, 20))
+            path.close()
+            path.move(to: at(14, 2))
+            path.line(to: at(14, 7))
+            quarter(path, to: at(15, 8), around: at(15, 7))
+            path.line(to: at(20, 8))
+            for (from, to, y) in [(10, 8, 9), (16, 8, 13), (16, 8, 17)] as [(CGFloat, CGFloat, CGFloat)] {
+                path.move(to: at(from, y))
+                path.line(to: at(to, y))
+            }
+        case .chevronRight:
+            path.move(to: at(9, 18))
+            path.line(to: at(15, 12))
+            path.line(to: at(9, 6))
+        case .chevronDown:
+            path.move(to: at(6, 9))
+            path.line(to: at(12, 15))
+            path.line(to: at(18, 9))
+        case .search:
+            path.appendOval(in: CGRect(origin: at(3, 3), size: CGSize(width: 16 * scale, height: 16 * scale)))
+            path.move(to: at(21, 21))
+            path.line(to: at(16.7, 16.7))
+        case .check:
+            path.move(to: at(20, 6))
+            path.line(to: at(9, 17))
+            path.line(to: at(4, 12))
+        case .cross:
+            path.move(to: at(18, 6))
+            path.line(to: at(6, 18))
+            path.move(to: at(6, 6))
+            path.line(to: at(18, 18))
+        case .circleMinus:
+            path.appendOval(in: CGRect(origin: at(2, 2), size: CGSize(width: 20 * scale, height: 20 * scale)))
+            path.move(to: at(8, 12))
+            path.line(to: at(16, 12))
+        case .dot:
+            color.setFill()
+            NSBezierPath(ovalIn: CGRect(x: box.midX - size / 2, y: box.midY - size / 2, width: size, height: size)).fill()
+            return
+        }
+        path.lineWidth = stroke * scale
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+}
+
+/// Card A915. A view that draws one `ReviewGlyph` in its middle.
+@MainActor
+final class ReviewGlyphView: FlippedView {
+    var glyph: ReviewGlyph = .code {
+        didSet { needsDisplay = true }
+    }
+    var color: NSColor = Theme.Color.soft {
+        didSet { needsDisplay = true }
+    }
+    /// The side of the glyph, and its line on the grid of 24.
+    var size: CGFloat = Theme.Review.glyph
+    var stroke: CGFloat = Theme.Review.glyphStroke
+
+    override func draw(_ dirtyRect: NSRect) {
+        glyph.draw(in: bounds, size: size, stroke: stroke, color: color)
+    }
+}
+
+/// Card A915. A label that keeps its text and draws it as the web sets it:
+/// `shown` turns the text into the one that the label draws and measures
+/// (the minus sign for "-", a capital at the start), as CSS does with its
+/// text; `stringValue` stays the label's own text.
+@MainActor
+final class TypesetLabel: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { TypesetCell.self }
+        set {}
+    }
+
+    static func make(_ text: String, font: NSFont, color: NSColor) -> TypesetLabel {
+        let field = TypesetLabel(labelWithString: text)
+        field.font = font
+        field.textColor = color
+        field.lineBreakMode = .byTruncatingTail
+        field.maximumNumberOfLines = 1
+        return field
+    }
+
+    var shown: ((String) -> String)? {
+        get { (cell as? TypesetCell)?.shown }
+        set {
+            (cell as? TypesetCell)?.shown = newValue
+            needsDisplay = true
+        }
+    }
+}
+
+/// The cell of a `TypesetLabel`: what it draws and measures is its text as `shown` sets it.
+final class TypesetCell: NSTextFieldCell {
+    var shown: ((String) -> String)?
+
+    override var attributedStringValue: NSAttributedString {
+        get {
+            let value = super.attributedStringValue
+            guard let shown else { return value }
+            let text = NSMutableAttributedString(attributedString: value)
+            text.mutableString.setString(shown(value.string))
+            return text
+        }
+        set { super.attributedStringValue = newValue }
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        guard shown != nil else {
+            super.drawInterior(withFrame: cellFrame, in: controlView)
+            return
+        }
+        attributedStringValue.draw(with: titleRect(forBounds: cellFrame), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    /// The size of the cell for its typeset text: its own size, with the
+    /// width that the typeset text adds or takes.
+    override func cellSize(forBounds rect: NSRect) -> NSSize {
+        let size = super.cellSize(forBounds: rect)
+        guard shown != nil else { return size }
+        let change = attributedStringValue.size().width - super.attributedStringValue.size().width
+        return NSSize(width: size.width + ceil(change), height: size.height)
+    }
+}
+
+/// Card A915. A label of the web's `Quiet` (1062), centred and wrapped:
+/// the title (13 in `soft`) or the line under it (12.5 in `mute`, a line
+/// height of 1.5).
+@MainActor
+func quietLabel(_ field: NSTextField, detail: Bool) {
+    let look = Theme.Review.self
+    field.font = Theme.Font.ui(detail ? look.quietDetailSize : look.quietTitleSize)
+    field.textColor = detail ? look.mute : Theme.Color.soft
+    field.alignment = .center
+    field.maximumNumberOfLines = 0
+    field.lineBreakMode = .byWordWrapping
+    field.cell?.wraps = true
+    field.cell?.truncatesLastVisibleLine = false
+}
+
+/// The text of a `quietLabel` for the line under the title: centred, with
+/// the web's line height.
+@MainActor
+func quietDetailText(_ text: String) -> NSAttributedString {
+    let look = Theme.Review.self
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.alignment = .center
+    paragraph.minimumLineHeight = look.quietDetailLineHeight
+    paragraph.maximumLineHeight = look.quietDetailLineHeight
+    return NSAttributedString(
+        string: text, attributes: [.font: Theme.Font.ui(look.quietDetailSize), .foregroundColor: look.mute, .paragraphStyle: paragraph])
+}
+
+/// Card A915. Places the web's `Quiet` in `area`: the title, the line under
+/// it (when it has text) and a button (when it shows, `buttonWidth` wide),
+/// as one block centred in the width and a little above the middle.
+@MainActor
+func placeQuiet(title: NSTextField, detail: NSTextField? = nil, button: NSView? = nil, buttonWidth: CGFloat = 0, in area: NSRect) {
+    let look = Theme.Review.self
+    let width = max(0, min(look.quietWidth, area.width - 2 * look.quietSide))
+    func height(_ field: NSTextField) -> CGFloat {
+        ceil(field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height ?? 0)
+    }
+    let titleHeight = height(title)
+    let detailHeight = detail.map { $0.stringValue.isEmpty || $0.isHidden ? 0 : height($0) } ?? 0
+    let showsButton = button.map { !$0.isHidden } ?? false
+    let block =
+        titleHeight + (detailHeight > 0 ? look.quietGap + detailHeight : 0) + (showsButton ? look.buttonTop + look.buttonHeight : 0)
+    var y = area.minY + max(look.quietSide, ((area.height - block) * look.quietRise).rounded())
+    let x = area.minX + ((area.width - width) / 2).rounded()
+    title.frame = NSRect(x: x, y: y, width: width, height: titleHeight)
+    y += titleHeight
+    if let detail {
+        detail.frame = NSRect(x: x, y: y + look.quietGap, width: width, height: detailHeight)
+        if detailHeight > 0 { y += look.quietGap + detailHeight }
+    }
+    if let button, showsButton {
+        button.frame = NSRect(
+            x: area.minX + ((area.width - buttonWidth) / 2).rounded(), y: y + look.buttonTop, width: buttonWidth, height: look.buttonHeight)
+    }
+}
+
+/// Card A915. The right end of the diff dissolves into its ground, as the
+/// web's mask (1003): the ground at nothing, then at full, over `fade`. It
+/// takes no click.
+@MainActor
+final class DiffFadeView: FlippedView {
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext,
+            let gradient = CGGradient(
+                colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                colors: [Theme.Color.bg.withAlphaComponent(0).cgColor, Theme.Color.bg.cgColor] as CFArray, locations: [0, 1])
+        else { return }
+        context.drawLinearGradient(gradient, start: CGPoint(x: bounds.minX, y: 0), end: CGPoint(x: bounds.maxX, y: 0), options: [])
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

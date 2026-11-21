@@ -42,9 +42,8 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 }
 
 @MainActor @Test func a31_theBadgeReads99At99() {
-    let badge = UnreadBadgeView(count: 99)
-    #expect(text(badge, UnreadID.badgeText) == "99")
-    #expect(badge.count == 99 && !badge.isHidden)
-    #expect(badge.intrinsicContentSize.height == Theme.Review.countBadge)
-    #expect(badge.intrinsicContentSize.width > Theme.Review.countBadge)
+    // Card A920: the count after the title of the dock's tab Workspaces.
+    let dock = dockHost()
+    dock.unreadCount = 99
+    #expect(dock.dockView.panel(DockWorkShell.panelID)?.aside == "99")
 }

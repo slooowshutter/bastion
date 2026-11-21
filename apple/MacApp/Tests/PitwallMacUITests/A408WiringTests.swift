@@ -11,6 +11,11 @@ import Testing
 
 private let fast = ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0])
 
+/// Card A971c. The login's wait in this test, its own: the page must open within it from the catcher's bind, and
+/// under the whole suite this test's turns of the main actor came minutes late (522 s in all in train 6). Alone the
+/// login takes a fraction of a second; the wait only bounds a failure.
+private let a408LoginWait: TimeInterval = 900
+
 /// A host in memory for one connection. It answers `begin_mcp_login` with
 /// a login page whose `redirect_uri` holds the port of the catcher, and
 /// `finish_mcp_login` with the server ready. It keeps every command.
@@ -20,8 +25,13 @@ private actor LoginHost {
     private var open = true
     private(set) var commands: [PWCommand] = []
     private let page: String
+    /// Card A971c. How late the answer to `begin_mcp_login` comes: a host that was offline.
+    private let beginDelay: Duration
 
-    init(page: String) { self.page = page }
+    init(page: String, beginDelay: Duration = .zero) {
+        self.page = page
+        self.beginDelay = beginDelay
+    }
 
     func next() async -> Data? {
         if !queue.isEmpty { return queue.removeFirst() }
@@ -62,6 +72,14 @@ private actor LoginHost {
                 let redirect = "http://127.0.0.1:\(begin.redirectPort)/callback".addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
                 login.authorizeURL = "\(page)?response_type=code&state=st-1&redirect_uri=\(redirect)"
                 reply.commandResult.mcpLogin = login
+                if beginDelay > .zero, let frame = try? FrameCodec.encode(reply) {
+                    let delay = beginDelay
+                    Task {
+                        try? await Task.sleep(for: delay)
+                        self.push(frame)
+                    }
+                    return
+                }
             case .finishMcpLogin(let finish)?:
                 var server = PWMcpServer()
                 server.serverID = finish.serverID
@@ -105,21 +123,18 @@ private func followRedirect(of page: URL, code: String, state: String) {
 }
 
 @MainActor @Test func a408_toolsDrawerOpensFromIconBar() throws {
+    // Card A920: Tools is a tab of the dock, closed until it is asked for
+    // (design 15's icon bar); asked, it comes forward with the chat's tools.
     let tools = try Fixture.chatTools()
-    let window = try Fixture.chatWindow()
-    let shell = window.shell
-    #expect(press(shell, ShellID.tool(.tools)))
-    shell.layoutSubtreeIfNeeded()
-    #expect(shell.model.drawer == .tools)
-    #expect(text(shell, ShellID.drawerTitle) == "Tools")
-    #expect(text(shell, ShellID.drawerMeta) == "Claude Code")
-    let body = try #require(find(shell, ShellID.drawerBody))
+    let window = try FixtureDock.chat()
+    #expect(window.view.model.group(holding: "tools") == nil && window.view.panel("tools") != nil)
+    window.show(.tools)
+    #expect(window.view.model.group(holding: "tools")?.active == "tools")
+    #expect(window.view.panel("tools")?.title == "Tools")
+    let body = try #require(window.dock.panelView("tools").flatMap { find($0, ReviewID.drawerBody) })
     for entry in tools.tools where !entry.key.hasPrefix("server:") {
         #expect(find(body, ToolsDrawerID.row(entry.key)) != nil, "\(entry.key)")
     }
-    // A second click closes it.
-    #expect(press(shell, ShellID.tool(.tools)))
-    #expect(shell.model.drawer == nil)
 }
 
 @MainActor @Test func a408_loginFlowSendsFinish() async throws {
@@ -128,7 +143,10 @@ private func followRedirect(of page: URL, code: String, state: String) {
     let connection = Connection(dialer: LoginDialer(host: host), credentials: Credentials(deviceID: "d", token: "t", build: "b"), timing: fast)
     await connection.start()
     let opened = Opened()
-    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: 5) { url in
+    // The lead (18 Nov, and 20 Nov: 30 ran out in train 2): 5 seconds ran out now and then under the whole
+    // suite, which runs to its end since A920; the browser's redirect is local and quick alone. Card A971c: the
+    // test's own wait (`a408LoginWait`).
+    let server = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: a408LoginWait) { url in
         opened.urls.append(url)
         followRedirect(of: url, code: "code-1", state: "st-1")
     }
@@ -162,6 +180,23 @@ private func followRedirect(of page: URL, code: String, state: String) {
     await second.stop()
 }
 
+/// Card A971c. A host that answers `begin_mcp_login` after the catcher's wait (it was offline): the catcher has
+/// closed, so the login page is not opened, nothing is finished, and the sheet says why.
+@MainActor @Test func a408_aHostThatAnswersAfterTheCatcherClosedOpensNoPage() async throws {
+    let serverURL = try #require(URL(string: "https://mcp.notion.com/mcp"))
+    let host = LoginHost(page: "https://mcp.notion.com/authorize", beginDelay: .seconds(1))
+    let connection = Connection(dialer: LoginDialer(host: host), credentials: Credentials(deviceID: "d", token: "t", build: "b"), timing: fast)
+    await connection.start()
+    let opened = Opened()
+    await #expect(throws: McpLoginFlow.LateHost.self) {
+        _ = try await McpLoginFlow.run(serverID: "s1", serverURL: serverURL, on: connection, wait: 0.3) { opened.urls.append($0) }
+    }
+    #expect(opened.urls.isEmpty)
+    #expect(!(await host.commands.contains { if case .finishMcpLogin? = $0.body { true } else { false } }))
+    #expect(AppModel.text(of: McpLoginFlow.LateHost()) == "The host answered too late to log in. Try again.")
+    await connection.stop()
+}
+
 @MainActor @Test func a408_deviceSwitchesInHostMenu() throws {
     var changes: [DeviceToolSwitches] = []
     let menu = HostChipMenu.addDeviceItems(to: nil, hostName: "Home Mac", switches: DeviceToolSwitches()) { changes.append($0) }
@@ -193,15 +228,13 @@ private func followRedirect(of page: URL, code: String, state: String) {
     let tools = try Fixture.chatTools()
     #expect(try Fixture.mcpServers().count == 5 && !(try Fixture.subAgents().isEmpty))
     #expect(try Fixture.deviceRequest().command.contains("\u{202E}"))
-    let window = try Fixture.chatWindow(drawer: .tools)
-    let shell = window.shell
+    let window = try FixtureDock.chat(drawer: .tools)
+    let root = window.root
     let size = Theme.Metric.referenceSize
-    shell.frame = NSRect(origin: .zero, size: size)
-    shell.layoutSubtreeIfNeeded()
-    #expect(text(shell, ShellID.drawerTitle) == "Tools")
-    let body = try #require(find(shell, ShellID.drawerBody))
+    #expect(window.view.panel("tools")?.title == "Tools")
+    let body = try #require(window.dock.panelView("tools").flatMap { find($0, ReviewID.drawerBody) })
     #expect(find(body, ToolsDrawerID.group("notion")) != nil && find(body, ToolsDrawerID.row(tools.tools[0].key)) != nil)
-    let png = try Snapshotter.png(of: shell, size: size)
+    let png = try Snapshotter.png(of: root, size: size)
     try png.write(to: shotsDir.appendingPathComponent("a408-tools-drawer.png"))
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.01)
 }

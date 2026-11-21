@@ -21,13 +21,10 @@ final class A09UnreachableHostTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:9/v1/socket"))
         try Pairing.addHost(name: "14", url: url, pair: "device \(PitwallID.make())\ntoken abc", hostsFile: config.hostsFile, tokens: tokens)
 
-        let app = AppModel(config: config, tokens: tokens)
+        let app = AppModel(config: config, tokens: tokens, dock: dockHost())
         app.unreachableNoticeAfter = 0.5
         try await app.start()
-        let deadline = ContinuousClock.now + .seconds(10)
-        while app.lastNotice == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try? await waitUntil("a notice", seconds: 10, every: .milliseconds(50)) { app.lastNotice != nil }
         await app.stop()
         let notice = try XCTUnwrap(app.lastNotice, "no notice for a host that does not answer")
         XCTAssertTrue(notice.hasPrefix("14 does not answer"), notice)

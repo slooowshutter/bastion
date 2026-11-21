@@ -36,12 +36,34 @@ public enum OAuthCatcherError: Error, Equatable, Sendable {
 /// One catcher for one login. One at a time in the app (8.5 rule 4).
 public final class OAuthCatcher: Sendable {
     private let wait: TimeInterval
-    private let state = CatcherState()
+    private let state: CatcherState
 
-    /// `wait`: the catcher closes by itself this long after `start`. The app
-    /// passes `Limits.oauthLoginWait`; a test a short one (16.1).
-    public init(wait: TimeInterval) {
+    /// `wait`: the catcher closes by itself this long after `redirect` began
+    /// to wait (card A971), the owner's time to log in once the page is open;
+    /// and this long after `start` when the listener is not ready by then, or
+    /// `redirect` has not begun to wait (card A971b). So it is open at most
+    /// twice `wait`. The app passes `Limits.oauthLoginWait`; a test a short
+    /// one (16.1).
+    public convenience init(wait: TimeInterval) {
+        self.init(wait: wait, idle: Limits.oauthCatcherIdle) { $0.start(queue: $1) }
+    }
+
+    /// A test's catcher: `idle`, how long a connection may send nothing before its request ends; `startListener`,
+    /// what starts the listener (one that never starts is never ready).
+    init(wait: TimeInterval, idle: TimeInterval, startListener: @escaping @Sendable (NWListener, DispatchQueue) -> Void) {
         self.wait = wait
+        state = CatcherState(idle: idle, startListener: startListener)
+    }
+
+    /// Card A971c. A catcher dropped with no `stop` closes its port at once.
+    deinit {
+        state.stop()
+    }
+
+    /// Card A971c. True from `start` until the catcher closes (the redirect came, its wait ended, `stop`). The app
+    /// opens the login page only while it is open: a page whose redirect has no catcher left cannot finish.
+    public var isOpen: Bool {
+        state.isOpen
     }
 
     /// Binds a TCP listener on `127.0.0.1` only (never another address),
@@ -55,9 +77,24 @@ public final class OAuthCatcher: Sendable {
     /// - Another path or method: `404`.
     /// - A request whose bytes pass `Limits.oauthCatcherRequestMaxBytes`
     ///   before its head ends: the connection is closed with no answer.
-    /// - After `wait`: the listener closes, and `redirect` throws `.expired`.
+    /// - Card A971b. A connection whose request head has not ended
+    ///   `Limits.oauthCatcherIdle` after it opened (however its bytes drip):
+    ///   closed with no answer. Card A971c: with
+    ///   `Limits.oauthCatcherConnectionsMax` connections held, a new one
+    ///   closes the oldest that has not sent its head, so a browser always
+    ///   gets in; when every one has sent it, the new one is closed. As many
+    ///   callbacks waiting for `redirect`: the next is closed with no answer.
+    /// - `wait` after `redirect` began to wait: the listener closes, and
+    ///   `redirect` throws `.expired`. Card A971: not after `start`. Between
+    ///   the two the app opens the page on the main actor, whose turn can come
+    ///   late; the redirect cannot come before it, so that time is not the
+    ///   login's. Card A971b: `wait` after `start`, a listener that is not
+    ///   ready, or that no `redirect` waits on yet, closes too (`.expired`):
+    ///   the port is never open more than twice `wait`, even when the flow
+    ///   stops before it asks for the redirect and nobody calls `stop`.
     ///
-    /// Throws `.listen` when the listener does not start.
+    /// Throws `.listen` when the listener does not start, and `.stopped` after
+    /// `stop` or a first `start` (card A971c): one listener per catcher.
     public func start() async throws -> UInt16 {
         let parameters = NWParameters.tcp
         // No address reuse: no other process may bind the same port beside us.
@@ -134,9 +171,16 @@ public final class OAuthCatcher: Sendable {
 private final class CatcherState: @unchecked Sendable {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pitwall.oauth.catcher")
+    private let idle: TimeInterval
+    private let startListener: @Sendable (NWListener, DispatchQueue) -> Void
 
     private var listener: NWListener?
+    private var wait: TimeInterval = 0
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    /// The connections in the order they opened: the oldest silent one makes room for a new one (card A971c).
+    private var order: [ObjectIdentifier] = []
+    /// The connections whose request head has ended: the idle limit is over for them.
+    private var heard: Set<ObjectIdentifier> = []
     private var expectedState: String?
     private var started = false
     private var closed = false
@@ -149,9 +193,34 @@ private final class CatcherState: @unchecked Sendable {
     private var startContinuation: CheckedContinuation<UInt16, Error>?
     private var redirectContinuation: CheckedContinuation<OAuthRedirect, Error>?
 
+    init(idle: TimeInterval, startListener: @escaping @Sendable (NWListener, DispatchQueue) -> Void) {
+        self.idle = idle
+        self.startListener = startListener
+    }
+
+    /// Card A971c. A backstop: nothing of the catcher outlives it.
+    deinit {
+        listener?.cancel()
+        for connection in connections.values { connection.cancel() }
+    }
+
+    var isOpen: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return started && listener != nil && !stopped && !expired && !closed
+    }
+
     func begin(listener: NWListener, wait: TimeInterval, continuation: CheckedContinuation<UInt16, Error>) {
         lock.lock()
+        // Card A971c. One listener per catcher: a second `start`, or one after `stop`, never opens a port.
+        if started || stopped {
+            lock.unlock()
+            listener.cancel()
+            continuation.resume(throwing: OAuthCatcherError.stopped)
+            return
+        }
         self.listener = listener
+        self.wait = wait
         startContinuation = continuation
         started = true
         lock.unlock()
@@ -162,9 +231,12 @@ private final class CatcherState: @unchecked Sendable {
         listener.newConnectionHandler = { [weak self] connection in
             self?.acceptConnection(connection)
         }
-        listener.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
-            self?.expire()
+        startListener(listener, queue)
+        // Card A971. The wait of the login starts with `redirect`; card A971b: by now the listener is ready and a
+        // `redirect` waits, or the catcher ends. So the port is open twice `wait` at most. The timer holds the
+        // state (A971c): its life is the wait's.
+        queue.asyncAfter(deadline: .now() + wait) {
+            self.expire(unlessWaiting: true)
         }
     }
 
@@ -186,7 +258,12 @@ private final class CatcherState: @unchecked Sendable {
             redirectContinuation = continuation
             let waiting = early
             early.removeAll()
+            let wait = self.wait
             lock.unlock()
+            // Card A971. The login's wait, from now: the page is open, the redirect may come.
+            queue.asyncAfter(deadline: .now() + wait) {
+                self.expire()
+            }
             for (redirect, connection) in waiting {
                 answer(redirect, on: connection)
             }
@@ -220,6 +297,8 @@ private final class CatcherState: @unchecked Sendable {
         self.listener = nil
         let connections = Array(self.connections.values)
         self.connections.removeAll()
+        order.removeAll()
+        heard.removeAll()
         early.removeAll()
         let start = startContinuation
         startContinuation = nil
@@ -250,14 +329,30 @@ private final class CatcherState: @unchecked Sendable {
 
     private func acceptConnection(_ connection: NWConnection) {
         lock.lock()
-        let unusable = stopped || expired || closed
+        var evicted: NWConnection?
+        let open = !(stopped || expired || closed)
+        // Card A971c. Full: the oldest connection that has sent no head makes room, so a browser always gets in.
+        if open, connections.count >= Limits.oauthCatcherConnectionsMax, let oldest = order.first(where: { !heard.contains($0) }) {
+            evicted = connections[oldest]
+            connections[oldest] = nil
+            order.removeAll { $0 == oldest }
+        }
+        let unusable = !open || connections.count >= Limits.oauthCatcherConnectionsMax
         if !unusable {
             connections[ObjectIdentifier(connection)] = connection
+            order.append(ObjectIdentifier(connection))
         }
         lock.unlock()
+        evicted?.cancel()
         guard !unusable else {
             connection.cancel()
             return
+        }
+        // Card A971b. A connection that sends no request head in time, counted from its opening, is closed: it holds
+        // no place for long. The timer keeps neither it nor the state (A971c).
+        queue.asyncAfter(deadline: .now() + idle) { [weak self, weak connection] in
+            guard let connection else { return }
+            self?.closeIfSilent(connection)
         }
         connection.stateUpdateHandler = { [weak self] newState in
             switch newState {
@@ -275,7 +370,24 @@ private final class CatcherState: @unchecked Sendable {
     private func forget(_ connection: NWConnection) {
         lock.lock()
         connections[ObjectIdentifier(connection)] = nil
+        order.removeAll { $0 == ObjectIdentifier(connection) }
+        heard.remove(ObjectIdentifier(connection))
         lock.unlock()
+    }
+
+    private func markHeard(_ connection: NWConnection) {
+        lock.lock()
+        heard.insert(ObjectIdentifier(connection))
+        lock.unlock()
+    }
+
+    private func closeIfSilent(_ connection: NWConnection) {
+        lock.lock()
+        let silent = connections[ObjectIdentifier(connection)] != nil && !heard.contains(ObjectIdentifier(connection))
+        lock.unlock()
+        guard silent else { return }
+        connection.cancel()
+        forget(connection)
     }
 
     private func receive(on connection: NWConnection, buffer: Data) {
@@ -289,6 +401,7 @@ private final class CatcherState: @unchecked Sendable {
                 return
             }
             if let headEnd = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                self.markHeard(connection)
                 self.answer(head: buffer.subdata(in: buffer.startIndex..<headEnd.lowerBound), on: connection)
                 return
             }
@@ -326,11 +439,15 @@ private final class CatcherState: @unchecked Sendable {
         )
         lock.lock()
         let stateKnown = expectedState != nil
-        if !stateKnown {
+        let full = !stateKnown && early.count >= Limits.oauthCatcherConnectionsMax
+        if !stateKnown, !full {
             early.append((redirect, connection))
         }
         lock.unlock()
-        if stateKnown {
+        if full {
+            connection.cancel()
+            forget(connection)
+        } else if stateKnown {
             answer(redirect, on: connection)
         }
     }
@@ -380,9 +497,10 @@ private final class CatcherState: @unchecked Sendable {
         }
     }
 
-    private func expire() {
+    /// `unlessWaiting`: not when the listener is ready and a `redirect` waits (its own wait ends it).
+    private func expire(unlessWaiting: Bool = false) {
         lock.lock()
-        if stopped || expired || closed {
+        if stopped || expired || closed || (unlessWaiting && startContinuation == nil && expectedState != nil) {
             lock.unlock()
             return
         }
@@ -396,7 +514,7 @@ private final class CatcherState: @unchecked Sendable {
         start?.resume(throwing: OAuthCatcherError.expired)
     }
 
-    private func send(status: Int, body: String, on connection: NWConnection, done: (() -> Void)? = nil) {
+    private func send(status: Int, body: String, on connection: NWConnection, done: (@Sendable () -> Void)? = nil) {
         let reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : "Not Found"
         let bodyData = Data(body.utf8)
         var response = "HTTP/1.1 \(status) \(reason)\r\n"
