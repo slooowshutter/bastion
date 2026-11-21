@@ -6610,9 +6610,9 @@ In version 1 the voice agent only talks to Chief. Later, the same three shapes a
 - The voice agent has **some** of Chief's tools, for example "save an idea" and "what waits on me", and asks Chief for the rest.
 - The voice agent **only talks to Chief**, as in version 1.
 
-### 60.4 The voice vendor
+### 60.4 The voice vendor: settled
 
-ElevenLabs or another vendor of 5.8.1, beyond what version 1 needs: voices, cost by use, tools in the middle of a talk.
+The owner chose ElevenLabs on 21 Nov (59.2). Only if its cost by use grows too high: a cheaper stack built from parts, for example LiveKit for the audio, Deepgram for speech to text, Cartesia for the voice and Claude Haiku as the model. Not checked.
 
 ### 60.5 Open questions
 
