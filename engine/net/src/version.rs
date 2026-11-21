@@ -10,6 +10,9 @@
 //! them for the snapshots and events of the `host` stream, the command
 //! results, and the events of the `session:` streams.
 //!
+//! Search only adds to protocol 2 too (CONTRACTS-9.md section 3): a
+//! connection of version 1 gets no `search_files`, so no `search_results`.
+//!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
 //! unknown enum value as its number; a `ClientMessage` whose arm is unknown
@@ -97,6 +100,8 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::MoveInBegin(_)
                 | Body::MoveWrite(_)
                 | Body::MoveInFinish(_)
+                // Search (CONTRACTS-9.md section 3).
+                | Body::SearchFiles(_)
         )
     );
     if version < 2 && new_in_2 {

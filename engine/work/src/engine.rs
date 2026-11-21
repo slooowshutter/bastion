@@ -4,7 +4,7 @@
 //! `create.rs` has the steps of `create_workspace`. `chats.rs` (card E37)
 //! has the chats of part 3 and their commands.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -176,32 +176,164 @@ pub struct Engine {
 /// command that reads or writes a folder of the owner looks at it first,
 /// with a time limit, and fails with a text that says what to click. A
 /// folder that does not exist yet is no problem here. The text holds no
-/// path of the host (CONTRACTS-2.md 5.3).
-pub(crate) async fn check_folder_access(folder: &Path) -> Result<(), EngineError> {
+/// path of the host (CONTRACTS-2.md 5.3). `home` is the home folder of the
+/// engine: the text names `Documents`, `Desktop` and `Downloads` in it.
+pub(crate) async fn check_folder_access(folder: &Path, home: &Path) -> Result<(), EngineError> {
     let probe = folder.to_path_buf();
-    let looked = tokio::time::timeout(
-        FOLDER_ACCESS_WAIT,
-        tokio::task::spawn_blocking(move || std::fs::read_dir(&probe).map(|_| ())),
-    )
-    .await;
-    match looked {
-        Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(failed(
+    look_at_folder(&LOOKS, FOLDER_LOOKS, folder, home, move || std::fs::read_dir(&probe).map(|_| ())).await
+}
+
+/// What a look at a folder found: `None` while macOS holds it back.
+type LookAnswer = Option<Result<(), std::io::ErrorKind>>;
+
+/// A look at a folder whose thread has not returned yet.
+#[derive(Clone)]
+struct Look {
+    id: u64,
+    started: tokio::time::Instant,
+    /// The end of the wait of the command that started the look.
+    until: tokio::time::Instant,
+    answer: watch::Receiver<LookAnswer>,
+}
+
+/// The looks of this process that have not ended. A thread that macOS
+/// holds back stays blocked until macOS answers, so a command on a folder
+/// joins its look and starts no thread, within limits (CONTRACTS-2.md 5.3b).
+struct Looks {
+    /// The newest look at each folder.
+    by_folder: BTreeMap<PathBuf, Look>,
+    /// Looks whose thread has not returned, also those a fresh look replaced.
+    threads: usize,
+    last_id: u64,
+}
+
+impl Looks {
+    const fn new() -> Looks {
+        Looks {
+            by_folder: BTreeMap::new(),
+            threads: 0,
+            last_id: 0,
+        }
+    }
+}
+
+static LOOKS: Mutex<Looks> = Mutex::new(Looks::new());
+
+/// The limits of the looks. A test gives shorter ones.
+#[derive(Clone, Copy)]
+struct LookLimits {
+    wait: Duration,
+    max_age: Duration,
+    stuck_max: usize,
+}
+
+const FOLDER_LOOKS: LookLimits = LookLimits {
+    wait: FOLDER_ACCESS_WAIT,
+    max_age: limits::FOLDER_LOOK_MAX_AGE,
+    stuck_max: limits::FOLDER_LOOKS_STUCK_MAX,
+};
+
+/// Held by the thread of a look. Dropped when the look returns (or panics):
+/// the folder leaves the table, so the next command looks again, unless a
+/// fresh look has replaced this one there.
+struct Ending {
+    table: &'static Mutex<Looks>,
+    folder: PathBuf,
+    id: u64,
+    answer: watch::Sender<LookAnswer>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut looks = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        looks.threads = looks.threads.saturating_sub(1);
+        if looks.by_folder.get(&self.folder).is_some_and(|look| look.id == self.id) {
+            looks.by_folder.remove(&self.folder);
+        }
+    }
+}
+
+/// `check_folder_access` with the table, the limits and the look given.
+async fn look_at_folder(
+    table: &'static Mutex<Looks>,
+    limits: LookLimits,
+    folder: &Path,
+    home: &Path,
+    look: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), EngineError> {
+    let (Look { until, mut answer, .. }, ending) = {
+        let mut looks = table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = tokio::time::Instant::now();
+        let joined = looks.by_folder.get(folder).filter(|waiting| {
+            // macOS can keep a read blocked after the owner allowed pitwalld:
+            // past its wait and its age, a look is not joined, while the
+            // threads that stay blocked are fewer than the limit.
+            let aged = now >= waiting.until && now.duration_since(waiting.started) >= limits.max_age;
+            !aged || looks.threads >= limits.stuck_max
+        });
+        match joined {
+            Some(waiting) => (waiting.clone(), None),
+            None => {
+                let (sender, answer) = watch::channel(None);
+                looks.last_id += 1;
+                looks.threads += 1;
+                let started = Look {
+                    id: looks.last_id,
+                    started: now,
+                    until: now + limits.wait,
+                    answer,
+                };
+                looks.by_folder.insert(folder.to_path_buf(), started.clone());
+                let ending = Ending {
+                    table,
+                    folder: folder.to_path_buf(),
+                    id: started.id,
+                    answer: sender,
+                };
+                (started, Some(ending))
+            }
+        }
+    };
+    // Spawned after the lock is let go: `Ending` takes it when it drops.
+    if let Some(ending) = ending {
+        tokio::task::spawn_blocking(move || {
+            let found = look().map_err(|error| error.kind());
+            ending.answer.send_replace(Some(found));
+        });
+    }
+    // A command that joined waits for the look until the same end: after
+    // that end it has the same answer at once.
+    let found = match tokio::time::timeout_at(until, answer.wait_for(Option::is_some)).await {
+        Ok(seen) => seen.map(|seen| *seen),
+        Err(_) => return Err(failed(ErrorCode::FailedPrecondition, held_back(folder, home))),
+    };
+    match found {
+        Ok(Some(Ok(()) | Err(std::io::ErrorKind::NotFound))) => Ok(()),
+        Ok(Some(Err(std::io::ErrorKind::PermissionDenied))) => Err(failed(
             ErrorCode::FailedPrecondition,
             "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow pitwalld",
         )),
-        Ok(Ok(Err(error))) => Err(failed(
-            ErrorCode::FailedPrecondition,
-            format!("the folder cannot be read: {}", error.kind()),
-        )),
-        Ok(Err(error)) => Err(EngineError::internal("the look at a folder", error)),
-        // The thread stays blocked until the owner answers macOS; that is accepted.
-        Err(_) => Err(failed(
-            ErrorCode::FailedPrecondition,
-            "macOS asks on the screen of the host for access to this folder (Documents). Click Allow there, then try again",
-        )),
+        Ok(Some(Err(kind))) => Err(failed(ErrorCode::FailedPrecondition, format!("the folder cannot be read: {kind}"))),
+        // `wait_for` gives an answer that is there, or a closed channel: the
+        // thread of the look panicked before it answered.
+        Ok(None) => Err(EngineError::internal("the look at a folder", "it ended with no answer")),
+        Err(closed) => Err(EngineError::internal("the look at a folder ended with no answer", closed)),
     }
+}
+
+/// The text when macOS holds a look back (CONTRACTS-2.md 5.3b). An engine
+/// signed ad hoc is a new program for macOS after each deploy: the grant of
+/// the one before does not hold, and macOS can hold the look back with no
+/// question on the screen (20 Nov). So the text says both ways. It names a
+/// folder that macOS protects as System Settings does, never by its path.
+fn held_back(folder: &Path, home: &Path) -> String {
+    let asked = ["Documents", "Desktop", "Downloads"]
+        .into_iter()
+        .find(|name| folder.starts_with(home.join(name)))
+        .map_or_else(|| "this folder".to_string(), |name| format!("the {name} folder"));
+    format!(
+        "macOS may ask on the screen of the host for access to {asked}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+    )
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -589,7 +721,7 @@ impl Engine {
     /// (`check_folder_access`).
     pub(crate) async fn checked_projects_folder(&self) -> Result<PathBuf, EngineError> {
         let folder = self.projects_folder();
-        check_folder_access(&folder).await?;
+        check_folder_access(&folder, &self.inner.options.home).await?;
         Ok(folder)
     }
 
@@ -893,12 +1025,12 @@ impl Engine {
         let local = caller.local;
         match body {
             Body::ListFolder(list) => {
-                check_folder_access(&self.folder_of(&list.folder_token)?).await?;
+                check_folder_access(&self.folder_of(&list.folder_token)?, &self.inner.options.home).await?;
                 self.list_folder(&list.folder_token).map(Outcome::Folder)
             }
             Body::OpenProject(open) => {
                 let folder = self.folder_of(&open.folder_token)?;
-                check_folder_access(&folder).await?;
+                check_folder_access(&folder, &self.inner.options.home).await?;
                 let context = self.add_context()?;
                 let env = organization_env(self.paths(), &self.organization_or_first(&open.organization_id)?, "");
                 let row = add_open::open_project(&context, &folder, &open.organization_id, &env).await?;
@@ -1099,6 +1231,8 @@ impl Engine {
                     .await
                     .map(Outcome::Workspace)
             }
+            // Search (CONTRACTS-9.md section 1).
+            Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1668,6 +1802,9 @@ impl Upper for Engine {
                 | Some(Body::MoveInBegin(_))
                 | Some(Body::MoveWrite(_))
                 | Some(Body::MoveInFinish(_))
+                // Search (CONTRACTS-9.md section 1): git or a walk of the
+                // folder, up to `SEARCH_TIMEOUT`.
+                | Some(Body::SearchFiles(_))
         )
     }
 
@@ -1858,6 +1995,7 @@ fn body_name(body: &Body) -> &'static str {
         Body::MoveInBegin(_) => "move_in_begin",
         Body::MoveWrite(_) => "move_write",
         Body::MoveInFinish(_) => "move_in_finish",
+        Body::SearchFiles(_) => "search_files",
     }
 }
 
@@ -2108,16 +2246,248 @@ mod folder_access_tests {
     #[tokio::test]
     async fn lead_a_folder_that_reads_or_does_not_exist_passes_the_look() {
         let dir = tempfile::tempdir().expect("temp dir");
-        check_folder_access(dir.path()).await.expect("a folder that reads");
-        check_folder_access(&dir.path().join("missing"))
+        check_folder_access(dir.path(), dir.path()).await.expect("a folder that reads");
+        check_folder_access(&dir.path().join("missing"), dir.path())
             .await
             .expect("a folder that does not exist yet");
         // A file in place of the folder: an error that names no path.
         let file = dir.path().join("file");
         std::fs::write(&file, "x").expect("file");
-        let error = check_folder_access(&file).await.expect_err("not a folder");
+        let error = check_folder_access(&file, dir.path()).await.expect_err("not a folder");
         assert_eq!(error.code, ErrorCode::FailedPrecondition);
         assert!(!error.message.contains(dir.path().to_str().expect("utf-8")));
+    }
+}
+
+/// Cards A978 and A978b: the text when macOS holds a look back, and the
+/// looks a command joins or starts. Each test has its own table. The looks
+/// are fakes that wait until the test lets them go, as macOS does until the
+/// owner answers. No real folder is read.
+#[cfg(test)]
+mod a978_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    /// A look that counts its start, then waits until its sender sends or is
+    /// dropped, and finds the folder readable.
+    fn held_look(started: &Arc<AtomicUsize>) -> (mpsc::Sender<()>, impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+        let (release, released) = mpsc::channel::<()>();
+        let started = started.clone();
+        let look = move || {
+            started.fetch_add(1, Ordering::SeqCst);
+            // A dropped sender lets the look go too: the test is over.
+            let _ = released.recv();
+            Ok(())
+        };
+        (release, look)
+    }
+
+    fn newest(table: &Mutex<Looks>, folder: &Path) -> Option<Look> {
+        table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_folder
+            .get(folder)
+            .cloned()
+    }
+
+    fn threads(table: &Mutex<Looks>) -> usize {
+        table.lock().unwrap_or_else(std::sync::PoisonError::into_inner).threads
+    }
+
+    /// Waits until the thread of `look` has returned and its `Ending` has
+    /// dropped: the channel closes after the table is changed.
+    async fn ended(look: Look) {
+        let mut answer = look.answer;
+        let closed = tokio::time::timeout(Duration::from_secs(10), answer.wait_for(|_| false)).await;
+        assert!(matches!(closed, Ok(Err(_))), "the thread of look {} did not end", look.id);
+    }
+
+    #[tokio::test]
+    async fn a978_a_held_back_look_says_both_ways_and_names_the_protected_folder() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        let limits = LookLimits {
+            wait: Duration::from_millis(50),
+            max_age: HOUR,
+            stuck_max: 100,
+        };
+        let home = PathBuf::from("/Users/a978-names");
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        let cases = [
+            (home.join("Documents/Code"), "the Documents folder"),
+            (home.join("Documents"), "the Documents folder"),
+            (home.join("Desktop"), "the Desktop folder"),
+            (home.join("Downloads/repos"), "the Downloads folder"),
+            (home.join("Code"), "this folder"),
+            (home.join("DocumentsOld"), "this folder"),
+            (PathBuf::from("/Volumes/a978/Documents"), "this folder"),
+        ];
+        for (folder, named) in cases {
+            let (release, look) = held_look(&started);
+            releases.push(release);
+            let error = look_at_folder(&TABLE, limits, &folder, &home, look)
+                .await
+                .expect_err("macOS holds the look back");
+            assert_eq!(error.code, ErrorCode::FailedPrecondition, "{folder:?}");
+            assert_eq!(
+                error.message,
+                format!(
+                    "macOS may ask on the screen of the host for access to {named}: click Allow there. If it asks nothing, allow pitwalld on the host in System Settings > Privacy & Security > Files and Folders (or Full Disk Access). Then try again"
+                ),
+                "{folder:?}"
+            );
+            assert!(
+                !error.message.contains("/Users") && !error.message.contains("/Volumes"),
+                "no path: {folder:?}"
+            );
+        }
+        drop(releases);
+    }
+
+    #[tokio::test]
+    async fn a978_two_commands_on_one_waiting_folder_start_one_look() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        let short = LookLimits {
+            wait: Duration::from_millis(100),
+            max_age: HOUR,
+            stuck_max: 8,
+        };
+        let long = LookLimits {
+            wait: Duration::from_secs(60),
+            ..short
+        };
+        let home = PathBuf::from("/Users/a978-one-look");
+        let folder = home.join("Documents/Code");
+        let first_started = Arc::new(AtomicUsize::new(0));
+        let never_started = Arc::new(AtomicUsize::new(0));
+
+        // The first command waits its time, and its look stays blocked.
+        let (release_first, look) = held_look(&first_started);
+        let first = look_at_folder(&TABLE, short, &folder, &home, look).await.expect_err("held back");
+        let one = newest(&TABLE, &folder).expect("look 1 waits");
+
+        // A second command with a long wait has the same answer at once: it
+        // joins the look of the first, which has waited out, and starts none.
+        let (_never, look) = held_look(&never_started);
+        let begun = std::time::Instant::now();
+        let second = look_at_folder(&TABLE, long, &folder, &home, look).await.expect_err("held back");
+        assert!(begun.elapsed() < Duration::from_secs(30), "at once: {:?}", begun.elapsed());
+        assert_eq!(second.message, first.message);
+        assert_eq!(threads(&TABLE), 1, "no second thread");
+        assert_eq!(newest(&TABLE, &folder).map(|look| look.id), Some(one.id));
+
+        // macOS answers: the look ends, and the folder leaves the table.
+        release_first.send(()).expect("the look waits");
+        ended(one).await;
+        assert!(newest(&TABLE, &folder).is_none());
+        assert_eq!(threads(&TABLE), 0);
+
+        // The next command looks again. A command beside it joins that look
+        // and gets its answer when macOS gives it. Each is polled once, in
+        // this order, before the look is let go.
+        let third_started = Arc::new(AtomicUsize::new(0));
+        let (release_third, look) = held_look(&third_started);
+        let (_never, unused) = held_look(&never_started);
+        let mut third = std::pin::pin!(look_at_folder(&TABLE, long, &folder, &home, look));
+        let mut fourth = std::pin::pin!(look_at_folder(&TABLE, long, &folder, &home, unused));
+        assert!(tokio::time::timeout(Duration::ZERO, &mut third).await.is_err(), "the third waits");
+        assert!(tokio::time::timeout(Duration::ZERO, &mut fourth).await.is_err(), "the fourth waits");
+        assert_eq!(threads(&TABLE), 1, "one look for the two");
+        release_third.send(()).expect("the look waits");
+        let (third, fourth) = tokio::join!(third, fourth);
+        third.expect("the folder reads");
+        fourth.expect("the same answer");
+        assert_eq!(third_started.load(Ordering::SeqCst), 1);
+        assert_eq!(never_started.load(Ordering::SeqCst), 0, "a joined look never runs");
+    }
+
+    #[tokio::test]
+    async fn a978b_past_its_age_a_look_is_not_joined_and_its_end_leaves_the_fresh_one() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        // No wait and no age: the next command already comes too late.
+        let limits = LookLimits {
+            wait: Duration::ZERO,
+            max_age: Duration::ZERO,
+            stuck_max: 8,
+        };
+        let home = PathBuf::from("/Users/a978b-age");
+        let folder = home.join("Documents/Code");
+        let started = Arc::new(AtomicUsize::new(0));
+
+        let (release_one, look) = held_look(&started);
+        look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+        let one = newest(&TABLE, &folder).expect("look 1 waits");
+
+        // The owner allowed pitwalld, but macOS keeps look 1 blocked: a try
+        // again starts look 2.
+        let (release_two, look) = held_look(&started);
+        look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+        let two = newest(&TABLE, &folder).expect("look 2 waits");
+        assert_ne!(two.id, one.id, "a fresh look");
+        assert_eq!(threads(&TABLE), 2);
+
+        // Look 1 ends at last: look 2 stays in the table.
+        release_one.send(()).expect("look 1 waits");
+        ended(one).await;
+        assert_eq!(newest(&TABLE, &folder).map(|look| look.id), Some(two.id), "look 2 stays");
+        assert_eq!(threads(&TABLE), 1);
+
+        drop(release_two);
+        ended(two).await;
+        assert!(newest(&TABLE, &folder).is_none());
+        assert_eq!(threads(&TABLE), 0);
+    }
+
+    #[tokio::test]
+    async fn a978b_past_the_cap_a_command_joins_the_newest_look() {
+        static TABLE: Mutex<Looks> = Mutex::new(Looks::new());
+        let limits = LookLimits {
+            wait: Duration::ZERO,
+            max_age: Duration::ZERO,
+            stuck_max: 2,
+        };
+        let home = PathBuf::from("/Users/a978b-cap");
+        let folder = home.join("Documents/Code");
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        let mut looks = Vec::new();
+
+        // Two blocked looks at one folder: the cap.
+        for _ in 0..2 {
+            let (release, look) = held_look(&started);
+            releases.push(release);
+            look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+            looks.push(newest(&TABLE, &folder).expect("a look waits"));
+        }
+        assert_eq!(threads(&TABLE), 2);
+        let newest_id = looks[1].id;
+
+        // A third try joins the newest look and starts no thread.
+        let (release, look) = held_look(&started);
+        releases.push(release);
+        let third = look_at_folder(&TABLE, limits, &folder, &home, look).await.expect_err("held back");
+        assert_eq!(third.message, held_back(&folder, &home));
+        assert_eq!(threads(&TABLE), 2, "no thread past the cap");
+        assert_eq!(newest(&TABLE, &folder).map(|look| look.id), Some(newest_id));
+
+        // A folder with no look still gets one.
+        let other = home.join("Code");
+        let (release, look) = held_look(&started);
+        releases.push(release);
+        look_at_folder(&TABLE, limits, &other, &home, look).await.expect_err("held back");
+        looks.push(newest(&TABLE, &other).expect("a look at the other folder"));
+        assert_eq!(threads(&TABLE), 3);
+
+        drop(releases);
+        for look in looks {
+            ended(look).await;
+        }
+        assert_eq!(threads(&TABLE), 0);
     }
 }
 

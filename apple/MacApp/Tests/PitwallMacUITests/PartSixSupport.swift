@@ -5,27 +5,25 @@ import PitwallKit
 
 // Shared by the acceptance tests of the views of part 6, cards A25a to A36b.
 
-/// The size of the body of a drawer in the reference window: the drawer is
-/// `drawerWidth` wide and goes from the header to `drawerBottomInset` above
-/// the bottom, and its head takes `drawerHeaderHeight`.
-let drawerBodySize = NSSize(
-    width: Theme.Metric.drawerWidth,
-    height: Theme.Metric.referenceSize.height - Theme.Metric.headerHeight - Theme.Metric.drawerBottomInset - Theme.Metric.drawerHeaderHeight)
+/// The size of the body of a review's tab in these tests: 440 wide and 841
+/// high, what design 15's drawer gave its body in the reference window
+/// (card A921: the drawer's sizes left `Theme`; the tests keep this size).
+let drawerBodySize = NSSize(width: 440, height: 841)
 
-/// The body of a drawer inside a drawer as the shell draws it (`surface`,
-/// corners of 12, a border of `lineStrong`, the title and the small text
-/// in its head), on the black of the window: the picture that the lead
-/// puts beside `design/reference/v15-drawer-*.png`.
+/// The body of a review's tab on a page for a picture: a panel on
+/// `surface` with corners of 12, a border of `lineStrong`, and a head of 48
+/// with the title and the small text, on the window's ground.
 @MainActor
 func drawerPage(title: String, meta: String, body: NSView) -> (page: NSView, size: NSSize) {
-    let size = NSSize(width: drawerBodySize.width + 16, height: drawerBodySize.height + Theme.Metric.drawerHeaderHeight + 16)
+    let head: CGFloat = 48
+    let size = NSSize(width: drawerBodySize.width + 16, height: drawerBodySize.height + head + 16)
     let page = TopDownView(frame: NSRect(origin: .zero, size: size))
     page.wantsLayer = true
     page.layer?.backgroundColor = Theme.Color.bg.cgColor
     let drawer = TopDownView(frame: NSRect(x: 8, y: 8, width: drawerBodySize.width, height: size.height - 16))
     drawer.wantsLayer = true
     drawer.layer?.backgroundColor = Theme.Color.surface.cgColor
-    drawer.layer?.cornerRadius = Theme.Metric.drawerRadius
+    drawer.layer?.cornerRadius = 12
     drawer.layer?.borderWidth = 1
     drawer.layer?.borderColor = Theme.Color.lineStrong.cgColor
     drawer.layer?.masksToBounds = true
@@ -35,19 +33,26 @@ func drawerPage(title: String, meta: String, body: NSView) -> (page: NSView, siz
     titleField.font = Theme.Font.ui(Theme.Metric.drawerTitleSize, .semibold)
     titleField.textColor = Theme.Color.text
     let titleSize = titleField.fittingSize
-    titleField.frame = NSRect(x: Theme.Metric.drawerTitleLeft, y: (Theme.Metric.drawerHeaderHeight - titleSize.height) / 2, width: titleSize.width, height: titleSize.height)
+    titleField.frame = NSRect(x: Theme.Metric.drawerTitleLeft, y: (head - titleSize.height) / 2, width: titleSize.width, height: titleSize.height)
     drawer.addSubview(titleField)
     let metaField = NSTextField(labelWithString: meta)
-    metaField.font = Theme.Font.ui(Theme.Metric.drawerMetaSize)
+    metaField.font = Theme.Font.ui(12)
     metaField.textColor = Theme.Color.mute
     let metaSize = metaField.fittingSize
-    metaField.frame = NSRect(x: titleField.frame.maxX + 10, y: (Theme.Metric.drawerHeaderHeight - metaSize.height) / 2 + 1, width: metaSize.width, height: metaSize.height)
+    metaField.frame = NSRect(x: titleField.frame.maxX + 10, y: (head - metaSize.height) / 2 + 1, width: metaSize.width, height: metaSize.height)
     drawer.addSubview(metaField)
 
-    body.frame = NSRect(x: 0, y: Theme.Metric.drawerHeaderHeight, width: drawerBodySize.width, height: drawerBodySize.height)
+    body.frame = NSRect(x: 0, y: head, width: drawerBodySize.width, height: drawerBodySize.height)
     drawer.addSubview(body)
     page.layoutSubtreeIfNeeded()
     return (page, size)
+}
+
+/// Card A921. `color` drawn over the opaque `ground`, as a picture has it:
+/// the web's washes (`hover`, `hoverWash`) are white at a few percent.
+func flat(_ color: NSColor, over ground: NSColor) -> NSColor {
+    let alpha = color.usingColorSpace(.sRGB)?.alphaComponent ?? 1
+    return Theme.mix(color.withAlphaComponent(1), ground, alpha)
 }
 
 /// A view on the black of the window, at its own size, for a picture.

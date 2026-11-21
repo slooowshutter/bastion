@@ -24,21 +24,15 @@ private func sections() -> [OrganizationSection] {
     ]
 }
 
-@Test func a11_theRailHasOneDotForEachWorkspace() {
-    let rail = RailBuilder.groups(sections(), selected: "w1")
-    #expect(rail.count == 1, "an organization with no workspace has no group")
-    let items = rail[0].items
-    #expect(items.map(\.id) == ["w3", "w4", "w1", "w5"])
-    #expect(items.map(\.label) == ["lisbon", "New workspace", "caracas", "notes"])
-    #expect(items.map(\.selected) == [false, false, true, false])
-    #expect(items.map(\.pulses) == [false, true, false, false])
-    #expect(items[0].colorHex == RailBuilder.colorHex(.failed) && items[2].colorHex == RailBuilder.colorHex(.ready))
+/// Card A921: design 15's rail went (`RailBuilder.groups`, which nothing
+/// drew since A920); the colors of a status stay, for the header of a
+/// workspace.
+@Test func a11_eachStatusHasAColorOfTheTheme() {
     let colors = Set(WorkspaceStatus.allCases.map(RailBuilder.colorHex))
     #expect(colors.count == 4)
     for hex in colors {
         #expect(hex.count == 7 && hex.hasPrefix("#") && NSColor(hexString: hex) != nil)
     }
-    #expect(RailBuilder.groups([], selected: nil).isEmpty)
 }
 
 @MainActor @Test func a11_theListShowsEveryOrganizationProjectAndWorkspace() throws {

@@ -292,7 +292,7 @@ public final class ToolsDrawerView: NSView {
 /// One view of the list, laid out by the drawer: it knows its own height.
 @MainActor
 private class ToolsItem: FlippedView {
-    var rowHeight: CGFloat { Theme.Review.treeRowHeight }
+    var rowHeight: CGFloat { Theme.Review.toolRowHeight }
 }
 
 /// The left and the right padding of every row: the left of a drawer title.
@@ -304,7 +304,7 @@ private final class ToolsLabelView: ToolsItem {
     private let label: NSTextField
 
     init(text: String, id: String) {
-        label = shellLabel(text, font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
+        label = shellLabel(text, font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.mute)
         super.init(frame: .zero)
         label.identifier = NSUserInterfaceItemIdentifier(id)
         addSubview(label)
@@ -456,11 +456,11 @@ private final class ToolRowView: ToolsItem {
 
     private var lines: [NSTextField] { [descriptionLabel, whyLabel, nextPromptLabel, unknownLabel].compactMap { $0 } }
 
-    private var verticalPadding: CGFloat { (Theme.Review.treeRowHeight - fittedSize(nameLabel).height) / 2 }
+    private var verticalPadding: CGFloat { (Theme.Review.toolRowHeight - fittedSize(nameLabel).height) / 2 }
 
     override var rowHeight: CGFloat {
         let extra = lines.reduce(CGFloat(0)) { $0 + Theme.Sheet.rowLineGap + fittedSize($1).height }
-        return max(Theme.Review.treeRowHeight, 2 * verticalPadding + fittedSize(nameLabel).height + extra)
+        return max(Theme.Review.toolRowHeight, 2 * verticalPadding + fittedSize(nameLabel).height + extra)
     }
 
     override func layout() {

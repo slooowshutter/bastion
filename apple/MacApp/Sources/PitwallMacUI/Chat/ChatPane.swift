@@ -89,8 +89,7 @@ final class ChatPaneView: FlippedView {
                 let known = parent.title != nil
                 let title = parent.title.map { $0.isEmpty ? "New chat" : $0 } ?? "another chat"
                 let text = "Started by \(title)"
-                parentButton.attributedTitle = NSAttributedString(
-                    string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.approvalDetailSize), .foregroundColor: Theme.Color.soft])
+                parentButton.attributedTitle = parentTitle(text)
                 parentButton.image =
                     known
                     ? NSImage(systemSymbolName: "arrow.up.left", accessibilityDescription: nil)?
@@ -105,8 +104,15 @@ final class ChatPaneView: FlippedView {
         }
     }
 
+    private func parentTitle(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.approvalDetailSize), .foregroundColor: Theme.Color.soft])
+    }
+
     /// A click on the head of a nested chat: the parent chat to open.
     var onOpenParent: (@MainActor (String) -> Void)?
+    /// Card A924. A press of the mouse in the pane, on its list or on any
+    /// view that passes the press on: its chat is the chat in front.
+    var onPress: (@MainActor () -> Void)?
     private let noticeClose = IconButton(frame: .zero)
 
     /// Card A35: the line of a chat that waits at a limit of its account
@@ -169,6 +175,7 @@ final class ChatPaneView: FlippedView {
         }
 
         registerForDraggedTypes([.fileURL])
+        list.onPress = { [weak self] in self?.onPress?() }
     }
 
     @available(*, unavailable)
@@ -176,10 +183,25 @@ final class ChatPaneView: FlippedView {
         fatalError("ChatPaneView is made in code")
     }
 
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme: the pane, its lines, the list with its rows, and the composer.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.bg.cgColor
+        noticeField.textColor = Theme.Color.del
+        noticeClose.configure(symbol: "xmark", size: Theme.Chat.queueCancelIcon, color: Theme.Color.mute)
+        parentButton.contentTintColor = Theme.Color.soft
+        parentButton.attributedTitle = parentTitle(parentButton.attributedTitle.string)
+        limitView?.applyColors()
+        composer.applyColors()
+        list.applyColors()
+        applyOffScreen()
+    }
+
     /// A new, empty list for another chat. The owner sets its actions.
     func replaceList() {
         list.removeFromSuperview()
         list = ChatListView()
+        list.onPress = { [weak self] in self?.onPress?() }
         addSubview(list, positioned: .below, relativeTo: composer)
         needsLayout = true
     }
@@ -263,14 +285,33 @@ final class ChatPaneView: FlippedView {
         guard list.window?.isVisible != true, list.bounds.width > 0, list.bounds.height > 0 else { return }
         list.layoutSubtreeIfNeeded()
         list.applyPending()
+        let table = list.tableView
+        var visible = table.rows(in: table.visibleRect)
+        // Card A924. A table moves its row views to their new heights at a
+        // display frame only. With none, after a change of width (a pane in
+        // a narrower group, a smaller picture) they keep the old ones: rows
+        // cut, and rows apart. The rows are made again then.
+        let stale = (visible.lowerBound..<visible.upperBound).contains { index in
+            guard let row = table.rowView(atRow: index, makeIfNecessary: false) else { return false }
+            let rect = table.rect(ofRow: index)
+            return abs(row.frame.minY - rect.minY) > 0.5 || abs(row.frame.height - rect.height) > 0.5
+        }
+        if stale {
+            table.reloadData()
+            list.layoutSubtreeIfNeeded()
+            visible = table.rows(in: table.visibleRect)
+        }
         // A short chat does not scroll, so the table has made no view of
         // its rows yet. It would make them while the picture is drawn, too
         // late for their layout, and they would draw nothing.
-        let table = list.tableView
-        let visible = table.rows(in: table.visibleRect)
         for index in visible.lowerBound..<visible.upperBound {
             table.rowView(atRow: index, makeIfNecessary: true)?.layoutSubtreeIfNeeded()
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress?()
+        super.mouseDown(with: event)
     }
 
     // MARK: A drop of files

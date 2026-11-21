@@ -38,18 +38,6 @@ public enum Fixture {
 // five workspaces in different states, on the host "home" of `fixture.json`.
 
 extension Fixture {
-    /// What `--panel` can open over the window.
-    public enum Panel: String, CaseIterable, Sendable {
-        /// The full list of workspaces.
-        case list
-        /// The sheet "Add a project".
-        case add
-        /// The settings of a project.
-        case project
-        /// The settings of an organization.
-        case organization
-    }
-
     /// The host of `fixture.json` that has the sample projects.
     public static let workHostID = "home"
     /// The sample workspace that the window shows first.
@@ -78,58 +66,6 @@ extension Fixture {
             workspace("w-notes", project: "p-notes", name: "notes", branch: "", state: .ready, created: 5),
         ]
         return state
-    }
-
-    /// The window of the fixture mode: the shell of `fixture.json` with the
-    /// sample workspaces in its rail, and with `panel` open over it.
-    @MainActor
-    public static func window(drawer: DrawerKind? = nil, panel: Panel? = nil) throws -> FixtureWindow {
-        var model = try shellModel()
-        model.drawer = drawer
-        let window = FixtureWindow(model: model, state: workState())
-        window.work.railClick(workspaceID)
-        if let panel {
-            window.open(panel)
-        }
-        return window
-    }
-
-    /// The window of design 15 (`design/reference/v15-chat.png`): the
-    /// workspace "Standings tie-break" with its three chats, the reference
-    /// chat in the middle, and the two terminals of the design in the
-    /// Terminal drawer. Card A23. `defaults`: where the window keeps the
-    /// selected chat, the seen positions and the drafts. `nil`: in memory.
-    /// `nested` (card F2A, the flag `--nested` of the program): the chat
-    /// on the screen also has an engine question and the row of a nested
-    /// run, and its nested chat has a tab (`addNestedSample`). `agents`
-    /// (card A42): the workspace also holds the Codex chat and the OpenCode
-    /// chat of part 5 (`addAgentSamples`), and the window shows the Codex
-    /// chat, the one that was active last.
-    @MainActor
-    public static func chatWindow(
-        drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil, nested: Bool = false, agents: Bool = false
-    ) throws -> FixtureWindow {
-        var model = try shellModel()
-        model.tabs = [
-            TerminalTab(id: "t-tests", title: "tests", hostID: "home", status: .live),
-            TerminalTab(id: "t-zsh", title: "zsh", hostID: "this", status: .live),
-        ]
-        model.selectedTabID = "t-tests"
-        model.drawer = drawer
-        var work = chatWorkState()
-        var chats = chatStates()
-        if nested { addNestedSample(&work, &chats) }
-        if agents { addAgentSamples(&work, &chats) }
-        let window = FixtureWindow(model: model, state: work, chats: chats, defaults: defaults)
-        // Part 5 (card A42): what the host would answer to `check_agent`, and
-        // the models of the Codex chat. There is no host to ask.
-        window.chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
-        if agents { window.chat.setModelList(AgentSamples.models, ofChat: AgentSamples.codexChat.chatID, model: AgentSamples.codexChat.model) }
-        window.work.railClick(chatWorkspaceID)
-        if let panel {
-            window.open(panel)
-        }
-        return window
     }
 
     private static func login(_ id: String, _ name: String, account: String) -> PWGitLogin {
@@ -206,7 +142,7 @@ extension Fixture {
     }
 
     /// The sheet "Add a project" as the host "home" would fill it.
-    fileprivate static func addProjectModel(_ state: WorkState) -> AddProjectModel {
+    static func addProjectModel(_ state: WorkState) -> AddProjectModel {
         var model = AddProjectModel()
         model.organizations = state.organizations
         model.organizationID = "o2"
@@ -229,239 +165,6 @@ extension Fixture {
         model.picker.show(list)
         model.picker.selectedToken = "folder-pitwall-site"
         return model
-    }
-}
-
-/// The shell of the fixture mode with the controller of part 2 behind it.
-/// No host: a command of a sheet answers "no connection to this host".
-@MainActor
-public final class FixtureWindow {
-    public let shell: FocusShellView
-    public let work: WorkController
-    private var model: ShellModel
-    /// The chats of the selected workspace (card A23). Nothing is kept
-    /// after the program ends, and nothing is read from the settings.
-    public let chat: ChatController
-    /// The review of the selected workspace (card A35), from sample data.
-    public let review: ReviewController
-    /// The archive of a workspace and the archived group (card A35, round 3).
-    public let archive: ArchiveController
-    private let state: WorkState
-    private var terminals: [String: SwiftTermSurface] = [:]
-    private var shownTerminalID: String?
-
-    /// `chats`: the sample state of a chat, by its ID.
-    init(model: ShellModel, state: WorkState, chats: [String: ChatState] = [:], defaults: UserDefaults? = nil) {
-        self.model = model
-        self.state = state
-        shell = FocusShellView(model: model)
-        work = WorkController(shell: shell)
-        chat = ChatController(shell: shell, defaults: defaults)
-        review = ReviewController(shell: shell)
-        archive = ArchiveController(shell: shell)
-        let hosts = model.hosts.map { chip in
-            WorkHost(chip: chip, work: chip.id == Fixture.workHostID ? state : WorkState())
-        }
-        work.hosts = { hosts }
-        work.changed = { [weak self] in self?.refresh() }
-        work.notice = { text in NSLog("Pitwall: %@", text) }
-        work.chatSheetIsOpen = { [weak self] in
-            (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.archive.hasSheet ?? false)
-        }
-        work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
-        work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
-        work.retryArchive = { [weak self] workspaceID, hostID in self?.archive.resend(workspaceID, onHost: hostID) }
-        archive.selection = { [weak self] in self?.work.selected }
-        archive.hosts = { [weak self] in self?.work.hosts() ?? [] }
-        archive.changed = { [weak self] in self?.refresh() }
-        archive.notice = { [weak self] text in
-            NSLog("Pitwall: %@", text)
-            self?.chat.showNotice(text)
-        }
-        archive.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true }
-        archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
-        // The dates of the archived rows, on every Mac: 12 Nov 2026, UTC.
-        archive.now = { Date(timeIntervalSince1970: 1_794_493_380) }
-        archive.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        archive.locale = Locale(identifier: "en_US_POSIX")
-        chat.selection = { [weak self] in self?.work.selected }
-        chat.hosts = { hosts }
-        chat.changed = { [weak self] in self?.refresh() }
-        chat.notice = { text in NSLog("Pitwall: %@", text) }
-        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true }
-        chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
-        chat.sampleState = { chats[$0] }
-        // The reference chat was written at 2:21 PM of 12 Nov 2026, UTC.
-        chat.now = { Date(timeIntervalSince1970: 1_794_493_380) }
-        review.selection = { [weak self] in self?.work.selected }
-        review.hosts = { hosts }
-        review.changed = { [weak self] in self?.refresh() }
-        review.notice = { [weak self] text in
-            NSLog("Pitwall: %@", text)
-            self?.chat.showNotice(text)
-        }
-        review.chatTitles = { [weak self] in
-            guard let self, let selected = self.work.selected else { return [] }
-            return self.chat.chats(ofWorkspace: selected.workspace.workspaceID, onHost: selected.hostID)
-                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
-        }
-        review.sendPrompt = { [weak self] text, selection in
-            _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
-        }
-        review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
-        review.openOrganizationSettings = { [weak self] organizationID in
-            self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
-        }
-        review.showWorkspaces = { [weak self] in
-            guard let self, !self.work.isListOpen else { return }
-            self.work.toggleList()
-        }
-        review.openDrawer = { [weak self] kind in
-            self?.model.drawer = kind
-            self?.refresh()
-        }
-        review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
-        // Card A42: the buttons of part 5 that open the editor, the Files
-        // drawer or a terminal. The fixture has no terminal to open.
-        chat.openFile = { [weak self] path in self?.review.openEditor(path) }
-        chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
-        chat.openTerminalThere = { _, workspaceID in NSLog("Pitwall: no terminal in the fixture mode (%@)", workspaceID) }
-        // Card A408: the Tools drawer of the sample chat, from the files of part 4.
-        review.tools = { [weak self] in self?.chat.showsChat == true ? self?.toolsModel : nil }
-        review.toolsAction = { [weak self] action in self?.changeTool(action) }
-        // Only the window of design 15 has the sample of its review.
-        if chats[Fixture.chatIDs[0]] != nil { review.sample = Fixture.reviewSample() }
-        // The times of the reference picture, on every Mac.
-        chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        chat.locale = Locale(identifier: "en_US_POSIX")
-        shell.onAction = { [weak self] action in self?.handle(action) }
-        refresh()
-    }
-
-    /// The commands of the chat go to this connection, and the chat on the
-    /// screen is watched there. For a test with a host that it scripts.
-    /// `review`: the review asks this host too, in place of its sample
-    /// (the files, the diff, and the `git:` stream of the workspace on the
-    /// screen), and the events of the chats are read (card A35).
-    public func connect(_ connection: Connection, review joinsReview: Bool = false) {
-        chat.connection = { _ in connection }
-        if joinsReview {
-            archive.connection = { _ in connection }
-            work.connection = { _ in connection }
-            review.forget()
-            review.sample = nil
-            review.connection = { _ in connection }
-            gitReader?.cancel()
-            gitReader = Task { [weak self] in
-                for await event in connection.gitEvents {
-                    self?.review.receive(event, from: Fixture.workHostID)
-                }
-            }
-            chatReader?.cancel()
-            chatReader = Task { [weak self] in
-                for await event in connection.chatEvents {
-                    self?.chat.receive(event, from: Fixture.workHostID)
-                }
-            }
-        }
-        refresh()
-    }
-
-    private var gitReader: Task<Void, Never>?
-    private var chatReader: Task<Void, Never>?
-
-    /// The Tools drawer of the sample chat. `nil` when a file of part 4 is
-    /// not read (the log says why).
-    private lazy var toolsModel: ToolsDrawerModel? = {
-        do {
-            return ToolsDrawerModel(tools: try Fixture.chatTools(), agentName: "Claude Code", servers: try Fixture.mcpServers())
-        } catch {
-            NSLog("Pitwall: the sample tools were not read: %@", "\(error)")
-            return nil
-        }
-    }()
-
-    /// A change in the sample Tools drawer: no host, so the row changes here.
-    private func changeTool(_ action: ToolsDrawerAction) {
-        guard case .set(let key, let state) = action, var model = toolsModel,
-            let index = model.tools.tools.firstIndex(where: { $0.key == key })
-        else { return }
-        model.tools.tools[index].state = state == .inherit ? .on : state
-        model.changedKeys.insert(key)
-        toolsModel = model
-        refresh()
-    }
-
-    /// Opens the list, or the list with one sheet over it: a sheet is
-    /// always opened from the list.
-    public func open(_ panel: Fixture.Panel) {
-        if !work.isListOpen {
-            work.toggleList()
-        }
-        switch panel {
-        case .list:
-            break
-        case .add:
-            work.open(.addProject(Fixture.addProjectModel(state)), onHost: Fixture.workHostID)
-        case .project:
-            work.send(WorkspaceListAction.projectSettings(projectID: "p-fitfight"))
-        case .organization:
-            work.send(WorkspaceListAction.organizationSettings(organizationID: "o2"))
-        }
-    }
-
-    private func handle(_ action: ShellAction) {
-        switch action {
-        case .selectTab(let id): model.selectedTabID = id
-        case .toggleDrawer(let kind): model.drawer = model.drawer == kind ? nil : kind
-        case .closeDrawer: model.drawer = nil
-        case .selectRailItem(let id): work.railClick(id)
-        case .railButton: work.toggleList()
-        case .addTab, .search: break
-        }
-        refresh()
-    }
-
-    private func refresh() {
-        chat.follow()
-        review.follow()
-        let decorated = review.decorate(chat.decorate(work.decorate(model), railHostID: work.currentHostID))
-        if shell.model != decorated {
-            shell.model = decorated
-        }
-        work.render()
-        chat.render()
-        review.render()
-        archive.render()
-        shell.unreadCount = NextUnread.count(rail: chat.railDots())
-        showTerminal()
-    }
-
-    /// With a chat in the middle, the Terminal drawer shows the sample
-    /// terminal of the selected tab.
-    private func showTerminal() {
-        let id = chat.showsChat && shell.model.drawer == .terminal ? shell.model.selectedTabID : nil
-        guard id != shownTerminalID else { return }
-        shownTerminalID = id
-        guard let id, let lines = Fixture.terminalLines[id] else {
-            shell.setTerminalView(nil)
-            return
-        }
-        if let known = terminals[id] {
-            shell.setTerminalView(known)
-            return
-        }
-        let surface = SwiftTermSurface(frame: NSRect(origin: .zero, size: Theme.Metric.referenceSize))
-        terminals[id] = surface
-        shell.setTerminalView(surface)
-        // The text wraps at the width of the drawer: the view takes its
-        // size first.
-        if shell.frame.isEmpty {
-            shell.frame = NSRect(origin: .zero, size: Theme.Metric.referenceSize)
-        }
-        shell.layoutSubtreeIfNeeded()
-        surface.fit()
-        surface.feed(Data(lines.utf8))
     }
 }
 
@@ -770,6 +473,7 @@ extension Fixture {
             "web/app/api/v1/fights/[id]/standings", "web/lib", "web/lib/scoring", "web/lib/types",
         ]
         sample.files[reviewFile] = reviewFileText
+        sample.searchFiles = searchFiles
         sample.openFile = reviewFile
         sample.selectedChange = reviewFile
 

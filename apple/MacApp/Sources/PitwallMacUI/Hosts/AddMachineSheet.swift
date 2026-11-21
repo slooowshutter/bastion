@@ -201,27 +201,38 @@ public enum AddMachineID {
     public static let loginHint = "addMachine.loginHint"
     public static let openTerminal = "addMachine.openTerminal"
     public static let close = "addMachine.close"
+    /// Card A926. The close button of the dialog's header, and the row of
+    /// the machine that the probe found.
+    public static let dismiss = "addMachine.dismiss"
+    public static let found = "addMachine.found"
 }
 
-/// The sheet: a view of `AddMachineSheet.size`, in the look of the other
-/// sheets (`Theme.Sheet`, `Theme.Color`). "Dumb": a click or a typed
+/// The sheet, card A926: a dialog over the dock window in the language of
+/// the web's Settings window (`Theme.Dialog`). "Dumb": a click or a typed
 /// character sends an action through `onAction`; the model decides. Every
 /// button is an `NSControl` with its identifier of `AddMachineID`; "Check"
-/// and "Install" are enabled as `canCheck` and `canInstall` say. The list
-/// of checks scrolls inside the sheet. The view lays out with no window.
+/// and "Install" are enabled as `canCheck` and `canInstall` say. The page
+/// scrolls under the header when it is taller than the dialog. The view
+/// lays out with no window.
 ///
-/// **The layout**, with `Theme.Sheet.padding` around, from the top: the
-/// heading; the label "SSH name" with the field and "Check" at its right;
-/// one line of what the probe found (`MachineEnd`: host name, system,
-/// address); the list on `raised` (the checks of the probe, or, once an
-/// install began, its steps), as high as its rows up to the room that is
-/// left; the problem (`error`); after an install the login hint with its
-/// button; at the bottom right "Install" and "Close".
+/// **The layout**: the header with the title and its close button; the
+/// page, `Theme.Dialog.inset` at its sides: what the sheet is for, the row
+/// "SSH name" with its field and "Check" at the right (a name that the tool
+/// refuses says so under the label), the machine that the probe found as a
+/// row of the web's machines (its tile, its host name and system, its
+/// address); under the heading "Checks" (with what needs the owner at its
+/// right) the checks of the probe, or under "Steps" the steps of the
+/// install, each with its mark, its name and the text of the tool, and a
+/// failing one's command in the approval card's box with its "Copy"; the
+/// problem; after an install the login hint with "Open terminal". At the
+/// foot, at the right: "Close", then "Install", the main button.
 @MainActor
-public final class AddMachineSheet: NSView, NSTextFieldDelegate {
-    /// Its size, for the overlay of the window.
+public final class AddMachineSheet: NSView, NSTextFieldDelegate, DialogSizing {
+    /// Its size, for the overlay of the window: the dialog is as high as
+    /// what it shows (`fittingHeight`), at most this, the height of the
+    /// web's Settings window (`min(780px, 100dvh - 96px)`, 1840).
     public static var size: NSSize {
-        NSSize(width: 600, height: 560)
+        NSSize(width: 600, height: SettingsMetrics.height)
     }
 
     /// What the view shows. A new value never sends an action.
@@ -231,27 +242,30 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
 
     public var onAction: ((AddMachineAction) -> Void)?
 
-    private let headingField = shellLabel("Add a machine", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
-    private let introField = AddMachineSheet.wrapping(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.body)
-    private let summaryField = AddMachineSheet.wrapping(font: Theme.Font.ui(Theme.Sheet.textSize, .semibold), color: Theme.Color.amber)
-    private let nameLabel = shellLabel("SSH name", font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.soft)
-    private let fieldBox = FlippedView()
-    private let nameField = NSTextField()
-    private let checkButton = AddMachineButton()
-    private let foundField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.metaSize), color: Theme.Color.mute)
-    private let listBox = FlippedView()
-    private let listScroll = NSScrollView()
-    private let listDocument = FlippedView()
-    private let problemField = AddMachineSheet.wrapping(font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let hintField = AddMachineSheet.wrapping(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.body)
-    private let terminalButton = AddMachineButton()
-    private let installButton = AddMachineButton()
-    private let closeButton = AddMachineButton()
+    private let header = DialogHeader(closeID: AddMachineID.dismiss)
+    private let page = NSScrollView()
+    private let document = FlippedView()
+    private let introField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
+    private let nameLabel = DialogText.label("SSH name", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let foundField = DialogText.wrapping(size: Theme.Dialog.detailSize, color: Theme.Color.del, line: Theme.Dialog.detailLine)
+    private let fieldBox = DialogField(mono: true, placeholder: "build-box")
+    private var nameField: NSTextField { fieldBox.field }
+    private let checkButton = DialogButton()
+    private let machine = AddMachineFound()
+    private let listHeading = DialogText.label("", size: Theme.Dialog.headingSize, weight: .medium, color: Theme.Color.text)
+    private let summaryField = DialogText.label("", size: Theme.Dialog.asideSize, color: Theme.Color.amber)
+    private let problemField = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.del, line: Theme.Dialog.textLine)
+    private let hintField = DialogText.wrapping(size: Theme.Dialog.labelSize, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+    private let terminalButton = DialogButton()
+    private let installButton = DialogButton()
+    private let closeButton = DialogButton()
 
     private var rowViews: [AddMachineListRow] = []
-    private var separators: [NSView] = []
     private var shownList: [AddMachineListRow.Content] = []
-    private var contentBottom: CGFloat = 0
+    /// The height of the page's content, from the last layout.
+    private var contentHeight: CGFloat = 0
+    /// Where the line over the buttons is, while the page scrolls under it.
+    private var footLine: CGFloat?
 
     /// What the sheet is for, under the heading.
     public static let intro =
@@ -272,39 +286,23 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
     public override var isFlipped: Bool { true }
 
     public override func draw(_ dirtyRect: NSRect) {
-        Theme.Color.surface.setFill()
-        dirtyRect.fill()
+        DialogGround.draw(bounds, footLine: footLine)
     }
 
     // MARK: Building
 
     private func build() {
-        headingField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.heading)
-        headingField.lineBreakMode = .byTruncatingMiddle
+        header.titleField.stringValue = "Add a machine"
+        header.titleField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.heading)
+        header.closeButton.onPress = { [weak self] in self?.onAction?(.close) }
 
-        fieldBox.wantsLayer = true
-        fieldBox.layer?.backgroundColor = Theme.Color.raised.cgColor
-        fieldBox.layer?.cornerRadius = Theme.Sheet.fieldRadius
         nameField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.name)
-        nameField.font = Theme.Font.ui(Theme.Sheet.textSize)
-        nameField.textColor = Theme.Color.text
-        nameField.drawsBackground = false
-        nameField.isBordered = false
-        nameField.isBezeled = false
-        nameField.focusRingType = .none
-        nameField.isEditable = true
-        nameField.isSelectable = true
-        nameField.lineBreakMode = .byClipping
-        nameField.cell?.isScrollable = true
-        nameField.cell?.usesSingleLineMode = true
         nameField.delegate = self
-        nameField.placeholderAttributedString = NSAttributedString(
-            string: "build-box", attributes: [.font: Theme.Font.ui(Theme.Sheet.textSize), .foregroundColor: Theme.Color.mute])
         nameField.setAccessibilityLabel("SSH name")
         introField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.intro)
-        introField.stringValue = AddMachineSheet.intro
+        introField.set(AddMachineSheet.intro)
         summaryField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.summary)
-        fieldBox.addSubview(nameField)
+        summaryField.alignment = .right
 
         checkButton.identifier = NSUserInterfaceItemIdentifier(AddMachineID.check)
         checkButton.onPress = { [weak self] in self?.onAction?(.check) }
@@ -314,24 +312,19 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         closeButton.onPress = { [weak self] in self?.onAction?(.close) }
         terminalButton.identifier = NSUserInterfaceItemIdentifier(AddMachineID.openTerminal)
         terminalButton.onPress = { [weak self] in self?.onAction?(.openTerminal) }
-
-        foundField.lineBreakMode = .byTruncatingTail
         problemField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.problem)
         hintField.identifier = NSUserInterfaceItemIdentifier(AddMachineID.loginHint)
 
-        listBox.wantsLayer = true
-        listBox.layer?.backgroundColor = Theme.Color.raised.cgColor
-        listBox.layer?.cornerRadius = Theme.Sheet.fieldRadius
-        listBox.layer?.masksToBounds = true
-        listScroll.drawsBackground = false
-        listScroll.borderType = .noBorder
-        listScroll.hasVerticalScroller = true
-        listScroll.scrollerStyle = .overlay
-        listScroll.autohidesScrollers = true
-        listScroll.documentView = listDocument
-        listBox.addSubview(listScroll)
-
-        for view in [headingField, introField, summaryField, nameLabel, fieldBox, checkButton, foundField, listBox, problemField, hintField, terminalButton, installButton, closeButton] {
+        page.drawsBackground = false
+        page.borderType = .noBorder
+        page.hasVerticalScroller = true
+        page.scrollerStyle = .overlay
+        page.autohidesScrollers = true
+        page.documentView = document
+        for view in [introField, nameLabel, foundField, fieldBox, checkButton, machine, listHeading, summaryField, problemField, hintField, terminalButton] {
+            document.addSubview(view)
+        }
+        for view in [header, page, installButton, closeButton] {
             addSubview(view)
         }
     }
@@ -350,15 +343,16 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         closeButton.show(title: "Close", style: installed ? .main : .normal, enabled: true)
 
         let nameProblem = model.nameProblem
-        foundField.stringValue = nameProblem.isEmpty ? foundText() : nameProblem
-        foundField.textColor = nameProblem.isEmpty ? Theme.Color.mute : Theme.Color.del
-        foundField.isHidden = foundField.stringValue.isEmpty
+        foundField.set(nameProblem)
+        foundField.isHidden = nameProblem.isEmpty
+        machine.show(model.end, existing: model.existing)
+        machine.isHidden = !nameProblem.isEmpty || model.end == nil
+
         summaryField.stringValue = model.checkSummary
         summaryField.isHidden = model.checkSummary.isEmpty
-
-        problemField.stringValue = model.error
+        problemField.set(model.error)
         problemField.isHidden = model.error.isEmpty
-        hintField.stringValue = model.loginHint
+        hintField.attributedStringValue = AddMachineSheet.hint(model.loginHint)
         hintField.isHidden = model.loginHint.isEmpty
         terminalButton.isHidden = model.loginHint.isEmpty
         terminalButton.show(title: "Open terminal", style: .normal, enabled: true)
@@ -368,18 +362,27 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
             shownList = content
             rebuildRows()
         }
-        listBox.isHidden = content.isEmpty
+        listHeading.stringValue = model.steps.isEmpty ? "Checks" : "Steps"
+        listHeading.isHidden = content.isEmpty
         needsLayout = true
+        // The overlay sizes the dialog from what it shows.
+        superview?.needsLayout = true
     }
 
-    /// What the probe found, as the tool says it: the host name, the system
-    /// and the address.
-    private func foundText() -> String {
-        guard let end = model.end else { return "" }
-        let system = [end.os, end.arch].filter { !$0.isEmpty }.joined(separator: " ")
-        var parts = [end.hostName, system, end.address].filter { !$0.isEmpty }
-        if let existing = model.existing { parts.append("already in Pitwall as \(existing.name)") }
-        return parts.joined(separator: " · ")
+    /// The login hint (5.5). The command that it names, `claude`, is the
+    /// app's own words: it is set in the code face, as the web sets code.
+    /// The rest, with the name of the machine, is shown as it is.
+    private static func hint(_ text: String) -> NSAttributedString {
+        let font = DialogText.font(Theme.Dialog.labelSize)
+        let plain = DialogText.attributed(text, font: font, color: Theme.Color.text, line: Theme.Dialog.labelLine)
+        let tail = ": run `claude` and follow its login."
+        guard text.hasSuffix(tail) else { return plain }
+        let line = NSMutableAttributedString(attributedString: plain)
+        let range = NSRange(location: (text as NSString).length - (tail as NSString).length, length: (tail as NSString).length)
+        line.replaceCharacters(in: range, with: DialogText.attributed(": run ", font: font, color: Theme.Color.text, line: Theme.Dialog.labelLine))
+        line.append(DialogText.attributed("claude", font: Theme.Font.mono(Theme.Dialog.codeSize), color: Theme.Color.text, line: Theme.Dialog.labelLine))
+        line.append(DialogText.attributed(" and follow its login.", font: font, color: Theme.Color.text, line: Theme.Dialog.labelLine))
+        return line
     }
 
     private func listContent() -> [AddMachineListRow.Content] {
@@ -391,18 +394,10 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
 
     private func rebuildRows() {
         for row in rowViews { row.removeFromSuperview() }
-        for line in separators { line.removeFromSuperview() }
-        rowViews = []
-        separators = []
-        for (index, content) in shownList.enumerated() {
+        rowViews = shownList.map { content in
             let row = AddMachineListRow(content: content) { [weak self] command in self?.onAction?(.copy(command)) }
-            listDocument.addSubview(row)
-            rowViews.append(row)
-            if index < shownList.count - 1 {
-                let line = shellLine()
-                listDocument.addSubview(line)
-                separators.append(line)
-            }
+            document.addSubview(row)
+            return row
         }
     }
 
@@ -410,121 +405,133 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
 
     public override func layout() {
         super.layout()
-        let pad = Theme.Sheet.padding
-        let content = max(0, bounds.width - pad * 2)
-        let gap = Theme.Sheet.gap
-
-        var y = pad
-        headingField.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.titleHeight)
-        y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
-
-        let introHeight = AddMachineSheet.height(of: introField, width: content)
-        introField.frame = NSRect(x: pad, y: y, width: content, height: introHeight)
-        y += introHeight + gap
-
-        nameLabel.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.labelHeight)
-        y += Theme.Sheet.labelHeight + Theme.Sheet.labelGap
-        // One width for both titles, so the field does not move.
-        let checkWidth = max(AddMachineButton.width(of: "Check"), AddMachineButton.width(of: "Checking…"))
-        checkButton.frame = NSRect(x: pad + content - checkWidth, y: y, width: checkWidth, height: Theme.Sheet.buttonHeight)
-        fieldBox.frame = NSRect(x: pad, y: y, width: max(0, content - checkWidth - Theme.Sheet.buttonGap), height: Theme.Sheet.fieldHeight)
-        let fieldHeight = fittedSize(nameField).height
-        let inset = Theme.Sheet.fieldPaddingX
-        nameField.frame = NSRect(
-            x: inset, y: (fieldBox.frame.height - fieldHeight) / 2, width: max(0, fieldBox.frame.width - inset * 2), height: fieldHeight)
-        y += Theme.Sheet.fieldHeight
-
-        if !foundField.isHidden {
-            y += Theme.Sheet.labelGap * 2
-            foundField.frame = NSRect(x: pad, y: y, width: content, height: Theme.Sheet.labelHeight)
-            y += Theme.Sheet.labelHeight
-        } else {
-            foundField.frame = .zero
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Theme.Dialog.header)
+        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
+        let pageTop = Theme.Dialog.header
+        let pageBottom = buttonsY - Theme.Dialog.footTop
+        page.frame = NSRect(x: 0, y: pageTop, width: bounds.width, height: max(0, pageBottom - pageTop))
+        contentHeight = layoutPage(width: bounds.width)
+        document.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(contentHeight, page.frame.height))
+        let overflows = contentHeight > page.frame.height + 0.5
+        let line = overflows ? pageBottom : nil
+        if line != footLine {
+            footLine = line
+            needsDisplay = true
         }
-        if !summaryField.isHidden {
-            y += Theme.Sheet.labelGap * 2
-            let height = AddMachineSheet.height(of: summaryField, width: content)
-            summaryField.frame = NSRect(x: pad, y: y, width: content, height: height)
+
+        // The main button at the right edge, "Close" to its left; alone, "Close" is the main one.
+        let inset = Theme.Dialog.inset
+        let height = Theme.Dialog.buttonHeight
+        let installWidth = max(DialogButton.width(of: "Install", style: .main), DialogButton.width(of: "Installing…", style: .main))
+        let closeWidth = DialogButton.width(of: "Close", style: closeButton.style)
+        if installButton.isHidden {
+            closeButton.frame = NSRect(x: bounds.width - inset - closeWidth, y: buttonsY, width: closeWidth, height: height)
+            installButton.frame = .zero
+        } else {
+            installButton.frame = NSRect(x: bounds.width - inset - installWidth, y: buttonsY, width: installWidth, height: height)
+            closeButton.frame = NSRect(x: installButton.frame.minX - Theme.Dialog.buttonGap - closeWidth, y: buttonsY, width: closeWidth, height: height)
+        }
+    }
+
+    /// Lays the page out for the dialog's `width`; answers its height.
+    private func layoutPage(width: CGFloat) -> CGFloat {
+        let inset = Theme.Dialog.inset
+        let content = max(0, width - 2 * inset)
+        var y = Theme.Dialog.top
+
+        let introHeight = introField.height(forWidth: content)
+        introField.frame = NSRect(x: inset, y: y, width: content, height: introHeight)
+        y += introHeight + Theme.Dialog.headingBottom
+
+        // The row "SSH name" (`SettingRow`): the label at the left, the
+        // field and "Check" at the right, a refused name under the label.
+        let checkWidth = max(DialogButton.width(of: "Check"), DialogButton.width(of: "Checking…"))
+        let controls = Theme.Dialog.fieldWidth + Theme.Dialog.buttonGap + checkWidth
+        let column = max(0, content - controls - Theme.Dialog.rowGap)
+        var rowHeight = max(Theme.Dialog.fieldHeight, Theme.Dialog.labelLine)
+        let problemHeight = foundField.isHidden ? 0 : foundField.height(forWidth: column)
+        if problemHeight > 0 { rowHeight = max(rowHeight, Theme.Dialog.labelLine + Theme.Dialog.detailGap + problemHeight) }
+        y += Theme.Dialog.rowPadding
+        let labelTop = problemHeight > 0 ? y + ((rowHeight - Theme.Dialog.labelLine - Theme.Dialog.detailGap - problemHeight) / 2).rounded() : y + ((rowHeight - Theme.Dialog.labelLine) / 2).rounded()
+        let label = fittedSize(nameLabel)
+        nameLabel.frame = NSRect(x: inset, y: labelTop + ((Theme.Dialog.labelLine - label.height) / 2).rounded(), width: column, height: label.height)
+        foundField.frame = problemHeight > 0 ? NSRect(x: inset, y: labelTop + Theme.Dialog.labelLine + Theme.Dialog.detailGap, width: column, height: problemHeight) : .zero
+        let controlsX = inset + content - controls
+        let middle = y + rowHeight / 2
+        fieldBox.frame = NSRect(x: controlsX, y: (middle - Theme.Dialog.fieldHeight / 2).rounded(), width: Theme.Dialog.fieldWidth, height: Theme.Dialog.fieldHeight)
+        checkButton.frame = NSRect(
+            x: inset + content - checkWidth, y: (middle - Theme.Dialog.buttonHeight / 2).rounded(), width: checkWidth, height: Theme.Dialog.buttonHeight)
+        y += rowHeight + Theme.Dialog.rowPadding
+
+        if !machine.isHidden {
+            let height = machine.height
+            machine.frame = NSRect(x: inset, y: y, width: content, height: height)
             y += height
         } else {
-            summaryField.frame = .zero
+            machine.frame = .zero
         }
-        y += gap
 
-        // Under the list, as far as the list ends: the problem, then the hint
-        // with its button. The list leaves them their room.
-        let buttonsY = bounds.height - pad - Theme.Sheet.buttonHeight
-        let problemHeight = problemField.isHidden ? 0 : AddMachineSheet.height(of: problemField, width: content)
-        let hintHeight = hintField.isHidden ? 0 : AddMachineSheet.height(of: hintField, width: content)
-        let terminalGap = Theme.Sheet.labelGap * 2
-        var below: [CGFloat] = []
-        if problemHeight > 0 { below.append(problemHeight) }
-        if hintHeight > 0 { below.append(hintHeight + terminalGap + Theme.Sheet.buttonHeight) }
-        let reserved = below.reduce(0) { $0 + $1 + gap }
-
-        let step: CGFloat = 1
-        let heights = rowViews.map { $0.height(forWidth: content) }
-        let documentHeight = heights.reduce(0, +) + step * CGFloat(max(0, heights.count - 1))
-        let room = max(0, buttonsY - gap - reserved - y)
-        let boxHeight = min(documentHeight, room)
-        listBox.frame = NSRect(x: pad, y: y, width: content, height: boxHeight)
-        listScroll.frame = listBox.bounds
-        listDocument.frame = NSRect(x: 0, y: 0, width: content, height: documentHeight)
-        var rowY: CGFloat = 0
-        for (index, row) in rowViews.enumerated() {
-            row.frame = NSRect(x: 0, y: rowY, width: content, height: heights[index])
-            rowY += heights[index]
-            if index < separators.count {
-                separators[index].frame = NSRect(x: 0, y: rowY, width: content, height: step)
-                rowY += step
+        if !listHeading.isHidden {
+            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            let heading = fittedSize(listHeading)
+            listHeading.frame = NSRect(x: inset, y: y, width: heading.width, height: Theme.Dialog.headingLine)
+            if !summaryField.isHidden {
+                let aside = fittedSize(summaryField)
+                let left = listHeading.frame.maxX + 12
+                summaryField.frame = NSRect(
+                    x: left, y: y + ((Theme.Dialog.headingLine - aside.height) / 2).rounded() + 1, width: max(0, inset + content - left),
+                    height: aside.height)
+            } else {
+                summaryField.frame = .zero
             }
+            y += Theme.Dialog.headingLine + Theme.Dialog.headingBottom
+            for row in rowViews {
+                let height = row.height(forWidth: content)
+                row.frame = NSRect(x: inset, y: y, width: content, height: height)
+                y += height
+            }
+        } else {
+            listHeading.frame = .zero
+            summaryField.frame = .zero
+            for row in rowViews { row.frame = .zero }
         }
 
-        var next = listBox.isHidden ? y : y + boxHeight + gap
-        if problemHeight > 0 {
-            problemField.frame = NSRect(x: pad, y: next, width: content, height: problemHeight)
-            next += problemHeight + gap
+        if !problemField.isHidden {
+            y += Theme.Dialog.rowPadding
+            let height = problemField.height(forWidth: content)
+            problemField.frame = NSRect(x: inset, y: y, width: content, height: height)
+            y += height
         } else {
             problemField.frame = .zero
         }
-        if hintHeight > 0 {
-            hintField.frame = NSRect(x: pad, y: next, width: content, height: hintHeight)
+        if !hintField.isHidden {
+            // A row: the hint at the left, "Open terminal" at the right.
+            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            let buttonWidth = DialogButton.width(of: terminalButton.title)
+            let text = max(0, content - buttonWidth - Theme.Dialog.rowGap)
+            let height = DialogText.height(hintField.attributedStringValue, width: text, line: Theme.Dialog.labelLine)
+            let rowHeight = max(height, Theme.Dialog.buttonHeight)
+            hintField.frame = NSRect(x: inset, y: y + ((rowHeight - height) / 2).rounded(), width: text, height: height)
             terminalButton.frame = NSRect(
-                x: pad, y: next + hintHeight + terminalGap, width: AddMachineButton.width(of: terminalButton.title),
-                height: Theme.Sheet.buttonHeight)
+                x: inset + content - buttonWidth, y: y + ((rowHeight - Theme.Dialog.buttonHeight) / 2).rounded(), width: buttonWidth,
+                height: Theme.Dialog.buttonHeight)
+            y += rowHeight
         } else {
             hintField.frame = .zero
             terminalButton.frame = .zero
         }
-
-        contentBottom = max(
-            listBox.isHidden ? y : listBox.frame.maxY, problemHeight > 0 ? problemField.frame.maxY : 0,
-            hintHeight > 0 ? terminalButton.frame.maxY : 0)
-
-        // The main button at the right edge, "Close" to its left; alone, "Close" is the main one.
-        let installWidth = max(AddMachineButton.width(of: "Install"), AddMachineButton.width(of: "Installing…"))
-        let closeWidth = AddMachineButton.width(of: closeButton.title)
-        if installButton.isHidden {
-            closeButton.frame = NSRect(x: bounds.width - pad - closeWidth, y: buttonsY, width: closeWidth, height: Theme.Sheet.buttonHeight)
-            installButton.frame = .zero
-        } else {
-            installButton.frame = NSRect(x: bounds.width - pad - installWidth, y: buttonsY, width: installWidth, height: Theme.Sheet.buttonHeight)
-            closeButton.frame = NSRect(
-                x: installButton.frame.minX - Theme.Sheet.buttonGap - closeWidth, y: buttonsY, width: closeWidth, height: Theme.Sheet.buttonHeight)
-        }
+        return y + Theme.Dialog.rowPadding
     }
 
     /// The height that the sheet needs for what it shows now, at most
     /// `size.height`: a sheet at the start is short, a long list fills it.
     public func fittingHeight() -> CGFloat {
-        let saved = frame
-        frame = NSRect(origin: saved.origin, size: AddMachineSheet.size)
-        layout()
-        let fitting = min(AddMachineSheet.size.height, contentBottom + Theme.Sheet.gap + Theme.Sheet.buttonHeight + Theme.Sheet.padding)
-        frame = saved
+        let content = layoutPage(width: AddMachineSheet.size.width)
         needsLayout = true
-        return fitting
+        return min(AddMachineSheet.size.height, Theme.Dialog.header + content + DialogGround.foot)
     }
+
+    var dialogHeight: CGFloat { fittingHeight() }
 
     // MARK: The field
 
@@ -538,40 +545,73 @@ public final class AddMachineSheet: NSView, NSTextFieldDelegate {
         if model.canCheck { onAction?(.check) }
         return true
     }
+}
 
-    // MARK: Small parts
+/// The machine that the probe found, as a row of the web's machines
+/// (`MachinesSection`, 1550): its tile, its host name with its system after
+/// it, and under them its address and the record it has in Pitwall. The
+/// words are those of the tool and of the record, shown as text.
+@MainActor
+private final class AddMachineFound: FlippedView {
+    private let tile = DialogTile(.server)
+    private let nameField = DialogText.label("", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let systemField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
+    private let detailField = DialogText.label("", size: Theme.Dialog.detailSize, color: Theme.Color.soft)
 
-    private static func wrapping(font: NSFont, color: NSColor) -> NSTextField {
-        let field = shellLabel("", font: font, color: color)
-        field.maximumNumberOfLines = 0
-        field.lineBreakMode = .byWordWrapping
-        field.usesSingleLineMode = false
-        field.cell?.wraps = true
-        field.cell?.isScrollable = false
-        return field
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(AddMachineID.found)
+        for view in [tile, nameField, systemField, detailField] { addSubview(view) }
     }
 
-    fileprivate static func height(of field: NSTextField, width: CGFloat) -> CGFloat {
-        textHeight(field.stringValue, font: field.font ?? Theme.Font.ui(Theme.Sheet.textSize), width: width, mode: .byWordWrapping)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("AddMachineFound is made in code")
     }
 
-    /// The height that `text` takes at `width`, in whole lines of at least
-    /// `Theme.Sheet.textLineHeight`.
-    fileprivate static func textHeight(_ text: String, font: NSFont, width: CGFloat, mode: NSLineBreakMode) -> CGFloat {
-        guard width > 0, !text.isEmpty else { return Theme.Sheet.textLineHeight }
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = mode
-        let rect = (text as NSString).boundingRect(
-            with: NSSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font, .paragraphStyle: style])
-        return max(Theme.Sheet.textLineHeight, ceil(rect.height))
+    /// `py-3` around the tile.
+    var height: CGFloat { Theme.Dialog.tile + 2 * Theme.Dialog.rowPadding }
+
+    /// What the probe found (`MachineEnd`): the host name, the system and
+    /// the address, and the name of the record of the same address.
+    func show(_ end: MachineEnd?, existing: HostRecord?) {
+        guard let end else { return }
+        let system = [end.os, end.arch].filter { !$0.isEmpty }.joined(separator: " ")
+        tile.glyph = end.os == "macos" || end.os == "darwin" ? .laptop : .server
+        nameField.stringValue = end.hostName.isEmpty ? end.address : end.hostName
+        systemField.stringValue = system
+        var detail = end.hostName.isEmpty ? [] : [end.address]
+        if let existing { detail.append("already in Pitwall as \(existing.name)") }
+        detailField.stringValue = detail.filter { !$0.isEmpty }.joined(separator: " · ")
+        setAccessibilityElement(true)
+        setAccessibilityLabel([nameField.stringValue, system, detailField.stringValue].filter { !$0.isEmpty }.joined(separator: ", "))
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let side = Theme.Dialog.tile
+        tile.frame = NSRect(x: 0, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        let left = side + Theme.Dialog.tileGap
+        let lines = Theme.Dialog.labelLine + (detailField.stringValue.isEmpty ? 0 : Theme.Dialog.detailLine)
+        var y = ((bounds.height - lines) / 2).rounded()
+        let name = fittedSize(nameField)
+        let system = fittedSize(systemField)
+        let nameWidth = min(name.width, max(0, bounds.width - left - system.width - Theme.Dialog.modelGap))
+        nameField.frame = NSRect(x: left, y: y + ((Theme.Dialog.labelLine - name.height) / 2).rounded(), width: nameWidth, height: name.height)
+        systemField.frame = NSRect(
+            x: nameField.frame.maxX + Theme.Dialog.modelGap, y: nameField.frame.maxY - system.height - 1, width: min(system.width, max(0, bounds.width - nameField.frame.maxX - Theme.Dialog.modelGap)),
+            height: system.height)
+        y += Theme.Dialog.labelLine
+        let detail = fittedSize(detailField)
+        detailField.frame = NSRect(x: left, y: y + ((Theme.Dialog.detailLine - detail.height) / 2).rounded(), width: max(0, bounds.width - left), height: detail.height)
     }
 }
 
-/// One row of the list: a check of the probe or a step of the install.
-/// Icon, name, the text of the tool (wrapped, never cut), and for a failing
-/// one with a command: the command in a box and "Copy".
+/// One row of the list: a check of the probe or a step of the install, as
+/// a row of the web's settings with no control: its mark, its name in the
+/// code face, the text of the tool (wrapped, never cut), and for a failing
+/// one with a command the command in the approval card's box with "Copy".
 @MainActor
 private final class AddMachineListRow: FlippedView {
     enum Content: Equatable {
@@ -579,85 +619,59 @@ private final class AddMachineListRow: FlippedView {
         case step(MachineStep)
     }
 
-    private enum Metric {
-        static let iconSize: CGFloat = 16
-        static let nameWidth: CGFloat = 88
-        static let gap: CGFloat = 10
-        static let paddingY: CGFloat = 8
-        /// A row of one line: the line is centered in `Theme.Sheet.rowHeight`.
-        static let singleLineTop: CGFloat = 6
-        static let commandPadding: CGFloat = 8
-        static let commandGap: CGFloat = 6
-        static let copyWidth: CGFloat = 56
-    }
-
-    private let icon = NSImageView()
+    private let icon: DialogMark
     private let nameField: NSTextField
-    private let textField: NSTextField
-    private let commandBox = FlippedView()
-    private let commandField: NSTextField
-    private let copyButton: AddMachineButton?
-    private let command: String
+    private let textField: DialogParagraph
+    private let box: DialogCommandBox?
 
     init(content: Content, copy: @escaping @MainActor (String) -> Void) {
         let name: String
         let text: String
-        let state: IconState
+        let command: String
+        let state: DialogMark.State
         let identifier: String
         let copyID: String
         let commandID: String
-        let ok: Bool
+        var showsCopy = false
         switch content {
         case .check(let row, let skipped):
             name = row.id
             text = row.text
             command = row.command
-            ok = row.ok
             state = skipped ? .skipped : (row.ok ? .ok : (row.required ? .fail : .warn))
             identifier = AddMachineID.row(row.id)
             copyID = AddMachineID.copy(row.id)
             commandID = AddMachineID.command(row.id)
-            copyButton = row.showsCopy ? AddMachineButton() : nil
+            showsCopy = row.showsCopy
         case .step(let step):
             name = step.name
             text = step.text
             command = step.state == .fail ? step.command : ""
-            ok = step.state == .ok
             state = step.state == .ok ? .ok : (step.state == .fail ? .fail : .run)
             identifier = AddMachineID.step(step.name)
             copyID = AddMachineID.copy(step.name)
             commandID = AddMachineID.command(step.name)
-            copyButton = command.isEmpty ? nil : AddMachineButton()
+            showsCopy = !command.isEmpty
         }
-        nameField = shellLabel(name, font: Theme.Font.mono(12.5), color: Theme.Color.text)
-        textField = AddMachineListRow.wrapping(text, font: Theme.Font.ui(Theme.Sheet.textSize), color: ok ? Theme.Color.soft : Theme.Color.body)
-        commandField = AddMachineListRow.wrapping(command, font: Theme.Font.mono(Theme.Sheet.agentCommandSize), color: Theme.Color.text)
-        commandField.lineBreakMode = .byWordWrapping
+        // A check that passed or was not looked at is quiet; one that needs the owner reads in `text`.
+        let quiet = state == .ok || state == .skipped || state == .run
+        icon = DialogMark(state, name: name)
+        nameField = DialogText.label(name, size: Theme.Dialog.codeSize, color: state == .skipped ? Theme.Color.soft : Theme.Color.text, mono: true)
+        textField = DialogText.wrapping(size: Theme.Dialog.textSize, color: quiet ? Theme.Color.soft : Theme.Color.text, line: Theme.Dialog.textLine)
+        textField.set(text)
+        if command.isEmpty {
+            box = nil
+        } else {
+            let box = DialogCommandBox(command: command, copy: showsCopy ? copy : nil)
+            box.commandField.identifier = NSUserInterfaceItemIdentifier(commandID)
+            box.copyButton?.identifier = NSUserInterfaceItemIdentifier(copyID)
+            box.copyButton?.setAccessibilityLabel("Copy the command of \(name)")
+            self.box = box
+        }
         super.init(frame: .zero)
         self.identifier = NSUserInterfaceItemIdentifier(identifier)
-
-        let config = NSImage.SymbolConfiguration(pointSize: Metric.iconSize - 2, weight: .medium)
-        icon.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.words)?.withSymbolConfiguration(config)
-        icon.contentTintColor = state.color
-        icon.setAccessibilityLabel("\(name): \(state.words)")
-        icon.imageScaling = .scaleProportionallyDown
-        nameField.lineBreakMode = .byTruncatingTail
-        commandField.identifier = NSUserInterfaceItemIdentifier(commandID)
-        commandBox.wantsLayer = true
-        commandBox.layer?.backgroundColor = Theme.Color.surface.cgColor
-        commandBox.layer?.cornerRadius = 6
-        commandBox.addSubview(commandField)
         for view in [icon, nameField, textField] { addSubview(view) }
-        if !command.isEmpty { addSubview(commandBox) }
-        if let copyButton {
-            copyButton.identifier = NSUserInterfaceItemIdentifier(copyID)
-            copyButton.small = true
-            copyButton.setAccessibilityLabel("Copy the command of \(name)")
-            copyButton.show(title: "Copy", style: .normal, enabled: true)
-            let value = command
-            copyButton.onPress = { copy(value) }
-            addSubview(copyButton)
-        }
+        if let box { addSubview(box) }
     }
 
     @available(*, unavailable)
@@ -665,165 +679,40 @@ private final class AddMachineListRow: FlippedView {
         fatalError("AddMachineListRow is made in code")
     }
 
-    private enum IconState {
-        case ok, fail, warn, run, skipped
-
-        var symbol: String {
-            switch self {
-            case .ok: "checkmark.circle.fill"
-            case .fail: "xmark.circle.fill"
-            case .warn: "exclamationmark.triangle.fill"
-            case .run: "circle.dotted"
-            case .skipped: "minus.circle"
-            }
-        }
-
-        var words: String {
-            switch self {
-            case .ok: "Passed"
-            case .fail: "Failed"
-            case .warn: "Optional, not found"
-            case .run: "Running"
-            case .skipped: "Not checked"
-            }
-        }
-
-        var color: NSColor {
-            switch self {
-            case .ok: Theme.Color.add
-            case .fail: Theme.Color.del
-            case .warn: Theme.Color.amber
-            case .run: Theme.Color.blue
-            case .skipped: Theme.Color.mute
-            }
-        }
+    private enum Metric {
+        /// Ours: a row of the list is 32 high (the web's `h-8` rows) for one line.
+        static let paddingY: CGFloat = 6
+        /// Between the text and the box of its command.
+        static let boxGap: CGFloat = 8
     }
 
-    /// The text column: from after the name to before "Copy".
-    private func textWidth(_ width: CGFloat) -> CGFloat {
-        let left = Theme.Sheet.fieldPaddingX + Metric.iconSize + Metric.gap + Metric.nameWidth + Metric.gap
-        let right = Theme.Sheet.fieldPaddingX + (copyButton == nil ? 0 : Metric.copyWidth + Metric.gap)
-        return max(0, width - left - right)
-    }
+    private var textX: CGFloat { Theme.Dialog.markSlot + Theme.Dialog.markGap + Theme.Dialog.nameWidth + Theme.Dialog.markGap }
 
-    private func commandBoxHeight(_ width: CGFloat) -> CGFloat {
-        let inner = max(0, width - Metric.commandPadding * 2)
-        let text = AddMachineSheet.textHeight(command, font: Theme.Font.mono(Theme.Sheet.agentCommandSize), width: inner, mode: .byWordWrapping)
-        return text + 4
+    private func textHeight(_ width: CGFloat) -> CGFloat {
+        textField.stringValue.isEmpty ? Theme.Dialog.textLine : textField.height(forWidth: max(0, width - textX))
     }
 
     func height(forWidth width: CGFloat) -> CGFloat {
-        let column = textWidth(width)
-        var inner = textField.stringValue.isEmpty ? Theme.Sheet.textLineHeight : AddMachineSheet.height(of: textField, width: column)
-        if !command.isEmpty { inner += Metric.commandGap + commandBoxHeight(column) }
-        return max(Theme.Sheet.rowHeight, inner + top(forInner: inner) * 2)
-    }
-
-    private func top(forInner inner: CGFloat) -> CGFloat {
-        inner <= Theme.Sheet.textLineHeight ? Metric.singleLineTop : Metric.paddingY
+        var inner = textHeight(width)
+        if let box { inner += Metric.boxGap + box.height(forWidth: max(0, width - textX)) }
+        return inner + 2 * Metric.paddingY
     }
 
     override func layout() {
         super.layout()
-        let padX = Theme.Sheet.fieldPaddingX
-        let line = Theme.Sheet.textLineHeight
-        let column = textWidth(bounds.width)
-        let textHeight = textField.stringValue.isEmpty ? line : AddMachineSheet.height(of: textField, width: column)
-        let pad = top(forInner: command.isEmpty ? textHeight : .infinity)
-        icon.frame = NSRect(x: padX, y: pad + (line - Metric.iconSize) / 2, width: Metric.iconSize, height: Metric.iconSize)
-        let nameHeight = fittedSize(nameField).height
-        let nameX = padX + Metric.iconSize + Metric.gap
-        nameField.frame = NSRect(x: nameX, y: pad + (line - nameHeight) / 2, width: Metric.nameWidth, height: nameHeight)
-        let textX = nameX + Metric.nameWidth + Metric.gap
-        var y = pad
-        textField.frame = NSRect(x: textX, y: y, width: column, height: textHeight)
-        y += textHeight
-        if !command.isEmpty {
-            y += Metric.commandGap
-            let boxHeight = commandBoxHeight(column)
-            commandBox.frame = NSRect(x: textX, y: y, width: column, height: boxHeight)
-            commandField.frame = NSRect(
-                x: Metric.commandPadding, y: 2, width: max(0, column - Metric.commandPadding * 2), height: boxHeight - 4)
+        let line = Theme.Dialog.textLine
+        let top = Metric.paddingY
+        let slot = Theme.Dialog.markSlot
+        icon.frame = NSRect(x: 0, y: top + ((line - slot) / 2).rounded(), width: slot, height: slot)
+        let name = fittedSize(nameField)
+        let nameX = slot + Theme.Dialog.markGap
+        nameField.frame = NSRect(x: nameX, y: top + ((line - name.height) / 2).rounded(), width: Theme.Dialog.nameWidth, height: name.height)
+        let column = max(0, bounds.width - textX)
+        let height = textHeight(bounds.width)
+        textField.frame = NSRect(x: textX, y: top, width: column, height: height)
+        if let box {
+            box.frame = NSRect(x: textX, y: top + height + Metric.boxGap, width: column, height: box.height(forWidth: column))
         }
-        if let copyButton {
-            let h = Theme.Sheet.agentRowButtonHeight
-            let centre = command.isEmpty ? pad + line / 2 : commandBox.frame.midY
-            copyButton.frame = NSRect(x: bounds.width - padX - Metric.copyWidth, y: centre - h / 2, width: Metric.copyWidth, height: h)
-        }
-    }
-
-    private static func wrapping(_ text: String, font: NSFont, color: NSColor) -> NSTextField {
-        let field = shellLabel(text, font: font, color: color)
-        field.maximumNumberOfLines = 0
-        field.lineBreakMode = .byWordWrapping
-        field.usesSingleLineMode = false
-        field.cell?.wraps = true
-        field.cell?.isScrollable = false
-        return field
-    }
-}
-
-/// A button of the sheet, as the other sheets draw theirs: the main button
-/// has `text` behind and its word in `bg`; else `raised` behind and `text`
-/// (`mute` when off). `small` is the "Copy" of a row: 12, a line around it.
-/// It reports a press through `onPress` and never changes `isEnabled`
-/// itself.
-@MainActor
-private final class AddMachineButton: NSButton {
-    enum Style { case main, normal }
-
-    var onPress: (@MainActor () -> Void)?
-    var small = false
-
-    init() {
-        super.init(frame: .zero)
-        isBordered = false
-        setButtonType(.momentaryChange)
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-        target = self
-        action = #selector(fire)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("AddMachineButton is made in code")
-    }
-
-    override var isFlipped: Bool { true }
-
-    static func width(of title: String) -> CGFloat {
-        shellTextSize(title, font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium)).width + Theme.Sheet.buttonPaddingX * 2
-    }
-
-    func show(title: String, style: Style, enabled: Bool) {
-        self.title = title
-        isEnabled = enabled
-        let background: NSColor
-        let foreground: NSColor
-        switch style {
-        case .main:
-            background = enabled ? Theme.Color.text : Theme.Color.raised
-            foreground = enabled ? Theme.Color.bg : Theme.Color.mute
-        case .normal:
-            background = small ? Theme.Color.hover : Theme.Color.raised
-            foreground = enabled ? Theme.Color.text : Theme.Color.mute
-        }
-        layer?.backgroundColor = background.cgColor
-        layer?.cornerRadius = small ? 6 : Theme.Sheet.buttonRadius
-        layer?.borderWidth = small ? 1 : 0
-        layer?.borderColor = Theme.Color.lineStrong.cgColor
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: Theme.Font.ui(small ? Theme.Sheet.agentCommandSize : Theme.Sheet.buttonSize, .medium),
-                .foregroundColor: foreground,
-            ])
-    }
-
-    @objc private func fire() {
-        onPress?()
     }
 }
 
@@ -971,7 +860,8 @@ public final class AddMachineController {
                         break
                     }
                     if !update {
-                        made = try Pairing.addMachine(credential, expectedAddress: address, hostsFile: hostsFile, tokens: tokens)
+                        // Card A976b: the token goes to the Keychain off the main thread; the host file is written here.
+                        made = try await Pairing.addMachineInApp(credential, expectedAddress: address, hostsFile: hostsFile, tokens: tokens)
                     }
                 }
                 changed()

@@ -7,7 +7,7 @@ import Testing
 
 // The checker of card A35. Each test shows one finding and fails on the
 // code of the card (head 4a2d5b7). The host is the scripted one of
-// `A35Support.swift`.
+// `A35Support.swift`; the window is the dock (card A920).
 
 private func files(_ paths: [String]) -> PWCommandResult.OneOf_Result {
     var list = PWFileList()
@@ -86,16 +86,16 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         bench.review.openEditor("notes.txt")
-        try await a35Until("the editor has the file") { (find(shell, ShellID.cover) as? EditorView)?.text == "one\n" }
-        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
+        try await a35Until("the editor has the file") { (find(root, ReviewID.editor) as? EditorView)?.text == "one\n" }
+        let editor = try #require(find(root, ReviewID.editor) as? EditorView)
         try typeAtEnd(editor, "two\n")
         #expect(editor.text == "one\ntwo\n" && bench.review.editorIsDirty)
 
         // The save waits at the host (a slow link). The owner goes on typing.
         await bench.host.hold { if case .writeFile = $0.body { true } else { false } }
-        #expect(press(shell, EditorID.save))
+        #expect(press(root, EditorID.save))
         try await a35Until("the write is at the host") { await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }.count == 1 }
         try typeAtEnd(editor, "three\n")
         #expect(editor.text == "one\ntwo\nthree\n")
@@ -121,10 +121,10 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         bench.review.openEditor("notes.txt")
-        try await a35Until("the editor has the file") { (find(shell, ShellID.cover) as? EditorView)?.text == "one\n" }
-        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
+        try await a35Until("the editor has the file") { (find(root, ReviewID.editor) as? EditorView)?.text == "one\n" }
+        let editor = try #require(find(root, ReviewID.editor) as? EditorView)
 
         // An agent writes the file. The whole read that follows the poll is slow.
         disk.value = ("theirs\n", "r2")
@@ -154,14 +154,14 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         if case .diffWorkspace = command.body { return noDiff }
         return nil
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         try await a35Until("the stream is subscribed") { await bench.host.subscribed.contains("git:\(a35Workspace)") }
         await bench.host.endGit(of: a35Workspace, message: "this workspace has no worktree")
         try await Task.sleep(for: .seconds(1))
         let asked = await bench.host.subscribed.filter { $0 == "git:\(a35Workspace)" }.count
         let diffs = await bench.commands { if case .diffWorkspace(let diff) = $0 { diff } else { nil } }.count
         #expect(asked <= 2, "the app subscribed \(asked) times in one second, and asked for the diff \(diffs) times")
-        _ = shell
+        _ = root
     }
 }
 
@@ -179,13 +179,13 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
-        try await a35Until("Push shows") { isShown(shell, PullRequestBarID.push) }
-        #expect(press(shell, PullRequestBarID.push))
-        try await a35Until("the confirmation shows") { find(shell, ForcePushID.push) != nil }
+        let root = bench.root
+        try await a35Until("Push shows") { isShown(root, PullRequestBarID.push) }
+        #expect(press(root, PullRequestBarID.push))
+        try await a35Until("the confirmation shows") { find(root, ForcePushID.push) != nil }
 
         await bench.host.hold { if case .pushBranch = $0.body { true } else { false } }
-        #expect(press(shell, ForcePushID.push))
+        #expect(press(root, ForcePushID.push))
         try await a35Until("the push with force is at the host") { await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }.count == 2 }
         // As `AppModel.showChat` does for "Next Unread" and a notification.
         bench.window.work.show(workspaceID: "ws-strava", onHost: Fixture.workHostID)
@@ -206,14 +206,14 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         if case .diffWorkspace = command.body { return noDiff }
         return nil
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         changeWork(bench) { work in
             for index in work.projects.indices where work.projects[index].projectID == "p-fitfight" { work.projects[index].originURL = "" }
         }
         try await a35Until("the state of the branch is read") { bench.review.git?.unpushed == 2 }
         bench.review.render()
         bench.layout()
-        #expect(!isShown(shell, PullRequestBarID.push), "a button that can only answer \"this project has no GitHub origin\"")
+        #expect(!isShown(root, PullRequestBarID.push), "a button that can only answer \"this project has no GitHub origin\"")
     }
 }
 
@@ -240,12 +240,12 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         changeWork(bench) { work in work.chats.removeAll { $0.workspaceID == a35Workspace } }
         #expect(bench.chat.shown == nil, "the workspace has no chat")
-        try await a35Until("Behind shows") { isShown(shell, BehindID.rebase) }
-        #expect(press(shell, BehindID.rebase))
-        #expect(press(shell, BehindID.rebase))
+        try await a35Until("Behind shows") { isShown(root, BehindID.rebase) }
+        #expect(press(root, BehindID.rebase))
+        #expect(press(root, BehindID.rebase))
         try await a35Until("a prompt was sent") { await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count >= 1 }
         try await Task.sleep(for: .milliseconds(300))
         let chats = await bench.commands { if case .createChat(let create) = $0 { create } else { nil } }.count
@@ -267,10 +267,10 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
-        try await a35Until("Behind shows") { isShown(shell, BehindID.rebase) }
-        #expect(press(shell, BehindID.rebase))
-        #expect(press(shell, BehindID.rebase))
+        let root = bench.root
+        try await a35Until("Behind shows") { isShown(root, BehindID.rebase) }
+        #expect(press(root, BehindID.rebase))
+        #expect(press(root, BehindID.rebase))
         try await a35Until("a prompt was sent") { await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count >= 1 }
         try await Task.sleep(for: .milliseconds(300))
         let prompts = await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count
@@ -296,7 +296,7 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         default: return nil
         }
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         let chatID = Fixture.chatIDs[0]
         @MainActor func setAccount(_ account: String) {
             changeWork(bench) { work in
@@ -319,15 +319,15 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         event.turnID = "t1"
         event.body = .sessionState(changed)
         await bench.host.sendSession(event, of: chatID)
-        try await a35Until("the limit line shows") { find(shell, LimitWaitID.text) != nil }
+        try await a35Until("the limit line shows") { find(root, LimitWaitID.text) != nil }
         bench.layout()
-        #expect(text(shell, LimitWaitID.text)?.hasPrefix("Account Claude Max 1 is at its limit.") == true)
-        #expect(isOn(shell, LimitWaitID.continueOn("Claude Max 2")))
+        #expect(text(root, LimitWaitID.text)?.hasPrefix("Account Claude Max 1 is at its limit.") == true)
+        #expect(isOn(root, LimitWaitID.continueOn("Claude Max 2")))
 
         // The pill of the composer: "Claude Max 2", confirmed.
         bench.chat.send(ComposerAction.pickAccount("Claude Max 2"))
         bench.layout()
-        #expect(press(shell, AccountChangeID.confirm))
+        #expect(press(root, AccountChangeID.confirm))
         try await a35Until("the sheet closes") { !bench.chat.hasSheet }
         // What `chat_upserted` says after: the new account, still `LIMIT_WAIT`.
         record.account = "Claude Max 2"
@@ -337,9 +337,9 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         try await Task.sleep(for: .milliseconds(200))
 
         let retries = await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count
-        let offers = isOn(shell, LimitWaitID.continueOn("Claude Max 2"))
+        let offers = isOn(root, LimitWaitID.continueOn("Claude Max 2"))
         #expect(retries == 1 || offers, "no `retry_chat` was sent, and no button starts the turn on Claude Max 2")
-        #expect(text(shell, LimitWaitID.text)?.hasPrefix("Account Claude Max 2 is at its limit.") != true, "the line names the account that the owner just chose as the one at its limit")
+        #expect(text(root, LimitWaitID.text)?.hasPrefix("Account Claude Max 2 is at its limit.") != true, "the line names the account that the owner just chose as the one at its limit")
     }
 }
 
@@ -350,7 +350,7 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
 /// stop it, and it counts in `FORWARDS_MAX` ("Stop one first").
 @MainActor @Test func a35check_aForwardWhosePortStoppedListeningCanBeStopped() async throws {
     try await withA35 { bench in
-        let shell = bench.shell
+        let root = bench.root
         var ports = PortsState()
         bench.review.ports = { _ in ports }
         var listening = PWWorkspacePorts()
@@ -377,7 +377,7 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         bench.layout()
         try await Task.sleep(for: .milliseconds(300))
         let open = await bench.review.forwarder.forwards.count
-        #expect(open == 0 || find(shell, PortLinksID.link(5173)) != nil, "\(open) forward listens on this Mac with no link to stop it")
+        #expect(open == 0 || find(root, PortLinksID.link(5173)) != nil, "\(open) forward listens on this Mac with no link to stop it")
     }
 }
 
@@ -392,15 +392,15 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         if case .diffWorkspace = command.body { return noDiff }
         return nil
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         changeWork(bench) { work in
             for index in work.organizations.indices { work.organizations[index].gitLoginID = "" }
         }
         try await a35Until("the state of the branch is read") { bench.review.git != nil }
         bench.review.render()
         bench.layout()
-        let shows = labels(find(shell, ShellID.drawerBody) ?? shell)
-        #expect(isShown(shell, ReviewID.hintButton), "the drawer shows: \(shows)")
+        let shows = labels(find(root, ReviewID.drawerBody) ?? root)
+        #expect(isShown(root, ReviewID.hintButton), "the drawer shows: \(shows)")
     }
 }
 
@@ -411,12 +411,12 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
         if case .diffWorkspace = command.body { return noDiff }
         return nil
     }) { bench in
-        let shell = bench.shell
+        let root = bench.root
         try await a35Until("the stream is subscribed") { await bench.host.subscribed.contains("git:\(a35Workspace)") }
         await bench.host.endGit(of: a35Workspace, message: "this workspace has no worktree")
-        try await a35Until("the drawer says so") { labels(shell).contains { $0.contains("was not read") } }
+        try await a35Until("the drawer says so") { labels(root).contains { $0.contains("was not read") } }
         bench.layout()
-        #expect(isShown(shell, ReviewID.hintButton), "\"The state of the branch was not read\" has no button")
+        #expect(isShown(root, ReviewID.hintButton), "\"The state of the branch was not read\" has no button")
 
         changeWork(bench) { work in
             for index in work.workspaces.indices where work.workspaces[index].workspaceID == a35Workspace {
@@ -424,7 +424,7 @@ private func typeAtEnd(_ editor: EditorView, _ string: String) throws {
             }
         }
         bench.layout()
-        #expect(text(shell, ReviewID.hintText)?.contains("when its setup is done") != true, "a failed setup is never done")
-        #expect(isShown(shell, ReviewID.hintButton))
+        #expect(text(root, ReviewID.hintText)?.contains("when its setup is done") != true, "a failed setup is never done")
+        #expect(isShown(root, ReviewID.hintButton))
     }
 }

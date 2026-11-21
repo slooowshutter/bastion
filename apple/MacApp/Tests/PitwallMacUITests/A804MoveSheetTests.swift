@@ -273,16 +273,11 @@ private actor A804Host: MoveHost {
     #expect(controller.sheet == nil)
 }
 
+/// Waits for `condition` (`waitUntil`, card A943): gives up after 30
+/// seconds and 200 looks, records it, and goes on.
 @MainActor
-private func a804Until(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
-    let end = ContinuousClock.now + .seconds(10)
-    while !(await condition()) {
-        guard ContinuousClock.now < end else {
-            Issue.record("never: \(what)")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+func a804Until(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+    try? await waitUntil(what, seconds: 30, condition)
 }
 
 @MainActor @Test func a804_theSheetFollowsTheModel() throws {

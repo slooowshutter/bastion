@@ -88,6 +88,7 @@ On a connection of version 1, neither side sends a message, a `oneof` arm, a fie
 | `HostEvent` arms `pair_offer_upserted`, `pair_offer_ended` | Not sent. The `host` stream of that subscription numbers its own events: each event that it sends has the `seq` of the one before plus 1, from the `seq` of its snapshot. Reason: a gap stops the stream (CONTRACTS.md 6.1 rule 4), and the `host` stream has no position across subscriptions (6.4), so the numbers of one subscription need not be those of the engine |
 | `Command` arms `begin_pairing`, `end_pairing`, `answer_pair`, `register_push`, `remove_push`, `set_presence`, `set_push_key`; `CommandResult.pairing_offer` | A client never sends them. A host that gets one on a connection of version 1 answers `INVALID_ARGUMENT` "This command needs protocol 2.". The Mac app shows "Add a phone" off on such a host, with "Update Pitwall on <host name> to add a phone." (not reachable in part 7, 2.3) |
 | Enums `DeviceKind`, `PairOutcome`, `PairDecision`, `PushEnvironment` | Only inside new messages |
+| `Command` arm 98 `search_files`, `CommandResult` arm 65 `search_results` (CONTRACTS-9.md section 3) | A client never sends them. A host answers `INVALID_ARGUMENT` "This command needs protocol 2." |
 
 So a client of version 1 gets nothing of part 7: no offer shows on an old Mac app, and no push follows a presence that it never sent (7.4).
 

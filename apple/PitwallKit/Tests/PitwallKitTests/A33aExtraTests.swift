@@ -179,8 +179,15 @@ private func a33a_eventually(_ what: String, seconds: Double = 20, _ check: () a
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 65_535)
     let squatter = try NWListener(using: parameters)
     squatter.newConnectionHandler = { $0.cancel() }
+    // Another program may hold 65535 already (Chrome did, 21 Nov, on an
+    // outgoing connection): the squatter then fails, and the port is taken
+    // all the same.
+    let alreadyTaken = OSAllocatedUnfairLock(initialState: false)
+    squatter.stateUpdateHandler = { state in
+        if case .failed = state { alreadyTaken.withLock { $0 = true } }
+    }
     squatter.start(queue: .global())
-    await a33a_eventually("65535 is taken") { squatter.port?.rawValue == 65_535 }
+    await a33a_eventually("65535 is taken") { squatter.port?.rawValue == 65_535 || alreadyTaken.withLock { $0 } }
 
     let forwarder = PortForwarder()
     let socket = try #require(URL(string: "ws://127.0.0.1:1/v1/socket"))

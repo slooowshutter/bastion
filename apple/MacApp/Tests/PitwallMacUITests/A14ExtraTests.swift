@@ -46,19 +46,18 @@ private var a14Project: PWProject {
     }
 }
 
+// Card A927: on the Settings window's Projects page, one item for each line as in the sheet (card A927b).
 @MainActor @Test func a14_aChangeOfTheCopyListSendsTheWholeForm() throws {
+    let rig = A927Rig(project: a14Project)
     let form = ProjectSettingsForm(project: a14Project)
-    let sheet = ProjectSettingsSheet(form: form, organizations: [makeOrganization("o1", "Personal")], sourceText: "")
-    _ = host(sheet, size: ProjectSettingsSheet.size)
-    var actions: [ProjectSettingsAction] = []
-    sheet.onAction = { actions.append($0) }
+    let window = try A927Window(source: rig.source)
+    defer { window.finish() }
+    let page = try window.root
 
-    let list = try #require(find(sheet, ProjectSettingsID.copyList) as? NSTextView)
-    list.string = ".env*\nsecrets/key.pem"
-    list.didChangeText()
+    #expect(type(page, ProjectSettingsID.copyList, ".env*\nsecrets/key.pem"))
 
     var typed = form
     typed.copyList = ".env*\nsecrets/key.pem"
-    #expect(actions == [.change(typed)])
-    #expect(sheet.form == form, "the sheet never changes its own form")
+    #expect(rig.actions == [.change(typed, row: ProjectSettingsID.copyList)])
+    #expect(rig.content.value(of: .copyList) == ".env*\nconfig/local.json", "the page never changes its own form")
 }

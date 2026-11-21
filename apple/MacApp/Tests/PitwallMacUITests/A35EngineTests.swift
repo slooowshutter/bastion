@@ -7,7 +7,7 @@ import Testing
 
 // The test of card A35 against a real Local engine: a git project with an
 // origin, a workspace, and the review of it in the window: the `git:`
-// stream, the files, the peek, the editor and a save on the disk of the
+// stream, the files, the editor and a save on the disk of the
 // host, the diff, and a notification for a turn that ended while the owner
 // did not look. The `claude` of the engine is the replay agent of
 // `tests/claude-stream`: no real agent runs. Nothing reaches GitHub: the
@@ -35,14 +35,7 @@ private final class FakePoster: NotificationPoster {
 
 @MainActor
 private func eventually(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(60)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("not in 60 seconds: \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    try await waitUntil(what, seconds: 60, every: .milliseconds(20), condition)
 }
 
 private func git(_ folder: URL, _ arguments: [String]) throws {
@@ -99,9 +92,10 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
     try HostRecordFile(url: config.hostsFile).save([remote])
     let tokens = MemoryTokens()
     try tokens.setToken("token-9", forHost: remote.id)
-    let app = AppModel(config: config, tokens: tokens, defaults: defaults)
-    let shell = app.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
+    // Card A920: the window is the dock; its views are in its title bar and dock.
+    let dock = dockHost()
+    let app = AppModel(config: config, tokens: tokens, defaults: defaults, dock: dock)
+    let content = dock.rootView
     // The owner does not look: the window is not key and the app is not active.
     app.chat.windowIsKey = { false }
     app.appIsActive = { false }
@@ -113,11 +107,14 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
     app.review.confirmDiscard = { _ in true }
     var vnc: [URL] = []
     app.openScreenSharing = { vnc.append($0) }
+    // Card A963: a click on a notification brings the app forward through its opener; here it only records.
+    var brought: [NSWindow?] = []
+    app.bringAppForward = { brought.append($0) }
 
     do {
         try await app.start()
         try await eventually("the host sent its organizations") { !app.work.sections.isEmpty }
-        let hostID = try #require(shell.model.hosts.first?.id)
+        let hostID = try #require(app.host.model.hosts.first?.id)
         let projectID = try await app.work.openProject(atPath: repo.path, onHost: hostID)
         let workspaceID = try #require(await app.work.newWorkspace(projectID: projectID, onHost: hostID))
         try await eventually("the workspace is ready") { app.work.selected?.workspace.state == .ready }
@@ -130,59 +127,59 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         #expect(app.review.key == ReviewController.Key(hostID: hostID, workspaceID: workspaceID))
         // No change yet: the header has no counts.
         try await eventually("the first diff") { app.review.diff != nil }
-        shell.layoutSubtreeIfNeeded()
-        #expect(app.review.diff?.files.isEmpty == true && find(shell, ReviewID.part("counts"))?.isHidden != false)
+        content.layoutSubtreeIfNeeded()
+        #expect(app.review.diff?.files.isEmpty == true && find(content, ReviewID.part("counts"))?.isHidden != false)
 
         // An agent changes a file: the Files drawer shows its state, the header its counts.
         try Data("one\ntwo\nthree\n".utf8).write(to: folder.appendingPathComponent("notes.txt"))
-        #expect(press(shell, ShellID.tool(.files)))
+        dock.bringTabForward("files")
         try await eventually("the list of the files") { app.review.listing?.items.contains { $0.path == "notes.txt" && $0.state == .modified } == true }
         #expect(app.review.listing?.items.contains { $0.path == "src/a.swift" && $0.state == .clean } == true)
-        try await eventually("the counts of the header") { text(shell, ChangesID.added) == "+1" }
-        shell.layoutSubtreeIfNeeded()
-        #expect(find(shell, FilesID.row("notes.txt")) != nil && text(shell, ShellID.drawerMeta) == "alpha")
+        try await eventually("the counts of the header") { text(reviewHeader(content), ChangesID.added) == "+1" }
+        content.layoutSubtreeIfNeeded()
+        #expect(find(content, FilesID.row("notes.txt")) != nil)
 
-        // The file in the peek, then in the editor; a save writes the disk of the host.
+        // The file in the editor (design 15 showed it in the peek first); a save writes the disk of the host.
         app.review.send(FilesDrawerAction.open("notes.txt"))
-        try await eventually("the peek shows the file") { (find(shell, PeekID.code) as? CodeView)?.text == "one\ntwo\nthree\n" }
-        #expect(press(shell, PeekID.openFull))
-        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
+        try await eventually("the editor shows the file") { (find(content, ReviewID.editor) as? EditorView)?.text == "one\ntwo\nthree\n" }
+        let editor = try #require(find(content, ReviewID.editor) as? EditorView)
         try a35Type(editor, "one\ntwo\nthree\nfour\n")
-        #expect(press(shell, EditorID.save))
+        #expect(press(content, EditorID.save))
         try await eventually("the save is on the disk") {
             (try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "one\ntwo\nthree\nfour\n"
         }
         try await eventually("the editor has the new revision") { !editor.model.isSaving && editor.model.error.isEmpty && editor.model.conflict == nil }
         // The save reads the diff again: two lines more than the base.
-        try await eventually("the counts after the save") { text(shell, ChangesID.added) == "+2" }
+        try await eventually("the counts after the save") { text(reviewHeader(content), ChangesID.added) == "+2" }
 
         // The file changes under the editor: a save with the old revision is a conflict, and nothing is written.
         try Data("theirs\n".utf8).write(to: folder.appendingPathComponent("notes.txt"))
         try a35Type(editor, "mine\n")
-        #expect(press(shell, EditorID.save))
+        #expect(press(content, EditorID.save))
         try await eventually("the conflict shows both texts") { editor.model.conflict?.theirs == "theirs\n" }
         #expect((try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "theirs\n")
-        #expect(press(shell, EditorID.keepMine))
+        #expect(press(content, EditorID.keepMine))
         try await eventually("mine is on the disk") { (try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "mine\n" }
         try await eventually("the editor is clean again") { !app.review.editorIsDirty && editor.model.conflict == nil }
-        #expect(press(shell, EditorID.close) && find(shell, ShellID.cover) == nil)
+        #expect(press(content, EditorID.close) && find(content, ReviewID.editor) == nil)
 
         // The Changes drawer: the file and its diff, from the real `git diff`.
-        #expect(press(shell, ShellID.tool(.changes)))
+        dock.bringTabForward("changes")
         try await eventually("the diff of the file") {
-            shell.layoutSubtreeIfNeeded()
-            return shownText(find(shell, ShellID.drawer)).contains("mine")
+            content.layoutSubtreeIfNeeded()
+            return shownText(dock.panelView("changes")).contains("mine")
         }
-        #expect(find(shell, ChangesID.file("notes.txt")) != nil && text(shell, ShellID.drawerMeta) == "1 file")
-        shell.layoutSubtreeIfNeeded()
-        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-engine-changes.png")
+        #expect(find(content, ChangesID.file("notes.txt")) != nil && dock.dockView.panel("changes")?.aside == "1", "1 file")
+        content.layoutSubtreeIfNeeded()
+        try shoot(content, size: Theme.Metric.referenceSize, as: "a35-engine-changes.png")
 
         // The Checks drawer of a branch with no GitHub origin: no pull request, and it says so.
-        #expect(press(shell, ShellID.tool(.checks)))
-        shell.layoutSubtreeIfNeeded()
-        #expect(text(shell, ReviewID.hintText)?.contains("the origin of this project is not there") == true)
-        #expect(text(shell, ReviewID.hintButton) == "Show changes" && isOn(shell, ReviewID.hintButton))
-        #expect(find(shell, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
+        dock.bringTabForward("checks")
+        // Card A921: the web's `Quiet` says the first sentence as its title and the rest under it.
+        let hint = [text(content, ReviewID.hintText), text(content, DrawerHintView.detailID)].compactMap { $0 }.joined(separator: " ")
+        #expect(hint.lowercased().contains("the origin of this project is not there"), "\(hint)")
+        #expect(text(content, ReviewID.hintButton) == "Show changes" && isOn(content, ReviewID.hintButton))
+        #expect(find(content, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
 
         // The host chip of the Local engine has no Screen Sharing: this Mac is the screen.
         #expect(app.hostChipMenu() == nil && app.hostChipMenu(forHost: hostID) == nil)
@@ -198,7 +195,7 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         #expect(app.review.forwardTarget(hostID, workspaceID, 3000) == nil)
 
         // A turn ends while the owner does not look: one notification, and the count of the rail.
-        #expect(poster.posted.isEmpty && !app.hasNextUnread && shell.unreadCount == 0)
+        #expect(poster.posted.isEmpty && !app.hasNextUnread && dock.unreadCount == 0)
         let chatID = try #require(await app.chat.newChat(inWorkspace: workspaceID, onHost: hostID))
         try await eventually("the chat shows") { app.chat.shown?.chatID == chatID && app.chat.model?.state.chat.chatID == chatID }
         #expect(await app.chat.sendPrompt("Say that you are ready", inWorkspace: workspaceID, onHost: hostID))
@@ -206,16 +203,19 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         let note = try #require(poster.posted.first { $0.notification.kind == .finished })
         #expect(note.id == "chat.\(chatID)" && note.notification.chatID == chatID && note.notification.workspaceID == workspaceID)
         #expect(note.notification.title.hasSuffix("finished") && poster.asked == 1)
-        try await eventually("the count of the rail") { shell.unreadCount == 1 }
-        shell.layoutSubtreeIfNeeded()
-        #expect(text(shell, UnreadID.badgeText) == "1")
+        try await eventually("the count of the rail") { dock.unreadCount == 1 }
+        #expect(dock.dockView.panel(DockWorkShell.panelID)?.aside == "1", "the count after the title of the tab Workspaces")
         #expect(!app.hasNextUnread, "the chat on the screen is never the next one")
 
         // The owner looks at another place; a click on the notification shows the chat again.
         app.work.railClick(workspaceID)
         #expect(app.work.selected == nil && app.chat.shown == nil)
         try await eventually("the chat that is not on the screen is the next unread one") { app.hasNextUnread }
+        // The click brings the app's window in front: through `AppModel.bringAppForward`, which the test records (card A963).
+        let window = try #require(dock.window)
         poster.onOpen?(chatID, workspaceID)
+        #expect(brought.count == 1 && brought.first.flatMap { $0 } === window, "the app's window was brought in front")
+        #expect(!window.isVisible, "the test's window stays off the screen")
         #expect(app.work.selected?.workspace.workspaceID == workspaceID && app.chat.shown?.chatID == chatID)
         // "Next Unread" does the same from nowhere.
         app.work.railClick(workspaceID)
@@ -231,18 +231,23 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         app.archive.open()
         try await eventually("the preview of the archive") { app.archive.sheet?.plan != nil || app.archive.sheet?.error.isEmpty == false }
         #expect(app.archive.sheet?.plan != nil, "\(app.archive.sheet?.error ?? "no sheet")")
-        shell.layoutSubtreeIfNeeded()
-        #expect(app.archive.sheet?.error == "" && text(shell, ArchiveSheetID.heading)?.hasPrefix("Archive ") == true)
-        #expect(press(shell, ArchiveSheetID.archive))
+        content.layoutSubtreeIfNeeded()
+        #expect(app.archive.sheet?.error == "" && text(content, ArchiveSheetID.heading)?.hasPrefix("Archive ") == true)
+        #expect(press(content, ArchiveSheetID.archive))
         try await eventually("the workspace is archived") {
             !app.archive.hasSheet && app.archive.rows(ofHost: hostID).contains { $0.id == workspaceID && $0.state == .archived }
         }
         #expect(!FileManager.default.fileExists(atPath: folder.path), "the worktree is gone")
-        #expect(app.work.selected == nil && !shell.model.rail.flatMap(\.items).contains { $0.id == workspaceID })
-        // The group "Archived" of the list has it; "Restore" brings the work back.
-        if !app.work.isListOpen { app.work.toggleList() }
-        shell.layoutSubtreeIfNeeded()
-        #expect(press(shell, ArchivedListID.restore(workspaceID)))
+        #expect(app.work.selected == nil && !app.work.sections.flatMap(\.projects).flatMap(\.rows).contains { $0.id == workspaceID })
+        // The group "Archived" of the list has it (the end of the dock's list, in its look); "Restore" brings the work back.
+        try inDockLook {
+            let panel = try #require(dock.workShell.view.list as? WorkPanelView)
+            panel.applyColors()
+            content.layoutSubtreeIfNeeded()
+            #expect(press(panel.list, ArchivedListID.head))
+            content.layoutSubtreeIfNeeded()
+            #expect(press(panel.list, ArchivedListID.restore(workspaceID)))
+        }
         try await eventually("the workspace is back") { app.work.selected?.workspace.state == .ready && app.archive.rows(ofHost: hostID).isEmpty }
         #expect((try? String(contentsOf: folder.appendingPathComponent("draft.txt"), encoding: .utf8)) == "kept by the checkpoint\n")
         #expect((try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "mine\n", "the uncommitted change is back")

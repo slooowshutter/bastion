@@ -68,10 +68,12 @@ private final class Bench {
     }
 }
 
-/// `color` over black, as the picture has it.
-private func onBlack(_ color: NSColor) -> NSColor {
+/// `color` over the ground of the diff (`bg`), as the picture has it.
+private func onGround(_ color: NSColor) -> NSColor {
     let c = color.usingColorSpace(.sRGB) ?? color
-    return NSColor(srgbRed: c.redComponent * c.alphaComponent, green: c.greenComponent * c.alphaComponent, blue: c.blueComponent * c.alphaComponent, alpha: 1)
+    let g = Theme.Color.bg.usingColorSpace(.sRGB) ?? Theme.Color.bg
+    func part(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x * c.alphaComponent + y * (1 - c.alphaComponent) }
+    return NSColor(srgbRed: part(c.redComponent, g.redComponent), green: part(c.greenComponent, g.greenComponent), blue: part(c.blueComponent, g.blueComponent), alpha: 1)
 }
 
 @Test func a27_theRowsOfTheDiffAndTheirTargets() {
@@ -127,32 +129,34 @@ private func onBlack(_ color: NSColor) -> NSColor {
     let bench = Bench(reference)
     let view = bench.view
 
-    // The list: three rows of 35.5, the selected one on `hover`.
+    // The list: three rows of the web's 32, the selected one on `hover` (card A921).
     let first = topFrame(try #require(find(view, ChangesID.file("web/app/api/v1/fights/[id]/standings/route.ts"))), in: view)
     let last = topFrame(try #require(find(view, ChangesID.file(scoreFight))), in: view)
     #expect(abs(first.minY) <= 0.5 && abs(first.height - Look.changeRowHeight) <= 0.5 && abs(last.minY - 2 * Look.changeRowHeight) <= 0.5)
-    #expect(abs(first.minX - Look.bodyPaddingX) <= 0.5 && abs(first.width - (drawerBodySize.width - 2 * Look.bodyPaddingX)) <= 0.5)
+    #expect(abs(first.minX - Look.listInset) <= 0.5 && abs(first.width - (drawerBodySize.width - 2 * Look.listInset)) <= 0.5)
     let rowText = shownText(find(view, ChangesID.file(scoreFight)))
     #expect(rowText.contains("score-fight.ts") && rowText.contains("web/lib/scoring") && rowText.contains("+12") && rowText.contains("-3"))
     let counts = topFrame(try #require(find(view, ChangesID.counts(scoreFight))), in: view)
-    #expect(abs(counts.maxX - (drawerBodySize.width - Look.bodyPaddingX - Look.changeRowPaddingX)) <= 1.5)
+    #expect(abs(counts.maxX - (drawerBodySize.width - Look.listInset - Look.rowPaddingX)) <= 1.5)
     #expect(shownText(find(view, ChangesID.counts("web/lib/scoring/score-fight.test.ts"))).contains("+18"))
     #expect(!isShown(view, ChangesID.empty) && !isShown(view, ChangesID.note) && !isShown(view, ChangesID.diffNote))
 
     // The diff: one row for each row of the model.
     let diff = try #require(bench.diff)
     #expect(diff.numberOfRows == 14 && diff.headerView == nil && diff.intercellSpacing.height == 0)
-    let top = 3 * Look.changeRowHeight + Look.changeListBottom + 1 + Look.diffPaddingY
+    // The web's diff: no line under a list that does not scroll, no space
+    // above the first place, which is a line with its space under it.
+    let top = 3 * Look.changeRowHeight + Look.changeListBottom
     let hunk = topFrame(try #require(find(view, ChangesID.diffRow(0))), in: view)
     let context = topFrame(try #require(find(view, ChangesID.diffRow(1))), in: view)
     let added = topFrame(try #require(find(view, ChangesID.diffRow(3))), in: view)
-    #expect(abs(hunk.minY - top) <= 1 && abs(hunk.height - Look.hunkRowHeight) <= 0.5, "\(hunk) \(top)")
-    #expect(abs(context.minY - hunk.maxY) <= 0.5 && abs(context.height - Look.diffLineHeight) <= 0.5 && abs(added.minY - context.minY - 2 * Look.diffLineHeight) <= 0.5)
-    #expect(shownText(find(view, ChangesID.diffRow(0))).contains("@@ -6,5 +6,6 @@ export type ScoreMemberResult = {"))
+    #expect(abs(hunk.minY - top) <= 1 && abs(hunk.height - (Look.lineHeight + Look.placeBelow)) <= 0.5, "\(hunk) \(top)")
+    #expect(abs(context.minY - hunk.maxY) <= 0.5 && abs(context.height - Look.lineHeight) <= 0.5 && abs(added.minY - context.minY - 2 * Look.lineHeight) <= 0.5)
+    #expect(shownText(find(view, ChangesID.diffRow(0))).contains("export type ScoreMemberResult = {"), "the web names a hunk by its place")
     let addedText = shownText(find(view, ChangesID.diffRow(3)))
     #expect(addedText.contains("tiedWith: number;") && addedText.contains("8") && addedText.contains("+"))
     let removedText = shownText(find(view, ChangesID.diffRow(10)))
-    #expect(removedText.contains("other >= value") && removedText.contains("14") && removedText.contains("-"))
+    #expect(removedText.contains("other >= value") && removedText.contains("14") && removedText.contains("\u{2212}"))
     #expect(shownText(find(view, ChangesID.diffRow(13))).contains("No newline at end of file"))
     // The long comment line makes the table wider than the drawer: it scrolls sideways.
     #expect(diff.frame.width > drawerBodySize.width + 100, "\(diff.frame)")
@@ -161,13 +165,13 @@ private func onBlack(_ color: NSColor) -> NSColor {
     let png = try shoot(page, size: size, as: "a27-changes.png")
     func pixel(_ rect: NSRect, dx: CGFloat) -> NSColor? {
         // 8 points from the page to the drawer, and the head of the drawer above the body.
-        Snapshotter.color(in: png, at: NSPoint(x: 8 + dx, y: 8 + Theme.Metric.drawerHeaderHeight + rect.midY))
+        Snapshotter.color(in: png, at: NSPoint(x: 8 + dx, y: 8 + 48 + rect.midY))
     }
-    #expect(close(pixel(last, dx: last.maxX - 60), Theme.Color.hover), "the selected file")
+    #expect(close(pixel(last, dx: last.minX + 4), flat(Theme.Color.hover, over: Theme.Color.surface)), "the selected file, on the web's `press`")
     #expect(close(pixel(first, dx: first.maxX - 60), Theme.Color.surface))
     // The left edge of a row, before its first number: only the background.
-    #expect(close(pixel(added, dx: 3), onBlack(Look.diffAddBackground), tolerance: 4), "an added line is on `add` at 12 percent")
-    #expect(close(pixel(topFrame(try #require(find(view, ChangesID.diffRow(10))), in: view), dx: 3), onBlack(Look.diffDelBackground), tolerance: 4))
+    #expect(close(pixel(added, dx: 3), onGround(Look.addWash), tolerance: 4), "an added line is on the web's green wash")
+    #expect(close(pixel(topFrame(try #require(find(view, ChangesID.diffRow(10))), in: view), dx: 3), onGround(Look.delWash), tolerance: 4))
     #expect(close(pixel(context, dx: 3), Theme.Color.bg), "the diff is on `bg`")
 }
 
@@ -203,14 +207,16 @@ private func onBlack(_ color: NSColor) -> NSColor {
     model.note = "1 file is too large for the diff: data/big.bin"
     let bench = Bench(model)
     let view = bench.view
-    #expect(shownText(find(view, ChangesID.counts("web/public/logo.png"))).contains("binary"))
-    #expect(shownText(find(view, ChangesID.file("web/lib/rank.ts"))).contains("from web/lib/order.ts"))
+    #expect(shownText(find(view, ChangesID.counts("web/public/logo.png"))).contains("Binary"))
+    // The web's words: the old name when the folder stayed.
+    #expect(shownText(find(view, ChangesID.file("web/lib/rank.ts"))).contains("from order.ts"))
     #expect(text(view, ChangesID.note) == "1 file is too large for the diff: data/big.bin" && text(view, ChangesID.diffNote) == "A binary file.")
     #expect(bench.diff?.numberOfRows == 0)
     let note = topFrame(try #require(find(view, ChangesID.note)), in: view)
     #expect(abs(note.minY - 6 * Look.changeRowHeight) <= 0.5 && abs(note.height - Look.noteHeight) <= 0.5)
     let diffNote = topFrame(try #require(find(view, ChangesID.diffNote)), in: view)
-    #expect(abs(diffNote.midX - drawerBodySize.width / 2) <= 1 && abs(diffNote.minY - (note.maxY + Look.changeListBottom + 1 + Look.emptyTop)) <= 1.5)
+    // The web's note in place of lines: at the left, `pt-2` under the list.
+    #expect(abs(diffNote.minX - Look.placeLeft) <= 1 && abs(diffNote.minY - (note.maxY + Look.changeListBottom + Look.noteTop)) <= 1.5)
     let (page, size) = drawerPage(title: "Changes", meta: model.meta, body: view)
     try shoot(page, size: size, as: "a27-notes.png")
 
