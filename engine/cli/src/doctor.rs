@@ -56,7 +56,7 @@ pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
 ///   `AGENT_STATUS_WAIT`. A found program that printed no version: `ok`
 ///   false, `detail` "<program> --version printed no version". Else `ok`
 ///   true and `detail` "<version>, tested" or "<version>, not tested with
-///   Pitwall (tested: <CODEX_TESTED_VERSION|OPENCODE_TESTED_VERSION>)".
+///   Bastion (tested: <CODEX_TESTED_VERSION|OPENCODE_TESTED_VERSION>)".
 /// - For `codex`, then the login of each account: `a`, then each account
 ///   of the kind `codex` of every organization of the store (by name, each
 ///   once, in the order of the organizations and then of their accounts),
@@ -106,7 +106,7 @@ async fn program_check(paths: &Paths, home: &Path, agent: &pb::Agent, settings: 
     let (ok, mut detail) = match first.version.as_str() {
         "" => (false, format!("{} --version printed no version", program.display())),
         version if first.tested => (true, format!("{version}, tested")),
-        version => (true, format!("{version}, not tested with Pitwall (tested: {tested})")),
+        version => (true, format!("{version}, not tested with Bastion (tested: {tested})")),
     };
     if agent.kind() == pb::AgentKind::Codex {
         for account in codex_accounts(paths).await {

@@ -484,7 +484,7 @@ private func a713aSettle() async throws {
 
 @MainActor @Test func a713a_anErrorOfAllowShowsAndChangesNothing() async throws {
     try await withA713a { bench in
-        let notConnected = "Marc's iPhone is not connected now. Open Pitwall on Marc's iPhone to allow it."
+        let notConnected = "Marc's iPhone is not connected now. Open Bastion on Marc's iPhone to allow it."
         let noPhone = "No phone asks on this code now."
         await bench.host.set { command in
             guard case .answerPair(let answer)? = command.body else { return nil }
@@ -911,7 +911,7 @@ private func a713aSettle() async throws {
 @MainActor @Test func a713a_aStaleErrorNeverShows() async throws {
     try await withA713a { bench in
         let noPhone = "No phone asks on this code now."
-        let notConnected = "Marc's iPhone is not connected now. Open Pitwall on Marc's iPhone to allow it."
+        let notConnected = "Marc's iPhone is not connected now. Open Bastion on Marc's iPhone to allow it."
         await bench.host.set { command in
             guard case .answerPair(let answer)? = command.body else { return nil }
             return answer.decision == .allow ? a713aError(.failedPrecondition, notConnected) : a713aError(.notFound, noPhone)

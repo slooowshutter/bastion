@@ -842,7 +842,7 @@ async fn e61_the_hub_that_failed_and_the_hub_that_was_ready_early() {
     assert!(started.elapsed() < Duration::from_secs(30), "no wait for the hub");
     let notice = notices(&events)
         .into_iter()
-        .find(|notice| notice.text == "The tools of Pitwall did not start in this chat.")
+        .find(|notice| notice.text == "The tools of Bastion did not start in this chat.")
         .expect("the notice");
     assert_eq!((notice.level(), notice.action.as_str()), (pb::NoticeLevel::Error, "retry"));
 
@@ -938,7 +938,7 @@ async fn e61_a_server_of_an_allowed_project_config_is_a_warning() {
     assert!(
         notices(&events)
             .iter()
-            .all(|notice| !notice.text.contains("Pitwall cannot turn it off"))
+            .all(|notice| !notice.text.contains("Bastion cannot turn it off"))
     );
     assert_eq!(c.chat_starts().len(), 1, "no stop, no second start");
     assert!(c.notes(&chat.chat_id, "exit").is_empty());
@@ -952,12 +952,12 @@ async fn e61_retry_chat_counts_the_server_stops_from_zero() {
     c.set("mode", "owner-server");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool").await;
-    error_notice(&c, &chat.chat_id, "Pitwall cannot turn it off", 1).await;
+    error_notice(&c, &chat.chat_id, "Bastion cannot turn it off", 1).await;
     c.wait_listed(&chat.chat_id, "stopped", |chat| chat.state() == pb::SessionState::Exited)
         .await;
     assert_eq!(c.chat_starts().len(), 2);
     c.retry(&chat.chat_id).await;
-    error_notice(&c, &chat.chat_id, "Pitwall cannot turn it off", 2).await;
+    error_notice(&c, &chat.chat_id, "Bastion cannot turn it off", 2).await;
     c.wait_listed(&chat.chat_id, "stopped", |chat| chat.state() == pb::SessionState::Exited)
         .await;
     assert_eq!(c.chat_starts().len(), 4, "a start, and its one restart, again");
@@ -990,7 +990,7 @@ async fn e61_a_restarted_process_that_ends_with_no_turn_counts_from_zero() {
     assert!(
         notices(&events)
             .iter()
-            .all(|notice| !notice.text.contains("Pitwall cannot turn it off")),
+            .all(|notice| !notice.text.contains("Bastion cannot turn it off")),
         "{:?}",
         notices(&events)
     );

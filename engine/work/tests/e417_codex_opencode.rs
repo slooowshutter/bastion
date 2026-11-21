@@ -38,7 +38,7 @@ use support::{P4World, PATIENCE, device, mcp, tools_list};
 const TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
 
 /// The text of 5.2 for a tool that a family did not get before E417.
-const NOT_YET: &str = "Pitwall does not give this tool to this agent yet.";
+const NOT_YET: &str = "Bastion does not give this tool to this agent yet.";
 
 /// The model of the OpenCode recordings.
 const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
@@ -598,7 +598,7 @@ async fn e417_opencode_wildcard_check_runs_on_the_new_entries() {
     let notice = o.c.notice(&second.chat_id, "The agent reviewer").await;
     assert_eq!(
         notice.text,
-        "The agent reviewer of your OpenCode config allows commands or edits with a rule that Pitwall cannot override. \
+        "The agent reviewer of your OpenCode config allows commands or edits with a rule that Bastion cannot override. \
          Change its permission in the config of OpenCode."
     );
     assert_eq!(o.starts("acp").len(), before);

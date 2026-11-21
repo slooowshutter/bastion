@@ -542,13 +542,13 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         #expect(bench.noticeButtons() == ["Retry"])
         #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
         try await bench.waitFor("retry_chat", count: 3)
-        bench.showBlocked(notice("The tools of Pitwall did not start in this chat.", action: "retry"), lives: true)
+        bench.showBlocked(notice("The tools of Bastion did not start in this chat.", action: "retry"), lives: true)
         #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
         try await bench.waitFor("retry_chat", count: 4)
         #expect(await Array(bench.sent().suffix(2)) == ["stop_chat", "retry_chat"])
 
         // `manage_agents`: the agents sheet; the version of ACP also checks again.
-        bench.showBlocked(notice("This agent speaks version 2 of ACP. Pitwall speaks version 1.", action: "manage_agents"))
+        bench.showBlocked(notice("This agent speaks version 2 of ACP. Bastion speaks version 1.", action: "manage_agents"))
         #expect(bench.noticeButtons() == ["Manage agents…", "Check again"])
         #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 1)))
         try await bench.waitFor("retry_chat", count: 5)

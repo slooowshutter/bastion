@@ -783,7 +783,7 @@ async fn e44_create_pushes_the_branch_and_makes_the_pull_request() {
     );
     write(&w.gh.join("view.json"), VIEW_SEVEN);
     let title = "--web is no option: fix the list";
-    let body = "Made with Pitwall.\n\n`@ana` asked for it.\n";
+    let body = "Made with Bastion.\n\n`@ana` asked for it.\n";
 
     let made = create_pull_request(w.place(), title, body, true).await.expect("a pull request");
     assert_eq!(

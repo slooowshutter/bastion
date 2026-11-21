@@ -241,7 +241,7 @@ fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<
             "ssh" => {
                 let ok = run.status == Some(0) && !run.cut && run.lines.last().is_some_and(|line| line == "end ok");
                 let mut text =
-                    format!("Pitwall cannot reach {name} with SSH. `ssh {name}` must work in a terminal with a key, with no password.");
+                    format!("Bastion cannot reach {name} with SSH. `ssh {name}` must work in a terminal with a key, with no password.");
                 // 255 is ssh's own failure, a host key that `known_hosts` lacks among them (4.1 rule 3).
                 if run.status == Some(SSH_OWN_FAILURE) {
                     text.push_str(&format!(" Connect once with `ssh {name}` in a terminal to accept its key."));
@@ -254,7 +254,7 @@ fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<
                     (Some("macos"), Some("arm64")) | (Some("linux"), Some("arm64" | "x86_64"))
                 );
                 let found = format!("{} {}", said.os.unwrap_or("unknown"), said.arch.unwrap_or("unknown"));
-                let text = format!("Pitwall runs on Apple silicon Macs and on Linux (arm64 or x86_64). {name} is {found}.");
+                let text = format!("Bastion runs on Apple silicon Macs and on Linux (arm64 or x86_64). {name} is {found}.");
                 verdict(ok, found, text, String::new())
             }
             "tailscale" => {
@@ -277,7 +277,7 @@ fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<
                 let text = match tailnet {
                     Err(Refused::Tagged) => format!("{name} has a Tailscale tag. Log it in as your own user, with no tag."),
                     _ => format!(
-                        "{name} is not on your tailnet as your own user. Pitwall connects only to machines of your tailnet and user."
+                        "{name} is not on your tailnet as your own user. Bastion connects only to machines of your tailnet and user."
                     ),
                 };
                 let value = tailnet.as_ref().map(Ipv4Addr::to_string).unwrap_or_default();
@@ -313,8 +313,8 @@ fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<
                 };
                 let need = gb(MACHINE_DISK_MIN_BYTES);
                 let text = match free {
-                    Some(free) => format!("{name} has {} GB free. Pitwall needs {need} GB.", gb(free)),
-                    None => format!("{name} did not say how much space is free. Pitwall needs {need} GB."),
+                    Some(free) => format!("{name} has {} GB free. Bastion needs {need} GB.", gb(free)),
+                    None => format!("{name} did not say how much space is free. Bastion needs {need} GB."),
                 };
                 verdict(free.is_some_and(|free| free >= MACHINE_DISK_MIN_BYTES), value, text, String::new())
             }
@@ -397,7 +397,7 @@ fn evaluate_run(target: &Target, run: Option<&ScriptRun>, client_status: Option<
                 let text = if engine.is_empty() {
                     String::new()
                 } else {
-                    format!("Pitwall build {engine} is there: install updates it.")
+                    format!("Bastion build {engine} is there: install updates it.")
                 };
                 (true, engine.clone(), text, String::new())
             }
@@ -1007,7 +1007,7 @@ mod tests {
         );
         let ssh = check(probed, "ssh");
         assert!(
-            !ssh.ok && ssh.text.starts_with("Pitwall cannot reach build-box with SSH."),
+            !ssh.ok && ssh.text.starts_with("Bastion cannot reach build-box with SSH."),
             "{ssh:?}"
         );
         assert_eq!(ssh.command, "ssh build-box true");
@@ -1123,7 +1123,7 @@ mod tests {
         let probed = evaluated(&with(&lines(&machine_status()), "disk_kib ", "disk_kib x"), &client_status());
         assert_eq!(
             check(&probed, "disk").text,
-            "build-box did not say how much space is free. Pitwall needs 10 GB."
+            "build-box did not say how much space is free. Bastion needs 10 GB."
         );
     }
 
