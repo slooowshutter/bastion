@@ -123,4 +123,4 @@ Two Dashboard pages, in the look of the existing pages and their conventions:
 
 ## 8. Not in part 10
 
-Live updates of ideas and feedback between devices (each page refreshes; a host event comes later), the share sheet and states of ideas (TODO 19), Chief, orders and PRs by voice (TODO 60), a Settings page for the voice key (the CLI sets it), a lock-screen transcript.
+Live updates of ideas and feedback between devices (each page refreshes; a host event comes later), the share sheet and states of ideas (TODO 19), Chief, orders and PRs by voice (TODO 60), a Settings page for the voice key (the CLI sets the first one; when the app can set it, `set_voice_key` from `cli` is refused always, which closes the first-use window: until then an agent could set a key before the owner, though ARCHITECTURE.md's threat model already gives a process of the owner's user full control of `state/`), a lock-screen transcript.
