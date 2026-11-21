@@ -481,3 +481,11 @@ export function findControl(tree: AxNode, role: string, name: string): AxNode | 
 }
 
 export const findTarget = (tree: AxNode, role: string, name: string) => findControl(tree, role, name)?.ref_id ?? null;
+
+/** The one control with this role and name that is safe to act on again after its ref went stale: none when two
+ *  controls share the role and the name, or when the control found logs out, installs, deletes or hides the window
+ *  (the same rule as `risky`). So a stale ref never lands on another control than the one the caller checked. */
+export function findSafeTarget(tree: AxNode, role: string, name: string): string | null {
+    const same = readControls(tree).filter((c) => c.role === role && c.name === name);
+    return same.length === 1 && !same[0].risky ? same[0].ref : null;
+}

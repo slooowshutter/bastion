@@ -116,6 +116,7 @@ const tools = {
             required: ["op", "role", "name"],
         },
         run: async ({ op, role, name }) => {
+            if (!["click", "toggle", "expand", "collapse"].includes(op)) throw new Error(`"${op}" is not one of click, toggle, expand, collapse.`);
             const g = await read();
             const c = g.controls.find((x) => x.role === role && x.name === name);
             if (!c) throw new Error(`No ${role} named "${name}" in Grok Bot right now. Call grok_controls.`);

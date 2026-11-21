@@ -8,7 +8,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findControl, findTarget, mergeEntries, readGrok, scrollTargets, type AxNode, type Entry, type Envelope, type Grok } from "../../grok/map";
+import { findControl, findSafeTarget, findTarget, mergeEntries, readGrok, scrollTargets, type AxNode, type Entry, type Envelope, type Grok } from "../../grok/map";
 
 export const dynamic = "force-dynamic";
 
@@ -135,7 +135,8 @@ async function act(op: string, ref: string, role: string, name: string, extra: s
     if (first.ok || !["STALE_REF", "SNAPSHOT_NOT_FOUND", "ELEMENT_NOT_FOUND"].includes(code)) return first;
     const fresh = await snapshot(true);
     const tree = treeOf(fresh);
-    const again = tree ? findTarget(tree, role, name) : null;
+    // Found again only when it is the one control with that role and name, and not one that only the owner clicks.
+    const again = tree ? findSafeTarget(tree, role, name) : null;
     return again ? agentDesktop([op, again, ...extra]) : first;
 }
 
