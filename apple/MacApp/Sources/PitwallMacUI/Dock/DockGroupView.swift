@@ -48,7 +48,7 @@ final class DockGroupView: NSView {
     /// Each tab's room in this view, where it shows (card A979): its place in
     /// the scrolled strip, cut to the strip. A tab scrolled out of the strip
     /// has an empty room at the end where it went. The drop marker of a drag
-    /// and the rename field lie there.
+    /// lies there.
     private(set) var tabRects: [CGRect] = []
     /// Card A979. Each tab's whole room in this view, scrolled: where it is
     /// drawn and hit. It can reach past the strip's ends.
@@ -78,6 +78,10 @@ final class DockGroupView: NSView {
     private var lastScrollEvent: TimeInterval = 0
     /// Where a dragged tab is over this bar, in this view.
     private var dragPoint: CGPoint?
+    /// Card A979b. The tab that a click pressed last, until the next press: a
+    /// second click of a double click maximizes the group, wherever the first
+    /// click brought that tab (and its X) into view.
+    private var firstClick: String?
     /// The view of the panel in front, while it is in this group.
     private(set) weak var shown: NSView?
     private let edges = DockGroupEdges()
@@ -147,7 +151,7 @@ final class DockGroupView: NSView {
         plusRect = CGRect(x: plusX, y: ((tokens.tabBar - DockMetrics.line - side) / 2).rounded(), width: side, height: side)
         let index = group.tabs.firstIndex(of: group.active)
         // A group shown again (after another was maximized) starts where its strip was, as it was laid out then.
-        let kept = before == nil ? DockStripMemory.of(dock).kept[group.id] : nil
+        let kept = before == nil ? dock.strips.kept[group.id] : nil
         if let kept { scroll = kept.scroll }
         laid = DockStripMemory.Laid(front: group.active, index: index, width: bounds.width, tokens: tokens)
         if !isStretched { scroll = clamped(scroll) }
@@ -155,12 +159,12 @@ final class DockGroupView: NSView {
         if let index {
             if let last = before ?? kept?.laid, last.width == bounds.width, last.tokens == tokens {
                 if last.front != group.active || last.index != index {
-                    scrollTo(revealScroll(index, inset: DockMetrics.fade), animated: true)
+                    scrollTo(revealScroll(index, inset: fadeWidth), animated: true)
                 } else if frontWasShown, !isWhole(index) {
                     scrollTo(revealScroll(index, inset: 0), animated: true)
                 }
             } else {
-                scrollTo(revealScroll(index, inset: DockMetrics.fade), animated: false)
+                scrollTo(revealScroll(index, inset: fadeWidth), animated: false)
             }
         }
         show(front)
@@ -185,8 +189,8 @@ final class DockGroupView: NSView {
         let covered = !front && (hover == .tab(index) || hover == .close(index))
         // Card A979: out of the strip, or under a fade at either end.
         let fades = fades
-        let start = fades.left > 0 ? DockMetrics.fade : 0
-        let end = fades.right > 0 ? tabsEnd - DockMetrics.fade : tabsEnd
+        let start = fades.left > 0 ? fadeWidth : 0
+        let end = fades.right > 0 ? tabsEnd - fadeWidth : tabsEnd
         return covered || box.minX < start || box.maxX > end ? nil : box
     }
 
@@ -290,11 +294,11 @@ final class DockGroupView: NSView {
         let height = tokens.tabBar - DockMetrics.line
         if fades.left > 0 {
             NSGradient(starting: frame.withAlphaComponent(fades.left), ending: frame.withAlphaComponent(0))?
-                .draw(in: CGRect(x: 0, y: 0, width: DockMetrics.fade, height: height), angle: 0)
+                .draw(in: CGRect(x: 0, y: 0, width: fadeWidth, height: height), angle: 0)
         }
         if fades.right > 0 {
             NSGradient(starting: frame.withAlphaComponent(0), ending: frame.withAlphaComponent(fades.right))?
-                .draw(in: CGRect(x: tabsEnd - DockMetrics.fade, y: 0, width: DockMetrics.fade, height: height), angle: 0)
+                .draw(in: CGRect(x: tabsEnd - fadeWidth, y: 0, width: fadeWidth, height: height), angle: 0)
         }
         NSGraphicsContext.restoreGraphicsState()
         if hover == .plus {
@@ -349,10 +353,20 @@ final class DockGroupView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         window?.makeFirstResponder(self)
         press = nil
-        switch spot(at: point) {
+        let first = firstClick
+        firstClick = nil
+        let hit = spot(at: point)
+        // Card A979b. The first click may have brought its tab into view, under the pointer or with its X there: the
+        // second maximizes, and a second click never closes a tab.
+        if event.clickCount == 2, first != nil, hit != .plus {
+            dock?.toggleMaximize(group.id)
+            return
+        }
+        switch hit {
         case .plus:
             press = .plus
         case .close(let index):
+            guard event.clickCount < 2 else { return }
             press = .close(group.tabs[index])
         case .tab(let index):
             if event.clickCount == 2 {
@@ -361,6 +375,7 @@ final class DockGroupView: NSView {
             }
             // The tab's whole room: the one that follows the pointer is whole too.
             press = .tab(panel: group.tabs[index], at: point, rect: tabFrames[index])
+            firstClick = group.tabs[index]
         case nil:
             return
         }
@@ -377,6 +392,7 @@ final class DockGroupView: NSView {
         guard case .tab(let panel, let start, let rect) = press, hypot(point.x - start.x, point.y - start.y) >= DockMetrics.dragThreshold else { return }
         // The press is a drag now, not a click: a release after Escape does nothing.
         press = nil
+        firstClick = nil
         dock.beginDrag(panel: panel, from: group.id, grab: CGPoint(x: start.x - rect.minX, y: start.y - rect.minY), size: rect.size, at: convert(point, to: dock))
         dragOverBars(at: convert(point, to: dock))
     }
@@ -492,14 +508,28 @@ final class DockGroupView: NSView {
 
     // MARK: Scrolling (card A979)
 
-    /// How far the strip scrolls: 0 when its tabs fit before the "+".
-    var maxScroll: CGFloat { max(0, stripEnd - tabsEnd) }
+    /// How far the strip scrolls: 0 when its tabs fit before the "+". The
+    /// last tab's own margin may run under the "+", as before card A979: an
+    /// overflow no wider than it (to a hundredth of a point, as a layout's
+    /// widths come) scrolls nothing.
+    var maxScroll: CGFloat {
+        let over = stripEnd - tabsEnd
+        return over > tokens.spec.tabMarginInline + 0.01 ? over : 0
+    }
 
     /// How much each end of the strip fades, 0 to 1: the left while the
     /// strip is scrolled, the right while tabs lie past the "+". Each comes in
-    /// over the last `fade` of the way, so it never pops on or off.
+    /// over the last `fadeWidth` of the way, so it never pops on or off.
     var fades: (left: CGFloat, right: CGFloat) {
-        (min(1, max(0, scroll) / DockMetrics.fade), min(1, max(0, maxScroll - scroll) / DockMetrics.fade))
+        let width = max(1, fadeWidth)
+        return (min(1, max(0, scroll) / width), min(1, max(0, maxScroll - scroll) / width))
+    }
+
+    /// Card A979b. How wide each fade is: `DockMetrics.fade`, narrower in a
+    /// strip too short to keep a tab's X clear of both.
+    var fadeWidth: CGFloat {
+        let reach = DockMetrics.tabPadding - DockMetrics.closeOverlap + DockMetrics.closeButton
+        return min(DockMetrics.fade, max(0, (tabsEnd - reach) / 2))
     }
 
     private func clamped(_ value: CGFloat) -> CGFloat {
@@ -525,20 +555,17 @@ final class DockGroupView: NSView {
 
     /// The scroll nearest to the one now that shows the tab at `index`
     /// whole, `inset` clear of an end with tabs beyond (where a fade lies).
-    /// A tab wider than the strip shows its end, with its X.
+    /// Its end, with its X, comes first (card A979b): a tab too wide for both
+    /// insets keeps its X `inset` clear of the right end, and its start gives
+    /// way on the left.
     private func revealScroll(_ index: Int, inset: CGFloat) -> CGFloat {
         guard stripRects.indices.contains(index) else { return clamped(scroll) }
         let tab = stripRects[index]
         let room = tabsEnd
-        let margin = max(0, min(inset, (room - tab.width) / 2))
+        let left = min(inset, max(0, room - tab.width - inset))
         var target = clamped(scroll)
-        if tab.width > room {
-            target = tab.maxX - room
-        } else if tab.minX - target < margin {
-            target = tab.minX - margin
-        } else if tab.maxX - target > room - margin {
-            target = tab.maxX - room + margin
-        }
+        if tab.minX - target < left { target = tab.minX - left }
+        if tab.maxX - target > room - inset { target = tab.maxX - room + inset }
         return clamped(target)
     }
 
@@ -547,7 +574,7 @@ final class DockGroupView: NSView {
     /// or with less motion).
     func reveal(_ panel: String, animated: Bool) {
         guard let index = group.tabs.firstIndex(of: panel) else { return }
-        scrollTo(revealScroll(index, inset: DockMetrics.fade), animated: animated)
+        scrollTo(revealScroll(index, inset: fadeWidth), animated: animated)
     }
 
     /// Moves the strip to `target`. Fingers on the strip keep it.
@@ -589,24 +616,34 @@ final class DockGroupView: NSView {
             return CGRect(x: frame.maxX <= strip.minX ? strip.minX : strip.maxX, y: frame.minY, width: 0, height: frame.height)
         }
         guard let dock else { return }
-        if let laid { DockStripMemory.of(dock).kept[group.id] = (clamped(scroll), laid) }
+        if let laid { dock.strips.kept[group.id] = (clamped(scroll), laid) }
         setNeedsDisplay(CGRect(x: 0, y: 0, width: bounds.width, height: tokens.tabBar))
         if let panel = dock.renaming, let field = dock.renameField, field.superview === self, let index = group.tabs.firstIndex(of: panel),
-            tabFrames.indices.contains(index)
+            let rect = renameRect(index)
         {
-            field.setFrameOrigin(CGPoint(x: tabFrames[index].minX, y: field.frame.minY))
+            field.frame = rect
         }
         if let dragPoint, dock.draggedPanel != nil {
             dock.moveDrag(to: convert(dragPoint, to: dock))
         }
     }
 
+    /// Card A979b. Where the field that renames the tab at `index` lies, for
+    /// the dock and as the strip moves: over the whole tab where the strip
+    /// puts it, as wide as a longer title needs inside the group.
+    func renameRect(_ index: Int) -> CGRect? {
+        guard tabFrames.indices.contains(index) else { return nil }
+        let tab = tabFrames[index]
+        let room = bounds.width - tokens.tabBlock - tab.minX
+        return CGRect(x: tab.minX, y: tab.minY, width: max(tab.width, min(DockMetrics.renameMinWidth, room)), height: tab.height)
+    }
+
     /// The tab under a pointer that stays still while the strip moves under
-    /// it: at `point`, or where the pointer is when the window is on the screen.
+    /// it: at `point`, or where the pointer is. Only in the key window, as
+    /// the tracking area (`activeInKeyWindow`), which clears it elsewhere.
     private func hoverAgain(at point: CGPoint? = nil) {
-        guard dock?.draggedPanel == nil else { return }
-        let pointer = point ?? window.flatMap { $0.isVisible ? convert($0.mouseLocationOutsideOfEventStream, from: nil) : nil }
-        guard let pointer else { return }
+        guard dock?.draggedPanel == nil, let window, window.isKeyWindow else { return }
+        let pointer = point ?? convert(window.mouseLocationOutsideOfEventStream, from: nil)
         hover = bounds.contains(pointer) ? spot(at: pointer, hovering: true) : nil
     }
 
@@ -701,20 +738,29 @@ final class DockGroupView: NSView {
     /// goes on to the next responder.
     override func scrollWheel(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let moved = event.hasPreciseScrollingDeltas ? trackpad(event, at: point) : wheel(event, at: point)
+        let moved: Bool
+        if !event.hasPreciseScrollingDeltas {
+            moved = step(event, at: point, by: DockMetrics.wheelLine)
+        } else if event.phase.isEmpty, event.momentumPhase.isEmpty {
+            // Card A979b. A mouse with smooth scrolling (a utility's) sends points with no gesture around them.
+            moved = step(event, at: point, by: 1)
+        } else {
+            moved = trackpad(event, at: point)
+        }
         if !moved { super.scrollWheel(with: event) }
     }
 
-    /// A mouse's wheel over the bar while tabs overflow: a step of the strip
-    /// for each line. AppKit gives a wheel turned with Shift as sideways; a
+    /// A mouse's wheel over the bar while tabs overflow: a step of the strip,
+    /// `unit` points for each of the event's (a line of a wheel, a point of a
+    /// smooth one). AppKit gives a wheel turned with Shift as sideways; a
     /// wheel turned down moves the strip too, as VS Code's and the web's
     /// (Dockview's) do: down and right go to the end.
-    private func wheel(_ event: NSEvent, at point: CGPoint) -> Bool {
+    private func step(_ event: NSEvent, at point: CGPoint, by unit: CGFloat) -> Bool {
         guard inBar(point), maxScroll > 0 else { return false }
-        let lines = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+        let delta = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
         stopMotion()
         coasting = false
-        setScroll(clamped(scroll - lines * DockMetrics.wheelLine))
+        setScroll(clamped(scroll - delta * unit))
         hoverAgain(at: point)
         return true
     }
@@ -830,9 +876,9 @@ final class DockGroupView: NSView {
     }
 }
 
-/// Card A979. The scroll of each group's strip, for as long as its dock
-/// lives: a group shown again (after another was maximized) starts where its
-/// strip was.
+/// Card A979. The scroll of each group's strip, which its dock holds for as
+/// long as it lives: a group shown again (after another was maximized)
+/// starts where its strip was.
 @MainActor
 final class DockStripMemory {
     /// What a strip was laid out for: the tab in front and its place, the group's width, the theme.
@@ -843,16 +889,8 @@ final class DockStripMemory {
         var tokens: StyleTokens
     }
 
-    private static let all = NSMapTable<DockView, DockStripMemory>.weakToStrongObjects()
     /// Each group's scroll, and what its strip was laid out for, by the group's id.
     var kept: [String: (scroll: CGFloat, laid: Laid)] = [:]
-
-    static func of(_ dock: DockView) -> DockStripMemory {
-        if let kept = all.object(forKey: dock) { return kept }
-        let memory = DockStripMemory()
-        all.setObject(memory, forKey: dock)
-        return memory
-    }
 }
 
 /// Drawn over the panel's view and never hit: the outline of a group apart

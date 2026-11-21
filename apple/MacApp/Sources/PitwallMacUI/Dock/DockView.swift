@@ -62,6 +62,8 @@ public final class DockView: NSView {
     private var expected: (group: String, at: Date)?
     private let style: StyleModel
     private var groupViews: [String: DockGroupView] = [:]
+    /// Card A979b. The scroll of each group's strip, kept while this dock lives.
+    let strips = DockStripMemory()
     private let overlay = DockDropOverlay()
     private var drag: TabDrag?
     private var sashDrag: (sash: DockSash, start: DockLayout, from: CGPoint)?
@@ -296,21 +298,20 @@ public final class DockView: NSView {
         onRenameEnded()
     }
 
-    /// The field over its tab, as wide as a longer title needs inside the
-    /// group. A tab that went (closed, moved to another group, behind a
-    /// maximized one) takes its field away and keeps the old title.
+    /// The field over its tab (`DockGroupView.renameRect`, card A979b: the
+    /// one place the field is put, also as the tab's strip scrolls). A tab
+    /// that went (closed, moved to another group, behind a maximized one)
+    /// takes its field away and keeps the old title.
     private func placeRename() {
         guard let panel = renaming, let field = renameField else { return }
         guard let group = model.group(holding: panel), let view = groupViews[group.id], let index = group.tabs.firstIndex(of: panel),
-            view.tabRects.indices.contains(index), field.superview == nil || field.superview === view
+            let rect = view.renameRect(index), field.superview == nil || field.superview === view
         else {
             endRename(commit: false)
             return
         }
         if field.superview == nil { view.addSubview(field) }
-        let tab = view.tabRects[index]
-        let room = view.bounds.width - tokens.tabBlock - tab.minX
-        field.frame = CGRect(x: tab.minX, y: tab.minY, width: max(tab.width, min(DockMetrics.renameMinWidth, room)), height: tab.height)
+        field.frame = rect
         field.tokens = tokens
     }
 

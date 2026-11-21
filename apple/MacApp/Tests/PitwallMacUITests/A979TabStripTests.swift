@@ -435,6 +435,14 @@ private func whole(_ group: DockGroupView, _ index: Int) -> Bool {
         try scene.scroll(at: point, in: group, dx: -4, dy: -20, lines: false, phase: 2, time: 11.016)
         try scene.scroll(at: point, in: group, lines: false, phase: 4, time: 11.032)
         #expect(group.scroll == 64)
+
+        // Card A979b. A mouse with smooth scrolling (a utility's) sends points with no phase: each is a step.
+        try scene.scroll(at: point, in: group, dy: -30, lines: false)
+        #expect(group.scroll == 94)
+        try scene.scroll(at: point, in: group, dx: 10, lines: false)
+        #expect(group.scroll == 84)
+        try scene.scroll(at: point, in: group, dy: 500, lines: false)
+        #expect(group.scroll == 0, "to the start, and no further")
     }
 }
 
@@ -612,5 +620,295 @@ private func whole(_ group: DockGroupView, _ index: Int) -> Bool {
         #expect(group.fades.left > 0 && arcs().isEmpty, "under the left end's fade")
         try scene.scroll(at: scene.bar(group, x: 60), in: group, dy: -20, lines: true)
         #expect(group.tabFrames[0].maxX < 0 && arcs().isEmpty, "scrolled out of the strip")
+    }
+}
+
+// MARK: - Card A979b
+
+/// The bar as the dock drew it before card A979 (`DockGroupView` at d4f0d76e): the tabs laid out from the start, the
+/// "+" after them or pinned at the end, and a fade where a tab runs under it. With its group's outline over it.
+@MainActor
+private final class A979BarBefore: NSView {
+    let tokens: StyleTokens
+    let panels: [DockPanel]
+    let active: String
+
+    init(size: CGSize, tokens: StyleTokens, panels: [DockPanel], active: String) {
+        self.tokens = tokens
+        self.panels = panels
+        self.active = active
+        super.init(frame: CGRect(origin: .zero, size: size))
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.cornerRadius = tokens.panelRadius
+        let edges = DockGroupEdges()
+        edges.frame = bounds
+        edges.tokens = tokens
+        addSubview(edges)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let art = DockTabArt(tokens: tokens)
+        let spec = tokens.spec
+        let block = tokens.tabBlock
+        let height = tokens.tabBar - DockMetrics.line - block * 2
+        var x = block
+        let rects = panels.map { panel in
+            x += spec.tabMarginInline
+            let rect = CGRect(x: x, y: block, width: art.width(of: panel, front: panel.id == active), height: height)
+            x = rect.maxX + spec.tabMarginInline
+            return rect
+        }
+        let side = DockMetrics.plusButton
+        let plus = CGRect(
+            x: min(x + DockMetrics.plusLead, bounds.width - side - DockMetrics.plusLead), y: ((tokens.tabBar - DockMetrics.line - side) / 2).rounded(),
+            width: side, height: side)
+        let tabsEnd = plus.minX - DockMetrics.plusLead
+        let surface = (panels.first { $0.id == active }?.isWork == true ? tokens.work : tokens.frame).color()
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: bounds, xRadius: tokens.panelRadius, yRadius: tokens.panelRadius).addClip()
+        surface.setFill()
+        bounds.fill()
+        tokens.frame.color().setFill()
+        CGRect(x: 0, y: 0, width: bounds.width, height: tokens.tabBar).fill()
+        if tokens.tabLine {
+            tokens.lineColor.setFill()
+            CGRect(x: 0, y: tokens.tabBar - DockMetrics.line, width: bounds.width, height: DockMetrics.line).fill(using: .sourceOver)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        CGRect(x: 0, y: 0, width: tabsEnd, height: tokens.tabBar).clip()
+        for (panel, rect) in zip(panels, rects) where rect.minX < tabsEnd {
+            let front = panel.id == active
+            art.draw(panel, in: rect, front: front, hover: false, close: front, closeHover: false, surface: surface)
+        }
+        if let last = rects.last, last.maxX > tabsEnd {
+            let frame = tokens.frame.color()
+            NSGradient(starting: frame.withAlphaComponent(0), ending: frame)?
+                .draw(in: CGRect(x: tabsEnd - DockMetrics.fade, y: 0, width: DockMetrics.fade, height: tokens.tabBar - DockMetrics.line), angle: 0)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        DockGlyph.plus.draw(in: plus, size: DockMetrics.plusGlyph, color: tokens.soft.color())
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+/// The pixels of the bar of `group` that differ from the bar as drawn before card A979, out of those compared (the
+/// bar's opaque pixels, 2 a point). A pixel differs by more than 1 in a channel (0 to 255).
+@MainActor
+private func a979DiffersFromBefore(_ scene: A979Scene, _ group: DockGroupView, panels: [DockPanel]) throws -> (differ: Int, compared: Int) {
+    let tokens = scene.dock.tokens
+    let before = A979BarBefore(size: group.bounds.size, tokens: tokens, panels: panels, active: group.group.active)
+    let now = try #require(NSBitmapImageRep(data: try scene.png()))
+    let then = try #require(NSBitmapImageRep(data: try Snapshotter.png(of: before, size: before.bounds.size)))
+    let origin = group.convert(CGPoint.zero, to: scene.dock)
+    try #require(origin.x == origin.x.rounded() && origin.y == origin.y.rounded(), "the group lies on whole points")
+    var differ = 0
+    var compared = 0
+    var a = [Int](repeating: 0, count: 4)
+    var b = [Int](repeating: 0, count: 4)
+    for y in 0..<Int(tokens.tabBar * 2) {
+        for x in 0..<Int(group.bounds.width * 2) {
+            then.getPixel(&b, atX: x, y: y)
+            // Past the group's round corners there is nothing before: the window shows there.
+            guard b[3] == 255 else { continue }
+            now.getPixel(&a, atX: Int(origin.x) * 2 + x, y: Int(origin.y) * 2 + y)
+            compared += 1
+            if zip(a.prefix(3), b.prefix(3)).contains(where: { abs($0 - $1) > 1 }) { differ += 1 }
+        }
+    }
+    return (differ, compared)
+}
+
+@MainActor @Test func a979_tabsThatFitAreDrawnAsBeforeCardA979AndSoIsTheBandOfTheLastMargin() throws {
+    for theme in ["graphite", "ember"] {
+        let left = [DockPanel(id: "workspaces", title: "Workspaces", view: NSView()), DockPanel(id: "files", title: "Files", view: NSView())]
+        let scene = try A979Scene(left: left, theme: theme)
+        defer { scene.finish() }
+        try withMotion(.less) {
+            let group = try scene.group(holding: "files")
+            #expect(group.maxScroll == 0 && group.scroll == 0 && group.fades == (0, 0))
+            var result = try a979DiffersFromBefore(scene, group, panels: left)
+            #expect(result.compared > 10_000 && result.differ == 0, "\(theme), few tabs: \(result.differ) of \(result.compared) pixels differ")
+
+            // The group just narrow enough that only the last tab's own margin runs under the "+" (a shape with no
+            // margin: just wide enough): nothing scrolls, nothing fades, drawn as before.
+            let margin = scene.dock.tokens.spec.tabMarginInline
+            let end = group.plusRect.minX - DockMetrics.plusLead
+            let width = end + DockMetrics.plusButton + 2 * DockMetrics.plusLead - margin
+            scene.dock.change { $0.resize(at: [], sash: 0, by: width - group.bounds.width, minimum: DockLayout.minimumGroup) }
+            try #require(abs(group.bounds.width - width) < 0.01)
+            #expect(group.maxScroll == 0 && group.scroll == 0 && group.fades == (0, 0), "\(theme): the band of the last margin")
+            result = try a979DiffersFromBefore(scene, group, panels: left)
+            #expect(result.differ == 0, "\(theme), band: \(result.differ) of \(result.compared) pixels differ")
+            // One point narrower than the band: the tabs overflow, and scroll.
+            scene.dock.change { $0.resize(at: [], sash: 0, by: -1 - margin, minimum: DockLayout.minimumGroup) }
+            #expect(group.maxScroll > 0 && group.fades.right > 0, "\(theme): past the band")
+        }
+    }
+}
+
+@MainActor @Test func a979_aDoubleClickOnACutTabMaximizesTheGroupAndNeverClosesTheTab() throws {
+    let scene = try A979Scene(left: manyTabs())
+    defer { scene.finish() }
+    try withMotion(.less) {
+        let group = try scene.group(holding: "files")
+        let index = try #require(group.group.tabs.firstIndex(of: "search"))
+        // 60 points of "Search" show before the strip's end.
+        let place = group.tabFrames[index].minX + group.scroll
+        try scene.swipe(group, to: place - stripEnd(group) + 60, time: 5)
+        try #require(group.tabFrames[index].minX == stripEnd(group) - 60)
+        let point = CGPoint(x: stripEnd(group) - 42, y: group.tabFrames[index].midY)
+
+        // The first click brings it to the front, whole: its X comes under the pointer.
+        try scene.pointer.click(at: point, in: group)
+        #expect(group.group.active == "search" && whole(group, index))
+        try #require(DockTabArt(tokens: scene.dock.tokens).closeRect(in: group.tabFrames[index]).contains(point), "the X is under the pointer now")
+        // The second click of the double click maximizes the group; the tab stays.
+        try scene.pointer.press(at: point, in: group, clicks: 2)
+        try scene.pointer.release(at: point, in: group, clicks: 2)
+        #expect(scene.dock.model.group(holding: "search") != nil, "the tab is not closed")
+        #expect(scene.dock.model.maximized == group.group.id)
+
+        // A single click on that X still closes the tab.
+        scene.dock.toggleMaximize(group.group.id)
+        let again = try scene.group(holding: "search")
+        let close = DockTabArt(tokens: scene.dock.tokens).closeRect(in: again.tabFrames[try #require(again.group.tabs.firstIndex(of: "search"))])
+        try scene.pointer.click(at: CGPoint(x: close.midX, y: close.midY), in: again)
+        #expect(scene.dock.model.group(holding: "search") == nil)
+    }
+}
+
+@MainActor @Test func a979_aFrontTabWiderThanTheStripKeepsItsXClearOfTheFades() throws {
+    let wide = DockPanel(id: "term:wide", title: "marclamy@Mac-14:~/Documents/Code/pitwall", monospaced: true, view: NSView())
+    let left = [DockPanel(id: "workspaces", title: "Workspaces", view: NSView()), wide] + manyTabs().dropFirst().dropLast()
+    let scene = try A979Scene(left: left)
+    defer { scene.finish() }
+    try withMotion(.less) {
+        let group = try scene.group(holding: "term:wide")
+        let art = DockTabArt(tokens: scene.dock.tokens)
+        // The smallest group, then wider ones: the tab in front is wider than the strip in each, with tabs after it.
+        for width in [DockLayout.minimumGroup, 140, 200, DockLayout.leftWidth] {
+            scene.dock.change { $0.resize(at: [], sash: 0, by: width - group.bounds.width, minimum: DockLayout.minimumGroup) }
+            try #require(abs(group.bounds.width - width) < 0.01)
+            scene.dock.change { $0.activate("workspaces") }
+            scene.dock.change { $0.activate("term:wide") }
+            let index = try #require(group.group.tabs.firstIndex(of: "term:wide"))
+            let end = stripEnd(group)
+            try #require(group.tabFrames[index].width > end && index < group.group.tabs.count - 1, "wider than the strip, with tabs after it")
+            let fades = group.fades
+            #expect(fades.right == 1, "\(width): more tabs lie past the \"+\"")
+            let close = art.closeRect(in: group.tabFrames[index])
+            let start = fades.left > 0 ? group.fadeWidth : 0
+            #expect(close.minX >= start && close.maxX <= end - group.fadeWidth, "\(width): the X \(close) is clear of both fades in 0...\(end)")
+            #expect(group.fadeWidth > 0, "\(width): the ends still fade")
+            // The pointer on that X closes nothing but its tab: it is the X of the tab in front.
+            #expect(group.tabSlot(at: CGPoint(x: close.midX, y: close.midY)) == index)
+        }
+    }
+}
+
+@MainActor @Test func a979_theRenameFieldStaysOverItsScrolledTabThroughALayout() throws {
+    let scene = try A979Scene(left: manyTabs())
+    defer { scene.finish() }
+    try withMotion(.less) {
+        let group = try scene.group(holding: "files")
+        scene.dock.renameText = { $0 == "checks" ? "Checks" : nil }
+        let index = try #require(group.group.tabs.firstIndex(of: "checks"))
+        let menu = try #require(group.tabMenu(for: "checks"))
+        menu.performActionForItem(at: 0)
+        let field = try #require(scene.dock.renameField)
+        // The strip moves on until 20 points of the tab lie before its start: the field goes with the whole tab.
+        let place = group.tabFrames[index].minX + group.scroll
+        try #require(place + 20 <= group.maxScroll)
+        try scene.swipe(group, to: place + 20, time: 5)
+        let placed = field.frame
+        #expect(placed.minX == -20 && placed == group.renameRect(index))
+        // The dock lays out again (as on any change): the field stays where it is.
+        scene.layout()
+        #expect(field.frame == placed)
+        // A tab before it grows (a mark): the tab moves in the strip, and its field with it.
+        scene.dock.setMark(.unread, of: "workspaces")
+        scene.layout()
+        #expect(group.tabFrames[index].minX > -20 && field.frame == group.renameRect(index))
+        scene.dock.endRename(commit: false)
+    }
+}
+
+@MainActor @Test func a979_aTabsMenuAfterAScrollIsTheMenuOfTheTabNowUnderThePointer() throws {
+    let scene = try A979Scene(left: manyTabs())
+    defer { scene.finish() }
+    try withMotion(.less) {
+        let group = try scene.group(holding: "files")
+        scene.dock.renameText = { $0 == "checks" ? "Checks" : nil }
+        func rightClick(at point: CGPoint) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: group.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: scene.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let point = scene.bar(group, x: 100)
+        #expect(group.menu(for: try rightClick(at: point)) == nil, "\"Workspaces\" is there, which has no menu")
+        let index = try #require(group.group.tabs.firstIndex(of: "checks"))
+        let place = group.tabFrames[index].midX + group.scroll
+        try scene.swipe(group, to: place - 100, time: 5)
+        #expect(group.tabSlot(at: point) == index)
+        #expect(group.menu(for: try rightClick(at: point))?.items.first?.identifier == DockTabMenuID.rename, "the menu of \"Checks\", there now")
+    }
+}
+
+@MainActor @Test func a979_aCutTabsMarkIsReadFromItsWholeRoomNotItsVisiblePart() throws {
+    let scene = try A979Scene(left: manyTabs())
+    defer { scene.finish() }
+    try withMotion(.less) {
+        let group = try scene.group(holding: "files")
+        scene.dock.setMark(.working, of: "changes")
+        let index = try #require(group.group.tabs.firstIndex(of: "changes"))
+        let panel = try #require(scene.dock.panel("changes"))
+        // "Changes" cut by 20 points at the strip's start; its arc still shows, clear of the fade.
+        let place = group.tabFrames[index].minX + group.scroll
+        try scene.swipe(group, to: place + 20, time: 5)
+        try #require(group.tabFrames[index].minX == -20)
+        group.viewWillDraw()
+        let arc = try #require(group.subviews.first { $0 is DockTabSpinner && !$0.isHidden })
+        let art = DockTabArt(tokens: scene.dock.tokens)
+        // The arc lies where the art places the mark in the tab's whole room; the visible part would put it 20 points off
+        // (what A925's helper read before card A979b).
+        #expect(arc.frame == art.markRect(of: panel, in: group.tabFrames[index]))
+        let fromVisible = try #require(art.markRect(of: panel, in: group.tabRects[index]))
+        #expect(fromVisible.minX - arc.frame.minX == 20)
+    }
+}
+
+@MainActor @Test func a979_noFrameTimerIsLeftAfterAGlideASpringOrAGroupThatLeavesTheWindow() throws {
+    let scene = try A979Scene(left: manyTabs())
+    defer { scene.finish() }
+    try withMotion(.full) {
+        let group = try scene.group(holding: "files")
+        // Timers of other tests may run: this test counts its own.
+        let base = FrameTimer.running
+        scene.dock.change { $0.activate("term:mac") }
+        #expect(FrameTimer.running == base + 1, "the glide's")
+        scene.advance(DockMetrics.revealDuration + 0.01)
+        #expect(FrameTimer.running == base, "the glide ended")
+
+        // A swipe let go past the end: the spring's, until it rests.
+        let point = scene.bar(group, x: 100)
+        try scene.scroll(at: point, in: group, dx: -80, lines: false, phase: 1, time: 50)
+        try scene.scroll(at: point, in: group, lines: false, phase: 4, time: 50.016)
+        #expect(group.scroll > group.maxScroll && FrameTimer.running == base + 1, "the spring's")
+        scene.advance(1)
+        #expect(group.scroll == group.maxScroll && FrameTimer.running == base, "the spring ended")
+
+        // A glide under way when its group leaves the window (another is maximized): its timer stops with it.
+        scene.dock.change { $0.activate("workspaces") }
+        #expect(FrameTimer.running == base + 1)
+        let chat = try #require(scene.dock.model.group(holding: "chat")?.id)
+        scene.dock.toggleMaximize(chat)
+        #expect(group.window == nil && FrameTimer.running == base, "out of the window, nothing moves")
     }
 }

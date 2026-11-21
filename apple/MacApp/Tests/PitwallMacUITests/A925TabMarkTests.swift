@@ -25,14 +25,16 @@ private func spinners(_ dock: DockView) -> [CGRect] {
     return all(dock).compactMap { $0 as? DockTabSpinner }.filter { !$0.isHiddenOrHasHiddenAncestor }.map { $0.convert($0.bounds, to: dock) }
 }
 
-/// Where the mark of a tab lies in the dock, as its art places it. `nil`: no mark.
+/// Where the mark of a tab lies in the dock, as its art places it. `nil`: no mark. Card A979b: from the tab's whole
+/// room (`tabFrames`), where the art draws it; `tabRects` holds only its part that shows, which a scrolled strip cuts.
 @MainActor
 private func markRect(_ dock: DockView, _ panelID: String, tokens: StyleTokens) throws -> CGRect? {
     let panel = try #require(dock.panel(panelID))
     let group = try #require(dock.model.group(holding: panelID))
     let index = try #require(group.tabs.firstIndex(of: panelID))
-    let rect = try #require(dock.tabRects(of: group.id)[a925: index])
-    return DockTabArt(tokens: tokens).markRect(of: panel, in: rect)
+    let view = try #require(dock.groupView(group.id))
+    let rect = try #require(view.tabFrames[a925: index])
+    return DockTabArt(tokens: tokens).markRect(of: panel, in: view.convert(rect, to: dock))
 }
 
 /// True when two colors are within 4 percent in each channel of sRGB.
