@@ -3431,6 +3431,25 @@ Computer use on that host session is what 3.7 (15 Nov) would move into a guest o
 
 **Left in Grok Bot after the test of 13 Nov.** Nothing was sent. The draft text "Pitwall test 2" may still sit in the prompt box of Big Bro or of Researcher, and the "Hidden Bots" section may be open. Both are harmless; the owner can delete the draft by hand.
 
+**Built and tested on 14 Nov: the mirror, next to Grok Bot on the owner's laptop.** A first version runs in `testing-ui` (`npm run grok`, then `http://127.0.0.1:4319/grok`): the bots, the chat, the prompt, the details column with the automations, and "All controls". It is drawn in Graphite from the tree, and each click in it is a click in Grok Bot through `agent-desktop`, headless. Grok Bot sat on the left half of the screen and the mirror on the right.
+
+| What | Result |
+|---|---|
+| Read the whole window | 0.15 s with the window on screen, 0.5 to 0.6 s when it is large. One read gives the bots with their previews and unread dots, the full messages with bold, code, lists and links, the automations, and any open menu |
+| The window that "closed" | It never closed. The Mac gives no tree for a window on another desktop or full-screen space, and none at all while the screen is locked (`WINDOW_NOT_FOUND` or "not exposed through accessibility"). The owner works in Conductor full screen, so each return to it moved Grok Bot's window off the desktop being read. This is most likely the 4 "closes" of 13 Nov |
+| Close the account and composer menus | Works, 0.3 to 0.45 s |
+| Open another bot, and back | Works: Grok Bot's header changes 0.7 s after the click |
+| Write in the prompt | `type` does not reach Grok Bot's editor, in front or behind. `set-value` does, headless: Grok Bot's own Send button appears 0.37 s later, which proves its editor took the text. `clear` empties the box but reports a failure, so the bridge reads the box to decide. A paste into Grok Bot's process (focus, then Cmd-A and Cmd-V with `press --app`) also works, and stays as the fallback, with the owner's clipboard saved and put back exactly |
+| Load older messages | Works, headless: `scroll-to` on the first entry makes Grok Bot load about 10 older ones, 0.75 to 1 s for each page (the owner scrolled up 3 times: 11, 10, then 1 more). Grok Bot drops the newest entries as it scrolls up, so the bridge keeps a history of each chat and joins every read to it. A real wheel event over the chat stays as the last fallback |
+| Send, and follow an answer as it streams | Not run by the agent. The button is in the mirror, and the MCP server has `grok_send` |
+
+What this changes:
+
+- The 14-inch must stay unlocked (no screen lock, no screen saver), with Grok Bot on its only desktop and no app in full screen. "Signed in and awake" is not enough.
+- On the owner's own laptop, the mirror works only while Grok Bot sits on the same desktop as the mirror.
+- Writing works without focus, so the 14-inch never needs to bring Grok Bot forward. Only pressing Send on a real message is left to test.
+- Left in Grok Bot after the test of 14 Nov: maybe a draft such as "mirror test three" in Big Bro's prompt. The mirror shows a draft with a "Clear it" button.
+
 **Every control as a button, the owner's question of 13 Nov.** Possible: each control in the tree has a name, a role and its actions, so the mirror can make one button for each, by itself, and refresh it every half second. Alone it is not enough: a third of the controls are wrappers with no name, a menu exists in the tree only once it is open, and the result looks like a raw form. So both: our own screens for the bots, the chat and the automations, and an "All controls" panel, made by itself from the tree, for everything else. Nothing in Grok Bot is out of reach, and the main screens still look like Pitwall.
 
 **How it works.** Two kinds of work, so that the mirror stays fast:
@@ -3476,7 +3495,7 @@ Computer use on that host session is what 3.7 (15 Nov) would move into a guest o
 1. What the first version mirrors. Proposed: the bots, a conversation, send and stop. The automations after.
 2. How often the engine reads. Proposed: every 2 s while the owner looks at Grok Bot, every 30 s otherwise for the unread dots.
 3. Other apps the same way later (Messages, Notion). Proposed: only after Grok Bot works.
-4. Did the owner close the Grok Bot window on 13 Nov, each time it opened? If not, Grok Bot closes it by itself, and the engine's check of the window (every minute) must be shorter. Proposed: ask the owner; until then, a check every 10 s.
+4. Answered on 14 Nov: the window did not close. It was on another desktop, or the screen was locked (see the test of 14 Nov). The engine checks every 10 s that the window can be read, and says which of the two it is.
 5. Our own screens plus an "All controls" panel made from the tree, or only one of the two? Proposed: both.
 
 **Sources.**
