@@ -5,6 +5,15 @@ import PitwallKit
 /// click on a tab brings it to the front; a press that moves starts a drag,
 /// which the dock runs, and leaves the tab in front as it was (as Dockview
 /// does). A double click on a tab maximizes the group, or restores it.
+///
+/// Card A979. When its tabs do not fit before the "+", the strip of tabs
+/// scrolls sideways under the bar, as Safari's, Xcode's and VS Code's do: a
+/// trackpad's sideways swipe moves it with the fingers, past an end with
+/// resistance, and the system's momentum carries it on and bounces at an end;
+/// a mouse's wheel steps it (down, sideways, or with Shift); a dragged tab held
+/// near an end scrolls it. No scroller shows. The "+" stays at the end of the
+/// bar; fades at the ends show the tabs beyond; the tab in front comes wholly
+/// into view when it becomes the front.
 @MainActor
 final class DockGroupView: NSView {
     private enum Spot: Equatable {
@@ -17,12 +26,58 @@ final class DockGroupView: NSView {
         case plus
     }
 
+    /// Card A979. What moves the strip on its own, frame by frame.
+    private enum StripMotion {
+        /// Toward `to`, with the dock's ease, from `from` at `start`.
+        case glide(from: CGFloat, to: CGFloat, start: TimeInterval, duration: TimeInterval)
+        /// Back to `end`, as a spring with no bounce: `pull` past it (before the stretch), going at `speed` (points a second) at `start`.
+        case spring(end: CGFloat, pull: CGFloat, speed: CGFloat, start: TimeInterval)
+        /// A dragged tab held near an end (`dragSpeed`), since `last`.
+        case drag(last: TimeInterval)
+    }
+
+    /// Card A979. A trackpad's swipe under way: not decided yet, the strip's (sideways, over the bar, while tabs
+    /// overflow), or another's (a scroll mostly down, or elsewhere).
+    private enum Swipe {
+        case undecided, strip, other
+    }
+
     private(set) var group: DockGroup
     private var tokens: StyleTokens
     weak var dock: DockView?
-    /// Each tab's room, in this view.
+    /// Each tab's room in this view, where it shows (card A979): its place in
+    /// the scrolled strip, cut to the strip. A tab scrolled out of the strip
+    /// has an empty room at the end where it went. The drop marker of a drag
+    /// and the rename field lie there.
     private(set) var tabRects: [CGRect] = []
+    /// Card A979. Each tab's whole room in this view, scrolled: where it is
+    /// drawn and hit. It can reach past the strip's ends.
+    private(set) var tabFrames: [CGRect] = []
     private(set) var plusRect = CGRect.zero
+    /// Card A979. How far the strip is scrolled: 0 shows its start,
+    /// `maxScroll` its end. Past them only while a trackpad stretches it.
+    private(set) var scroll: CGFloat = 0
+    /// Card A979. Each tab's place in the strip, not scrolled, and where the
+    /// strip's tabs end with the margin of the last.
+    private var stripRects: [CGRect] = []
+    private var stripEnd: CGFloat = 0
+    /// Card A979. The tab in front, its place, the width and the tokens at
+    /// the last `update`; nil before the first.
+    private var laid: DockStripMemory.Laid?
+    private var motion: StripMotion?
+    private var frames: FrameTimer?
+    /// The clock of the strip's glides and springs. A test gives its own and calls `tick()`.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    private var swipe: Swipe?
+    /// Where the fingers have pulled the strip in this swipe, before the stretch at an end.
+    private var pull: CGFloat = 0
+    /// The momentum after the last swipe is the strip's; `coasting`: it still moves it.
+    private var ownsMomentum = false
+    private var coasting = false
+    /// When the last swipe or momentum event came (the event's clock), for the speed at an end.
+    private var lastScrollEvent: TimeInterval = 0
+    /// Where a dragged tab is over this bar, in this view.
+    private var dragPoint: CGPoint?
     /// The view of the panel in front, while it is in this group.
     private(set) weak var shown: NSView?
     private let edges = DockGroupEdges()
@@ -63,8 +118,13 @@ final class DockGroupView: NSView {
     }
 
     /// Takes the group and the tokens as they are now, and shows `front`,
-    /// the view of the tab in front.
+    /// the view of the tab in front. Card A979: the tab in front comes wholly
+    /// into view when it became the front or moved (gliding), and when the
+    /// group changed its width or its theme (at once); a front tab in view
+    /// stays in view as the tabs around it change.
     func update(_ group: DockGroup, tokens: StyleTokens, front: NSView?) {
+        let before = laid
+        let frontWasShown = self.group.tabs.firstIndex(of: self.group.active).map(isWhole) ?? false
         self.group = group
         self.tokens = tokens
         guard let dock else { return }
@@ -73,17 +133,36 @@ final class DockGroupView: NSView {
         let block = tokens.tabBlock
         let height = tokens.tabBar - DockMetrics.line - block * 2
         var x = block
-        tabRects = group.tabs.map { id in
+        stripRects = group.tabs.map { id in
             x += spec.tabMarginInline
             let width = dock.panel(id).map { art.width(of: $0, front: id == group.active) } ?? 0
             let rect = CGRect(x: x, y: block, width: width, height: height)
             x = rect.maxX + spec.tabMarginInline
             return rect
         }
-        // Tabs that do not fit run under the "+", which stays in the bar.
+        stripEnd = x
+        // Tabs that do not fit scroll under the strip; the "+" stays at the end of the bar.
         let side = DockMetrics.plusButton
         let plusX = min(x + DockMetrics.plusLead, bounds.width - side - DockMetrics.plusLead)
         plusRect = CGRect(x: plusX, y: ((tokens.tabBar - DockMetrics.line - side) / 2).rounded(), width: side, height: side)
+        let index = group.tabs.firstIndex(of: group.active)
+        // A group shown again (after another was maximized) starts where its strip was, as it was laid out then.
+        let kept = before == nil ? DockStripMemory.of(dock).kept[group.id] : nil
+        if let kept { scroll = kept.scroll }
+        laid = DockStripMemory.Laid(front: group.active, index: index, width: bounds.width, tokens: tokens)
+        if !isStretched { scroll = clamped(scroll) }
+        scrolled()
+        if let index {
+            if let last = before ?? kept?.laid, last.width == bounds.width, last.tokens == tokens {
+                if last.front != group.active || last.index != index {
+                    scrollTo(revealScroll(index, inset: DockMetrics.fade), animated: true)
+                } else if frontWasShown, !isWhole(index) {
+                    scrollTo(revealScroll(index, inset: 0), animated: true)
+                }
+            } else {
+                scrollTo(revealScroll(index, inset: DockMetrics.fade), animated: false)
+            }
+        }
         show(front)
         layer?.cornerRadius = tokens.panelRadius
         edges.frame = bounds
@@ -99,13 +178,16 @@ final class DockGroupView: NSView {
     /// tab not in front), or the "+" cuts it. The art draws a still arc in
     /// the second case.
     private func turningRect(_ index: Int) -> CGRect? {
-        guard let dock, tabRects.indices.contains(index), let panel = dock.panel(group.tabs[index]), panel.mark == .working,
-            let box = DockTabArt(tokens: tokens).markRect(of: panel, in: tabRects[index])
+        guard let dock, tabFrames.indices.contains(index), let panel = dock.panel(group.tabs[index]), panel.mark == .working,
+            let box = DockTabArt(tokens: tokens).markRect(of: panel, in: tabFrames[index])
         else { return nil }
         let front = group.tabs[index] == group.active
         let covered = !front && (hover == .tab(index) || hover == .close(index))
-        let cut = (tabRects.last?.maxX ?? 0) > tabsEnd ? tabsEnd - DockMetrics.fade : tabsEnd
-        return covered || box.maxX > cut ? nil : box
+        // Card A979: out of the strip, or under a fade at either end.
+        let fades = fades
+        let start = fades.left > 0 ? DockMetrics.fade : 0
+        let end = fades.right > 0 ? tabsEnd - DockMetrics.fade : tabsEnd
+        return covered || box.minX < start || box.maxX > end ? nil : box
     }
 
     /// Card A925. An arc for each tab whose chat's agent works, none for
@@ -186,9 +268,10 @@ final class DockGroupView: NSView {
         let dragged = dock.draggedPanel
         let surface = surface
         NSGraphicsContext.saveGraphicsState()
-        // The underline of a tab in front lies on the line of the bar.
+        // The strip, up to the "+": the tabs scroll under its ends. The
+        // underline of a tab in front lies on the line of the bar.
         CGRect(x: 0, y: 0, width: tabsEnd, height: tokens.tabBar).clip()
-        for (index, rect) in tabRects.enumerated() where rect.minX < tabsEnd {
+        for (index, rect) in tabFrames.enumerated() where rect.maxX > 0 && rect.minX < tabsEnd {
             let id = group.tabs[index]
             guard let panel = dock.panel(id) else { continue }
             let front = id == group.active
@@ -201,11 +284,17 @@ final class DockGroupView: NSView {
                 turning: turningRect(index) != nil)
             NSGraphicsContext.restoreGraphicsState()
         }
-        // Tabs cut by the "+" dissolve into the bar, as long text does on the web.
-        if let last = tabRects.last, last.maxX > tabsEnd {
-            let frame = tokens.frame.color()
-            NSGradient(starting: frame.withAlphaComponent(0), ending: frame)?
-                .draw(in: CGRect(x: tabsEnd - DockMetrics.fade, y: 0, width: DockMetrics.fade, height: tokens.tabBar - DockMetrics.line), angle: 0)
+        // Tabs cut by an end of the strip dissolve into the bar, as long text does on the web.
+        let fades = fades
+        let frame = tokens.frame.color()
+        let height = tokens.tabBar - DockMetrics.line
+        if fades.left > 0 {
+            NSGradient(starting: frame.withAlphaComponent(fades.left), ending: frame.withAlphaComponent(0))?
+                .draw(in: CGRect(x: 0, y: 0, width: DockMetrics.fade, height: height), angle: 0)
+        }
+        if fades.right > 0 {
+            NSGradient(starting: frame.withAlphaComponent(0), ending: frame.withAlphaComponent(fades.right))?
+                .draw(in: CGRect(x: tabsEnd - DockMetrics.fade, y: 0, width: DockMetrics.fade, height: height), angle: 0)
         }
         NSGraphicsContext.restoreGraphicsState()
         if hover == .plus {
@@ -218,7 +307,8 @@ final class DockGroupView: NSView {
 
     // MARK: The pointer
 
-    /// Where the visible tabs end: before the "+".
+    /// Where the visible tabs end: before the "+". The strip runs from the
+    /// bar's start to here.
     private var tabsEnd: CGFloat { plusRect.minX - DockMetrics.plusLead }
 
     /// The place in the tab bar for a tab dropped at `point`: before the tab
@@ -227,17 +317,18 @@ final class DockGroupView: NSView {
         guard point.y >= 0, point.y < tokens.tabBar else { return nil }
         if plusRect.contains(point) { return group.tabs.count }
         guard point.x < tabsEnd else { return nil }
-        return tabRects.firstIndex { point.x < $0.maxX }
+        return tabFrames.firstIndex { point.x < $0.maxX }
     }
 
     /// What is under `point`. The close button of a tab counts only where it
     /// shows: on the tab in front and on the hovered one. `hovering` is for
-    /// the pointer that moves, which hovers the tab it is on.
+    /// the pointer that moves, which hovers the tab it is on. Only the strip
+    /// shows tabs: none is hit past its ends.
     private func spot(at point: CGPoint, hovering: Bool = false) -> Spot? {
         if plusRect.contains(point) { return .plus }
-        guard point.x < tabsEnd, let index = tabRects.firstIndex(where: { $0.contains(point) }) else { return nil }
+        guard point.x >= 0, point.x < tabsEnd, let index = tabFrames.firstIndex(where: { $0.contains(point) }) else { return nil }
         let shows = hovering || group.tabs[index] == group.active || hover == .tab(index) || hover == .close(index)
-        return shows && DockTabArt(tokens: tokens).closeRect(in: tabRects[index]).contains(point) ? .close(index) : .tab(index)
+        return shows && DockTabArt(tokens: tokens).closeRect(in: tabFrames[index]).contains(point) ? .close(index) : .tab(index)
     }
 
     override func updateTrackingAreas() {
@@ -268,7 +359,8 @@ final class DockGroupView: NSView {
                 dock?.toggleMaximize(group.id)
                 return
             }
-            press = .tab(panel: group.tabs[index], at: point, rect: tabRects[index])
+            // The tab's whole room: the one that follows the pointer is whole too.
+            press = .tab(panel: group.tabs[index], at: point, rect: tabFrames[index])
         case nil:
             return
         }
@@ -279,12 +371,14 @@ final class DockGroupView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if dock.draggedPanel != nil {
             dock.moveDrag(to: convert(point, to: dock))
+            dragOverBars(at: convert(point, to: dock))
             return
         }
         guard case .tab(let panel, let start, let rect) = press, hypot(point.x - start.x, point.y - start.y) >= DockMetrics.dragThreshold else { return }
         // The press is a drag now, not a click: a release after Escape does nothing.
         press = nil
         dock.beginDrag(panel: panel, from: group.id, grab: CGPoint(x: start.x - rect.minX, y: start.y - rect.minY), size: rect.size, at: convert(point, to: dock))
+        dragOverBars(at: convert(point, to: dock))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -293,6 +387,7 @@ final class DockGroupView: NSView {
         let pressed = press
         press = nil
         if dock.draggedPanel != nil {
+            dragOverBars(at: nil)
             dock.endDrag(at: convert(point, to: dock))
             return
         }
@@ -301,6 +396,8 @@ final class DockGroupView: NSView {
             dock.change { $0.close(panel) }
         case .tab(let panel, _, _):
             dock.change(using: panel) { $0.activate(panel) }
+            // Card A979. A click on the tab already in front, cut by an end of the strip, brings it into view too.
+            reveal(panel, animated: true)
         case .plus where plusRect.contains(point):
             showMenu()
         default:
@@ -312,9 +409,27 @@ final class DockGroupView: NSView {
         // Escape cancels a drag, as in Dockview and VS Code.
         if event.keyCode == 53, let dock, dock.draggedPanel != nil {
             dock.cancelDrag()
+            dragOverBars(at: nil)
         } else {
             super.keyDown(with: event)
         }
+    }
+
+    /// Card A979. Tells each group's bar where a dragged tab is now (`point`,
+    /// in the dock), or that the drag is over (`nil`): the bar under it
+    /// scrolls while the tab is held near an end of its strip.
+    private func dragOverBars(at point: CGPoint?) {
+        guard let dock else { return }
+        for case let view as DockGroupView in dock.subviews {
+            let local = point.map { view.convert($0, from: dock) }
+            view.dragMoved(to: local.flatMap { view.bounds.contains($0) ? $0 : nil })
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // A group taken out of the window (behind a maximized one) stops moving: its strip is kept (`DockStripMemory`).
+        if window == nil { stopMotion() }
     }
 
     /// The menu of the "+" (card A913): a new chat, a new terminal, the closed
@@ -357,7 +472,11 @@ final class DockGroupView: NSView {
         guard let dock, dock.canRename(panel) else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let rename = DockMenuAction.item("Rename…") { [weak dock] in dock?.beginRename(panel) }
+        // Card A979. The field lies over the whole tab: a tab cut by an end of the strip comes into view first.
+        let rename = DockMenuAction.item("Rename…") { [weak dock, weak self] in
+            self?.reveal(panel, animated: false)
+            dock?.beginRename(panel)
+        }
         rename.identifier = DockTabMenuID.rename
         menu.addItem(rename)
         return menu
@@ -369,6 +488,370 @@ final class DockGroupView: NSView {
         case .tab(let index), .close(let index): tabMenu(for: group.tabs[index])
         case .plus, nil: nil
         }
+    }
+
+    // MARK: Scrolling (card A979)
+
+    /// How far the strip scrolls: 0 when its tabs fit before the "+".
+    var maxScroll: CGFloat { max(0, stripEnd - tabsEnd) }
+
+    /// How much each end of the strip fades, 0 to 1: the left while the
+    /// strip is scrolled, the right while tabs lie past the "+". Each comes in
+    /// over the last `fade` of the way, so it never pops on or off.
+    var fades: (left: CGFloat, right: CGFloat) {
+        (min(1, max(0, scroll) / DockMetrics.fade), min(1, max(0, maxScroll - scroll) / DockMetrics.fade))
+    }
+
+    private func clamped(_ value: CGFloat) -> CGFloat {
+        min(max(0, value), maxScroll)
+    }
+
+    /// True while the strip lies past an end on purpose: fingers pull it, or it springs back.
+    private var isStretched: Bool {
+        if case .spring? = motion { return true }
+        return swipe == .strip
+    }
+
+    /// True when the tab at `index` lies wholly in the strip.
+    private func isWhole(_ index: Int) -> Bool {
+        guard tabFrames.indices.contains(index) else { return false }
+        let frame = tabFrames[index]
+        return frame.minX >= -0.5 && frame.maxX <= tabsEnd + 0.5
+    }
+
+    private func inBar(_ point: CGPoint) -> Bool {
+        point.y >= 0 && point.y < tokens.tabBar && point.x >= 0 && point.x < bounds.width
+    }
+
+    /// The scroll nearest to the one now that shows the tab at `index`
+    /// whole, `inset` clear of an end with tabs beyond (where a fade lies).
+    /// A tab wider than the strip shows its end, with its X.
+    private func revealScroll(_ index: Int, inset: CGFloat) -> CGFloat {
+        guard stripRects.indices.contains(index) else { return clamped(scroll) }
+        let tab = stripRects[index]
+        let room = tabsEnd
+        let margin = max(0, min(inset, (room - tab.width) / 2))
+        var target = clamped(scroll)
+        if tab.width > room {
+            target = tab.maxX - room
+        } else if tab.minX - target < margin {
+            target = tab.minX - margin
+        } else if tab.maxX - target > room - margin {
+            target = tab.maxX - room + margin
+        }
+        return clamped(target)
+    }
+
+    /// Brings the tab of `panel` wholly into view, moving the strip as little
+    /// as it can: gliding with the dock's ease, or at once (`animated` false,
+    /// or with less motion).
+    func reveal(_ panel: String, animated: Bool) {
+        guard let index = group.tabs.firstIndex(of: panel) else { return }
+        scrollTo(revealScroll(index, inset: DockMetrics.fade), animated: animated)
+    }
+
+    /// Moves the strip to `target`. Fingers on the strip keep it.
+    private func scrollTo(_ target: CGFloat, animated: Bool) {
+        guard swipe != .strip else { return }
+        if case .glide(_, let to, _, _)? = motion, to == target { return }
+        guard target != scroll else {
+            if case .glide? = motion { stopMotion() }
+            return
+        }
+        coasting = false
+        if animated, Motion.moves, window != nil {
+            run(.glide(from: scroll, to: target, start: now(), duration: DockMetrics.revealDuration))
+        } else {
+            stopMotion()
+            setScroll(target)
+        }
+    }
+
+    /// Puts the strip at `value`, on whole pixels, and everything on its tabs with it.
+    private func setScroll(_ value: CGFloat) {
+        let pixel = 1 / max(1, window?.backingScaleFactor ?? 2)
+        let next = (value / pixel).rounded() * pixel
+        guard next != scroll else { return }
+        scroll = next
+        scrolled()
+        hoverAgain()
+    }
+
+    /// After the strip moved: the tabs' rooms, the strip kept for the group,
+    /// the bar drawn again, the rename field over its tab, and the target of
+    /// a drag over this bar (the tabs moved under the pointer).
+    private func scrolled() {
+        tabFrames = stripRects.map { $0.offsetBy(dx: -scroll, dy: 0) }
+        let strip = CGRect(x: 0, y: 0, width: max(0, tabsEnd), height: tokens.tabBar)
+        tabRects = tabFrames.map { frame in
+            let seen = frame.intersection(strip)
+            guard seen.isNull || seen.width <= 0 else { return seen }
+            return CGRect(x: frame.maxX <= strip.minX ? strip.minX : strip.maxX, y: frame.minY, width: 0, height: frame.height)
+        }
+        guard let dock else { return }
+        if let laid { DockStripMemory.of(dock).kept[group.id] = (clamped(scroll), laid) }
+        setNeedsDisplay(CGRect(x: 0, y: 0, width: bounds.width, height: tokens.tabBar))
+        if let panel = dock.renaming, let field = dock.renameField, field.superview === self, let index = group.tabs.firstIndex(of: panel),
+            tabFrames.indices.contains(index)
+        {
+            field.setFrameOrigin(CGPoint(x: tabFrames[index].minX, y: field.frame.minY))
+        }
+        if let dragPoint, dock.draggedPanel != nil {
+            dock.moveDrag(to: convert(dragPoint, to: dock))
+        }
+    }
+
+    /// The tab under a pointer that stays still while the strip moves under
+    /// it: at `point`, or where the pointer is when the window is on the screen.
+    private func hoverAgain(at point: CGPoint? = nil) {
+        guard dock?.draggedPanel == nil else { return }
+        let pointer = point ?? window.flatMap { $0.isVisible ? convert($0.mouseLocationOutsideOfEventStream, from: nil) : nil }
+        guard let pointer else { return }
+        hover = bounds.contains(pointer) ? spot(at: pointer, hovering: true) : nil
+    }
+
+    private func run(_ next: StripMotion) {
+        motion = next
+        if frames == nil { frames = FrameTimer { [weak self] in self?.tick() } }
+    }
+
+    private func stopMotion() {
+        motion = nil
+        frames?.stop()
+        frames = nil
+    }
+
+    /// One frame of the strip's glide, spring or drag scroll.
+    func tick() {
+        guard let motion else { return stopMotion() }
+        let time = now()
+        switch motion {
+        case .glide(let from, let to, let start, let duration):
+            let progress = duration > 0 ? (time - start) / duration : 1
+            // The tabs may have changed on the way: the glide stays between the strip's ends.
+            if progress >= 1 {
+                stopMotion()
+                setScroll(clamped(to))
+            } else {
+                setScroll(clamped(from + (to - from) * CGFloat(DockEase.value(progress))))
+            }
+        case .spring(let end, let pull, let speed, let start):
+            // A critically damped spring: `(pull + (speed + rate * pull) * t) * e^(-rate * t)` past the end.
+            let rate = DockMetrics.springRate
+            let elapsed = max(0, time - start)
+            let past = (pull + (speed + rate * pull) * elapsed) * exp(-rate * elapsed)
+            if elapsed > 1 / rate, abs(past) < 0.25 {
+                stopMotion()
+                setScroll(clamped(end))
+            } else {
+                setScroll(end + stretch(past))
+            }
+        case .drag(let last):
+            let speed = dragSpeed
+            guard speed != 0, dock?.draggedPanel != nil else {
+                if dock?.draggedPanel == nil { dragPoint = nil }
+                return stopMotion()
+            }
+            self.motion = .drag(last: time)
+            setScroll(clamped(scroll + speed * CGFloat(max(0, time - last))))
+        }
+    }
+
+    /// What the strip shows of a pull `past` an end: less and less as it
+    /// goes, never more than the strip's width.
+    private func stretch(_ past: CGFloat) -> CGFloat {
+        let width = max(1, tabsEnd)
+        let shown = (1 - 1 / (abs(past) * DockMetrics.rubber / width + 1)) * width
+        return past < 0 ? -shown : shown
+    }
+
+    /// The pull that shows `shown` past an end: the inverse of `stretch`.
+    private func unstretch(_ shown: CGFloat) -> CGFloat {
+        let width = max(1, tabsEnd)
+        let part = min(abs(shown), width * 0.99)
+        let past = part / (DockMetrics.rubber * (1 - part / width))
+        return shown < 0 ? -past : past
+    }
+
+    /// The strip for a pull to `position`: as it is between the ends,
+    /// stretched past them (held at them with less motion).
+    private func elastic(_ position: CGFloat) -> CGFloat {
+        guard Motion.moves else { return clamped(position) }
+        if position < 0 { return stretch(position) }
+        if position > maxScroll { return maxScroll + stretch(position - maxScroll) }
+        return position
+    }
+
+    /// The pull that puts the strip where it is now.
+    private func inelastic(_ shown: CGFloat) -> CGFloat {
+        if shown < 0 { return unstretch(shown) }
+        if shown > maxScroll { return maxScroll + unstretch(shown - maxScroll) }
+        return shown
+    }
+
+    /// A strip left past an end springs back to it (at once with less motion).
+    private func settle() {
+        guard scroll < 0 || scroll > maxScroll else { return }
+        let end = scroll < 0 ? 0 : maxScroll
+        guard Motion.moves else { return setScroll(end) }
+        run(.spring(end: end, pull: inelastic(scroll) - end, speed: 0, start: now()))
+    }
+
+    /// A trackpad, a Magic Mouse, or a mouse's wheel. What is not the strip's
+    /// goes on to the next responder.
+    override func scrollWheel(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let moved = event.hasPreciseScrollingDeltas ? trackpad(event, at: point) : wheel(event, at: point)
+        if !moved { super.scrollWheel(with: event) }
+    }
+
+    /// A mouse's wheel over the bar while tabs overflow: a step of the strip
+    /// for each line. AppKit gives a wheel turned with Shift as sideways; a
+    /// wheel turned down moves the strip too, as VS Code's and the web's
+    /// (Dockview's) do: down and right go to the end.
+    private func wheel(_ event: NSEvent, at point: CGPoint) -> Bool {
+        guard inBar(point), maxScroll > 0 else { return false }
+        let lines = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+        stopMotion()
+        coasting = false
+        setScroll(clamped(scroll - lines * DockMetrics.wheelLine))
+        hoverAgain(at: point)
+        return true
+    }
+
+    /// A trackpad's scroll. A swipe that starts over the bar while tabs
+    /// overflow, and goes more sideways than down, moves the strip with the
+    /// fingers, stretched past an end; its momentum carries on (`coast`).
+    /// Fingers that rest on the trackpad hold a glide or a spring where it is,
+    /// as in a scroll view.
+    private func trackpad(_ event: NSEvent, at point: CGPoint) -> Bool {
+        if !event.momentumPhase.isEmpty { return coast(event) }
+        let phase = event.phase
+        let ends = !phase.isDisjoint(with: [.ended, .cancelled])
+        if phase.contains(.mayBegin) {
+            ownsMomentum = false
+            guard inBar(point), motion != nil else { return false }
+            stopMotion()
+            return true
+        }
+        if phase.contains(.began) {
+            swipe = inBar(point) && maxScroll > 0 ? .undecided : .other
+            ownsMomentum = false
+            coasting = false
+        }
+        if swipe == .undecided, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+            swipe = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? .strip : .other
+            if swipe == .strip {
+                stopMotion()
+                pull = inelastic(scroll)
+            }
+        }
+        let state = swipe
+        if ends { swipe = nil }
+        switch state {
+        case .strip?:
+            if ends {
+                ownsMomentum = true
+                coasting = scroll >= 0 && scroll <= maxScroll
+                lastScrollEvent = event.timestamp
+                settle()
+            } else {
+                pull -= event.scrollingDeltaX
+                lastScrollEvent = event.timestamp
+                setScroll(elastic(pull))
+                hoverAgain(at: point)
+            }
+            return true
+        case .undecided?:
+            if ends { settle() }
+            return true
+        case nil:
+            // Fingers that held the strip past an end let go.
+            if ends { settle() }
+            return false
+        case .other?:
+            return false
+        }
+    }
+
+    /// The momentum after a swipe that moved the strip: the system's own
+    /// slowing down, followed point for point. At an end the strip bounces
+    /// (with motion) at the speed it had, and the rest is let go.
+    private func coast(_ event: NSEvent) -> Bool {
+        guard ownsMomentum else { return false }
+        if !event.momentumPhase.isDisjoint(with: [.ended, .cancelled]) { ownsMomentum = false }
+        guard coasting, event.scrollingDeltaX != 0 else { return true }
+        let interval = min(max(event.timestamp - lastScrollEvent, 1.0 / 240), 1.0 / 20)
+        lastScrollEvent = event.timestamp
+        let next = scroll - event.scrollingDeltaX
+        if next < 0 || next > maxScroll {
+            coasting = false
+            let end = next < 0 ? 0 : maxScroll
+            setScroll(end)
+            // The spring from the end at that speed peaks at `speed / (rate * e)`; no farther than `bounce` shows.
+            let most = unstretch(DockMetrics.bounce) * CGFloat(DockMetrics.springRate) * CGFloat(M_E)
+            let speed = min(max(-event.scrollingDeltaX / CGFloat(interval), -most), most)
+            if Motion.moves { run(.spring(end: end, pull: 0, speed: speed, start: now())) }
+        } else {
+            setScroll(next)
+        }
+        hoverAgain(at: convert(event.locationInWindow, from: nil))
+        return true
+    }
+
+    /// How fast a dragged tab held near an end scrolls the strip, in points a
+    /// second: toward that end, faster deeper in, at full speed at the end
+    /// itself and over the "+". 0 elsewhere, and at an end already reached.
+    private var dragSpeed: CGFloat {
+        guard let point = dragPoint, maxScroll > 0, dock?.draggedPanel != nil else { return 0 }
+        let zone = DockMetrics.dragScrollZone
+        if point.x < zone, scroll > 0 {
+            return -DockMetrics.dragScrollSpeed * (1 - max(0, point.x) / zone)
+        }
+        let fromEnd = tabsEnd - point.x
+        if fromEnd < zone, scroll < maxScroll {
+            return DockMetrics.dragScrollSpeed * min(1, 1 - fromEnd / zone)
+        }
+        return 0
+    }
+
+    /// A dragged tab is over this bar at `point` (in this view), or elsewhere
+    /// (`nil`): held near an end of the strip, it scrolls the strip until it
+    /// leaves, the end comes, or the drag ends.
+    func dragMoved(to point: CGPoint?) {
+        dragPoint = point.flatMap { inBar($0) ? $0 : nil }
+        if dragSpeed == 0 {
+            if case .drag? = motion { stopMotion() }
+        } else if case .drag? = motion {
+            return
+        } else {
+            run(.drag(last: now()))
+        }
+    }
+}
+
+/// Card A979. The scroll of each group's strip, for as long as its dock
+/// lives: a group shown again (after another was maximized) starts where its
+/// strip was.
+@MainActor
+final class DockStripMemory {
+    /// What a strip was laid out for: the tab in front and its place, the group's width, the theme.
+    struct Laid {
+        var front: String
+        var index: Int?
+        var width: CGFloat
+        var tokens: StyleTokens
+    }
+
+    private static let all = NSMapTable<DockView, DockStripMemory>.weakToStrongObjects()
+    /// Each group's scroll, and what its strip was laid out for, by the group's id.
+    var kept: [String: (scroll: CGFloat, laid: Laid)] = [:]
+
+    static func of(_ dock: DockView) -> DockStripMemory {
+        if let kept = all.object(forKey: dock) { return kept }
+        let memory = DockStripMemory()
+        all.setObject(memory, forKey: dock)
+        return memory
     }
 }
 

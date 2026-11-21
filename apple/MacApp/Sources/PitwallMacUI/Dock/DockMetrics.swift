@@ -83,6 +83,24 @@ enum DockMetrics {
     static let renameMinWidth: CGFloat = 180
     static let renameTextInset: CGFloat = 2
 
+    // Card A979. The strip of tabs, which scrolls sideways when its tabs do not fit before the "+".
+
+    /// A line of a mouse's wheel moves the strip this far: a quarter of a short tab (AppKit's line is 10, for text).
+    static let wheelLine: CGFloat = 24
+    /// How long the strip glides to bring the tab in front into view, with the dock's ease (`DockEase`).
+    static let revealDuration: TimeInterval = 0.28
+    /// A trackpad that pulls the strip past an end stretches it: the strip moves `(1 - 1 / (pull * rubber / width + 1)) * width`,
+    /// less and less as the pull goes on, as a scroll view's elastic edge does.
+    static let rubber: CGFloat = 0.55
+    /// How fast the strip springs back to an end it went past: a spring with no bounce at this rate, per second.
+    static let springRate: Double = 13
+    /// The farthest the strip bounces past an end that its momentum reaches, however hard the flick.
+    static let bounce: CGFloat = 32
+    /// A dragged tab held this near either end of the strip scrolls it, faster deeper in, up to this speed (points a second)
+    /// at the end itself and over the "+".
+    static let dragScrollZone: CGFloat = 32
+    static let dragScrollSpeed: CGFloat = 520
+
     // Dragging.
 
     /// The drop target: `text` at these alphas, and its corner when groups
