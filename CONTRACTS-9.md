@@ -52,7 +52,7 @@ Rows for the table of CONTRACTS-7.md 2.4:
 |---|---|
 | `Command` arm 98 `search_files`, `CommandResult` arm 65 `search_results`, and every field of their messages | A client never sends them. A host answers `INVALID_ARGUMENT` "This command needs protocol 2." |
 
-The Mac app on a host of version 1: the Search tab shows "Update Pitwall on <host name> to search its files." in place of the field.
+The Mac app on a host of version 1: the Search tab shows "Update Bastion on <host name> to search its files." in place of the field.
 
 ## 4. The app (card A923)
 

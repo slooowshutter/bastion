@@ -61,7 +61,7 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", 
 const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
 
 /// The text of a tool that is off and holds no `why` of its own (5.3).
-const OFF_TEXT: &str = "This tool is off in Pitwall.";
+const OFF_TEXT: &str = "This tool is off in Bastion.";
 
 /// The value of `--allowedTools`: `mcp__pitwall`. The whole hub: the engine
 /// or the device asks before each call that changes something
@@ -274,7 +274,7 @@ pub enum CallOutcome {
 ///   - another tool of `tools` with `offered` true: `Call` with the `id`, the
 ///     tool, and the arguments (an empty object when missing).
 ///   - a tool of `tools` with `offered` false: `Reply` with the result
-///     `{"content":[{"type":"text","text":<its why, or "This tool is off in Pitwall.">}],"isError":true}`.
+///     `{"content":[{"type":"text","text":<its why, or "This tool is off in Bastion.">}],"isError":true}`.
 ///   - any other name: the error -32602 `unknown tool <name>`.
 /// - `notifications/cancelled` with `params.requestId`: `Cancel` with that
 ///   value. With no `requestId`: `Reply(None)`.
@@ -368,7 +368,7 @@ pub fn step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep {
 ///   whole line fits in `HUB_RESULT_MAX_BYTES`. Else the text blocks of
 ///   `content` are kept in order until the budget, the last one cut at a
 ///   character border, the other blocks and `structuredContent` dropped, and
-///   one text block `[Pitwall cut this result: <n> bytes left out]` added;
+///   one text block `[Bastion cut this result: <n> bytes left out]` added;
 ///   `isError` stays (6.5 rule 4).
 /// - `Text { text, is_error }`: the result
 ///   `{"content":[{"type":"text","text":<text>}],"isError":<is_error>}`.
@@ -499,7 +499,7 @@ fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value, dr
 
 /// The text of the block that says how much of a cut result was left out.
 fn cut_line_text(left_out: usize) -> String {
-    format!("[Pitwall cut this result: {left_out} bytes left out]")
+    format!("[Bastion cut this result: {left_out} bytes left out]")
 }
 
 /// The first `max_bytes` bytes of `text`, never inside a character.
@@ -662,7 +662,7 @@ mod tests {
         let content = line["result"]["content"].as_array().expect("content");
         assert_eq!(content[0]["text"], "short");
         let expected = image.to_string().len() + structured.to_string().len();
-        assert_eq!(content[1]["text"], format!("[Pitwall cut this result: {expected} bytes left out]"));
+        assert_eq!(content[1]["text"], format!("[Bastion cut this result: {expected} bytes left out]"));
     }
 
     #[test]

@@ -144,7 +144,7 @@ public enum AgentEditID {
 ///    `AgentEditID.models` (`draft.models`, placeholder "Model names,
 ///    split by commas. The first is the default."), then the note
 ///    (`AgentEditID.providerNote`): "The address and the key of a provider
-///    live in the agent's own setup. Pitwall stores neither." in
+///    live in the agent's own setup. Bastion stores neither." in
 ///    `Theme.Font.ui(metaSize)`, `mute`, and `labelGap` under it "Log in…"
 ///    (`AgentEditID.logIn`), a sheet button, shown only for an entry that
 ///    exists (`isNew` false); it sends `.logIn`. Without
@@ -263,7 +263,7 @@ public final class AgentEditSheet: NSView, NSTextFieldDelegate, NSTextViewDelega
         variablesNote.identifier = NSUserInterfaceItemIdentifier(AgentEditID.variablesNote)
         variablesNote.stringValue = "One variable on each line: NAME=value. Never put a key or a password here. A variable is stored as it is."
         providerNote.identifier = NSUserInterfaceItemIdentifier(AgentEditID.providerNote)
-        providerNote.stringValue = "The address and the key of a provider live in the agent's own setup. Pitwall stores neither."
+        providerNote.stringValue = "The address and the key of a provider live in the agent's own setup. Bastion stores neither."
         problemField.identifier = NSUserInterfaceItemIdentifier(AgentEditID.problem)
         problemField.maximumNumberOfLines = 2
         problemField.lineBreakMode = .byTruncatingTail

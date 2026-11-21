@@ -210,7 +210,7 @@ private final class A706Clock {
     let away = a706Model(offer: a706Offer(asker: (name: "Marc's iPhone", kind: .phone, machine: "m", connected: false)), shown: up)
     #expect(away.lines.map(\.text) == [
         "Allow only if this is your phone and you just typed or scanned the code.",
-        "Marc's iPhone is not connected now. Open Pitwall on Marc's iPhone to allow it.",
+        "Marc's iPhone is not connected now. Open Bastion on Marc's iPhone to allow it.",
     ])
     // A notice, not an error: the view draws `.warning` in `amber`.
     #expect(away.lines[1].style == .warning)
@@ -402,7 +402,7 @@ private final class A706Clock {
     let hostile = a706Offer(asker: (name: name, kind: .phone, machine: "m\u{2066}ac", connected: false))
     let shown = a706Model(offer: hostile, shown: up, host: "h\u{200B}ost")
     #expect(shown.title == "\(escaped) (iPhone) asks to connect to h\\u{200B}ost, from the Tailscale device m\\u{2066}ac.")
-    #expect(shown.lines[1].text == "\(escaped) is not connected now. Open Pitwall on \(escaped) to allow it.")
+    #expect(shown.lines[1].text == "\(escaped) is not connected now. Open Bastion on \(escaped) to allow it.")
     #expect(a706Model(offer: hostile, end: a706Ended(.allowed)).title == "\(escaped) can now use home-mac.")
     #expect(a706Model(offer: hostile, end: a706Ended(.canceled)).title == "\(escaped) canceled.")
     // The host name in the title of the code row.

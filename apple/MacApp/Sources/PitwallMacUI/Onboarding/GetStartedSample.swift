@@ -19,7 +19,7 @@ extension DockWindowController {
         // The first start of the web's picture: one tab, no workspace yet, so
         // the title bar says only the app's name and holds no pull request.
         dock.use(DockLayout.standard(left: [], middle: [panel.id], right: [], bottom: []))
-        root.show(title: "Pitwall", branch: "", isBranch: false)
+        root.show(title: "Bastion", branch: "", isBranch: false)
         root.setHeaderRight(nil, width: 0)
     }
 

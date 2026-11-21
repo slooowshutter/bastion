@@ -258,7 +258,7 @@ private struct MachinesButtons: View {
                 }
                 if machine {
                     MachinesButton(tokens: tokens, title: "Add a machine…", on: feed != nil) { feed?.addMachine() }
-                        .help("Install Pitwall on a Mac or a Linux machine over SSH")
+                        .help("Install Bastion on a Mac or a Linux machine over SSH")
                         .accessibilityIdentifier(MachinesPageRows.addMachine)
                         .settingsRow(MachinesPageRows.addMachine, model: model, outset: false)
                 }

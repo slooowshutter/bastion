@@ -216,7 +216,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // No workspace yet: the window names the machine (card A921: design
     // 15's rail of machines went with `ShellModel.rail`).
     let hostID = try #require(rig.model.hosts.first?.id)
-    #expect(rig.rows.isEmpty && rig.model.title == "Pitwall")
+    #expect(rig.rows.isEmpty && rig.model.title == "Bastion")
 
     // Add the project by its folder.
     let project = try await rig.addProject()
@@ -233,7 +233,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // again; the dock's list stays open in its tab.
     #expect(rig.rows.map(\.id) == [row.id])
     rig.work.railClick(row.id)
-    #expect(rig.work.selectedWorkspaceID == nil && rig.model.title == "Pitwall")
+    #expect(rig.work.selectedWorkspaceID == nil && rig.model.title == "Bastion")
     #expect(rig.work.isListOpen && press(rig.root, WorkID.row(row.id)))
     #expect(rig.work.selectedWorkspaceID == row.id && rig.work.isListOpen)
     #expect(find(rig.root, WorkShellID.panel) != nil)
@@ -422,7 +422,7 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(rig.work.sheet == nil)
     try await eventually("the workspace is gone") { rig.rows.isEmpty }
     #expect(find(rig.root, WorkspaceBarID.text) == nil, "no workspace, no bar")
-    #expect(rig.model.title == "Pitwall" && rig.model.hosts.map(\.name) == ["This Mac"], "the window names the machine again")
+    #expect(rig.model.title == "Bastion" && rig.model.hosts.map(\.name) == ["This Mac"], "the window names the machine again")
 
     // A command with no sheet tells its error as a notice: this workspace
     // does not exist any more.

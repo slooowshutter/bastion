@@ -49,7 +49,7 @@ struct AgentEntryShown: Equatable, Identifiable {
     /// Under the name: its kind, "built in", and what its status says besides its version, joined with " · ".
     let note: String
     /// The same parts, each with whether it is the problem of the status ("not logged in", "not tested with
-    /// Pitwall"), which the page writes in amber.
+    /// Bastion"), which the page writes in amber.
     let noteParts: [NotePart]
     /// The status blocks the agent, or its version is not the tested one.
     let noteIsProblem: Bool
@@ -70,7 +70,7 @@ struct AgentEntryShown: Equatable, Identifiable {
     }
 
     /// The parts of a status that are its problem (`AgentRegistry.statusText`).
-    static let problems: Set<String> = ["not logged in", "not tested with Pitwall"]
+    static let problems: Set<String> = ["not logged in", "not tested with Bastion"]
 
     static func entries(_ model: AgentsSheetModel) -> [AgentEntryShown] {
         model.rows.map { row in

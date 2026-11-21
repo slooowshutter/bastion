@@ -17,7 +17,7 @@ public struct PullRequestDraft: Equatable, Sendable {
     }
 
     /// The first line of every body.
-    public static let credit = "Made with Pitwall."
+    public static let credit = "Made with Bastion."
 
     /// What the sheet shows when it opens.
     ///

@@ -154,14 +154,14 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let main = NSMenu()
         main.addItem(
             menu(
-                "Pitwall",
+                "Bastion",
                 [
                     SettingsWindowController.menuItem(style: styleModel),
                     commands.item(.agents),
                     .separator(),
-                    item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h"),
+                    item("Hide Bastion", #selector(NSApplication.hide(_:)), "h"),
                     .separator(),
-                    item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q"),
+                    item("Quit Bastion", #selector(NSApplication.terminate(_:)), "q"),
                 ]))
         main.addItem(
             menu(
@@ -334,7 +334,7 @@ guard arguments.contains("--fixture") else {
                 }
             } catch {
                 let alert = NSAlert()
-                alert.messageText = "Pitwall could not start its engine"
+                alert.messageText = "Bastion could not start its engine"
                 alert.informativeText = "\(error)"
                 alert.runModal()
                 app.terminate(nil)
@@ -460,12 +460,12 @@ MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let menu = NSMenu()
-        let appItem = NSMenuItem(title: "Pitwall", action: nil, keyEquivalent: "")
-        appItem.submenu = NSMenu(title: "Pitwall")
+        let appItem = NSMenuItem(title: "Bastion", action: nil, keyEquivalent: "")
+        appItem.submenu = NSMenu(title: "Bastion")
         appItem.submenu?.addItem(SettingsWindowController.menuItem(style: style))
         appItem.submenu?.addItem(.separator())
         appItem.submenu?.addItem(
-            NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+            NSMenuItem(title: "Quit Bastion", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.addItem(appItem)
         // Card A923. "Find in Files" (⇧⌘F), in an Edit menu as in the app.
         let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")

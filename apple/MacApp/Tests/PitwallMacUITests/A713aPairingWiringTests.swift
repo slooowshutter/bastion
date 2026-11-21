@@ -482,7 +482,7 @@ private func a713aSettle() async throws {
 
 @MainActor @Test func a713a_anErrorOfAllowShowsAndChangesNothing() async throws {
     try await withA713a { bench in
-        let notConnected = "Marc's iPhone is not connected now. Open Pitwall on Marc's iPhone to allow it."
+        let notConnected = "Marc's iPhone is not connected now. Open Bastion on Marc's iPhone to allow it."
         let noPhone = "No phone asks on this code now."
         await bench.host.set { command in
             guard case .answerPair(let answer)? = command.body else { return nil }
@@ -633,12 +633,12 @@ private func a713aSettle() async throws {
     try await withA713a(version: 1, snapshotOffer: a713aOffer("offer-5")) { bench in
         let item = try #require(bench.menuItem())
         #expect(item.isEnabled == false)
-        #expect(item.toolTip == "Update Pitwall on home-mac to add a phone.")
+        #expect(item.toolTip == "Update Bastion on home-mac to add a phone.")
         // A pick that comes anyway sends nothing new in 2 (2.4).
         bench.controller.addPhone(onHost: bench.record.id)
         let model = try #require(bench.sheet?.model)
         #expect(model.row == .refused)
-        #expect(model.title == "Update Pitwall on home-mac to add a phone.")
+        #expect(model.title == "Update Bastion on home-mac to add a phone.")
         #expect(model.buttons.map(\.title) == ["Close"])
         try bench.click(PairSheetID.close)
         #expect(bench.sheet == nil)
@@ -829,8 +829,8 @@ private func a713aSettle() async throws {
         let menu = NSMenu()
         let app = NSMenuItem()
         app.submenu = NSMenu()
-        app.submenu?.addItem(NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        app.submenu?.addItem(NSMenuItem(title: "Hide Pitwall", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        app.submenu?.addItem(NSMenuItem(title: "Quit Bastion", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        app.submenu?.addItem(NSMenuItem(title: "Hide Bastion", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         app.submenu?.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
         app.submenu?.addItem(NSMenuItem(title: "Next Unread", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "j"))
         menu.addItem(app)
@@ -909,7 +909,7 @@ private func a713aSettle() async throws {
 @MainActor @Test func a713a_aStaleErrorNeverShows() async throws {
     try await withA713a { bench in
         let noPhone = "No phone asks on this code now."
-        let notConnected = "Marc's iPhone is not connected now. Open Pitwall on Marc's iPhone to allow it."
+        let notConnected = "Marc's iPhone is not connected now. Open Bastion on Marc's iPhone to allow it."
         await bench.host.set { command in
             guard case .answerPair(let answer)? = command.body else { return nil }
             return answer.decision == .allow ? a713aError(.failedPrecondition, notConnected) : a713aError(.notFound, noPhone)

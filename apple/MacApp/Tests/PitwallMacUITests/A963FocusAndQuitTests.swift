@@ -265,7 +265,7 @@ private func withA963(_ test: @MainActor (A963QuitBench) async throws -> Void) a
         try await a35Until("the app quits once README.md is written") { quits.values.count == 1 }
         #expect(await bench.writes().map(\.path) == ["README.md"])
         #expect(bench.disk.value["README.md"]?.text == "readme\nmore\n" && bench.disk.value["notes.txt"]?.text == "one\n")
-        #expect(bench.app.lastNotice?.hasPrefix("Pitwall did not quit") != true, "no loop on the moved editor")
+        #expect(bench.app.lastNotice?.hasPrefix("Bastion did not quit") != true, "no loop on the moved editor")
         // The quit that the saves ask for again asks nothing more.
         let again = bench.app.mayQuit(then: { quits.values.append(1) })
         #expect(again)

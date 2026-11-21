@@ -43,7 +43,7 @@ private final class Box {
         case .tool: nil
         }
     }
-    #expect(heads == ["group:Built-in", "sub:github", "group:Pitwall", "group:notion", "group:files"])
+    #expect(heads == ["group:Built-in", "sub:github", "group:Bastion", "group:notion", "group:files"])
     // Each entry once; the `server:` entries are in their group heads.
     let keys = model.rows.compactMap { row -> String? in
         switch row {
@@ -58,12 +58,12 @@ private final class Box {
 
     // The views come from the top down in the same order.
     let (view, window, _) = drawer(model)
-    let tops = ["Built-in", "Pitwall", "notion", "files"].compactMap { title in find(view, ToolsDrawerID.group(title)).map { topFrame($0, in: view).minY } }
+    let tops = ["Built-in", "Bastion", "notion", "files"].compactMap { title in find(view, ToolsDrawerID.group(title)).map { topFrame($0, in: view).minY } }
     #expect(tops.count == 4 && tops == tops.sorted())
     let bash = try #require(find(view, ToolsDrawerID.row("builtin:claude:Bash")))
-    let pitwall = try #require(find(view, ToolsDrawerID.group("Pitwall")))
+    let pitwall = try #require(find(view, ToolsDrawerID.group("Bastion")))
     #expect(topFrame(bash, in: view).minY < topFrame(pitwall, in: view).minY)
-    #expect(isShown(view, ToolsDrawerID.dot("notion")) && !isShown(view, ToolsDrawerID.dot("Pitwall")))
+    #expect(isShown(view, ToolsDrawerID.dot("notion")) && !isShown(view, ToolsDrawerID.dot("Bastion")))
     _ = window
 }
 
@@ -186,7 +186,7 @@ private final class Box {
         .group(title: "Built-in", dot: nil, entry: nil),
         .tool(e("builtin:claude:Bash")), .tool(e("builtin:claude:Read")), .tool(e("builtin:claude:WebSearch")),
         .subHead("github"), .tool(e("builtin:claude:mcp__github__create_issue")),
-        .group(title: "Pitwall", dot: nil, entry: nil),
+        .group(title: "Bastion", dot: nil, entry: nil),
         .tool(e("hub:workspace_info")), .tool(e("hub:run_agent")), .tool(e("hub:device_run")),
         .group(title: "notion", dot: .ok, entry: e("server:notion")),
         .tool(e("hub:notion__search")), .tool(e("hub:notion__create_page")), .tool(e("hub:notion__get_users")), .tool(e("hub:notion__move_pages")),
@@ -199,7 +199,7 @@ private final class Box {
 
     let (view, window, _) = drawer(model)
     let shown = labels(view)
-    for name in ["Built-in", "Bash", "github", "create_issue", "Pitwall", "run_agent", "notion", "files"] {
+    for name in ["Built-in", "Bash", "github", "create_issue", "Bastion", "run_agent", "notion", "files"] {
         #expect(shown.contains(name), "\(name)")
     }
     #expect(!isShown(view, ToolsDrawerID.notReported) && !isShown(view, ToolsDrawerID.cut))

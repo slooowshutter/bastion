@@ -1848,7 +1848,7 @@ fn not_checked(workspace_id: &str, error: EngineError) -> Failed {
     tracing::error!(%error, workspace = %workspace_id, "the Claude config of a workspace could not be checked");
     Failed::new(
         format!(
-            "Pitwall could not check the config of Claude Code in this workspace: {}. The prompt waits in the queue.",
+            "Bastion could not check the config of Claude Code in this workspace: {}. The prompt waits in the queue.",
             error.message
         ),
         "retry",

@@ -39,7 +39,7 @@ pub const REFUSED_NAME: &str = "the manifest holds a value that this host refuse
 pub const OTHER_MANIFEST: &str = "this move is open here with another manifest";
 
 /// The text of the lack `VERSION` (7.7).
-const VERSION_TEXT: &str = "This package comes from another version of Pitwall. Update both hosts.";
+const VERSION_TEXT: &str = "This package comes from another version of Bastion. Update both hosts.";
 
 /// A `move_id` that this host holds as the source of a move: never a row of
 /// the side `in` beside it.
@@ -400,7 +400,7 @@ pub(crate) fn host_name() -> String {
     let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
     let name = name.strip_suffix(".local").unwrap_or(&name);
     if name.is_empty() {
-        "Pitwall host".to_string()
+        "Bastion host".to_string()
     } else {
         name.to_string()
     }

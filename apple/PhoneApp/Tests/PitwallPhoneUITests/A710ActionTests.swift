@@ -55,7 +55,7 @@ import Testing
     // Each refusal of a pressed button tells the owner.
     #expect(setup.center.posted.count == 6)
     #expect(setup.center.posted.dropFirst().allSatisfy { $0.identifier == "chat-1:answer" && $0.category == nil })
-    #expect(setup.center.posted[4].body == "Your answer did not reach your Mac. Open Pitwall to answer it.", "an unknown host")
+    #expect(setup.center.posted[4].body == "Your answer did not reach your Mac. Open Bastion to answer it.", "an unknown host")
     // "Deny" of a request that does not wait: nothing, with no word.
     try await a710a_respond(setup, .deny, a710_payload("req-9"))
     #expect(await setup.answers().isEmpty)
@@ -87,7 +87,7 @@ import Testing
     #expect(await setup.answers().isEmpty)
     #expect(setup.center.posted.count == 2)
     let note = try #require(setup.center.posted.last)
-    #expect(note.body == "Your answer did not reach Home Mac. Open Pitwall to answer it.")
+    #expect(note.body == "Your answer did not reach Home Mac. Open Bastion to answer it.")
     #expect(note.category == nil && note.userInfo == ["h": phoneTestHostID, "c": "chat-1"])
     #expect(note.identifier == "chat-1:answer" && note.threadID == "chat-1")
 }

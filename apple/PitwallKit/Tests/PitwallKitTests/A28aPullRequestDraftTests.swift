@@ -9,16 +9,16 @@ import Testing
 @Test func a28a_theSheetStartsWithTheNewestChat() {
     let draft = PullRequestDraft.make(chatTitles: ["Tie-break rule", "", "Review before merge", "Tie badge copy"])
     #expect(draft.title == "Tie-break rule")
-    #expect(draft.body == "Made with Pitwall.\n\n- `Tie-break rule`\n- `Review before merge`\n- `Tie badge copy`")
+    #expect(draft.body == "Made with Bastion.\n\n- `Tie-break rule`\n- `Review before merge`\n- `Tie badge copy`")
     #expect(draft.isDraft == false && draft.problem == nil)
     let none = PullRequestDraft.make(chatTitles: [])
-    #expect(none.title.isEmpty && none.body == "Made with Pitwall." && none.problem == .title)
+    #expect(none.title.isEmpty && none.body == "Made with Bastion." && none.problem == .title)
     #expect(PullRequestDraft.make(chatTitles: ["", ""]).body == PullRequestDraft.credit)
 }
 
 @Test func a28a_aTitleOfAChatNeverLeavesItsCodeSpan() {
     let draft = PullRequestDraft.make(chatTitles: ["Ask @octocat about `rank`\nand more", "\u{01}Second\tchat "])
-    #expect(draft.body == "Made with Pitwall.\n\n- `Ask @octocat about 'rank' and more`\n- `\u{01}Second\tchat `")
+    #expect(draft.body == "Made with Bastion.\n\n- `Ask @octocat about 'rank' and more`\n- `\u{01}Second\tchat `")
     // The title of the pull request has no control character.
     #expect(draft.title == "Ask @octocat about `rank` and more")
     #expect(PullRequestDraft.make(chatTitles: ["\u{01} Second\tchat \u{7F}"]).title == "Second chat")

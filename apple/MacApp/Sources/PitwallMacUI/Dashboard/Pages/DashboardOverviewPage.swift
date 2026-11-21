@@ -28,9 +28,9 @@ struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
 
     /// Why "Spend by workspace" shows no number.
-    static let spendLeftOut = "Pitwall does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
+    static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
     /// What the lanes say of the time they know.
-    static let lanesNote = "Pitwall knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
+    static let lanesNote = "Bastion knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
 
     var body: some View {
         GeometryReader { proxy in

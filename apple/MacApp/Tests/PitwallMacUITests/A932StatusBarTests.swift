@@ -218,7 +218,7 @@ func a932_aNarrowWindowGivesWayOnBothSidesFadedAtTheMiddleAndNothingOverlaps(_ t
     #expect(bar.shown.map(\.item.id) == a932Calm)
 
     // An update: between the usage and the bell, as the catalog orders them.
-    sample.items.append(StatusBarItem(.update, text: "Restart to update", tooltip: "Pitwall 0.5.1 is ready", tone: .accent))
+    sample.items.append(StatusBarItem(.update, text: "Restart to update", tooltip: "Bastion 0.5.1 is ready", tone: .accent))
     bar.layoutSubtreeIfNeeded()
     #expect(bar.shown.map(\.item.id) == [.host, .branch, .checks, .servers, .needsYou, .cursor, .model, .usage, .update, .notifications])
     let update = try #require(bar.right.items.first { $0.item.id == .update })

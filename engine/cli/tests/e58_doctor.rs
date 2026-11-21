@@ -85,7 +85,7 @@ async fn e58_a_version_that_is_not_the_tested_one_and_a_missing_program() {
     let checks = run_checks_part5(&paths, &home).await;
     assert!(checks[0].ok, "{:?}", checks[0]);
     assert_eq!(
-        checks[0].detail, "0.160.0, not tested with Pitwall (tested: 0.153.4); account a: logged out",
+        checks[0].detail, "0.160.0, not tested with Bastion (tested: 0.153.4); account a: logged out",
         "a store that cannot be read: the account a alone"
     );
     assert!(checks[1].ok, "an agent that is not installed is no fault");

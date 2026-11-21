@@ -477,7 +477,7 @@ async fn e414_result_cut() {
     let (body, chat) = text.rsplit_once('\n').expect("the chat line");
     assert_eq!(chat, format!("(chat: {title})"));
     let kept = body
-        .strip_suffix("\n[cut by Pitwall]")
+        .strip_suffix("\n[cut by Bastion]")
         .unwrap_or_else(|| panic!("no cut line: …{}", &body[body.len().saturating_sub(40)..]));
     assert!(kept.bytes().all(|b| b == b'y'));
     assert!(
