@@ -97,11 +97,11 @@
 //!   turn when `willRetry` is false, for 12.4.
 //! - `mcpServer/startupStatus/updated` with `params.name` `pitwall` and
 //!   `params.status` `failed`: `notice` level `ERROR`, text "The tools of
-//!   Pitwall did not start in this chat.", action `retry`. Every other
+//!   Bastion did not start in this chat.", action `retry`. Every other
 //!   start notification: none.
 //! - The others of 5.8 (an agent request that is not an approval): `raw`
 //!   with the method as `native_type`, then `notice` level `WARNING` with
-//!   "The agent asked for something that Pitwall does not support yet
+//!   "The agent asked for something that Bastion does not support yet
 //!   (<method>)." and no action.
 //! - An error answer to `initialize`, `thread/start`, `thread/resume`, or
 //!   to another host request (not `turn/start`, not `turn/interrupt`):
@@ -483,7 +483,7 @@ impl Decoder {
                     raw_ref,
                     Body::Notice(pb::Notice {
                         level: pb::NoticeLevel::Warning as i32,
-                        text: format!("The agent asked for something that Pitwall does not support yet ({other})."),
+                        text: format!("The agent asked for something that Bastion does not support yet ({other})."),
                         ..Default::default()
                     }),
                 ),
@@ -1361,7 +1361,7 @@ impl Decoder {
                 raw_ref,
                 Body::Notice(pb::Notice {
                     level: pb::NoticeLevel::Error as i32,
-                    text: "The tools of Pitwall did not start in this chat.".to_string(),
+                    text: "The tools of Bastion did not start in this chat.".to_string(),
                     action: "retry".to_string(),
                     ..Default::default()
                 }),

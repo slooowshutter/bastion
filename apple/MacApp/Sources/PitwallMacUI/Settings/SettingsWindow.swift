@@ -3,7 +3,7 @@ import PitwallKit
 import SwiftUI
 
 // Card A906. The Settings window: SwiftUI in an `NSWindow`, opened by ⌘,
-// ("Settings…" in the Pitwall menu), one window only. Card A931: opened at a
+// ("Settings…" in the Bastion menu), one window only. Card A931: opened at a
 // page with `open(page:style:)`. Card A960: and at a row, `open(page:row:style:)`.
 
 /// The hosting controller of the window, which places the window's buttons after each layout.
@@ -113,7 +113,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
-    /// "Settings…" (⌘,), for the Pitwall menu. The item keeps the object that it calls.
+    /// "Settings…" (⌘,), for the Bastion menu. The item keeps the object that it calls.
     public static func menuItem(style: StyleModel) -> NSMenuItem {
         let opener = Opener(style: style)
         let item = NSMenuItem(title: "Settings…", action: #selector(Opener.open(_:)), keyEquivalent: ",")

@@ -355,7 +355,7 @@ async fn e408_no_registration_endpoint() {
     assert_eq!(found.registration_endpoint, None);
     let error = register(&found, REDIRECT, WAITS).await.expect_err("no registration");
     assert_eq!(error, OAuthError::NoRegistration);
-    assert_eq!(error.to_string(), "This server needs a client ID that Pitwall cannot register.");
+    assert_eq!(error.to_string(), "This server needs a client ID that Bastion cannot register.");
     assert!(server.requests().iter().all(|r| r.path() != "/register"));
 }
 
@@ -429,7 +429,7 @@ async fn e408_registration_when_redirect_changes() {
         assert_eq!(
             post.json(),
             json!({
-                "client_name": "Pitwall",
+                "client_name": "Bastion",
                 "redirect_uris": [format!("http://127.0.0.1:{port}/callback")],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
@@ -1092,7 +1092,7 @@ async fn e408_errors_hold_no_secret() {
         .await
         .expect_err("a failed registration");
     assert!(matches!(error, OAuthError::RegistrationFailed { .. }), "{error:?}");
-    assert_eq!(error.to_string(), "The registration of Pitwall failed.");
+    assert_eq!(error.to_string(), "The registration of Bastion failed.");
     assert_clean(&error, &markers);
 
     let flows = Flows::new(OAUTH_LOGIN_WAIT);

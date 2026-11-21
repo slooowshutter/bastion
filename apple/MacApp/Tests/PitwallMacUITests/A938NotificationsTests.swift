@@ -277,7 +277,7 @@ private final class A938Window {
     let rows = model.pageRows.filter { $0.page.id == .notifications }.map(\.row)
     #expect(rows.map(\.id) == ["notify.needsYou", "notify.done", "notify.failed", "notify.background", "notify.sound", "notify.badge"])
     #expect(rows.map(\.label) == [
-        "When an agent needs me", "When an agent finishes", "When a check fails", "Only while Pitwall is in the background", "Sound",
+        "When an agent needs me", "When an agent finishes", "When a check fails", "Only while Bastion is in the background", "Sound",
         "Count on the Dock icon",
     ])
     #expect(rows.map(\.description) == ["A command to allow, or a question.", nil, nil, nil, nil, "The number of agents that wait for you."])

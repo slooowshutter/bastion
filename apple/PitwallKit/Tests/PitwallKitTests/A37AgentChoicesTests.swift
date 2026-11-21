@@ -31,7 +31,7 @@ private func agent(_ id: String) -> PWAgent {
     // Codex: logged out.
     #expect(lines[1] == AgentMenuLine(id: "codex", name: "Codex", note: "Codex is not logged in", isBlocked: true, buttons: [AgentLineButton(title: "Log in…", action: .logIn)]))
     // OpenCode: a version that the suite did not run on still makes a chat.
-    #expect(lines[2] == AgentMenuLine(id: "opencode", name: "OpenCode", note: "OpenCode 1.19.2, not tested with Pitwall"))
+    #expect(lines[2] == AgentMenuLine(id: "opencode", name: "OpenCode", note: "OpenCode 1.19.2, not tested with Bastion"))
     #expect(lines[3] == AgentMenuLine(id: "codex-local", name: "Codex local"))
     // An agent that the owner added has no install command: the terminal and "Check again".
     #expect(

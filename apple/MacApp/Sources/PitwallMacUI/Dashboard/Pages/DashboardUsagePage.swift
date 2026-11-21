@@ -76,7 +76,7 @@ private struct DashboardUsageBody: View {
 
     /// What the page leaves out, and why.
     static let leftOut =
-        "Left out, because Pitwall does not keep them: which workspace took each window of an account, and what the day cost. The chats that wait for a reset are on Needs you, and which account new chats use is set in Settings, on the Account page."
+        "Left out, because Bastion does not keep them: which workspace took each window of an account, and what the day cost. The chats that wait for a reset are on Needs you, and which account new chats use is set in Settings, on the Account page."
 
     var body: some View {
         if usage.data.notConnected {
@@ -456,7 +456,7 @@ private struct DashboardUsageDayRow: View {
         .buttonStyle(.plain)
         .disabled(!row.opens)
         .onHover { hovering = $0 }
-        .help(row.opens ? (marks ? "Open this chat" : "Open this workspace") : "Pitwall no longer knows it")
+        .help(row.opens ? (marks ? "Open this chat" : "Open this workspace") : "Bastion no longer knows it")
         .accessibilityIdentifier(DashboardUsageID.row(row.id))
     }
 }

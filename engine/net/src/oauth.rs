@@ -636,7 +636,7 @@ async fn register_client(discovery: &Discovery, redirect_uri: &str, waits: HttpW
         return Err(failed("the registration endpoint is not https".to_string()));
     }
     let body = json!({
-        "client_name": "Pitwall",
+        "client_name": "Bastion",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -831,9 +831,9 @@ pub enum OAuthError {
     Unreachable { at: String, cause: String },
     #[error("The login server does not support PKCE.")]
     NoPkce,
-    #[error("This server needs a client ID that Pitwall cannot register.")]
+    #[error("This server needs a client ID that Bastion cannot register.")]
     NoRegistration,
-    #[error("The registration of Pitwall failed.")]
+    #[error("The registration of Bastion failed.")]
     RegistrationFailed { cause: String },
     #[error("The login page refused the login.")]
     Refused,

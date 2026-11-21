@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 
 const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
 
-const SERVERS_OFF: &str = "Your own MCP servers of OpenCode are off in a Pitwall chat. The tools of Pitwall are on.";
+const SERVERS_OFF: &str = "Your own MCP servers of OpenCode are off in a Bastion chat. The tools of Bastion are on.";
 
 /// The program of the agent `opencode` in a test.
 const WRAPPER: &str = r#"#!/usr/bin/env python3
@@ -776,7 +776,7 @@ async fn e60_debug_config_that_does_not_end_fails_the_start_at_its_wait() {
     let started = Instant::now();
     a.c.send(&chat.chat_id, "one").await;
     let notice =
-        a.c.notice(&chat.chat_id, "Pitwall could not read the MCP servers of OpenCode.")
+        a.c.notice(&chat.chat_id, "Bastion could not read the MCP servers of OpenCode.")
             .await;
     let waited = started.elapsed();
     assert!(waited >= wait, "{waited:?}");
@@ -1083,7 +1083,7 @@ async fn e60_each_failed_handshake_has_its_notice_and_its_action() {
     a.c.set("mode", "v2");
     a.c.send(&chat.chat_id, "one").await;
     let notice =
-        a.c.notice(&chat.chat_id, "This agent speaks version 2 of ACP. Pitwall speaks version 1.")
+        a.c.notice(&chat.chat_id, "This agent speaks version 2 of ACP. Bastion speaks version 1.")
             .await;
     assert_eq!((notice.level(), notice.action.as_str()), (pb::NoticeLevel::Error, "manage_agents"));
 

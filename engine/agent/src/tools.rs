@@ -63,8 +63,8 @@ const WHY_SCHEMA_LARGE: &str = "Its input schema is too large.";
 const WHY_SCHEMA_INVALID: &str = "Its input schema is not valid.";
 const WHY_TOO_MANY: &str = "Too many tools: turn some off.";
 const WHY_NESTED: &str = "A nested chat cannot start another agent.";
-const WHY_NOT_YET: &str = "Pitwall does not give this tool to this agent yet.";
-const WHY_TOOL_OFF: &str = "This tool is off in Pitwall.";
+const WHY_NOT_YET: &str = "Bastion does not give this tool to this agent yet.";
+const WHY_TOOL_OFF: &str = "This tool is off in Bastion.";
 
 /// Which list of built-in tools a chat has (CONTRACTS-4.md section 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -419,7 +419,7 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
 
 /// Every hub tool of the chat in the order of 5.2, `offered` false ones included (a call of
 /// one is refused with its `why`); a tool whose state is OFF is in the list with `offered` false
-/// and `why` "This tool is off in Pitwall.". `HUB_TOOLS_MAX` counts the offered ones.
+/// and `why` "This tool is off in Bastion.". `HUB_TOOLS_MAX` counts the offered ones.
 /// The connection of a server does not count (10.4 rule 3): a tool of a server that is
 /// `CONNECTING`, `NEEDS_LOGIN` or `FAILED` is offered, and its call gets the text of 6.5
 /// rule 2; only a server that is `OFF` (not enabled) is not offered ("The server is off.").
@@ -670,7 +670,7 @@ fn apply_budget(offered: bool, why: String, count: &mut usize) -> (bool, String)
 fn run_agent_description(agents: &[(String, String)]) -> String {
     let list: Vec<String> = agents.iter().map(|(id, name)| format!("{id} ({name})")).collect();
     format!(
-        "Run another coding agent of Pitwall in this workspace on one task, and get its last answer. \
+        "Run another coding agent of Bastion in this workspace on one task, and get its last answer. \
          It works in the same files. Agents: {}",
         list.join(", ")
     )

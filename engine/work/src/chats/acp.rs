@@ -313,12 +313,12 @@ impl Engine {
     ///    of the workspace, with the environment of the chat and without
     ///    `OPENCODE_CONFIG_CONTENT`, at most `agent_waits().status`; the
     ///    keys of its `mcp` and `agent` members. A failure, no JSON object,
-    ///    or no end in time: "Pitwall could not read the MCP servers of
+    ///    or no end in time: "Bastion could not read the MCP servers of
     ///    <name>." with `retry`. Then `debug agent <name>` for each agent
     ///    with a wildcard rule (7.1), each at most `agent_waits().status`;
     ///    rules that do not ask before every command and every edit, or no
     ///    answer: "The agent <name> of your OpenCode config allows commands
-    ///    or edits with a rule that Pitwall cannot override. Change its
+    ///    or edits with a rule that Bastion cannot override. Change its
     ///    permission in the config of OpenCode." with `fix_on_host`.
     /// 4. For the flavor `opencode`, the instruction file
     ///    `<root>/state/chats/<chat_id>/instruction.md` (mode 0600) with
@@ -349,7 +349,7 @@ impl Engine {
     ///
     /// Every failure of the handshake (no answer, an error answer, a
     /// `protocolVersion` other than `ACP_PROTOCOL_VERSION`: "This agent
-    /// speaks version <n> of ACP. Pitwall speaks version 1." with
+    /// speaks version <n> of ACP. Bastion speaks version 1." with
     /// `manage_agents`; a model or an effort that the option does not list:
     /// `choose_model`; the words of 7.2: `login`; a resume refused:
     /// `new_session`; else `retry`) stops the process with `begin_stop` and

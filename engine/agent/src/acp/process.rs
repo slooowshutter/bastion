@@ -42,7 +42,7 @@ pub const FIX_ON_HOST: &str = "fix_on_host";
 
 /// The line in the chat with the first `process` note of a chat of the
 /// flavor `opencode` (7.1), level `info`.
-pub const SERVERS_OFF: &str = "Your own MCP servers of OpenCode are off in a Pitwall chat. The tools of Pitwall are on.";
+pub const SERVERS_OFF: &str = "Your own MCP servers of OpenCode are off in a Bastion chat. The tools of Bastion are on.";
 
 /// The notice of 7.5 rule 3, level `warning`: the agent can neither resume
 /// nor load a session, so a new one starts.
@@ -186,7 +186,7 @@ pub fn agent_keeps(output: &[u8], wanted: &[wire::PermissionRule]) -> bool {
 /// does not end in `AGENT_STATUS_WAIT` (7.1). `name`: the agent entry.
 pub fn config_failure(name: &str) -> Failure {
     Failure {
-        text: format!("Pitwall could not read the MCP servers of {name}."),
+        text: format!("Bastion could not read the MCP servers of {name}."),
         action: RETRY,
     }
 }
@@ -197,7 +197,7 @@ pub fn config_failure(name: &str) -> Failure {
 pub fn agent_failure(agent: &str) -> Failure {
     Failure {
         text: format!(
-            "The agent {agent} of your OpenCode config allows commands or edits with a rule that Pitwall cannot override. \
+            "The agent {agent} of your OpenCode config allows commands or edits with a rule that Bastion cannot override. \
              Change its permission in the config of OpenCode."
         ),
         action: FIX_ON_HOST,
@@ -824,7 +824,7 @@ impl Conversation {
         let version = result.get("protocolVersion").unwrap_or(&Value::Null);
         if version.as_u64() != Some(u64::from(ACP_PROTOCOL_VERSION)) {
             let spoken = version.as_u64().map_or_else(|| version.to_string(), |number| number.to_string());
-            let text = format!("This agent speaks version {spoken} of ACP. Pitwall speaks version {ACP_PROTOCOL_VERSION}.");
+            let text = format!("This agent speaks version {spoken} of ACP. Bastion speaks version {ACP_PROTOCOL_VERSION}.");
             return self.fail(Failure {
                 text,
                 action: MANAGE_AGENTS,
@@ -1234,7 +1234,7 @@ mod tests {
     fn e60_the_failures_of_debug_config_and_debug_agent() {
         assert_eq!(
             config_failure("OpenCode").text,
-            "Pitwall could not read the MCP servers of OpenCode."
+            "Bastion could not read the MCP servers of OpenCode."
         );
         assert_eq!(config_failure("OpenCode").action, RETRY);
         let agent = agent_failure("build");
@@ -1349,7 +1349,7 @@ mod tests {
         assert_eq!(
             *failure(&steps),
             Failure {
-                text: "This agent speaks version 2 of ACP. Pitwall speaks version 1.".to_string(),
+                text: "This agent speaks version 2 of ACP. Bastion speaks version 1.".to_string(),
                 action: MANAGE_AGENTS
             }
         );

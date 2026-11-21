@@ -148,7 +148,7 @@ async fn e415b_not_connected_fails_at_once() {
     let (text, is_error) = reply_text(run(&w, &mcp(), &chat_id, json!({ "device": "studio", "command": "date" })).await);
     assert!(started.elapsed() < Duration::from_secs(5), "it waited");
     assert!(is_error);
-    assert_eq!(text, "studio is not connected now. It must be awake, with Pitwall open.");
+    assert_eq!(text, "studio is not connected now. It must be awake, with Bastion open.");
     w.stop().await;
 }
 

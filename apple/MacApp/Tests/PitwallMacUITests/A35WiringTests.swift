@@ -513,7 +513,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         // The title of the newest chat, and the titles of the chats in the body.
         #expect((find(root, PullRequestSheetID.title) as? NSTextField)?.stringValue == "Tie badge copy")
         let body = try #require(find(root, PullRequestSheetID.body) as? NSTextView)
-        #expect(body.string == "Made with Pitwall.\n\n- `Tie badge copy`\n- `Review before merge`\n- `Tie-break rule`")
+        #expect(body.string == "Made with Bastion.\n\n- `Tie badge copy`\n- `Review before merge`\n- `Tie-break rule`")
         #expect(text(root, PullRequestSheetID.branches) == "bern/standings-tie-break into main")
         #expect(text(root, PullRequestSheetID.uncommitted) == PullRequestDraft.uncommittedText(2))
         try shoot(root, size: Theme.Metric.referenceSize, as: "a35-pr-sheet.png")

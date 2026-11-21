@@ -105,7 +105,7 @@ public struct McpServerForm: Equatable, Sendable {
     /// The rules of 6.1 that the form breaks, one text each, in the order
     /// of the fields; empty when it may be saved. The texts:
     /// - name: "The name is 1 to <MCP_SERVER_NAME_MAX> characters of a-z,
-    ///   0-9 and -, the first a letter." · "The name pitwall is Pitwall's own."
+    ///   0-9 and -, the first a letter." · "The name pitwall is Bastion's own."
     /// - STDIO command: the `message` of `CommandSplitError` · "The command
     ///   is empty." · "The command has more than <MCP_COMMAND_ARGS_MAX>
     ///   parts." · "A part of the command is empty or longer than
@@ -118,7 +118,7 @@ public struct McpServerForm: Equatable, Sendable {
     ///   · "The URL must not hold a user or a password." · "The URL must
     ///   not have a fragment."
     /// - HEADER: "The header name is 1 to 64 characters of the token set of
-    ///   HTTP." (the count is `Limits.mcpHeaderNameMax`) · "Pitwall sets the header <name> itself." (Host,
+    ///   HTTP." (the count is `Limits.mcpHeaderNameMax`) · "Bastion sets the header <name> itself." (Host,
     ///   Content-Type, Content-Length, Accept, Mcp-Session-Id,
     ///   MCP-Protocol-Version, with no case)
     /// - a typed secret above `SECRET_MAX_BYTES` or with a NUL: "The secret
@@ -132,7 +132,7 @@ public struct McpServerForm: Equatable, Sendable {
         if !Self.isServerName(name) {
             problems.append("The name is 1 to \(Limits.mcpServerNameMax) characters of a-z, 0-9 and -, the first a letter.")
         } else if name == "pitwall" {
-            problems.append("The name pitwall is Pitwall's own.")
+            problems.append("The name pitwall is Bastion's own.")
         }
 
         var secretSlots: [String] = []
@@ -242,7 +242,7 @@ public struct McpServerForm: Equatable, Sendable {
         }
         let own = ["host", "content-type", "content-length", "accept", "mcp-session-id", "mcp-protocol-version"]
         if own.contains(headerName.lowercased()) {
-            return ["Pitwall sets the header \(headerName) itself."]
+            return ["Bastion sets the header \(headerName) itself."]
         }
         return []
     }
@@ -284,7 +284,7 @@ public struct McpServersModel: Equatable, Sendable {
     /// The form over the list. `nil`: the list shows.
     public var form: McpServerForm?
     /// The error of the last command, or "The server gave a login page that
-    /// Pitwall does not open." (8.5 rule 2). Empty: none.
+    /// Bastion does not open." (8.5 rule 2). Empty: none.
     public var error = ""
 
     public init() {}
