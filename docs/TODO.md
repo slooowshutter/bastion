@@ -6297,7 +6297,95 @@ Each pane and each live card is a `WKWebView`. Sync is a small script in each pa
 | In the Dashboard | 56.3, a page next to "Needs you" |
 | Add it to the to-do | This section |
 
-## 57. Still to do for this list
+## 57. Network: how much data goes between the Macs, and a page that shows it
+
+Asked by the owner on 21 Nov (notes, bw-1 and bw-2): how much data the host sends to the laptop, of what kind, the bandwidth that it needs, and a place that records these numbers and shows them, with other numbers of the same kind.
+
+### 57.1 Measured on 21 Nov
+
+**Source.** The owner's Claude Code transcripts on the 16, his laptop (`~/.claude/projects`), 17 Jul to 21 Nov 2026: 709 chats over 200 KB, 651 of them from Conductor workspaces. All ran on the 16, so nothing went over a network. A transcript holds what the chat stream of ARCHITECTURE.md 5.4 will carry once the agent runs on a host, so its size is the measure. 357 chats were longer than 10 minutes. Their busy minutes:
+
+| One chat, one busy minute | Data | Bandwidth |
+|---|---|---|
+| Typical (median) | 50 KB | 7 kbit/s |
+| Heavy (p90) | 450 KB | 60 kbit/s |
+| Rare (p99) | 2.4 MB | 320 kbit/s |
+| Worst of 15,939 minutes | 11.6 MB | 1.5 Mbit/s |
+
+- **Images are 58% of all bytes**: screenshots in tool results. They make every peak. A transcript holds them in base64, so on the wire (binary protobuf) they are about 25% smaller.
+- Over its whole life, idle time included, the median chat is 0.5 KB/s and the p90 chat 2.6 KB/s. 8 chats for 10 hours: about 150 MB a day at the median, 750 MB at p90.
+- The numbers are an upper bound: a transcript also holds lines that the engine does not send to the app.
+- Not measured: the overhead of streamed text (`item.delta`). A test run of `claude` in stream mode failed on 21 Nov. Estimated at 1 to 2 KB/s at full speed.
+
+### 57.2 What crosses the network, by kind
+
+Code, git objects, builds and the agents stay on the host. Only what the window shows crosses.
+
+| Kind | Carried by | Expected rate |
+|---|---|---|
+| Chat events: text, thinking, tool calls and results, approvals, usage | `session:<id>`, binary protobuf | 57.1 |
+| Images in tool results | Inside chat events | The peaks of 57.1 |
+| Terminal bytes, open tabs only | `term:<id>`, raw bytes with a 16-byte header | Idle shell: about 0. Build log: 10 to 200 KB/s in bursts. A flood stops at 1 MiB not acknowledged, then a snapshot (about 0.5 MB) |
+| Reconnect catch-up | The same streams | Up to 32 MiB of terminal bytes, or a snapshot |
+| Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
+| Host status: workspaces, agent status, ports, usage | `host` | About 0 |
+| Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
+| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9) | 1 to 10 Mbit/s while it is watched (estimated) |
+
+**Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
+
+### 57.3 What is recorded
+
+- **Bytes.** The engine counts the bytes of each frame that it sends and receives, for each connection, by kind (the rows of 57.2), in memory. The port forward counts in its copy loop. Once a minute it writes one row for each kind that moved, in the host database: `{minute, device, workspace, kind, bytes_out, bytes_in, frames}`. Rows by minute are kept 30 days, then one row for each day.
+- **Round trip.** The app already sends a `Ping` every 10 seconds and gets a `Pong` (`proto/pitwall/v1/pitwall.proto`). The app keeps the time of each one: median and p95 for each hour.
+- **The link.** Direct or through the Tailscale relay, and which relay: from `tailscale status --json` on the client, once a minute (the field names are to check). A change is one line in the log.
+- **Drops.** Each drop and reconnect with its reason, and the time to catch up: from the reconnect to the last stream that leaves "catching up" (ARCHITECTURE.md 5.3).
+- **Skips.** Each time a slow viewer gets a snapshot in place of the terminal bytes (ARCHITECTURE.md 6.4). A count for each hour.
+- **The phone.** Its own bytes on mobile data and on Wi-Fi, by month, from the same counters on the host, by device.
+
+### 57.4 The page
+
+A "Network" page for each machine, in the devices page of section 3.
+
+| Part | What it shows |
+|---|---|
+| Now | Down and up for each connected device, a live line of the last 10 minutes. The round trip now, and "Direct" or "Relay (Frankfurt)" |
+| By kind | One bar for each kind of 57.2: today, 7 days, 30 days |
+| By workspace | The workspaces that moved the most bytes, and the top chat of each |
+| Link quality | Round trip median and p95 for each hour, drops, catch-up time, skips |
+| Key to echo | The time from a key to its echo in a terminal, from section 48. Shown here because the network is most of it |
+| The phone | Data on mobile data this month |
+
+- A small chip in the window footer only when something is wrong: "Relay, 140 ms" or "Slow link". Nothing when all is well.
+- A button "Copy as text" puts the page into the clipboard for an agent.
+
+### 57.5 Rules
+
+- Counts, sizes and times only. Never the content of a frame, a file name or a chat text (the same rule as 17.6 and 48).
+- The rows stay on the host and the numbers on the app's Mac. Nothing is sent anywhere.
+- The counters cost one addition for each frame. No sampling.
+
+### 57.6 Related sections
+
+- 17, row 3: the log already plans one line for each message, with its kind and size. 57 adds the totals by minute and the page.
+- 48: the speed of the app. Key to echo is shared.
+- 36 and 37: the use of AI (tokens, limits). 57 is the network side.
+
+### 57.7 First step, before the page
+
+1. Add the counters and the rows by minute of 57.3 in the engine, and the round trip in the app. No page.
+2. Use Pitwall for a week from outside the home, the phone included, then read the rows with one SQL query and put the real numbers in 57.1.
+3. Then decide 57.8, question 3.
+
+### 57.8 Open questions, each with a proposal
+
+1. Where the page lives? Proposed: one "Network" tab for each machine in the devices page (section 3), and the footer chip.
+2. The phone on mobile data: a setting "Load images only when tapped"? Proposed: yes, on by default on mobile data. Images are 58% of the bytes.
+3. Compression? Proposed: no, unless the week of 57.7 shows that the phone needs it. Then the reserved `zstd` flag of the frame header, only for text frames over 4 KiB (research/05-protocol-security.md). Tool results are text and shrink a lot; images do not.
+4. A warning when a link is slow? Proposed: the footer chip only, never a pop-up.
+5. Other numbers on the same page: memory, CPU and disk of each machine (17.2, row 6)? Proposed: yes, as one more part, "Machine", read from the same rows. One page then answers "why is it slow".
+
+## 58. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
