@@ -7970,15 +7970,19 @@ A passkey is a key pair that the browser makes for one website. The private half
 3. **On a borrowed computer.** "Log in" shows a QR code. The owner scans it with the iPhone and confirms with Face ID. The passkey never leaves the phone, so nothing stays on that computer. The computer needs Bluetooth on: the phone proves it is near (from memory, to check in 77.7).
 4. **The session.** After a login, the browser keeps a cookie that scripts cannot read and that no other site can send (`Secure`, `HttpOnly`, `SameSite=Strict`). It also opens the WebSocket, because a browser sends the cookie with it. The passkey is asked again only when the session ends:
 
-   | The owner… | On the owner's own computer | With "This is not my computer" |
+   | The owner… | "Stay logged in": Yes | "Stay logged in": No, this visit only |
    |---|---|---|
    | Refreshes the page | Not asked | Not asked |
    | Closes the tab and opens it again | Not asked, until the session ends (proposed: 30 days) | Asked |
    | Leaves it open and walks away | Not asked | Asked after a time with no use (proposed: 15 minutes) |
 
-   A cookie alone outlives a closed tab: it lives until the browser quits, and longer when the browser restores its last session. So for "This is not my computer", the host ends the session itself when its WebSocket stays closed for more than a few seconds (proposed: 30). A refresh reconnects within a second and keeps it; a closed tab ends it. The times go into CONTRACTS.md with the card.
+   **Which one: the owner picks, and the host proposes.** The host cannot know whose computer it is. It knows how the login was made: the browser says whether the passkey was on this computer (Touch ID, Windows Hello) or came from another device, such as the iPhone through the QR code (WebAuthn's `authenticatorAttachment`, from memory, to check in 77.7). After each login, one question: "Stay logged in on this computer?", with "Yes, 30 days" and "No, this visit only". The default is Yes when the passkey was on this computer, and No when it came from the phone. The owner can always pick the other one: a friend's computer for a week gets Yes.
+
+   **A computer that is not the owner's, used often** (a work PC): after a login with the phone, "Use this computer without your phone" makes a second passkey on that computer, kept by its browser or by Windows Hello. Later logins there need no phone. It shows in "Web sessions" (6) with its own "Remove".
+
+   A cookie alone outlives a closed tab: it lives until the browser quits, and longer when the browser restores its last session. So for "No, this visit only", the host ends the session itself when its WebSocket stays closed for more than a few seconds (proposed: 30). A refresh reconnects within a second and keeps it; a closed tab ends it. The times go into CONTRACTS.md with the card.
 5. **What the browser keeps, and what it can reach.** The browser keeps the cookie only. The passkey is never in the page: the page can only ask the browser to sign, and the browser asks for Touch ID or Face ID first. The page runs in the browser's sandbox, so it cannot read the files of the computer it runs on. Everything it shows comes from the host. A file goes from that computer to the host only when the owner picks it.
-6. **The list.** Settings, "Web sessions": each browser, its last use, and "Log out". The phone gets a notice at each new web login.
+6. **The list.** Settings, "Web sessions": each browser, Yes or No, its last use, and "Log out". Yes and No can be changed there, from the Mac or the phone. The phone gets a notice at each new web login.
 
 For the engine, a web session is a new kind of device, beside the Mac's token and the phone's key (CONTRACTS-7.md). The check of a passkey is a P-256 signature, and `ring`, already a dependency of the engine, verifies it. So no new dependency is expected; to confirm with the card.
 
