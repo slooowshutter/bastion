@@ -263,7 +263,7 @@ private struct IdeaFront: View {
                     IdeaTranscript(model: model, ideas: ideas, row: row, whole: whole)
                 } accessory: {
                     // Card A1102. Its transcript is the whole talk (CONTRACTS-11.md 2.2): the talk itself is one click away.
-                    if !row.idea.talkID.isEmpty {
+                    if row.talk != nil {
                         DashboardGhostButton(
                             title: DashboardIdeasWords.fromTalk(row.idea.createdMs, in: model), glyph: "arrow.up.right", look: look, id: DashboardIdeasID.talk
                         ) { ideas.openTalk(of: row) }
@@ -289,15 +289,28 @@ struct DashboardFrontSection<Content: View, Accessory: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 6) {
-                Text(title).font(look.ui(12.5, .medium)).foregroundStyle(look.soft)
-                if let count { Text(count).font(look.ui(12)).foregroundStyle(look.muted) }
-                Spacer(minLength: 12)
-                accessory()
+            // The action at the right of the title while the row holds both; else under it.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 6) {
+                    head
+                    Spacer(minLength: 12)
+                    accessory().fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    head
+                    accessory()
+                }
             }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var head: some View {
+        HStack(spacing: 6) {
+            Text(title).font(look.ui(12.5, .medium)).foregroundStyle(look.soft)
+            if let count { Text(count).font(look.ui(12)).foregroundStyle(look.muted) }
+        }
     }
 }
 

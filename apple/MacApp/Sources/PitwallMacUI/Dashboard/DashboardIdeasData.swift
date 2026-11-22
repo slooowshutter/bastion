@@ -19,6 +19,9 @@ struct DashboardIdeaRow: Equatable, Identifiable {
 
     var isVoice: Bool { idea.source == "voice" }
 
+    /// Card A1102. The talk it was said in, on its own host; nil for an idea typed, or of version 1.
+    var talk: DashboardRowKey? { idea.talkID.isEmpty ? nil : DashboardRowKey(hostID: id.hostID, id: idea.talkID) }
+
     /// The title on one line, never a control or a line break.
     var title: String {
         let title = PairSheetModel.shown(idea.title)
@@ -193,8 +196,8 @@ final class DashboardIdeas: ObservableObject {
     /// Card A1102. The talk that `row` was said in opens on the Talks page (CONTRACTS-11.md 8.2). An idea typed, or
     /// of version 1, has none: nothing happens.
     func openTalk(of row: DashboardIdeaRow) {
-        guard let dashboard, !row.idea.talkID.isEmpty else { return }
-        DashboardTalks.of(dashboard).show(DashboardRowKey(hostID: row.id.hostID, id: row.idea.talkID))
+        guard let dashboard, let talk = row.talk else { return }
+        DashboardTalks.of(dashboard).show(talk)
         dashboard.page = .talks
     }
 

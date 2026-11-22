@@ -57,7 +57,7 @@ final class DashboardTalksSampleHost {
     }
 
     /// A talk as `list_talks` gives it: its last part only, no lines, no ideas.
-    static func listed(_ talk: PWTalk) -> PWTalk {
+    nonisolated static func listed(_ talk: PWTalk) -> PWTalk {
         var listed = talk
         listed.parts = talk.parts.max { $0.part < $1.part }.map { [$0] } ?? []
         listed.lines = []
