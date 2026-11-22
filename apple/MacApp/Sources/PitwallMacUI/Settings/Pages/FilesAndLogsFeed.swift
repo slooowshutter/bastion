@@ -357,10 +357,14 @@ final class FilesAndLogsFeed: ObservableObject {
 
     // The page.
 
-    /// A page that shows the list comes: the hosts are read, and the list of the host when there is none yet.
+    /// A page that shows the list comes: the hosts are read, and the list of the host again (sizes and "now" change
+    /// while the page is away).
     func appeared() {
         showing += 1
+        let shown = list != nil
         hostsChanged()
+        if shown, reading == nil { read() }
+        publish()
     }
 
     func disappeared() {

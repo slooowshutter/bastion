@@ -296,6 +296,11 @@ private final class A1204Bench {
     bench.feed.reload()
     bench.hosts.answer(try #require(bench.hosts.last("home", isList)), a1204Answer(a1204List()))
     #expect(bench.feed.facts.phase == .shown)
+    // The page comes back: the list is read again, and shows meanwhile.
+    bench.feed.disappeared()
+    let reads = bench.hosts.commands { isList($0) ? true : nil }.count
+    bench.feed.appeared()
+    #expect(bench.hosts.commands { isList($0) ? true : nil }.count == reads + 1 && bench.feed.facts.phase == .shown)
     // No host at all.
     let none = A1204Bench()
     none.hosts.hosts = []
