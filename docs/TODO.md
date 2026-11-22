@@ -3369,6 +3369,8 @@ A brand-new project has nothing to read yet. It starts from the owner's profile 
 - **"Try it."** Pitwall makes a new workspace with the accepted settings and runs the setup command in its Setup tab. If it fails, the agent reads the error and proposes a fixed command, at most 3 times, then it stops and shows the error.
 - Its prompt can be changed like the others (28.2).
 
+A brand-new project has no code to read. Choosing its stack, with the options drawn side by side, comes first: section 72.
+
 ## 29. Grok Bot inside Pitwall: Chief drives it, our own UI mirrors it
 
 Asked by the owner on 12 Nov. In their words:
@@ -5242,6 +5244,8 @@ Asked by the owner on 16 Nov, note 75 in `notes/2026-11-16-owner-notes-whitehors
 **The problem.** A workspace has no front page. Its name is a city (B6), so it says nothing about the work. To know what a workspace is about, the owner opens it and scrolls its chats, or asks the agent, which costs a message and part of the limit. A workspace with three chats over four days has no one place that says what it is, what was decided, how the goal changed, and what is still on the owner.
 
 **The idea.** Every workspace gets a card, like a README: one short page that the engine and a small model keep fresh by themselves. It is the first thing the owner sees of a workspace, and the first thing Chief and every new chat read.
+
+The card covers one workspace. The map of the whole app, what runs where, its routes and its folders, is 72.5, and the card links to it.
 
 **What it completes.** Three parts of this list each cover one piece: the brief of each chat (5.2: goal, done, next, open question), the stage and "left before merge" of the workspace (35), and the owner's own items (30). None covers the whole workspace over time. The card puts the three together, for all the chats of the workspace, and adds what is new: a summary of everything that was said, and the evolution.
 
@@ -7440,7 +7444,203 @@ One profile for each kind of project. The first is "Web app". Others, an iPhone 
 
 Idea only. Not started. Not in PLAN.md. No profile, no page and no check.
 
-## 71. Still to do for this list
+## 72. Choose the stack by seeing it: the options of a new project drawn side by side, a short lesson on the one picked, and a map of the app (22 Nov)
+
+Asked by the owner on 22 Nov, in two messages (sg-1 and sg-2 in `notes/2026-11-22-owner-notes-stack-guide.md`). In the owner's words:
+
+> when you start a new project, you say what you want. And then it gives you like recommendations of like web, which tech stack to use, which language, which framework, which all of that. And then you can give you proposition inside the UI, give you like schemas of like how the API route, how the folders structure might be different, what's the difference. Maybe on top of that latency, pros and cons, all with visuals, you know inside the app directly. […] Like you know giving like a mini tutorial of like the framework or the stuff based on the project that users so we can gain an understanding on like which one to choose and why. And have some knowledge about it.
+
+> it's just an nice UI that explain, you know in detail like the file structure, which tool versus the other one, why For example, like if you want to be like a new app, why you should do the front end in JavaScript or TypeScript and then the backend in Rust, for example, or in Python, stuff like this. Um, what runs where? Maybe like a highlight overview of, you know, the app itself
+
+Idea only, no build. Not started. Not in PLAN.md. Builds on "New project" (E28, A12), "Set up this project" (28.6), the profile of how the owner builds (70), the sheet and the Compare page (56), the workspace card (44) and the memory of the owner (32). Nothing like it existed on 22 Nov (sg-1).
+
+**What the owner asked.**
+
+- Say what the app is. Get a recommendation: web or native, which language, which framework, the front and the back.
+- See each option in the app, drawn: the folder structure, the API routes, what runs where, and what differs from one option to the next.
+- Latency, pros and cons, as pictures, not paragraphs.
+- The why of each choice. For example: the front in JavaScript or TypeScript, the back in Rust or in Python.
+- A short lesson on the framework, built on the owner's own project, to understand the choice and keep the knowledge.
+- An overview of the app itself, at a glance.
+
+**The problem today.** "New project" makes an empty folder with git and a README (E28). The stack is then what the first agent picks, or what the owner already knows. The agent picks in a paragraph: no drawing, no comparison, no number, and no source. What a choice changes shows only once the code exists, and by then a change of stack is a rewrite. Section 70 remembers the owner's choices. This section helps make a choice, shows why, and teaches it.
+
+### 72.1 The flow
+
+1. **Describe.** In "New project" (A12), after the name, one box: "What are you building?" Typed or spoken. Two buttons: "Help me choose" and "I know my stack". The second uses the profile of 70 and skips this section.
+2. **Questions.** The agent asks only what changes the stack, on one sheet (56.1), each with a proposal: who uses it (web, phone, both), how many people at once, live updates or not, heavy work (AI, video, data), where the data must live, and how it is hosted and paid. Six questions at most. A question left alone keeps its proposal.
+3. **Options.** Two or three stacks, never one, four only when the owner asks. One is marked as the proposal, with its reason in one sentence. When the profile of 70 names a framework, it is option A, and another option shows only when the project needs what the profile lacks, and it says what.
+4. **Compare.** The options side by side (72.3). "Why?" on any part answers in a side panel.
+5. **Pick.** "Build with A". A mix is a free answer: "A, with Python for the reminders".
+6. **Lesson.** Optional, about ten minutes (72.4), before or after the project is made.
+7. **Make.** The agent makes the project with the starter's own flags (as in 70.2), writes the decision into the repo (72.6) and runs the setup of 28.6. The drawings become the map of the app (72.5).
+
+### 72.2 What one option shows
+
+Each option is one card with the same parts in the same order, so two cards compare part by part.
+
+| Part | What it shows | Drawn as |
+|---|---|---|
+| Summary | One line: "One TypeScript app: Next.js for the pages and the API, Postgres, on Vercel". The proposal mark | Text |
+| What runs where | Each piece and the place it runs: the phone or the browser, a CDN, a server or functions, the database, the background jobs, the outside services (payments, email). Arrows for each call, with its kind (HTTP, SQL, webhook) | Lanes, one for each place, with boxes and arrows. The containers of the C4 model on its deployment view |
+| Languages | Which language runs where, and why, in one line each | A label on each box of "What runs where" |
+| Folder tree | The tree of this project as it will be made, with the names from the description (`app/book/[courtId]/page.tsx`, not `app/example`), one line for each folder | A tree. What differs from the other options is in the accent color |
+| API routes | Method, path, what it does, who calls it, who may call it | A table |
+| One request | The main action of the app, for example "book a court", traced through each hop: the network, the app, the database, an outside service | A bar of time cut into hops, each hop with its source (72.3) |
+| Pros and cons for this project | Three of each at most, each tied to this project, never generic ("one schema checks the form and the API", not "type safety") | Two columns |
+| Cost | Hosting each month at 100, 10,000 and 1,000,000 visits, from each provider's price page, with its date | A small table |
+| What is new to learn | The concepts this option asks for, minus what the owner already knows (32 and the owner's projects) | A list with a count: "4 new ideas" |
+| Agents | How well an agent works alone on it: type checks, tests, one language or two, how long a check takes | One line each |
+| Health | The version, the licence, the last release and the downloads, from the registry, with the date | One line |
+
+**No invented number.** Every number says where it comes from: "measured on this Mac", "price page of Vercel, 22 Nov", or "estimate", with the reason in one line. An estimate is drawn grey, a measure solid.
+
+### 72.3 Compare: options side by side, and latency measured
+
+- **Columns.** Two to four columns with the same rows. A row where all options are the same folds into one line. Keys as in 56.3: 1 side by side, 2 one at a time with the arrows.
+- **Trees.** The trees line up folder by folder. A folder that exists in one option only is in the accent color: `api/` in B, none in A.
+- **What runs where.** The same lanes in each column. A box that one option adds is marked, with its cost in one line: "B adds a second server, in Python: one more deploy, one more language".
+- **"Why?"** On any part: a short answer in the side panel, about this project, with a link to the source. The owner's examples:
+  - *Why TypeScript and not JavaScript for the front?* The same language, with types checked before the code runs. Here the booking form and the API share one schema, so a wrong field fails at build time, not in front of a member. `create-next-app` makes a TypeScript project by default.
+  - *Why Rust or Python for the back?* Python when the project needs its libraries (data, AI) or speed of writing. Rust when one small server must hold many connections, or the cost of each request matters at scale. For a club with tens of bookings an hour, neither is needed, and a second language costs a second deploy. So the proposal is TypeScript at both ends.
+- **Latency, measured.** A "Measure" button. The engine makes each option in a throwaway worktree with its starter, builds the main route with a local database, runs it on a free port (as 30.4), and sends a few hundred requests. It shows p50 and p95 for each option, split by hop, and deletes the worktrees after. The network hop is shown apart: it depends on the region of the host, not on the stack. It runs only on the button, because it takes a few minutes and downloads the starters.
+- **Why measure, not quote a benchmark.** The benchmark most quoted for web frameworks, TechEmpower's, stopped: its last round was 23, in February 2025, and its repository was archived on 24 March 2026. Its tests are small fixed routes, not this project's route. A measure of the real route on the owner's Mac shows how much of the time is the framework and how much is the network and the database.
+- **Choose.** "Choose" on a column answers the sheet, as in 56.3.
+
+### 72.4 The lesson: the framework, taught on this project
+
+A short lesson on the stack picked, built from this project, not from a generic tutorial.
+
+- **Five to eight steps.** Each step is one idea of the framework, in two or three sentences, shown on this project's own file. For example: "A file at `app/book/[courtId]/page.tsx` is the page `/book/12`. It runs on the server by default, so the list of free courts is read from the database before the page reaches the phone." The file lights up on the tree, and its box lights up on "What runs where".
+- **The other options, in one line.** Each step says how the options not taken do the same thing: "In B, this route is a FastAPI function in `api/app/routers/bookings.py`". The choice stays understood.
+- **What the owner knows is skipped.** From the memory of 32 and the owner's projects: "You know React: 3 steps skipped". A button shows them anyway.
+- **Try it.** On a switch: one small piece to write by hand in each step, as the Learning style of Claude Code, which leaves one `TODO(human)` for the person to write.
+- **Check yourself.** One question at the end of a step, on a button, never in the way.
+- **Kept.** The lesson is kept on the project's page in Bastion and opens again from the map (72.5).
+
+### 72.5 The map of the app
+
+Once the project exists, the same drawings stay as its map: what runs where, the tree with one line for each folder, the routes, the tables of the database, and the outside services. It opens from the project and from the workspace card (44).
+
+- **True to the code, not to the plan.** The map is drawn again from the code when a PR merges into the base branch, for the parts that changed only, with a cheap model. It says "as of" a commit. When the code left the plan, it says so: "The plan had no queue. The code has one since PR #12."
+- **Each box opens.** A file opens in the viewer (16). A server opens its bar of what runs (41).
+- **One drawing for every project.** It works the same for a project made before this section: "Draw the map" reads the code.
+
+### 72.6 What goes into the repo
+
+- **`docs/STACK.md`.** One page: the stack, the date, the options not taken and why, each in one line. `AGENTS.md` points at it, so no agent asks again "why not Rust?", and none brings a second framework in by habit.
+- **The rest stays in Bastion.** The drawings are data in Bastion, not pictures in the repo. They would age in git, and the map is kept true from the code anyway (72.5).
+
+### 72.7 How it would be drawn and built
+
+- **The agent never draws. It returns data.** One fixed shape for each option: the places, the pieces, the calls, the tree, the routes, the hops, the pros, the cons, the cost rows, and a source for each number. A tool of Bastion's MCP server (38), `propose_stacks`, takes this shape, as `ask_owner` does in 56.4.
+- **The app draws each kind natively.** Lanes and boxes, a tree, a table and bars, in SwiftUI, the same on the Mac and the phone. Every option is drawn the same way, so they compare. No web view and no Mermaid: Mermaid needs its JavaScript library, a new dependency (16, question 5).
+- **The tree is not guessed.** The engine runs each starter in a temp folder (`create-next-app --yes`, for example) and reads the tree it really makes. The agent adds the project's own files, marked "will be added".
+- **The phone.** One option at a time, swiped, as the Compare page on the phone (56.3).
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The data shape, `propose_stacks`, and the cards with the tree and the routes | Engine, MCP server (38), app |
+| 2 | "What runs where" and the request bar, drawn; the columns of Compare | App |
+| 3 | "Measure": starters in throwaway worktrees, a few hundred requests, p50 and p95 | Engine |
+| 4 | The lesson | App, prompt (28) |
+| 5 | The map, drawn again on each merge | Engine, app |
+
+### 72.8 What others do
+
+Checked on 22 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Firebase Studio, App Prototyping agent | Before any code, a blueprint from the prompt: a name, the features, the style and the stack. The person can change it before code is made, and Firebase calls it an agreement between the person and the code. But its stack part could not be changed (Firebase blog, July 2025): Next.js, TypeScript and Tailwind, with Genkit for AI | A plan to see and change before any code. Not a single stack |
+| Lovable | One stack for every project: TanStack Start for apps made from 13 May 2026, React and Vite before, and Postgres | Nothing to take for the choice. The builders pick for the person and say little about why |
+| Better-T-Stack | A web page to pick each part of a TypeScript stack, one click each. It gives back one command that makes the project | Pick part by part, and make the project with the starter's own command. It says no why and draws nothing |
+| Kiro (AWS) | Specs before code: `requirements.md`, then `design.md` (the architecture, sequence diagrams, the technology choices), then `tasks.md`, approved one at a time | The design written before the code, approved, and kept in the repo (72.6). Kiro shows one design in text, not options side by side |
+| DeepWiki (Cognition), Google Code Wiki, Windsurf Codemaps | Diagrams of code that exists: architecture, data flows. Code Wiki draws them again after changes. In Codemaps a click on a node opens its code | The map of 72.5: kept true, each box opens. They map code once it exists. None helps choose before it does |
+| Claude Code, output styles | "Explanatory" adds short insights on the choices made. "Learning" also leaves one `TODO(human)` for the person to write | "Try it" in the lesson (72.4) |
+| ChatGPT study mode, Gemini Guided Learning (July and August 2025) | Step by step, with questions. Gemini adds diagrams and quizzes | Steps, and one check on a button |
+| The C4 model (Simon Brown) | Diagrams at four levels: context, containers, components, code, plus a deployment view. No fixed notation | "What runs where" is its containers on its deployment view. One level, no more |
+| TechEmpower Framework Benchmarks | The most quoted speed table of web frameworks. Last round 23, February 2025. Archived 24 March 2026 | Not quoted. Bastion measures this project's route on the owner's Mac (72.3) |
+| roadmap.sh | Articles such as "the best backend languages", each with pros and cons | Nothing: generic, not tied to a project |
+
+**What nobody does.** Two to four stacks for one described project, drawn the same way side by side (what runs where, the real tree, the routes, one request), with numbers that say where they come from and a latency measured on the owner's machine. Then a lesson on the one picked, on the project's own files, and the same drawings kept as the map of the app. Bastion can, because it already runs starters, worktrees and servers on known ports (28.6, 30.4, 41).
+
+Sources:
+
+- [Firebase Studio: the App Prototyping agent](https://firebase.google.com/docs/studio/get-started-ai), [Firebase blog: Studio tips and tricks 2](https://firebase.blog/posts/2025/07/studio-tips-tricks-2)
+- [Next.js: `create-next-app`, TypeScript by default](https://nextjs.org/docs/app/api-reference/cli/create-next-app)
+- [Lovable docs: FAQ, the stack](https://docs.lovable.dev/introduction/faq)
+- [Better-T-Stack: CLI commands and the builder](https://better-t-stack.dev/docs/cli-commands)
+- [Kiro: specs](https://kiro.dev/docs/specs/concepts)
+- [Windsurf Codemaps](https://cognition.ai/blog/codemaps), [Google: Code Wiki](https://developers.googleblog.com/en/introducing-code-wiki-accelerating-your-code-understanding/)
+- [Claude Code: output styles](https://code.claude.com/docs/en/output-styles)
+- [OpenAI: study mode](https://openai.com/index/chatgpt-study-mode/), [TechCrunch: Gemini Guided Learning](https://techcrunch.com/2025/08/06/google-takes-on-chatgpts-study-mode-with-new-guided-learning-tool-in-gemini/)
+- [The C4 model](https://c4model.com/)
+- [TechEmpower: round 23](https://www.techempower.com/blog/tag/round-23/), [the archive of the benchmarks, 24 March 2026](https://dev.to/kaliumhexacyanoferrat/techempower-framework-benchmarks-are-now-archived-whats-next-3l0a)
+- [roadmap.sh: backend languages](https://roadmap.sh/backend/languages)
+
+### 72.9 An example: a booking site for a padel club
+
+The description: "Members of a padel club book a court, pay, and get a reminder the day before." The questions settle: web first, phone browsers, about 300 members, no live updates, Stripe for payments.
+
+| | A, the proposal | B | C |
+|---|---|---|---|
+| Summary | One TypeScript app: Next.js for the pages and the API, Postgres, on Vercel | Next.js for the pages, Python (FastAPI) for the API | Next.js for the pages, Rust (Axum) for the API |
+| What runs where | Browser: the pages. Vercel: the pages made on the server, the API as functions, the daily cron. Postgres. Stripe. Email | Browser. Vercel: the pages. One server: FastAPI and the daily job. Postgres. Stripe. Email | As B, with one Rust program in place of FastAPI |
+| Deploys | 1 | 2 | 2 |
+| Languages | TypeScript | TypeScript and Python | TypeScript and Rust |
+| The booking's type | One Zod schema in `lib/types/booking.ts`, for the form and the API | A Pydantic model, and TypeScript types generated from the OpenAPI schema that FastAPI publishes | A Rust struct, and TypeScript types generated from it or from an OpenAPI schema |
+
+The routes are the same in the three options. Only the file that holds each one changes.
+
+| Method | Path | What it does | Called by | Who may |
+|---|---|---|---|---|
+| GET | `/api/courts?date=` | The free courts of a day | The browser | Anyone |
+| POST | `/api/bookings` | Books a court and starts the payment | The browser | A signed-in member |
+| GET | `/api/bookings` | My bookings | The browser | A signed-in member |
+| DELETE | `/api/bookings/:id` | Cancels | The browser | The member who booked |
+| POST | `/api/webhooks/stripe` | The payment went through | Stripe | Stripe's signature |
+| Job | Reminders | Each evening, the bookings of tomorrow | The scheduler | Nobody from outside |
+
+The trees, as the cards draw them. A follows the owner's profile of 70 (no `src/`, the types in `lib/types/`). C keeps `src/` in `api/`, because Cargo looks for the code there by default: a profile line says which kind of project it is for.
+
+```
+A                                   B                                   C
+app/                                web/      (the Next.js pages)       web/      (as B)
+  page.tsx        free courts       api/                                api/
+  book/[courtId]/page.tsx             app/main.py                         src/main.rs
+  account/page.tsx                    app/routers/bookings.py             src/routes/bookings.rs
+  api/bookings/route.ts               app/routers/stripe.py               src/routes/stripe.rs
+  api/bookings/[id]/route.ts          app/models.py   (Pydantic)          src/jobs/reminders.rs
+  api/webhooks/stripe/route.ts        app/jobs/reminders.py               Cargo.toml
+  api/cron/reminders/route.ts         pyproject.toml
+lib/types/booking.ts  (Zod)
+lib/db.ts
+vercel.json       the daily cron
+```
+
+| | A | B | C |
+|---|---|---|---|
+| For | One language, one deploy. One schema checks the form and the API. Vercel's cron covers the daily reminder | Python's libraries are there the day the club wants data or AI, for example the busy hours of next week | One small program, little memory, cheap to host at scale. The API's types are checked when it compiles |
+| Against | A function that has not run for a while starts slower. Hosting is shaped by Vercel, and a move costs work | Two languages and two deploys. The types of the two ends are kept in step through the OpenAPI schema. One more server to pay and watch | Two languages and two deploys. Rust is slower to write and to learn, and its checks take longer for an agent. Its speed is not needed for tens of bookings an hour |
+
+**The proposal, in one sentence.** A: one language and one deploy fit a club of 300 members, and B or C only pay off when the project needs Python's libraries or the speed of Rust.
+
+### 72.10 Open questions, each with a proposal
+
+1. Offered on every new project, or only on ask? Proposed: on every new project, as "Help me choose" next to "I know my stack". One click skips it.
+2. How many options? Proposed: two or three, four on ask.
+3. Measure the latency by default, or on a button? Proposed: on a button. It downloads the starters and takes a few minutes.
+4. Where is the lesson kept? Proposed: in Bastion, on the project's page. Only the decision (`docs/STACK.md`) goes into the repo.
+5. Which model? Proposed: the owner's default model for the options, once for each project. A cheap model to keep the map true.
+6. Web apps only, or native apps and command-line tools too? Proposed: web first, the owner's most common kind (70). The data shape already has the places "phone" and "desktop".
+7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later.
+
+### 72.11 Status
+
+Idea only. Not started. Not in PLAN.md. No options sheet, no drawing, no measure, no lesson and no map exist yet.
+
+## 73. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7453,3 +7653,4 @@ Idea only. Not started. Not in PLAN.md. No profile, no page and no check.
 - Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.
 - Idea added 22 Nov, idea only and not started: 69, a chat with no project. It is not in PLAN.md. It points at 19 and at 68. "Still to do for this list" moved from 69 to 70.
 - Idea added 22 Nov, idea only and not started: 70, one profile of how the owner builds, applied to every new project. Not in PLAN.md. 70 points at 27, 28.6 and 32. One sentence in 28.6 and one in 32 point at 70. "Still to do for this list" moved from 70 to 71.
+- Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
