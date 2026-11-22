@@ -83,6 +83,9 @@ use crate::engine::{Engine, failed, now_ms, workspace_env, workspace_folder};
 
 pub use read::{RawRecord, local_time, raw_records, rebuild_usage};
 pub use start::check_journal;
+// Card E1202: the inventory of an agent in a workspace takes the check of
+// CONTRACTS-5.md 5.10 that a chat start takes (`project_config_check`).
+pub(crate) use project_config::Check;
 
 /// The waits of the conversations of part 5 (CONTRACTS-5.md section 20).
 /// `default()` takes each from `limits.rs`; a test sets short ones with

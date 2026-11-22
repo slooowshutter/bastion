@@ -32,6 +32,8 @@ pub mod moves;
 pub mod orgs;
 pub mod projects;
 pub mod push;
+// Part 12 (CONTRACTS-12.md 9.4): the table `agent_server_choice`, card E1202.
+pub mod server_choices;
 pub mod subagents;
 pub mod terminals;
 pub mod tools;
