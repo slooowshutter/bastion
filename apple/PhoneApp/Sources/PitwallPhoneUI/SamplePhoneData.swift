@@ -323,3 +323,103 @@ enum PhoneKey: String, CaseIterable, Sendable {
         }
     }
 }
+
+// MARK: Ideas (card A1001)
+
+/// The ideas of the pictures and of the fixture host: a founder's week of
+/// talks and typed notes.
+enum PhoneIdeasSample {
+    /// The moment of the pictures: Saturday 21 November 2026 at 16:40, here.
+    static let now: Date = {
+        let parts = DateComponents(year: 2026, month: 11, day: 21, hour: 16, minute: 40)
+        return Calendar.current.date(from: parts) ?? Date(timeIntervalSince1970: 1_795_279_200)
+    }()
+
+    /// The one idea that waits in the pending file.
+    static let pendingID = "7c2af438-d7c5-4a6e-aa04-87cf5c7e00fc"
+    /// The idea of the picture of one idea.
+    static let leaguesID = "68c33936-b836-4ec9-b221-aeeeb8238287"
+
+    private static func idea(
+        _ id: String, minutesAgo: Int, _ source: String, _ title: String, body: String = "", summary: String = "", transcript: [String] = []
+    ) -> PhoneIdea {
+        PhoneIdea(
+            ideaID: id, title: title, body: body, summary: summary, transcript: transcript.joined(separator: "\n"), source: source,
+            createdMs: PhoneIdea.milliseconds(now.addingTimeInterval(-Double(minutesAgo * 60))))
+    }
+
+    static let leaguesTranscript = [
+        "Owner: Okay, FitFight. People join, see they're ranked three hundred and fortieth, and never come back.",
+        "Agent: So the problem is the first week. What would make a new member feel they can win?",
+        "Owner: Small groups. Like eight people at the same level.",
+        "Agent: Leagues, then. Do they reset every week or every month?",
+        "Owner: Every week. Monday morning. Top two go up, bottom two go down.",
+        "Agent: That loop works for Duolingo. The risk is empty leagues in small gyms. How many active members does a gym have?",
+        "Owner: Thirty, forty. Fine, we fill leagues across gyms then.",
+        "Agent: Saved.",
+    ]
+
+    static let ideas: [PhoneIdea] = [
+        idea(
+            pendingID, minutesAgo: 4, PhoneIdea.Source.voice, "Morning brief read out at 8",
+            body: "What finished overnight.\nWhat needs me first.\nWhat failed, and why.",
+            summary: "Bastion reads a two-minute brief at 8: what the agents finished overnight, what needs you, what failed."),
+        idea(
+            leaguesID, minutesAgo: 38, PhoneIdea.Source.voice, "Weekly leagues in FitFight",
+            body: "Leagues of eight, matched by level.\nThey reset every Monday: the top two go up, the bottom two go down.\nA new member can win in the first week.\nLeagues fill across gyms when a gym is small.",
+            summary: "Small weekly leagues, matched by level, so a new member wins early and comes back. Promotion and relegation every Monday.",
+            transcript: leaguesTranscript),
+        idea(
+            "b6511554-5db2-4c02-a7a2-ff5c658f11c8", minutesAgo: 2 * 60 + 5, PhoneIdea.Source.voice, "Price per seat, not per agent",
+            body: "Teams think in seats.\nAgents are our cost, up to a fair use line.",
+            summary: "One price per seat. Agent usage is included up to a fair use line, so nobody counts agents before starting one."),
+        idea(
+            "97de00d8-5c79-4af9-96d3-0a39672f25c4", minutesAgo: 5 * 60 + 12, PhoneIdea.Source.typed, "Pair the phone in the first minute",
+            body: "Show the pairing code on the first launch of the Mac app, before any setup."),
+        idea(
+            "a38768fe-6178-4c5b-aba2-9ad949b10950", minutesAgo: 20 * 60, PhoneIdea.Source.voice, "Pit stop window on the F1 dashboard",
+            summary: "Predict the next stop from tyre age and the gaps, and draw the window as a band on the lap chart."),
+        idea(
+            "34c3ee5c-e6d5-4c71-97fb-6e12c2ca4bfb", minutesAgo: 26 * 60, PhoneIdea.Source.typed, "Share sheet straight into Ideas",
+            body: "A post or a link from any app, one line of comment, saved."),
+        idea(
+            "aac4e3e8-e13d-4f9a-8fb6-e9151d1f3478", minutesAgo: 31 * 60, PhoneIdea.Source.voice, "Approve from the lock screen",
+            summary: "A long press on the notification shows the command with Allow and Deny. No need to open the app."),
+        idea(
+            "3751f2c7-d4b3-48a1-a931-2fcfba8772bc", minutesAgo: 3 * 24 * 60, PhoneIdea.Source.voice, "Night shift report as a podcast",
+            summary: "Five minutes of audio at 7, made from the night's pull requests, for the drive to work."),
+        idea(
+            "864a02dc-f486-4b93-a836-4f634a1da4cd", minutesAgo: 4 * 24 * 60, PhoneIdea.Source.voice, "Glossary terms as flash cards",
+            summary: "Reuse the 212 terms of the Police Nationale glossary for a review mode with spaced repetition."),
+        idea(
+            "5bdd4ebf-25c3-42b2-9810-3df34e57d112", minutesAgo: 6 * 24 * 60, PhoneIdea.Source.typed, "Strava sync without the API",
+            body: "Read the export file that the owner drops in, once a week."),
+        idea(
+            "fb064c41-f26d-423a-8937-e81182111c9a", minutesAgo: 12 * 24 * 60, PhoneIdea.Source.voice, "Open source the terminal renderer",
+            summary: "The renderer is the part other teams ask about. Open it, keep the agent layer closed."),
+    ]
+
+    /// The talk of the picture of a talk that runs.
+    static let talkLines = [
+        "Owner: The brief should also say which pull requests are safe to merge.",
+        "Agent: Only when the checks are green and the diff is small. What counts as small for you?",
+    ]
+
+    static func values(talk: IdeasTalkValues = .idle, ideas: [PhoneIdea] = ideas) -> IdeasValues {
+        IdeasValues(
+            host: PhoneSample.host, hostMuted: false, sections: IdeasScreen.sections(ideas, pending: [pendingID], now: now), note: nil,
+            talk: talk)
+    }
+
+    static var talking: IdeasValues {
+        values(talk: IdeasTalkValues(phase: .talking, lines: talkLines, end: nil))
+    }
+
+    static var empty: IdeasValues { values(ideas: []) }
+
+    /// The picture of one idea: the weekly leagues, with its talk.
+    static var idea: IdeaValues {
+        let leagues = ideas.first { $0.ideaID == leaguesID } ?? ideas[0]
+        return IdeaValues.of(leagues, pending: false, refused: nil, transcript: .lines(IdeaValues.lines(of: leagues.transcript)), now: now)
+    }
+}

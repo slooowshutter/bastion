@@ -58,6 +58,11 @@ targets:
             CFBundleURLSchemes:
               - pitwall
         NSCameraUsageDescription: Bastion uses the camera to read the pairing code that your Mac shows.
+        # Card A1001 (CONTRACTS-10.md 5.5): the talk with the voice agent uses
+        # the mic, and goes on with the screen off.
+        NSMicrophoneUsageDescription: Bastion listens while you talk to your voice agent.
+        UIBackgroundModes:
+          - audio
         # As in the Mac app: WebSocketDialer.isPlainAllowed, TailnetCheck and
         # the address rule are the checks that hold.
         NSAppTransportSecurity:

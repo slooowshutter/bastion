@@ -22,6 +22,40 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case chat
     /// One terminal of a workspace.
     case terminal
+    /// Card A1001: the Ideas tab with its ideas.
+    case ideas
+    /// The Ideas tab before the first idea.
+    case ideasEmpty = "ideas-empty"
+    /// The Ideas tab while a talk runs.
+    case ideasTalking = "ideas-talking"
+    /// One idea, with the transcript of its talk.
+    case idea
+
+    /// The values of the Ideas tab that this screen shows, or nil for a
+    /// screen that is not the Ideas tab.
+    var ideasSample: IdeasValues? {
+        switch self {
+        case .ideas: PhoneIdeasSample.values()
+        case .ideasEmpty: PhoneIdeasSample.empty
+        case .ideasTalking: PhoneIdeasSample.talking
+        case .workspaces, .chat, .terminal, .idea: nil
+        }
+    }
+}
+
+extension PhoneScreen {
+    /// The screen with the sample data, as the pictures draw it. The two
+    /// first screens of the tabs have the tab bar (card A1001).
+    @MainActor @ViewBuilder var sampleView: some View {
+        switch self {
+        case .workspaces: WorkspacesScreen().phoneTabBar(.workspaces)
+        case .chat: ChatScreen()
+        case .terminal: TerminalScreen()
+        case .ideas, .ideasEmpty, .ideasTalking:
+            IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
+        case .idea: IdeaScreen(values: PhoneIdeasSample.idea)
+        }
+    }
 }
 
 /// A screen above the workspaces, and the workspace that it is about.
@@ -66,8 +100,12 @@ public struct PhoneRoot: View {
     /// How this run starts, from its arguments.
     let start: PhoneStart
 
+    /// `--screen` names a screen of the Ideas tab (card A1001).
+    private let ideasScreen: PhoneScreen?
+
     public init(arguments: [String]) {
         start = Self.start(for: arguments)
+        ideasScreen = Self.readsArguments ? Self.ideasScreen(for: arguments) : nil
         _path = State(initialValue: Self.readsArguments ? Self.path(for: arguments) : [])
         // Nothing is built here: SwiftUI may make this value again, and the
         // model, its folder and its connections must be made once.
@@ -106,11 +144,26 @@ public struct PhoneRoot: View {
         case .workspaces: return []
         case .chat: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
+        // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
+        case .ideas, .ideasEmpty, .ideasTalking, .idea: return []
         }
     }
 
+    /// The screen of the Ideas tab that `--screen` asks for, or nil.
+    static func ideasScreen(for arguments: [String]) -> PhoneScreen? {
+        guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
+            let screen = PhoneScreen(rawValue: arguments[flag + 1])
+        else { return nil }
+        return screen == .idea || screen.ideasSample != nil ? screen : nil
+    }
+
     public var body: some View {
-        if start == .sample {
+        if start == .sample, let ideasScreen {
+            ideasScreen.sampleView
+                .background(PhoneTheme.Color.bg.ignoresSafeArea())
+                .preferredColorScheme(.dark)
+                .dynamicTypeSize(...PhoneTheme.largestTextSize)
+        } else if start == .sample {
             sampleStack
         } else {
             PhoneLaunchView(launcher: launcher)
@@ -121,6 +174,7 @@ public struct PhoneRoot: View {
     private var sampleStack: some View {
         NavigationStack(path: $path) {
             WorkspacesScreen(workspaces: workspaces, onOpen: { path.append(.chat($0.id)) })
+                .phoneTabBar(.workspaces)
                 .phoneHidesNavigationBar()
                 .navigationDestination(for: PhoneRoute.self) { route in
                     destination(route)
@@ -205,9 +259,15 @@ struct PhoneLiveRoot: View {
     let flow: PairingFlow
     /// The notifications of the phone (card A710): row 25 and the taps.
     let notifier: LocalNotifier
+    /// The Ideas tab (card A1001): the ideas and the talk.
+    let ideas: IdeasStore
+    let talk: VoiceTalk
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [PhoneLiveRoute] = []
+    @State private var tab = PhoneTab.workspaces
+    /// The ideas opened over the Ideas tab, by ID.
+    @State private var ideaPath: [String] = []
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
@@ -256,22 +316,46 @@ struct PhoneLiveRoot: View {
         .onChange(of: model.chat?.chatID) { _, chatID in
             PhoneRoot.presenceFollows(model: model, phase: scenePhase, chatID: chatID)
         }
-        .onChange(of: path) { _, routes in PhoneRoot.pathChanged(routes, model: model) }
+        .onChange(of: path) { _, routes in
+            PhoneRoot.pathChanged(routes, model: model)
+            // A notification opens a chat: its tab comes forward.
+            if !routes.isEmpty { tab = .workspaces }
+        }
         .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
             if kept != path { path = kept }
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
     }
 
+    /// The two tabs. Both stay alive, so that each keeps its place and its
+    /// stack while the other shows.
     private var stack: some View {
-        NavigationStack(path: $path) {
-            WorkspacesScreen(values: values, actions: actions)
-                .phoneHidesNavigationBar()
-                .navigationDestination(for: PhoneLiveRoute.self) { route in
-                    destination(route)
-                        .phoneHidesNavigationBar()
-                }
+        ZStack {
+            NavigationStack(path: $path) {
+                WorkspacesScreen(values: values, actions: actions)
+                    .phoneTabBar(.workspaces, talking: talk.phase != .idle, select: select)
+                    .phoneHidesNavigationBar()
+                    .navigationDestination(for: PhoneLiveRoute.self) { route in
+                        destination(route)
+                            .phoneHidesNavigationBar()
+                    }
+            }
+            .phoneTab(shown: tab == .workspaces)
+            NavigationStack(path: $ideaPath) {
+                PhoneIdeasLive(model: model, ideas: ideas, talk: talk, open: { ideaPath.append($0) })
+                    .phoneTabBar(.ideas, talking: talk.phase != .idle, select: select)
+                    .phoneHidesNavigationBar()
+                    .navigationDestination(for: String.self) { ideaID in
+                        PhoneIdeaLive(ideas: ideas, ideaID: ideaID, back: { if !ideaPath.isEmpty { ideaPath.removeLast() } })
+                            .phoneHidesNavigationBar()
+                    }
+            }
+            .phoneTab(shown: tab == .ideas)
         }
+    }
+
+    private var select: @MainActor @Sendable (PhoneTab) -> Void {
+        { [$tab] chosen in $tab.wrappedValue = chosen }
     }
 
     private var values: WorkspacesValues {
@@ -312,6 +396,70 @@ struct PhoneLiveRoot: View {
 
     private func back() {
         if !path.isEmpty { path.removeLast() }
+    }
+}
+
+/// The Ideas tab on the store and the talk of the app (card A1001). The
+/// list is asked when the tab first shows; the connection of the host asks
+/// it again each time it is ready.
+private struct PhoneIdeasLive: View {
+    let model: PhoneModel
+    let ideas: IdeasStore
+    let talk: VoiceTalk
+    let open: @MainActor @Sendable (String) -> Void
+
+    var body: some View {
+        IdeasScreen(
+            values: PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date()),
+            actions: PhoneRoot.ideasActions(ideas: ideas, talk: talk, open: open))
+            .task { await ideas.refresh() }
+    }
+}
+
+/// One idea: what the list has at once, then the whole idea with its
+/// transcript (`IdeasStore.read`), asked again when the host becomes ready.
+private struct PhoneIdeaLive: View {
+    let ideas: IdeasStore
+    let ideaID: String
+    let back: @MainActor @Sendable () -> Void
+
+    @State private var full: PhoneIdea?
+    @State private var failure: String?
+    @State private var attempt = 0
+
+    private struct Load: Equatable {
+        var attempt: Int
+        var ready: Bool
+    }
+
+    var body: some View {
+        Group {
+            if let idea = full ?? ideas.all.first(where: { $0.ideaID == ideaID }) {
+                IdeaScreen(
+                    values: IdeaValues.of(
+                        idea, pending: ideas.isPending(ideaID), refused: ideas.refused[ideaID], transcript: transcript(of: idea), now: Date()),
+                    back: back, retry: { attempt += 1 })
+            } else {
+                PhoneNothingToShow(text: PhoneRoot.ideaGone, back: back)
+            }
+        }
+        .task(id: Load(attempt: attempt, ready: ideas.hostReady)) {
+            guard full == nil else { return }
+            do {
+                full = try await ideas.read(ideaID)
+                failure = nil
+            } catch {
+                ideasLog.error("read_idea failed: \(String(describing: error), privacy: .public)")
+                failure = IdeasStore.reason(error, host: ideas.hostName)
+            }
+        }
+    }
+
+    private func transcript(of idea: PhoneIdea) -> IdeaTranscript {
+        if let full { return .lines(IdeaValues.lines(of: full.transcript)) }
+        // A typed idea has no talk: nothing to wait for.
+        if idea.source == PhoneIdea.Source.typed { return .lines([]) }
+        return failure.map(IdeaTranscript.failed) ?? .loading
     }
 }
 
@@ -427,7 +575,7 @@ private struct PhoneNothingToShow: View {
 
 /// What a start made: the live parts, or why there are none.
 enum PhoneLaunch {
-    case ready(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier)
+    case ready(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk)
     /// The model could not be made (no folder for the app, no fixture).
     case failed
 }
@@ -474,8 +622,8 @@ struct PhoneLaunchView: View {
 
     var body: some View {
         switch launcher.launch {
-        case .ready(let model, let life, let flow, let notifier):
-            PhoneLiveRoot(model: model, life: life, flow: flow, notifier: notifier)
+        case .ready(let model, let life, let flow, let notifier, let ideas, let talk):
+            PhoneLiveRoot(model: model, life: life, flow: flow, notifier: notifier, ideas: ideas, talk: talk)
         case .failed:
             PhoneStartFailed(retry: { launcher.retry() })
         }
@@ -864,7 +1012,7 @@ extension PhoneRoot {
         guard start != .sample else { return }
         let made = launch(start)
         PhoneLauncher.atStart = (start, made)
-        if case .ready(let model, _, _, let notifier) = made {
+        if case .ready(let model, _, _, let notifier, _, _) = made {
             model.loadRecords()
             notifier.begin()
             notifier.push?.begin()
@@ -1009,9 +1157,10 @@ extension PhoneRoot {
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
             notifier.push = pushHandler(model: model, notifier: notifier)
+            let (ideas, talk) = ideasParts(model: model, folder: folder)
             return .ready(
                 model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model, onPaired: { notifier.paired() })),
-                notifier: notifier)
+                notifier: notifier, ideas: ideas, talk: talk)
         } catch {
             rootLog.error("the app cannot start: \(String(describing: error), privacy: .public)")
             return .failed
@@ -1375,12 +1524,8 @@ public enum PhoneSnapshot {
     }
 
     /// The screen of `screen` with the sample data.
-    @ViewBuilder private static func sample(_ screen: PhoneScreen) -> some View {
-        switch screen {
-        case .workspaces: WorkspacesScreen()
-        case .chat: ChatScreen()
-        case .terminal: TerminalScreen()
-        }
+    private static func sample(_ screen: PhoneScreen) -> some View {
+        screen.sampleView
     }
 
     /// Lets SwiftUI lay the views out until nothing moves: a scroll view and

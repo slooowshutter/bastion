@@ -49,8 +49,9 @@ import PitwallMacUI
 //                                              first start (card A940): welcome (the default), machine, tools, ready, project
 //                                              or done. Help → Get Started opens the tab in the app
 //   PitwallApp --fixture --dashboard [page]    the dock window with the Dashboard's tab filling it (card A955), on that page:
-//                                              overview (the default), needs-you, agents, machines, tools, habits, usage or
-//                                              memory, at the fixture's moment. Shell → Dashboard, "+" and the command bar open
+//                                              overview (the default), needs-you, agents, machines, tools, habits, usage,
+//                                              memory, ideas or feedback (card A1002: the ideas and feedback of a host in
+//                                              memory), at the fixture's moment. Shell → Dashboard, "+" and the command bar open
 //                                              it in the app and in every fixture
 //   PitwallApp --fixture --tour [step]         the one-minute tour on the sample (card A962), from that step: 1 to 6, or
 //                                              handoff (the default: the tab "Get started" closes into the chat, then step 1).

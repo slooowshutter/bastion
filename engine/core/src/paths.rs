@@ -13,6 +13,7 @@
 //!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
 //!     pitwall.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
 //!     chats/<chatID>/          the journal of one chat: `*.seg` (CONTRACTS-3.md section 2)
+//!     voice.json               the ElevenLabs key and agent (CONTRACTS-10.md section 4)
 //!   w/<workspaceID>/           the worktree of one workspace
 //! ```
 
@@ -162,6 +163,14 @@ impl Paths {
     /// `pitwall machine` started for this root, for `doctor` (4.3, 6.1).
     pub fn service_file(&self) -> PathBuf {
         self.state().join("service.json")
+    }
+
+    // Part 10 (CONTRACTS-10.md section 4).
+
+    /// `state/voice.json`, mode 0600: the ElevenLabs key and agent of this
+    /// engine (`set_voice_key`). No file: voice is off.
+    pub fn voice_file(&self) -> PathBuf {
+        self.state().join("voice.json")
     }
 }
 

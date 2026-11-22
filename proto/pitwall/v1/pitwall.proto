@@ -484,6 +484,14 @@ message Command {
     // Search (CONTRACTS-9.md section 1). Protocol 2 only. Answers
     // `search_results`.
     SearchFiles search_files = 98;
+    // Part 10 (CONTRACTS-10.md): ideas, the voice agent, agent feedback.
+    SaveIdea save_idea = 99;
+    ListIdeas list_ideas = 100;
+    ListFeedback list_feedback = 101;
+    UpdateFeedback update_feedback = 102;
+    SetVoiceKey set_voice_key = 103;
+    StartVoice start_voice = 104;
+    ReadIdea read_idea = 105;
   }
 }
 
@@ -574,6 +582,12 @@ message CommandResult {
     // Search (CONTRACTS-9.md section 1). Protocol 2 only.
     // For search_files.
     SearchResults search_results = 65;
+    // Part 10 (CONTRACTS-10.md).
+    Idea idea = 66;
+    IdeaList ideas = 67;
+    FeedbackList feedback_list = 68;
+    Feedback feedback = 69;
+    VoiceSession voice_session = 70;
   }
 }
 
@@ -3078,4 +3092,123 @@ message SearchRange {
   uint32 start = 1;
   // Not included.
   uint32 end = 2;
+}
+
+// ==================================================================== part 10
+// Ideas, the voice agent and agent feedback (CONTRACTS-10.md).
+
+// Saves one idea. Saving the same `idea_id` again changes nothing and
+// answers the idea as stored, so a device can retry after a lost answer.
+message SaveIdea {
+  // Made by the device: a UUID, lower case.
+  string idea_id = 1;
+  // One line.
+  string title = 2;
+  // The points, in the owner's words.
+  string body = 3;
+  // The agent's summary. May be empty.
+  string summary = 4;
+  // The whole talk, one "Owner: …" or "Agent: …" line for each turn. May be
+  // empty.
+  string transcript = 5;
+  // "voice" or "typed".
+  string source = 6;
+  // When the device saved it, in milliseconds since 1970.
+  int64 created_ms = 7;
+}
+
+// The ideas, newest first, each with an empty `transcript` (CONTRACTS-10.md
+// 2.2).
+message ListIdeas {}
+
+// One idea with its transcript. The answer is `idea`.
+message ReadIdea {
+  string idea_id = 1;
+}
+
+message Idea {
+  string idea_id = 1;
+  string title = 2;
+  string body = 3;
+  string summary = 4;
+  string transcript = 5;
+  string source = 6;
+  int64 created_ms = 7;
+  // The device that saved it.
+  string device_id = 8;
+}
+
+message IdeaList {
+  // Newest first, by `created_ms`.
+  repeated Idea ideas = 1;
+}
+
+enum FeedbackKind {
+  FEEDBACK_KIND_UNSPECIFIED = 0;
+  // A tool the agent needed and did not have.
+  FEEDBACK_KIND_MISSING_TOOL = 1;
+  // A screen, a tool or a flow that got in its way.
+  FEEDBACK_KIND_BAD_DESIGN = 2;
+  // Something failed.
+  FEEDBACK_KIND_ERROR = 3;
+}
+
+enum FeedbackState {
+  FEEDBACK_STATE_UNSPECIFIED = 0;
+  FEEDBACK_STATE_NEW = 1;
+  // The owner took it: it becomes a to-do or a card.
+  FEEDBACK_STATE_ACCEPTED = 2;
+  FEEDBACK_STATE_DROPPED = 3;
+}
+
+// One feedback, sent by an agent with the hub tool `send_feedback`.
+message Feedback {
+  string feedback_id = 1;
+  FeedbackKind kind = 2;
+  string title = 3;
+  string details = 4;
+  FeedbackState state = 5;
+  // The chat of the agent that sent it.
+  string chat_id = 6;
+  // Empty for a chat with no workspace.
+  string workspace_id = 7;
+  string project_id = 8;
+  // The agent of the chat, as in `Chat.agent`.
+  string agent = 9;
+  // The model of the chat when it sent it. May be empty.
+  string model = 10;
+  int64 created_ms = 11;
+}
+
+// Every feedback, newest first.
+message ListFeedback {}
+
+message FeedbackList {
+  // Newest first, by `created_ms`.
+  repeated Feedback feedback = 1;
+}
+
+// The owner moves one feedback to a state. The answer is the feedback.
+message UpdateFeedback {
+  string feedback_id = 1;
+  // Not UNSPECIFIED.
+  FeedbackState state = 2;
+}
+
+// The ElevenLabs key and agent of this engine. Kept on the host, never sent
+// to a device. An empty `api_key` turns voice off and removes both.
+message SetVoiceKey {
+  // Never logged, never in a reply.
+  string api_key = 1;
+  // The ElevenLabs agent that the app talks to.
+  string agent_id = 2;
+}
+
+// Starts one talk with the voice agent: the engine asks ElevenLabs for a
+// signed address of the agent and answers it. With no key: NOT_FOUND.
+message StartVoice {}
+
+message VoiceSession {
+  // The signed `wss://` address that the app opens as it is. Short-lived.
+  string signed_url = 1;
 }

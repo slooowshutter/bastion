@@ -29,6 +29,9 @@ pub mod files;
 pub mod folders;
 pub mod git;
 mod git_stream;
+// Part 10 (CONTRACTS-10.md sections 2 to 4), card E1001: the ideas and the
+// feedback, the voice key and `start_voice`.
+mod ideas;
 pub mod logins;
 pub mod lost;
 pub mod mcp_servers;
@@ -66,6 +69,7 @@ pub mod shared;
 pub mod tool_memory;
 mod tool_profile;
 pub mod tools;
+pub mod voice;
 
 pub use pitwall_store::SharedStore;
 

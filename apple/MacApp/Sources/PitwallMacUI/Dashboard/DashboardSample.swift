@@ -18,6 +18,13 @@ extension DockWindowController {
         model.isFixture = true
         model.clock = { Self.dashboardSampleNow }
         model.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        // Card A1002: the ideas and feedback of a host in memory, read at once, so the first picture shows them.
+        let sample = DashboardSampleHost.fixture()
+        DashboardCommands.register(.sample(sample, hosts: { [weak work = self.work] in work?.hosts() ?? [] }), for: model)
+        let ideas = DashboardIdeas.of(model)
+        ideas.refresh()
+        if let front = ideas.front { ideas.read(front.id) }
+        DashboardFeedback.of(model).refresh()
     }
 
     /// `--dashboard [page]`: the Dashboard's tab on `page` (an id of the web's page list; Overview else),
