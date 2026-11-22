@@ -4878,6 +4878,8 @@ Three ways to see a browser, from the best:
 
 For an app that an agent drives on the host (the Simulator, Xcode, an app through `agent-desktop`): the engine captures that one window with ScreenCaptureKit, 2 frames a second, only while a client watches. Never the whole screen. It needs the Screen Recording permission for the engine on the host; whether a background process of `launchd` can get it is to check.
 
+To drive the Simulator, not only watch it, with touch and keys from the Mac and the iPhone, see section 76.
+
 ### 42.5 Scripts: how long, and how far
 
 **By default, nothing changes for the agent: it just runs the script.** Every command that runs more than 5 seconds shows, from its start:
@@ -6537,7 +6539,7 @@ Code, git objects, builds and the agents stay on the host. Only what the window 
 | Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
 | Host status: workspaces, agent status, ports, usage | `host` | About 0 |
 | Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
-| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9) | 1 to 10 Mbit/s while it is watched (estimated) |
+| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9). Inside Pitwall, a stream, is section 76 | 1 to 10 Mbit/s while it is watched (estimated) |
 
 **Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
 
@@ -7795,7 +7797,117 @@ To check before building: what Bastion writes under a project's `.claude/` (the 
 
 The list is written once, in the engine, beside `paths.rs`, and the app reads it from there. A test fails when `paths.rs` gains a path that the list does not have, so a new file cannot ship without its line.
 
-## 76. Still to do for this list
+## 76. The iOS Simulator inside Pitwall: a live stream that the owner drives by touch and keys (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words:
+
+> We localize on the computer at home the dimension and where the screen is the simulator. And we stream the UI, the screen to the app on the computer of the user. And then on their it can actually click and it would fake a click, you know, on the screen app. It would send the click at this localization to the computer at home. And then it would click, it would simulate the everything. And it would also do it for the keyboard.
+
+> Can we do it from the phone too? Would that work well? Would it work with Slides or only click? Like for example if I slide on my screen […] put down or something like that.
+
+Idea only, no build. Not started. Not in PLAN.md. If the owner takes it, it replaces the Screen Sharing button of PLAN.md B14. It goes further than 42.4.2, a window of the host at 2 frames a second that the owner only watches. Section 57.2 lists what it costs on the network.
+
+**What the owner asked.** The Simulator runs on a Mac host, for example charlot. Pitwall streams the Simulator's screen into the app on the owner's other Mac and into the iPhone app. A tap, a swipe or a key on that client goes back to the host and acts in the Simulator, as if the owner sat at the host. No outside service: the owner does not want Appetize.io.
+
+**The problem today.** To see the Simulator from away, the owner opens macOS Screen Sharing to the host (B14, 57.2). It shows the whole screen of the host, takes the host's mouse, sits outside Pitwall, and is not in the iPhone app.
+
+### 76.1 Where it works
+
+| Where the Simulator runs | Works? |
+|---|---|
+| The home Mac (charlot) | Yes |
+| A Mac rented in a cloud (AWS EC2 Mac, MacStadium) | Yes, the same way. Where the Mac sits does not matter |
+| The Mac in front of the owner | Nothing to stream: the Simulator is already on its screen |
+| A Linux host | No. The Simulator runs only on macOS (3.6) |
+
+The host needs a user logged in, because the Simulator runs in a user session, and Tailscale connected, because the role `host` listens on the tailnet only.
+
+### 76.2 How the picture and the input travel
+
+Two ways to build it:
+
+| | A. The window and the real mouse | B. The Simulator itself (proposed) |
+|---|---|---|
+| Picture | ScreenCaptureKit captures the Simulator window (as 42.4.2) | Frames straight from the screen of the simulated device, as the video stream of Meta's idb |
+| Touch and keys | Mouse and key events posted at screen positions on the host | Touches and keys sent straight into the simulated device, as `idb ui tap`, `swipe` and `text` |
+| The host's mouse | Taken over. Nobody can use the host meanwhile | Not touched. Someone can use the host |
+| The Simulator window | Must stay visible, on top | Can be hidden |
+| Apple interfaces | Public | Private Apple frameworks: an Xcode update can break it |
+| macOS permissions | Screen Recording and Accessibility, for the engine | None expected. To check in 76.6 |
+
+**Proposed: B.** A is the way out if an Xcode update breaks B and no fix exists yet.
+
+The picture is encoded as H.264 by the Mac's hardware encoder (VideoToolbox, part of macOS), and sent only while a client watches. It travels on the engine's connection over the tailnet, like the terminals (57.2).
+
+### 76.3 Touches: each movement is sent as it happens
+
+Nothing is saved up. The client reads the finger 60 to 120 times a second, and sends each reading to the host at once:
+
+```
+{ "phase": "down", "x": 0.50, "y": 0.80, "t": 0 }
+{ "phase": "move", "x": 0.50, "y": 0.77, "t": 8 }
+{ "phase": "move", "x": 0.50, "y": 0.71, "t": 16 }
+… one every 8 to 16 ms while the finger moves
+{ "phase": "up",   "x": 0.50, "y": 0.30, "t": 240 }
+```
+
+The host plays each one into the Simulator at once: `down` puts a finger on the simulated screen, `move` moves it, `up` lifts it. The app inside sees a real finger, so scrolling and its momentum come out right.
+
+| Rule | Why |
+|---|---|
+| Positions go from 0 to 1, not in pixels | The client and the Simulator differ in size. The host multiplies by its own screen size |
+| Each event carries the time it was made (`t`) | The network sometimes delivers several moves at once. The host plays them with their first spacing, so a fast swipe stays fast |
+| Events travel in order, on one connection | A `move` never arrives after its `up` |
+| The connection drops during a swipe: the host lifts the finger itself after a short time | The simulated finger never stays down. The time goes into CONTRACTS.md with the card |
+
+| Gesture | |
+|---|---|
+| Tap, long press | Yes: `down` and `up`, with a wait between them for the long press |
+| Swipe, scroll, drag, pull to refresh | Yes: `down`, many `move`, `up` |
+| Two fingers (pinch, rotate) | To check (76.6) |
+| A swipe from the top or bottom edge, on the iPhone client | The iPhone's own system takes it first. The stream keeps a small margin from the edges, and a Home button acts for the Simulator |
+
+**Keys.** On the Mac client, the real keyboard. On the iPhone client, the phone's keyboard opens and the text goes to the Simulator.
+
+**Time and bandwidth.** About 50 to 150 ms from a touch to its picture on a direct Tailscale link, more on 4G (estimated). The owner said a little lag is fine. 1 to 10 Mbit/s while it is watched, as in 57.2.
+
+### 76.4 What others do
+
+| Tool | How | What to take |
+|---|---|---|
+| Appetize.io | A paid service. The app is uploaded, its Simulator runs there and streams into a browser, with clicks and keys sent back | Proof that it works and feels right. Not the service: the owner wants it inside Pitwall, on his own Mac |
+| idb (Meta) | A program beside the Simulator that streams its screen and sends taps, swipes and text into it, through private Apple frameworks | Way B: no window, no mouse of the host |
+| macOS Screen Sharing | The whole screen of the host, through VNC | What B14 does today |
+| 42.4.2 | One window of the host at 2 frames a second, watch only | The capture of way A |
+
+### 76.5 Beside the agent
+
+An agent can drive the same Simulator (`agent-desktop`, or the verify skill of 52.3). While the owner touches the stream, the agent's Simulator actions wait, with a reason it reads, as in "Take over" of 42.4.1. When the owner stops, one line goes to the chat.
+
+### 76.6 First step: a proof on charlot
+
+charlot had Xcode 26.6 on macOS 26.5 on 22 Nov.
+
+1. Boot a Simulator on charlot, and read frames of its screen from a background process, with the Simulator window hidden.
+2. Send a tap, a swipe and text into it. The mouse of charlot does not move.
+3. Show the stream in a test view of the iPhone app, over Tailscale, with touch.
+4. The same with charlot's screen locked.
+5. A two-finger pinch.
+6. Measure the time from touch to picture, on Wi-Fi and on 4G.
+
+### 76.7 Open questions, each with a proposal
+
+1. Way B with private frameworks, or way A with public ones only? Proposed: B. The proof of 76.6 runs again at each Xcode update, and A stays the way out.
+2. The iPhone client or the Mac client first? Proposed: the iPhone first: a finger on glass is a finger on the simulated iPhone. The Mac next.
+3. Several Simulators at once, one for each workspace? Proposed: one stream for each Simulator, and the client picks which.
+4. Where in the app? Proposed: a pane of the workspace beside the chat, with "Open large".
+5. Which PLAN.md part? Proposed: B14, in place of the Screen Sharing button. Screen Sharing stays a button in the devices page (3.1) for everything else on the host.
+
+### 76.8 Status
+
+Idea only. Not started. Not in PLAN.md. No stream, no touch, and no proof yet.
+
+## 77. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7809,3 +7921,4 @@ The list is written once, in the engine, beside `paths.rs`, and the app reads it
 - Idea added 22 Nov, idea only and not started: 69, a chat with no project. It is not in PLAN.md. It points at 19 and at 68. "Still to do for this list" moved from 69 to 70.
 - Idea added 22 Nov, idea only and not started: 70, one profile of how the owner builds, applied to every new project. Not in PLAN.md. 70 points at 27, 28.6 and 32. One sentence in 28.6 and one in 32 point at 70. "Still to do for this list" moved from 70 to 71.
 - Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
+- Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
