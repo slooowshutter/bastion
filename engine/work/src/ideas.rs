@@ -9,7 +9,7 @@
 use pitwall_agent::hub::{self, CallOutcome, FEEDBACK_SAVED, FEEDBACK_TOO_MUCH};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, IDEA_TRANSCRIPT_MAX_BYTES};
-use pitwall_protocol::ids::new_id;
+use pitwall_protocol::ids::{is_lower_uuid, new_id};
 use pitwall_protocol::pb;
 use pitwall_term::registry::Caller;
 use serde_json::Value;
@@ -145,16 +145,6 @@ fn checked_idea(save: pb::SaveIdea, device_id: &str) -> Result<pb::Idea, EngineE
         device_id: device_id.to_string(),
         talk_id: String::new(),
     })
-}
-
-/// A UUID of any version in lower case: 36 characters, hyphens at 8, 13, 18
-/// and 23, lower-case hex digits elsewhere.
-fn is_lower_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
-        })
 }
 
 #[cfg(test)]

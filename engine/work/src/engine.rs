@@ -20,7 +20,7 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, Upper};
+use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, TalkEvents, TalkInput, Upper};
 use pitwall_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -161,6 +161,9 @@ pub(crate) struct Inner {
     /// to the `host` stream. That task is no client: `host_clients` leaves
     /// it out, so `ports::watch` does not scan the ports for it.
     pub(crate) push_watches_host: std::sync::atomic::AtomicBool,
+    /// Part 11: the part of a talk that runs on this host, and where talks
+    /// reach ElevenLabs (CONTRACTS-11.md section 3, `talk.rs`).
+    pub(crate) talks: crate::talk::Talks,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -520,6 +523,7 @@ impl Engine {
                 push: crate::push_rows::PushState::default(),
                 apns: std::sync::OnceLock::new(),
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
+                talks: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -570,6 +574,10 @@ impl Engine {
         // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
         // revoked or gone. Card E707b writes it; until then it does nothing.
         engine.forget_push_of_revoked().await;
+        // Part 11 (CONTRACTS-11.md 2.1, 3.6): a part of a talk that ran
+        // when the engine stopped ends now; the parts of the last day with
+        // no summary are asked again, beside the start.
+        engine.talks_at_start()?;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.publish_agents()?;
@@ -995,6 +1003,12 @@ impl Engine {
             | Body::ListFeedback(_)
             | Body::UpdateFeedback(_)
             | Body::StartVoice(_)
+            // Part 11 (CONTRACTS-11.md, "Protocol rules"): the talks and the voice, by the same rule.
+            | Body::ListTalks(_)
+            | Body::ReadTalk(_)
+            | Body::ReadVoiceSettings(_)
+            | Body::SetVoiceSettings(_)
+            | Body::ListVoices(_)
                 if cli =>
             {
                 refused("Use the app.")
@@ -1255,6 +1269,12 @@ impl Engine {
             Body::UpdateFeedback(update) => self.update_feedback(update).map(Outcome::Feedback),
             Body::SetVoiceKey(set) => self.set_voice_key(set, caller).await.map(done),
             Body::StartVoice(_) => self.start_voice().await.map(Outcome::VoiceSession),
+            // Part 11 (CONTRACTS-11.md section 5), card E1101: `talk.rs` and `voice.rs`.
+            Body::ListTalks(_) => self.list_talks().map(Outcome::Talks),
+            Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
+            Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
+            Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
+            Body::ListVoices(_) => self.list_voices().await.map(Outcome::Voices),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1830,6 +1850,8 @@ impl Upper for Engine {
                 // Part 10 (CONTRACTS-10.md section 4): a call to ElevenLabs,
                 // up to `VOICE_START_TIMEOUT`.
                 | Some(Body::StartVoice(_))
+                // Part 11 (CONTRACTS-11.md section 5): the same call, for the voices.
+                | Some(Body::ListVoices(_))
         )
     }
 
@@ -1856,6 +1878,10 @@ impl Upper for Engine {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
         let (engine, caller) = (self.clone(), caller.clone());
         Box::pin(async move { engine.watch_device(&caller).await })
+    }
+
+    fn talk(&self, caller: &Caller, talk_id: String, input: TalkInput) -> TalkEvents {
+        Engine::talk(self, &caller.device_id, talk_id, input)
     }
 
     fn connection_closed(&self, caller: &Caller) {

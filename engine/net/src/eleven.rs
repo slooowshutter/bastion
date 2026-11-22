@@ -1,0 +1,509 @@
+//! Card E1101. The socket of ElevenLabs' Agents WebSocket, which the host
+//! opens for each part of a talk (CONTRACTS-11.md 3.2 to 3.5), and the JSON
+//! messages that a talk reads and writes on it.
+//!
+//! The socket is `tokio-tungstenite` over the TCP and TLS of `mcp_http`
+//! (rustls, the roots of the system). The messages are those that card
+//! A1001 checked against ElevenLabs' docs and its clients on 21 Nov 2026:
+//! each message of the agent's side is `{"type": "<name>", "<name>_event":
+//! {…}}`; the mic chunk is the one message with no `type`.
+//!
+//! Nothing here logs or puts in an error a frame, an address or a key: the
+//! signed address lets anyone talk to the agent until it expires, and the
+//! frames hold the talk. Writes go through a task of their own, so a reader
+//! of the socket never waits for a write.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use pitwall_core::limits::TALK_AUDIO_QUEUE;
+use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+
+use crate::mcp_http::{self, Io};
+
+/// The socket could not be opened. `cause` is for the log: it holds no
+/// address query, no key and no frame.
+#[derive(Debug, thiserror::Error)]
+#[error("ElevenLabs could not be reached: {cause}")]
+pub struct Unreachable {
+    pub cause: String,
+}
+
+/// One open socket to the agent.
+pub struct Agent {
+    incoming: SplitStream<WebSocketStream<Io>>,
+    outgoing: mpsc::UnboundedSender<Out>,
+    /// The pieces of the mic that wait for the writer.
+    audio: Arc<AtomicUsize>,
+    writer: JoinHandle<()>,
+}
+
+/// What the writer task sends.
+enum Out {
+    Text(String),
+    /// A piece of the mic: counted in `Agent::audio`.
+    Audio(String),
+    /// A normal close (1000), the last.
+    Close,
+}
+
+/// What came on the socket.
+#[derive(Debug, PartialEq)]
+pub enum Received {
+    Message(FromAgent),
+    /// ElevenLabs closed with a normal close (1000), also after `end_call`.
+    Closed,
+    /// The socket ended any other way, or a frame was not JSON. Why, for
+    /// the log: it holds no frame.
+    Lost(String),
+}
+
+/// One message of the agent's side (CONTRACTS-11.md 3.3).
+#[derive(PartialEq)]
+pub enum FromAgent {
+    /// `conversation_initiation_metadata`. A format that is missing is
+    /// `pcm_16000`, as the official clients take it.
+    Started {
+        conversation_id: String,
+        agent_output: String,
+        user_input: String,
+    },
+    /// `audio`: a piece of the agent's speech, decoded.
+    Audio { event_id: u64, pcm: Vec<u8> },
+    /// `interruption`: the owner spoke over the agent.
+    Interruption { event_id: u64 },
+    /// `user_transcript`: what the owner said, once his turn is final.
+    UserTranscript(String),
+    /// `agent_response`: what the agent says in one turn.
+    AgentResponse(String),
+    /// `agent_response_correction`: the owner cut the agent off.
+    Correction { original: String, corrected: String },
+    /// `ping`: answered at once with `pong`.
+    Ping { event_id: u64 },
+    /// `client_tool_call`: answered with `client_tool_result`.
+    ToolCall {
+        call_id: String,
+        name: String,
+        parameters: Map<String, Value>,
+    },
+    /// Any other type, or one of these with a field missing: ignored.
+    Other,
+}
+
+/// Only the kind: the fields hold the talk.
+impl std::fmt::Debug for FromAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            FromAgent::Started { .. } => "Started",
+            FromAgent::Audio { .. } => "Audio",
+            FromAgent::Interruption { .. } => "Interruption",
+            FromAgent::UserTranscript(_) => "UserTranscript",
+            FromAgent::AgentResponse(_) => "AgentResponse",
+            FromAgent::Correction { .. } => "Correction",
+            FromAgent::Ping { .. } => "Ping",
+            FromAgent::ToolCall { .. } => "ToolCall",
+            FromAgent::Other => "Other",
+        };
+        f.write_str(kind)
+    }
+}
+
+/// One message of the host's side, but the mic (`Agent::audio`).
+pub enum ToAgent<'a> {
+    /// The first message (3.2 step 5): the voice of the stored settings.
+    Start {
+        voice_id: &'a str,
+    },
+    Pong {
+        event_id: u64,
+    },
+    ToolResult {
+        call_id: &'a str,
+        result: &'a str,
+        is_error: bool,
+    },
+    /// What the agent gets as context and does not answer (3.7).
+    Context(&'a str),
+}
+
+impl ToAgent<'_> {
+    /// The text frame of this message.
+    pub fn json(&self) -> String {
+        match self {
+            ToAgent::Start { voice_id } => json!({
+                "type": "conversation_initiation_client_data",
+                "conversation_config_override": {"tts": {"voice_id": voice_id}},
+            }),
+            ToAgent::Pong { event_id } => json!({"type": "pong", "event_id": event_id}),
+            ToAgent::ToolResult { call_id, result, is_error } => {
+                json!({"type": "client_tool_result", "tool_call_id": call_id, "result": result, "is_error": is_error})
+            }
+            ToAgent::Context(text) => json!({"type": "contextual_update", "text": text}),
+        }
+        .to_string()
+    }
+}
+
+/// Opens the socket of `signed_url` (`wss://`, or `ws://` on this Mac when
+/// `loopback`: a test), within `wait` for the connect and again for the
+/// handshake.
+pub async fn connect(signed_url: &str, loopback: bool, wait: Duration) -> Result<Agent, Unreachable> {
+    let unreachable = |cause: String| Unreachable { cause };
+    // `mcp_http` knows the URL rule and the TLS of `https` and `http`.
+    let as_http = match (signed_url.strip_prefix("wss://"), signed_url.strip_prefix("ws://")) {
+        (Some(rest), _) => format!("https://{rest}"),
+        (None, Some(rest)) => format!("http://{rest}"),
+        (None, None) => return Err(unreachable("the signed address is not a WebSocket address".to_string())),
+    };
+    // `HttpError` holds the origin and the path, never the query.
+    let io = mcp_http::open_stream(&as_http, loopback, wait)
+        .await
+        .map_err(|error| unreachable(format!("{error:?}")))?;
+    let (socket, _) = match tokio::time::timeout(wait, tokio_tungstenite::client_async(signed_url, io)).await {
+        Err(_) => return Err(unreachable("the WebSocket handshake took too long".to_string())),
+        Ok(Err(error)) => return Err(unreachable(ws_cause(&error))),
+        Ok(Ok(opened)) => opened,
+    };
+    let (sink, incoming) = socket.split();
+    let (outgoing, queue) = mpsc::unbounded_channel();
+    let audio = Arc::new(AtomicUsize::new(0));
+    let writer = tokio::spawn(write(sink, queue, audio.clone()));
+    Ok(Agent {
+        incoming,
+        outgoing,
+        audio,
+        writer,
+    })
+}
+
+impl Agent {
+    /// The next message of the agent, or the end of the socket. Frames that
+    /// are no message (a WebSocket ping) are passed over.
+    pub async fn next(&mut self) -> Received {
+        loop {
+            let frame = match self.incoming.next().await {
+                None => return Received::Lost("the socket ended with no close".to_string()),
+                Some(Err(error)) => return Received::Lost(ws_cause(&error)),
+                Some(Ok(frame)) => frame,
+            };
+            let parsed = match &frame {
+                Message::Text(text) => serde_json::from_slice::<Value>(text.as_bytes()),
+                Message::Binary(bytes) => serde_json::from_slice::<Value>(bytes),
+                Message::Close(close) => return closed(close.as_ref()),
+                _ => continue,
+            };
+            return match parsed {
+                Ok(value) => Received::Message(FromAgent::of(&value)),
+                Err(_) => Received::Lost("a frame that is not JSON".to_string()),
+            };
+        }
+    }
+
+    /// Sends a message. Never waits: the writer task sends it.
+    pub fn send(&self, message: ToAgent<'_>) {
+        // A socket that is gone shows on the reading side.
+        let _ = self.outgoing.send(Out::Text(message.json()));
+    }
+
+    /// Sends a piece of the mic as `{"user_audio_chunk": "<base64>"}`.
+    /// Never waits. False: `TALK_AUDIO_QUEUE` pieces wait for the socket
+    /// already, and this one is dropped.
+    pub fn audio(&self, pcm: &[u8]) -> bool {
+        if self.audio.fetch_add(1, Ordering::AcqRel) >= TALK_AUDIO_QUEUE {
+            self.audio.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        let chunk = json!({"user_audio_chunk": STANDARD.encode(pcm)}).to_string();
+        if self.outgoing.send(Out::Audio(chunk)).is_err() {
+            self.audio.fetch_sub(1, Ordering::AcqRel);
+        }
+        true
+    }
+
+    /// A normal close (1000) after what waits, within `wait`; then the
+    /// socket is gone.
+    pub async fn close(mut self, wait: Duration) {
+        let _ = self.outgoing.send(Out::Close);
+        if tokio::time::timeout(wait, &mut self.writer).await.is_err() {
+            self.writer.abort();
+            tracing::warn!(?wait, "the socket of ElevenLabs did not close in time, it is cut");
+        }
+    }
+}
+
+/// Sends what the agent gets, in order, until a close or a failed write.
+async fn write(mut sink: SplitSink<WebSocketStream<Io>, Message>, mut queue: mpsc::UnboundedReceiver<Out>, audio: Arc<AtomicUsize>) {
+    while let Some(out) = queue.recv().await {
+        let (message, last) = match out {
+            Out::Text(text) => (Message::text(text), false),
+            Out::Audio(text) => {
+                audio.fetch_sub(1, Ordering::AcqRel);
+                (Message::text(text), false)
+            }
+            Out::Close => {
+                let frame = CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "".into(),
+                };
+                (Message::Close(Some(frame)), true)
+            }
+        };
+        if let Err(error) = sink.send(message).await {
+            // Also the close after ElevenLabs closed: nothing is lost.
+            tracing::debug!(error = %ws_cause(&error), "the socket of ElevenLabs takes no more");
+            return;
+        }
+        if last {
+            return;
+        }
+    }
+}
+
+/// A close frame of ElevenLabs: 1000 is its normal close, any other code a
+/// loss, with the code and the reason that it gave.
+fn closed(close: Option<&CloseFrame>) -> Received {
+    match close {
+        Some(frame) if frame.code == CloseCode::Normal => Received::Closed,
+        Some(frame) => Received::Lost(format!("closed with {}: {}", u16::from(frame.code), frame.reason.as_str())),
+        None => Received::Lost("closed with no code".to_string()),
+    }
+}
+
+/// The cause of a socket error for the log. An HTTP refusal of the
+/// handshake gives its status only, never its body or the address.
+fn ws_cause(error: &WsError) -> String {
+    match error {
+        WsError::Http(response) => format!("the handshake was refused with HTTP {}", response.status().as_u16()),
+        other => other.to_string(),
+    }
+}
+
+impl FromAgent {
+    /// One JSON message of ElevenLabs.
+    pub fn of(message: &Value) -> FromAgent {
+        let event = |key: &str| message.get(key).and_then(Value::as_object);
+        let text = |event: &Map<String, Value>, key: &str| event.get(key).and_then(Value::as_str).map(str::to_string);
+        let parsed = match message.get("type").and_then(Value::as_str) {
+            Some("conversation_initiation_metadata") => event("conversation_initiation_metadata_event").map(|event| {
+                let format = |key: &str| text(event, key).unwrap_or_else(|| "pcm_16000".to_string());
+                FromAgent::Started {
+                    conversation_id: text(event, "conversation_id").unwrap_or_default(),
+                    agent_output: format("agent_output_audio_format"),
+                    user_input: format("user_input_audio_format"),
+                }
+            }),
+            Some("audio") => event("audio_event").and_then(|event| {
+                let pcm = STANDARD.decode(text(event, "audio_base_64")?).ok()?;
+                Some(FromAgent::Audio {
+                    event_id: number(event.get("event_id")),
+                    pcm,
+                })
+            }),
+            Some("interruption") => event("interruption_event").map(|event| FromAgent::Interruption {
+                event_id: number(event.get("event_id")),
+            }),
+            Some("user_transcript") => event("user_transcription_event")
+                .and_then(|event| text(event, "user_transcript"))
+                .map(FromAgent::UserTranscript),
+            Some("agent_response") => event("agent_response_event")
+                .and_then(|event| text(event, "agent_response"))
+                .map(FromAgent::AgentResponse),
+            Some("agent_response_correction") => event("agent_response_correction_event").and_then(|event| {
+                Some(FromAgent::Correction {
+                    original: text(event, "original_agent_response")?,
+                    corrected: text(event, "corrected_agent_response")?,
+                })
+            }),
+            Some("ping") => event("ping_event").map(|event| FromAgent::Ping {
+                event_id: number(event.get("event_id")),
+            }),
+            Some("client_tool_call") => event("client_tool_call").and_then(|event| {
+                Some(FromAgent::ToolCall {
+                    call_id: text(event, "tool_call_id")?,
+                    name: text(event, "tool_name")?,
+                    parameters: event.get("parameters").and_then(Value::as_object).cloned().unwrap_or_default(),
+                })
+            }),
+            _ => None,
+        };
+        parsed.unwrap_or(FromAgent::Other)
+    }
+}
+
+/// An `event_id`: a number, or a number in a text; else 0.
+fn number(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0),
+        Some(Value::String(text)) => text.parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn e1101_each_message_of_the_agent_is_read() {
+        let of = |text: &str| FromAgent::of(&serde_json::from_str(text).expect("JSON"));
+        assert_eq!(
+            of(
+                r#"{"type":"conversation_initiation_metadata","conversation_initiation_metadata_event":{"conversation_id":"conv_1","agent_output_audio_format":"pcm_16000","user_input_audio_format":"pcm_44100"}}"#
+            ),
+            FromAgent::Started {
+                conversation_id: "conv_1".into(),
+                agent_output: "pcm_16000".into(),
+                user_input: "pcm_44100".into()
+            }
+        );
+        assert_eq!(
+            of(r#"{"type":"conversation_initiation_metadata","conversation_initiation_metadata_event":{}}"#),
+            FromAgent::Started {
+                conversation_id: String::new(),
+                agent_output: "pcm_16000".into(),
+                user_input: "pcm_16000".into()
+            }
+        );
+        assert_eq!(
+            of(r#"{"type":"audio","audio_event":{"audio_base_64":"AAEC","event_id":7}}"#),
+            FromAgent::Audio {
+                event_id: 7,
+                pcm: vec![0, 1, 2]
+            }
+        );
+        assert_eq!(of(r#"{"type":"audio","audio_event":{"audio_base_64":"!!"}}"#), FromAgent::Other);
+        assert_eq!(
+            of(r#"{"type":"interruption","interruption_event":{"event_id":"9"}}"#),
+            FromAgent::Interruption { event_id: 9 }
+        );
+        assert_eq!(
+            of(r#"{"type":"user_transcript","user_transcription_event":{"user_transcript":"a test line"}}"#),
+            FromAgent::UserTranscript("a test line".into())
+        );
+        assert_eq!(
+            of(r#"{"type":"agent_response","agent_response_event":{"agent_response":"a test answer"}}"#),
+            FromAgent::AgentResponse("a test answer".into())
+        );
+        assert_eq!(
+            of(
+                r#"{"type":"agent_response_correction","agent_response_correction_event":{"original_agent_response":"a b","corrected_agent_response":"a"}}"#
+            ),
+            FromAgent::Correction {
+                original: "a b".into(),
+                corrected: "a".into()
+            }
+        );
+        assert_eq!(
+            of(r#"{"type":"ping","ping_event":{"event_id":3,"ping_ms":40}}"#),
+            FromAgent::Ping { event_id: 3 }
+        );
+        let call = of(
+            r#"{"type":"client_tool_call","client_tool_call":{"tool_name":"find_ideas","tool_call_id":"call_1","parameters":{"query":"walk"}}}"#,
+        );
+        let FromAgent::ToolCall { call_id, name, parameters } = call else {
+            panic!("a tool call: {call:?}");
+        };
+        assert_eq!(
+            (call_id.as_str(), name.as_str(), &parameters["query"]),
+            ("call_1", "find_ideas", &json!("walk"))
+        );
+        assert_eq!(of(r#"{"type":"vad_score","vad_score_event":{"vad_score":0.5}}"#), FromAgent::Other);
+        assert_eq!(of(r#"[1, 2]"#), FromAgent::Other);
+        assert_eq!(format!("{:?}", FromAgent::UserTranscript("a secret".into())), "UserTranscript");
+    }
+
+    #[test]
+    fn e1101_each_message_of_the_host_is_written() {
+        let value = |message: ToAgent<'_>| serde_json::from_str::<Value>(&message.json()).expect("JSON");
+        assert_eq!(
+            value(ToAgent::Start { voice_id: "voice_a" }),
+            json!({"type": "conversation_initiation_client_data", "conversation_config_override": {"tts": {"voice_id": "voice_a"}}})
+        );
+        assert_eq!(value(ToAgent::Pong { event_id: 4 }), json!({"type": "pong", "event_id": 4}));
+        assert_eq!(
+            value(ToAgent::ToolResult {
+                call_id: "c",
+                result: "Saved.",
+                is_error: false
+            }),
+            json!({"type": "client_tool_result", "tool_call_id": "c", "result": "Saved.", "is_error": false})
+        );
+        assert_eq!(value(ToAgent::Context("x")), json!({"type": "contextual_update", "text": "x"}));
+    }
+
+    /// A socket of a test server on this Mac: what it reads, and its close.
+    #[tokio::test]
+    async fn e1101_the_socket_sends_reads_and_closes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("handshake");
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                match socket.next().await {
+                    Some(Ok(Message::Text(text))) => seen.push(serde_json::from_str::<Value>(text.as_str()).expect("JSON")),
+                    other => panic!("{other:?}"),
+                }
+            }
+            socket
+                .send(Message::text(r#"{"type":"ping","ping_event":{"event_id":1}}"#))
+                .await
+                .expect("send");
+            socket.send(Message::text("not json")).await.expect("send");
+            // The host's own close.
+            let close = socket.next().await;
+            (seen, close)
+        });
+        let address = format!("ws://127.0.0.1:{port}/v1/convai/conversation?agent_id=a&conversation_signature=s");
+        let mut agent = connect(&address, true, WAIT).await.expect("open");
+        agent.send(ToAgent::Start { voice_id: "v" });
+        assert!(agent.audio(&[1, 2, 3]));
+        assert_eq!(agent.next().await, Received::Message(FromAgent::Ping { event_id: 1 }));
+        assert_eq!(agent.next().await, Received::Lost("a frame that is not JSON".into()));
+        agent.close(WAIT).await;
+        let (seen, close) = server.await.expect("the server");
+        assert_eq!(seen[0]["type"], "conversation_initiation_client_data");
+        assert_eq!(seen[1], json!({"user_audio_chunk": "AQID"}));
+        match close {
+            Some(Ok(Message::Close(Some(frame)))) => assert_eq!(frame.code, CloseCode::Normal),
+            other => panic!("a normal close: {other:?}"),
+        }
+
+        // A `ws://` address is for a test on this Mac only.
+        let refused = connect(&address, false, WAIT).await.err().expect("refused");
+        assert!(!refused.cause.contains("conversation_signature"), "{refused}");
+        let refused = connect("https://example.test/x", true, WAIT).await.err().expect("refused");
+        assert!(refused.cause.contains("not a WebSocket"));
+    }
+
+    #[test]
+    fn e1101_a_close_of_the_agent_is_normal_only_with_1000() {
+        let frame = |code: CloseCode| CloseFrame {
+            code,
+            reason: "why".into(),
+        };
+        assert_eq!(closed(Some(&frame(CloseCode::Normal))), Received::Closed);
+        assert_eq!(
+            closed(Some(&frame(CloseCode::Policy))),
+            Received::Lost("closed with 1008: why".into())
+        );
+        assert!(matches!(closed(None), Received::Lost(_)));
+    }
+}

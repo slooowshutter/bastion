@@ -17,7 +17,7 @@ use pitwall_protocol::pb::client_message::Body as FromClient;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::host_message::Body as FromHost;
 use pitwall_protocol::pb::{self, ErrorCode};
-use pitwall_term::registry::{Caller, Registry};
+use pitwall_term::registry::{Caller, Registry, TalkEvents, TalkInput, TalkLetGo, TalkOut};
 use pitwall_term::resume;
 use pitwall_term::session::TerminalSession;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -88,6 +88,27 @@ struct Subscription {
     task: JoinHandle<()>,
     /// Set for a `term:` stream: where input of this handle goes.
     session: Option<TerminalSession>,
+    /// Set for a `talk:` stream: where `talk_audio` of this handle goes.
+    talk: Option<TalkLink>,
+}
+
+/// The connection's hold on a talk that runs in the upper engine
+/// (CONTRACTS-11.md 3.1). The talk owns its end; this says why the
+/// connection let go: `unsubscribe` is Stop, the end of the connection is a
+/// lost phone, or the engine stopping.
+struct TalkLink {
+    mic: mpsc::Sender<Vec<u8>>,
+    let_go: oneshot::Sender<TalkLetGo>,
+}
+
+impl Subscription {
+    /// Ends the subscription; a talk learns why before its handle goes.
+    fn end(self, why: Option<TalkLetGo>) {
+        if let (Some(talk), Some(why)) = (self.talk, why) {
+            let _ = talk.let_go.send(why);
+        }
+        self.task.abort();
+    }
 }
 
 /// Serves one connection until it ends: waits for `hello`, answers `welcome`
@@ -126,8 +147,11 @@ pub async fn serve_from<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer_info:
         via,
     };
     let end = run(&mut rx, &outbox, &commands, start, host, &mut subscriptions, caller_tx).await;
+    // A talk of this connection ends with it: as `engine_stopped` when the
+    // engine stops, else the phone is lost (CONTRACTS-11.md 3.5).
+    let engine_stops = matches!(&end, Err(error) if error.code == ErrorCode::ShuttingDown);
     for (_, subscription) in subscriptions.live.drain() {
-        subscription.task.abort();
+        subscription.end(engine_stops.then_some(TalkLetGo::EngineStopped));
     }
     // The commands that wait still run, but nobody waits for their results.
     drop(commands);
@@ -481,7 +505,7 @@ async fn serve_ready<R: CarrierRx>(
                 Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, host, caller, version, outbox, subscriptions).await?,
                 Some(FromClient::Unsubscribe(unsubscribe)) => {
                     if let Some(subscription) = u16::try_from(unsubscribe.handle).ok().and_then(|h| subscriptions.live.remove(&h)) {
-                        subscription.task.abort();
+                        subscription.end(Some(TalkLetGo::Stopped));
                     }
                 }
                 Some(FromClient::Command(command)) => {
@@ -495,8 +519,18 @@ async fn serve_ready<R: CarrierRx>(
                 Some(FromClient::PairRequest(_) | FromClient::KeyProof(_) | FromClient::PairCancel(_)) => {
                     return Err(bad_frame("a frame of a handshake after welcome"));
                 }
-                // Part 11: card E1101 routes it to the talk of its handle.
-                Some(FromClient::TalkAudio(_)) => {}
+                // Part 11 (CONTRACTS-11.md 3.3): to the talk of its handle.
+                // An unknown handle drops it, and so does a full queue: this
+                // loop never waits for a talk.
+                Some(FromClient::TalkAudio(audio)) => {
+                    let talk = u16::try_from(audio.handle)
+                        .ok()
+                        .and_then(|handle| subscriptions.live.get(&handle))
+                        .and_then(|subscription| subscription.talk.as_ref());
+                    if let Some(talk) = talk {
+                        let _ = talk.mic.try_send(audio.pcm);
+                    }
+                }
                 None => return Err(bad_frame("a message with no body")),
             },
         }
@@ -543,14 +577,17 @@ async fn subscribe_to(
         StreamName::Host => Subscription {
             task: tokio::spawn(host_stream(host.registry.clone(), handle, version, outbox.clone())),
             session: None,
+            talk: None,
         },
         StreamName::Device => Subscription {
             task: tokio::spawn(device_stream(host.registry.clone(), caller.clone(), handle, outbox.clone())),
             session: None,
+            talk: None,
         },
         StreamName::Git(id) => Subscription {
             task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
             session: None,
+            talk: None,
         },
         StreamName::Session(id) => Subscription {
             task: tokio::spawn(session_stream(
@@ -562,6 +599,7 @@ async fn subscribe_to(
                 outbox.clone(),
             )),
             session: None,
+            talk: None,
         },
         StreamName::Terminal(id) => {
             let Some(session) = host.registry.session(&id) else {
@@ -591,6 +629,36 @@ async fn subscribe_to(
             Subscription {
                 task,
                 session: Some(session),
+                talk: None,
+            }
+        }
+        // Part 11 (CONTRACTS-11.md 3.1): one part of a talk, from an app
+        // device on protocol 2. The upper engine runs it.
+        StreamName::Talk(talk_id) => {
+            // An agent on the host can speak as `cli` (CONTRACTS-10.md 2.2).
+            if caller.device_id == CLI_DEVICE_ID {
+                return send(outbox, refuse(EngineError::new(ErrorCode::FailedPrecondition, "Use the app."))).await;
+            }
+            if version < 2 {
+                return send(outbox, refuse(EngineError::invalid("This command needs protocol 2."))).await;
+            }
+            let Some(upper) = host.registry.upper() else {
+                return send(outbox, refuse(EngineError::not_found("no talk on this engine"))).await;
+            };
+            let (mic, heard) = mpsc::channel(limits::TALK_AUDIO_QUEUE);
+            let (let_go, letting_go) = oneshot::channel();
+            let events = upper.talk(
+                caller,
+                talk_id,
+                TalkInput {
+                    mic: heard,
+                    let_go: letting_go,
+                },
+            );
+            Subscription {
+                task: tokio::spawn(talk_stream(events, host.registry.epoch(), handle, outbox.clone())),
+                session: None,
+                talk: Some(TalkLink { mic, let_go }),
             }
         }
     };
@@ -760,6 +828,46 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
             }
         }
         again = true;
+    }
+}
+
+/// The `talk:` stream of one subscriber (CONTRACTS-11.md 3.1): what the
+/// talk gives for the phone, in order, until its end. It has no position.
+async fn talk_stream(mut events: TalkEvents, epoch: u32, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    while let Some(out) = events.recv().await {
+        let (body, last) = match out {
+            TalkOut::Reset(reset) => (
+                FromHost::ResumeReset(pb::ResumeReset {
+                    handle,
+                    epoch,
+                    reason: pb::ResetReason::SnapshotOnly as i32,
+                    state: Some(pb::resume_reset::State::Talk(reset)),
+                }),
+                false,
+            ),
+            TalkOut::Event(event) => {
+                let last = matches!(event, pb::talk_event::Event::Ended(_));
+                (
+                    FromHost::TalkEvent(pb::TalkEvent {
+                        handle,
+                        event: Some(event),
+                    }),
+                    last,
+                )
+            }
+            TalkOut::Refused(error) => (
+                FromHost::StreamError(pb::StreamError {
+                    handle,
+                    error: Some(error.to_pb()),
+                    ended: true,
+                }),
+                true,
+            ),
+        };
+        if send(&outbox, body).await.is_err() || last {
+            return;
+        }
     }
 }
 
