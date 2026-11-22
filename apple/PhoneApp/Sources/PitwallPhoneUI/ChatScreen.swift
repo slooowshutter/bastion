@@ -29,25 +29,39 @@ struct ChatScreen: View {
     /// failed send shows: for the pictures of the states of the composer.
     var draft: (text: String, failed: Bool) = ("", false)
 
+    /// "+" asked the host for a chat and waits for it.
+    @State private var making = false
+    /// Why the last "+" made no chat, until the next tap of a tab or of "+".
+    @State private var makeFailure: String?
+    /// One more each time "+" made a chat: the composer takes the keyboard.
+    @State private var madeChats = 0
+    /// The chat was just made on the screen before (a workspace with no chat):
+    /// the composer takes the keyboard when it opens.
+    var focusOnOpen = false
+
     var body: some View {
         VStack(spacing: 0) {
             ChatHead(workspace: workspace, onBack: onBack, onTerminal: onTerminal)
             if let row = live?.values.hostRow {
                 HostRowSlot { PairedHostRowView(row: row, actions: hostActions) }
             }
-            ChatTabs(tabs: tabs, select: selectTab)
+            ChatTabs(
+                tabs: tabs, select: selectTab, add: addChat, adding: making,
+                addOff: live.map { ChatScreen.isWaiting($0.values) } ?? false)
+            if let makeFailure { ChatMakeFailure(text: ChatScreen.newChatFailedLine(makeFailure)) }
             ChatList(blocks: blocks, live: live)
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                 .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
             if live?.values.catchingUp == true { CatchingUpBar() }
-            Composer(model: model, effort: effort, live: live, draft: draft)
+            Composer(model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .phoneKeepsSwipeBack()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.chat")
+        .onAppear { if focusOnOpen && madeChats == 0 { madeChats = 1 } }
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -56,7 +70,29 @@ struct ChatScreen: View {
 
     private var selectTab: (@MainActor (PhoneChatTab) -> Void)? {
         guard let live else { return nil }
-        return { Self.select($0, values: live.values, actions: live.actions) }
+        return {
+            makeFailure = nil
+            Self.select($0, values: live.values, actions: live.actions)
+        }
+    }
+
+    /// "+": one chat at a time; the new chat comes on screen with the keyboard.
+    private var addChat: (@MainActor () -> Void)? {
+        guard let live else { return nil }
+        return {
+            guard !making, !Self.isWaiting(live.values) else { return }
+            making = true
+            makeFailure = nil
+            Task {
+                do {
+                    try await live.actions.newChat()
+                    madeChats += 1
+                } catch {
+                    makeFailure = PhoneCreateError.of(error).message
+                }
+                making = false
+            }
+        }
     }
 }
 
@@ -84,6 +120,16 @@ extension ChatScreen {
     /// lead's words).
     static let sendFailedLine = "Your message did not reach your Mac. Try again."
 
+    /// The line under the tabs when "+" made no chat: the host's reason.
+    static func newChatFailedLine(_ reason: String) -> String {
+        "No chat was started: \(reason)."
+    }
+
+    /// The line in the composer when a pick of a menu did not reach the host.
+    static func pickFailedLine(model: Bool, _ reason: String) -> String {
+        "The \(model ? "model" : "effort") was not changed: \(reason)."
+    }
+
     /// The chat of a host (9.1, 9.3): the same views as the sample, from
     /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
     /// composer while `values.catchingUp`; Send and the buttons of an
@@ -102,7 +148,8 @@ extension ChatScreen {
     /// What only a tap shows is in the Simulator tests of card A718:
     /// `a718_simSendButtonSends`, `a718_simStopButtonStops`,
     /// `a718_simChatTabSwitches`, `a718_simOlderEventsLoad`.
-    init(values: ChatValues, actions: ChatActions) {
+    init(values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false) {
+        self.focusOnOpen = focusOnOpen
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -312,7 +359,7 @@ extension ChatScreen {
 
 // MARK: Head and tabs
 
-private struct ChatHead: View {
+struct ChatHead: View {
     var workspace: PhoneWorkspace
     var onBack: () -> Void
     var onTerminal: () -> Void
@@ -364,8 +411,26 @@ private struct ChatTabs: View {
     var tabs: [PhoneChatTab]
     /// Nil in the sample: a tab only shows.
     var select: (@MainActor (PhoneChatTab) -> Void)?
+    /// "+" at the right end of the row, outside the part that scrolls, so it
+    /// is in reach however many chats there are (a new chat is the newest,
+    /// the first tab). Nil in the sample: it only shows.
+    var add: (@MainActor () -> Void)?
+    /// A chat is on its way: a spinner in place of "+".
+    var adding = false
+    /// The host is not current (catching up, or its row shows): "+" is off.
+    var addOff = false
 
     var body: some View {
+        HStack(spacing: 0) {
+            tabsRow
+            addButton
+                .padding(.horizontal, K.plusSide)
+                .frame(minHeight: K.tabsHeight)
+                .overlay(alignment: .bottom) { PhoneHairline() }
+        }
+    }
+
+    private var tabsRow: some View {
         PhoneTabsRow(minHeight: K.tabsHeight, vertical: K.tabsVertical) {
             HStack(spacing: K.tabsGap) {
                 ForEach(tabs) { tab in
@@ -387,6 +452,28 @@ private struct ChatTabs: View {
         }
     }
 
+    private var addButton: some View {
+        Button { add?() } label: {
+            ZStack {
+                if adding {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(C.soft)
+                } else {
+                    Image(systemName: "plus")
+                        .phoneFont(K.plusIcon, .medium)
+                        .foregroundStyle(addOff ? C.faint : C.mute)
+                }
+            }
+            .frame(width: K.tabHeight, height: K.tabHeight)
+            .tapTarget(width: K.tabHeight, height: K.tabHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(add == nil || adding || addOff)
+        .accessibilityLabel(adding ? "Starting a new chat" : "New chat")
+        .accessibilityIdentifier("chat.new")
+    }
+
     private func label(_ tab: PhoneChatTab) -> some View {
         HStack(spacing: K.tabDotGap) {
             Text(tab.title)
@@ -400,6 +487,22 @@ private struct ChatTabs: View {
         .padding(.horizontal, K.tabSide)
         .phoneMinHeight(K.tabHeight, text: K.tabSize)
         .background(Capsule().fill(tab.selected ? C.raised : .clear))
+    }
+}
+
+/// Why "+" made no chat, under the tabs, until the next tap.
+private struct ChatMakeFailure: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .phoneFont(A.detailSize)
+            .foregroundStyle(C.del)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .padding(.vertical, K.failureVertical)
+            .accessibilityIdentifier("chat.new.error")
     }
 }
 
@@ -832,17 +935,29 @@ private struct Composer: View {
     var effort: String
     /// Nil in the sample: Send and the field do nothing else than show.
     var live: ChatLive?
+    /// One more each time "+" made a chat: the field takes the keyboard.
+    var focusRequests = 0
 
     /// What is typed, sent and stopped for each chat (`ChatComposer`).
     @State private var composer: ChatComposer
     @FocusState private var focused: Bool
+    /// What the two menus offer for the chat on screen: nil while it loads.
+    @State private var choices: PhoneChoices?
+    /// Why the list of the menus did not come.
+    @State private var choicesFailure: String?
+    /// A pick on its way: the menu shows it until the host has it.
+    @State private var pickedModel: String?
+    @State private var pickedEffort: String?
+    /// Why the last pick did not reach the host.
+    @State private var pickFailure: String?
     @Environment(\.dynamicTypeSize) private var setting
     private typealias Z = PhoneTheme.Composer
 
-    init(model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool)) {
+    init(model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0) {
         self.model = model
         self.effort = effort
         self.live = live
+        self.focusRequests = focusRequests
         _composer = State(initialValue: ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed))
     }
 
@@ -888,6 +1003,16 @@ private struct Composer: View {
                     .padding(.top, A.detailTop)
                     .accessibilityIdentifier("composer.error")
             }
+            if let pickFailure {
+                Text(pickFailure)
+                    .phoneFont(A.detailSize)
+                    .foregroundStyle(C.del)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Z.textSide)
+                    .padding(.top, A.detailTop)
+                    .accessibilityIdentifier("composer.pickError")
+            }
             controls
         }
         .background(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).fill(C.surface))
@@ -896,6 +1021,45 @@ private struct Composer: View {
         .padding(.bottom, Z.bottom)
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
+        .onChange(of: focusRequests) { focused = true }
+        // The host's efforts are those of the model the chat has now: asked again when it changes.
+        .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
+        .onChange(of: chat) { pickFailure = nil }
+    }
+
+    private func loadChoices() async {
+        guard let live else { return }
+        choices = nil
+        choicesFailure = nil
+        do {
+            choices = try await live.actions.choices(live.values.chatID)
+        } catch {
+            choicesFailure = PhoneCreateError.of(error).message
+        }
+    }
+
+    /// A pick of a menu: `update_chat`; the menu shows the pick until then.
+    private func pick(model: String? = nil, effort: String? = nil) {
+        guard let live else { return }
+        let chatID = live.values.chatID
+        if let model { pickedModel = model }
+        if let effort { pickedEffort = effort }
+        pickFailure = nil
+        Task {
+            do {
+                try await live.actions.pick(chatID, model, effort)
+            } catch {
+                pickFailure = ChatScreen.pickFailedLine(model: model != nil, PhoneCreateError.of(error).message)
+            }
+            if model != nil { pickedModel = nil }
+            if effort != nil { pickedEffort = nil }
+        }
+    }
+
+    /// The name on a menu: the pick on its way, else what the chat has.
+    private func shown(_ picked: String?, in list: [PhoneChoice]?, else current: String) -> String {
+        guard let picked else { return current }
+        return list?.first { $0.id == picked }?.name ?? current
     }
 
     private var field: some View {
@@ -926,10 +1090,16 @@ private struct Composer: View {
     private var controls: some View {
         let send = Z.send * factor
         return HStack(spacing: 0) {
-            menuButton(model, name: "Model", weight: .medium, color: C.text)
+            menu(
+                shown(pickedModel, in: choices?.models, else: model), name: "Model", weight: .medium, color: C.text,
+                list: choices?.models, selected: pickedModel ?? live?.values.modelID ?? ""
+            ) { pick(model: $0) }
             // The effort gives way first when the row is too narrow.
-            menuButton(effort, name: "Effort", weight: .regular, color: C.soft, shrinks: true)
-                .layoutPriority(-1)
+            menu(
+                shown(pickedEffort, in: choices?.efforts, else: effort), name: "Effort", weight: .regular, color: C.soft, shrinks: true,
+                list: choices?.efforts, selected: pickedEffort ?? live?.values.effortID ?? ""
+            ) { pick(effort: $0) }
+            .layoutPriority(-1)
             Button {} label: {
                 Image(systemName: "paperclip")
                     .phoneFont(Z.attachIcon)
@@ -986,23 +1156,55 @@ private struct Composer: View {
         .accessibilityIdentifier("composer.stop")
     }
 
-    private func menuButton(_ title: String, name: String, weight: Font.Weight, color: Color, shrinks: Bool = false) -> some View {
-        Button {} label: {
-            HStack(spacing: Z.arrowGap) {
-                Text(title)
-                    .phoneFont(Z.pillSize, weight)
-                    .foregroundStyle(color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(shrinks ? Z.effortMinScale : 1)
-                Image(systemName: "chevron.down")
-                    .phoneFont(Z.arrow, .semibold)
-                    .foregroundStyle(C.mute)
+    /// A menu of the composer: the list of the host with a check mark on
+    /// `selected`; "Loading…" until the list comes; the reason and "Try
+    /// again" when it does not. With no list (the sample, or an agent that
+    /// offers no choice) it only shows.
+    @ViewBuilder
+    private func menu(
+        _ title: String, name: String, weight: Font.Weight, color: Color, shrinks: Bool = false, list: [PhoneChoice]?, selected: String,
+        pick: @escaping (String) -> Void
+    ) -> some View {
+        if live == nil || list?.isEmpty == true {
+            menuLabel(title, weight: weight, color: color, shrinks: shrinks)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: name + ", " + title))
+        } else {
+            Menu {
+                if let list {
+                    Picker(name, selection: Binding(get: { selected }, set: { if $0 != selected { pick($0) } })) {
+                        ForEach(list) { Text($0.name).tag($0.id) }
+                    }
+                    .pickerStyle(.inline)
+                } else if let choicesFailure {
+                    Text("The list did not come: \(choicesFailure).")
+                    Button("Try again") { Task { await loadChoices() } }
+                } else {
+                    Text("Loading…")
+                }
+            } label: {
+                menuLabel(title, weight: weight, color: color, shrinks: shrinks)
             }
-            .padding(.horizontal, Z.pillSide)
-            .frame(minHeight: Z.rowHeight)
-            .contentShape(Rectangle())
+            .menuIndicator(.hidden)
+            .menuOrder(.fixed)
+            .accessibilityLabel(Text(verbatim: name + ", " + title))
+            .accessibilityIdentifier("composer.\(name.lowercased())")
         }
-        .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Text(verbatim: name + ", " + title))
+    }
+
+    private func menuLabel(_ title: String, weight: Font.Weight, color: Color, shrinks: Bool) -> some View {
+        HStack(spacing: Z.arrowGap) {
+            Text(title)
+                .phoneFont(Z.pillSize, weight)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(shrinks ? Z.effortMinScale : 1)
+            Image(systemName: "chevron.down")
+                .phoneFont(Z.arrow, .semibold)
+                .foregroundStyle(C.mute)
+        }
+        .padding(.horizontal, Z.pillSide)
+        .frame(minHeight: Z.rowHeight)
+        .contentShape(Rectangle())
     }
 }

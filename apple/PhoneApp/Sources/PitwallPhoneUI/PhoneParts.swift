@@ -306,6 +306,10 @@ struct WorkspacesValues: Equatable, Sendable {
     /// head. Its source is the permission of notifications (the cards A710
     /// and A719, another skeleton); until then `PhoneRoot` passes false.
     var notificationsOff: Bool
+    /// What "New workspace" offers: the git projects of every host that is
+    /// connected now, in the order of the records, then by name. Empty for
+    /// the sample and while no host is connected.
+    var projects: [PhoneProject] = []
 
     /// The sample of card A701, as the pictures show it.
     static let sample = WorkspacesValues(
@@ -330,9 +334,23 @@ struct WorkspacesActions: Sendable {
     /// workspace on that record. The root wires this one, so that a workspace
     /// that two records hold opens on the record that was tapped.
     var openOnRecord: @MainActor @Sendable (_ recordID: String, _ workspace: PhoneWorkspace) -> Void = { _, _ in }
+    /// A tap on a project of "New workspace": `create_workspace` on its
+    /// record, then the screen of the new workspace opens. Throws a
+    /// `PhoneCreateError`: the sheet stays open and says why.
+    var makeWorkspace: @MainActor @Sendable (_ project: PhoneProject) async throws -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
+}
+
+/// A project that "New workspace" offers: a git project of a connected host.
+struct PhoneProject: Equatable, Sendable, Identifiable {
+    var recordID: String
+    var projectID: String
+    var name: String
+    var machine: PhoneMachine
+    /// A project is known by its record and its ID, which two records may share.
+    var id: String { recordID + "/" + projectID }
 }
 
 /// One row of 5.3 on a paired host (card A708 draws it with
@@ -378,6 +396,10 @@ struct ChatValues: Equatable, Sendable {
     /// or nil: row 19 shows over the last state (section 10). The chat screen
     /// (card A722) draws it with `PairedHostRowView`; `PhoneRoot` fills it.
     var hostRow: PairedHostRow? = nil
+    /// What the chat runs with now, as `update_chat` takes it (`PWChat.model`,
+    /// `effort`; empty: the default): the check mark of each menu.
+    var modelID = ""
+    var effortID = ""
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -408,6 +430,16 @@ struct ChatActions: Sendable {
     /// "Try again" and "Pair again" do what they do on the list, and the chat
     /// stays open (`PhoneRoot` fills it).
     var hostRow: WorkspacesActions = .none
+    /// "+" of the tabs: `create_chat` in the workspace of the screen, then
+    /// the new chat is on screen (`PhoneModel.newChat`). Throws a
+    /// `PhoneCreateError`: the line under the tabs says why.
+    var newChat: @MainActor @Sendable () async throws -> Void = {}
+    /// What the model and effort menus of a chat offer
+    /// (`PhoneModel.choices`). Throws a `PhoneCreateError`.
+    var choices: @MainActor @Sendable (_ chatID: String) async throws -> PhoneChoices = { _ in PhoneChoices() }
+    /// A pick of a menu: `update_chat` with the model or the effort
+    /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
+    var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(
