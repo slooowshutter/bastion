@@ -1,4 +1,4 @@
--- Part 11 (CONTRACTS-11.md 9.4): the servers the owner turned off or on
+-- Part 12 (CONTRACTS-12.md 9.4): the servers the owner turned off or on
 -- in Bastion, for each agent and account.
 
 CREATE TABLE agent_server_choice (

@@ -4580,7 +4580,7 @@ public nonisolated struct PWCommand: Sendable {
     set {body = .readIdea(newValue)}
   }
 
-  /// Part 11 (CONTRACTS-11.md). Protocol 2 only.
+  /// Part 12 (CONTRACTS-12.md). Protocol 2 only.
   public var listChatStarts: PWListChatStarts {
     get {
       if case .listChatStarts(let v)? = body {return v}
@@ -4589,7 +4589,7 @@ public nonisolated struct PWCommand: Sendable {
     set {body = .listChatStarts(newValue)}
   }
 
-  /// Part 11, waves 2 and 3 (CONTRACTS-11.md sections 9 and 10). Protocol 2 only.
+  /// Part 12, waves 2 and 3 (CONTRACTS-12.md sections 9 and 10). Protocol 2 only.
   public var listAgentInventory: PWListAgentInventory {
     get {
       if case .listAgentInventory(let v)? = body {return v}
@@ -4771,9 +4771,9 @@ public nonisolated struct PWCommand: Sendable {
     case setVoiceKey(PWSetVoiceKey)
     case startVoice(PWStartVoice)
     case readIdea(PWReadIdea)
-    /// Part 11 (CONTRACTS-11.md). Protocol 2 only.
+    /// Part 12 (CONTRACTS-12.md). Protocol 2 only.
     case listChatStarts(PWListChatStarts)
-    /// Part 11, waves 2 and 3 (CONTRACTS-11.md sections 9 and 10). Protocol 2 only.
+    /// Part 12, waves 2 and 3 (CONTRACTS-12.md sections 9 and 10). Protocol 2 only.
     case listAgentInventory(PWListAgentInventory)
     case agentInventoryAction(PWAgentInventoryAction)
     case finishAgentSignIn(PWFinishAgentSignIn)
@@ -5230,7 +5230,7 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .voiceSession(newValue)}
   }
 
-  /// Part 11 (CONTRACTS-11.md).
+  /// Part 12 (CONTRACTS-12.md).
   public var chatStarts: PWChatStarts {
     get {
       if case .chatStarts(let v)? = _storage._result {return v}
@@ -5372,7 +5372,7 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     case feedbackList(PWFeedbackList)
     case feedback(PWFeedback)
     case voiceSession(PWVoiceSession)
-    /// Part 11 (CONTRACTS-11.md).
+    /// Part 12 (CONTRACTS-12.md).
     case chatStarts(PWChatStarts)
     case agentInventory(PWAgentInventory)
     case agentSignIn(PWAgentSignIn)
@@ -7331,7 +7331,7 @@ public nonisolated struct PWAgentEvent: Sendable {
     set {body = .nestedRun(newValue)}
   }
 
-  /// Part 11: the steps of a start (CONTRACTS-11.md section 2). Transient
+  /// Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
   /// while the start runs, stored once when it ends. Protocol 2 only.
   public var startSteps: PWStartSteps {
     get {
@@ -7363,7 +7363,7 @@ public nonisolated struct PWAgentEvent: Sendable {
     case raw(PWRawEvent)
     /// Part 4: this chat started a nested chat with `run_agent`.
     case nestedRun(PWNestedRun)
-    /// Part 11: the steps of a start (CONTRACTS-11.md section 2). Transient
+    /// Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
     /// while the start runs, stored once when it ends. Protocol 2 only.
     case startSteps(PWStartSteps)
 
@@ -10627,7 +10627,7 @@ public nonisolated struct PWVoiceSession: Sendable {
   public init() {}
 }
 
-/// A hook, an MCP server or a retry of one step (CONTRACTS-11.md 2.2, 2.4).
+/// A hook, an MCP server or a retry of one step (CONTRACTS-12.md 2.2, 2.4).
 public nonisolated struct PWStartStepChild: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -10708,7 +10708,7 @@ public nonisolated struct PWStartSteps: Sendable {
   /// Wall clock when the start began, milliseconds since 1970 UTC.
   public var startedMs: UInt64 = 0
 
-  /// Always the six steps, in the order of CONTRACTS-11.md 2.2.
+  /// Always the six steps, in the order of CONTRACTS-12.md 2.2.
   public var steps: [PWStartStep] = []
 
   /// The start ended: the first output came, or it failed or was stopped.
@@ -10740,7 +10740,7 @@ public nonisolated struct PWStartSteps: Sendable {
   fileprivate var _totalMs: UInt64? = nil
 }
 
-/// The starts of one chat, or of every chat of the host (CONTRACTS-11.md 4.2).
+/// The starts of one chat, or of every chat of the host (CONTRACTS-12.md 4.2).
 public nonisolated struct PWListChatStarts: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -13591,7 +13591,7 @@ nonisolated extension PWExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{4}\u{4}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{4}\u{6}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -14783,7 +14783,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .readIdea(v)
         }
       }()
-      case 106: try {
+      case 111: try {
         var v: PWListChatStarts?
         var hadOneofValue = false
         if let current = self.body {
@@ -14796,7 +14796,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .listChatStarts(v)
         }
       }()
-      case 107: try {
+      case 112: try {
         var v: PWListAgentInventory?
         var hadOneofValue = false
         if let current = self.body {
@@ -14809,7 +14809,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .listAgentInventory(v)
         }
       }()
-      case 108: try {
+      case 113: try {
         var v: PWAgentInventoryAction?
         var hadOneofValue = false
         if let current = self.body {
@@ -14822,7 +14822,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .agentInventoryAction(v)
         }
       }()
-      case 109: try {
+      case 114: try {
         var v: PWFinishAgentSignIn?
         var hadOneofValue = false
         if let current = self.body {
@@ -14835,7 +14835,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .finishAgentSignIn(v)
         }
       }()
-      case 110: try {
+      case 115: try {
         var v: PWListApprovalModes?
         var hadOneofValue = false
         if let current = self.body {
@@ -14848,7 +14848,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .listApprovalModes(v)
         }
       }()
-      case 111: try {
+      case 116: try {
         var v: PWSetApprovalMode?
         var hadOneofValue = false
         if let current = self.body {
@@ -14861,7 +14861,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .setApprovalMode(v)
         }
       }()
-      case 115: try {
+      case 117: try {
         var v: PWListLogFiles?
         var hadOneofValue = false
         if let current = self.body {
@@ -14874,7 +14874,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .listLogFiles(v)
         }
       }()
-      case 116: try {
+      case 118: try {
         var v: PWLogFileAction?
         var hadOneofValue = false
         if let current = self.body {
@@ -14887,7 +14887,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .logFileAction(v)
         }
       }()
-      case 117: try {
+      case 119: try {
         var v: PWSetLogSettings?
         var hadOneofValue = false
         if let current = self.body {
@@ -14900,7 +14900,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .setLogSettings(v)
         }
       }()
-      case 118: try {
+      case 120: try {
         var v: PWReadLogFile?
         var hadOneofValue = false
         if let current = self.body {
@@ -15293,43 +15293,43 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     }()
     case .listChatStarts?: try {
       guard case .listChatStarts(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 106)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 111)
     }()
     case .listAgentInventory?: try {
       guard case .listAgentInventory(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 107)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 112)
     }()
     case .agentInventoryAction?: try {
       guard case .agentInventoryAction(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 108)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 113)
     }()
     case .finishAgentSignIn?: try {
       guard case .finishAgentSignIn(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 109)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 114)
     }()
     case .listApprovalModes?: try {
       guard case .listApprovalModes(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 110)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 115)
     }()
     case .setApprovalMode?: try {
       guard case .setApprovalMode(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 111)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 116)
     }()
     case .listLogFiles?: try {
       guard case .listLogFiles(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 115)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 117)
     }()
     case .logFileAction?: try {
       guard case .logFileAction(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 116)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 118)
     }()
     case .setLogSettings?: try {
       guard case .setLogSettings(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 117)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 119)
     }()
     case .readLogFile?: try {
       guard case .readLogFile(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 118)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 120)
     }()
     case nil: break
     }
@@ -15346,7 +15346,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{4}\u{4}log_files\0\u{3}log_chunk\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{4}\u{5}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -16006,7 +16006,7 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .voiceSession(v)
           }
         }()
-        case 71: try {
+        case 75: try {
           var v: PWChatStarts?
           var hadOneofValue = false
           if let current = _storage._result {
@@ -16019,7 +16019,7 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .chatStarts(v)
           }
         }()
-        case 72: try {
+        case 76: try {
           var v: PWAgentInventory?
           var hadOneofValue = false
           if let current = _storage._result {
@@ -16032,7 +16032,7 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .agentInventory(v)
           }
         }()
-        case 73: try {
+        case 77: try {
           var v: PWAgentSignIn?
           var hadOneofValue = false
           if let current = _storage._result {
@@ -16045,7 +16045,7 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .agentSignIn(v)
           }
         }()
-        case 74: try {
+        case 78: try {
           var v: PWApprovalModes?
           var hadOneofValue = false
           if let current = _storage._result {
@@ -16058,7 +16058,7 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .approvalModes(v)
           }
         }()
-        case 78: try {
+        case 79: try {
           var v: PWLogFiles?
           var hadOneofValue = false
           if let current = _storage._result {
@@ -16071,7 +16071,7 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .logFiles(v)
           }
         }()
-        case 79: try {
+        case 80: try {
           var v: PWLogChunk?
           var hadOneofValue = false
           if let current = _storage._result {
@@ -16294,27 +16294,27 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       }()
       case .chatStarts?: try {
         guard case .chatStarts(let v)? = _storage._result else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 71)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 75)
       }()
       case .agentInventory?: try {
         guard case .agentInventory(let v)? = _storage._result else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 72)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 76)
       }()
       case .agentSignIn?: try {
         guard case .agentSignIn(let v)? = _storage._result else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 73)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 77)
       }()
       case .approvalModes?: try {
         guard case .approvalModes(let v)? = _storage._result else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 74)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 78)
       }()
       case .logFiles?: try {
         guard case .logFiles(let v)? = _storage._result else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 78)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 79)
       }()
       case .logChunk?: try {
         guard case .logChunk(let v)? = _storage._result else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 79)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 80)
       }()
       case nil: break
       }

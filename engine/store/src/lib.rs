@@ -64,12 +64,12 @@ const MIGRATIONS: [&str; 12] = [
     include_str!("../../migrations/0006_part8.sql"),
     // Part 10 (CONTRACTS-10.md 2.1): the ideas and the feedback.
     include_str!("../../migrations/0008_part10.sql"),
-    // Part 11 (CONTRACTS-11.md 4.1, 9.4, 9.6, 10.2): the starts of the chats,
+    // Part 12 (CONTRACTS-12.md 4.1, 9.4, 9.6, 10.2): the starts of the chats,
     // the servers turned off in Bastion, the approval modes, the logs.
-    include_str!("../../migrations/0009_part11.sql"),
-    include_str!("../../migrations/0010_part11_servers.sql"),
-    include_str!("../../migrations/0011_part11_modes.sql"),
-    include_str!("../../migrations/0012_part11_logs.sql"),
+    include_str!("../../migrations/0010_part12.sql"),
+    include_str!("../../migrations/0011_part12_servers.sql"),
+    include_str!("../../migrations/0012_part12_modes.sql"),
+    include_str!("../../migrations/0013_part12_logs.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -281,8 +281,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 8);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(store.version().expect("version"), 12);
+        assert_eq!(SCHEMA_VERSION, 12);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -315,7 +315,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 8 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 12 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -386,7 +386,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 12);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -474,8 +474,8 @@ mod tests {
         drop(old);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 8);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(store.version().expect("version"), 12);
+        assert_eq!(SCHEMA_VERSION, 12);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.
@@ -516,7 +516,7 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 8);
+        assert_eq!(store.version().expect("version"), 12);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
     }
 
@@ -542,7 +542,7 @@ mod tests {
         drop(conn);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 8);
+        assert_eq!(store.version().expect("version"), 12);
         let mut workspace = store.workspace("w").expect("read").expect("the workspace");
         assert_eq!(
             (
@@ -577,7 +577,7 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 8);
+        assert_eq!(store.version().expect("version"), 12);
         assert_eq!(store.workspace("w").expect("read").expect("it"), workspace);
     }
 

@@ -492,18 +492,18 @@ message Command {
     SetVoiceKey set_voice_key = 103;
     StartVoice start_voice = 104;
     ReadIdea read_idea = 105;
-    // Part 11 (CONTRACTS-11.md). Protocol 2 only.
-    ListChatStarts list_chat_starts = 106;
-    // Part 11, waves 2 and 3 (CONTRACTS-11.md sections 9 and 10). Protocol 2 only.
-    ListAgentInventory list_agent_inventory = 107;
-    AgentInventoryAction agent_inventory_action = 108;
-    FinishAgentSignIn finish_agent_sign_in = 109;
-    ListApprovalModes list_approval_modes = 110;
-    SetApprovalMode set_approval_mode = 111;
-    ListLogFiles list_log_files = 115;
-    LogFileAction log_file_action = 116;
-    SetLogSettings set_log_settings = 117;
-    ReadLogFile read_log_file = 118;
+    // Part 12 (CONTRACTS-12.md). Protocol 2 only.
+    ListChatStarts list_chat_starts = 111;
+    // Part 12, waves 2 and 3 (CONTRACTS-12.md sections 9 and 10). Protocol 2 only.
+    ListAgentInventory list_agent_inventory = 112;
+    AgentInventoryAction agent_inventory_action = 113;
+    FinishAgentSignIn finish_agent_sign_in = 114;
+    ListApprovalModes list_approval_modes = 115;
+    SetApprovalMode set_approval_mode = 116;
+    ListLogFiles list_log_files = 117;
+    LogFileAction log_file_action = 118;
+    SetLogSettings set_log_settings = 119;
+    ReadLogFile read_log_file = 120;
   }
 }
 
@@ -600,13 +600,13 @@ message CommandResult {
     FeedbackList feedback_list = 68;
     Feedback feedback = 69;
     VoiceSession voice_session = 70;
-    // Part 11 (CONTRACTS-11.md).
-    ChatStarts chat_starts = 71;
-    AgentInventory agent_inventory = 72;
-    AgentSignIn agent_sign_in = 73;
-    ApprovalModes approval_modes = 74;
-    LogFiles log_files = 78;
-    LogChunk log_chunk = 79;
+    // Part 12 (CONTRACTS-12.md).
+    ChatStarts chat_starts = 75;
+    AgentInventory agent_inventory = 76;
+    AgentSignIn agent_sign_in = 77;
+    ApprovalModes approval_modes = 78;
+    LogFiles log_files = 79;
+    LogChunk log_chunk = 80;
   }
 }
 
@@ -1532,7 +1532,7 @@ message AgentEvent {
     RawEvent raw = 26;
     // Part 4: this chat started a nested chat with `run_agent`.
     NestedRun nested_run = 27;
-    // Part 11: the steps of a start (CONTRACTS-11.md section 2). Transient
+    // Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
     // while the start runs, stored once when it ends. Protocol 2 only.
     StartSteps start_steps = 28;
   }
@@ -3235,8 +3235,8 @@ message VoiceSession {
   string signed_url = 1;
 }
 
-// ==================================================================== part 11
-// The start of a chat, step by step (CONTRACTS-11.md).
+// ==================================================================== part 12
+// The start of a chat, step by step (CONTRACTS-12.md).
 
 enum StartStepState {
   START_STEP_STATE_UNSPECIFIED = 0;
@@ -3246,7 +3246,7 @@ enum StartStepState {
   START_STEP_STATE_FAILED = 4;
 }
 
-// A hook, an MCP server or a retry of one step (CONTRACTS-11.md 2.2, 2.4).
+// A hook, an MCP server or a retry of one step (CONTRACTS-12.md 2.2, 2.4).
 message StartStepChild {
   // A hook: its plugin ("stripe"). A server: its name. A retry:
   // "Retry <attempt> of <max_retries>". At most START_CHILD_TEXT_MAX_BYTES.
@@ -3279,7 +3279,7 @@ message StartSteps {
   string start_id = 1;
   // Wall clock when the start began, milliseconds since 1970 UTC.
   uint64 started_ms = 2;
-  // Always the six steps, in the order of CONTRACTS-11.md 2.2.
+  // Always the six steps, in the order of CONTRACTS-12.md 2.2.
   repeated StartStep steps = 3;
   // The start ended: the first output came, or it failed or was stopped.
   bool done = 4;
@@ -3292,7 +3292,7 @@ message StartSteps {
   uint32 mcp_other = 9;
 }
 
-// The starts of one chat, or of every chat of the host (CONTRACTS-11.md 4.2).
+// The starts of one chat, or of every chat of the host (CONTRACTS-12.md 4.2).
 message ListChatStarts {
   // Empty: every chat of the host.
   string chat_id = 1;
@@ -3318,8 +3318,8 @@ message ChatStarts {
   repeated ChatStart starts = 1;
 }
 
-// ------------------------------------------------- part 11, waves 2 and 3
-// What each agent loads (CONTRACTS-11.md 9.1 to 9.4).
+// ------------------------------------------------- part 12, waves 2 and 3
+// What each agent loads (CONTRACTS-12.md 9.1 to 9.4).
 
 message ListAgentInventory {
   // An agent entry ID. Empty: "claude".
@@ -3445,7 +3445,7 @@ message FinishAgentSignIn {
   string callback_url = 2;
 }
 
-// The approval mode of each agent (CONTRACTS-11.md 9.6).
+// The approval mode of each agent (CONTRACTS-12.md 9.6).
 
 enum ApprovalMode {
   APPROVAL_MODE_UNSPECIFIED = 0;
@@ -3473,7 +3473,7 @@ message ApprovalModes {
   repeated AgentApprovalMode modes = 1;
 }
 
-// The logs (CONTRACTS-11.md section 10).
+// The logs (CONTRACTS-12.md section 10).
 
 message LogFile {
   // The kind and the path under the root: stable across calls.

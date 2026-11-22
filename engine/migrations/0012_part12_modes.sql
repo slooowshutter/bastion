@@ -1,4 +1,4 @@
--- Part 11 (CONTRACTS-11.md 9.6): the approval mode of each agent entry.
+-- Part 12 (CONTRACTS-12.md 9.6): the approval mode of each agent entry.
 -- No row: auto.
 
 CREATE TABLE agent_approval_mode (

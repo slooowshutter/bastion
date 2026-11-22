@@ -969,25 +969,25 @@ pub const FEEDBACK_LIST_MAX: usize = 500;
 pub const VOICE_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A start longer than this logs one WARN line naming its slowest step
-/// (CONTRACTS-11.md section 5).
+/// (CONTRACTS-12.md section 5).
 pub const START_SLOW_WARN: Duration = Duration::from_secs(15);
 
-/// A start longer than this: the app names its cause (CONTRACTS-11.md 8.6).
+/// A start longer than this: the app names its cause (CONTRACTS-12.md 8.6).
 pub const START_CAUSE_AFTER: Duration = Duration::from_secs(10);
 
 /// The time of the slowest step takes the accent color above this
-/// (CONTRACTS-11.md 8.3).
+/// (CONTRACTS-12.md 8.3).
 pub const START_SLOWEST_ACCENT_AFTER: Duration = Duration::from_secs(2);
 
 /// At most one transient `start_steps` of a chat in this time
-/// (CONTRACTS-11.md 2.3).
+/// (CONTRACTS-12.md 2.3).
 pub const START_STEPS_EVERY: Duration = Duration::from_millis(250);
 
 /// How often the engine reads what Claude added to its debug file during a
-/// start (CONTRACTS-11.md 2.4).
+/// start (CONTRACTS-12.md 2.4).
 pub const DEBUG_FILE_POLL: Duration = Duration::from_millis(200);
 
-/// Claude debug files kept for each chat (CONTRACTS-11.md section 3).
+/// Claude debug files kept for each chat (CONTRACTS-12.md section 3).
 pub const DEBUG_FILES_KEPT: usize = 3;
 
 /// What the engine reads of one debug file during a start (4 MiB).
@@ -1003,7 +1003,7 @@ pub const START_CHILD_TEXT_MAX_BYTES: usize = 200;
 pub const CHAT_STARTS_LIST_MAX: usize = 500;
 
 /// The inventory session waits this long for no `pending` server
-/// (CONTRACTS-11.md 9.1).
+/// (CONTRACTS-12.md 9.1).
 pub const INVENTORY_WAIT: Duration = Duration::from_secs(30);
 
 /// An inventory session with no command for this long ends (9.1).
@@ -1021,7 +1021,7 @@ pub const INVENTORY_ITEMS_MAX: usize = 1_000;
 /// A sign-in flow of an agent's server lives this long (9.3).
 pub const AGENT_SIGN_IN_WAIT: Duration = Duration::from_secs(600);
 
-/// A log file written in this time is `writing` (CONTRACTS-11.md 10.2).
+/// A log file written in this time is `writing` (CONTRACTS-12.md 10.2).
 pub const LOG_WRITING_WINDOW: Duration = Duration::from_secs(60);
 
 /// One `read_log_file`, in bytes (1 MiB).

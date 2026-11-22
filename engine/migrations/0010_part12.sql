@@ -1,4 +1,4 @@
--- Part 11 (CONTRACTS-11.md 4.1): one row per start of a chat that ended.
+-- Part 12 (CONTRACTS-12.md 4.1): one row per start of a chat that ended.
 
 CREATE TABLE chat_start (
   start_id        TEXT PRIMARY KEY NOT NULL,

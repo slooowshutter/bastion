@@ -639,7 +639,7 @@ pub fn bound(event: &mut pb::AgentEvent) {
         Some(Body::Notice(notice)) => {
             shorten(&mut notice.text, EVENT_TEXT_MAX_BYTES);
         }
-        // CONTRACTS-11.md 2.2 to 2.4: the six steps and their children.
+        // CONTRACTS-12.md 2.2 to 2.4: the six steps and their children.
         Some(Body::StartSteps(start)) => {
             bound_name(&mut start.start_id);
             start.steps.truncate(EVENT_LIST_MAX);
