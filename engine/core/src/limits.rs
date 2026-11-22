@@ -1001,3 +1001,37 @@ pub const START_CHILD_TEXT_MAX_BYTES: usize = 200;
 
 /// Starts in one `chat_starts` (`list_chat_starts`).
 pub const CHAT_STARTS_LIST_MAX: usize = 500;
+
+/// The inventory session waits this long for no `pending` server
+/// (CONTRACTS-11.md 9.1).
+pub const INVENTORY_WAIT: Duration = Duration::from_secs(30);
+
+/// An inventory session with no command for this long ends (9.1).
+pub const INVENTORY_IDLE: Duration = Duration::from_secs(300);
+
+/// Inventory sessions at once on a host (9.1).
+pub const INVENTORY_SESSIONS_MAX: usize = 2;
+
+/// An inventory is read again after this (9.2).
+pub const INVENTORY_FRESH: Duration = Duration::from_secs(600);
+
+/// Items of each list of an `AgentInventory` (9.2).
+pub const INVENTORY_ITEMS_MAX: usize = 1_000;
+
+/// A sign-in flow of an agent's server lives this long (9.3).
+pub const AGENT_SIGN_IN_WAIT: Duration = Duration::from_secs(600);
+
+/// A log file written in this time is `writing` (CONTRACTS-11.md 10.2).
+pub const LOG_WRITING_WINDOW: Duration = Duration::from_secs(60);
+
+/// One `read_log_file`, in bytes (1 MiB).
+pub const LOG_READ_MAX_BYTES: usize = 1_048_576;
+
+/// How often the engine applies the retention of the logs (10.3).
+pub const LOG_SWEEP_EVERY: Duration = Duration::from_secs(3_600);
+
+/// The default limit of the engine's log, in MB (10.1).
+pub const ENGINE_LOG_KEEP_MB: u32 = 50;
+
+/// The default age of a Claude debug file, in days (10.1).
+pub const DEBUG_KEEP_DAYS: u32 = 14;

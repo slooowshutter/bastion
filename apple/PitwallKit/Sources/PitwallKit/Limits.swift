@@ -353,4 +353,15 @@ public enum Limits {
     public static let startChildTextMaxBytes = 200
     /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
     public static let chatStartsListMax = 500
+
+    /// The inventory session waits this long for no pending server, in seconds (`INVENTORY_WAIT`).
+    public static let inventoryWait: TimeInterval = 30
+    /// A sign-in flow of an agent's server lives this long, in seconds (`AGENT_SIGN_IN_WAIT`).
+    public static let agentSignInWait: TimeInterval = 600
+    /// One `read_log_file`, in bytes (`LOG_READ_MAX_BYTES`).
+    public static let logReadMaxBytes = 1_048_576
+    /// The default limit of the engine's log, in MB (`ENGINE_LOG_KEEP_MB`).
+    public static let engineLogKeepMB = 50
+    /// The default age of a Claude debug file, in days (`DEBUG_KEEP_DAYS`).
+    public static let debugKeepDays = 14
 }

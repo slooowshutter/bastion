@@ -50,7 +50,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -64,6 +64,12 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("../../migrations/0006_part8.sql"),
     // Part 10 (CONTRACTS-10.md 2.1): the ideas and the feedback.
     include_str!("../../migrations/0008_part10.sql"),
+    // Part 11 (CONTRACTS-11.md 4.1, 9.4, 9.6, 10.2): the starts of the chats,
+    // the servers turned off in Bastion, the approval modes, the logs.
+    include_str!("../../migrations/0009_part11.sql"),
+    include_str!("../../migrations/0010_part11_servers.sql"),
+    include_str!("../../migrations/0011_part11_modes.sql"),
+    include_str!("../../migrations/0012_part11_logs.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md

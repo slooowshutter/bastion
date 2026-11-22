@@ -6,7 +6,7 @@ Date: 22 Nov 2026, first version, by the lead of part 11. The owner's ask is `do
 
 **Cards of wave 1.** E1101 (engine: sections 2 to 7), A1101 (Mac app: section 8). No two cards change the same file. The lead wrote the limits (section 1, both files) and the protocol block before the cards; a card does not change them.
 
-**Waves 2 and 3** (sections 9 and 10) are written after wave 1 starts: what each agent loads (76.4), the approval mode of each agent (76.6), and the logs in the Files page (76.5 with section 75). Their numbers are kept now: `Command` 107 to 118, `CommandResult` 72 to 80, `AgentEvent` 29 to 30, migration `0010`.
+**Waves 2 and 3** (sections 9 and 10): what each agent loads (76.4), the approval mode of each agent (76.6), and the logs in the Files page (76.5 with section 75). Cards E1102, E1103, A1102, A1103 (wave 2), E1104, A1104 (wave 3). The lead wrote their protocol block, limits, migrations and stubs too.
 
 **Protocol rules** (as parts 9 and 10): the new arms (`Command` 106, `CommandResult` 71, `AgentEvent` 28) are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (CONTRACTS-7.md 2.4, `engine/net/src/version.rs`). A connection of version 1 never gets a `start_steps` event (the `rewrite_` of the `session:` stream drops it) and `list_chat_starts` answers `INVALID_ARGUMENT` there.
 
@@ -161,11 +161,195 @@ The working row of a Claude chat (`apple/PitwallKit/Sources/PitwallKit/Chat/Chat
 
 ## 9. Wave 2: what each agent loads, and the approval mode of each agent
 
-Written after wave 1 starts (cards E1102, E1103, A1102, A1103). Numbers kept: `Command` 107 to 114, `CommandResult` 72 to 77.
+Cards: **E1102** (engine: 9.1 to 9.5), **E1103** (engine: 9.6), **A1102** (Mac: 9.7), **A1103** (Mac: 9.8). Facts recorded by the lead on 22 Nov with Claude Code 2.1.322 (`tests/fixtures/claude-inventory/`):
 
-## 10. Wave 3: the logs in the Files page
+- Over the stream-json channel, before any user message, `{"subtype":"mcp_status"}` answers in under 1 s with `mcpServers`: for each server `name`, `status` (`connected`, `needs-auth`, `failed`, `pending`, `disabled`), `scope` (`user`, `project`, `local`, `dynamic` for a plugin, `claudeai`), `source` (`user`, `project`, `local`, `plugin`, `claudeai`), `config` (`type`, `url` or `command`/`args`/`env`, `headers`), `transport`, `urlHost`, `error`, `tools`, `serverInfo`. A `pending` server becomes final after its connection; asking again gives the new status.
+- `{"subtype":"mcp_toggle","serverName":…,"enabled":false}` answers `success` and is saved by Claude for that folder only (`~/.claude.json` → `projects[<cwd>].disabledMcpServers`). `mcp_reconnect` answers the reconnect's error when it fails. `reload_plugins` answers `success`.
+- `claude plugin list --json` lists the installed plugins: `id` (`<name>@<marketplace>`), `version`, `scope`, `enabled`, `installPath`, `errors`. `claude plugin details <name>` prints its skills, agents, hooks and MCP servers (text). `claude plugin disable|enable <id>` turns one off or on for the account.
+- The synced plugins of a claude.ai organization are in `<config dir>/plugins/synced/<org>_<user>/<name>/`, each with `<name>.meta.json` (`"marketplace_name":"knowledge-work-plugins"`).
+- `claude --permission-mode auto` runs a shell command with no question (`permissionMode` `auto` in `system/init`); so does `bypassPermissions`.
 
-Written after wave 2 (cards E1104, A1104, with section 75). Numbers kept: `Command` 115 to 118, `CommandResult` 78 to 80.
+### 9.1 The inventory session (E1102)
+
+To read and change what Claude loads for one account in one folder, the engine starts Claude as a chat does (the same program, account environment and config dir, stream-json, `--permission-prompt-tool stdio`, no `--mcp-config`), sends `initialize`, then `mcp_status` every second until no server is `pending` or `INVENTORY_WAIT` passed, and never sends a user message. The folder: the workspace's folder when a `workspace_id` is given, else the home folder of the host user. The session stays open for the actions of 9.3 and ends after `INVENTORY_IDLE` with no command, when the engine stops, or when a third one would start (`INVENTORY_SESSIONS_MAX`: the oldest ends). Its stderr is logged as a chat's is; its debug file is not made.
+
+### 9.2 `list_agent_inventory` (E1102)
+
+| Command | Result | Rules |
+|---|---|---|
+| `list_agent_inventory` (107) | `agent_inventory` (72) | `agent`: an agent entry ID (empty: `claude`). `account`: an account of the organization for that agent (empty: the first). `workspace_id`: empty, or a workspace of that organization (unknown: `NOT_FOUND`). `refresh` false: the last inventory of the same four keys if it is younger than `INVENTORY_FRESH`, else read now. From `cli`: refused ("Use the app."). |
+
+What `AgentInventory` holds, for each kind:
+
+| | Claude | Codex | OpenCode (and other ACP agents: servers only) |
+|---|---|---|---|
+| Servers | `mcp_status` of 9.1 | `config/read` → `config.mcp_servers` (5.8 of CONTRACTS-5.md), status `configured` | `debug config` → `mcp` (7.1 of CONTRACTS-5.md), status `configured` |
+| Plugins | `claude plugin list --json`, with `synced` true for the IDs found in `plugins/synced/*/`, and the parts of each from `claude plugin details` (each line matched on its own; a line that does not match is skipped) | None | None |
+| Skills | Each `skills/<name>/SKILL.md` of the config dir (`user`), of the folder's `.claude/` (`project`) and of each plugin's `installPath` (`plugin`) | Each `skills/<name>/SKILL.md` of `CODEX_HOME` (default `~/.codex`) | Each `skill/<name>/SKILL.md` and `skills/<name>/SKILL.md` of `~/.config/opencode/` and of the folder's `.opencode/` |
+| Hooks | The hook events of each enabled plugin (from `details`), and the `hooks` keys of the account's `settings.json` and the folder's `.claude/settings.json` | None | None |
+
+- A server is one row by name. Its `sources` hold every place it was found, its `plugins` every plugin that ships it ("gmail" from six plugins is one row with six plugins). `in_bastion`: a server of Bastion's own list (`McpServer`) has the same name, or the same URL host and path.
+- `url_host` only, never the URL's path, query or a header. `error_code`: the code of `error` as in 2.4, never its text. `copyable`: `stdio`, `http` or `sse`, not `claudeai-proxy`, and its name fits `McpServer.name` once lower-cased with other characters as `-`.
+- `off`: the owner turned it off in Bastion (9.4). A server that is `off` is listed with status `off`.
+- Folders are written relative: `~/` for the home folder, `<workspace>/` for the workspace's folder. Never a token, a header value or an environment value.
+- At most `INVENTORY_ITEMS_MAX` in each list.
+
+### 9.3 `agent_inventory_action` and `finish_agent_sign_in` (E1102)
+
+| Command | Result | Rules |
+|---|---|---|
+| `agent_inventory_action` (108) | `agent_inventory` (72), or `agent_sign_in` (73) for `sign_in`, or `mcp_server` (32) for `give_to_every_agent` | The four keys of 9.2, then one action. From `cli`: refused. |
+| `finish_agent_sign_in` (109) | `agent_inventory` (72) | `flow_id` of a live sign-in (else `NOT_FOUND`), `callback_url` the whole address the browser was sent to (else `INVALID_ARGUMENT`). |
+
+| Action | Claude | Codex, OpenCode |
+|---|---|---|
+| `server_off`, `server_on` | 9.4 | 9.4 |
+| `reconnect` | `mcp_reconnect` in the session; its error, if any, is the row's `error_code` | `FAILED_PRECONDITION` "Bastion cannot reconnect a server of <agent>." |
+| `sign_in` | `mcp_authenticate {serverName, redirectUri: "http://127.0.0.1:<redirect_port>/callback", redirectUriOnly: true}` in the session; the answer's address is `authorize_url`, and the flow lives `AGENT_SIGN_IN_WAIT`. The app opens it in the browser of the Mac in front, its catcher (the one of `begin_mcp_login`) takes the redirect, and the app sends `finish_agent_sign_in`; the engine sends `mcp_oauth_callback_url {serverName, callbackUrl}`. When Claude refuses the redirect address, the engine tries once without `redirectUri` and the answer's own address is sent; the app then shows a field "Paste the address of the page that did not load" for the callback. | `FAILED_PRECONDITION` "Sign in to this server in <agent>." |
+| `sign_out` | `mcp_clear_auth` | as above |
+| `give_to_every_agent` | A new server in Bastion's own list (`upsert_mcp_server` rules of CONTRACTS-4.md), from the server's `config`: `stdio` keeps `command` and `args`, and each `env` name becomes an `env_names` slot whose value the engine copies into its secret store itself; `http`/`sse` keeps `url`, and an `Authorization` header becomes `auth` `HEADER` with its value copied the same way. OAuth servers: `auth` OAuth, and the owner signs in again in Bastion (Claude's token stays Claude's). A value never leaves the engine. A name already in Bastion's list: `ALREADY_EXISTS`. Not `copyable`: `FAILED_PRECONDITION`. | The same, from the agent's config |
+| `plugin_off`, `plugin_on` | `claude plugin disable|enable <id>` with the account's environment, then `reload_plugins` in the session. Its output's last line is the error, if it fails | `FAILED_PRECONDITION` |
+
+### 9.4 A server turned off in Bastion (E1102)
+
+Bastion keeps the owner's choice for each agent, account and server name (`agent_server_choice`, migration `0010_part11_servers.sql`). It wins in every Bastion chat of that agent and account, in every folder:
+
+- **Claude.** At each start, after the `control_response` to `initialize` and before the user frame, the engine sends `mcp_toggle` for each row: `enabled` false for `off`, true for a server turned back on. Rows of servers turned back on are kept, so a folder where Claude saved it off is turned on again. An error is logged with its cause; the start goes on.
+- **Codex.** `-c mcp_servers.<name>.enabled=false` for each `off` row (the form of CONTRACTS-5.md 5.8).
+- **OpenCode.** `{"enabled":false}` for each `off` row in `mcp` (CONTRACTS-5.md 7.1).
+- A change calls `Engine::tools_changed` (CONTRACTS-4.md 10.3 rule 2), so the processes of that agent restart at their next prompt.
+
+```sql
+CREATE TABLE agent_server_choice (
+  agent      TEXT NOT NULL,
+  account    TEXT NOT NULL,
+  server     TEXT NOT NULL,
+  off        INTEGER NOT NULL CHECK (off IN (0, 1)),
+  changed_ms INTEGER NOT NULL,
+  PRIMARY KEY (agent, account, server)
+);
+```
+
+### 9.5 Limits of wave 2
+
+| Name | Value | For |
+|---|---|---|
+| `INVENTORY_WAIT` | 30 s | 9.1: the wait for no `pending` server |
+| `INVENTORY_IDLE` | 300 s | 9.1: a session with no command ends |
+| `INVENTORY_SESSIONS_MAX` | 2 | 9.1: sessions at once on a host |
+| `INVENTORY_FRESH` | 600 s | 9.2: an inventory is read again after this |
+| `INVENTORY_ITEMS_MAX` | 1000 | 9.2: items of each list |
+| `AGENT_SIGN_IN_WAIT` | 600 s | 9.3: a sign-in flow lives this long |
+
+### 9.6 The approval mode of each agent (E1103)
+
+The owner's choice of 22 Nov (cs-5): auto for every agent by default, with a setting for each agent on each host to make it ask. It changes CONTRACTS-5.md 7.1 and section 14 for the mode `ask` only, and CONTRACTS-4.md section 9 rule 7; those files point here.
+
+| Command | Result | Rules |
+|---|---|---|
+| `list_approval_modes` (110) | `approval_modes` (74) | Every agent entry of the host with its mode. No row: `AUTO`. |
+| `set_approval_mode` (111) | `approval_modes` (74) | `agent` an agent entry ID (else `NOT_FOUND`), `mode` not `UNSPECIFIED`. From `cli`: refused ("Use the app."), so an agent can never change its own mode. Then `Engine::tools_changed` for every organization. |
+
+```sql
+CREATE TABLE agent_approval_mode (
+  agent      TEXT PRIMARY KEY NOT NULL,
+  mode       TEXT NOT NULL CHECK (mode IN ('auto', 'ask')),
+  changed_ms INTEGER NOT NULL
+);
+```
+(migration `0011_part11_modes.sql`)
+
+| Kind | `AUTO` | `ASK` (today's behavior) |
+|---|---|---|
+| `claude` | `--permission-mode auto` (after `--permission-prompt-tool stdio`, which stays: a question that Claude still asks is a card) | No `--permission-mode` |
+| `codex` | `approvalPolicy` `"never"` in `thread/start` and `thread/resume`; the owner's own servers are not turned off | `"on-request"`; own servers off (CONTRACTS-5.md 5.8) |
+| `acp` `opencode` | No forced `ask` for `bash` and `edit` (the checks of CONTRACTS-5.md 7.1 on the owner's rules are not run); the owner's own servers are not turned off | Today's 7.1: `ask` forced, own servers off |
+| a plain ACP agent | Unchanged | Unchanged |
+
+- **The hub.** In `AUTO`, an outside tool in state `ON` runs with no question of the engine (as `ALWAYS`, CONTRACTS-4.md section 9). A tool in state `OFF` stays off. `device_run` keeps the device's own card (CONTRACTS-4.md section 14): that is the phone's or Mac's safety, not the agent's.
+- The mode is part of the digest of the process (CONTRACTS-4.md 10.3 rule 2): a change restarts each process at its next prompt.
+- `SessionStarted.permission_mode` already shows the mode that the agent reports.
+
+### 9.7 The Mac app: what each agent loads (A1102)
+
+On the Settings window's Agents page (cards A948, A948b), the "MCP servers" section becomes "What each agent loads", for the host chosen at the top:
+
+1. Pickers: the agent (Claude, Codex, OpenCode, each ACP entry), the account, and "All projects" or one workspace. "Refresh" sends `refresh` true. While the engine reads: "Reading what <agent> loads…" with a spinner; Claude can take up to 30 s.
+2. **MCP servers**, grouped by source in this order: Bastion ("Given to every agent", the existing list of Bastion's servers with its actions, unchanged), "Your <agent> settings" (user, project, local), each plugin (its name; a synced one says "Synced from your claude.ai organization"), "claude.ai connectors" (with "Manage on claude.ai", which opens `https://claude.ai/settings/connectors`). Each row: name, status (Connected, Needs sign-in, Failed · <code>, Pending, Off), the plugins it comes from ("from 6 plugins"), the transport and URL host, tool count. A row also in Bastion's list says "Also in Bastion". Row actions: Sign in (needs sign-in), Reconnect (failed), Turn off / Turn on, Give to every agent (when `copyable` and not in Bastion). A bulk action at the group header: "Turn off the <n> that need sign-in or failed".
+3. **Plugins**: each with version, on/off switch, "Synced from your claude.ai organization" when synced, and its skills, hooks and servers as counts that open to names. A group action "Turn off all synced plugins".
+4. **Skills** and **Hooks**: name and folder (`~/.claude/skills/x`), grouped by source.
+5. **Sign in**: opens `authorize_url` in the default browser; the app's catcher gets the redirect and sends `finish_agent_sign_in`; if the catcher cannot listen or the flow says so, a field to paste the address. The row shows "Signing in…" until the answer.
+6. The rules of A948b and of the 20 Nov memory hold: rows keyed by host, agent, account and server; an action is bound to the host and keys it was shown for; a reply for another host or keys is dropped; nothing typed survives a change of the pickers.
+7. Tests with the prefix `a1102_`: grouping and order, duplicates as one row, the actions sent with the right keys, a stale reply dropped, sign-in with the catcher and with paste.
+
+### 9.8 The Mac app: the approval mode (A1103)
+
+On the Settings window's Approvals page (card A952): a section "Agents ask before they act", for the host chosen: one row per agent entry with a two-way control "Auto" / "Ask", from `list_approval_modes`, sent with `set_approval_mode`. Under it, one line: "Auto: the agent runs commands, edits and tools without asking. Ask: Bastion shows a card before each one." Rows keyed by host and agent; a reply for another host is dropped. Tests with the prefix `a1103_`.
+
+## 10. Wave 3: the logs, in the Files page of section 75
+
+Cards **E1104** (engine: 10.1 to 10.4) and **A1104** (Mac: 10.5). Section 75 of `docs/TODO.md` describes a Files page of every file Bastion keeps; this wave builds its logs part as a Settings page "Files and logs", which section 75 extends later.
+
+### 10.1 The kinds
+
+| `kind` | Files | Delete | Clear | Retention |
+|---|---|---|---|---|
+| `engine_log` | `state/pitwalld.log` | No | Yes (emptied in place) | `keep_mb` (default `ENGINE_LOG_KEEP_MB`): above it, the oldest half is cut at a line end |
+| `engine_err`, `engine_out` | `state/pitwalld.err.log`, `state/pitwalld.out.log` (the service's raw output) | No | Yes | as `engine_log` |
+| `keeper_log` | `state/keeper.log` | No | Yes | as `engine_log` |
+| `claude_debug` | `state/chats/<chat>/claude-<n>.txt` (section 3), one entry per chat | Yes | No | `DEBUG_FILES_KEPT` per chat, and `keep_days` (default `DEBUG_KEEP_DAYS`) |
+| `terminal_log` | `state/terminals/<id>/`, one entry per terminal | No: the terminal's history goes with its workspace | No | None |
+| `chat_journal` | `state/chats/<chat>/*.seg`, one entry per chat | No: a chat goes with its workspace's archive | No | None |
+| `database` | `state/pitwall.db` and its `-wal` | No | No | None |
+
+A journal, a terminal log and the database are never deleted from this page: deleting them loses chats or history. They are listed so their size is known.
+
+### 10.2 The commands (E1104)
+
+| Command | Result | Rules |
+|---|---|---|
+| `list_log_files` (115) | `log_files` (78) | Every entry of 10.1 that exists, by kind then path: `id` (the kind and the path under the root), `path` (absolute), `size`, `modified_ms`, `writing` (written in the last `LOG_WRITING_WINDOW`), `files` (how many files the entry groups), `chat_id` when it is a chat's. With the total, the free space of the disk of the root, the log level and the retention of each kind. |
+| `log_file_action` (116) | `log_files` (78) | `id` of an entry; `clear` true: emptied (only a kind that can be cleared); false: deleted (only `claude_debug`). Else `FAILED_PRECONDITION` with the reason of 10.1. |
+| `set_log_settings` (117) | `log_files` (78) | `level`: `error`, `warn`, `info`, `debug` or `trace` (else `INVALID_ARGUMENT`), applied at once with `tracing_subscriber::reload` and kept; `PITWALL_LOG` in the environment still wins at the engine's start. `retention`: for a kind of 10.1 with retention; 0 is "no limit". |
+| `read_log_file` (118) | `log_chunk` (79) | `id`, `offset`, at most `LOG_READ_MAX_BYTES` from it. A `claude_debug` file is sent with each value of a `"headers":{…}` object and each word after `Bearer ` replaced by `[redacted]`. |
+
+All four from paired app devices only; from `cli`: refused ("Use the app."), since an agent on the host speaks as `cli`. The settings are kept in `log_setting` (migration `0012_part11_logs.sql`):
+
+```sql
+CREATE TABLE log_setting (
+  key   TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
+```
+Keys: `level`, and `keep_days.<kind>`, `keep_mb.<kind>`.
+
+### 10.3 Retention (E1104)
+
+At the engine's start and every `LOG_SWEEP_EVERY`, the engine applies 10.1's retention. Each file deleted or cut is one INFO line with its kind and size, never its content.
+
+### 10.4 Limits of wave 3
+
+| Name | Value | For |
+|---|---|---|
+| `LOG_WRITING_WINDOW` | 60 s | 10.2: `writing` |
+| `LOG_READ_MAX_BYTES` | 1 MiB | 10.2: one `read_log_file` |
+| `LOG_SWEEP_EVERY` | 1 h | 10.3 |
+| `ENGINE_LOG_KEEP_MB` | 50 | 10.1 default |
+| `DEBUG_KEEP_DAYS` | 14 | 10.1 default |
+
+### 10.5 The Mac app (A1104)
+
+A Settings page "Files and logs" (a new page of the Settings window, after Machines), for the host chosen at the top:
+
+1. At the top: the total size, the free space of that disk, the log level as a menu (Error, Warning, Info, Debug, Trace).
+2. One group per kind, in the order of 10.1, with its total size and its retention as two small fields (days, MB) where it has one. Each entry: its name (the file name; a chat's entries show the chat's title when the app knows it), size, last write ("now" while `writing`), and its actions: Open (local host: in the default editor; remote: the app reads it with `read_log_file` into a read-only text window), Show in Finder (local only), Copy path, Clear or Delete where allowed, with a confirmation that names what goes.
+3. Not this card (A1101's files): after A1101 and A1104 are merged, the lead adds a "Full log" link to the expanded steps panel that opens that chat's newest Claude debug file the same way.
+4. The rules of 9.7 point 6 hold.
+5. Tests with the prefix `a1104_`.
+
+### 10.6 Protocol numbers of waves 2 and 3
+
+`Command`: 107 `list_agent_inventory`, 108 `agent_inventory_action`, 109 `finish_agent_sign_in`, 110 `list_approval_modes`, 111 `set_approval_mode`, 115 `list_log_files`, 116 `log_file_action`, 117 `set_log_settings`, 118 `read_log_file`. `CommandResult`: 72 `agent_inventory`, 73 `agent_sign_in`, 74 `approval_modes`, 78 `log_files`, 79 `log_chunk`. All protocol 2 only.
 
 ## 11. Not in part 11
 

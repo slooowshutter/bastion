@@ -494,6 +494,16 @@ message Command {
     ReadIdea read_idea = 105;
     // Part 11 (CONTRACTS-11.md). Protocol 2 only.
     ListChatStarts list_chat_starts = 106;
+    // Part 11, waves 2 and 3 (CONTRACTS-11.md sections 9 and 10). Protocol 2 only.
+    ListAgentInventory list_agent_inventory = 107;
+    AgentInventoryAction agent_inventory_action = 108;
+    FinishAgentSignIn finish_agent_sign_in = 109;
+    ListApprovalModes list_approval_modes = 110;
+    SetApprovalMode set_approval_mode = 111;
+    ListLogFiles list_log_files = 115;
+    LogFileAction log_file_action = 116;
+    SetLogSettings set_log_settings = 117;
+    ReadLogFile read_log_file = 118;
   }
 }
 
@@ -592,6 +602,11 @@ message CommandResult {
     VoiceSession voice_session = 70;
     // Part 11 (CONTRACTS-11.md).
     ChatStarts chat_starts = 71;
+    AgentInventory agent_inventory = 72;
+    AgentSignIn agent_sign_in = 73;
+    ApprovalModes approval_modes = 74;
+    LogFiles log_files = 78;
+    LogChunk log_chunk = 79;
   }
 }
 
@@ -3301,4 +3316,225 @@ message ChatStart {
 message ChatStarts {
   // Newest first, by `steps.started_ms`.
   repeated ChatStart starts = 1;
+}
+
+// ------------------------------------------------- part 11, waves 2 and 3
+// What each agent loads (CONTRACTS-11.md 9.1 to 9.4).
+
+message ListAgentInventory {
+  // An agent entry ID. Empty: "claude".
+  string agent = 1;
+  // Empty: the first account of the organization for that agent.
+  string account = 2;
+  string organization_id = 3;
+  // Empty: the home folder of the host user. Else that workspace's folder.
+  string workspace_id = 4;
+  // False: the last inventory of the same keys when younger than
+  // INVENTORY_FRESH.
+  bool refresh = 5;
+}
+
+message AgentServer {
+  // As the agent names it.
+  string name = 1;
+  // "connected", "needs_auth", "failed", "pending", "disabled", "off" (turned
+  // off in Bastion), "configured" (Codex, OpenCode), or another status.
+  string status = 2;
+  // Every place it was found: "user", "project", "local", "plugin",
+  // "claudeai", "codex", "opencode".
+  repeated string sources = 3;
+  // Every plugin ID that ships it.
+  repeated string plugins = 4;
+  // "stdio", "http", "sse", "claudeai-proxy", or another.
+  string transport = 5;
+  // The host of its URL. Never the path, the query or a header.
+  string url_host = 6;
+  // A failed server: the code of its error ("ENOENT"). Never free text.
+  string error_code = 7;
+  uint32 tool_count = 8;
+  // The owner turned it off in Bastion (9.4).
+  bool off = 9;
+  // Bastion's own list has a server of the same name, or URL host and path.
+  bool in_bastion = 10;
+  // "Give to every agent" can copy it.
+  bool copyable = 11;
+}
+
+message AgentPlugin {
+  // "<name>@<marketplace>".
+  string id = 1;
+  string version = 2;
+  bool enabled = 3;
+  // Copied from the claude.ai organization of the account.
+  bool synced = 4;
+  // "user", "project", "local".
+  string scope = 5;
+  repeated string skills = 6;
+  // Hook events: "SessionStart", "PostToolUse", …
+  repeated string hooks = 7;
+  repeated string servers = 8;
+  uint32 agents = 9;
+}
+
+message AgentSkill {
+  string name = 1;
+  // "user", "project", "plugin:<id>".
+  string source = 2;
+  // Relative: "~/.claude/skills/<name>" or "<workspace>/.claude/skills/<name>".
+  string folder = 3;
+}
+
+message AgentHook {
+  // "SessionStart", …
+  string event = 1;
+  // "plugin:<id>", "user" (the account's settings.json) or "project".
+  string source = 2;
+}
+
+message AgentInventory {
+  string agent = 1;
+  string account = 2;
+  string workspace_id = 3;
+  // When the engine read it, milliseconds since 1970 UTC.
+  uint64 read_ms = 4;
+  string agent_version = 5;
+  repeated AgentServer servers = 6;
+  repeated AgentPlugin plugins = 7;
+  repeated AgentSkill skills = 8;
+  repeated AgentHook hooks = 9;
+  // Empty, or a fixed text: what could not be read.
+  string error = 10;
+}
+
+message AgentInventoryAction {
+  string agent = 1;
+  string account = 2;
+  string organization_id = 3;
+  string workspace_id = 4;
+  oneof action {
+    // A server name.
+    string server_off = 10;
+    string server_on = 11;
+    string reconnect = 12;
+    string sign_in = 13;
+    string sign_out = 14;
+    string give_to_every_agent = 15;
+    // A plugin ID.
+    string plugin_off = 16;
+    string plugin_on = 17;
+  }
+  // sign_in: the port of the app's catcher on 127.0.0.1 of the Mac in front.
+  uint32 redirect_port = 20;
+}
+
+message AgentSignIn {
+  // UUID v4, made by the host.
+  string flow_id = 1;
+  // The page that the app opens in the browser.
+  string authorize_url = 2;
+  // After this time (host clock) `finish_agent_sign_in` is refused.
+  uint64 expires_ms = 3;
+  // The redirect is not to the app's catcher: the app asks the owner to
+  // paste the address of the page that did not load.
+  bool paste = 4;
+}
+
+message FinishAgentSignIn {
+  string flow_id = 1;
+  // The whole address the browser was sent to.
+  string callback_url = 2;
+}
+
+// The approval mode of each agent (CONTRACTS-11.md 9.6).
+
+enum ApprovalMode {
+  APPROVAL_MODE_UNSPECIFIED = 0;
+  // The agent runs commands, edits and tools without asking. The default.
+  APPROVAL_MODE_AUTO = 1;
+  // Bastion shows a card before each one.
+  APPROVAL_MODE_ASK = 2;
+}
+
+message AgentApprovalMode {
+  // An agent entry ID.
+  string agent = 1;
+  ApprovalMode mode = 2;
+}
+
+message ListApprovalModes {}
+
+message SetApprovalMode {
+  string agent = 1;
+  // Not UNSPECIFIED.
+  ApprovalMode mode = 2;
+}
+
+message ApprovalModes {
+  repeated AgentApprovalMode modes = 1;
+}
+
+// The logs (CONTRACTS-11.md section 10).
+
+message LogFile {
+  // The kind and the path under the root: stable across calls.
+  string id = 1;
+  // "engine_log", "engine_err", "engine_out", "keeper_log", "claude_debug",
+  // "terminal_log", "chat_journal", "database".
+  string kind = 2;
+  // Absolute, on the host.
+  string path = 3;
+  uint64 size = 4;
+  uint64 modified_ms = 5;
+  // Written in the last LOG_WRITING_WINDOW.
+  bool writing = 6;
+  // How many files the entry groups.
+  uint32 files = 7;
+  // A chat's entry: its chat.
+  string chat_id = 8;
+  bool deletable = 9;
+  bool clearable = 10;
+}
+
+message LogRetention {
+  string kind = 1;
+  // 0: no limit.
+  uint32 keep_days = 2;
+  uint32 keep_mb = 3;
+}
+
+message LogFiles {
+  repeated LogFile files = 1;
+  uint64 total_bytes = 2;
+  // Free space of the disk of the root.
+  uint64 disk_free_bytes = 3;
+  // "error", "warn", "info", "debug" or "trace".
+  string level = 4;
+  repeated LogRetention retention = 5;
+}
+
+message ListLogFiles {}
+
+message LogFileAction {
+  string id = 1;
+  // True: emptied in place. False: deleted.
+  bool clear = 2;
+}
+
+message SetLogSettings {
+  optional string level = 1;
+  repeated LogRetention retention = 2;
+}
+
+message ReadLogFile {
+  string id = 1;
+  uint64 offset = 2;
+}
+
+message LogChunk {
+  string id = 1;
+  uint64 offset = 2;
+  // At most LOG_READ_MAX_BYTES. A claude_debug file comes redacted.
+  bytes data = 3;
+  // The size of the file now.
+  uint64 size = 4;
 }
