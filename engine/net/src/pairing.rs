@@ -593,7 +593,7 @@ impl PairBook {
     /// offer must have `offer_id` and an asker with `device_id`, else
     /// `NOT_FOUND` "No phone asks on this code now."; the asker must be
     /// connected, else `FAILED_PRECONDITION` "<name> is not connected now.
-    /// Open Pitwall on <name> to allow it." and the offer stays. Then it
+    /// Open Bastion on <name> to allow it." and the offer stays. Then it
     /// calls `store` with the asker (the write of `devices.json`): an error
     /// of `store` is returned as it is, and the offer and its asker stay as
     /// they were. Else the offer ends as `ALLOWED`, and the asker is
@@ -634,7 +634,7 @@ impl PairBook {
             return Err(EngineError::new(
                 pb::ErrorCode::FailedPrecondition,
                 format!(
-                    "{name} is not connected now. Open Pitwall on {name} to allow it.",
+                    "{name} is not connected now. Open Bastion on {name} to allow it.",
                     name = asker.name
                 ),
             ));

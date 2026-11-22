@@ -484,7 +484,7 @@ struct PhoneLaunchView: View {
 
 /// The start failed: the text, and "Try again" (never a dead end).
 private struct PhoneStartFailed: View {
-    static let text = "Pitwall could not open its storage on this phone. Restart the phone, then try again."
+    static let text = "Bastion could not open its storage on this phone. Restart the phone, then try again."
     let retry: @MainActor () -> Void
 
     var body: some View {

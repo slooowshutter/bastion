@@ -105,7 +105,7 @@ private let probeCommand = MachineCommand.probe(sshName: "build-box", update: fa
     controller.setName("build-box")
     await controller.check()
     #expect(controller.model.phase == .failed)
-    #expect(controller.model.error == "Pitwall could not start its install tool. Install the app again.", "a fixed sentence, the cause goes to the log")
+    #expect(controller.model.error == "Bastion could not start its install tool. Install the app again.", "a fixed sentence, the cause goes to the log")
     #expect(!controller.model.canInstall && controller.model.canCheck, "the owner can try again")
 }
 
@@ -329,7 +329,7 @@ private let allChecksOK: [MachineLine] = [
     check("claude", ok: true, required: false, value: "1.0.30"),
     check("codex", ok: false, required: false, text: "codex is not on the PATH of the engine on build-box. Install it there to use it."),
     check("curl", ok: true, required: false, value: "8.5.0"),
-    check("engine", ok: true, required: false, value: "Pitwall build 8a1c2f0 is there: install updates it."),
+    check("engine", ok: true, required: false, value: "Bastion build 8a1c2f0 is there: install updates it."),
 ]
 
 @MainActor @Test func a802_pictureEditing() throws {
@@ -369,7 +369,7 @@ private let allChecksOK: [MachineLine] = [
 
 @MainActor @Test func a802_pictureSshFails() throws {
     var lines: [MachineLine] = [
-        check("ssh", ok: false, text: "Pitwall cannot reach build-box with SSH. `ssh build-box` must work in a terminal with a key, with no password.", command: "ssh build-box true")
+        check("ssh", ok: false, text: "Bastion cannot reach build-box with SSH. `ssh build-box` must work in a terminal with a key, with no password.", command: "ssh build-box true")
     ]
     for name in ["system", "tailscale", "tailnet", "root", "disk", "systemd", "linger", "git", "gh"] {
         lines.append(check(name, ok: false, text: "Not checked: the machine did not answer."))
@@ -410,7 +410,7 @@ private let allChecksOK: [MachineLine] = [
     var model = AddMachineModel()
     model.sshName = "build-box"
     model.phase = .failed
-    model.error = "Pitwall could not start its install tool. Install the app again."
+    model.error = "Bastion could not start its install tool. Install the app again."
     try picture(model, "a802-failed-start.png")
 }
 
@@ -425,7 +425,7 @@ private let allChecksOK: [MachineLine] = [
 
 @MainActor @Test func a802_pictureUpdate() throws {
     var model = probed(
-        [check("ssh", ok: true, value: "ok"), check("system", ok: true, value: "linux arm64"), check("engine", ok: true, required: false, value: "Pitwall build 8a1c2f0 is there: install updates it.")],
+        [check("ssh", ok: true, value: "ok"), check("system", ok: true, value: "linux arm64"), check("engine", ok: true, required: false, value: "Bastion build 8a1c2f0 is there: install updates it.")],
         ready: true)
     let url = try #require(URL(string: "ws://100.64.0.7:7433/v1/socket"))
     model.existing = HostRecord(id: PitwallID.make(), name: "build-box", shortName: "build-bo", colorHex: "#f59e0b", endpoint: .webSocket(url: url), deviceID: extraDevice)

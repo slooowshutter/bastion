@@ -96,11 +96,11 @@ public struct AgentDraft: Equatable, Sendable {
     ///    name that Pitwall sets itself or that moves an agent's config (it
     ///    starts with `CODEX_`, `CLAUDE_CONFIG`, `OPENCODE_CONFIG`,
     ///    `PITWALL_` or `XDG_`, or it is `HOME`; these compare with their
-    ///    case): "<name> is set by Pitwall itself." A value above
+    ///    case): "<name> is set by Bastion itself." A value above
     ///    `Limits.agentEnvValueMaxBytes` bytes (UTF-8): "The value of <name>
     ///    is longer than <Limits.agentEnvValueMaxBytes> bytes." A value that
     ///    starts with "/" or "~": "The value of <name> is a path of the
-    ///    host. Pitwall keeps no path in an agent." Then, more than
+    ///    host. Bastion keeps no path in an agent." Then, more than
     ///    `Limits.agentEnvMax` variables: "There are more than
     ///    <Limits.agentEnvMax> variables."
     /// 4. With `canHaveProvider` (else the provider and the models are not
@@ -164,11 +164,11 @@ public struct AgentDraft: Equatable, Sendable {
             } else if Self.looksLikeKey(variable.name) {
                 add("\(variable.name) looks like a key. Never put a key or a password here.")
             } else if Self.isSetByPitwall(variable.name) {
-                add("\(variable.name) is set by Pitwall itself.")
+                add("\(variable.name) is set by Bastion itself.")
             } else if variable.value.utf8.count > Limits.agentEnvValueMaxBytes {
                 add("The value of \(variable.name) is longer than \(Limits.agentEnvValueMaxBytes) bytes.")
             } else if variable.value.hasPrefix("/") || variable.value.hasPrefix("~") {
-                add("The value of \(variable.name) is a path of the host. Pitwall keeps no path in an agent.")
+                add("The value of \(variable.name) is a path of the host. Bastion keeps no path in an agent.")
             }
         }
         if names.count > Limits.agentEnvMax { add("There are more than \(Limits.agentEnvMax) variables.") }
@@ -372,7 +372,7 @@ public enum AgentRegistry {
     /// - `found` false: "Not installed" (a problem).
     /// - Else the parts, joined with " · ": "Version <version>" ("No
     ///   version" when it is empty); for the kind `CODEX` and the flavor
-    ///   "opencode", "tested" or "not tested with Pitwall" (a problem); for
+    ///   "opencode", "tested" or "not tested with Bastion" (a problem); for
     ///   the kind `CODEX` with no model provider, "logged in" for
     ///   `LOGGED_IN` and "not logged in" for `LOGGED_OUT` (a problem), and
     ///   nothing for another value.
@@ -384,7 +384,7 @@ public enum AgentRegistry {
         var parts = [status.version.isEmpty ? "No version" : "Version \(status.version)"]
         var isProblem = false
         if agent.kind == .codex || agent.flavor == "opencode" {
-            parts.append(status.tested ? "tested" : "not tested with Pitwall")
+            parts.append(status.tested ? "tested" : "not tested with Bastion")
             if !status.tested { isProblem = true }
         }
         if agent.kind == .codex, !agent.hasModelProvider || agent.modelProvider.provider.isEmpty {

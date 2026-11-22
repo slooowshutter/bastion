@@ -18,43 +18,43 @@ enum PairingTexts {
     /// Every row of 5.3 by its number.
     static let rows: [Int: Row] = [
         1: Row(text: "Can't reach <name>. Check that <name> is awake, and that Tailscale is on, on this phone and on <name>.", buttons: [tryAgain]),
-        2: Row(text: "Pitwall reaches your Mac through Tailscale. Install or open the Tailscale app, turn it on, then try again.", buttons: [tryAgain]),
+        2: Row(text: "Bastion reaches your Mac through Tailscale. Install or open the Tailscale app, turn it on, then try again.", buttons: [tryAgain]),
         3: Row(
             text: "<name> did not let this phone in. Sign in to Tailscale on this phone with the same account as <name>, then try again.",
             buttons: [tryAgain]),
         4: Row(
-            text: "<name> runs an older Pitwall that cannot add a phone. Check the address, or update Pitwall on <name>.", buttons: [tryAgain]),
-        5: Row(text: "Update Pitwall on this phone.", buttons: [tryAgain]),
+            text: "<name> runs an older Bastion that cannot add a phone. Check the address, or update Bastion on <name>.", buttons: [tryAgain]),
+        5: Row(text: "Update Bastion on this phone.", buttons: [tryAgain]),
         6: Row(
             text: "<name> did not take this code. A code works once, and only for a few minutes: choose Add a phone on your Mac again and use the new code.",
             buttons: ["Enter the code again"]),
-        7: Row(text: "The machine at <address> is not the Mac that shows this code. Pitwall did not pair.", buttons: [startOver]),
+        7: Row(text: "The machine at <address> is not the Mac that shows this code. Bastion did not pair.", buttons: [startOver]),
         8: Row(text: "The request was denied on your Mac.", buttons: [startOver]),
         9: Row(text: "This request ran out before it was allowed on your Mac.", buttons: [startOver]),
         10: Row(text: "Pairing was stopped on your Mac.", buttons: [startOver]),
         11: Row(text: "This code no longer works. Choose Add a phone on your Mac again.", buttons: [startOver]),
         12: Row(text: "Can't reach <name> to finish pairing. Check that <name> is awake and that Tailscale is on.", buttons: [tryAgain]),
         13: Row(
-            text: "Pitwall could not use the secure storage of this phone. Unlock the phone, then try again. If this keeps happening, restart the phone.",
+            text: "Bastion could not use the secure storage of this phone. Unlock the phone, then try again. If this keeps happening, restart the phone.",
             buttons: [tryAgain]),
         14: Row(
-            text: "Pitwall cannot use the camera. Turn on Camera for Pitwall in Settings, or type what your Mac shows below.",
+            text: "Bastion cannot use the camera. Turn on Camera for Bastion in Settings, or type what your Mac shows below.",
             buttons: [openSettings]),
         15: Row(
-            text: "<name> refused this phone for a reason that this Pitwall does not know. Update Pitwall on this phone.", buttons: [tryAgain]),
+            text: "<name> refused this phone for a reason that this Bastion does not know. Update Bastion on this phone.", buttons: [tryAgain]),
         16: Row(text: "This device has no camera. Type what your Mac shows below.", buttons: [typeTheCode]),
-        17: Row(text: "This link comes from a newer Pitwall. Update Pitwall on this phone.", buttons: [typeTheCode]),
-        18: Row(text: "This is not a Pitwall pairing link.", buttons: [typeTheCode]),
+        17: Row(text: "This link comes from a newer Bastion. Update Bastion on this phone.", buttons: [typeTheCode]),
+        18: Row(text: "This is not a Bastion pairing link.", buttons: [typeTheCode]),
         19: Row(text: "Can't reach <name>. Check that <name> is awake and on Tailscale.", buttons: [tryAgain]),
         20: Row(
-            text: "Pitwall can't verify <name>, so it did not connect. If you set up <name> again, pair again. If you did not, do not pair again: something else answers at this address.",
+            text: "Bastion can't verify <name>, so it did not connect. If you set up <name> again, pair again. If you did not, do not pair again: something else answers at this address.",
             buttons: [tryAgain, pairAgain]),
         21: Row(text: "<name> does not know this phone any more.", buttons: [pairAgain]),
         22: Row(text: "<name> removed this phone.", buttons: [pairAgain]),
         23: Row(text: "This phone lost what it needs to connect to <name>.", buttons: [pairAgain]),
-        24: Row(text: "Update Pitwall on <name>.", buttons: [tryAgain]),
+        24: Row(text: "Update Bastion on <name>.", buttons: [tryAgain]),
         25: Row(
-            text: "Notifications are off for Pitwall. You will not hear when a chat needs you.", buttons: [openSettings]),
+            text: "Notifications are off for Bastion. You will not hear when a chat needs you.", buttons: [openSettings]),
     ]
 
     // The buttons.

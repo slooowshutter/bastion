@@ -32,7 +32,7 @@ public enum ToolsDot: Equatable, Sendable {
 
 /// One row of the drawer, from the top down.
 public enum ToolsDrawerRow: Equatable, Sendable {
-    /// The head of a group: "Built-in", "Pitwall", or the name of an
+    /// The head of a group: "Built-in", "Bastion", or the name of an
     /// outside server. A server group has its dot (from `servers`; `faint`
     /// when the server is not there) and its `server:<name>` entry, whose
     /// switch turns the whole server on or off.
@@ -75,7 +75,7 @@ public struct ToolsDrawerModel: Equatable, Sendable {
     ///    `.subHead(<server>)` and its `AGENT_MCP` entries. Left out with
     ///    no such entry. With `builtin_known` false, the group still shows,
     ///    and a tool row is not needed.
-    /// 2. `.group("Pitwall")` and the `ENGINE` entries.
+    /// 2. `.group("Bastion")` and the `ENGINE` entries.
     /// 3. For each outside server, in the order of its first entry:
     ///    `.group(<server>, dot, entry: its "server:<name>" entry)`, then
     ///    its `OUTSIDE` entries whose key starts with `hub:`.
@@ -91,7 +91,7 @@ public struct ToolsDrawerModel: Equatable, Sendable {
             out.append(.subHead(server))
             out += all.filter { $0.origin == .agentMcp && $0.server == server }.map(ToolsDrawerRow.tool)
         }
-        out.append(.group(title: "Pitwall", dot: nil, entry: nil))
+        out.append(.group(title: "Bastion", dot: nil, entry: nil))
         out += all.filter { $0.origin == .engine }.map(ToolsDrawerRow.tool)
         var outside: [String] = []
         for entry in all where entry.origin == .outside && !outside.contains(entry.server) {

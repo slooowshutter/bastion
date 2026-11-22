@@ -61,7 +61,7 @@ final class AgentFormState: ObservableObject {
 
     static let commandNote = "The program and its first arguments, split by spaces. The host finds the program in its PATH."
     static let variablesNote = "One variable on each line: NAME=value. Never put a key or a password here. A variable is stored as it is."
-    static let providerNote = "The address and the key of a provider live in the agent's own setup. Pitwall stores neither."
+    static let providerNote = "The address and the key of a provider live in the agent's own setup. Bastion stores neither."
     static let providerHint = "The ID in the agent's own config, for example local"
     static let modelsHint = "Model names, split by commas. The first is the default."
 

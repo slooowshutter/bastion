@@ -2,6 +2,20 @@
 
 Word for word, as PLAN.md section 7 asks. The numbers go on from `2026-11-13-owner-notes.md` (note 62 is the last there).
 
+Notes 63 and 64 appear twice in this file. The first two, on Grok Bot, were written early on 14 Nov in another branch, which numbered them on its own. They were merged here on 21 Nov, in time order, and keep their numbers.
+
+## Note 63: Grok Bot in Pitwall, webhook first (idea only, no build)
+
+> Grok Bot in Pitwall: webhook first, unofficial bridge later. Use Grok Bot (Marc's desktop assistant app) from inside Pitwall. Start with an official, supported route (e.g. webhook/routine triggers or an official API if one exists); an unofficial bridge (e.g. driving the app UI) only later and only if no supported route exists. Respect PLAN.md §6: never reuse a vendor login/session token.
+
+Answer: added as `docs/TODO.md` section 29.1, under section 29. Official route first (a webhook, a routine trigger, or an official API if one exists). Driving the app is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token. On 12 Nov the app had no public API; a webhook was not checked on 14 Nov. Pointers in section 6 and at the start of section 29. Idea only, not started. "Still to do for this list" stays section 34.
+
+## Note 64: Grok Bot's VM as a Pitwall machine (idea only, no build)
+
+> Grok Bot's VM as a Pitwall machine. Grok Bot has its own persistent Linux VM ('the box'). Idea: install pitwalld (Linux build) on that VM so it becomes one more connected computer in Pitwall, alongside the 14" home Mac, the 16" Mac and the iPhone, and can run workloads there. Networking via Tailscale: Grok Bot offers a Tailscale connector that joins its VM to the user's tailnet so it reaches tailnet hosts by name. Open questions to note: whether the Grok Bot VM can be a full tailnet node reachable from the other devices (inbound) or only reach out; Linux build/packaging of pitwalld; auth/pairing of the VM as a machine without reusing vendor logins; what workloads make sense there (always-on jobs, scheduled/cron agents from section 15, CVE watch) vs on the home Mac; security of exposing it on the tailnet (ACLs/tags).
+
+Answer: added as `docs/TODO.md` section 3.6, under section 3. One sentence in 3.1 points at it. The five open questions are listed there and left open. 15.9 point 15 asks whether a habit or the CVE watch runs on that VM; it does not change 15.9 point 2. Idea only, not started. "Still to do for this list" stays section 34. On 20 Nov this subsection was renumbered to 3.7, because the 15 Nov guest idea was also numbered 3.6, and that 15.9 item is now point 16.
+
 ## Note 63: the stage of each workspace, and what is left before merge (idea only, no build)
 
 > Oh yeah, one thing also I want you to add inside the to-do. This  I never know when a workspace is ready for PR. So we should have an agent. I don't know if it's the agent of the conversation that we talked to or something else, an main agent, but there should be something that says the status of this workspace automatically for us if Vercel, I IDEating, if we are developing, if we're reviewing, if like what's preventing maybe like a PR or something like this. Because I never know. I always ask the agent and then sometimes there's this and there's that. So it would be nice if we can see the status. We can see if there's some blocking stuff on the user. What is left to be done actually before they are ready to merge the PR, which is a talk about I have no ideas or add my thoughts then take it automatically added inside the metadata of the conversation or upon the display or whatever, you know. And also in the future dashboard that the user will have in the main app. Maybe we could group that all together, you know, like the task of the user, the to-do, the status, maybe I don't know

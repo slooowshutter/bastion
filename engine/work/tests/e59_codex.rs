@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 /// The flags of every row but the one of 5.8 rule 5 (19.2).
 const FLAGS: [&str; 2] = ["--hub-ready", "--only-hub"];
 
-const SERVERS_OFF: &str = "Your own MCP servers, apps and plugins of Codex are off in a Pitwall chat. The tools of Pitwall are on.";
+const SERVERS_OFF: &str = "Your own MCP servers, apps and plugins of Codex are off in a Bastion chat. The tools of Bastion are on.";
 
 /// Short waits for one wait at its limit; the others stay long.
 fn short(edit: impl FnOnce(&mut AgentWaits)) -> AgentWaits {
@@ -520,7 +520,7 @@ async fn e59_a_server_that_starts_against_the_rule_stops_the_process() {
     let c = CodexWorld::new("hub-resume", &["--hub-ready"]).await;
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool").await;
-    let notice = c.notice(&chat.chat_id, "starts in this chat, and Pitwall cannot turn it off").await;
+    let notice = c.notice(&chat.chat_id, "starts in this chat, and Bastion cannot turn it off").await;
     assert_eq!((notice.level(), notice.action.as_str()), (pb::NoticeLevel::Error, "retry"));
     assert!(notice.text.starts_with("The MCP server "), "{}", notice.text);
     c.wait_listed(&chat.chat_id, "both processes ended", |chat| {
@@ -681,10 +681,10 @@ async fn e59_a_server_name_that_cannot_be_turned_off_fails_the_start() {
     c.set("side-fixture", "config-read");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Reply with the single word pong").await;
-    let notice = c.notice(&chat.chat_id, "has a name that Pitwall cannot turn off").await;
+    let notice = c.notice(&chat.chat_id, "has a name that Bastion cannot turn off").await;
     assert_eq!(
         notice.text,
-        "The MCP server a.b of Codex has a name that Pitwall cannot turn off. Rename it in the config of Codex."
+        "The MCP server a.b of Codex has a name that Bastion cannot turn off. Rename it in the config of Codex."
     );
     assert_eq!(notice.action, "retry");
     assert!(!c.starts().is_empty(), "the side process ran");
@@ -812,7 +812,7 @@ async fn e59_the_wait_for_the_hub() {
     assert!(started.elapsed() >= Duration::from_millis(700));
     let notice = notices(&events)
         .into_iter()
-        .find(|notice| notice.text == "The tools of Pitwall did not start in this chat.")
+        .find(|notice| notice.text == "The tools of Bastion did not start in this chat.")
         .expect("the notice of the hub");
     assert_eq!(notice.action, "retry");
     assert_eq!(
@@ -889,7 +889,7 @@ async fn e59_the_wait_for_a_side_process() {
     let chat = c.chat().await;
     let started = Instant::now();
     c.send(&chat.chat_id, "one").await;
-    let notice = c.notice(&chat.chat_id, "Pitwall could not read the MCP servers of Codex.").await;
+    let notice = c.notice(&chat.chat_id, "Bastion could not read the MCP servers of Codex.").await;
     assert!(started.elapsed() >= Duration::from_millis(700));
     assert_eq!(notice.action, "retry");
     assert!(c.chat_starts().is_empty());

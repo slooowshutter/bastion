@@ -302,7 +302,7 @@ struct WorkspacesValues: Equatable, Sendable {
     /// 24), one for each host that has one, under the head, in the order of
     /// the records. Their texts are `PairingTexts.hostText` (card A709).
     var hostRows: [PairedHostRow]
-    /// Row 25 of 5.3: the bar "Notifications are off for Pitwall…" under the
+    /// Row 25 of 5.3: the bar "Notifications are off for Bastion…" under the
     /// head. Its source is the permission of notifications (the cards A710
     /// and A719, another skeleton); until then `PhoneRoot` passes false.
     var notificationsOff: Bool

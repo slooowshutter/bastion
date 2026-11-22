@@ -700,7 +700,7 @@ public final class AppModel {
                     return
                 }
                 quitLeaves = []
-                notice("Pitwall did not quit: \((left.path as NSString).lastPathComponent) was not saved")
+                notice("Bastion did not quit: \((left.path as NSString).lastPathComponent) was not saved")
                 work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
             }
             return false
@@ -1347,13 +1347,22 @@ public final class AppModel {
     /// The Keychain service of the tokens of the hosts.
     public static let keychainService = "dev.pitwall.hosts"
 
+    /// The looks a script's wait for a host makes before it may give up, as
+    /// well as its 60 seconds: 200 looks of 50 ms are 10 seconds on an idle
+    /// Mac, and more than the 60 seconds only on a loaded one.
+    static let scriptWaitLooks = 200
+
     /// For a try by a script: waits until the host of that name is ready (at
     /// most 60 seconds: the lead, train 4: 15 ran out under the whole test
     /// suite) and opens a terminal there.
     @discardableResult
     public func openTerminal(onHostNamed name: String) async throws -> String {
+        // The lead, 21 Nov: under a loaded suite 60 seconds pass in a few looks
+        // (card A946); the wait also gives the host `scriptWaitLooks` looks.
         let deadline = ContinuousClock.now + .seconds(60)
-        while ContinuousClock.now < deadline {
+        var looks = 0
+        while ContinuousClock.now < deadline || looks < Self.scriptWaitLooks {
+            looks += 1
             if let host = hosts.values.first(where: { $0.record.name == name }), host.connectionState == .ready, host.state.epoch != nil {
                 return try await newTerminal(onHost: host.record.id)
             }
@@ -1366,10 +1375,15 @@ public final class AppModel {
     /// Local engine. With `newWorkspace` it also makes one workspace there,
     /// waits until it is ready (at most 60 seconds) and opens a terminal in it.
     public func openProject(atPath path: String, newWorkspace: Bool) async throws {
-        // The lead, train 4: 15 seconds ran out under the whole test suite.
+        // The lead, train 4: 15 seconds ran out under the whole test suite;
+        // 21 Nov: 60 seconds too, at load 300, so the wait also counts looks.
         let deadline = ContinuousClock.now + .seconds(60)
+        var looks = 0
         while !hosts.values.contains(where: { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil }) {
-            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 60 seconds") }
+            looks += 1
+            guard ContinuousClock.now < deadline || looks < Self.scriptWaitLooks else {
+                throw AppError.host("the Local engine was not ready in 60 seconds")
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let hostID = hosts.values.first(where: { $0.record.isLocal })?.record.id else { return }
@@ -1734,7 +1748,7 @@ public final class AppModel {
         let selected = tabs.first { $0.id == selectedTabID }
         let terminal = hosts.values.flatMap(\.state.terminals).first { $0.id == selectedTabID }
         let base = ShellModel(
-            title: selected?.title ?? "Pitwall",
+            title: selected?.title ?? "Bastion",
             subtitle: terminal?.folder ?? "",
             hosts: inputs.map(\.chip),
             headerHostID: selected?.hostID ?? inputs.first?.chip.id,
@@ -1939,8 +1953,8 @@ public final class AppModel {
     /// version is below it is too old, and so is a host of protocol 1, which
     /// sends no range (`protocol_max` 0). Else this Mac is too old.
     static func updateText(_ reject: PWReject?, hostName: String) -> String {
-        guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Pitwall on \(hostName)." }
-        return "Update Pitwall on this Mac."
+        guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Bastion on \(hostName)." }
+        return "Update Bastion on this Mac."
     }
 
     private func notice(_ text: String) {
@@ -1975,7 +1989,7 @@ public enum McpLoginFlow {
     /// 3. reads `state` from the query of `authorize_url`, and calls `open`
     ///    with that URL only when `OAuthCatcher.mayOpen(_:serverURL:)` says
     ///    yes; else it stops the catcher and throws, and the sheet shows
-    ///    "The server gave a login page that Pitwall does not open.";
+    ///    "The server gave a login page that Bastion does not open.";
     /// 4. waits for the redirect of that `state`, then sends
     ///    `finish_mcp_login` with the `flow_id` and the `code`, `state` and
     ///    `error` of the redirect, and returns the server of its result.
@@ -2035,7 +2049,7 @@ public enum McpLoginFlow {
 
     /// The host gave a login page that the app does not open (8.5 rule 2).
     public struct RefusedPage: Error, CustomStringConvertible {
-        public var description: String { "The server gave a login page that Pitwall does not open." }
+        public var description: String { "The server gave a login page that Bastion does not open." }
     }
 }
 

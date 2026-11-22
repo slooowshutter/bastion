@@ -37,7 +37,7 @@ use crate::engine::{Engine, now_ms};
 const DENIED: &str = "The owner denied this tool call.";
 
 /// The text of a question that could not be asked or answered.
-const NOT_ASKED: &str = "Pitwall could not ask the owner. The tool did not run.";
+const NOT_ASKED: &str = "Bastion could not ask the owner. The tool did not run.";
 
 /// What a question gave.
 pub(crate) enum Asked {

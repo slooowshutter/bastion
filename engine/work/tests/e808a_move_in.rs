@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 
 const REFUSED_NAME: &str = "the manifest holds a value that this host refuses: ";
 const OTHER_MANIFEST: &str = "this move is open here with another manifest";
-const VERSION_TEXT: &str = "This package comes from another version of Pitwall. Update both hosts.";
+const VERSION_TEXT: &str = "This package comes from another version of Bastion. Update both hosts.";
 
 /// The two files of the hand-made package.
 const BUNDLE: &[u8] = b"the bytes of a bundle, which the target only keeps\n";

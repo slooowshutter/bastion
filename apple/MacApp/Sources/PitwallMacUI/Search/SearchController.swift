@@ -241,7 +241,7 @@ public final class SearchController {
         }
         if versions[key.hostID] == 1 {
             let name = hosts().first { $0.chip.id == key.hostID }?.chip.name ?? "this host"
-            model.quiet = "Update Pitwall on \(PairSheetModel.shown(name)) to search its files."
+            model.quiet = "Update Bastion on \(PairSheetModel.shown(name)) to search its files."
             return model
         }
         // The web's words: a query too short says so, as on the web.

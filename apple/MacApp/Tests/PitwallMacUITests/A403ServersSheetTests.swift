@@ -89,7 +89,7 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     #expect(named("a" + String(repeating: "b", count: Limits.mcpServerNameMax - 1)).isEmpty)
     #expect(named("a" + String(repeating: "b", count: Limits.mcpServerNameMax)) == [nameRule])
     for bad in ["", "1abc", "Abc", "a_b", "-ab"] { #expect(named(bad) == [nameRule], "\(bad)") }
-    #expect(named("pitwall") == ["The name pitwall is Pitwall's own."])
+    #expect(named("pitwall") == ["The name pitwall is Bastion's own."])
 
     let parts = Limits.mcpCommandArgsMax
     let partRule = "A part of the command is empty or longer than \(Limits.mcpCommandArgMaxBytes) bytes."
@@ -135,7 +135,7 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     #expect(header("X" + String(repeating: "a", count: Limits.mcpHeaderNameMax)) == [headerRule])
     for bad in ["", "X Api", "X:Api", "X\u{E9}"] { #expect(header(bad) == [headerRule], "\(bad)") }
     for own in ["Host", "content-type", "Content-Length", "ACCEPT", "mcp-session-id", "MCP-Protocol-Version"] {
-        #expect(header(own) == ["Pitwall sets the header \(own) itself."], "\(own)")
+        #expect(header(own) == ["Bastion sets the header \(own) itself."], "\(own)")
     }
 
     var secret = httpForm(auth: .header)
