@@ -4519,6 +4519,17 @@ Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
 
 **Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
 
+### 40.1 Decided on 21 Nov: build the feedback tool now, without Chief
+
+The owner, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4): "add a feedback toold so the agent can submit feedback for new tools or bad design or errors! we need to store that somewhere do we have a db ?"
+
+- **Yes, there is a database.** Each engine keeps `state/pitwall.db` (SQLite, `engine/store`, the migrations of `engine/migrations`). Feedback goes in a new table `feedback`, in the same migration as the `idea` table of 73.3. This answers "where issues are stored" above.
+- **The tool.** `send_feedback`, an engine tool on the `pitwall` MCP server that every chat already has, beside `workspace_info` (CONTRACTS-3.md 16.4). Every agent gets it with no setup.
+- **What the agent sends.** `kind`: `missing_tool` (a tool it needed and did not have), `bad_design` (a screen, a tool or a flow that got in its way), or `error` (something failed). `title`: one line. `details`: what it tried, what happened, what it expected, and log lines when it has them. The engine adds who sent it: the chat, the workspace, the project, the agent, the model and the time.
+- **Where the owner reads it.** A Feedback page in the Dashboard: newest first, a filter by kind, the chat that sent it one click away. States: New, Accepted (it becomes a to-do or a card), Dropped. The same kind and title from many chats show as one row with a count.
+- **Limits.** One feedback is at most `HUB_MESSAGE_MAX_BYTES`. At most 10 from one chat in an hour, so an agent in a loop cannot fill the table; past that the tool answers "too much feedback from this chat, try in an hour". The tool's description tells the agent never to paste a secret, and the redaction of section 17 runs on the details.
+- **Chief later.** When Chief exists, it reads the New ones and runs the flow above (triage, link or create an issue, answer the agent). Until then the owner reads the page.
+
 ## 41. A bar of what runs in a workspace: every server and browser, apart from the chat
 
 Asked by the owner on 15 Nov, in a chat, in the owner's words (note 71):
@@ -7258,6 +7269,8 @@ Idea only. Not started. Not in PLAN.md. No search, no image, no cache, and no Fr
 
 ## 65. Feedback as a tool of the agent (17 Nov)
 
+The agent tool `send_feedback` and its Feedback page are built (section 40.1, PR #93).
+
 Also in section 40 (an agent tool to report app bugs and send feedback to Chief, for feedback about Pitwall itself).
 
 Asked by the owner on 17 Nov (note 68). Idea only, no build. Not started. Not in PLAN.md.
@@ -7640,7 +7653,149 @@ vercel.json       the daily cron
 
 Idea only. Not started. Not in PLAN.md. No options sheet, no drawing, no measure, no lesson and no map exist yet.
 
-## 73. Still to do for this list
+## 73. Voice agent, version 1 (built 22 Nov, PR #93): brainstorm out loud with music on and the phone locked, and find every idea later
+
+Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in a chat (`notes/2026-11-21-owner-notes-voice.md`). **Built and merged on 22 Nov (PR #93, CONTRACTS-10.md); on TestFlight from build 202611221716.** The parts that take longer are in section 74. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 73 and 74 say where and how the owner uses it.
+
+**The goal, in his words.** On the call: "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." In the chat: "I just want to be able to talk to an agent that IDs brainstorm with it and then it to write all those stuff so I can access them later on because I'll do all my ideas." Mid effort, very high impact: "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
+
+**Why version 1 first.** With it, "at least the backbone of the app is usable", so the rest of the app can be built through the app.
+
+**No Chief in version 1.** Chief is not built: there is no Chief in `engine/` or `apple/`, only in the web design (`testing-ui/`). The owner, 21 Nov: "We don't need to make the chief maybe then. We need to make just the ideas and the dashboard." So version 1 talks to no other agent: it does not start work, send orders to a workspace or open PRs. Orders by voice ("make a PR for X") wait for Chief (74.3).
+
+### 73.1 What version 1 does
+
+- **A brainstorm partner, by voice, in the iPhone app.** It listens, asks back, pushes on the idea and sums it up. A thinking partner, not a dictation box.
+- **It writes the ideas down.** When an idea is clear, or when the owner says "save that", the agent saves it into Ideas (19): a short title, the points in the owner's words, and its own summary. The whole talk is kept with the idea, so nothing said is lost. Saving never fails (19.2): it is kept on the phone first and sent to the home Mac when the Mac can be reached.
+- **Find them later.** A first Ideas screen on the phone and on the Mac: the list, newest first; open one to read it and its talk. The rest of 19 (the share sheet, the states, giving ideas to Chief) comes later.
+- **Recall by voice.** "What did I say about the notebooks yesterday?" The agent can read the saved ideas.
+- **A minimal dashboard in the iOS app.** The workspaces, and for each one what is done and what is not. He can also ask "what is being done?" and the agent reads it out. Read only.
+- **Music keeps playing.** The app's audio session mixes with other apps (`mixWithOthers`), or lowers the music while the agent speaks (`duckOthers`), in place of stopping it. Today voice apps stop his music. With headphones, the mic does not hear the music.
+- **Works with the phone locked**, like a call: background audio keeps the mic and the voice running with the screen off.
+- **AirPods sound worse during the talk, and that is accepted.** AirPods drop to a call mode while the mic is on. The owner: "it's fine if the drop lower quality while they make it sound. That's fine expected."
+
+### 73.2 The voice stack: ElevenLabs (decided)
+
+The owner chose ElevenLabs on 21 Nov: "We can totally do this on Eleven Labs." ElevenLabs Agents, with Claude as the model behind the voice, and ElevenLabs' iOS SDK in the app. These details come from a separate look at vendors, to check while building.
+
+- **The agent's tools run in the app** (ElevenLabs "client tools"): `save_idea`, `find_ideas` and `workspaces_status`. The app answers them from the engine.
+- **The setup of the agent lives in the repo**: its prompt, its tools and its model, applied with ElevenLabs' API, so it can be made again and reviewed like code.
+- **The API key never goes in the app.** It stays on the home Mac. For each talk the app asks the engine for a short-lived signed address of the agent (ElevenLabs' signed URL or conversation token; to check in their docs which one the iOS SDK takes).
+
+### 73.3 Where it is kept: the engine's database
+
+The engine already has one SQLite database for each host: `state/pitwall.db` (`engine/store`, with rusqlite, and the migrations `0001` to `0007` in `engine/migrations`). Ideas go in a new table `idea` (migration `0008`): the title, the points, the summary, the talk's transcript, where it came from (voice now; typed and shared later), its state (19.3) and the times. The feedback of section 40 goes in the same database.
+
+### 73.4 Left for section 74
+
+A local voice model, a custom lock-screen view with a live transcript, Chief and its tools on the voice agent (orders and PRs by voice), and a cheaper voice stack.
+
+### 73.5 To check while building (from the call, not checked in Apple's docs)
+
+- How long iOS keeps background audio running, and the battery cost of an hour of walking.
+- The latency of ElevenLabs on a walk, with music on.
+- The ElevenLabs SDK sets up the phone's audio itself (it runs on LiveKit): check that it can be told to mix with the music, or that the app can set the audio session after it.
+
+### 73.6 Open questions
+
+1. ~~"The dashboard of the app": does what he says go to Ideas (19), "Needs you" (30), or a new page?~~ Answered on 21 Nov: Ideas (19).
+2. The Mac app and the iPhone app at the same time, or the iPhone first, since walking is the use? Default: voice on the iPhone first; the Ideas screen on both.
+3. Does the agent save an idea on its own, or only when he says "save that"? Default: on its own, and it says "saved" in one word so he knows.
+
+## 74. Voice agent, later: what waits until version 1 (73) works
+
+Asked by the owner on 21 Nov, on the same call as 73. He split the voice agent in two: 73 to build tonight, this section for later. Idea only, no build.
+
+### 74.1 A local voice model
+
+On the device, in place of the cloud voice of version 1. Free, private, works with a bad network. The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice.
+
+### 74.2 Lock-screen views
+
+The live transcript, or the chat, on the lock screen while the talk goes on. The owner does not know what iOS allows. From the call, not checked in Apple's docs:
+
+| Way | What it gives | To check |
+|---|---|---|
+| A Live Activity | The last lines on the lock screen and the Dynamic Island | How often it can update, and how much text it can show |
+| CallKit | The system call screen, so the talk looks like a call | It may stop the music, which breaks 73. And it has no custom UI |
+
+### 74.3 The voice agent and Chief: orders and PRs by voice
+
+Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What the owner wants next, 21 Nov: "so that i can have voice agent make pr and stuff when listening to music on lock screen". That needs Chief first. The engine already has the commands Chief would call (`CreateWorkspace`, `CreateChat`, `SendPrompt`, `CreatePullRequest` in `proto/`), so a first Chief is one Claude Code chat with those as tools on its `pitwall` MCP server. Then the same three shapes as 5.8.2, still open:
+
+- The voice agent **is** Chief, with all of Chief's tools.
+- The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
+- The voice agent **only talks to Chief**.
+
+### 74.4 The voice vendor: settled
+
+The owner chose ElevenLabs on 21 Nov (73.2). Only if its cost by use grows too high: a cheaper stack built from parts, for example LiveKit for the audio, Deepgram for speech to text, Cartesia for the voice and Claude Haiku as the model. Not checked.
+
+### 74.5 Open questions
+
+1. Local, cloud, or a mix (74.1)? Decide after a walk with version 1.
+2. Is the voice agent Chief, does it have a subset of Chief's tools, or does it only relay to Chief (74.3)?
+3. Can the talk keep the music playing and also look like a call (CallKit), or is it one or the other?
+4. What can the lock screen show: a transcript, the chat, or only a call screen?
+
+### 74.6 Decided on 22 Nov: charlot does everything
+
+The owner, after using version 1: "technically everything should be stored on the Mac 14-inch. And that's the Mac which should be doing the request to ElevenLabs. It should also store the conversation I have with the voice agent. So everything should be stored [...] even the settings should be stored on the Mac and then when I open the app I just pull the settings."
+
+- Charlot (the home Mac) opens the connection to ElevenLabs and relays the audio; the phone is only mic, speaker and screen.
+- Charlot runs the tools itself and keeps every conversation, not only the saved ideas.
+- Every setting lives on charlot, including the music level of version 1 (today on the phone only): the app pulls them when it opens and writes each change back.
+- To design first in a new workspace: the extra delay on 4G over Tailscale, and what the phone shows when charlot cannot be reached.
+
+## 75. Every file Bastion keeps on a disk, explained in Settings: what it is for, how it works, and whether it can be deleted or copied
+
+Asked by the owner on 21 Nov, in a chat (`notes/2026-11-21-owner-notes-voice.md`, voice-4), in his words:
+
+> So we would be nice to add inside the to-do or that we add a mapping of like, you know sometimes we have mini files that need the app to work in OPTC in the project directory or inside OPT slash or inside .file whatever folder meant We need to document those files inside the the app settings to tell the user what those are for and then how they work. If they want to delete it because whatever or copy them or I don't know. We just explain what they are, what they use for.
+
+**The idea.** A Files page in Settings that lists every file and folder Bastion writes, on each host and in each project: what it is for, how it works, its size, and what happens if it is deleted or copied. Nothing is a mystery file.
+
+### 75.1 The files today (read from the code on 21 Nov)
+
+From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's root is `/opt/pitwall` on a host, `~/.pitwall` on a host with no sudo, and `~/Library/Application Support/Pitwall/local` for the Mac's own engine.
+
+| Where | What it is for | Delete it | Copy it |
+|---|---|---|---|
+| `bin/pitwalld`, `bin/pitwall` | The engine and its command line tool | Removes Bastion from that host | No: install with `pitwall machine` |
+| `state/pitwall.db` | The database: projects, workspaces, chats, usage, ideas (73) and feedback (40) | Loses everything. Only through "Reset this engine" | As a backup, with the engine stopped or with SQLite's backup |
+| `state/engine.json`, `engine.json.moved` | The state file of part 1, moved into the database | Safe once moved | No need |
+| `state/devices.json` | The paired phones and Macs, and the SHA-256 of their tokens | Unpairs every device | No |
+| `state/cli.token` | The token of the `pitwall` tool. A secret | The tool stops working until the engine makes a new one | Never |
+| `state/pitwalld.sock`, `state/keeper.sock` | The local sockets, made at each start | Harmless when the engine is stopped | No |
+| `state/pitwalld.log`, `state/keeper.log` | The logs of the engine and of its keeper | Safe | Yes, to send with a bug report (40) |
+| `state/settings.json` | Optional settings of this engine | Back to the defaults | Yes |
+| `state/terminals/<id>/` | The byte log of each terminal, its scrollback | Loses that terminal's history | Yes |
+| `state/chats/<id>/` | The journal of each chat | Loses that chat | Yes |
+| `state/gh/<login>/` | The GitHub login of each account (`GH_CONFIG_DIR`). A secret | Logs that account out | Never |
+| `state/gitconfig/<org>` | The git name and email of each organization | Commits fall back to the host's git config | Yes |
+| `state/tmp/` | Short-lived files; who writes one removes it | Safe when no chat runs | No |
+| `state/archive/<workspace>/` | What an archived workspace keeps: its `.context/` and kept files | That workspace comes back without them | Yes |
+| `state/moves/<id>/` | The package of a move between hosts (mode 0700) | Safe once the move is done | No |
+| `state/service.json` | Which launch agents or units an install started, for `doctor` | `doctor` can no longer check them | No |
+| `w/<workspace>/` | The worktree of each workspace | Use Archive in the app, never a plain delete | No: use a move (part 8) |
+| `~/Library/LaunchAgents/` (Mac), systemd user units (Linux) | Start the engine and its keeper at login | The engine no longer starts by itself | No |
+| `.context/` in a workspace | The folder the agents of a workspace share | Loses their notes. Kept when the workspace is archived | Yes |
+| `.pitwall-write-*` in a workspace | A file write in progress | Safe when no write runs | No |
+| The device key, in the Keychain of each phone and Mac | The identity of that device, in the Secure Enclave when it can be | The device must pair again | Cannot: it never leaves the device |
+
+To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
+
+### 75.2 The Files page
+
+- **One section for each host**, then one for this Mac and one for each project. Each row: the path, its size, one line on what it is for, and "How it works" that opens the longer text.
+- **Buttons, only where they are safe.** Copy the path, Show in Finder (on this Mac), Back up (the database), Delete (only for the rows the table says are safe, and the confirm says what will happen). Secrets (`cli.token`, `state/gh/`) show no contents and no copy. The database has no Delete: that goes through "Reset this engine".
+- **Sizes come from the engine**, so a remote host's files show too.
+
+### 75.3 It stays true
+
+The list is written once, in the engine, beside `paths.rs`, and the app reads it from there. A test fails when `paths.rs` gains a path that the list does not have, so a new file cannot ship without its line.
+
+## 76. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.

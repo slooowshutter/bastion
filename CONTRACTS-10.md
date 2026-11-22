@@ -1,6 +1,6 @@
 # Pitwall: contract of part 10, ideas by voice and agent feedback
 
-Date: 21 Nov 2026, first version, by the lead of part 10. The owner's ask is in `docs/TODO.md` sections 59 (the voice agent, version 1) and 40.1 (agent feedback), his words in `notes/2026-11-21-owner-notes-voice.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 10") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-9.md` do, and every rule of those files still holds. Only the lead changes this file.
+Date: 21 Nov 2026, first version, by the lead of part 10. The owner's ask is in `docs/TODO.md` sections 73 (the voice agent, version 1) and 40.1 (agent feedback), his words in `notes/2026-11-21-owner-notes-voice.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 10") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-9.md` do, and every rule of those files still holds. Only the lead changes this file.
 
 **What it builds.** The owner walks with music on and the phone locked, talks to a voice agent (ElevenLabs), brainstorms, and the agent saves each idea into the engine's database. He reads the ideas later on the phone and the Mac. Every agent in a chat can send feedback (a missing tool, a bad design, an error) with a new hub tool; the owner reads it on the Mac. No Chief: the voice agent starts no work.
 
@@ -123,4 +123,4 @@ Two Dashboard pages, in the look of the existing pages and their conventions:
 
 ## 8. Not in part 10
 
-Live updates of ideas and feedback between devices (each page refreshes; a host event comes later), the share sheet and states of ideas (TODO 19), Chief, orders and PRs by voice (TODO 60), a Settings page for the voice key (the CLI sets the first one; when the app can set it, `set_voice_key` from `cli` is refused always, which closes the first-use window: until then an agent could set a key before the owner, though ARCHITECTURE.md's threat model already gives a process of the owner's user full control of `state/`), a lock-screen transcript.
+Live updates of ideas and feedback between devices (each page refreshes; a host event comes later), the share sheet and states of ideas (TODO 19), Chief, orders and PRs by voice (TODO 74), a Settings page for the voice key (the CLI sets the first one; when the app can set it, `set_voice_key` from `cli` is refused always, which closes the first-use window: until then an agent could set a key before the owner, though ARCHITECTURE.md's threat model already gives a process of the owner's user full control of `state/`), a lock-screen transcript.
