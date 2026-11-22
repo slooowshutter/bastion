@@ -3,6 +3,7 @@
 
 pub mod error;
 pub mod limits;
+pub mod log_level;
 pub mod paths;
 pub mod secret;
 

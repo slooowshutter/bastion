@@ -27,6 +27,8 @@ pub mod chats;
 // Part 10 (CONTRACTS-10.md 2.1): the tables `idea` and `feedback`, card E1001.
 pub mod feedback;
 pub mod ideas;
+// Part 12 (CONTRACTS-12.md 10.2): the table `log_setting`, card E1204.
+pub mod log_settings;
 // Part 8 (CONTRACTS-8.md 10.1): the table `move`, card E806a.
 pub mod moves;
 pub mod orgs;

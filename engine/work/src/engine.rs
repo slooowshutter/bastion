@@ -596,6 +596,8 @@ impl Engine {
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
+        // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
+        crate::logs::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
