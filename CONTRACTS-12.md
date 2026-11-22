@@ -57,11 +57,12 @@ A step that the start never reached stays `PENDING`. When the start fails, the s
 
 ### 2.4 Children from the debug file
 
-The names and times of hooks and servers are not in stream-json. During a start the engine reads Claude's debug file (section 3) every `DEBUG_FILE_POLL`, from where it stopped, at most `DEBUG_FILE_READ_MAX_BYTES` in all, whole lines only. The format is not a stable API: each line is matched on its own, a line that matches no rule is skipped, and a step whose lines never match has no children. Never an error for a line. The rules, on Claude Code 2.1.322 (recorded by the lead on 22 Nov, `engine/agent/tests/fixtures/claude-debug/`):
+The names and times of hooks and servers are not in stream-json. During a start the engine reads Claude's debug file (section 3) every `DEBUG_FILE_POLL`, from where it stopped, at most `DEBUG_FILE_READ_MAX_BYTES` in all, whole lines only. The format is not a stable API: each line is matched on its own, a line that matches no rule is skipped, and a step whose lines never match has no children. Never an error for a line. The rules, on Claude Code 2.1.322 (recorded by the lead on 22 Nov, `tests/fixtures/claude-debug/`):
 
 | Line (after `<ISO time> [DEBUG] `) | Child |
 |---|---|
 | `Hooks: SessionStart:<matcher> [<command>] (plugin <name>@<marketplace>) finished with status <n> (<ms>ms)` | Hook `<name>`, `ok` when `<n>` is 0 else `failed`, `<ms>` |
+| `Hooks: SessionStart:<matcher> [<command>] (plugin <name>@<marketplace>) moved to the background (<ms>ms)` (a hook that goes on after the start) | Hook `<name>`, `ok`, `<ms>` |
 | The same with no `(plugin …)` part | Hook named by the last path part of the first word of `<command>` that is not `node`, `bash`, `sh`, `python3` or `python`, with quotes taken off |
 | `MCP server "<name>": Starting connection with timeout of <n>ms` | Server `<name>`, `pending` |
 | `MCP server "<name>": Successfully connected (transport: <t>) in <ms>ms` | `connected`, `<ms>` |
@@ -136,7 +137,7 @@ CREATE INDEX chat_start_by_started ON chat_start (started_ms DESC);
 
 ## 7. A login that failed is an error (E1201)
 
-Recorded on host 14 on 21 Nov (`engine/agent/tests/fixtures/claude-stream/auth-expired.*`, from the chats "hiiiii" and "hello"): `system/api_retry` frames with `error_status` 401 and `error` `authentication_failed`; an `assistant` frame with `"error": "authentication_failed"`, `model` `<synthetic>` and the text "Failed to authenticate: OAuth session expired and could not be refreshed"; a `result` with `subtype` `success` and `is_error` true.
+Recorded on host 14 on 21 Nov (`tests/fixtures/claude-stream/auth-expired.frames.jsonl`, from the chat "hiiiii"): `system/api_retry` frames with `error_status` 401 and `error` `authentication_failed`; an `assistant` frame with `"error": "authentication_failed"`, `model` `<synthetic>` and the text "Failed to authenticate: OAuth session expired and could not be refreshed"; a `result` with `subtype` `success` and `is_error` true.
 
 1. An `assistant` frame whose `error` is `authentication_failed` gives a `notice` of level `ERROR`, the text "Claude is not logged in on <host> for account <account>. Log in again." and the action `login` (CONTRACTS-5.md 18.6), not a message of the agent.
 2. A `result` with `is_error` true ends the turn `FAILED`, `error_category` `agent`, `error_message` the `result` text: never `COMPLETED`.
