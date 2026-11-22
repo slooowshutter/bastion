@@ -503,6 +503,7 @@ fn kind(event: &pb::AgentEvent) -> String {
         EventBody::Checkpoint(checkpoint) => format!("checkpoint:{}", notes::kind_name(checkpoint.kind())),
         EventBody::Raw(raw) => format!("raw:{}", raw.native_type),
         EventBody::NestedRun(_) => "nested_run".to_string(),
+        EventBody::StartSteps(_) => "start_steps".to_string(),
     }
 }
 

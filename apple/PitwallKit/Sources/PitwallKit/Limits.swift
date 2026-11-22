@@ -335,4 +335,22 @@ public enum Limits {
     /// What is kept of the output of a tool, in bytes: the line limit of the
     /// machine tool (`TOOL_OUTPUT_MAX_BYTES`).
     public static let toolOutputMaxBytes = 65_536
+
+    /// A start longer than this logs a WARN line, in seconds (`START_SLOW_WARN`).
+    public static let startSlowWarn: TimeInterval = 15
+    /// A start longer than this: the app names its cause, in seconds (`START_CAUSE_AFTER`).
+    public static let startCauseAfter: TimeInterval = 10
+    /// The slowest step's time takes the accent color above this, in seconds
+    /// (`START_SLOWEST_ACCENT_AFTER`).
+    public static let startSlowestAccentAfter: TimeInterval = 2
+    /// At most one transient `start_steps` of a chat in this time, in seconds (`START_STEPS_EVERY`).
+    public static let startStepsEvery: TimeInterval = 0.25
+    /// Claude debug files kept for each chat (`DEBUG_FILES_KEPT`).
+    public static let debugFilesKept = 3
+    /// Children of one step of a start (`START_CHILDREN_MAX`).
+    public static let startChildrenMax = 200
+    /// `name` and `detail` of a child of a step, each, in bytes (`START_CHILD_TEXT_MAX_BYTES`).
+    public static let startChildTextMaxBytes = 200
+    /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
+    public static let chatStartsListMax = 500
 }

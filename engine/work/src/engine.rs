@@ -1255,6 +1255,8 @@ impl Engine {
             Body::UpdateFeedback(update) => self.update_feedback(update).map(Outcome::Feedback),
             Body::SetVoiceKey(set) => self.set_voice_key(set, caller).await.map(done),
             Body::StartVoice(_) => self.start_voice().await.map(Outcome::VoiceSession),
+            // Part 11 (CONTRACTS-11.md 4.2), card E1101: `starts.rs`.
+            Body::ListChatStarts(list) => self.list_chat_starts(&list).map(Outcome::ChatStarts),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -2029,6 +2031,7 @@ fn body_name(body: &Body) -> &'static str {
         Body::SetVoiceKey(_) => "set_voice_key",
         Body::StartVoice(_) => "start_voice",
         Body::ReadIdea(_) => "read_idea",
+        Body::ListChatStarts(_) => "list_chat_starts",
     }
 }
 

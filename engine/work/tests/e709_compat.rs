@@ -484,6 +484,7 @@ fn event_arm(event: Option<&pb::AgentEvent>) -> &'static str {
         Some(pb::agent_event::Body::Checkpoint(_)) => "checkpoint",
         Some(pb::agent_event::Body::Raw(_)) => "raw",
         Some(pb::agent_event::Body::NestedRun(_)) => "nestedRun",
+        Some(pb::agent_event::Body::StartSteps(_)) => "startSteps",
         None => "",
     }
 }

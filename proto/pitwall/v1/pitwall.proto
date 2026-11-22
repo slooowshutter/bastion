@@ -492,6 +492,8 @@ message Command {
     SetVoiceKey set_voice_key = 103;
     StartVoice start_voice = 104;
     ReadIdea read_idea = 105;
+    // Part 11 (CONTRACTS-11.md). Protocol 2 only.
+    ListChatStarts list_chat_starts = 106;
   }
 }
 
@@ -588,6 +590,8 @@ message CommandResult {
     FeedbackList feedback_list = 68;
     Feedback feedback = 69;
     VoiceSession voice_session = 70;
+    // Part 11 (CONTRACTS-11.md).
+    ChatStarts chat_starts = 71;
   }
 }
 
@@ -1513,6 +1517,9 @@ message AgentEvent {
     RawEvent raw = 26;
     // Part 4: this chat started a nested chat with `run_agent`.
     NestedRun nested_run = 27;
+    // Part 11: the steps of a start (CONTRACTS-11.md section 2). Transient
+    // while the start runs, stored once when it ends. Protocol 2 only.
+    StartSteps start_steps = 28;
   }
 }
 
@@ -3211,4 +3218,87 @@ message StartVoice {}
 message VoiceSession {
   // The signed `wss://` address that the app opens as it is. Short-lived.
   string signed_url = 1;
+}
+
+// ==================================================================== part 11
+// The start of a chat, step by step (CONTRACTS-11.md).
+
+enum StartStepState {
+  START_STEP_STATE_UNSPECIFIED = 0;
+  START_STEP_STATE_PENDING = 1;
+  START_STEP_STATE_RUNNING = 2;
+  START_STEP_STATE_DONE = 3;
+  START_STEP_STATE_FAILED = 4;
+}
+
+// A hook, an MCP server or a retry of one step (CONTRACTS-11.md 2.2, 2.4).
+message StartStepChild {
+  // A hook: its plugin ("stripe"). A server: its name. A retry:
+  // "Retry <attempt> of <max_retries>". At most START_CHILD_TEXT_MAX_BYTES.
+  string name = 1;
+  // A hook: "ok" or "failed". A server: "connected", "needs_auth", "failed",
+  // "pending" or another status of `system/init`. A retry: "retry".
+  string status = 2;
+  optional uint64 duration_ms = 3;
+  // A failed server: its error code ("ENOENT"). A retry: "401
+  // authentication_failed". Never a URL, a header, a path or free text.
+  string detail = 4;
+}
+
+message StartStep {
+  // "prepare", "spawn", "hooks", "checkpoint", "mcp" or "first_reply".
+  string id = 1;
+  StartStepState state = 2;
+  // From `StartSteps.started_ms` to the start of this step. 0 while PENDING.
+  uint64 offset_ms = 3;
+  // Set when DONE or FAILED.
+  optional uint64 duration_ms = 4;
+  // "spawn": the agent version once known. Else empty.
+  string detail = 5;
+  // At most START_CHILDREN_MAX.
+  repeated StartStepChild children = 6;
+}
+
+message StartSteps {
+  // UUID v4 in lower case, the same in every event of one start.
+  string start_id = 1;
+  // Wall clock when the start began, milliseconds since 1970 UTC.
+  uint64 started_ms = 2;
+  // Always the six steps, in the order of CONTRACTS-11.md 2.2.
+  repeated StartStep steps = 3;
+  // The start ended: the first output came, or it failed or was stopped.
+  bool done = 4;
+  // Set when `done`.
+  optional uint64 total_ms = 5;
+  // The `mcp_servers` of `system/init` by status. 0 until it came.
+  uint32 mcp_connected = 6;
+  uint32 mcp_needs_auth = 7;
+  uint32 mcp_failed = 8;
+  uint32 mcp_other = 9;
+}
+
+// The starts of one chat, or of every chat of the host (CONTRACTS-11.md 4.2).
+message ListChatStarts {
+  // Empty: every chat of the host.
+  string chat_id = 1;
+  // 0 or above CHAT_STARTS_LIST_MAX: CHAT_STARTS_LIST_MAX.
+  uint32 limit = 2;
+}
+
+message ChatStart {
+  string chat_id = 1;
+  string workspace_id = 2;
+  string account = 3;
+  string agent = 4;
+  string agent_version = 5;
+  string host = 6;
+  // "ok", "failed" or "stopped".
+  string outcome = 7;
+  // The final steps, `done` true.
+  StartSteps steps = 8;
+}
+
+message ChatStarts {
+  // Newest first, by `steps.started_ms`.
+  repeated ChatStart starts = 1;
 }

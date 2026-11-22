@@ -57,6 +57,7 @@ pub mod names;
 pub mod ports;
 pub mod project_file;
 pub mod pulls;
+mod starts;
 // Part 7 (CONTRACTS-7.md 7.3, 7.5): push. `push.rs` is card E707a,
 // `push_rows.rs` E707b, `push_key.rs` E717 and `apns.rs` E708.
 pub mod push;

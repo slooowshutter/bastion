@@ -12,7 +12,8 @@
 
 use pitwall_core::limits::{
     EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES,
-    PROMPT_PREVIEW_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX,
+    PROMPT_PREVIEW_MAX_BYTES, START_CHILD_TEXT_MAX_BYTES, START_CHILDREN_MAX, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES,
+    TOOL_TITLE_MAX,
 };
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
@@ -637,6 +638,21 @@ pub fn bound(event: &mut pb::AgentEvent) {
         }
         Some(Body::Notice(notice)) => {
             shorten(&mut notice.text, EVENT_TEXT_MAX_BYTES);
+        }
+        // CONTRACTS-11.md 2.2 to 2.4: the six steps and their children.
+        Some(Body::StartSteps(start)) => {
+            bound_name(&mut start.start_id);
+            start.steps.truncate(EVENT_LIST_MAX);
+            for step in &mut start.steps {
+                bound_name(&mut step.id);
+                bound_name(&mut step.detail);
+                step.children.truncate(START_CHILDREN_MAX);
+                for child in &mut step.children {
+                    shorten(&mut child.name, START_CHILD_TEXT_MAX_BYTES);
+                    bound_name(&mut child.status);
+                    shorten(&mut child.detail, START_CHILD_TEXT_MAX_BYTES);
+                }
+            }
         }
         Some(Body::TurnCompleted(completed)) => {
             bound_name(&mut completed.error_category);

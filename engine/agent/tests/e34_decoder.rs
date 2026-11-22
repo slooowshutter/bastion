@@ -346,6 +346,7 @@ fn kind(event: &pb::AgentEvent) -> &'static str {
         Body::Checkpoint(_) => "checkpoint",
         Body::Raw(_) => "raw",
         Body::NestedRun(_) => "nested_run",
+        Body::StartSteps(_) => "start_steps",
     }
 }
 

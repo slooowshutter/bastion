@@ -465,6 +465,8 @@ pub fn event_line(event: &pb::AgentEvent) -> String {
         ),
         Some(Event::Raw(raw)) => ("raw", raw.native_type.clone()),
         Some(Event::NestedRun(run)) => ("nested_run", format!("{}  {}  {}", run.chat_id, run.agent, short(&run.title))),
+        // Card E1101 prints the steps (CONTRACTS-11.md section 6).
+        Some(Event::StartSteps(start)) => ("start_steps", start.start_id.clone()),
         None => ("empty", String::new()),
     };
     format!("{:>6}  {kind:<18}  {text}", event.seq).trim_end().to_string()
