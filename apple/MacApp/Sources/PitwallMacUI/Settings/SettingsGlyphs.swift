@@ -232,6 +232,27 @@ extension SettingsGlyph {
             pen.move(7, 16)
             pen.line(17, 16)
             pen.rect(2, 4, 20, 16, radius: 2)
+        case .fileText:
+            // Card A1204. The page, its folded corner, and three lines of text.
+            pen.move(6, 22)
+            pen.arc(2, sweep: true, 4, 20)
+            pen.line(4, 4)
+            pen.arc(2, sweep: true, 6, 2)
+            pen.line(14, 2)
+            pen.arc(2.4, sweep: true, 15.704, 2.706)
+            pen.line(19.292, 6.294)
+            pen.arc(2.4, sweep: true, 20, 8)
+            pen.line(20, 20)
+            pen.arc(2, sweep: true, 18, 22)
+            pen.close()
+            pen.move(14, 2)
+            pen.line(14, 7)
+            pen.arc(1, sweep: false, 15, 8)
+            pen.line(20, 8)
+            for (x1, y): (CGFloat, CGFloat) in [(10, 9), (16, 13), (16, 17)] {
+                pen.move(x1, y)
+                pen.line(8, y)
+            }
         case .search, .swatchBook, .rotateCcw, .chevronsUpDown:
             // Drawn with the window's own glyphs, in `SettingsControls.swift`.
             break

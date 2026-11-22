@@ -23,7 +23,10 @@ protocol SettingsStore: AnyObject {
 public enum SettingsPageID: String, CaseIterable, Sendable {
     case account, usage, appearance, theme
     case statusBar = "statusbar"
-    case chat, editor, terminal, notifications, approvals, projects, agents, machines, shortcuts
+    case chat, editor, terminal, notifications, approvals, projects, agents, machines
+    /// Card A1204. "Files and logs", after Machines (CONTRACTS-12.md 10.5).
+    case files
+    case shortcuts
 }
 
 /// One page of the Settings window: its place in the sidebar, the rows that
@@ -92,7 +95,7 @@ struct SettingsPage: Identifiable, Sendable {
     static let groups: [[SettingsPage]] = [
         [.account, .usage],
         [.appearance, .theme, .statusBar, .chat, .editor, .terminal, .notifications, .approvals],
-        [.projects, .agents, .machines],
+        [.projects, .agents, .machines, .files],
         [.shortcuts],
     ]
 }
