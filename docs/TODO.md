@@ -3347,6 +3347,8 @@ Added by the owner on 12 Nov (note 58). Conductor has no such action: there, the
 
 **When.** The owner adds a project, and Pitwall offers "Set up with an agent". The same button stays in the settings of the project, to run it again later.
 
+A brand-new project has nothing to read yet. It starts from the owner's profile of section 70: the framework, the folders and the rules the owner always wants.
+
 **What the agent reads.** The lock files and the package manager, the README, `.env.example`, a Docker or Compose file, a `Makefile`, the scripts of `package.json`, the ports in the code, a `.worktreeinclude`, and the owner's own Conductor settings of the project when they exist (`conductor.json`, `.conductor/settings.toml`), so the move off Conductor (part 6) costs nothing.
 
 **What it proposes.** A form, filled in, one line for each setting, each with the reason in one sentence:
@@ -3844,7 +3846,7 @@ Asked by the owner on 13 Nov, note 62 in `notes/2026-11-13-owner-notes.md`, in t
 
 Idea only, no build. Builds on Chief (section 5), Ideas (section 19) and "Needs you" (section 30).
 
-A notebook for one workspace or one conversation is a different idea (section 60). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 65).
+A notebook for one workspace or one conversation is a different idea (section 60). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 65). How the owner likes a project built (the framework, Zod, no `src` folder) is a profile that is applied to every new project, not only searched: section 70.
 
 **The idea.** One memory of everything Pitwall learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
 
@@ -7375,7 +7377,70 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. No chat without a workspace exists yet.
 
-## 70. Still to do for this list
+## 70. One way of building: a profile applied to every new project (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words (cv-1 in `notes/2026-11-22-owner-notes-conventions.md`):
+
+> I often create like web apps and stuff like this and I like my stuff being the same all the time. So I like for example to use  for the types. I like to use Zod for the types. I like to write my types, for example inside lib/types. I like to, I don't like to use the src directory. You know many things like this. And so I want like have an where we can centralize this inside the app so that whenever we start a new project everything is always like this. Just like we like it, you know. Which framework, stuff like this.
+
+Idea only, no build. Not started. Not in PLAN.md. Builds on the memory of the owner (section 32), "Set up this project" (28.6) and skills for all agents (section 27).
+
+**What the owner asked.** One place in the app that holds how the owner likes a project built: the framework, Zod for the types, the types in `lib/types`, no `src` folder, and the like. Every new project starts that way and stays that way, with no reminder in each chat.
+
+**The problem today.** A new project starts from the defaults of its starter (`create-next-app` asks about a `src` folder each time) or from what the agent guesses. The owner repeats the same choices in each first chat, and an agent that did not hear them drifts back to its own habits later. The rules that exist sit in one Claude account's `CLAUDE.md` or in one repo, so Codex, OpenCode and the other accounts do not see them. It is the problem of section 32, for the shape of the code.
+
+### 70.1 What a profile holds
+
+One profile for each kind of project. The first is "Web app". Others, an iPhone app or a Rust service, come when the owner asks for one.
+
+| Line | From the owner's message | When it acts |
+|---|---|---|
+| Framework | Not said yet. To ask (70.5) | At creation |
+| Package manager | Not said yet | At creation |
+| Folders | No `src/` folder: the app sits at the root of the repo | At creation, then kept |
+| Types | Written as Zod schemas. The TypeScript type comes from the schema (`z.infer`), never written a second time | Kept |
+| Where types live | `lib/types/` | Kept |
+| Any other line | One line in the owner's words, with the reason | Kept |
+
+"At creation" lines decide how the project is made. "Kept" lines are rules that every agent follows for the life of the project.
+
+### 70.2 How it is used
+
+1. **A new project.** When the owner creates a project, the profile of its kind is picked, and the owner can change it for this one project. The agent that makes the project gets the profile first, and uses the flags of the starter where they exist (`create-next-app --no-src-dir`) rather than a cleanup after.
+2. **The rules go into the repo.** The "Kept" lines are written into the new repo as `AGENTS.md`, which Codex, OpenCode and Cursor read, with a `CLAUDE.md` of one line, `@AGENTS.md`, for Claude Code. Every agent and every account then follows them, in Pitwall or outside it, and they live in git with the code.
+3. **A check after the setup.** Each line that a machine can check is checked: no `src/`, `lib/types/` exists, `zod` is in `package.json`. The chat of the setup shows one row for each, met or not. The agent fixes a line that is not met before the project is called ready.
+4. **An existing project.** "Apply my profile" on a project lists what differs, line by line, and changes nothing until the owner picks the lines. Moving the types or removing `src/` touches many files, so each one is its own change, in its own workspace.
+
+### 70.3 How the profile is filled
+
+- **Written by the owner**, on a "My stack" page in the settings. One row for each line, each with its reason.
+- **Learned from the owner's projects.** "Learn from my projects" reads two or three projects that the owner picks and proposes lines, each with where it was seen ("Zod in 3 of 3, types in `lib/types` in 2 of 3"). Nothing is kept until the owner confirms it.
+- **From a chat.** When the owner corrects an agent on a choice of this kind ("we use Zod", "no src"), the agent offers to add it to the profile. It is marked "guessed" until the owner confirms it, as in 32.4.
+
+### 70.4 What others do
+
+| Tool | How | What to take |
+|---|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` for every project, a `CLAUDE.md` in each repo, and a memory folder | Plain files. But one account folder each, the problem of section 32 |
+| `AGENTS.md` | One file at the root of a repo, read by Codex, OpenCode, Cursor and others | The rules travel with the repo, in one file that every agent reads |
+| Cursor | Rules for every project in its settings, rules for one project in `.cursor/rules/` | Rules for all projects and rules for one, kept apart |
+| `create-next-app` and other starters | Choices as flags at creation: `--no-src-dir`, `--import-alias`, `--use-pnpm`, `--tailwind` | Make the choice at creation, through the starter, not by hand after |
+| A template repository | A repo copied as the start of each new one | Complete, but it ages: its versions go old. A profile with the current starter stays current |
+
+**Proposal.** A profile of short lines, not a template repo. The project is made with the current starter of the framework and its flags, then the "Kept" lines are written into `AGENTS.md`. The profile lives on the host with the memory of section 32, one Markdown file for each kind of project, so it has a history in git and every agent can read it.
+
+### 70.5 Open questions, each with a proposal
+
+1. Which framework, package manager and other "At creation" lines? The message names Zod, `lib/types` and no `src`, not the framework. Proposed: fill them with "Learn from my projects" (70.3), then the owner confirms.
+2. One profile, or one for each kind of project? Proposed: one for each kind, "Web app" first.
+3. A page of its own, or a part of the Memory page of 32.4? Proposed: its own "My stack" page, in the same folder as the memory. The memory is searched when it helps. The profile is applied each time a project starts.
+4. When the profile changes, do existing projects change? Proposed: no. A project's `AGENTS.md` is the truth for that project. "Apply my profile" (70.2, point 4) brings one up to date when the owner asks.
+
+### 70.6 Status
+
+Idea only. Not started. Not in PLAN.md. No profile, no page and no check.
+
+## 71. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7387,3 +7452,4 @@ Idea only. Not started. Not in PLAN.md. No chat without a workspace exists yet.
 - On 21 Nov, in the merge with main (PR #63), the sections added from 13 to 20 Nov moved after main's 59, in the same order: 33 became 60, 34 became 61, 35 became 62, 36 became 63, 38 became 64, 39 became 65, 40 became 66, 41 became 67 and 42 became 68. Main's own 3.6 (open a device) kept its number, so the guest idea became 3.7 and the Grok Bot VM 3.8. The answers in the owner notes keep the numbers of their day.
 - Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.
 - Idea added 22 Nov, idea only and not started: 69, a chat with no project. It is not in PLAN.md. It points at 19 and at 68. "Still to do for this list" moved from 69 to 70.
+- Idea added 22 Nov, idea only and not started: 70, one profile of how the owner builds, applied to every new project. Not in PLAN.md. 70 points at 27, 28.6 and 32. One sentence in 28.6 and one in 32 point at 70. "Still to do for this list" moved from 70 to 71.
