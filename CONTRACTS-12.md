@@ -263,11 +263,11 @@ CREATE TABLE agent_approval_mode (
 |---|---|---|
 | `claude` | `--permission-mode auto` (after `--permission-prompt-tool stdio`, which stays: a question that Claude still asks is a card) | No `--permission-mode` |
 | `codex` | `approvalPolicy` `"never"` in `thread/start` and `thread/resume`; the owner's own servers are not turned off | `"on-request"`; own servers off (CONTRACTS-5.md 5.8) |
-| `acp` `opencode` | No forced `ask` for `bash` and `edit` (the checks of CONTRACTS-5.md 7.1 on the owner's rules are not run); the owner's own servers are not turned off | Today's 7.1: `ask` forced, own servers off |
+| `acp` `opencode` | No forced `ask` for `bash` and `edit`; the owner's own servers are not turned off. A tool turned off in Bastion stays off: its `deny` rules are written as today, and the wildcard check of CONTRACTS-5.md 7.1 (`debug agent <name>`) still runs for each of them, so the last rule that matches an off tool must be `deny` | Today's 7.1: `ask` forced, own servers off |
 | a plain ACP agent | Unchanged | Unchanged |
 
 - **The hub.** In `AUTO`, an outside tool in state `ON` runs with no question of the engine (as `ALWAYS`, CONTRACTS-4.md section 9). A tool in state `OFF` stays off. `device_run` keeps the device's own card (CONTRACTS-4.md section 14): that is the phone's or Mac's safety, not the agent's.
-- The mode is part of the digest of the process (CONTRACTS-4.md 10.3 rule 2): a change restarts each process at its next prompt.
+- The mode is part of the digest of the process (CONTRACTS-4.md 10.3 rule 2) for every kind: a change restarts each live process at its next prompt (an `IDLE` one at once), so a process started in `AUTO` never keeps running after the owner chose `ASK`. A test proves it for each kind.
 - `SessionStarted.permission_mode` already shows the mode that the agent reports.
 
 ### 9.7 The Mac app: what each agent loads (A1202)
