@@ -7352,7 +7352,30 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link from a message to a workspace.
 
-## 69. Still to do for this list
+## 69. A chat with no project (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat. Idea only, no build. Not started. Not in PLAN.md.
+
+**What he asked.** Today every chat starts in a workspace, and every workspace is a folder of a project. The owner also wants to start a chat about anything: fix a problem on his Mac, ask a question, or just talk. That chat belongs to no project.
+
+**Beside the other ideas.** Section 68 is a chat with Chief on the dashboard. Section 19 is "Ideas", a thought dropped with no project to choose. This section is a normal agent chat, the same as in a workspace, with no project and no branch. Whether it is the same thing as 68 is open below.
+
+### 69.1 Open questions
+
+None of these is decided.
+
+1. Which folder the agent runs in: the home folder, an empty folder that Pitwall makes for each chat, or a folder the owner picks.
+2. On which machine it runs: the Mac in front of him, or a host. "Fix a problem on my Mac" needs that Mac.
+3. What the agent may touch. In a workspace it works in a copy of the project. Here it may change the real Mac, so the permission prompts matter more.
+4. Where these chats are listed in the app: a "Chats" group above the projects, or one fixed project named for example "General".
+5. Whether a chat can later move into a project, when it turns into work on one.
+6. Whether this chat and the chat with Chief of section 68 are one thing.
+
+### 69.2 Status
+
+Idea only. Not started. Not in PLAN.md. No chat without a workspace exists yet.
+
+## 70. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7363,3 +7386,4 @@ Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link fr
 - Ideas added 20 Nov, all idea only and not started: 67 and 68. They are not in PLAN.md. Section 67 is usage and conversations on the dashboard of section 66. Section 68 is a general chat with Chief on that dashboard. 67 points at 25 and at part 6. 68 points at 5 and at 5.8. One sentence in section 25 points at 67. One sentence in 5.8 points at 68. Section 66 points at both.
 - On 21 Nov, in the merge with main (PR #63), the sections added from 13 to 20 Nov moved after main's 59, in the same order: 33 became 60, 34 became 61, 35 became 62, 36 became 63, 38 became 64, 39 became 65, 40 became 66, 41 became 67 and 42 became 68. Main's own 3.6 (open a device) kept its number, so the guest idea became 3.7 and the Grok Bot VM 3.8. The answers in the owner notes keep the numbers of their day.
 - Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.
+- Idea added 22 Nov, idea only and not started: 69, a chat with no project. It is not in PLAN.md. It points at 19 and at 68. "Still to do for this list" moved from 69 to 70.
