@@ -121,7 +121,7 @@ extension WorkspacesScreen {
 /// What the list says when a host has no workspace yet (the phone makes none:
 /// 9.1, decision D9).
 private struct EmptyWorkspaces: View {
-    static let text = "No workspaces yet. Make one in Pitwall on your Mac."
+    static let text = "No workspaces yet. Make one in Bastion on your Mac."
 
     var body: some View {
         Text(Self.text)

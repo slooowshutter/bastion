@@ -19,7 +19,7 @@ import AppKit
 }
 
 @MainActor @Test func s7e_notificationsOffBarPicture() throws {
-    #expect(PairingTexts.rows[25]?.text == "Notifications are off for Pitwall. You will not hear when a chat needs you.")
+    #expect(PairingTexts.rows[25]?.text == "Notifications are off for Bastion. You will not hear when a chat needs you.")
     #expect(PairingTexts.rows[25]?.buttons == ["Open Settings"])
     expectThemePicture(try phonePicture(NotificationsOffBar(actions: .none)), "the bar of row 25", colors: 2)
 }

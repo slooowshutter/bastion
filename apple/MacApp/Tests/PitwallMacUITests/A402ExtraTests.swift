@@ -46,7 +46,7 @@ private func drawer(_ tools: [PWToolEntry], size: NSSize = NSSize(width: 360, he
         case .tool(let entry): "t:\(entry.name)"
         }
     }
-    #expect(shape == ["g:Built-in", "t:Bash", "s:b", "t:mcp__b__x", "t:mcp__b__z", "s:a", "t:mcp__a__y", "g:Pitwall"])
+    #expect(shape == ["g:Built-in", "t:Bash", "s:b", "t:mcp__b__x", "t:mcp__b__z", "s:a", "t:mcp__a__y", "g:Bastion"])
 }
 
 @Test func a402_extra_dotOfAnUnknownStateIsFaint() {

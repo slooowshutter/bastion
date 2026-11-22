@@ -24,7 +24,7 @@ use tokio::sync::watch;
 const GOODBYE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Parser)]
-#[command(name = "pitwalld", about = "The Pitwall engine", disable_version_flag = true)]
+#[command(name = "pitwalld", about = "The Bastion engine", disable_version_flag = true)]
 struct Args {
     /// Prints the build string and ends.
     #[arg(long)]
@@ -442,7 +442,7 @@ fn computer_name() -> String {
     let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
     let name = name.strip_suffix(".local").unwrap_or(&name);
     if name.is_empty() {
-        "Pitwall host".to_string()
+        "Bastion host".to_string()
     } else {
         name.to_string()
     }

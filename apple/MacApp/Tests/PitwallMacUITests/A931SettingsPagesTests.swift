@@ -65,10 +65,10 @@ private func appMenu() -> NSMenu {
     let main = NSMenu()
     main.addItem(
         menu(
-            "Pitwall",
+            "Bastion",
             [
-                SettingsWindowController.menuItem(style: style), item("Agents…", ""), .separator(), item("Hide Pitwall", "h"), .separator(),
-                item("Quit Pitwall", "q"),
+                SettingsWindowController.menuItem(style: style), item("Agents…", ""), .separator(), item("Hide Bastion", "h"), .separator(),
+                item("Quit Bastion", "q"),
             ]))
     main.addItem(
         menu(
@@ -242,7 +242,7 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     #expect(keys["Close the terminal"] == ["⌘", "W"])
     #expect(keys["Next terminal"] == ["⇧", "⌘", "]"])
     #expect(keys["Redo"] == ["⇧", "⌘", "Z"])
-    #expect(keys["Quit Pitwall"] == ["⌘", "Q"])
+    #expect(keys["Quit Bastion"] == ["⌘", "Q"])
     // The keys outside the menus that the app has, with the web's words.
     #expect(keys["Send a message"] == ["Return"])
     #expect(keys["A new line in a message"] == ["⇧", "Return"])
@@ -329,7 +329,7 @@ private func sameRight(_ a: Data, _ b: Data, from: CGFloat) throws -> Bool {
     model.query = "command bar"
     #expect(model.results?.first { $0.page.id == .shortcuts }?.rows.map(\.label) == ["Show all commands"])
     model.query = "keyboard quit"
-    #expect(model.results?.first { $0.page.id == .shortcuts }?.rows.map(\.label) == ["Quit Pitwall"])
+    #expect(model.results?.first { $0.page.id == .shortcuts }?.rows.map(\.label) == ["Quit Bastion"])
     // The Theme rows as before.
     model.query = "corner"
     #expect(model.results?.map(\.page.id) == [.theme])

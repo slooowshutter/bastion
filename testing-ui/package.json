@@ -4,6 +4,7 @@
     "scripts": {
         "predev": "node scripts/snapshot-branches.mjs",
         "dev": "next dev --port ${PORT:-4318}",
+        "grok": "GROK_BRIDGE=on WATCHPACK_POLLING=true next dev --port 4319 -H 127.0.0.1",
         "pretypecheck": "node scripts/snapshot-branches.mjs",
         "typecheck": "tsc --noEmit"
     },

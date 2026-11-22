@@ -15,7 +15,7 @@ private let rows = [
         id: "codex", name: "Codex", kindText: "Codex", commandText: "codex", statusText: "Version 0.153.4 · tested · not logged in", statusIsProblem: true,
         buttons: [AgentLineButton(title: "Log in…", action: .logIn)], isBuiltIn: true, chatCount: 1),
     AgentRow(
-        id: "opencode", name: "OpenCode", kindText: "ACP (OpenCode)", commandText: "opencode acp", statusText: "Version 1.19.2 · not tested with Pitwall",
+        id: "opencode", name: "OpenCode", kindText: "ACP (OpenCode)", commandText: "opencode acp", statusText: "Version 1.19.2 · not tested with Bastion",
         statusIsProblem: true, buttons: [], isBuiltIn: true, chatCount: 1),
     AgentRow(id: "codex-local", name: "Codex local", kindText: "Codex", commandText: "codex", statusText: "Version 0.153.4 · tested", statusIsProblem: false, buttons: [], isBuiltIn: false, chatCount: 2),
     AgentRow(
@@ -94,7 +94,7 @@ private var reference: AgentsSheetModel {
     model.draft.provider = "local"
     sheet.model = model
     sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, AgentEditID.providerNote) == "The address and the key of a provider live in the agent's own setup. Pitwall stores neither.")
+    #expect(text(sheet, AgentEditID.providerNote) == "The address and the key of a provider live in the agent's own setup. Bastion stores neither.")
     #expect((find(sheet, AgentEditID.provider) as? NSTextField)?.stringValue == "local" && find(sheet, AgentEditID.logIn) == nil)
     #expect(text(sheet, AgentEditID.problem) == "Name at least one model of the provider." && !isOn(sheet, AgentEditID.save))
     #expect(cutLabels(sheet).isEmpty && strays(sheet).isEmpty, "\(cutLabels(sheet)) \(strays(sheet))")

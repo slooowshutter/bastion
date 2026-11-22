@@ -234,7 +234,7 @@ private func twoFiles() -> Disk {
         var quits = 0
         let quit = bench.app.mayQuit(then: { quits += 1 })
         #expect(!quit)
-        try await a35Until("the app says why it did not quit") { bench.app.lastNotice == "Pitwall did not quit: notes.txt was not saved" }
+        try await a35Until("the app says why it did not quit") { bench.app.lastNotice == "Bastion did not quit: notes.txt was not saved" }
         try await Task.sleep(for: .milliseconds(100))
         #expect(quits == 0, "the app quits with a file that was not saved")
 

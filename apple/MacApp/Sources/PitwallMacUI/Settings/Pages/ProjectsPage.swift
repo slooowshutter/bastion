@@ -138,7 +138,7 @@ enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The heading it sits under: the web's "Setup"; the sheet's two under "In Pitwall".
+    /// The heading it sits under: the web's "Setup"; the sheet's two under "In Bastion".
     var group: String? {
         switch self {
         case .setupCommand, .approveSetup, .rebuildable: ProjectsRow.setupGroup
@@ -148,7 +148,7 @@ enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
     }
 
     static let setupGroup = "Setup"
-    static let pitwallGroup = "In Pitwall"
+    static let pitwallGroup = "In Bastion"
 
     var control: Control {
         switch self {

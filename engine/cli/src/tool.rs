@@ -217,7 +217,7 @@ pub fn text_of(error: ClientError) -> String {
     match error {
         // A host of protocol 1 sends no range (CONTRACTS-7.md 2.1 rule 3).
         ClientError::Rejected(reject) if reject.code == pb::RejectCode::UpdateRequired as i32 && reject.protocol_max == 0 => {
-            "Update the host: it runs an older Pitwall.".to_string()
+            "Update the host: it runs an older Bastion.".to_string()
         }
         ClientError::Rejected(reject) => format!("the engine refused the connection: {}", reject.message),
         ClientError::Carrier(CarrierError::Io(error)) => error.to_string(),
@@ -638,7 +638,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        assert_eq!(text_of(reject(0)), "Update the host: it runs an older Pitwall.");
+        assert_eq!(text_of(reject(0)), "Update the host: it runs an older Bastion.");
         assert_eq!(text_of(reject(2)), "the engine refused the connection: the text of the host");
     }
 

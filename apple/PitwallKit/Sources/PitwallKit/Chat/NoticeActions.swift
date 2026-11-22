@@ -125,7 +125,7 @@ public enum NoticeActions {
     /// - "nested_repo": "Remove it" (`.removeNestedRepo(subject)`), "Keep
     ///   it" (`.keepNestedRepo`).
     /// - "retry": "Retry": `.stopThenRetry` when the text is "The tools of
-    ///   Pitwall did not start in this chat." and `context.processLives`,
+    ///   Bastion did not start in this chat." and `context.processLives`,
     ///   else `.retry`.
     /// - Any other action that is not empty (of a newer engine): "Retry"
     ///   (`.retry`), so no notice is a dead end.
@@ -179,7 +179,7 @@ public enum NoticeActions {
                 NoticeButton(title: "Keep it", action: .keepNestedRepo),
             ]
         case "retry":
-            let stops = text == "The tools of Pitwall did not start in this chat." && context.processLives
+            let stops = text == "The tools of Bastion did not start in this chat." && context.processLives
             return [NoticeButton(title: "Retry", action: stops ? .stopThenRetry : .retry)]
         default:
             // An action of a newer engine: no notice is a dead end.

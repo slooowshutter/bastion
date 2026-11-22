@@ -415,7 +415,7 @@ fn e51_hub_resume_the_hub_that_failed_is_a_notice_and_a_failed_call_has_its_erro
     assert_eq!(kinds(events), ["notice"]);
     let said = notice(&events[0]);
     assert_eq!(said.level(), pb::NoticeLevel::Error);
-    assert_eq!(said.text, "The tools of Pitwall did not start in this chat.");
+    assert_eq!(said.text, "The tools of Bastion did not start in this chat.");
     assert_eq!(said.action, "retry");
     let stored = run.stored();
     let failed = completions(&stored, "exec-de03928f-9ccd-4bad-b54c-d26ccf462182");
@@ -718,7 +718,7 @@ fn e51_another_agent_request_is_raw_then_a_notice() {
     assert_eq!(notice(&events[1]).level(), pb::NoticeLevel::Warning);
     assert_eq!(
         notice(&events[1]).text,
-        "The agent asked for something that Pitwall does not support yet (item/tool/requestUserInput)."
+        "The agent asked for something that Bastion does not support yet (item/tool/requestUserInput)."
     );
 }
 

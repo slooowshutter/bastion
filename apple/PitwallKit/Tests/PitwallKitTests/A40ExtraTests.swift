@@ -60,7 +60,7 @@ private func draft(_ change: (inout AgentDraft) -> Void) -> AgentDraft {
 
 @Test(arguments: ["CODEX_HOME", "CODEX_X", "CLAUDE_CONFIG_DIR", "CLAUDE_CONFIGX", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "PITWALL_ROOT", "XDG_CONFIG_HOME", "HOME"])
 func a40_aNameThatPitwallOrAConfigOwnsIsRefused(name: String) {
-    #expect(draft { $0.variables = "\(name)=x" }.problems == ["\(name) is set by Pitwall itself."])
+    #expect(draft { $0.variables = "\(name)=x" }.problems == ["\(name) is set by Bastion itself."])
 }
 
 @Test func a40_reservedNamesCompareWithTheirCase() {

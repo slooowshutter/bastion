@@ -285,7 +285,7 @@ async fn e706_allow_without_asker_fails() {
     engine
         .fails(
             &["pair", "allow", &device_id],
-            "pitwall: Marc\u{2019}s iPhone is not connected now. Open Pitwall on Marc\u{2019}s iPhone to allow it.",
+            "pitwall: Marc\u{2019}s iPhone is not connected now. Open Bastion on Marc\u{2019}s iPhone to allow it.",
         )
         .await;
     assert!(engine.registry.subscribe_host().snapshot.pair_offer.and_then(|o| o.asker).is_some());

@@ -113,7 +113,7 @@ public final class Notifier {
     ///    `current`, `onScreenChatID`, `appActive`, the times of the last
     ///    notification of each chat, and `now`; and keeps of its answer
     ///    those that `settings` lets through (card A938): the kind's switch
-    ///    is on, and "Only while Pitwall is in the background" is off or
+    ///    is on, and "Only while Bastion is in the background" is off or
     ///    the app is not active.
     /// 2. For each notification kept, in order: writes `now` as the last
     ///    time of its chat; and, when `isOn`, posts it with the `id`

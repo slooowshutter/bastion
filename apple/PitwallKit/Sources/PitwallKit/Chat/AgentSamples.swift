@@ -257,7 +257,7 @@ public enum AgentSamples {
         notice(.error, "Codex could not find the session of this chat.", action: "new_session"),
         notice(.error, "gpt-9 is not a model of Codex on this account.", action: "choose_model"),
         notice(.error, "This chat's agent is not in the list of agents.", action: "manage_agents"),
-        notice(.error, "This agent speaks version 2 of ACP. Pitwall speaks version 1.", action: "manage_agents"),
+        notice(.error, "This agent speaks version 2 of ACP. Bastion speaks version 1.", action: "manage_agents"),
         notice(
             .error, "This workspace has config of Codex that can start programs outside the sandbox: .codex/config.toml, .codex/hooks.json.",
             action: "project_config", subject: ".codex/config.toml"),
@@ -269,9 +269,9 @@ public enum AgentSamples {
             action: "fix_on_host"),
         notice(.warning, "The agent made a git repository inside this workspace: vendor/scorer", action: "nested_repo", subject: "vendor/scorer"),
         notice(.error, "Codex does not answer.", action: "retry"),
-        notice(.error, "The tools of Pitwall did not start in this chat.", action: "retry"),
+        notice(.error, "The tools of Bastion did not start in this chat.", action: "retry"),
         notice(
-            .error, "An MCP server of your Codex config is named pitwall. Pitwall needs that name. Rename it in the config of Codex.",
+            .error, "An MCP server of your Codex config is named pitwall. Bastion needs that name. Rename it in the config of Codex.",
             action: "fix_on_host"),
     ]
 

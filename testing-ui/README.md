@@ -20,6 +20,19 @@ node shot.mjs      # screenshots in shots/ (needs the dev server)
 - `BRIEF.md`: the brief each design was made from.
 - `shot.mjs`: screenshots of a design into `shots/`.
 
+## Grok Bot mirror (/grok)
+
+TODO 29 as a working test: Grok Bot, drawn in Graphite, from Grok Bot's own accessibility tree. The page reads the window about once a second with `agent-desktop`, and each click, switch or message here is done in Grok Bot, headless (no focus taken, no mouse moved). "All controls" makes one button for every control in the tree.
+
+```
+npm run grok        # http://127.0.0.1:4319/grok, next to Grok Bot
+node --experimental-strip-types app/grok/map.check.mts
+```
+
+- `app/grok/map.ts`: the map, tree to model. `app/api/grok/route.ts`: the bridge (GET reads, POST acts). It is off under `npm run dev`, which listens on the network: only `npm run grok` turns it on, and that listens on 127.0.0.1 only.
+- `grok-mcp.mjs`: the same, as an MCP server for any agent (`grok_bots`, `grok_read`, `grok_send`, `grok_controls`, `grok_act`). It calls the bridge, so `npm run grok` must run. Add it with `claude mcp add grok-bot -- node <this folder>/grok-mcp.mjs`. What an agent sends starts with "@Marc's agent", and it cannot click Log out, Install, Delete or the window's Close.
+- Grok Bot must be open, on the current desktop, with the screen unlocked: the Mac gives no accessibility tree for a window on another desktop or behind the lock screen.
+
 ## Graphite Dock (v11)
 
 Graphite, the chosen look, where every panel is a tab that can be dragged anywhere, as in VS Code. The docking is the library Dockview (`dockview-react`); `app/variants/v11-graphite-dock.tsx` gives it the Graphite look and feeds it the panels. The layout is kept in localStorage under `testing-ui.v11.layout`.

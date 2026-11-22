@@ -166,7 +166,7 @@ pub async fn programs_for(tool: &Path, programs: Option<&Path>, os: &str, arch: 
             .and_then(Path::parent)
             .ok_or_else(unknown)?
             .join(format!("Resources/engines/linux-{arch}")),
-        _ => return Err(MachineError::Options(format!("Pitwall has no programs for {os} {arch}."))),
+        _ => return Err(MachineError::Options(format!("Bastion has no programs for {os} {arch}."))),
     };
     if !tokio::fs::metadata(&folder).await.is_ok_and(|meta| meta.is_dir()) {
         return Err(MachineError::Options(format!(
@@ -679,11 +679,11 @@ fn fail_text(word: Option<&str>, target: &Target, user: &str) -> Failed {
             format!("The services of {user} would stop when {user} logs out of {name}."),
             "sudo loginctl enable-linger $USER".to_string(),
         ),
-        Some("service") => (format!("The services of Pitwall could not be started on {name}."), String::new()),
+        Some("service") => (format!("The services of Bastion could not be started on {name}."), String::new()),
         Some("engine") => (format!("The new engine on {name} did not answer."), String::new()),
         Some("keeper") => (format!("The new engine on {name} has no Keeper."), String::new()),
-        Some("token") => (format!("Pitwall could not get a device token from {name}."), String::new()),
-        _ => (format!("The script of Pitwall failed on {name}."), String::new()),
+        Some("token") => (format!("Bastion could not get a device token from {name}."), String::new()),
+        _ => (format!("The script of Bastion failed on {name}."), String::new()),
     };
     Failed { text, command }
 }
@@ -691,7 +691,7 @@ fn fail_text(word: Option<&str>, target: &Target, user: &str) -> Failed {
 /// The check `ssh` of 4.4: ssh did not start, or did not reach the machine.
 fn cannot_reach(name: &str) -> Failed {
     Failed {
-        text: format!("Pitwall cannot reach {name} with SSH. `ssh {name}` must work in a terminal with a key, with no password."),
+        text: format!("Bastion cannot reach {name} with SSH. `ssh {name}` must work in a terminal with a key, with no password."),
         command: format!("ssh {name} true"),
     }
 }
@@ -699,7 +699,7 @@ fn cannot_reach(name: &str) -> Failed {
 /// `PW_PATH` (4.2): the PATH of the engine template of the OS.
 fn job_path_of(os: &str) -> Result<String, Failed> {
     let template = if os == "macos" { ENGINE_PLIST } else { ENGINE_UNIT };
-    job_path(template).ok_or_else(|| Failed::text("The service template of Pitwall has no PATH.".to_string()))
+    job_path(template).ok_or_else(|| Failed::text("The service template of Bastion has no PATH.".to_string()))
 }
 
 /// A user of the machine as a text shows it (4.1 rule 5).
@@ -988,7 +988,7 @@ mod tests {
                 (&serde_json::json!("probe"), &serde_json::json!("fail"))
             );
             let text = failed["text"].as_str().unwrap_or_default();
-            assert!(text.starts_with("Pitwall cannot reach mac-box with SSH."), "{text}");
+            assert!(text.starts_with("Bastion cannot reach mac-box with SSH."), "{text}");
             assert_eq!(text.matches(NOT_CHECKED).count(), 1, "{text}");
             assert_eq!(failed["command"], "ssh mac-box true");
         }

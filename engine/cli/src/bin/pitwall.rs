@@ -15,7 +15,7 @@ use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 
 #[derive(Parser)]
-#[command(name = "pitwall", about = "The tool of the Pitwall engine", disable_version_flag = true)]
+#[command(name = "pitwall", about = "The tool of the Bastion engine", disable_version_flag = true)]
 struct Args {
     /// The folder of the engine. Default: /opt/pitwall when it exists, else ~/.pitwall.
     #[arg(long, global = true)]
@@ -110,7 +110,7 @@ enum Command {
         #[arg(long)]
         chat: String,
     },
-    /// Another machine, over SSH: its checks, the install of Pitwall there, its removal. One JSON line
+    /// Another machine, over SSH: its checks, the install of Bastion there, its removal. One JSON line
     /// for each check or step. With --root, the root on that machine (a test option)
     Machine {
         #[command(subcommand)]
@@ -124,16 +124,16 @@ enum MachineCommand {
     Probe {
         /// A name of ~/.ssh/config, host or user@host.
         ssh_name: String,
-        /// The machine runs Pitwall already: fewer checks are required.
+        /// The machine runs Bastion already: fewer checks are required.
         #[arg(long)]
         update: bool,
         #[command(flatten)]
         test: MachineTestOptions,
     },
-    /// Installs Pitwall on a machine over SSH, or updates it. One JSON line for each step.
+    /// Installs Bastion on a machine over SSH, or updates it. One JSON line for each step.
     Install {
         ssh_name: String,
-        /// The machine runs Pitwall already: fewer checks are required.
+        /// The machine runs Bastion already: fewer checks are required.
         #[arg(long)]
         update: bool,
         /// Makes a device token there for this name and prints it as the line "credential".
@@ -148,7 +148,7 @@ enum MachineCommand {
         #[command(flatten)]
         test: MachineTestOptions,
     },
-    /// Stops and removes the services of Pitwall on a machine. The root stays.
+    /// Stops and removes the services of Bastion on a machine. The root stays.
     Remove {
         ssh_name: String,
         #[command(flatten)]

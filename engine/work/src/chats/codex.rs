@@ -56,17 +56,17 @@ use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
 /// The notice of 5.8 rule 6, with the first process of a chat.
-const SERVERS_OFF: &str = "Your own MCP servers, apps and plugins of Codex are off in a Pitwall chat. The tools of Pitwall are on.";
+const SERVERS_OFF: &str = "Your own MCP servers, apps and plugins of Codex are off in a Bastion chat. The tools of Bastion are on.";
 
 /// 5.8 rule 3.
-const SERVERS_UNREAD: &str = "Pitwall could not read the MCP servers of Codex.";
+const SERVERS_UNREAD: &str = "Bastion could not read the MCP servers of Codex.";
 
 /// 5.8 rule 2.
 const HUB_NAME_TAKEN: &str =
-    "An MCP server of your Codex config is named pitwall. Pitwall needs that name. Rename it in the config of Codex.";
+    "An MCP server of your Codex config is named pitwall. Bastion needs that name. Rename it in the config of Codex.";
 
 /// 5.2 step 4 and 6.2: the hub did not get ready in time.
-const HUB_NOT_READY: &str = "The tools of Pitwall did not start in this chat.";
+const HUB_NOT_READY: &str = "The tools of Bastion did not start in this chat.";
 
 /// The name of the hub entry (section 14).
 const HUB: &str = "pitwall";
@@ -374,7 +374,7 @@ impl Engine {
         .map_err(|error| match error {
             ArgsError::HubName => Failed::new(HUB_NAME_TAKEN, "fix_on_host"),
             ArgsError::ServerName(name) => Failed::new(
-                format!("The MCP server {name} of Codex has a name that Pitwall cannot turn off. Rename it in the config of Codex."),
+                format!("The MCP server {name} of Codex has a name that Bastion cannot turn off. Rename it in the config of Codex."),
                 "retry",
             ),
         })?;
@@ -707,7 +707,7 @@ impl Engine {
         conversation.server_stopped = true;
         st.codex.server_stops += 1;
         if st.codex.server_stops >= 2 {
-            let text = format!("The MCP server {name} of {agent_name} starts in this chat, and Pitwall cannot turn it off.");
+            let text = format!("The MCP server {name} of {agent_name} starts in this chat, and Bastion cannot turn it off.");
             self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
         } else {
             tracing::warn!(chat = %chat.chat_id, server = %name, "an MCP server of the owner started in a Codex chat: the process is stopped and starts once more");

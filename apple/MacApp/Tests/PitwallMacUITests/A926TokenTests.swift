@@ -519,7 +519,7 @@ private func a935ExpectNoToken(in held: [String]) {
 
 @MainActor @Test func a935_aTokenStoreThatFailsLeavesTheTokenNowhere() async throws {
     let run = try await a935AddMachine("refused", tokens: A935Tokens(fails: true), credentialAddress: a935Address, ends: .failed)
-    #expect(run.error == "The machine was installed, but Pitwall could not save its record. Install again to retry.")
+    #expect(run.error == "The machine was installed, but Bastion could not save its record. Install again to retry.")
     #expect(run.log.contains { $0.hasPrefix("the install stopped: ") }, "the controller's own log was read")
     #expect(run.records.isEmpty, "no record without its token")
     a935ExpectNoToken(in: run.held)
