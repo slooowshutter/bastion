@@ -8,7 +8,7 @@ Date: 22 Nov 2026, first version, by the lead of part 12. (First written as part
 
 **Waves 2 and 3** (sections 9 and 10): what each agent loads (76.4), the approval mode of each agent (76.6), and the logs in the Files page (76.5 with section 75). Cards E1202, E1203, A1202, A1203 (wave 2), E1204, A1204 (wave 3). The lead wrote their protocol block, limits, migrations and stubs too.
 
-**Protocol rules** (as parts 9 and 10): the new arms (`Command` 111, `CommandResult` 75, `AgentEvent` 28) are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (CONTRACTS-7.md 2.4, `engine/net/src/version.rs`). A connection of version 1 never gets a `start_steps` event (the `rewrite_` of the `session:` stream drops it) and `list_chat_starts` answers `INVALID_ARGUMENT` there.
+**Protocol rules** (as parts 9 and 10): the new arms (`Command` 111, `CommandResult` 75, `AgentEvent` 28) are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (CONTRACTS-7.md 2.4, `engine/net/src/version.rs`). A connection of version 1 never gets a transient `start_steps` (the `rewrite_` of the `session:` stream drops it); the stored one reaches it as a `raw` event with `native_type` `start_steps`, so its `seq` has no gap (an old app hides `raw`). The new commands answer `INVALID_ARGUMENT` "This command needs protocol 2." there.
 
 ## 1. Limits
 
