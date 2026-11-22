@@ -364,4 +364,7 @@ public enum Limits {
     public static let engineLogKeepMB = 50
     /// The default age of a Claude debug file, in days (`DEBUG_KEEP_DAYS`).
     public static let debugKeepDays = 14
+    /// The most the app reads of one log file into its viewer, in bytes: the
+    /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
+    public static let logViewMaxBytes: UInt64 = 16_777_216
 }

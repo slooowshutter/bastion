@@ -1035,3 +1035,7 @@ pub const ENGINE_LOG_KEEP_MB: u32 = 50;
 
 /// The default age of a Claude debug file, in days (10.1).
 pub const DEBUG_KEEP_DAYS: u32 = 14;
+
+/// The most the app reads of one log file into its viewer: the last 16 MiB
+/// of the size of the first answer (CONTRACTS-12.md 10.5).
+pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;

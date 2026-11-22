@@ -336,13 +336,14 @@ At the engine's start and every `LOG_SWEEP_EVERY`, the engine applies 10.1's ret
 | `LOG_SWEEP_EVERY` | 1 h | 10.3 |
 | `ENGINE_LOG_KEEP_MB` | 50 | 10.1 default |
 | `DEBUG_KEEP_DAYS` | 14 | 10.1 default |
+| `LOG_VIEW_MAX_BYTES` | 16 MiB | 10.5: the most the app reads of one file into its viewer: the last 16 MiB of the size the first answer gave; it never reads past that size, and says "Showing the last 16 MB" when it cut |
 
 ### 10.5 The Mac app (A1204)
 
 A Settings page "Files and logs" (a new page of the Settings window, after Machines), for the host chosen at the top:
 
 1. At the top: the total size, the free space of that disk, the log level as a menu (Error, Warning, Info, Debug, Trace).
-2. One group per kind, in the order of 10.1, with its total size and its retention as two small fields (days, MB) where it has one. Each entry: its name (the file name; a chat's entries show the chat's title when the app knows it), size, last write ("now" while `writing`), and its actions: Open (local host: in the default editor; remote: the app reads it with `read_log_file` into a read-only text window), Show in Finder (local only), Copy path, Clear or Delete where allowed, with a confirmation that names what goes.
+2. One group per kind, in the order of 10.1, with its total size and its retention as two small fields (days, MB) where it has one. Each entry: its name (the file name; a chat's entries show the chat's title when the app knows it), size, last write ("now" while `writing`), and its actions: Open (local host: in the default editor; remote: the app reads it with `read_log_file` into a read-only text window, at most `LOG_VIEW_MAX_BYTES`: from the size of the first answer less that, to that size, never more), Show in Finder (local only), Copy path, Clear or Delete where allowed, with a confirmation that names what goes.
 3. Not this card (A1201's files): after A1201 and A1204 are merged, the lead adds a "Full log" link to the expanded steps panel that opens that chat's newest Claude debug file the same way.
 4. The rules of 9.7 point 6 hold.
 5. Tests with the prefix `a1204_`.
