@@ -115,7 +115,9 @@ use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, in
 /// 3: `TurnCompleted.limit`, and the notes `account` and `limit_wait`
 /// (CONTRACTS-6.md section 9).
 /// 4: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9).
-pub const DECODER_VERSION: u32 = 4;
+/// 5: the note `start_steps`, a login that failed as an ERROR notice, and a
+/// `result` with `is_error` as a FAILED turn (CONTRACTS-12.md 2.3, section 7).
+pub const DECODER_VERSION: u32 = 5;
 
 type Events = Vec<pb::AgentEvent>;
 
