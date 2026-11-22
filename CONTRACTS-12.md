@@ -63,7 +63,7 @@ The names and times of hooks and servers are not in stream-json. During a start 
 |---|---|
 | `Hooks: SessionStart:<matcher> [<command>] (plugin <name>@<marketplace>) finished with status <n> (<ms>ms)` | Hook `<name>`, `ok` when `<n>` is 0 else `failed`, `<ms>` |
 | `Hooks: SessionStart:<matcher> [<command>] (plugin <name>@<marketplace>) moved to the background (<ms>ms)` (a hook that goes on after the start) | Hook `<name>`, `ok`, `<ms>` |
-| The same with no `(plugin …)` part | Hook named by the last path part of the first word of `<command>` that is not `node`, `bash`, `sh`, `python3` or `python`, with quotes taken off |
+| The same with no `(plugin …)` part | Hook named by the last path part of the first word of `<command>` that is not `env`, `node`, `bash`, `sh`, `python3` or `python` and holds no `=`, with quotes taken off and cut at the first `?` or `#`; no such word: `hook` |
 | `MCP server "<name>": Starting connection with timeout of <n>ms` | Server `<name>`, `pending` |
 | `MCP server "<name>": Successfully connected (transport: <t>) in <ms>ms` | `connected`, `<ms>` |
 | `MCP server "<name>": Connection failed after <ms>ms…(<CODE>): …` | `failed`, `<ms>`, `detail` `<CODE>` (the text in the first parentheses after "after <ms>ms", if it is upper case letters, digits and `_` only, else empty) |
@@ -140,7 +140,7 @@ CREATE INDEX chat_start_by_started ON chat_start (started_ms DESC);
 Recorded on host 14 on 21 Nov (`tests/fixtures/claude-stream/auth-expired.frames.jsonl`, from the chat "hiiiii"): `system/api_retry` frames with `error_status` 401 and `error` `authentication_failed`; an `assistant` frame with `"error": "authentication_failed"`, `model` `<synthetic>` and the text "Failed to authenticate: OAuth session expired and could not be refreshed"; a `result` with `subtype` `success` and `is_error` true.
 
 1. An `assistant` frame whose `error` is `authentication_failed` gives a `notice` of level `ERROR`, the text "Claude is not logged in on <host> for account <account>. Log in again." and the action `login` (CONTRACTS-5.md 18.6), not a message of the agent.
-2. A `result` with `is_error` true ends the turn `FAILED`, `error_category` `agent`, `error_message` the `result` text: never `COMPLETED`.
+2. A `result` with `is_error` true ends the turn `FAILED`, `error_category` `agent`, `error_message` the `result` text: never `COMPLETED`. Except a turn that ended at a usage limit (`TurnCompleted.limit` true, CONTRACTS-6.md 9.2): its status stays what it was before part 12, so the limit wait and its notifications do not change.
 3. The start's `first_reply` step is `FAILED`, with the retries as children (2.2).
 4. Check the `/usage` limit probe (`engine/agent/src/claude/probe.rs`): what it gets when the login expired ("the limit probe gives no window" was logged on host 14 on 21 Nov). If it can tell an expired login, the engine logs it as a WARN with the cause, and the start of a chat of that account sends the notice of rule 1 at once, before the spawn; the start still runs. Write what you found in your report.
 
