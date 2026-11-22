@@ -171,6 +171,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 A macOS guest for computer use, or a remote sandbox, is a later idea (3.7). It is not a device row yet. Idea only, not started.
 A Linux computer is a later idea (3.8): the persistent VM that Grok Bot keeps. Idea only, not started.
 A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). The devices page stays the list of Macs and phones. Idea only, not started.
+The uptime and the health of each Mac, and "Restart this Mac", are a later idea (section 79). Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
 
@@ -243,6 +244,8 @@ Asked by the owner on 12 Nov, in his words:
 - The engine asks for nothing in the middle of work. A command that needs a missing permission fails at once with the name of the permission.
 - The app never clicks a macOS question by itself.
 
+**After the permissions.** The same screen proposes the steps that keep a server Mac working and bring it back after a cut: the Claude subscriptions, the health of the Mac, the automatic login with a locked screen, the backup and one test restart (section 79.8). Idea only, not started.
+
 **What was not a permission.** The app could not reach the 14 on 12 Nov because of App Transport Security, a setting inside the app. It is fixed in the code and no user will meet it. "Local Network" was not the cause.
 
 ### 3.5 One Mac only, and the phone while away (note 48)
@@ -268,6 +271,7 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 2. A menu bar item "Keep this Mac awake while I'm away": a shortcut to the setting "Keep this Mac awake" (section 2, "Settings that Conductor does not have"). Once a phone is paired, the app proposes "Always" with one button.
 3. A notice on the phone when the Mac's battery falls under 15%, and when the Mac goes to sleep with work still running.
 4. The setup screen (3.4) says it in one line for a person with one Mac: "Leave the lid open and plug in when you leave."
+5. A server Mac also comes back by itself after a power cut or a restart: a start after a power failure and a login by itself (section 79). Idea only, not started.
 
 **Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Pitwall today. To decide later, with part 8. A web page (section 77) would let a Windows PC be the screen; the host stays a Mac or Linux.
 
@@ -8030,7 +8034,125 @@ Sources: [VS Code Remote Tunnels](https://code.visualstudio.com/docs/remote/tunn
 
 Idea only. Not started. Not in PLAN.md. No door, no login, no page, and no proof yet.
 
-## 78. Still to do for this list
+## 79. A server Mac that comes back by itself: its uptime, a start after a power cut, a login by itself, and "Restart this Mac" (22 Nov)
+
+Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78, PR #103, not merged yet), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
+
+### 79.1 Why: what happened on charlot on 22 Nov
+
+The 14-inch (charlot) was up for 130 days. Its `fseventsd`, the macOS service that tells programs when files change, ran at 99% CPU and had used 706 hours of CPU. Claude Code asks it to watch a few folders when it starts, and each request blocked Claude for about 20 seconds. A start took 26 s on account `a` and 41 s to 67 s on account `b`. The engine stops a start after 60 s, so a chat on `b` failed with "The agent did not answer the start request in 60 seconds". In a 5-second sample, Google Drive wrote the most files on charlot by far.
+
+Nothing in Bastion showed it. The owner saw a failed chat, not a sick Mac. And charlot cannot simply restart: it has no automatic login (checked: `autoLoginUser` is not set), so after a restart the engine waits at the login window until someone logs in.
+
+### 79.2 The uptime, and the health of a Mac
+
+- Where the owner sees a machine (the chip of the machine in the header, Settings → Machines, the devices page of 3.1), its uptime: "Up 130 days". One more column of 3.1.
+- A health line, from what the engine can read without a password (it can sit on the Activity page of section 78, PR #103): a process of the system above 90% CPU for more than an hour (`fseventsd` above), the free disk, the memory pressure, and the start time of the agent ("Claude starts in 41 s"). When one is wrong, the row says it in words, with the fix: "fseventsd has used all of one CPU for weeks. Restart this Mac."
+- The start time of the agent comes from the starts that the engine already does. A start near the limit of 60 s is a warning before it becomes a failure.
+
+### 79.3 Come back after a power cut
+
+A Mac that serves the phone must come back by itself after a power cut, a restart for an update or a crash. Three settings of macOS make that happen. The owner's Mac mini in the US does it already (the owner's words; its exact setup is not checked, it was offline).
+
+| Setting | Where in macOS | What it does | Charlot on 22 Nov |
+|---|---|---|---|
+| Start after a power failure | System Settings → Energy, "Start up automatically after a power failure" (`pmset autorestart 1`) | The Mac starts when the power comes back | Not offered: a MacBook has no such setting (`pmset -g` lists none). Its battery covers a short cut. What it does after a full drain is to check |
+| Log in by itself | System Settings → Users & Groups, "Automatically log in as" | The engine and the keeper are LaunchAgents of the login session (`LimitLoadToSessionType` `Aqua`). With no login, nothing of Bastion runs | Off. FileVault is off, so it can be turned on |
+| Never sleep while work runs | `pmset`, or the engine itself (3.5 point 1) | The phone keeps the Mac | Sleep is 0 now, held by `caffeinate` |
+
+**The proposal.** When a Mac becomes a server (3.2), and in the setup of 3.4, Bastion shows these three settings, which of them are on, and one button for each that opens the right page of System Settings. It says the cost in plain words: with an automatic login, a person in front of the Mac gets in without a password. Bastion can lock the screen right after the login, so the session runs and the screen stays locked (to check that macOS allows it without a password prompt).
+
+**Logged in, but locked (the owner's wish, 22 Nov).** The owner wants every app and Bastion to start by themselves, with the screen still locked, in case the Mac is stolen. macOS has no single setting for it. Two settings together give it:
+
+1. Lock Screen → "Require password after screen saver begins or display is turned off": "Immediately".
+2. A login item that turns the display off right after the automatic login (`pmset displaysleepnow`). The session keeps running, and the screen asks for the password a few seconds after the start.
+
+Not tested yet: it needs a restart of the Mac to prove. The limit, in plain words: the automatic login needs FileVault off. The lock screen stops a person who opens the lid; FileVault is what protects the files of a Mac that someone takes away. Without FileVault, the files are less protected, with or without the automatic login. With FileVault on, there is no automatic login, so after a power cut or a restart for an update, nothing of Bastion runs until the owner types the password. The setup shows this choice with both sides.
+
+### 79.4 "Restart this Mac"
+
+A button on the row of a Mac (3.1, 3.6) and in the menu of its chip.
+
+1. It says what stops: the turns that run, the terminals (they survive a restart of the engine, not of the Mac), the apps of that Mac. It waits for running turns first, as `deploy/deploy-host.sh` does, or stops them on "Restart now".
+2. It refuses when the Mac does not log in by itself (79.3), with the reason and the button that opens that setting. Without it, the Mac would stay at the login window.
+3. The Mac restarts. The phone and the other Macs show "Restarting charlot", then the time since it went away.
+4. When the engine is back, Bastion runs its checks and shows them as one list: the engine runs, each account of each agent is logged in, the agent starts and how long it takes, the health line of 79.2. Then "charlot is back, all good", or what is not.
+
+### 79.5 Open questions
+
+- How Bastion restarts the Mac. The engine runs as the owner, not as root. An Apple event to `System Events` asks each app to quit, and an app with an unsaved document can stop it. `shutdown -r` needs an administrator.
+- What a MacBook does when its battery runs out during a long cut and the power comes back.
+- Whether Bastion should also offer to restart only `fseventsd`, which fixed 79.1 without a restart (79.7). It needs root: the engine would ask for the administrator's password, or the setup would install a narrow rule for it.
+- Google Drive on a server Mac: whether to warn when it writes this many files.
+
+### 79.6 What `fseventsd` is, and what to watch for
+
+`fseventsd` is the service of macOS that writes down every change of a file on the disk and tells the programs that ask which folders changed. Spotlight, Time Machine, Google Drive, the editors and Claude Code use it, so that they do not scan the disk again and again.
+
+When it is stuck, every program that asks it to watch a folder waits. On charlot that made each start of Claude Code wait about 20 s, three times, so chats failed with "The agent did not answer the start request in 60 seconds". Spotlight, Google Drive and the file watchers of the editors were slow too, and one CPU was always busy.
+
+It can come back: a Mac that runs for months, with a program that writes thousands of files (Google Drive on charlot), fills its queue again. The signs:
+
+- A chat fails with "The agent did not answer the start request in 60 seconds", or Claude takes more than a few seconds to start.
+- In Activity Monitor, `fseventsd` near 100% CPU for a long time.
+
+The fix is the same as on 22 Nov (79.7), or a restart of the Mac once it logs in by itself. The health line of 79.2 would show it before a chat fails.
+
+### 79.7 Charlot on 22 Nov: what was found and what was done
+
+| Check or step | Result |
+|---|---|
+| Uptime | 130 days |
+| `fseventsd` | 99% to 100% CPU, 706 hours of CPU used, at 19:54 and again at 21:25 |
+| Who writes the most files | Google Drive, by far, in a 5-second sample of `fs_usage`. Its event store `/System/Volumes/Data/.fseventsd` is 588 MB |
+| Keychain and network | Not the cause: the keychain read of account `b` takes 0 s, `mcp.context7.com` answers in 0.3 s |
+| Start of Claude Code, from the engine's terminal, before | Account `a` 26 s. Account `b` 67 s (first run), then 41 s |
+| `sudo killall fseventsd` | No effect: the same process (PID 94) stayed |
+| `sudo kill -9 94` | It stopped. launchd started a new `fseventsd` at once. Google Drive and Spotlight scanned for a while after, as expected |
+| Start of Claude Code, after | Account `b` 2 s. Account `a` 4 s |
+| Automatic login | Off (`autoLoginUser` not set). After a restart, nothing of Bastion runs until someone logs in. To turn on by the owner in System Settings → Users & Groups → "Automatically log in as": it needs the password |
+| FileVault | Off, so the automatic login can be turned on |
+| Start after a power failure | Not offered on a MacBook. The battery covers a short cut |
+| Sleep | 0, held by `caffeinate`; the display sleeps after 10 minutes |
+| The Mac mini in the US | Not checked: it was offline |
+
+**Google Drive on charlot.** It is the only backup of this Mac: Time Machine has no destination (`tmutil destinationinfo`). It backs up four folders, as a copy that follows the Mac (a file deleted on the Mac goes to the Drive's trash too):
+
+| Folder | Size | Files | Changed in 10 minutes | What fills it |
+|---|---|---|---|---|
+| `~/.hermes` | 4.1 GB | 136,475 | 27 | `hermes-agent` (126,118 files: the program of the Hermes agent and its packages), `node` (4,729), then the owner's `profiles` (3,150), `skills` (509) and `logs`. Logs and cron files change all the time |
+| `~/Desktop` | 4.3 GB | 147,994 | 0 | `charlot` (96,693 files) and `FitFight Benchmark` (50,245), likely code with its packages (not opened) |
+| `~/Documents` | 1.2 GB | 10,026 | 1 | `Code/ide`, `Code/cooking`, `Code/blendai`: git repositories, also on GitHub |
+| `~/Downloads` | 946 MB | 68 | 0 | Files |
+
+The proposal: keep Google Drive, since it is the only backup, but back up `~/.hermes/profiles` and `~/.hermes/skills` (and its settings files) in place of all of `~/.hermes`. The program and its packages can be installed again, and its logs change every minute. Code that is on GitHub does not need the Drive. To check with the owner: what in `Desktop/charlot` and `Desktop/FitFight Benchmark` is not elsewhere. A real backup with versions (Time Machine on a disk) is to decide.
+
+To do on charlot, by the owner: turn on "Automatically log in as" before the next restart, and the two lock settings above. To decide: the folders that Google Drive backs up.
+
+### 79.8 The onboarding: every step done by hand on charlot, proposed to each user
+
+Asked by the owner on 22 Nov: every step done by hand on charlot that day becomes a step that the setup proposes to each user, on each Mac that runs work. It comes after the permissions of 3.4, on the same "Set up this Mac" screen, one row per step. Each row shows done or not, says why in one line, and has one button. The user may skip a row; the row stays on the devices page (3.1) as "not done".
+
+| # | Step | Why, in one line | What the setup does or proposes | Done on charlot on 22 Nov, by hand |
+|---|---|---|---|---|
+| 1 | Log in each Claude subscription | A chat at a limit goes on with the next account only if that account is logged in on this Mac | "Add a subscription": a new letter (`b`, `c`…), its folder linked to the first one (settings, skills, plugins, `CLAUDE.md`, as `claude-lb new` does), then the browser login in a terminal of the app | `CLAUDE_CONFIG_DIR=~/.claude-b claude auth login` in charlot's terminal; the folder was already linked |
+| 2 | Put the accounts in order | The list decides which subscription a chat uses first | Settings → Account of that Mac's organization: each account with its letter, in order; "Change account at a limit" on Automatic | `b` first, `a` second, Automatic, in Settings → Account on "Personal on 14" |
+| 3 | Check that each account works where chats run | A login in a terminal of the owner is not proof for the engine | For each account: `claude auth status` and one short answer, both in the engine's own context, with the time each start took | `claude auth status` and `claude -p` for `a` and `b` through `pitwall term`: logged in, 2 s and 4 s after step 4 |
+| 4 | The health of the Mac | A stuck service of the system makes every start of the agent slow, and chats fail | The uptime, a process of the system above 90% CPU for more than an hour, the free disk, the memory, the start time of the agent (79.2). For a stuck `fseventsd`, "Fix it" restarts it (needs the administrator's password) | `fseventsd` at 100% for weeks; `sudo killall fseventsd` did nothing; `sudo kill -9` of its PID worked; starts went from 26–67 s to 2–4 s |
+| 5 | Start after a power failure | The Mac must come back alone after a cut | On a Mac mini, Studio or iMac: the button opens System Settings → Energy. On a MacBook: "Not offered; the battery covers a short cut" | Not offered (MacBook) |
+| 6 | Log in by itself | Without a login, nothing of Bastion runs after a restart | The button opens Users & Groups → "Automatically log in as", with the cost of 79.3 in plain words. Only possible with FileVault off; the row says which way this Mac is | Not done yet: needs the owner's password. FileVault is off |
+| 7 | Lock the screen right after that login | Apps run, the screen stays locked in case of theft | "Require password … Immediately" in Lock Screen, and a login item that turns the display off right after the login (79.3) | Not done yet; needs a restart to test |
+| 8 | Never sleep while work runs | The phone needs the Mac awake | The engine holds the Mac awake while work runs (3.5 point 1); the row shows the sleep settings | Sleep 0, held by `caffeinate` |
+| 9 | The backup | A server Mac holds work that is not pushed yet | Which backup runs (Time Machine, Google Drive, other), and which of its folders change all the time. Proposes to leave out what can be installed again or is on GitHub, and Time Machine if there is no backup with versions | Only Google Drive; `~/.hermes` (136,475 files, mostly the agent's program) changes every minute; to trim by the owner |
+| 10 | Restart once, and check | Proves steps 5 to 7 before a real cut does | "Restart this Mac" (79.4), then the checks of step 3 and step 4 again, shown as one list | Not done yet |
+
+The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Mac come back, 9 keeps the work, 10 proves it.
+
+### 79.9 Status
+
+Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
+
+## 80. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8046,3 +8168,4 @@ Idea only. Not started. Not in PLAN.md. No door, no login, no page, and no proof
 - Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
 - Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
+- Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
