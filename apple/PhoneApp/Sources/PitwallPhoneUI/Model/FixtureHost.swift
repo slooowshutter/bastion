@@ -278,12 +278,18 @@ actor FixtureWorld {
 
     /// `create_chat`: a chat with no event yet, in a workspace that is ready.
     /// Nil when the workspace is not there or not ready, as a host refuses it.
-    func createChat(in workspaceID: String, agent: String, now: Date) -> FixtureChange? {
+    func createChat(in workspaceID: String, agent: String, model: String = "", effort: String = "", now: Date) -> FixtureChange? {
         guard base.workspaces.contains(where: { $0.workspaceID == workspaceID && $0.state == .ready }) else { return nil }
         chatsMade += 1
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var chat = FixtureContent.chat(id: "chat-made-\(chatsMade)", workspace: workspaceID, title: "", state: .idle, activeMs: nowMs, events: [])
         chat.agent = agent.isEmpty ? "claude" : agent
+        chat.model = model
+        chat.effort = effort
+        if chat.agent == "codex" {
+            chat.capabilities = AgentSamples.codexChat.capabilities
+            chat.account = "a"
+        }
         chat.createdMs = nowMs
         chats.append(chat)
         stored[chat.chatID] = []
@@ -457,6 +463,7 @@ enum FixtureContent {
     static func make(now: Date) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = PWHostSnapshot()
+        snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
         var stored: [String: [PWAgentEvent]] = [:]
         var organization = PWOrganization()
         organization.organizationID = "org-fixture"
@@ -953,11 +960,14 @@ actor FixtureTransport: Transport {
             reply.commandResult.chat = chat
             return [.message(reply)] + told(change)
         case .createChat(let create):
-            guard let change = await world.createChat(in: create.workspaceID, agent: create.agent, now: Date()), let chat = change.chat else {
+            guard let change = await world.createChat(in: create.workspaceID, agent: create.agent, model: create.model, effort: create.effort, now: Date()), let chat = change.chat else {
                 return failed(command, .failedPrecondition, "this workspace is not ready")
             }
             reply.commandResult.chat = chat
             return [.message(reply)] + told(change)
+        case .listModels:
+            reply.commandResult.models = AgentSamples.models
+            return [.message(reply)]
         case .createWorkspace(let create):
             guard let change = await world.createWorkspace(in: create.projectID, now: Date()), let workspace = change.workspace else {
                 return failed(command, .notFound, "no project with that ID")

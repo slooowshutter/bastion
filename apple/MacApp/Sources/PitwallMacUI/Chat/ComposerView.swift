@@ -36,6 +36,8 @@ public struct ComposerAttachment: Equatable, Sendable, Identifiable {
 
 /// What the composer shows. Its owner (card A23) makes it from the chat.
 public struct ComposerModel: Equatable, Sendable {
+    /// These choices start fresh conversations and never switch an existing agent.
+    public var newChatModels: [NewChatModel] = []
     /// The text of the box, as the owner of the view knows it. See
     /// `ComposerView.model` for when the view takes it.
     public var draft = ""
@@ -94,6 +96,8 @@ public enum PastedItem: Equatable, Sendable {
 
 /// What the owner did in the composer.
 public enum ComposerAction: Equatable, Sendable {
+    case newChatModel(NewChatModel)
+    case newChatMenuOpened
     /// The text of the box changed by the hand of the owner. The whole new text.
     case draftChanged(String)
     /// Send a prompt with this text (without the white space and the line
@@ -987,6 +991,7 @@ public final class ComposerView: NSView {
         } else {
             buildPartThreePickers(enabled: enabled)
         }
+        appendNewChatModels()
 
         let attach = makeRoundButton(
             id: ComposerID.attach, symbol: "paperclip", icon: Look.attachIcon, diameter: Look.attachButton,
@@ -1072,9 +1077,10 @@ public final class ComposerView: NSView {
         if id == ComposerID.model, !storedModel.agentName.isEmpty { head = storedModel.agentName }
         if id == ComposerID.effort { head = "Effort" }
         let view = ComposerMenuView(menu: menu, head: head, width: id == ComposerID.model ? Look.modelMenuWebWidth : Look.menuWidth)
-        view.onPick = { [weak self] index in
+        view.onPick = { [weak self, weak view] index in
+            guard let source = view?.source, source.items.indices.contains(index) else { return }
             self?.closeWebMenu()
-            menu.performActionForItem(at: index)
+            source.performActionForItem(at: index)
         }
         view.onClose = { [weak self] in self?.closeWebMenu() }
         host.addSubview(view)
@@ -1125,7 +1131,9 @@ public final class ComposerView: NSView {
         let pill = picker.convert(picker.bounds, to: host)
         let boxRect = box.convert(box.bounds, to: host)
         let room = (superview ?? self).convert((superview ?? self).bounds, to: host)
-        let size = NSSize(width: min(menu.menuWidth, room.width - 2 * Look.menuGap), height: menu.preferredHeight)
+        let available = host.isFlipped ? boxRect.minY - host.bounds.minY : host.bounds.maxY - boxRect.maxY
+        let height = menu.scrolls ? min(menu.preferredHeight, max(Look.menuRowHeight, available - 2 * Look.menuGap)) : menu.preferredHeight
+        let size = NSSize(width: min(menu.menuWidth, room.width - 2 * Look.menuGap), height: height)
         let x = max(room.minX + Look.menuGap, min(pill.minX - Look.menuShift, room.maxX - Look.menuGap - size.width))
         let y = host.isFlipped ? boxRect.minY - Look.menuGap - size.height : boxRect.maxY + Look.menuGap
         menu.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
@@ -1271,6 +1279,36 @@ public final class ComposerView: NSView {
         onAction?(.pickModel(id))
     }
 
+    private func appendNewChatModels() {
+        for item in freshModelItems { item.menu?.removeItem(item) }
+        freshModelItems = []
+        guard let menu = modelPill?.menu, !storedModel.newChatModels.isEmpty else { return }
+        menu.delegate = self
+        let separator = NSMenuItem.separator()
+        let heading = NSMenuItem(title: "Start a new chat", action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        freshModelItems = [separator, heading]
+        for choice in storedModel.newChatModels {
+            let item = NSMenuItem(title: "\(choice.name) · \(choice.agentName)", action: #selector(freshModelPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice
+            item.isEnabled = storedModel.isEnabled
+            freshModelItems.append(item)
+        }
+        for item in freshModelItems { menu.addItem(item) }
+        if let open = webMenu, webMenuPicker == ComposerID.model {
+            open.replaceSource(menu)
+            placeWebMenu()
+        }
+    }
+
+    private var freshModelItems: [NSMenuItem] = []
+
+    @objc private func freshModelPicked(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? NewChatModel else { return }
+        onAction?(.newChatModel(choice))
+    }
+
     @objc private func effortItemPicked(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         onAction?(.pickEffort(id))
@@ -1406,8 +1444,8 @@ extension ComposerView: NSMenuDelegate {
     /// engine for the list. A list that comes while it is open changes the
     /// items of the same menu in place (`refreshListMenu`).
     public func menuWillOpen(_ menu: NSMenu) {
-        guard menu === listMenu else { return }
-        onAction?(.modelMenuOpened)
+        if menu === listMenu { onAction?(.modelMenuOpened) }
+        if !storedModel.newChatModels.isEmpty { onAction?(.newChatMenuOpened) }
     }
 }
 
@@ -1578,6 +1616,10 @@ private final class PickerPill: NSControl {
     }
 }
 
+private final class ComposerMenuContent: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// Card A912. The menu of a picker in the web's look (`Menu` and `MenuItem`,
 /// 636 to 662): a panel on `raised` with corners of `menuRadius`, a line of
 /// 1 in `line` and a deep shadow; the head of its group in `mute`; a row for
@@ -1588,7 +1630,7 @@ private final class PickerPill: NSControl {
 @MainActor
 final class ComposerMenuView: NSView {
     /// The menu whose items the view shows.
-    let source: NSMenu
+    private(set) var source: NSMenu
     let menuWidth: CGFloat
     private let head: String?
     var onPick: ((Int) -> Void)?
@@ -1596,6 +1638,9 @@ final class ComposerMenuView: NSView {
     private(set) var preferredHeight: CGFloat = 0
     private var rows: [ComposerMenuRow] = []
     private var highlighted: Int?
+    private let scroll = NSScrollView()
+    private let scrollContent = ComposerMenuContent()
+    var scrolls: Bool { source.items.contains { $0.representedObject is NewChatModel } }
 
     init(menu: NSMenu, head: String?, width: CGFloat) {
         source = menu
@@ -1625,9 +1670,24 @@ final class ComposerMenuView: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// A Claude menu is rebuilt when another agent's live catalog arrives.
+    /// Keep both its rows and their click targets on that same menu.
+    func replaceSource(_ menu: NSMenu) {
+        source = menu
+        reload()
+    }
+
     /// Makes the rows again from the items of `source`.
     func reload() {
         subviews.forEach { $0.removeFromSuperview() }
+        scrollContent.subviews.forEach { $0.removeFromSuperview() }
+        let content: NSView = scrolls ? scrollContent : self
+        if scrolls {
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.documentView = scrollContent
+            addSubview(scroll)
+        }
         rows = []
         highlighted = nil
         let pad = Look.menuPadding
@@ -1640,7 +1700,7 @@ final class ComposerMenuView: NSView {
             let height = ceil(label.fittingSize.height)
             y += Look.menuHeadTop
             label.frame = NSRect(x: pad + Look.menuRowPaddingX, y: y, width: inner - 2 * Look.menuRowPaddingX, height: height)
-            addSubview(label)
+            content.addSubview(label)
             y += height + Look.menuHeadBottom
         }
         for (index, item) in source.items.enumerated() {
@@ -1648,7 +1708,7 @@ final class ComposerMenuView: NSView {
                 let line = NSView(frame: NSRect(x: pad + Look.menuRowPaddingX, y: y + Look.menuSeparatorSpace, width: inner - 2 * Look.menuRowPaddingX, height: 1))
                 line.wantsLayer = true
                 line.layer?.backgroundColor = Theme.Color.line.cgColor
-                addSubview(line)
+                content.addSubview(line)
                 y += 2 * Look.menuSeparatorSpace + 1
                 continue
             }
@@ -1656,7 +1716,7 @@ final class ComposerMenuView: NSView {
                 // The row of the models that load: its text in line with the others'.
                 view.removeFromSuperview()
                 view.frame = NSRect(x: pad + Look.menuRowPaddingX - Look.pillPaddingX, y: y, width: inner, height: Look.menuRowHeight)
-                addSubview(view)
+                content.addSubview(view)
                 y += Look.menuRowHeight
                 continue
             }
@@ -1667,16 +1727,24 @@ final class ComposerMenuView: NSView {
                 guard let self, let row else { return }
                 self.highlight(self.rows.firstIndex { $0 === row })
             }
-            addSubview(row)
+            content.addSubview(row)
             rows.append(row)
             y += Look.menuRowHeight
         }
         preferredHeight = y + pad
+        scrollContent.frame = NSRect(x: 0, y: 0, width: menuWidth, height: preferredHeight)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        if scrolls { scroll.frame = bounds }
     }
 
     private func highlight(_ index: Int?) {
         highlighted = index
         for (place, row) in rows.enumerated() { row.isHighlighted = place == index }
+        if scrolls, let index, rows.indices.contains(index) { rows[index].scrollToVisible(rows[index].bounds) }
     }
 
     /// The arrows move the highlight over the items that can be picked.

@@ -20,14 +20,46 @@ struct PhoneChoice: Equatable, Sendable, Identifiable {
 struct PhoneChoices: Equatable, Sendable {
     var models: [PhoneChoice] = []
     var efforts: [PhoneChoice] = []
+    var newChatModels: [NewChatModel] = []
+    var currentAgent = ""
+    var notices: [String] = []
 }
 
 extension PhoneModel {
     /// The menus of `chatID` on `recordID`: the host's list when the chat has
     /// "model_list"; Claude's own lists for a Claude chat (the efforts only
-    /// with "effort"); else none. Throws a `PhoneCreateError` when the host's
-    /// list does not come.
+    /// with "effort"); else none. Fresh-chat choices include other agents.
+    /// Failed lists leave a notice alongside the available choices.
     func choices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
+        var result: PhoneChoices
+        do { result = try await currentChoices(ofChat: chatID, on: recordID) }
+        catch {
+            pickLog.error("current models failed: \(String(describing: error), privacy: .public)")
+            result = PhoneChoices(notices: [PhoneCreateError.of(error).message])
+        }
+        guard let host = hosts.first(where: { $0.id == recordID }),
+            let current = host.work.chats.first(where: { $0.chatID == chatID }),
+            let connection = connection(ofRecord: recordID)
+        else { return result }
+        result.currentAgent = current.agent
+        let workspace = host.work.workspaces.first { $0.workspaceID == current.workspaceID }
+        let project = host.work.projects.first { $0.projectID == workspace?.projectID }
+        let accounts = host.work.organizations.first { $0.organizationID == project?.organizationID }?.accounts ?? []
+        var lists: [String: PWModelList] = [:]
+        for agent in host.work.agents where agent.kind != .claude {
+            let account = AgentChoices.account(forNewChat: agent, accounts: accounts)
+            guard let chat = host.work.chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
+            do { lists[agent.agentID] = try await connection.listModels(chat.chatID) }
+            catch {
+                pickLog.error("new chat models failed: \(String(describing: error), privacy: .public)")
+                result.notices.append("\(agent.name): \(PhoneCreateError.of(error).message)")
+            }
+        }
+        result.newChatModels = NewChatModel.choices(agents: host.work.agents, lists: lists)
+        return result
+    }
+
+    private func currentChoices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
         guard let host = hosts.first(where: { $0.id == recordID }), let chat = host.work.chats.first(where: { $0.chatID == chatID }) else {
             return PhoneChoices()
         }

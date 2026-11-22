@@ -8030,8 +8030,19 @@ Sources: [VS Code Remote Tunnels](https://code.visualstudio.com/docs/remote/tunn
 
 Idea only. Not started. Not in PLAN.md. No door, no login, no page, and no proof yet.
 
-## 78. Still to do for this list
+## 78. Change agents within one conversation from the model picker (22 Nov)
 
+Asked by the owner on 22 Nov. Deferred explicitly; the immediate request is Codex on Mac and iPhone, GPT models beside Claude models when starting a chat, and a preferred default model in user settings.
+
+**Later behavior.** The model picker at the bottom of a conversation offers models across agents. Picking a Codex model in a Claude conversation, or the reverse, keeps the same conversation and its context. The next message runs with the chosen model. There is no separate agent-selection step. The **+** button always starts a fresh conversation with no previous context, using the user's preferred model. The behavior is the same on Mac and iPhone.
+
+**Work needed.** Define how context passes between agents, including messages, tool results and attachments; how a choice during a running turn takes effect; and how failures and restarts preserve the selected model and conversation. The current contract fixes a chat's agent, so this needs an engine and protocol design before implementation. Do not silently start an empty agent session and present it as a continuation.
+
+**Status.** Idea only, deferred by the owner. Not implemented and not added to PLAN.md or the task cards.
+
+## 79. Still to do for this list
+
+- Idea added 22 Nov and explicitly deferred by the owner: 78, switching agents within one conversation from the model picker while preserving its context. It is not in PLAN.md. "Still to do for this list" moved from 78 to 79.
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 60. They are not in PLAN.md.
