@@ -537,6 +537,68 @@ private final class A1204Bench {
     #expect(reading.received == 0)
 }
 
+/// A reading of Home Mac's engine log on `hosts`.
+@MainActor
+private func a1204Reading(_ hosts: A1204Hosts, size: UInt64) -> FilesReading {
+    FilesReading(
+        hostID: "home", hostName: "Home Mac", entryID: "engine_log:state/pitwalld.log", kind: "engine_log", name: "pitwalld.log",
+        path: "/opt/pitwall/state/pitwalld.log", size: size, send: hosts.source.send)
+}
+
+@MainActor @Test func a1204_aFileThatGrowsWhileItIsReadIsReadToTheSizeOfTheFirstAnswer() throws {
+    // A host whose file grows by 1,000 bytes at each answer, as pitwalld.log does while the engine writes, or as a host
+    // that says so without end.
+    let hosts = A1204Hosts()
+    let answers = A1204Kept<UInt64>()
+    hosts.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        let size = 2_500 + UInt64(answers.values.count) * 1_000
+        answers.values.append(size)
+        let count = Int(min(1_000, size - min(size, read.offset)))
+        return a1204Chunk(read.id, offset: read.offset, Array(repeating: 0x61, count: count), size: size)
+    }
+    let reading = a1204Reading(hosts, size: 2_500)
+    let text = A1204Kept<String>()
+    reading.onText = { text.values.append($0) }
+    reading.start()
+    #expect(reading.state == .done && reading.size == 2_500 && reading.received == 2_500 && !reading.isCut)
+    #expect(hosts.commands(isRead).map(\.value.offset) == [0, 1_000, 2_000])
+    #expect(text.values.joined().utf8.count == 2_500)
+    #expect(reading.status == "\(FilesFormat.size(2_500)) from Home Mac. Read-only.")
+}
+
+@MainActor @Test func a1204_ofALargeFileOnlyTheLast16MBAreReadFromAWholeLineAndTheWindowSaysSo() throws {
+    // 40 MiB of lines of 64 bytes; each answer at most LOG_READ_MAX_BYTES.
+    let size: UInt64 = 40 * 1_048_576
+    let line = Array("2026-11-22T14:01:07.412Z  INFO pitwalld::net: a line of the log…\n".utf8)
+    let hosts = A1204Hosts()
+    hosts.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        let start = Int(read.offset)
+        let end = min(Int(size), start + Limits.logReadMaxBytes)
+        return a1204Chunk(read.id, offset: read.offset, (start..<end).map { line[$0 % line.count] }, size: size)
+    }
+    let reading = a1204Reading(hosts, size: size)
+    let first = A1204Kept<String>()
+    let bytes = A1204Kept<Int>()
+    reading.onText = { piece in
+        if first.values.isEmpty { first.values.append(piece) }
+        bytes.values.append(piece.utf8.count)
+    }
+    reading.start()
+    let from = size - Limits.logViewMaxBytes
+    #expect(reading.state == .done && reading.isCut && reading.from == from && reading.received == size)
+    // The first answer gives the size; then the last 16 MiB, piece after piece, never past the end.
+    let offsets = hosts.commands(isRead).map(\.value.offset)
+    #expect(offsets == [0] + (0..<16).map { from + UInt64($0 * Limits.logReadMaxBytes) })
+    // Nothing of the first piece shows; the text starts at a whole line and holds the rest of the 16 MiB.
+    let skipped = (line.count - Int(from % UInt64(line.count))) % line.count
+    #expect(first.values.first?.hasPrefix("2026-11-22T14:01:07.412Z") == true)
+    #expect(bytes.values.reduce(0, +) == Int(Limits.logViewMaxBytes) - skipped)
+    #expect(Limits.logViewMaxBytes == 16_777_216 && FilesReading.viewMost == "16 MB")
+    #expect(reading.status == "Showing the last 16 MB of \(FilesFormat.size(size)), from Home Mac. Read-only.")
+}
+
 @MainActor @Test func a1204_theUTF8OfAPieceEndsOnAWholeCharacter() {
     #expect(FilesReading.whole(Array("abc".utf8)) == 3)
     #expect(FilesReading.whole([0x61, 0xC3]) == 1)
@@ -561,9 +623,7 @@ private final class A1204Bench {
         let end = min(file.count, start + 1_000)
         return a1204Chunk(read.id, offset: read.offset, Array(file[start..<end]), size: UInt64(file.count))
     }
-    let reading = FilesReading(
-        hostID: "home", hostName: "Home Mac", entryID: "engine_log:state/pitwalld.log", kind: "engine_log", name: "pitwalld.log", path: "/opt/pitwall/state/pitwalld.log",
-        size: UInt64(file.count), send: hosts.source.send)
+    let reading = a1204Reading(hosts, size: UInt64(file.count))
     _ = NSApplication.shared
     let window = FilesReaderWindow(reading: reading, tokens: .of("graphite"))
     reading.start()

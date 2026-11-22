@@ -3,13 +3,15 @@ import Combine
 import PitwallKit
 import os
 
-// Card A1204 (CONTRACTS-12.md 10.5). Open of a file of another host: the app
-// reads it with `read_log_file`, one piece of at most `LOG_READ_MAX_BYTES`
-// after the other from offset 0, into a window of its own: read-only,
-// monospaced, with the find bar. A file written while it is read is read to
-// the size of the last answer. A Claude debug file comes redacted from the
-// host. The window shows the same text the host sent: nothing is kept on
-// this Mac.
+// Card A1204 (CONTRACTS-12.md 10.4, 10.5). Open of a file of another host:
+// the app reads it with `read_log_file`, one piece of at most
+// `LOG_READ_MAX_BYTES` after the other, into a window of its own: read-only,
+// monospaced, with the find bar. The size of the first answer is the end of
+// the read, whatever a later answer says, so a file written while it is
+// read (or a host that says it grows) never makes the read go on; of a file
+// larger than `LOG_VIEW_MAX_BYTES` only the last that many bytes before that
+// end are read, from the first whole line, and the window says so. A Claude
+// debug file comes redacted from the host. Nothing is kept on this Mac.
 
 private let readerLogger = Logger(subsystem: "pitwall", category: "settings.files.reader")
 
@@ -32,11 +34,16 @@ final class FilesReading: ObservableObject {
     @Published private(set) var state = State.reading {
         didSet { onChange?() }
     }
-    /// Bytes read, and the size of the file at the last answer.
+    /// The offset read up to.
     @Published private(set) var received: UInt64 = 0 {
         didSet { onChange?() }
     }
+    /// The end of the read: the size of the file at the first answer (the list's size before it).
     @Published private(set) var size: UInt64
+    /// Where the text starts: 0, or `LOG_VIEW_MAX_BYTES` before the end of a larger file.
+    @Published private(set) var from: UInt64 = 0
+    /// The text starts after the end of the file's first `LOG_VIEW_MAX_BYTES`: it was cut.
+    var isCut: Bool { from > 0 }
     /// Each piece of text as it comes, a read that starts again from the top, and a change of `status`.
     var onText: (@MainActor (String) -> Void)?
     var onRestart: (@MainActor () -> Void)?
@@ -47,6 +54,10 @@ final class FilesReading: ObservableObject {
     private var run = 0
     /// The bytes at the end of a piece that begin a character the next piece ends.
     private var carry: [UInt8] = []
+    /// False until the first answer fixes the end.
+    private var ended = false
+    /// A read from the middle of the file: its first line is cut, and left out.
+    private var skipsLine = false
 
     init(
         hostID: String, hostName: String, entryID: String, kind: String, name: String, path: String, size: UInt64, send: @escaping FilesSource.Send
@@ -65,7 +76,10 @@ final class FilesReading: ObservableObject {
     func start() {
         run += 1
         received = 0
+        from = 0
         carry = []
+        ended = false
+        skipsLine = false
         state = .reading
         onRestart?()
         ask(from: 0, run: run)
@@ -94,10 +108,23 @@ final class FilesReading: ObservableObject {
                 fail("the host sent a piece that was not asked for")
                 return
             }
-            received = offset + UInt64(chunk.data.count)
-            size = chunk.size
-            let last = chunk.data.isEmpty || received >= chunk.size
-            emit(chunk.data, last: last)
+            if !ended {
+                ended = true
+                size = chunk.size
+                // A larger file: its last bytes, from a new ask; this piece is its start, not shown.
+                if chunk.size > Limits.logViewMaxBytes {
+                    from = chunk.size - Limits.logViewMaxBytes
+                    skipsLine = true
+                    received = from
+                    ask(from: from, run: run)
+                    return
+                }
+            }
+            // Never past the end of the first answer, also when the file grew since.
+            let data = chunk.data.prefix(Int(min(UInt64(chunk.data.count), size > offset ? size - offset : 0)))
+            received = offset + UInt64(data.count)
+            let last = data.isEmpty || received >= size
+            emit(data, last: last)
             if last {
                 state = .done
             } else {
@@ -120,6 +147,15 @@ final class FilesReading: ObservableObject {
     private func emit(_ data: Data, last: Bool) {
         var bytes = carry
         bytes.append(contentsOf: data)
+        if skipsLine {
+            // The first line begins before the read: it starts at the first whole one, else at a whole character.
+            skipsLine = false
+            if let newline = bytes.firstIndex(of: 0x0A) {
+                bytes.removeSubrange(...newline)
+            } else {
+                bytes = Array(bytes.drop { $0 & 0xC0 == 0x80 })
+            }
+        }
         let cut = last ? bytes.count : Self.whole(bytes)
         carry = Array(bytes[cut...])
         guard cut > 0 else { return }
@@ -145,11 +181,15 @@ final class FilesReading: ObservableObject {
     /// What the line under the text says.
     var status: String {
         switch state {
-        case .reading: "Reading \(FilesFormat.size(received)) of \(FilesFormat.size(size)) from \(hostName)…"
+        case .reading: "Reading \(FilesFormat.size(received > from ? received - from : 0)) of \(FilesFormat.size(size > from ? size - from : 0)) from \(hostName)…"
+        case .done where isCut: "Showing the last \(Self.viewMost) of \(FilesFormat.size(size)), from \(hostName). Read-only."
         case .done: "\(FilesFormat.size(received)) from \(hostName). Read-only."
         case .failed(let reason): "\(hostName) could not send it: \(reason)"
         }
     }
+
+    /// `LOG_VIEW_MAX_BYTES` as the contract says it: "16 MB" (of 1024 × 1024 bytes).
+    static var viewMost: String { ByteCountFormatter.string(fromByteCount: Int64(Limits.logViewMaxBytes), countStyle: .memory) }
 }
 
 /// The text view of the window: ⌘F shows its find bar.
