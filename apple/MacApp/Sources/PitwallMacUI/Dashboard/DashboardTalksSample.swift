@@ -212,7 +212,7 @@ enum DashboardTalkSamples {
                 .owner(at(6, 43, 40), "Also, I woke up to forty notifications from the agents again. We need to talk about that."),
                 .agent(at(6, 44, 1), "Do you want to go through it now?"),
                 .owner(at(6, 44, 15), "Later. I'm almost home."),
-                .agent(at(13, 44, 13), "Back to Fitfight retention.", part: 2),
+                .agent(at(13, 44, 13), "Hey. What are we thinking about?", part: 2),
                 .owner(at(13, 44, 22), "Not Fitfight. The notifications from this morning. I wake up to forty of them and read none.", part: 2),
                 .agent(at(13, 44, 50), "So the problem is volume, not missing information?", part: 2),
                 .owner(at(13, 45, 21), "Exactly. I want one read, at eight, with coffee.", part: 2),
