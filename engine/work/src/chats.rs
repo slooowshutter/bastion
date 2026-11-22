@@ -2211,6 +2211,7 @@ impl Engine {
                 if let Some(run) = st.run.as_mut() {
                     run.ready = true;
                 }
+                self.send_server_choices(chat, st).await;
                 self.set_slot(&chat.chat_id, Some(Instant::now()));
                 self.start_head(chat, st, false).await;
             }
@@ -2225,6 +2226,26 @@ impl Engine {
                 self.begin_stop(chat, st, "stopped");
             }
             None => {}
+        }
+    }
+
+    /// CONTRACTS-12.md 9.4: the servers the owner turned off or on in
+    /// Bastion, as `mcp_toggle` before the user frame. Claude saves a toggle
+    /// for one folder only, so every start sends them all, the ones turned
+    /// back on too. An error is logged and the start goes on.
+    async fn send_server_choices(&self, chat: &Arc<Chat>, st: &mut State) {
+        let choices = match self.server_choices(&st.row.agent, &st.row.account) {
+            Ok(choices) => choices,
+            Err(error) => {
+                tracing::warn!(chat = %chat.chat_id, %error, "the servers turned off in Bastion could not be read");
+                return;
+            }
+        };
+        for (server, off) in choices {
+            let line = pitwall_agent::claude::inventory::mcp_toggle(&new_id(), &server, !off);
+            if let Err(error) = self.send_line(chat, st, &line, None).await {
+                tracing::warn!(chat = %chat.chat_id, %error, "a server choice could not be sent to the agent");
+            }
         }
     }
 

@@ -228,8 +228,6 @@ impl Engine {
     /// server name with `true` when it is off. The start of a chat applies
     /// them (Claude: `mcp_toggle` after `initialize`; Codex and OpenCode:
     /// their config). The lead wires the calls in the start paths.
-    // The lead wires the call after E1101 merges (CONTRACTS-12.md 9.4).
-    #[allow(dead_code)]
     pub(crate) fn server_choices(&self, agent: &str, account: &str) -> Result<Vec<(String, bool)>, EngineError> {
         self.store(|s| s.server_choices(agent, account))
     }
