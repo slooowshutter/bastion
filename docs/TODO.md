@@ -1275,6 +1275,8 @@ A tool to fetch or grep the discussion, not the files, is a separate idea (secti
 
 ## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
+**Status (22 Nov 2026): part 11 builds the first version: Postgres and SQLite, read only, in the Mac app, with the `.env` view. Its contract is `CONTRACTS-11.md`, its cards `tasks/E1101.md` to `E1103.md` and `A1101.md` to `A1103.md`, the owner's words `notes/2026-11-22-owner-notes-data.md`. What follows is the whole design; `CONTRACTS-11.md` section 10 says what part 11 leaves for later.**
+
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 
 > Hey, um, can you also add because often there's not multiple about Postgres maybe even S3 that would be crazy. But Postgres editor where we can see all the tables, everything. It would be nice if the app can auto-detect what the current app and project is using from the environment file and then directly load it with a button where you can see the database, you can see all the tables, you can schemas, you can see the rows, you can see many things like this. That can be very useful. Don't build it, we'll just add it to the to-do MD
@@ -1351,14 +1353,14 @@ The owner can change a tag. It is kept for the project, on the host.
 
 | View | Content |
 |---|---|
-| Rows | The grid: 200 rows at a time, more on scroll. The type under each column name. Click a header to sort. NULL in grey italic. JSON opens formatted. Long text opens in full on click. Times show in local time, and in UTC on hover. A foreign key cell has an arrow that opens the other row on the right. An image or a file stored in a cell shows a thumbnail (section 16.4) |
+| Rows | The grid: 200 rows at a time, more on scroll. The type under each column name. Click a header to sort. NULL in grey italic. JSON opens formatted. Long text opens in full on click. Times show in local time, and in UTC on hover. A foreign key cell has an arrow that opens the other row on the right. An image or a file stored in a cell shows a thumbnail (section 16.4), only for the rows on screen (owner, 22 Nov) |
 | Structure | Columns (name, type, null, default, comment), primary key, foreign keys out and in, indexes, checks, triggers, RLS policies, size on disk |
 | SQL | The `CREATE` statement of the table, to copy |
 | Console | A SQL editor with the completion of 12.7. cmd-Return runs the statement under the cursor. Results in the same grid, with the time. An EXPLAIN button. A history for each connection |
 
 **The filter bar** (cmd-F in the grid): rows of "column, operator, value", with =, ≠, <, >, contains, starts with, is null, is not null and in. A "SQL" switch turns the rows into a `WHERE` that can be edited by hand.
 
-**The row panel** on the right: all the columns of the selected row as a form, and the rows that point to it ("12 orders"), as links.
+**The row panel** on the right: all the columns of the selected row as a form. Nothing more: the rows that point to it are left out (12.10).
 
 **Counts.** The sidebar shows Postgres's estimate. "Count" on a table runs the exact count, which can be slow on a big table, so it is never automatic.
 
@@ -1411,7 +1413,7 @@ The owner can change a tag. It is kept for the project, on the host.
 
 **Actions.** Download (to the laptop, through the engine), "Copy link", "Copy key", and, when edits are on, upload, new folder, rename, Delete. Delete on Production asks for the name of the object.
 
-**From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
+**From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, only for the rows on screen, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
 
 ### 12.6 Redis
 
@@ -1419,7 +1421,8 @@ The owner can change a tag. It is kept for the project, on the host.
 
 **Listing: no pages, a walk.** Redis cannot list "the keys under `user:`". It can only walk all the keys, a batch at a time, with a cursor (`SCAN`), and keep the ones that match a pattern (`user:*`). So:
 
-- The browser walks 1,000 keys a batch and builds the tree as it goes: keys split on `:` into folders, as RedisInsight does (the split character can be changed per connection). A line says how far it is: "Read 40,000 of 1,204,000 keys · Read more".
+- Nothing is read when a Redis opens (owner, 22 Nov): the screen offers a pattern field (`*` by default) and a Run button, and the walk starts only on Run. Upstash bills each command, and a walk of a big Redis is thousands of them.
+- On Run, the browser walks 1,000 keys a batch and builds the tree as it goes: keys split on `:` into folders, as RedisInsight does (the split character can be changed per connection). A line says how far it is: "Read 40,000 of 1,204,000 keys · Read more".
 - A filter is a pattern (`session:*`), and a type menu keeps one type. Even with a filter, the walk reads every key, so a filter on a big Redis says how far it is too.
 - The walk can give the same key twice, and keys can expire while it runs. The tree merges duplicates and greys out a key that is gone when it opens.
 - `KEYS *` is never sent: it stops a big Redis for every other client until it ends.
@@ -1713,6 +1716,7 @@ Topics or queues with their depth, and the lag of each consumer as a line over t
 - **Retry or remove a job of a queue.** Each library moves jobs with its own scripts, and doing it by hand can lose a job. Read only, and "Send to agent".
 - **Change the settings of a bucket** (CORS, lifecycle, access rules). Read only in the "Bucket" panel. The project's own infrastructure code or the store's console changes them.
 - **Sync a folder with a bucket.** `aws s3 sync` and `rclone` already do it, in a terminal of the workspace.
+- **The rows that point to a row** ("12 orders" in the row panel). Owner, 22 Nov: not needed now. Each needs a query per linked table on each click, and Postgres does not index a foreign key column by itself, so one can read a whole table. Ask again later.
 - **ER diagram.** Nice to look at, rarely used. The structure view and the foreign key links cover the need.
 - **Design a table with a form.** The agent writes the migration, and the migration stays in git.
 - **CSV import.** Export only.
