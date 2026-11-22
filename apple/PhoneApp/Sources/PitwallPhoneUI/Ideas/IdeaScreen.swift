@@ -1,7 +1,8 @@
 import SwiftUI
 
 // Card A1001 (CONTRACTS-10.md 5.1). One idea: its title, body and summary,
-// then the transcript of its talk (`read_idea`).
+// then the transcript of its talk (`read_idea`). Card A1101 (CONTRACTS-11.md
+// 7.7): an idea said in a talk links to it, "From the talk of <date>".
 
 private typealias C = PhoneTheme.Color
 private typealias H = PhoneTheme.Head
@@ -30,14 +31,22 @@ struct IdeaValues: Equatable, Sendable {
     /// Why the host refused it, for one that waits.
     var refused: String?
     var transcript: IdeaTranscript
+    /// The talk it was said in, or nil.
+    var talk: IdeaTalkLink? = nil
 
-    /// The values of `idea` at `now`.
-    static func of(_ idea: PhoneIdea, pending: Bool, refused: String?, transcript: IdeaTranscript, now: Date, calendar: Calendar = .current)
-        -> IdeaValues
-    {
+    /// The values of `idea` at `now`. `talkStarted` is the start of its
+    /// talk when the phone knows it; else the line dates the idea.
+    static func of(
+        _ idea: PhoneIdea, pending: Bool, refused: String?, transcript: IdeaTranscript, now: Date, talkStarted: Date? = nil,
+        calendar: Calendar = .current
+    ) -> IdeaValues {
         IdeaValues(
             title: idea.title, body: idea.body, summary: idea.summary, date: date(idea.created, now: now, calendar: calendar),
-            source: idea.source == PhoneIdea.Source.voice ? "Voice" : "Typed", pending: pending, refused: refused, transcript: transcript)
+            source: idea.source == PhoneIdea.Source.voice ? "Voice" : "Typed", pending: pending, refused: refused, transcript: transcript,
+            talk: idea.talkID.isEmpty
+                ? nil
+                : IdeaTalkLink(
+                    talkID: idea.talkID, text: "From the talk of \(date(talkStarted ?? idea.created, now: now, calendar: calendar))"))
     }
 
     static func date(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
@@ -49,11 +58,20 @@ struct IdeaValues: Equatable, Sendable {
     }
 }
 
+/// The line of an idea that opens its talk.
+struct IdeaTalkLink: Equatable, Sendable {
+    var talkID: String
+    /// "From the talk of Saturday 21 November at 14:22".
+    var text: String
+}
+
 struct IdeaScreen: View {
     var values: IdeaValues
     var back: @MainActor @Sendable () -> Void = {}
     /// "Try again" of a transcript that did not load.
     var retry: @MainActor @Sendable () -> Void = {}
+    /// The line "From the talk of <date>" opens the talk.
+    var openTalk: @MainActor @Sendable (_ talkID: String) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -123,6 +141,25 @@ struct IdeaScreen: View {
             }
             .phoneFont(I.metaSize)
             .accessibilityElement(children: .combine)
+            if let talk = values.talk {
+                Button { openTalk(talk.talkID) } label: {
+                    HStack(spacing: I.metaGap) {
+                        Text(verbatim: talk.text)
+                            .phoneFont(I.metaSize, .medium)
+                            .foregroundStyle(C.soft)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.right")
+                            .phoneFont(PhoneTheme.Talks.chevron, .semibold)
+                            .foregroundStyle(C.faint)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                    .tapTarget(height: PhoneTheme.naturalLine(I.metaSize, factor: 1))
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityHint("Opens the talk")
+                .accessibilityIdentifier("idea.talk")
+            }
             if values.pending {
                 Text(values.refused.map { "Not sent yet. Your Mac refused it: \($0)" } ?? "Not sent yet. It goes to your Mac when it is connected.")
                     .phoneFont(I.metaSize, .medium)
