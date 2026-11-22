@@ -1,0 +1,142 @@
+{
+ "_about": "Frames of ElevenLabs' Agents WebSocket in the shapes that card A1001 checked against ElevenLabs' docs and clients (CONTRACTS-11.md 3.3), with test words and a test pattern in place of speech. The e1101_ tests of engine/work play them.",
+ "metadata": {
+  "type": "conversation_initiation_metadata",
+  "conversation_initiation_metadata_event": {
+   "conversation_id": "conv_test_one",
+   "agent_output_audio_format": "pcm_16000",
+   "user_input_audio_format": "pcm_16000"
+  }
+ },
+ "metadata_44100": {
+  "type": "conversation_initiation_metadata",
+  "conversation_initiation_metadata_event": {
+   "conversation_id": "conv_test_wrong",
+   "agent_output_audio_format": "pcm_44100",
+   "user_input_audio_format": "pcm_16000"
+  }
+ },
+ "ping": {
+  "type": "ping",
+  "ping_event": {
+   "event_id": 5,
+   "ping_ms": 40
+  }
+ },
+ "audio_1": {
+  "type": "audio",
+  "audio_event": {
+   "audio_base_64": "AQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQA=",
+   "event_id": 1
+  }
+ },
+ "audio_2": {
+  "type": "audio",
+  "audio_event": {
+   "audio_base_64": "AgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgACAAIAAgA=",
+   "event_id": 2
+  }
+ },
+ "audio_4": {
+  "type": "audio",
+  "audio_event": {
+   "audio_base_64": "BAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAA=",
+   "event_id": 4
+  }
+ },
+ "interruption": {
+  "type": "interruption",
+  "interruption_event": {
+   "event_id": 3
+  }
+ },
+ "user_transcript": {
+  "type": "user_transcript",
+  "user_transcription_event": {
+   "user_transcript": "  A test line of the owner.  "
+  }
+ },
+ "agent_response": {
+  "type": "agent_response",
+  "agent_response_event": {
+   "agent_response": "A test answer of the agent, cut here."
+  }
+ },
+ "agent_response_correction": {
+  "type": "agent_response_correction",
+  "agent_response_correction_event": {
+   "original_agent_response": "A test answer of the agent, cut here.",
+   "corrected_agent_response": "A test answer of the agent,"
+  }
+ },
+ "vad_score": {
+  "type": "vad_score",
+  "vad_score_event": {
+   "vad_score": 0.9
+  }
+ },
+ "save_idea": {
+  "type": "client_tool_call",
+  "client_tool_call": {
+   "tool_name": "save_idea",
+   "tool_call_id": "call_save",
+   "parameters": {
+    "title": "A test idea",
+    "body": "Point one.\nPoint two.",
+    "summary": "A test summary."
+   }
+  }
+ },
+ "save_idea_no_title": {
+  "type": "client_tool_call",
+  "client_tool_call": {
+   "tool_name": "save_idea",
+   "tool_call_id": "call_untitled",
+   "parameters": {
+    "title": "  ",
+    "body": "b",
+    "summary": "s"
+   }
+  }
+ },
+ "save_idea_bad_body": {
+  "type": "client_tool_call",
+  "client_tool_call": {
+   "tool_name": "save_idea",
+   "tool_call_id": "call_bad",
+   "parameters": {
+    "title": "t",
+    "body": 3,
+    "summary": "s"
+   }
+  }
+ },
+ "find_ideas": {
+  "type": "client_tool_call",
+  "client_tool_call": {
+   "tool_name": "find_ideas",
+   "tool_call_id": "call_find",
+   "parameters": {
+    "query": "TEST idea"
+   }
+  }
+ },
+ "find_nothing": {
+  "type": "client_tool_call",
+  "client_tool_call": {
+   "tool_name": "find_ideas",
+   "tool_call_id": "call_none",
+   "parameters": {
+    "query": "nothing like it"
+   }
+  }
+ },
+ "workspaces_status": {
+  "type": "client_tool_call",
+  "client_tool_call": {
+   "tool_name": "workspaces_status",
+   "tool_call_id": "call_status",
+   "parameters": {}
+  }
+ }
+}
