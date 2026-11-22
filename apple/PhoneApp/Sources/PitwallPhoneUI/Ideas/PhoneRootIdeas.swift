@@ -46,7 +46,8 @@ extension PhoneRoot {
                 return true
             },
             open: open,
-            refresh: { await ideas.refresh() })
+            refresh: { await ideas.refresh() },
+            music: { talk.setMusic($0) })
     }
 }
 

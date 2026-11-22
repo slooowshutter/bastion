@@ -36,6 +36,19 @@ struct VoiceSessionPlan: Equatable, Sendable {
         category: .playAndRecord, options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker], voiceProcessing: true,
         advancedDucking: false, duckingLevel: .min)
 
+    /// The talk with the owner's choice for the music (22 Nov): with
+    /// advanced ducking iOS lowers other apps only while someone speaks.
+    static func talk(_ music: MusicDuck) -> VoiceSessionPlan {
+        var plan = talk
+        switch music {
+        case .keep: (plan.advancedDucking, plan.duckingLevel) = (false, .min)
+        case .little: (plan.advancedDucking, plan.duckingLevel) = (true, .min)
+        case .more: (plan.advancedDucking, plan.duckingLevel) = (true, .mid)
+        case .most: (plan.advancedDucking, plan.duckingLevel) = (true, .max)
+        }
+        return plan
+    }
+
     var ducking: AVAudioVoiceProcessingOtherAudioDuckingConfiguration {
         AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: ObjCBool(advancedDucking), duckingLevel: duckingLevel)
     }
@@ -59,6 +72,29 @@ struct VoiceSessionPlan: Equatable, Sendable {
         return set
     }
     #endif
+}
+
+/// How far the music of other apps goes down while the agent or the owner
+/// speaks. iOS gives three steps, not a volume.
+enum MusicDuck: String, CaseIterable, Sendable {
+    case keep, little, more, most
+
+    static let key = "voice.music"
+    static let standard: MusicDuck = .more
+
+    /// The owner's choice, kept on the phone.
+    static var saved: MusicDuck {
+        UserDefaults.standard.string(forKey: key).flatMap(MusicDuck.init(rawValue:)) ?? standard
+    }
+
+    var title: String {
+        switch self {
+        case .keep: "Keep its volume"
+        case .little: "Lower it a little"
+        case .more: "Lower it more"
+        case .most: "Lower it a lot"
+        }
+    }
 }
 
 /// Why the sound of a talk could not start.
@@ -88,6 +124,12 @@ protocol VoiceSound: AnyObject {
     /// Drops the speech that waits, at once (an interruption).
     func flush()
     func stop()
+    /// The owner changed the music's step during the talk.
+    func setMusic(_ music: MusicDuck)
+}
+
+extension VoiceSound {
+    func setMusic(_ music: MusicDuck) {}
 }
 
 /// The sound of the phone, on `AVAudioEngine`.
@@ -104,8 +146,13 @@ final class VoiceAudio: VoiceSound {
     private var observers: [any NSObjectProtocol] = []
     private var running = false
 
-    init(plan: VoiceSessionPlan = .talk) {
+    init(plan: VoiceSessionPlan = .talk(.saved)) {
         self.plan = plan
+    }
+
+    func setMusic(_ music: MusicDuck) {
+        guard running, plan.voiceProcessing else { return }
+        engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = VoiceSessionPlan.talk(music).ducking
     }
 
     func start(

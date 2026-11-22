@@ -127,6 +127,12 @@ final class VoiceTalk {
     }
 
     /// Stop: the socket closes, the sound stops; the transcript stays.
+    /// The owner picked another step for the music: the talk that runs
+    /// takes it at once; the next one reads it from the phone.
+    func setMusic(_ music: MusicDuck) {
+        sound?.setMusic(music)
+    }
+
     func stop() {
         finish(number, nil)
     }

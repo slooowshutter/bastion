@@ -438,6 +438,17 @@ private func a1001_talk(
     #expect(plan.ducking.duckingLevel == .min)
 }
 
+@Test func a1001_theMusicGoesDownOnlyWhileSomeoneSpeaksAtTheOwnersStep() {
+    #expect(MusicDuck.standard == .more)
+    #expect(VoiceSessionPlan.talk(.keep) == .talk)
+    for (music, level) in [(MusicDuck.little, AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level.min), (.more, .mid), (.most, .max)] {
+        let plan = VoiceSessionPlan.talk(music)
+        #expect(plan.options.contains(.mixWithOthers))
+        #expect(plan.ducking.enableAdvancedDucking.boolValue)
+        #expect(plan.ducking.duckingLevel == level)
+    }
+}
+
 @Test func a1001_theAppMayRecordAndPlayWithTheScreenOff() throws {
     // apple/PhoneApp/: three folders above this file.
     let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

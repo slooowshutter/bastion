@@ -91,6 +91,8 @@ struct IdeasActions: Sendable {
     var open: @MainActor @Sendable (_ ideaID: String) -> Void
     /// Pull to refresh, and "Try again" of a list that failed.
     var refresh: @MainActor @Sendable () async -> Void
+    /// The owner picked how far the music goes down while someone talks.
+    var music: @MainActor @Sendable (MusicDuck) -> Void = { _ in }
 
     static let none = IdeasActions(talk: {}, stop: {}, save: { _ in false }, open: { _ in }, refresh: {})
 }
@@ -233,6 +235,8 @@ private struct TalkPanel: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("talk.lines")
             }
+            MusicRow(actions: actions)
+                .padding(.top, I.noteTop)
             if let end = talk.end {
                 Text(end.text)
                     .phoneFont(I.noteSize)
@@ -297,6 +301,36 @@ private struct TalkPanel: View {
             RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous)
                 .strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// How far the music of other apps goes down while the agent or the owner
+/// speaks; a change takes effect at once, also during a talk.
+private struct MusicRow: View {
+    var actions: IdeasActions
+    @AppStorage(MusicDuck.key) private var music = MusicDuck.standard
+
+    var body: some View {
+        Menu {
+            Picker("Your music while talking", selection: $music) {
+                ForEach(MusicDuck.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+        } label: {
+            HStack(spacing: I.talkGap / 2) {
+                Image(systemName: "music.note")
+                    .accessibilityHidden(true)
+                Text("Your music: \(music.title.prefix(1).lowercased() + music.title.dropFirst())")
+                Image(systemName: "chevron.up.chevron.down")
+                    .accessibilityHidden(true)
+            }
+            .phoneFont(I.noteSize)
+            .foregroundStyle(C.mute)
+            .tapTarget(height: I.stopHeight)
+        }
+        .onChange(of: music) { _, picked in actions.music(picked) }
+        .accessibilityLabel("Your music while talking")
+        .accessibilityValue(music.title)
+        .accessibilityIdentifier("talk.music")
     }
 }
 
