@@ -97,6 +97,70 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
     static func milliseconds(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
+
+    /// The idea cut to the limits of a host (CONTRACTS-10.md 1), so that no
+    /// host refuses it for its size and it never stays "Not sent yet": the
+    /// title, trimmed, to `Limits.ideaTitleMaxBytes`; the body and the
+    /// summary to `Limits.ideaTextMaxBytes`, each keeping its start; the
+    /// transcript to `Limits.ideaTranscriptMaxBytes`, keeping its end, the
+    /// newest of the talk, from its first whole line. Every cut falls
+    /// between two characters.
+    var cutToLimits: PhoneIdea {
+        var idea = self
+        idea.title = Self.start(of: title.trimmingCharacters(in: .whitespacesAndNewlines), maxBytes: Limits.ideaTitleMaxBytes)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        idea.body = Self.start(of: body, maxBytes: Limits.ideaTextMaxBytes)
+        idea.summary = Self.start(of: summary, maxBytes: Limits.ideaTextMaxBytes)
+        idea.transcript = Self.end(of: transcript, maxBytes: Limits.ideaTranscriptMaxBytes)
+        return idea
+    }
+
+    /// The longest start of `text` that holds at most `maxBytes` bytes of
+    /// UTF-8, cut between two characters. A first character that is alone
+    /// larger than the limit (a long cluster of combining marks) is cut
+    /// between two of its scalars, so that a title never ends up empty.
+    static func start(of text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var bytes = 0
+        var end = text.startIndex
+        for index in text.indices {
+            let size = text[index].utf8.count
+            guard bytes + size <= maxBytes else { break }
+            bytes += size
+            end = text.index(after: index)
+        }
+        if end == text.startIndex {
+            var scalars = String.UnicodeScalarView()
+            for scalar in text.unicodeScalars {
+                guard bytes + scalar.utf8.count <= maxBytes else { break }
+                bytes += scalar.utf8.count
+                scalars.append(scalar)
+            }
+            return String(scalars)
+        }
+        return String(text[..<end])
+    }
+
+    /// The longest end of `text` that holds at most `maxBytes` bytes of
+    /// UTF-8, cut between two characters, then from its first whole line
+    /// when one follows: a transcript keeps its newest turns, each whole.
+    static func end(of text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var bytes = 0
+        var start = text.endIndex
+        while start > text.startIndex {
+            let before = text.index(before: start)
+            let size = text[before].utf8.count
+            guard bytes + size <= maxBytes else { break }
+            bytes += size
+            start = before
+        }
+        let kept = text[start...]
+        if let newline = kept.firstIndex(where: \.isNewline), kept.index(after: newline) < kept.endIndex {
+            return String(kept[kept.index(after: newline)...])
+        }
+        return String(kept)
+    }
 }
 
 /// `ideas-pending.json` in the folder of the phone (`PhoneFolder`, in

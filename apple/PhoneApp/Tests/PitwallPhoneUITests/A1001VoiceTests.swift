@@ -451,3 +451,34 @@ private func a1001_talk(
     #expect(yml.contains("NSMicrophoneUsageDescription: \(text)"))
     #expect(yml.contains("UIBackgroundModes:\n          - audio"))
 }
+
+// MARK: The log (security review of A1001b)
+
+/// A socket that fails carries the signed address in its error: the log of
+/// the voice code says only the domain and the code.
+@Test func a1001_theVoiceLogNeverHoldsTheSignedAddress() throws {
+    let signed = try #require(URL(string: "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_x&conversation_signature=sig_value"))
+    let error = URLError(.networkConnectionLost, userInfo: [NSURLErrorFailingURLErrorKey: signed, NSURLErrorFailingURLStringErrorKey: signed.absoluteString])
+    #expect(String(describing: error).contains("sig_value"), "the description holds the address: the reason of the rule")
+    let cause = VoiceLog.cause(error)
+    #expect(cause == "NSURLErrorDomain -1005")
+    #expect(!cause.contains("sig_value") && !cause.contains("wss") && !cause.contains("agent_x"))
+    #expect(VoiceLog.cause(VoiceAudioError.noMicrophone).hasSuffix(" 0"))
+}
+
+/// Every public field of a log line of the voice code is a cause of
+/// `VoiceLog.cause`: no description of an error and no address.
+@Test func a1001_noLogOfTheVoiceCodeMakesAnErrorOrAnAddressPublic() throws {
+    let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/PitwallPhoneUI/Voice")
+    let files = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".swift") }
+    #expect(files.count >= 4)
+    for file in files {
+        let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
+        for line in text.split(separator: "\n") where line.contains("privacy: .public") {
+            #expect(line.contains("VoiceLog.cause("), "\(file): \(line)")
+            #expect(!line.contains("String(describing"), "\(file): \(line)")
+            #expect(!line.lowercased().contains("url"), "\(file): \(line)")
+        }
+    }
+}

@@ -101,7 +101,8 @@ final class IdeasStore {
         self.file = file
         self.host = host
         do {
-            pending = try file.load()
+            // A file of an older build may hold an idea over the limits.
+            pending = try file.load().map(\.cutToLimits)
         } catch {
             ideasLog.error("ideas-pending.json cannot be read: \(String(describing: error), privacy: .public)")
         }
@@ -121,10 +122,14 @@ final class IdeasStore {
     var hostReady: Bool { host.isReady() }
     var hostName: String { host.name() }
 
-    /// Saves an idea (5.2): into the file first, then the whole file is sent.
+    /// Saves an idea (5.2), cut to the limits of a host
+    /// (`PhoneIdea.cutToLimits`): into the file first, then the whole file
+    /// is sent.
     /// An idea is never lost: when the file cannot be written, the idea
     /// still waits in memory and is sent, and the cause is logged.
-    func save(_ idea: PhoneIdea) {
+    func save(_ new: PhoneIdea) {
+        // Cut before the file: a host never refuses it for its size.
+        let idea = new.cutToLimits
         pending.removeAll { $0.ideaID == idea.ideaID }
         pending.append(idea)
         writeFile()

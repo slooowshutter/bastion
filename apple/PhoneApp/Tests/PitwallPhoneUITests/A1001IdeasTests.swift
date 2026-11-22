@@ -389,3 +389,69 @@ func a1001_sample(_ title: String = "Weekly leagues", id: String = PitwallID.mak
     #expect(talk.phase == .idle)
     await model.stop()
 }
+
+// MARK: The limits (CONTRACTS-10.md 1)
+
+@Test func a1001_anIdeaIsCutToTheLimitsAtACharacter() {
+    // Two bytes for "é", four for "🎾", 18 for the family: none is split.
+    let family = "👨‍👩‍👧"
+    let title = "  " + String(repeating: "é", count: 140) + "🎾" + family + String(repeating: "x", count: 50) + "  "
+    let body = String(repeating: "🎾", count: 5_000)
+    let summary = String(repeating: "a", count: Limits.ideaTextMaxBytes)
+    var turns: [String] = []
+    var number = 0
+    while turns.joined(separator: "\n").utf8.count <= Limits.ideaTranscriptMaxBytes + 1_000 {
+        number += 1
+        turns.append(number % 2 == 0 ? "Agent: turn \(number) — ça marche." : "Owner: turn \(number), with \(family).")
+    }
+    let transcript = turns.joined(separator: "\n")
+    let idea = PhoneIdea(ideaID: "i", title: title, body: body, summary: summary, transcript: transcript, source: "voice", createdMs: 1)
+    let cut = idea.cutToLimits
+
+    #expect(cut.title.utf8.count <= Limits.ideaTitleMaxBytes)
+    #expect(cut.title == String(repeating: "é", count: 140) + "🎾", "the family of 18 bytes would pass the limit: it is left out whole")
+    #expect(cut.body.utf8.count <= Limits.ideaTextMaxBytes && cut.body.utf8.count > Limits.ideaTextMaxBytes - 4)
+    #expect(body.hasPrefix(cut.body) && cut.body.allSatisfy { $0 == "🎾" })
+    #expect(cut.summary == summary, "a text at the limit is kept whole")
+    #expect(cut.transcript.utf8.count <= Limits.ideaTranscriptMaxBytes)
+    #expect(transcript.hasSuffix(cut.transcript), "the end of the talk stays")
+    #expect(cut.transcript.hasPrefix("Owner: ") || cut.transcript.hasPrefix("Agent: "), "from a whole turn")
+    #expect(cut.transcript.hasSuffix(turns.last ?? "-"))
+    #expect(cut.ideaID == "i" && cut.source == "voice" && cut.createdMs == 1)
+    // Under the limits nothing changes but the trim of the title.
+    let small = PhoneIdea(ideaID: "s", title: " Leagues ", body: "B", summary: "S", transcript: "Owner: a", source: "typed", createdMs: 2)
+    #expect(small.cutToLimits == PhoneIdea(ideaID: "s", title: "Leagues", body: "B", summary: "S", transcript: "Owner: a", source: "typed", createdMs: 2))
+    // One character larger than the limit alone: cut between its scalars, never empty.
+    let marks = "e" + String(repeating: "\u{301}", count: 200)
+    #expect(PhoneIdea.start(of: marks, maxBytes: Limits.ideaTitleMaxBytes).utf8.count <= Limits.ideaTitleMaxBytes)
+    #expect(!PhoneIdea.start(of: marks, maxBytes: Limits.ideaTitleMaxBytes).isEmpty)
+    // One line longer than the limit keeps its end.
+    #expect(PhoneIdea.end(of: "Owner: " + String(repeating: "z", count: 20), maxBytes: 10) == String(repeating: "z", count: 10))
+}
+
+@MainActor @Test func a1001_theCutIdeaIsWhatGoesIntoTheFileAndToTheHost() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let file = PendingIdeasFile(folder: temp.folder)
+    // A file of an older build, with an idea over the limit, is cut when it is read.
+    let old = a1001_sample(String(repeating: "o", count: Limits.ideaTitleMaxBytes + 50), ms: 1)
+    try file.write([old])
+    let host = A1001Host()
+    host.holding = true
+    let store = IdeasStore(file: file, host: host.seam)
+    #expect(store.pending.first?.title.utf8.count == Limits.ideaTitleMaxBytes)
+
+    var big = a1001_sample("Leagues", ms: 2)
+    big.body = String(repeating: "b", count: Limits.ideaTextMaxBytes + 10)
+    big.transcript = "Owner: start\n" + String(repeating: "t", count: Limits.ideaTranscriptMaxBytes) + "\nAgent: Saved."
+    store.save(big)
+    let stored = try #require(try file.load().first { $0.ideaID == big.ideaID })
+    #expect(stored == big.cutToLimits)
+    #expect(stored.body.utf8.count == Limits.ideaTextMaxBytes)
+    #expect(stored.transcript == "Agent: Saved.", "the newest whole turn that fits")
+    await a1001_until("both sent") { host.saves.count == 2 }
+    let sent = try #require(host.saves.first { $0.ideaID == big.ideaID })
+    #expect(sent.body.utf8.count == Limits.ideaTextMaxBytes && sent.transcript == stored.transcript)
+    #expect(host.saves.allSatisfy { $0.title.utf8.count <= Limits.ideaTitleMaxBytes })
+    host.release()
+}

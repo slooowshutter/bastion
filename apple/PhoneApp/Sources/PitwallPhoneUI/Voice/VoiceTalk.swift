@@ -12,6 +12,19 @@ import os
 
 let voiceLog = Logger(subsystem: "dev.pitwall.phone", category: "voice")
 
+/// What the log of the voice code says of an error.
+enum VoiceLog {
+    /// Only the domain and the code of `error`. Never its description: the
+    /// description of a `URLError` holds the address that failed, and for
+    /// the socket that is the signed `wss://` address of the talk, which is
+    /// a credential while it lives. No log of the voice code holds that
+    /// address or its query.
+    static func cause(_ error: any Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) \(error.code)"
+    }
+}
+
 /// Where a talk stands.
 enum VoiceTalkPhase: Equatable, Sendable {
     /// No talk: the Talk button.
@@ -127,7 +140,7 @@ final class VoiceTalk {
         do {
             url = try await signedAddress()
         } catch {
-            voiceLog.error("start_voice failed: \(String(describing: error), privacy: .public)")
+            voiceLog.error("start_voice failed: \(VoiceLog.cause(error), privacy: .public)")
             finish(current, .failed(IdeasStore.reason(error, host: store.hostName)))
             return
         }
@@ -159,7 +172,7 @@ final class VoiceTalk {
             handle(try VoiceServerMessage.parse(text))
         } catch {
             // One bad frame does not end the talk.
-            voiceLog.error("a frame of the voice agent was dropped: \(String(describing: error), privacy: .public)")
+            voiceLog.error("a frame of the voice agent was dropped: \(VoiceLog.cause(error), privacy: .public)")
         }
     }
 
@@ -183,7 +196,7 @@ final class VoiceTalk {
                     ended: { [weak self] reason in self?.finish(current, reason) })
                 phase = .talking
             } catch {
-                voiceLog.error("the sound of the talk did not start: \(String(describing: error), privacy: .public)")
+                voiceLog.error("the sound of the talk did not start: \(VoiceLog.cause(error), privacy: .public)")
                 finish(current, .failed("The microphone did not start: \(error)"))
             }
         case .audio(let eventID, let data):
@@ -257,7 +270,7 @@ final class VoiceSocket: VoiceLine {
         self.number = number
         sender = { message in
             task.send(.string(message.json)) { error in
-                if let error { voiceLog.error("a message to the voice agent was not sent: \(String(describing: error), privacy: .public)") }
+                if let error { voiceLog.error("a message to the voice agent was not sent: \(VoiceLog.cause(error), privacy: .public)") }
             }
         }
         task.resume()
@@ -284,7 +297,7 @@ final class VoiceSocket: VoiceLine {
             } catch {
                 guard !closing else { return }
                 let reason = Self.reason(code: task.closeCode, text: task.closeReason, error: error)
-                voiceLog.notice("the socket of the voice agent ended: \(String(describing: error), privacy: .public)")
+                voiceLog.notice("the socket of the voice agent ended: \(VoiceLog.cause(error), privacy: .public)")
                 talk?.closed(talk: number, reason: reason)
                 return
             }

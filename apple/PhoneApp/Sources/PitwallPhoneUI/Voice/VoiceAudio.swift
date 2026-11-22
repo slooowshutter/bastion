@@ -171,7 +171,7 @@ final class VoiceAudio: VoiceSound {
             // Another app whose sound waited for this one takes it back.
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
-            voiceLog.error("the audio session did not end: \(String(describing: error), privacy: .public)")
+            voiceLog.error("the audio session did not end: \(VoiceLog.cause(error), privacy: .public)")
         }
         #endif
     }
@@ -236,7 +236,7 @@ final class VoiceAudio: VoiceSound {
         do {
             try wire()
         } catch {
-            voiceLog.error("the sound did not start again after a route change: \(String(describing: error), privacy: .public)")
+            voiceLog.error("the sound did not start again after a route change: \(VoiceLog.cause(error), privacy: .public)")
             end(.failed("The sound stopped when the audio route changed. Tap Talk again."))
         }
     }
