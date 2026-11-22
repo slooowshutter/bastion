@@ -379,10 +379,8 @@ func a1001_sample(_ title: String = "Weekly leagues", id: String = PitwallID.mak
     let leagues = try await store.read(PhoneIdeasSample.leaguesID)
     #expect(leagues.transcript == PhoneIdeasSample.leaguesTranscript.joined(separator: "\n"))
 
-    // A talk asks start_voice: the fixture has no voice key.
-    let started = VoiceTalk(
-        store: store, hosts: { model.hosts }, facts: { model.chatFacts }, permission: { true },
-        makeLine: { _, _, _ in A1001Line() }, makeSound: { A1001Sound() })
+    // A talk subscribes talk:<id> (card A1101): the fixture has no voice key.
+    let started = VoiceTalk(store: store, permission: { true }, makeSound: { A1001Sound() })
     started.start()
     await phoneEventually("the talk ends") { started.end != nil }
     #expect(started.end == .failed("Voice is off on this host. Run: pitwall voice key"))
