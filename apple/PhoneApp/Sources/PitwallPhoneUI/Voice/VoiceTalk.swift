@@ -60,7 +60,9 @@ enum VoiceTalkEnd: Equatable, Sendable {
         case .elevenlabsLost:
             self = .failed(ended.message.isEmpty ? "The connection to the voice agent was lost." : ended.message)
         case .failed: self = .failed(ended.message.isEmpty ? "The talk failed." : ended.message)
-        case .stopped, .unspecified, .UNRECOGNIZED: return nil
+        case .stopped: return nil
+        // A reason this build does not know still ends the talk with a line.
+        case .unspecified, .UNRECOGNIZED: self = .failed("The talk ended.")
         }
     }
 
@@ -96,8 +98,9 @@ final class VoiceTalk {
     private(set) var talkID: String?
     /// The title of a talk that was resumed: the panel shows it while it runs.
     private(set) var title: String?
-    /// The part had started on the host (its reset came): Resume can take
-    /// it up again (7.2).
+    /// The talk was asked of the host: every end line but the one of the
+    /// microphone's permission gets Resume, which takes it up again or
+    /// tries it once more (7.2).
     private(set) var resumable = false
 
     @ObservationIgnored let store: IdeasStore
@@ -185,6 +188,7 @@ final class VoiceTalk {
             return
         }
         self.link = link
+        resumable = true
         for await event in link.events {
             received(event, talk: current)
         }
@@ -217,7 +221,6 @@ final class VoiceTalk {
     /// The reset came: the part runs, and the sound starts (16 kHz both ways).
     private func startSound(_ current: Int) {
         guard phase == .connecting, let link else { return }
-        resumable = true
         let sound = makeSound?() ?? VoiceAudio(plan: .talk(settings.music))
         self.sound = sound
         do {
@@ -227,7 +230,8 @@ final class VoiceTalk {
             phase = .talking
         } catch {
             voiceLog.error("the sound of the talk did not start: \(VoiceLog.cause(error), privacy: .public)")
-            finish(current, .failed("The microphone did not start: \(error)"))
+            // A system error describes itself for developers: the owner gets a line of his own.
+            finish(current, .failed((error as? VoiceAudioError)?.description ?? "The microphone did not start."))
         }
     }
 

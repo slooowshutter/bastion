@@ -112,6 +112,8 @@ final class VoiceSettingsStore {
         guard !reading, host.isReady() else { return }
         reading = true
         defer { reading = false }
+        // A change that the owner makes while the read is on its way is newer than its answer.
+        let before = writes
         let answer: PhoneVoiceSettings
         do {
             answer = try Self.settings(of: try await host.run(.readVoiceSettings(PWReadVoiceSettings())))
@@ -119,17 +121,26 @@ final class VoiceSettingsStore {
             voiceLog.error("read_voice_settings failed: \(VoiceLog.cause(error), privacy: .public)")
             return
         }
-        apply(answer)
         read = true
+        guard writes == before else { return }
+        apply(answer)
         guard !answer.stored, let old = defaults.string(forKey: MusicDuck.key).flatMap(MusicDuck.init(rawValue:)) else { return }
         var moved = answer
         moved.music = old
+        // Shown at once, so that a change made meanwhile carries the old step too.
+        apply(moved)
+        writes += 1
+        let mine = writes
         do {
-            apply(try await write(moved))
+            let stored = try await write(moved)
             // Only once the host holds it: a failure tries again at the next connection.
             defaults.removeObject(forKey: MusicDuck.key)
+            guard mine == writes else { return }
+            apply(stored)
         } catch {
             voiceLog.error("the music step of version 1 did not move to the host: \(VoiceLog.cause(error), privacy: .public)")
+            guard mine == writes else { return }
+            apply(answer)
         }
     }
 
@@ -187,6 +198,7 @@ final class VoiceSettingsStore {
     @discardableResult
     private func change(_ edit: (inout PhoneVoiceSettings) -> Void) -> Bool {
         guard host.isReady() else { return false }
+        let previous = settings
         var new = settings
         edit(&new)
         guard new != settings else { return false }
@@ -204,9 +216,29 @@ final class VoiceSettingsStore {
                 voiceLog.error("set_voice_settings failed: \(VoiceLog.cause(error), privacy: .public)")
                 guard mine == writes else { return }
                 failure = IdeasStore.reason(error, host: host.name())
+                await restore(previous)
             }
         }
         return true
+    }
+
+    /// After the last write failed, the sheet shows what the host holds:
+    /// read again, else the settings of before the change.
+    private func restore(_ previous: PhoneVoiceSettings) async {
+        let mine = writes
+        guard host.isReady() else {
+            apply(previous)
+            return
+        }
+        do {
+            let held = try Self.settings(of: try await host.run(.readVoiceSettings(PWReadVoiceSettings())))
+            guard mine == writes else { return }
+            apply(held)
+        } catch {
+            voiceLog.error("read_voice_settings failed after a refused change: \(VoiceLog.cause(error), privacy: .public)")
+            guard mine == writes else { return }
+            apply(previous)
+        }
     }
 
     private func write(_ settings: PhoneVoiceSettings) async throws -> PhoneVoiceSettings {

@@ -183,7 +183,7 @@ private func a1101_words(_ blocks: [TalkPartBlock]) -> [[String]] {
     started.start()
     await phoneEventually("the talk ends") { started.end != nil }
     #expect(started.end == .failed("Voice is off on this host. Run: pitwall voice key"))
-    #expect(!started.resumable)
+    #expect(started.resumable, "Resume tries it again")
     await model.stop()
 }
 

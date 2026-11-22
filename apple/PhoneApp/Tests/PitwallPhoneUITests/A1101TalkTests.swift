@@ -80,11 +80,22 @@ final class A1101Host {
     var answer: (PWCommand.OneOf_Body) -> PWCommandResult.OneOf_Result? = A1101Host.lists
     private(set) var talkIDs: [String] = []
     private(set) var lines: [A1101Line] = []
+    /// A command for which this says true waits until `release`.
+    var hold: (PWCommand.OneOf_Body) -> Bool = { _ in false }
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var holding: Int { held.count }
+
+    func release() {
+        let waiting = held
+        held = []
+        for waiter in waiting { waiter.resume() }
+    }
 
     var seam: IdeasHost {
         IdeasHost(
             run: { [self] body in
                 commands.append(body)
+                if hold(body) { await withCheckedContinuation { held.append($0) } }
                 guard let result = answer(body) else { throw ConnectionError.stopped }
                 var answered = PWCommandResult()
                 answered.result = result
@@ -125,11 +136,14 @@ final class A1101Sound: VoiceSound {
     var music: [MusicDuck] = []
     var chunk: (@Sendable (Data) -> Void)?
     var ended: (@MainActor (VoiceTalkEnd) -> Void)?
+    /// The error that `start` throws, if any.
+    var fails: (any Error)?
 
     func start(
         input: VoiceAudioFormat, output: VoiceAudioFormat, chunk: @escaping @Sendable (Data) -> Void,
         ended: @escaping @MainActor (VoiceTalkEnd) -> Void
     ) throws {
+        if let fails { throw fails }
         formats = (input, output)
         self.chunk = chunk
         self.ended = ended
@@ -250,6 +264,7 @@ private func a1101_running(_ talk: VoiceTalk, _ host: A1101Host) async -> A1101L
          "The voice agent must use pcm_16000. Run deploy/voice-agent/apply.sh."),
         (.replaced, "", .replaced, "Another talk started."),
         (.engineStopped, "", .hostRestarted, "charlot restarted. Everything said until then is saved."),
+        (.unspecified, "", .failed("The talk ended."), "The talk ended."),
         (.stopped, "", nil, nil),
     ]
     let host = A1101Host()
@@ -263,7 +278,7 @@ private func a1101_running(_ talk: VoiceTalk, _ host: A1101Host) async -> A1101L
         #expect(talk.end == end, "\(reason)")
         #expect(talk.end?.text(host: "charlot") == text, "\(reason)")
         #expect(talk.resumable, "every end of a part that ran offers Resume")
-        #expect((talk.end?.isError ?? false) == (reason == .failed || reason == .elevenlabsLost))
+        #expect((talk.end?.isError ?? false) == [.failed, .elevenlabsLost, .unspecified].contains(reason))
     }
 
     // The connection of the host left ready during the talk.
@@ -284,15 +299,37 @@ private func a1101_running(_ talk: VoiceTalk, _ host: A1101Host) async -> A1101L
     #expect(talk.end?.text(host: "charlot") == "A call ended the talk. Everything said until then is saved.")
     #expect(called.box.stops == 1)
 
-    // A stream_error before the reset: its message, and nothing to resume.
+    // A stream_error before the reset: its message, and Resume tries it again.
     talk.start()
-    await phoneEventually("subscribed") { host.lines.count == 11 }
+    await phoneEventually("subscribed") { host.lines.count == 12 }
     host.last?.send(.failed(code: .notFound, message: "Voice is off on this host. Run: pitwall voice key"))
     await phoneEventually("refused") { talk.phase == .idle }
     #expect(talk.end == .failed("Voice is off on this host. Run: pitwall voice key"))
-    #expect(!talk.resumable)
+    #expect(talk.resumable)
+    // So does a talk that ElevenLabs ended before the part ran.
+    talk.start()
+    await phoneEventually("subscribed again") { host.lines.count == 13 }
+    host.last?.ended(.failed, "ElevenLabs could not be reached.")
+    await phoneEventually("failed before the reset") { talk.phase == .idle }
+    #expect(talk.end == .failed("ElevenLabs could not be reached.") && talk.resumable)
 
-    // No mic: nothing is subscribed.
+    // The sound does not start: a line for the owner, never a system description.
+    sound.fails = VoiceAudioError.noMicrophone
+    talk.start()
+    await phoneEventually("subscribed for the sound") { host.lines.count == 14 }
+    host.last?.reset()
+    await phoneEventually("no sound") { talk.phase == .idle }
+    #expect(talk.end == .failed("The phone gives no microphone.") && talk.resumable)
+    #expect(host.last?.box.stops == 1, "the stream is unsubscribed")
+    sound.fails = URLError(.cannotLoadFromNetwork)
+    talk.start()
+    await phoneEventually("subscribed for the sound again") { host.lines.count == 15 }
+    host.last?.reset()
+    await phoneEventually("no sound again") { talk.phase == .idle }
+    #expect(talk.end == .failed("The microphone did not start."))
+    sound.fails = nil
+
+    // No mic: nothing is subscribed, and no Resume.
     let (denied, _, other) = try a1101_talk(A1101Host(), permission: false)
     defer { other.remove() }
     denied.start()
@@ -435,6 +472,70 @@ private func a1101_running(_ talk: VoiceTalk, _ host: A1101Host) async -> A1101L
     await model.stop()
 }
 
+/// A life whose background task iOS may end before `beginBackground` returns.
+@MainActor
+final class A1101Life: PhoneLife {
+    let phases: AsyncStream<PhoneScenePhase>
+    private let emit: AsyncStream<PhoneScenePhase>.Continuation
+    private(set) var begun = 0
+    private(set) var ended = 0
+    /// The next `beginBackground` calls its handler before it returns.
+    var expireAtOnce = false
+
+    init() {
+        (phases, emit) = AsyncStream.makeStream(of: PhoneScenePhase.self)
+    }
+
+    func send(_ phase: PhoneScenePhase) { emit.yield(phase) }
+    func finish() { emit.finish() }
+
+    func beginBackground(_ expired: @escaping @MainActor @Sendable () -> Void) -> @MainActor @Sendable () -> Void {
+        begun += 1
+        if expireAtOnce {
+            expireAtOnce = false
+            expired()
+        }
+        return { [weak self] in self?.ended += 1 }
+    }
+}
+
+@MainActor @Test func a1101_aTaskThatIOSEndsAtOnceDuringATalkIsNotKept() async throws {
+    let phone = PhoneTestHost()
+    let folder = try PhoneTempFolder().make()
+    defer { folder.remove() }
+    let keys = MemoryDeviceKeys()
+    try folder.records.save([try await pairedRecord(host: phone, keys: keys)])
+    let life = A1101Life()
+    let model = PhoneModel(
+        records: folder.records, pairing: folder.pairing, keys: keys, life: life, names: FakeName(), colorFor: { _ in "#4ade80" }, build: "test",
+        makeDialer: { PhoneTestDialer(host: phone, url: $0) }, hasTailnet: { true }, timing: phoneTestTiming)
+    let host = A1101Host()
+    let (talk, _, temp) = try a1101_talk(host)
+    defer { temp.remove() }
+    let clock = A721Clock()
+    let runner = Task { await AppLife(model: model, keep: 0.3, wait: clock.wait, talk: talk).run() }
+    life.send(.active)
+    await phoneEventually("ready") { model.hosts.first?.state == .ready }
+    let line = try #require(await a1101_running(talk, host))
+
+    // iOS gives no time at all: the task ends at once, the talk holds the app.
+    life.expireAtOnce = true
+    life.send(.background)
+    await phoneEventually("the task began and ended") { life.begun == 1 && life.ended == 1 }
+    try await Task.sleep(for: .milliseconds(30))
+    #expect(model.hosts.first?.state == .ready && talk.phase == .talking)
+
+    // The talk ends: the keep takes a new task, not the one that is over.
+    line.ended(.agent)
+    await phoneEventually("a new task and the keep") { life.begun == 2 && clock.waiting == 1 }
+    clock.fire()
+    await phoneEventually("stopped after the keep") { model.hosts.first?.state == .disconnected }
+    await phoneEventually("the new task ended") { life.ended == 2 }
+    life.finish()
+    await runner.value
+    await model.stop()
+}
+
 // MARK: A host that cannot be reached (7.3)
 
 @MainActor @Test func a1101_talkIsDimmedWhileTheHostIsNotReady() async throws {
@@ -539,7 +640,8 @@ private func a1101_stored(_ music: String, _ id: String, _ name: String, stored:
     await store.connected()
     #expect(host.commands.filter { if case .readVoiceSettings = $0 { true } else { false } }.count == reads + 1)
 
-    // A refusal says why, and the next write that passes clears it.
+    // A refusal says why. The host cannot say what it holds either: the
+    // settings of before the change come back.
     host.answer = { body in
         var error = PWError()
         error.code = .invalidArgument
@@ -548,13 +650,15 @@ private func a1101_stored(_ music: String, _ id: String, _ name: String, stored:
     }
     store.setMusic(.keep)
     await phoneEventually("refused") { store.failure == "voice_name is empty." }
+    await phoneEventually("the step of before") { store.settings.music == .most }
+    #expect(applied.last == .most, "the sound takes the step back too")
 
     // Not ready: the sheet is dimmed and nothing is sent.
     host.ready = false
     let count = host.commands.count
     store.setMusic(.little)
     await store.connected()
-    #expect(host.commands.count == count && store.settings.music == .keep)
+    #expect(host.commands.count == count && store.settings.music == .most)
 
     // The music step reaches the sound of a talk that runs, at once.
     host.ready = true
@@ -568,9 +672,84 @@ private func a1101_stored(_ music: String, _ id: String, _ name: String, stored:
     let ideas = IdeasStore(file: PendingIdeasFile(folder: temp.folder), host: host.seam)
     let talk = VoiceTalk(store: ideas, settings: store, permission: { true }, makeSound: { sound })
     _ = await a1101_running(talk, host)
-    store.setMusic(.most)
-    #expect(sound.music == [.most])
+    store.setMusic(.little)
+    #expect(sound.music == [.little])
     talk.stop()
+}
+
+@MainActor @Test func a1101_aRefusedChangeShowsWhatTheHostHolds() async throws {
+    let host = A1101Host()
+    host.answer = { body in
+        switch body {
+        case .readVoiceSettings: return .voiceSettings(a1101_stored("little", "JBFqnCBsd6RMkjVDRZzb", "George"))
+        case .setVoiceSettings:
+            var error = PWError()
+            error.code = .invalidArgument
+            error.message = "voice_id is not printable ASCII."
+            return .error(error)
+        default: return nil
+        }
+    }
+    let store = VoiceSettingsStore(host: host.seam, defaults: .standard)
+    await store.connected()
+    let emma = PhoneVoice(voiceID: Limits.voiceDefaultID, name: "Emma", description: "", preview: "")
+    store.choose(emma)
+    #expect(store.settings.voiceName == "Emma", "shown at once")
+    await phoneEventually("refused") { store.failure != nil }
+    await phoneEventually("read again") { store.settings.voiceName == "George" }
+    #expect(store.settings == PhoneVoiceSettings(music: .little, voiceID: "JBFqnCBsd6RMkjVDRZzb", voiceName: "George", stored: true))
+    #expect(IdeasVoiceValues(voiceName: store.settings.voiceName, music: store.settings.music).text == "Voice: George · music lower it a little")
+}
+
+@MainActor @Test func a1101_anOlderAnswerNeverOverwritesANewerChange() async throws {
+    let host = A1101Host()
+    host.answer = { body in
+        switch body {
+        case .readVoiceSettings: return .voiceSettings(a1101_stored("little", "JBFqnCBsd6RMkjVDRZzb", "George"))
+        case .setVoiceSettings(let set): return .voiceSettings(a1101_stored(set.music, set.voiceID, set.voiceName))
+        default: return nil
+        }
+    }
+    let store = VoiceSettingsStore(host: host.seam, defaults: .standard)
+    await store.connected()
+
+    // A read whose answer comes after a change.
+    host.hold = { if case .readVoiceSettings = $0 { true } else { false } }
+    let reading = Task { await store.connected() }
+    await phoneEventually("the read waits") { host.holding == 1 }
+    host.hold = { _ in false }
+    store.setMusic(.most)
+    await phoneEventually("the change is stored") { host.sets.count == 1 }
+    host.release()
+    await reading.value
+    #expect(store.settings.music == .most, "the read was asked before the change")
+
+    // The move of the old step, answered after a change.
+    let suite = "a1101.\(PitwallID.make())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("keep", forKey: MusicDuck.key)
+    let fresh = A1101Host()
+    fresh.answer = { body in
+        switch body {
+        case .readVoiceSettings: return .voiceSettings(a1101_stored("more", Limits.voiceDefaultID, "Emma", stored: false))
+        case .setVoiceSettings(let set): return .voiceSettings(a1101_stored(set.music, set.voiceID, set.voiceName))
+        default: return nil
+        }
+    }
+    fresh.hold = { if case .setVoiceSettings = $0 { true } else { false } }
+    let moving = VoiceSettingsStore(host: fresh.seam, defaults: defaults)
+    let connecting = Task { await moving.connected() }
+    await phoneEventually("the move waits") { fresh.holding == 1 }
+    #expect(moving.settings.music == .keep, "the old step shows at once")
+    fresh.hold = { _ in false }
+    moving.choose(PhoneVoice(voiceID: "JBFqnCBsd6RMkjVDRZzb", name: "George", description: "", preview: ""))
+    await phoneEventually("the choice is stored") { fresh.sets.count == 2 }
+    #expect(fresh.sets.last?.music == "keep", "the change carries the old step")
+    fresh.release()
+    await connecting.value
+    #expect(moving.settings.voiceName == "George" && moving.settings.music == .keep)
+    #expect(defaults.string(forKey: MusicDuck.key) == nil)
 }
 
 @MainActor @Test func a1101_theMusicStepOfVersionOneMovesToTheHostOnce() async throws {

@@ -402,6 +402,11 @@ public actor Connection {
     private var gitHandles: [UInt16: String] = [:]
     private var hostHandle: UInt16?
     private var hostSeq: SeqCursor?
+    /// The pieces of the mic that may wait for this actor: 2 seconds of
+    /// 100 ms. Older ones are dropped: late speech is worse than a gap, as
+    /// for the agent's audio (CONTRACTS-11.md 3.4). The number is the lead's
+    /// (review of card A1101); the contract has none for the phone.
+    private static let micWaiting = 20
     /// The talks that run, by the handle of their `talk:` stream.
     private var talks: [UInt16: TalkWatch] = [:]
     private var talksMade = 0
@@ -621,7 +626,7 @@ public actor Connection {
     /// gives `lost` at once and nothing is sent.
     public func talk(_ talkID: String) -> TalkLink {
         let (events, emit) = AsyncStream<TalkStreamEvent>.makeStream()
-        let (pieces, mic) = AsyncStream<Data>.makeStream()
+        let (pieces, mic) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(Self.micWaiting))
         guard state == .ready, let handle = takeHandle() else {
             emit.yield(.lost)
             emit.finish()

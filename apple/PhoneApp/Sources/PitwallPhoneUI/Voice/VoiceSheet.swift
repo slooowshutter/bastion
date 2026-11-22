@@ -83,7 +83,10 @@ struct VoiceSheet: View {
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
         .preferredColorScheme(.dark)
-        .task { await actions.load() }
+        // Asked when the sheet opens, and again when the host becomes ready while it shows.
+        .task(id: values.ready) {
+            if values.ready { await actions.load() }
+        }
         .onDisappear { actions.closed() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.voice")

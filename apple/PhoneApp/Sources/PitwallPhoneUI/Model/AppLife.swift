@@ -231,6 +231,9 @@ private final class BackgroundTrip {
     private var stopping: Task<Void, Never>?
     /// True when the way of this trip is chosen.
     private var decided = false
+    /// iOS ended the task during a talk, maybe before `beginBackground`
+    /// returned: the task that it returned is over.
+    private var taskOver = false
 
     init(
         model: PhoneModel, life: any PhoneLife, keep: TimeInterval, wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void,
@@ -241,7 +244,7 @@ private final class BackgroundTrip {
         self.keep = keep
         self.wait = wait
         self.talk = talk
-        end = life.beginBackground { [weak self] in self?.expired() }
+        takeTask()
         // iOS ended the task before `beginBackground` returned, with no talk.
         if decided {
             endTask()
@@ -255,9 +258,22 @@ private final class BackgroundTrip {
         }
     }
 
+    /// A task of the system for this trip. One that iOS ends before
+    /// `beginBackground` returns is ended at once and not kept.
+    private func takeTask() {
+        taskOver = false
+        let ending = life.beginBackground { [weak self] in self?.expired() }
+        if taskOver {
+            ending()
+        } else {
+            end = ending
+        }
+    }
+
     /// iOS ends the task sooner than the app did.
     private func expired() {
         if talk?.isRunning == true {
+            taskOver = true
             endTask()
             return
         }
@@ -267,7 +283,7 @@ private final class BackgroundTrip {
     /// The wait of `keep`, from now, held by a task of the system.
     private func startKeep() {
         guard !decided else { return }
-        if end == nil { end = life.beginBackground { [weak self] in self?.expired() } }
+        if end == nil { takeTask() }
         let (wait, keep) = (wait, keep)
         timer = Task { [weak self] in
             do { try await wait(keep) } catch { return }
