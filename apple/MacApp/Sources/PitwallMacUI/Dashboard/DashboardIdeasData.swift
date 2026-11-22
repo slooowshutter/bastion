@@ -8,6 +8,8 @@ import PitwallKit
 // by its host and its ID; the idea in front is the one picked, kept by its
 // key through a refresh. A read of the idea in front belongs to the selection
 // it was made for: its answer is dropped once another idea is picked or read.
+// Card A1102: an idea said in a talk (`talk_id`) opens its talk on the Talks
+// page, and an idea of a talk there opens here, in front.
 
 /// One idea of the list.
 struct DashboardIdeaRow: Equatable, Identifiable {
@@ -117,6 +119,8 @@ final class DashboardIdeas: ObservableObject {
     @Published private(set) var readError: (key: DashboardRowKey, text: String)?
     /// The number of the last read of an idea: the answer of another is dropped.
     private(set) var readNumber = 0
+    /// Card A1102. The idea a link opened: the list shows its row once it holds it.
+    @Published var reveal: DashboardRowKey?
 
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
@@ -178,6 +182,22 @@ final class DashboardIdeas: ObservableObject {
         reading = nil
     }
 
+    /// Card A1102. A link opens the idea `key` (an idea of a talk): it comes in front, also before the list holds it,
+    /// and the list shows its row.
+    func show(_ key: DashboardRowKey) {
+        pick(key)
+        picked = key
+        reveal = key
+    }
+
+    /// Card A1102. The talk that `row` was said in opens on the Talks page (CONTRACTS-11.md 8.2). An idea typed, or
+    /// of version 1, has none: nothing happens.
+    func openTalk(of row: DashboardIdeaRow) {
+        guard let dashboard, !row.idea.talkID.isEmpty else { return }
+        DashboardTalks.of(dashboard).show(DashboardRowKey(hostID: row.id.hostID, id: row.idea.talkID))
+        dashboard.page = .talks
+    }
+
     /// Reads the whole idea `key` (its transcript) unless it is read already, or on its way. Its answer counts only
     /// while no other read or pick came after it.
     func read(_ key: DashboardRowKey, again: Bool = false) {
@@ -213,13 +233,18 @@ final class DashboardIdeas: ObservableObject {
     /// The list in its sections, at `now` in `timeZone`: Today, Yesterday, Previous 7 days, Previous 30 days, then
     /// each month ("October", "October 2025"), newest first.
     static func sections(_ rows: [DashboardIdeaRow], now: Date, timeZone: TimeZone) -> [DashboardIdeaSection] {
+        grouped(rows, at: \.idea.createdMs, now: now, timeZone: timeZone).map { DashboardIdeaSection(title: $0.title, rows: $0.rows) }
+    }
+
+    /// Card A1102. Rows in the sections of their moment `at`, in their order: the Ideas and Talks pages group alike.
+    static func grouped<Row>(_ rows: [Row], at ms: (Row) -> Int64, now: Date, timeZone: TimeZone) -> [(title: String, rows: [Row])] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let today = calendar.startOfDay(for: now)
         var titles: [String] = []
-        var byTitle: [String: [DashboardIdeaRow]] = [:]
+        var byTitle: [String: [Row]] = [:]
         for row in rows {
-            let date = Date(timeIntervalSince1970: Double(row.idea.createdMs) / 1000)
+            let date = Date(timeIntervalSince1970: Double(ms(row)) / 1000)
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
             let title: String
             switch days {
@@ -235,6 +260,6 @@ final class DashboardIdeas: ObservableObject {
             if byTitle[title] == nil { titles.append(title) }
             byTitle[title, default: []].append(row)
         }
-        return titles.map { DashboardIdeaSection(title: $0, rows: byTitle[$0] ?? []) }
+        return titles.map { ($0, byTitle[$0] ?? []) }
     }
 }
