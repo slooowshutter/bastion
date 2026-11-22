@@ -2029,6 +2029,11 @@ fn body_name(body: &Body) -> &'static str {
         Body::SetVoiceKey(_) => "set_voice_key",
         Body::StartVoice(_) => "start_voice",
         Body::ReadIdea(_) => "read_idea",
+        Body::ListTalks(_) => "list_talks",
+        Body::ReadTalk(_) => "read_talk",
+        Body::ReadVoiceSettings(_) => "read_voice_settings",
+        Body::SetVoiceSettings(_) => "set_voice_settings",
+        Body::ListVoices(_) => "list_voices",
     }
 }
 

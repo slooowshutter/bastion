@@ -1265,6 +1265,9 @@ public actor Connection {
             case .device(let device)?:
                 guard let handle = deviceHandle, UInt32(handle) == reset.handle else { return }
                 emitDevice.yield(.reset(pending: device.pending, hostOffset: hostOffset))
+            case .talk?:
+                // Part 11: card A1101 hands it to the talk.
+                break
             case nil:
                 break
             }
@@ -1309,6 +1312,9 @@ public actor Connection {
             // A handle that is not the current one is a stream that the tool turned off.
             guard let handle = deviceHandle, UInt32(handle) == event.handle else { return }
             emitDevice.yield(.event(event))
+        case .talkEvent:
+            // Part 11: card A1101 hands it to the talk.
+            break
         case .streamError(let error):
             if let handle = deviceHandle, UInt32(handle) == error.handle {
                 guard error.ended else { return }

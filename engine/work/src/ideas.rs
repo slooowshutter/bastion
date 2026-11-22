@@ -143,6 +143,7 @@ fn checked_idea(save: pb::SaveIdea, device_id: &str) -> Result<pb::Idea, EngineE
         source: save.source,
         created_ms: save.created_ms,
         device_id: device_id.to_string(),
+        talk_id: String::new(),
     })
 }
 

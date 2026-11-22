@@ -85,6 +85,8 @@ fn read_idea(row: &rusqlite::Row<'_>) -> rusqlite::Result<pb::Idea> {
         source: row.get(5)?,
         created_ms: row.get(6)?,
         device_id: row.get(7)?,
+        // Part 11: card E1101 reads `idea.talk_id`.
+        talk_id: String::new(),
     })
 }
 
@@ -104,6 +106,7 @@ mod tests {
             source: "voice".into(),
             created_ms,
             device_id: "phone".into(),
+            talk_id: String::new(),
         }
     }
 

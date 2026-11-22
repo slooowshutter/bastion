@@ -495,6 +495,8 @@ async fn serve_ready<R: CarrierRx>(
                 Some(FromClient::PairRequest(_) | FromClient::KeyProof(_) | FromClient::PairCancel(_)) => {
                     return Err(bad_frame("a frame of a handshake after welcome"));
                 }
+                // Part 11: card E1101 routes it to the talk of its handle.
+                Some(FromClient::TalkAudio(_)) => {}
                 None => return Err(bad_frame("a message with no body")),
             },
         }
