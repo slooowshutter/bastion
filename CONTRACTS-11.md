@@ -229,12 +229,12 @@ ElevenLabs writes a title and a summary of each conversation after it ends (`GET
 
 The owner asked to resume a past talk (22 Nov). A resume is a new part of the same talk, with a new ElevenLabs conversation that knows what was said. ElevenLabs has no way to reopen a conversation and no memory feature (its docs, 22 Nov), so the host gives the earlier talk to the new one:
 
-1. A `talk:` subscribe with the `talk_id` of a stored talk adds part n+1 (3.2 step 3), then steps 4 to 7 as for a new talk, with two changes:
-2. The first message also overrides the agent's first line: `"agent":{"first_message":"Back to <title>."}`, or `"Back to where we were."` when the talk has no title yet.
-3. Right after `conversation_initiation_metadata`, the host sends one `{"type":"contextual_update","text":…}`: `This talk resumes an earlier one. What was said:` then the earlier lines (`Owner: …`, `Agent: …`), the newest whole lines that fit in `TALK_RESUME_CONTEXT_BYTES`, then `Ideas already saved in this talk:` and their titles (or `none`). ElevenLabs gives it to the model as context and does not answer it.
+1. A `talk:` subscribe with the `talk_id` of a stored talk adds part n+1 (3.2 step 3), then steps 4 to 7 as for a new talk, with one change:
+2. The agent opens with its usual first line. (Checked on 22 Nov: ElevenLabs closes the conversation with 1008 "Override for field 'first_message' is not allowed by config." although the agent allows it; the voice override works.)
+3. Right after `conversation_initiation_metadata`, the host sends one `{"type":"contextual_update","text":…}`: `This talk resumes an earlier one. What was said:` then the earlier lines (`Owner: …`, `Agent: …`), the newest whole lines that fit in `TALK_RESUME_CONTEXT_BYTES`, then `Ideas already saved in this talk:` and their titles (or `none`). ElevenLabs gives it to the model as context and does not answer it. Checked on 22 Nov with 64,470 bytes: accepted, and the agent's next answer carried on from the earlier lines.
 4. The new lines take the next `seq` numbers and the new part's number. A tool call of the new part saves its ideas in the same talk.
 
-`contextual_update` rather than a variable in the prompt: ElevenLabs refuses a conversation whose prompt names a variable that the client does not send, and the phones of version 1 send none. The prompt gets one line for it (section 6). ElevenLabs states no size limit for a `contextual_update`; the lead checks one of `TALK_RESUME_CONTEXT_BYTES` against the real agent before part 11 ships.
+`contextual_update` rather than a variable in the prompt: ElevenLabs refuses a conversation whose prompt names a variable that the client does not send, and the phones of version 1 send none. The prompt gets one paragraph for it (section 6).
 
 ## 4. The tools, run on the host (E1101)
 
@@ -315,8 +315,8 @@ message VoiceList { repeated Voice voices = 1; }
 
 `deploy/voice-agent/agent.json`, applied with `apply.sh --agent <id>` before the engine of part 11 is deployed (an override that the agent does not allow is refused by ElevenLabs):
 
-- `platform_settings.overrides.conversation_config_override`: `{"tts": {"voice_id": true}, "agent": {"first_message": true}}`.
-- One paragraph more in the prompt, after "When he is quiet": `# A resumed talk` / `When the talk starts with "Back to", you get the earlier talk as context. Carry on from where it stopped. Do not recap it unless he asks, and never save again an idea that the context lists as saved.`
+- `platform_settings.overrides.conversation_config_override.tts.voice_id`: true.
+- One paragraph more in the prompt, after "When he is quiet": `# A resumed talk` / `When you get context that says this talk resumes an earlier one, carry on from where it stopped: your next answer picks up the last open point. Do not recap it unless he asks, and never save again an idea that the context lists as saved.`
 - The model stays `eleven_v4_turbo` (the owner, 22 Nov). It has no speed control ("Speed control is not available for Eleven v3, Eleven v4, or Eleven v4 Turbo models"), so there is no speed setting, and the `speed` 1.2 of `agent.json` is removed: it does nothing.
 - The three tools stay `"type": "client"`: the client is now the host. Their descriptions say "on his Mac" already.
 
@@ -341,7 +341,7 @@ The agent works with phones of version 1 and 2 alike: version 1 sends no overrid
 
 ## 9. The engine's tests (E1101)
 
-Prefix `e1101_`. ElevenLabs is a WebSocket server of the test on the loopback (the `loopback` way of `start_voice_at`), which plays recorded frames and records what it gets: the start (the override with the stored settings, `pcm_16000` checked), audio both ways, the drop of audio older than an interruption, a full queue that drops audio but no line, the three tools against the store (a saved idea has its `talk_id`; `find_ideas` dates, with `TZ` set by the test), a correction, every end of 3.5 and its part, one talk at a time, a resume (part 2 with the next `seq`, the first-line override, the `contextual_update` with the newest lines that fit and the saved titles), `TALK_NO_AUDIO_END`, the start of the engine that ends open talks, `read_idea` that fills the transcript from the talk, the settings and their checks, `list_voices` from a recorded answer, the title and summary of 3.6, and that the log of a talk holds no line of it.
+Prefix `e1101_`. ElevenLabs is a WebSocket server of the test on the loopback (the `loopback` way of `start_voice_at`), which plays recorded frames and records what it gets: the start (the override with the stored settings, `pcm_16000` checked), audio both ways, the drop of audio older than an interruption, a full queue that drops audio but no line, the three tools against the store (a saved idea has its `talk_id`; `find_ideas` dates, with `TZ` set by the test), a correction, every end of 3.5 and its part, one talk at a time, a resume (part 2 with the next `seq`, no override of the first line, the `contextual_update` with the newest lines that fit and the saved titles), `TALK_NO_AUDIO_END`, the start of the engine that ends open talks, `read_idea` that fills the transcript from the talk, the settings and their checks, `list_voices` from a recorded answer, the title and summary of 3.6, and that the log of a talk holds no line of it.
 
 ## 10. Not in part 11
 
