@@ -204,7 +204,7 @@ What `AgentInventory` holds, for each kind:
 
 | Action | Claude | Codex, OpenCode |
 |---|---|---|
-| `server_off`, `server_on` | 9.4 | 9.4 |
+| `server_off`, `server_on` | 9.4. The choice is stored and the row shows `off`; nothing is sent to the inventory session, so Claude's own settings for the home folder (the owner's terminal) stay as they are | 9.4 |
 | `reconnect` | `mcp_reconnect` in the session; its error, if any, is the row's `error_code` | `FAILED_PRECONDITION` "Bastion cannot reconnect a server of <agent>." |
 | `sign_in` | `mcp_authenticate {serverName, redirectUri: "http://127.0.0.1:<redirect_port>/callback", redirectUriOnly: true}` in the session; the answer's address is `authorize_url`, and the flow lives `AGENT_SIGN_IN_WAIT`. The app opens it in the browser of the Mac in front, its catcher (the one of `begin_mcp_login`) takes the redirect, and the app sends `finish_agent_sign_in`; the engine sends `mcp_oauth_callback_url {serverName, callbackUrl}`. When Claude refuses the redirect address, the engine tries once without `redirectUri` and the answer's own address is sent; the app then shows a field "Paste the address of the page that did not load" for the callback. | `FAILED_PRECONDITION` "Sign in to this server in <agent>." |
 | `sign_out` | `mcp_clear_auth` | as above |
@@ -236,6 +236,7 @@ CREATE TABLE agent_server_choice (
 | Name | Value | For |
 |---|---|---|
 | `INVENTORY_WAIT` | 30 s | 9.1: the wait for no `pending` server |
+| `INVENTORY_STATUS_EVERY` | 1 s | 9.1: how often `mcp_status` is asked while a server is `pending` |
 | `INVENTORY_IDLE` | 300 s | 9.1: a session with no command ends |
 | `INVENTORY_SESSIONS_MAX` | 2 | 9.1: sessions at once on a host |
 | `INVENTORY_FRESH` | 600 s | 9.2: an inventory is read again after this |
