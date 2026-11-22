@@ -873,6 +873,40 @@ async fn e1101_one_talk_at_a_time_and_a_resume_carries_on() {
     assert_eq!(t.talk(&other).parts[0].ended_ms, 0);
 }
 
+/// The reader of ElevenLabs never waits for the store: while another
+/// command holds the store's lock, a ping is answered and the audio flows;
+/// the line comes once the lock is free, before the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1101_a_held_store_does_not_hold_up_the_reader() {
+    let mut t = World::new().await;
+    let mut phone = t.phone().await;
+    let (talk_id, mut agent) = t.start(&mut phone, 1).await;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (locked, lock_taken) = std::sync::mpsc::channel::<()>();
+    let store = t.w.store.clone();
+    let holder = std::thread::spawn(move || {
+        let _lock = store.lock().expect("lock");
+        locked.send(()).expect("the test waits");
+        let _ = held.recv();
+    });
+    lock_taken.recv().expect("the store is held");
+    agent.play("user_transcript").await;
+    agent.play("save_idea").await;
+    agent.play("ping").await;
+    assert_eq!(agent.recv().await, Some(json!({"type": "pong", "event_id": 5})));
+    agent.play("audio_1").await;
+    assert_eq!(phone.event().await, TalkEvent::Audio(pattern(1)));
+    release.send(()).expect("the holder waits");
+    holder.join().expect("the holder");
+    let line = phone.line().await;
+    assert_eq!((line.seq, line.text.as_str()), (1, "A test line of the owner."));
+    assert_eq!(agent.tool_result("call_save").await, ("Saved.".to_string(), false));
+    assert!(matches!(phone.event().await, TalkEvent::IdeaSaved(_)));
+    phone.unsubscribe(1).await;
+    assert_eq!(reason(&t.ended(&talk_id, 1).await), TalkEndReason::Stopped);
+    assert_eq!(t.talk(&talk_id).lines.len(), 1);
+}
+
 /// A phone that reads nothing while the agent speaks on: its audio is
 /// dropped past `TALK_AUDIO_QUEUE` pieces, never a line, and the reader of
 /// ElevenLabs never waits, so a ping after it is answered.
@@ -936,7 +970,8 @@ async fn e1101_a_part_that_cannot_start_fails() {
         phone.error().await,
         (ErrorCode::ToolFailed, "ElevenLabs refused the voice key (HTTP 401).".to_string())
     );
-    assert_eq!(reason(&t.ended(&refused, 1).await), TalkEndReason::Failed);
+    // The part was `failed` before the phone heard of it.
+    assert_eq!(reason(&t.talk(&refused).parts[0]), TalkEndReason::Failed);
 
     // ElevenLabs cannot be reached.
     let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -948,22 +983,26 @@ async fn e1101_a_part_that_cannot_start_fails() {
         ..TalkSetup::default()
     };
     t.w.engine.set_talk_setup(setup.clone());
-    phone.subscribe(3, &new_id()).await;
+    let unreachable = new_id();
+    phone.subscribe(3, &unreachable).await;
     assert_eq!(
         phone.error().await,
         (ErrorCode::ToolFailed, "ElevenLabs could not be reached.".to_string())
     );
+    assert_eq!(reason(&t.talk(&unreachable).parts[0]), TalkEndReason::Failed);
     setup.api = t.fake.base.clone();
     t.w.engine.set_talk_setup(setup);
 
     // No key: voice is off.
     let off = Body::SetVoiceKey(pb::SetVoiceKey::default());
     t.w.exec(&local_app(), off).await.expect("voice off");
-    phone.subscribe(4, &new_id()).await;
+    let off = new_id();
+    phone.subscribe(4, &off).await;
     assert_eq!(
         phone.error().await,
         (ErrorCode::NotFound, "Voice is off on this host. Run: pitwall voice key".to_string())
     );
+    assert_eq!(reason(&t.talk(&off).parts[0]), TalkEndReason::Failed);
 
     // Not an app, not protocol 2, not a talk ID: refused before any part.
     let before = t.w.stored(|s| s.list_talks(0)).len();
@@ -986,8 +1025,14 @@ async fn e1101_a_part_that_cannot_start_fails() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e1101_the_title_and_summary_come_after_the_end() {
     let mut t = World::new().await;
-    t.fake
-        .answer("conv_test_one", &["conversation_processing.json", "conversation_done.json"]);
+    t.fake.answer(
+        "conv_test_one",
+        &[
+            "conversation_processing.json",
+            "conversation_done_empty.json",
+            "conversation_done.json",
+        ],
+    );
     let mut phone = t.phone().await;
     let (talk_id, mut agent) = t.start(&mut phone, 1).await;
     agent.play("user_transcript").await;
@@ -1002,7 +1047,7 @@ async fn e1101_the_title_and_summary_come_after_the_end() {
         .into_iter()
         .filter(|(line, _)| line.starts_with("GET /v1/convai/conversations/conv_test_one "))
         .collect();
-    assert_eq!(asked.len(), 2, "once not ready, once done");
+    assert_eq!(asked.len(), 3, "not ready, done with nothing yet, then done");
     assert!(asked.iter().all(|(_, key)| key == KEY));
     let listed = t.w.stored(|s| s.list_talks(0));
     assert_eq!(listed[0].title, "A test talk");

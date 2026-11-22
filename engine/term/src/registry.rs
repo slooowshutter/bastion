@@ -198,7 +198,6 @@ pub struct TalkInput {
 }
 
 /// One thing for the phone on a `talk:` handle.
-#[derive(Debug)]
 pub enum TalkOut {
     /// The part runs: `resume_reset` with this state (3.2 step 7).
     Reset(pb::TalkReset),
@@ -208,11 +207,28 @@ pub enum TalkOut {
     Refused(EngineError),
 }
 
+/// Only the kind: an event holds audio and the words of a talk.
+impl std::fmt::Debug for TalkOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use pb::talk_event::Event;
+        f.write_str(match self {
+            TalkOut::Reset(_) => "Reset",
+            TalkOut::Event(Event::Audio(_)) => "Audio",
+            TalkOut::Event(Event::Line(_)) => "Line",
+            TalkOut::Event(Event::Interruption(_)) => "Interruption",
+            TalkOut::Event(Event::IdeaSaved(_)) => "IdeaSaved",
+            TalkOut::Event(Event::Ended(_)) => "Ended",
+            TalkOut::Refused(_) => "Refused",
+        })
+    }
+}
+
 /// The upper engine's side of what goes to the phone. It never waits: the
 /// agent's audio waits in a queue of `TALK_AUDIO_QUEUE` pieces and a new
 /// piece is dropped when it is full; everything else is never dropped
 /// (CONTRACTS-11.md 3.4). One queue for both, so the order holds: an
 /// interruption comes after the audio before it.
+#[derive(Clone)]
 pub struct TalkSender {
     queue: tokio::sync::mpsc::UnboundedSender<TalkOut>,
     audio: Arc<std::sync::atomic::AtomicUsize>,
@@ -1854,6 +1870,16 @@ mod talk_tests {
         drop(phone);
         assert!(matches!(events.recv().await, Some(TalkOut::Event(pb::talk_event::Event::Audio(_)))));
         assert!(events.recv().await.is_none());
+    }
+
+    #[test]
+    fn e1101_a_talk_out_prints_its_kind_only() {
+        let line = TalkOut::Event(pb::talk_event::Event::Line(pb::TalkLine {
+            text: "a secret line".into(),
+            ..Default::default()
+        }));
+        assert_eq!(format!("{line:?}"), "Line");
+        assert_eq!(format!("{:?}", TalkOut::Event(pb::talk_event::Event::Audio(vec![7; 3]))), "Audio");
     }
 }
 

@@ -10,6 +10,11 @@
 //! after the end asks ElevenLabs for the title and summary. One part runs on
 //! the host at a time (3.2 step 2).
 //!
+//! The reader of ElevenLabs never waits for the store: the store is one
+//! connection behind one lock, which a big `list_talks` can hold. Lines,
+//! corrections and tools go in order to a store worker of the part, on a
+//! blocking thread; the writes of the part itself run on blocking threads.
+//!
 //! Nothing of a talk goes to the log: no audio, no line, no tool argument,
 //! no signed address, no key. The log says that a part started and ended,
 //! its `talk_id`, its reason, and the causes of errors.
@@ -23,12 +28,14 @@ use pitwall_core::limits::{
     TALK_AUDIO_MAX_BYTES, TALK_LINE_MAX_BYTES, TALK_NO_AUDIO_END, TALK_RESUME_CONTEXT_BYTES, TALK_SUMMARY_WAITS, VOICE_DEFAULT_ID,
     VOICE_DEFAULT_MUSIC, VOICE_DEFAULT_NAME, VOICE_NAME_MAX_BYTES, VOICE_START_TIMEOUT,
 };
-use pitwall_net::eleven::{self, Agent, FromAgent, Received, ToAgent};
+use pitwall_net::eleven::{self, Agent, AgentSender, FromAgent, Received, ToAgent};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::TalkEndReason;
 use pitwall_protocol::pb::talk_event::Event as TalkEvent;
+use pitwall_store::{Store, StoreError};
 use pitwall_term::registry::{TalkEvents, TalkInput, TalkLetGo, TalkOut, TalkSender, talk_channel};
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::engine::{Engine, now_ms};
@@ -119,6 +126,7 @@ impl Drop for Seat {
 }
 
 /// The part that a run stored.
+#[derive(Clone)]
 struct Part {
     talk_id: String,
     part: u32,
@@ -134,20 +142,33 @@ enum Failure {
     NotPcm,
 }
 
-/// How a part ends: the reason, the line for the owner, and whether the
-/// phone gets `ended` (not after a `stream_error`).
+/// How a part ends: the reason, and what the phone gets once the end is
+/// written.
 struct End {
     reason: TalkEndReason,
-    message: &'static str,
-    tell: bool,
+    tell: Tell,
+}
+
+enum Tell {
+    /// `ended`, with the line for the owner (empty but for `FAILED` and
+    /// `ELEVENLABS_LOST`).
+    Ended(&'static str),
+    /// A `stream_error`: the part did not start.
+    Refused(EngineError),
 }
 
 impl End {
     fn of(reason: TalkEndReason) -> End {
         End {
             reason,
-            message: "",
-            tell: true,
+            tell: Tell::Ended(""),
+        }
+    }
+
+    fn refused(error: EngineError) -> End {
+        End {
+            reason: TalkEndReason::Failed,
+            tell: Tell::Refused(error),
         }
     }
 }
@@ -161,7 +182,25 @@ struct Live {
     warned_bad_mic: bool,
     warned_mic_full: bool,
     warned_phone_full: bool,
-    warned_lines: bool,
+}
+
+/// What the reader hands to the store worker of its part, in order.
+enum Work {
+    /// A line, already trimmed and cut, and when it came.
+    Line {
+        who: &'static str,
+        text: String,
+        at_ms: i64,
+    },
+    Correction {
+        original: String,
+        corrected: String,
+    },
+    Tool {
+        call_id: String,
+        name: String,
+        parameters: Map<String, Value>,
+    },
 }
 
 impl Engine {
@@ -206,35 +245,20 @@ impl Engine {
                 (Some(stored), Some(socket)) => {
                     tracing::info!(talk_id, part = stored.part, "a talk part runs");
                     phone.send(TalkOut::Reset(reset));
-                    let mut live = Live::default();
-                    self.live(stored, socket, &mut mic, &mut let_go, &mut replaced, &phone, &setup, &mut live)
+                    self.live(stored, socket, &mut mic, &mut let_go, &mut replaced, &phone, &setup)
                         .await
                 }
-                _ => {
-                    let error = EngineError::internal("a talk part", "it started with no part or no socket");
-                    phone.send(TalkOut::Refused(error));
-                    End {
-                        reason: TalkEndReason::Failed,
-                        message: "",
-                        tell: false,
-                    }
-                }
+                _ => End::refused(EngineError::internal("a talk part", "it started with no part or no socket")),
             },
             Ok(Err(Failure::Refused(error))) => {
                 tracing::warn!(talk_id, %error, "a talk part did not start");
-                phone.send(TalkOut::Refused(error));
-                End {
-                    reason: TalkEndReason::Failed,
-                    message: "",
-                    tell: false,
-                }
+                End::refused(error)
             }
             Ok(Err(Failure::NotPcm)) => {
                 tracing::warn!(talk_id, "the voice agent does not use pcm_16000");
                 End {
                     reason: TalkEndReason::Failed,
-                    message: PCM_ONLY,
-                    tell: true,
+                    tell: Tell::Ended(PCM_ONLY),
                 }
             }
         };
@@ -288,8 +312,10 @@ impl Engine {
     ) -> Result<pb::TalkReset, Failure> {
         // Step 2: the part before has ended, so at most one part runs.
         wait_before(before).await;
+        let (id, device) = (talk_id.to_string(), device_id.to_string());
         let number = self
-            .store(|s| s.start_talk_part(talk_id, device_id, now()))
+            .stored(move |s| s.start_talk_part(&id, &device, now()))
+            .await
             .map_err(Failure::Refused)?;
         *part = Some(Part {
             talk_id: talk_id.to_string(),
@@ -298,10 +324,11 @@ impl Engine {
             conversation_id: String::new(),
         });
         tracing::info!(talk_id, part = number, "a talk part starts");
-        let voice_id = self.voice_settings().map_err(Failure::Refused)?.voice_id;
+        let stored_voice = self.stored(|s| s.voice_settings()).await.map_err(Failure::Refused)?;
+        let voice_id = stored_voice.map_or_else(|| VOICE_DEFAULT_ID.to_string(), |settings| settings.voice_id);
         let context = match number {
             1 => None,
-            _ => Some(self.resume_context(talk_id).map_err(Failure::Refused)?),
+            _ => Some(self.resume_context(talk_id).await.map_err(Failure::Refused)?),
         };
         let file = self.paths().voice_file();
         let opening = async {
@@ -335,7 +362,9 @@ impl Engine {
                 return Err(Failure::Refused(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE)));
             }
         };
-        self.store(|s| s.set_talk_conversation(talk_id, number, &conversation_id))
+        let (id, conversation) = (talk_id.to_string(), conversation_id.clone());
+        self.stored(move |s| s.set_talk_conversation(&id, number, &conversation))
+            .await
             .map_err(Failure::Refused)?;
         if let Some(part) = part.as_mut() {
             part.conversation_id = conversation_id.clone();
@@ -355,7 +384,8 @@ impl Engine {
 
     /// While the part runs (3.3): until the connection lets go, another
     /// part starts, the mic is silent for `no_audio_end`, or the socket of
-    /// ElevenLabs ends.
+    /// ElevenLabs ends (a failed write and a silent socket included). What
+    /// the reader handed to the store worker is stored before the end.
     // The loop needs the whole state of the part: no struct would be clearer.
     #[allow(clippy::too_many_arguments)]
     async fn live(
@@ -367,101 +397,86 @@ impl Engine {
         replaced: &mut oneshot::Receiver<()>,
         phone: &TalkSender,
         setup: &TalkSetup,
-        live: &mut Live,
     ) -> End {
+        let (work, queue) = mpsc::unbounded_channel();
+        let worker = {
+            let (engine, part, phone, sender) = (self.clone(), part.clone(), phone.clone(), agent.sender());
+            tokio::task::spawn_blocking(move || engine.store_work(&part, queue, &phone, &sender))
+        };
+        let mut live = Live::default();
         let quiet = tokio::time::sleep(setup.no_audio_end);
         tokio::pin!(quiet);
-        loop {
+        let end = loop {
             tokio::select! {
-                why = &mut *let_go => return End::of(left(why)),
-                _ = &mut *replaced => return End::of(TalkEndReason::Replaced),
-                () = &mut quiet => return End::of(TalkEndReason::PhoneLost),
+                why = &mut *let_go => break End::of(left(why)),
+                _ = &mut *replaced => break End::of(TalkEndReason::Replaced),
+                () = &mut quiet => break End::of(TalkEndReason::PhoneLost),
                 piece = mic.recv() => match piece {
                     Some(pcm) => {
                         quiet.as_mut().reset(tokio::time::Instant::now() + setup.no_audio_end);
-                        heard(part, agent, &pcm, live);
+                        heard(part, agent, &pcm, &mut live);
                     }
                     // The connection let go: its word is there already.
-                    None => return End::of(left((&mut *let_go).await)),
+                    None => break End::of(left((&mut *let_go).await)),
                 },
                 received = agent.next() => match received {
-                    Received::Message(message) => self.heard_agent(part, agent, message, phone, live),
-                    Received::Closed => return End::of(TalkEndReason::Agent),
+                    Received::Message(message) => heard_agent(part, agent, message, phone, &work, &mut live),
+                    Received::Closed => break End::of(TalkEndReason::Agent),
                     Received::Lost(cause) => {
                         tracing::warn!(talk_id = part.talk_id, part = part.part, %cause, "the socket of ElevenLabs was lost");
-                        return End {
+                        break End {
                             reason: TalkEndReason::ElevenlabsLost,
-                            message: LOST,
-                            tell: true,
+                            tell: Tell::Ended(LOST),
                         };
                     }
                 },
             }
+        };
+        drop(work);
+        if let Err(error) = worker.await {
+            tracing::error!(talk_id = part.talk_id, %error, "the store worker of a talk part ended badly");
         }
+        end
     }
 
-    /// One message of ElevenLabs while the part runs (3.3).
-    fn heard_agent(&self, part: &Part, agent: &Agent, message: FromAgent, phone: &TalkSender, live: &mut Live) {
-        match message {
-            FromAgent::Ping { event_id } => agent.send(ToAgent::Pong { event_id }),
-            FromAgent::Audio { event_id, pcm } => {
-                if live.interrupted.is_some_and(|last| event_id <= last) {
-                    return;
-                }
-                if !phone.audio(pcm) && !std::mem::replace(&mut live.warned_phone_full, true) {
-                    tracing::warn!(talk_id = part.talk_id, "the phone reads too slowly: audio of the agent is dropped");
-                }
-            }
-            FromAgent::Interruption { event_id } => {
-                live.interrupted = Some(event_id);
-                phone.send(TalkOut::Event(TalkEvent::Interruption(pb::TalkInterruption {})));
-            }
-            FromAgent::UserTranscript(text) => self.add_line(part, "owner", &text, phone, live),
-            FromAgent::AgentResponse(text) => self.add_line(part, "agent", &text, phone, live),
-            FromAgent::Correction { original, corrected } => {
-                let (original, corrected) = (clean(&original), clean(&corrected));
-                if corrected.is_empty() {
-                    return;
-                }
-                match self.store(|s| s.correct_talk_line(&part.talk_id, part.part, original, corrected)) {
+    /// The store worker of a part, on a blocking thread: each line is
+    /// stored, then sent (3.3); each tool runs against the store and is
+    /// answered (section 4). One thread keeps the order of the reader.
+    fn store_work(&self, part: &Part, mut queue: mpsc::UnboundedReceiver<Work>, phone: &TalkSender, agent: &AgentSender) {
+        let mut warned_lines = false;
+        while let Some(work) = queue.blocking_recv() {
+            match work {
+                Work::Line { who, text, at_ms } => match self.store(|s| s.add_talk_line(&part.talk_id, part.part, who, &text, at_ms)) {
                     Ok(Some(line)) => phone.send(TalkOut::Event(TalkEvent::Line(line))),
-                    Ok(None) => {}
-                    Err(error) => tracing::error!(talk_id = part.talk_id, %error, "a line of a talk could not be corrected"),
+                    Ok(None) => {
+                        if !std::mem::replace(&mut warned_lines, true) {
+                            tracing::warn!(
+                                talk_id = part.talk_id,
+                                "the talk holds TALK_LINES_MAX lines: later lines are not stored"
+                            );
+                        }
+                    }
+                    Err(error) => tracing::error!(talk_id = part.talk_id, %error, "a line of a talk could not be stored"),
+                },
+                Work::Correction { original, corrected } => {
+                    match self.store(|s| s.correct_talk_line(&part.talk_id, part.part, &original, &corrected)) {
+                        Ok(Some(line)) => phone.send(TalkOut::Event(TalkEvent::Line(line))),
+                        Ok(None) => {}
+                        Err(error) => tracing::error!(talk_id = part.talk_id, %error, "a line of a talk could not be corrected"),
+                    }
+                }
+                Work::Tool { call_id, name, parameters } => {
+                    let answer = self.talk_tool(&name, &parameters, &part.talk_id, &part.device_id);
+                    agent.send(ToAgent::ToolResult {
+                        call_id: &call_id,
+                        result: &answer.text,
+                        is_error: answer.is_error,
+                    });
+                    if let Some(idea) = answer.saved {
+                        phone.send(TalkOut::Event(TalkEvent::IdeaSaved(idea)));
+                    }
                 }
             }
-            FromAgent::ToolCall { call_id, name, parameters } => {
-                let answer = self.talk_tool(&name, &parameters, &part.talk_id, &part.device_id);
-                agent.send(ToAgent::ToolResult {
-                    call_id: &call_id,
-                    result: &answer.text,
-                    is_error: answer.is_error,
-                });
-                if let Some(idea) = answer.saved {
-                    phone.send(TalkOut::Event(TalkEvent::IdeaSaved(idea)));
-                }
-            }
-            FromAgent::Started { .. } | FromAgent::Other => {}
-        }
-    }
-
-    /// A new line: trimmed, cut to `TALK_LINE_MAX_BYTES`, an empty one
-    /// skipped; stored first, then sent (3.3).
-    fn add_line(&self, part: &Part, who: &str, text: &str, phone: &TalkSender, live: &mut Live) {
-        let text = clean(text);
-        if text.is_empty() {
-            return;
-        }
-        match self.store(|s| s.add_talk_line(&part.talk_id, part.part, who, text, now())) {
-            Ok(Some(line)) => phone.send(TalkOut::Event(TalkEvent::Line(line))),
-            Ok(None) => {
-                if !std::mem::replace(&mut live.warned_lines, true) {
-                    tracing::warn!(
-                        talk_id = part.talk_id,
-                        "the talk holds TALK_LINES_MAX lines: later lines are not stored"
-                    );
-                }
-            }
-            Err(error) => tracing::error!(talk_id = part.talk_id, %error, "a line of a talk could not be stored"),
         }
     }
 
@@ -473,12 +488,13 @@ impl Engine {
         if let Some(agent) = agent {
             agent.close(VOICE_START_TIMEOUT).await;
         }
-        self.write_end(part.as_ref(), end.reason);
-        if end.tell {
-            phone.send(TalkOut::Event(TalkEvent::Ended(pb::TalkEnded {
+        self.write_end(part.as_ref(), end.reason).await;
+        match end.tell {
+            Tell::Ended(message) => phone.send(TalkOut::Event(TalkEvent::Ended(pb::TalkEnded {
                 reason: end.reason as i32,
-                message: end.message.to_string(),
-            })));
+                message: message.to_string(),
+            }))),
+            Tell::Refused(error) => phone.send(TalkOut::Refused(error)),
         }
         let Some(part) = part else { return };
         tracing::info!(
@@ -492,9 +508,10 @@ impl Engine {
         }
     }
 
-    fn write_end(&self, part: Option<&Part>, reason: TalkEndReason) {
+    async fn write_end(&self, part: Option<&Part>, reason: TalkEndReason) {
         let Some(part) = part else { return };
-        if let Err(error) = self.store(|s| s.end_talk_part(&part.talk_id, part.part, now(), reason)) {
+        let (id, number) = (part.talk_id.clone(), part.part);
+        if let Err(error) = self.stored(move |s| s.end_talk_part(&id, number, now(), reason)).await {
             tracing::error!(talk_id = part.talk_id, part = part.part, %error, "the end of a talk part could not be stored");
         }
     }
@@ -520,7 +537,8 @@ impl Engine {
         let Some((title, summary)) = voice::conversation_summary(&file, &setup.api, setup.loopback, conversation_id).await? else {
             return Ok(false);
         };
-        self.store(|s| s.set_talk_summary(talk_id, part, &title, &summary))?;
+        let id = talk_id.to_string();
+        self.stored(move |s| s.set_talk_summary(&id, part, &title, &summary)).await?;
         Ok(true)
     }
 
@@ -548,9 +566,22 @@ impl Engine {
     }
 
     /// The context of a resume (3.7 step 3), from the store.
-    fn resume_context(&self, talk_id: &str) -> Result<String, EngineError> {
-        let (lines, ideas) = self.store(|s| Ok((s.talk_lines(talk_id)?, s.ideas_of_talk(talk_id)?)))?;
+    async fn resume_context(&self, talk_id: &str) -> Result<String, EngineError> {
+        let id = talk_id.to_string();
+        let (lines, ideas) = self.stored(move |s| Ok((s.talk_lines(&id)?, s.ideas_of_talk(&id)?))).await?;
         Ok(resume_context(&lines, &ideas))
+    }
+
+    /// One store call of a talk on a blocking thread: the lock of the store
+    /// can be held long by another command.
+    async fn stored<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, EngineError> {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || engine.store(call))
+            .await
+            .map_err(|error| EngineError::internal("a store call of a talk", error))?
     }
 
     // ---------------------------------------------------------- commands
@@ -619,6 +650,53 @@ async fn wait_before(before: &mut Option<watch::Receiver<bool>>) {
 fn lost_at_start(talk_id: &str, cause: &str) -> EngineError {
     tracing::warn!(talk_id, cause, "the socket of ElevenLabs ended before the talk started");
     EngineError::new(ErrorCode::ToolFailed, UNREACHABLE)
+}
+
+/// One message of ElevenLabs while the part runs (3.3). What needs the
+/// store goes to the store worker; the rest is done here at once.
+fn heard_agent(part: &Part, agent: &Agent, message: FromAgent, phone: &TalkSender, work: &mpsc::UnboundedSender<Work>, live: &mut Live) {
+    let line = |who: &'static str, text: &str| {
+        let text = clean(text);
+        // An empty line is skipped (3.3).
+        (!text.is_empty()).then(|| Work::Line {
+            who,
+            text: text.to_string(),
+            at_ms: now(),
+        })
+    };
+    let handed = match message {
+        FromAgent::Ping { event_id } => {
+            agent.send(ToAgent::Pong { event_id });
+            None
+        }
+        FromAgent::Audio { event_id, pcm } => {
+            let older = live.interrupted.is_some_and(|last| event_id <= last);
+            if !older && !phone.audio(pcm) && !std::mem::replace(&mut live.warned_phone_full, true) {
+                tracing::warn!(talk_id = part.talk_id, "the phone reads too slowly: audio of the agent is dropped");
+            }
+            None
+        }
+        FromAgent::Interruption { event_id } => {
+            live.interrupted = Some(event_id);
+            phone.send(TalkOut::Event(TalkEvent::Interruption(pb::TalkInterruption {})));
+            None
+        }
+        FromAgent::UserTranscript(text) => line("owner", &text),
+        FromAgent::AgentResponse(text) => line("agent", &text),
+        FromAgent::Correction { original, corrected } => {
+            let (original, corrected) = (clean(&original), clean(&corrected));
+            (!corrected.is_empty()).then(|| Work::Correction {
+                original: original.to_string(),
+                corrected: corrected.to_string(),
+            })
+        }
+        FromAgent::ToolCall { call_id, name, parameters } => Some(Work::Tool { call_id, name, parameters }),
+        FromAgent::Started { .. } | FromAgent::Other => None,
+    };
+    if let Some(handed) = handed {
+        // The worker ends only after the reader: it is there.
+        let _ = work.send(handed);
+    }
 }
 
 /// A piece of the mic (3.3): one that is empty, over

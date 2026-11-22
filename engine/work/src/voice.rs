@@ -108,8 +108,9 @@ pub(crate) async fn talk_address(file: &Path, api: &str, loopback: bool) -> Resu
 /// 3.6): `GET <api>/v1/convai/conversations/<conversation_id>`. `Some` once
 /// its `status` is `done`: `analysis.call_summary_title` and
 /// `analysis.transcript_summary`, each trimmed and cut at
-/// `IDEA_TITLE_MAX_BYTES` and `IDEA_TEXT_MAX_BYTES`. `None`: not yet. The
-/// body holds the whole talk: no byte of it goes to the log or an error.
+/// `IDEA_TITLE_MAX_BYTES` and `IDEA_TEXT_MAX_BYTES`. `None`: not yet, also
+/// a `done` with both empty. The body holds the whole talk: no byte of it
+/// goes to the log or an error.
 pub(crate) async fn conversation_summary(
     file: &Path,
     api: &str,
@@ -133,30 +134,34 @@ pub(crate) async fn conversation_summary(
         let text = value["analysis"][key].as_str().unwrap_or("").trim();
         text[..text.floor_char_boundary(max)].trim_end().to_string()
     };
-    Ok(Some((
+    let (title, summary) = (
         text("call_summary_title", IDEA_TITLE_MAX_BYTES),
         text("transcript_summary", IDEA_TEXT_MAX_BYTES),
-    )))
+    );
+    // `done` before its analysis is written: ask again at the next wait.
+    if title.is_empty() && summary.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((title, summary)))
 }
 
 /// The voices of an answer of `GET /v2/voices` (CONTRACTS-11.md section 5):
 /// each voice's `voice_id`, `name`, `description` (else its labels joined
 /// with ", ") and `preview_url`, at most `VOICES_MAX`. A voice with no
-/// `voice_id` is skipped. Anything but a 200 with that JSON is `TOOL_FAILED`
+/// `voice_id` is skipped; a 200 with no voices is an empty list. Anything
+/// but a 200 with JSON is `TOOL_FAILED`
 /// "ElevenLabs refused to list the voices (HTTP <status>).", and the body
 /// goes to the log (it holds no key).
 fn voices_of(status: u16, body: &[u8]) -> Result<pb::VoiceList, EngineError> {
-    let listed = (status == 200)
-        .then(|| serde_json::from_slice::<Value>(body).ok())
-        .flatten()
-        .and_then(|value| value.get("voices").and_then(Value::as_array).cloned());
-    let Some(listed) = listed else {
+    let answered = (status == 200).then(|| serde_json::from_slice::<Value>(body).ok()).flatten();
+    let Some(answered) = answered else {
         tracing::warn!(status, body = %String::from_utf8_lossy(body), "ElevenLabs refused to list the voices");
         return Err(EngineError::new(
             ErrorCode::ToolFailed,
             format!("ElevenLabs refused to list the voices (HTTP {status})."),
         ));
     };
+    let listed = answered.get("voices").and_then(Value::as_array).cloned().unwrap_or_default();
     let text = |voice: &Value, key: &str| voice.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let voices = listed
         .iter()
@@ -622,9 +627,13 @@ mod tests {
             "the labels in the order of their names"
         );
         assert_eq!(list.voices[2].preview_url, "");
+        // A 200 with no voices is an empty list, not a refusal.
+        for body in [&br#"{"voices": []}"#[..], br#"{"voices": null}"#, b"{}", b"[]"] {
+            assert_eq!(voices_of(200, body).expect("an empty list").voices, []);
+        }
         for (status, body) in [
             (401, &br#"{"detail":{"status":"missing_permissions"}}"#[..]),
-            (200, b"[]"),
+            (500, b"[]"),
             (200, b"not json"),
         ] {
             let error = voices_of(status, body).expect_err("refused");

@@ -11,7 +11,9 @@
 //! Nothing here logs or puts in an error a frame, an address or a key: the
 //! signed address lets anyone talk to the agent until it expires, and the
 //! frames hold the talk. Writes go through a task of their own, so a reader
-//! of the socket never waits for a write.
+//! of the socket never waits for a write. A socket that is half dead (a
+//! write failed, or nothing came for `SILENT_MAX`) reads as lost, so a part
+//! never runs on, and bills, with no agent behind it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,18 +21,22 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::stream::SplitStream;
+use futures_util::{Sink, SinkExt, StreamExt};
 use pitwall_core::limits::TALK_AUDIO_QUEUE;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::mcp_http::{self, Io};
+
+/// ElevenLabs pings every few seconds. A minute of nothing: the socket is dead.
+const SILENT_MAX: Duration = Duration::from_secs(60);
 
 /// The socket could not be opened. `cause` is for the log: it holds no
 /// address query, no key and no frame.
@@ -47,6 +53,25 @@ pub struct Agent {
     /// The pieces of the mic that wait for the writer.
     audio: Arc<AtomicUsize>,
     writer: JoinHandle<()>,
+    /// Why a write failed. `None` once the writer ended with no failure.
+    write_failed: Option<oneshot::Receiver<String>>,
+    /// When the last frame came. It outlives a `next` that is cancelled.
+    heard_at: Instant,
+    /// `SILENT_MAX`; a test sets it short.
+    silent_max: Duration,
+}
+
+/// Sends to the agent from another task than the reader. Never waits.
+#[derive(Clone)]
+pub struct AgentSender {
+    outgoing: mpsc::UnboundedSender<Out>,
+}
+
+impl AgentSender {
+    pub fn send(&self, message: ToAgent<'_>) {
+        // A socket that is gone shows on the reading side.
+        let _ = self.outgoing.send(Out::Text(message.json()));
+    }
 }
 
 /// What the writer task sends.
@@ -178,25 +203,58 @@ pub async fn connect(signed_url: &str, loopback: bool, wait: Duration) -> Result
     let (sink, incoming) = socket.split();
     let (outgoing, queue) = mpsc::unbounded_channel();
     let audio = Arc::new(AtomicUsize::new(0));
-    let writer = tokio::spawn(write(sink, queue, audio.clone()));
+    let (failed, write_failed) = oneshot::channel();
+    let writer = tokio::spawn(write(sink, queue, audio.clone(), failed));
     Ok(Agent {
         incoming,
         outgoing,
         audio,
         writer,
+        write_failed: Some(write_failed),
+        heard_at: Instant::now(),
+        silent_max: SILENT_MAX,
     })
+}
+
+/// What `Agent::next` waited for.
+enum Step {
+    Frame(Option<Result<Message, WsError>>),
+    /// `SILENT_MAX` with no frame.
+    Silent,
+    /// The writer ended: why a write failed, or `Err` when it ended well.
+    WriterEnded(Result<String, oneshot::error::RecvError>),
 }
 
 impl Agent {
     /// The next message of the agent, or the end of the socket. Frames that
-    /// are no message (a WebSocket ping) are passed over.
+    /// are no message (a WebSocket ping) are passed over. A failed write,
+    /// or `SILENT_MAX` with no frame, is a lost socket. Cancel-safe.
     pub async fn next(&mut self) -> Received {
         loop {
-            let frame = match self.incoming.next().await {
-                None => return Received::Lost("the socket ended with no close".to_string()),
-                Some(Err(error)) => return Received::Lost(ws_cause(&error)),
-                Some(Ok(frame)) => frame,
+            let (incoming, write_failed) = (&mut self.incoming, &mut self.write_failed);
+            let step = tokio::select! {
+                frame = tokio::time::timeout_at(self.heard_at + self.silent_max, incoming.next()) => {
+                    frame.map_or(Step::Silent, Step::Frame)
+                }
+                ended = async {
+                    match write_failed.as_mut() {
+                        Some(failed) => failed.await,
+                        None => std::future::pending().await,
+                    }
+                } => Step::WriterEnded(ended),
             };
+            let frame = match step {
+                Step::Silent => return Received::Lost(format!("no frame for {:?}", self.silent_max)),
+                Step::WriterEnded(Ok(cause)) => return Received::Lost(format!("a write failed: {cause}")),
+                Step::WriterEnded(Err(_)) => {
+                    self.write_failed = None;
+                    continue;
+                }
+                Step::Frame(None) => return Received::Lost("the socket ended with no close".to_string()),
+                Step::Frame(Some(Err(error))) => return Received::Lost(ws_cause(&error)),
+                Step::Frame(Some(Ok(frame))) => frame,
+            };
+            self.heard_at = Instant::now();
             let parsed = match &frame {
                 Message::Text(text) => serde_json::from_slice::<Value>(text.as_bytes()),
                 Message::Binary(bytes) => serde_json::from_slice::<Value>(bytes),
@@ -212,8 +270,14 @@ impl Agent {
 
     /// Sends a message. Never waits: the writer task sends it.
     pub fn send(&self, message: ToAgent<'_>) {
-        // A socket that is gone shows on the reading side.
-        let _ = self.outgoing.send(Out::Text(message.json()));
+        self.sender().send(message);
+    }
+
+    /// A sender for another task, in the same order as `send`.
+    pub fn sender(&self) -> AgentSender {
+        AgentSender {
+            outgoing: self.outgoing.clone(),
+        }
     }
 
     /// Sends a piece of the mic as `{"user_audio_chunk": "<base64>"}`.
@@ -243,7 +307,12 @@ impl Agent {
 }
 
 /// Sends what the agent gets, in order, until a close or a failed write.
-async fn write(mut sink: SplitSink<WebSocketStream<Io>, Message>, mut queue: mpsc::UnboundedReceiver<Out>, audio: Arc<AtomicUsize>) {
+/// A failed write before the close says why through `failed`, which the
+/// reader turns into a lost socket.
+async fn write<S>(mut sink: S, mut queue: mpsc::UnboundedReceiver<Out>, audio: Arc<AtomicUsize>, failed: oneshot::Sender<String>)
+where
+    S: Sink<Message, Error = WsError> + Unpin,
+{
     while let Some(out) = queue.recv().await {
         let (message, last) = match out {
             Out::Text(text) => (Message::text(text), false),
@@ -260,8 +329,10 @@ async fn write(mut sink: SplitSink<WebSocketStream<Io>, Message>, mut queue: mps
             }
         };
         if let Err(error) = sink.send(message).await {
-            // Also the close after ElevenLabs closed: nothing is lost.
-            tracing::debug!(error = %ws_cause(&error), "the socket of ElevenLabs takes no more");
+            // The close after ElevenLabs closed fails too: nothing is lost then.
+            if !last {
+                let _ = failed.send(ws_cause(&error));
+            }
             return;
         }
         if last {
@@ -491,6 +562,69 @@ mod tests {
         assert!(!refused.cause.contains("conversation_signature"), "{refused}");
         let refused = connect("https://example.test/x", true, WAIT).await.err().expect("refused");
         assert!(refused.cause.contains("not a WebSocket"));
+    }
+
+    /// A server that answers the handshake and then says nothing, and the
+    /// agent's socket to it.
+    async fn silent_agent() -> (Agent, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("handshake");
+            // One ping after a while, then nothing until the client goes.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = socket.send(Message::text(r#"{"type":"ping","ping_event":{"event_id":2}}"#)).await;
+            while socket.next().await.is_some() {}
+        });
+        let address = format!("ws://127.0.0.1:{port}/v1/convai/conversation");
+        (connect(&address, true, WAIT).await.expect("open"), server)
+    }
+
+    #[tokio::test]
+    async fn e1101_a_silent_socket_is_lost() {
+        let (mut agent, _server) = silent_agent().await;
+        agent.silent_max = Duration::from_millis(400);
+        let started = Instant::now();
+        assert_eq!(agent.next().await, Received::Message(FromAgent::Ping { event_id: 2 }));
+        // A `next` that is cancelled does not move the time of the last frame.
+        let cancelled = tokio::time::timeout(Duration::from_millis(100), agent.next()).await;
+        assert!(cancelled.is_err());
+        match agent.next().await {
+            Received::Lost(cause) => assert!(cause.starts_with("no frame for"), "{cause}"),
+            other => panic!("lost: {other:?}"),
+        }
+        // Counted from the ping, not from the open (400 ms).
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(500) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn e1101_a_failed_write_loses_the_socket() {
+        // The writer: a write that fails says why, and the writer ends.
+        let failing = Box::pin(futures_util::sink::unfold((), |(), _message: Message| async {
+            Err::<(), WsError>(WsError::ConnectionClosed)
+        }));
+        let (queue, taken) = mpsc::unbounded_channel();
+        let (failed, write_failed) = oneshot::channel();
+        queue.send(Out::Text("{}".into())).expect("queued");
+        write(failing, taken, Arc::new(AtomicUsize::new(0)), failed).await;
+        let cause = write_failed.await.expect("a cause");
+        assert!(cause.contains("closed"), "{cause}");
+
+        // The reader: that cause ends the socket at once, a quiet writer end does not.
+        let (mut agent, _server) = silent_agent().await;
+        let (quiet, ended_well) = oneshot::channel::<String>();
+        drop(quiet);
+        agent.write_failed = Some(ended_well);
+        assert_eq!(agent.next().await, Received::Message(FromAgent::Ping { event_id: 2 }));
+        let (failed, write_failed) = oneshot::channel();
+        agent.write_failed = Some(write_failed);
+        failed.send("broken pipe".into()).expect("sent");
+        assert_eq!(agent.next().await, Received::Lost("a write failed: broken pipe".into()));
     }
 
     #[test]

@@ -95,7 +95,8 @@ struct Subscription {
 /// The connection's hold on a talk that runs in the upper engine
 /// (CONTRACTS-11.md 3.1). The talk owns its end; this says why the
 /// connection let go: `unsubscribe` is Stop, the end of the connection is a
-/// lost phone, or the engine stopping.
+/// lost phone, or the engine stopping. After `unsubscribe` the phone gets no
+/// `ended`: it took Stop as the end.
 struct TalkLink {
     mic: mpsc::Sender<Vec<u8>>,
     let_go: oneshot::Sender<TalkLetGo>,
