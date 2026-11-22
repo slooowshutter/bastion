@@ -44,7 +44,14 @@ pub struct Spec {
     /// The JSON of `--agents`: the sub-agents of the chat's organization
     /// (CONTRACTS-4.md 12.3). Empty: no flag. `arguments` reads it from card E413.
     pub agents_json: String,
+    /// The debug file of this process, which the engine made empty before
+    /// the spawn (CONTRACTS-12.md section 3). `None`: no debug flags.
+    pub debug_file: Option<PathBuf>,
 }
+
+/// The categories of Claude's debug file: the hook and server lines of
+/// CONTRACTS-12.md 2.4 and the `[STARTUP]` lines, and a small file.
+const DEBUG_CATEGORIES: &str = "--debug=hooks,mcp,startup";
 
 /// The arguments after the program, in the order of CONTRACTS-3.md 6.2.
 pub fn arguments(spec: &Spec) -> Vec<String> {
@@ -78,6 +85,15 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
     }
     if !spec.agents_json.is_empty() {
         args.extend(["--agents".to_string(), spec.agents_json.clone()]);
+    }
+    // CONTRACTS-12.md section 3: after the flags of CONTRACTS-3.md 6.2,
+    // before `--resume`.
+    if let Some(file) = &spec.debug_file {
+        args.extend([
+            DEBUG_CATEGORIES.to_string(),
+            "--debug-file".to_string(),
+            file.to_string_lossy().into_owned(),
+        ]);
     }
     if !spec.resume.is_empty() {
         args.extend(["--resume".to_string(), spec.resume.clone()]);
@@ -514,6 +530,20 @@ mod tests {
         spec.agents_json.clear();
         let args = arguments(&spec);
         assert!(!args.iter().any(|arg| arg == "--disallowedTools" || arg == "--agents"), "{args:?}");
+    }
+
+    #[test]
+    fn e1201_the_debug_flags_come_before_resume_and_only_with_a_file() {
+        let mut spec = spec("");
+        spec.agents_json = "{}".to_string();
+        spec.resume = "abc".to_string();
+        assert!(!arguments(&spec).iter().any(|arg| arg.starts_with("--debug")));
+        spec.debug_file = Some(PathBuf::from("/root/state/chats/c1/claude-4.txt"));
+        assert_eq!(
+            arguments(&spec)[8..].join(" "),
+            "--append-system-prompt start --agents {} --debug=hooks,mcp,startup \
+             --debug-file /root/state/chats/c1/claude-4.txt --resume abc"
+        );
     }
 
     #[tokio::test]

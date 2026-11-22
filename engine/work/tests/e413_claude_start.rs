@@ -44,12 +44,18 @@ fn text_tools() -> Vec<String> {
 
 /// The arguments of one start of `claude`.
 fn argv(start: &Value) -> Vec<String> {
-    start["argv"]
+    let mut argv: Vec<String> = start["argv"]
         .as_array()
         .expect("a list")
         .iter()
         .map(|arg| arg.as_str().expect("text").to_string())
-        .collect()
+        .collect();
+    // CONTRACTS-12.md section 3 (tests `e1201_`): the debug flags of each
+    // process, with a new file each time, come before `--resume`.
+    if let Some(at) = argv.iter().position(|arg| arg == "--debug=hooks,mcp,startup") {
+        argv.drain(at..at + 3);
+    }
+    argv
 }
 
 /// The names of `--disallowedTools`, sorted: 10.5 joins them with ",".

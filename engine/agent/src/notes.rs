@@ -134,6 +134,112 @@ pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u
     bytes(json!({ "pitwall": "nested_run", "chat_id": chat_id, "agent": agent, "model": model, "title": title }))
 }
 
+/// A start of a chat ended (CONTRACTS-12.md 2.3): its final steps, as
+/// proto3 JSON with the field names of the proto. A 64-bit number is a
+/// decimal text, a state is the name of its value, an `optional` field
+/// that is not set is left out.
+pub fn start_steps(start: &pb::StartSteps) -> Vec<u8> {
+    let steps: Vec<Value> = start
+        .steps
+        .iter()
+        .map(|step| {
+            let children: Vec<Value> = step
+                .children
+                .iter()
+                .map(|child| {
+                    let mut value = json!({ "name": child.name, "status": child.status, "detail": child.detail });
+                    if let Some(ms) = child.duration_ms {
+                        value["duration_ms"] = json!(ms.to_string());
+                    }
+                    value
+                })
+                .collect();
+            let mut value = json!({
+                "id": step.id,
+                "state": step.state().as_str_name(),
+                "offset_ms": step.offset_ms.to_string(),
+                "detail": step.detail,
+                "children": children,
+            });
+            if let Some(ms) = step.duration_ms {
+                value["duration_ms"] = json!(ms.to_string());
+            }
+            value
+        })
+        .collect();
+    let mut note = json!({
+        "pitwall": "start_steps",
+        "start_id": start.start_id,
+        "started_ms": start.started_ms.to_string(),
+        "steps": steps,
+        "done": start.done,
+        "mcp_connected": start.mcp_connected,
+        "mcp_needs_auth": start.mcp_needs_auth,
+        "mcp_failed": start.mcp_failed,
+        "mcp_other": start.mcp_other,
+    });
+    if let Some(ms) = start.total_ms {
+        note["total_ms"] = json!(ms.to_string());
+    }
+    bytes(note)
+}
+
+/// The steps of a `start_steps` note. A key that is missing or of another
+/// form is empty, 0 or not set (a number is taken as a text or as a JSON
+/// number, a state as its name or its number): this never fails, because a
+/// decoder never fails.
+pub fn start_steps_of(note: &Value) -> pb::StartSteps {
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let number = |value: &Value, key: &str| match value.get(key) {
+        Some(Value::String(text)) => text.parse::<u64>().ok(),
+        Some(other) => other.as_u64(),
+        None => None,
+    };
+    let count = |key: &str| number(note, key).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let list = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let steps = list(note, "steps")
+        .iter()
+        .map(|step| {
+            let state = match step.get("state") {
+                Some(Value::String(name)) => pb::StartStepState::from_str_name(name).unwrap_or_default(),
+                Some(other) => other
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .and_then(|n| pb::StartStepState::try_from(n).ok())
+                    .unwrap_or_default(),
+                None => pb::StartStepState::Unspecified,
+            };
+            pb::StartStep {
+                id: text(step, "id"),
+                state: state as i32,
+                offset_ms: number(step, "offset_ms").unwrap_or(0),
+                duration_ms: number(step, "duration_ms"),
+                detail: text(step, "detail"),
+                children: list(step, "children")
+                    .iter()
+                    .map(|child| pb::StartStepChild {
+                        name: text(child, "name"),
+                        status: text(child, "status"),
+                        duration_ms: number(child, "duration_ms"),
+                        detail: text(child, "detail"),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    pb::StartSteps {
+        start_id: text(note, "start_id"),
+        started_ms: number(note, "started_ms").unwrap_or(0),
+        steps,
+        done: note.get("done").and_then(Value::as_bool).unwrap_or(false),
+        total_ms: number(note, "total_ms"),
+        mcp_connected: count("mcp_connected"),
+        mcp_needs_auth: count("mcp_needs_auth"),
+        mcp_failed: count("mcp_failed"),
+        mcp_other: count("mcp_other"),
+    }
+}
+
 /// Empty for `Unspecified`.
 pub fn level_name(level: pb::NoticeLevel) -> &'static str {
     match level {
@@ -347,6 +453,62 @@ mod tests {
             json!({ "pitwall": "checkpoint", "n": 3, "kind": "turn_end", "turn_id": "t1" })
         );
         assert_eq!(parsed(restore(2, 4)), json!({ "pitwall": "restore", "n": 2, "saved_as": 4 }));
+    }
+
+    fn start() -> pb::StartSteps {
+        pb::StartSteps {
+            start_id: "7b0e5a52-1c1d-4e7f-9a3b-2f4c5d6e7f80".into(),
+            started_ms: 1_795_000_000_123,
+            steps: vec![
+                pb::StartStep {
+                    id: "prepare".into(),
+                    state: pb::StartStepState::Done as i32,
+                    offset_ms: 0,
+                    duration_ms: Some(120),
+                    detail: String::new(),
+                    children: Vec::new(),
+                },
+                pb::StartStep {
+                    id: "hooks".into(),
+                    state: pb::StartStepState::Failed as i32,
+                    offset_ms: 400,
+                    duration_ms: None,
+                    detail: String::new(),
+                    children: vec![pb::StartStepChild {
+                        name: "stripe".into(),
+                        status: "ok".into(),
+                        duration_ms: Some(834),
+                        detail: String::new(),
+                    }],
+                },
+            ],
+            done: true,
+            total_ms: Some(52_000),
+            mcp_connected: 2,
+            mcp_needs_auth: 34,
+            mcp_failed: 16,
+            mcp_other: 1,
+        }
+    }
+
+    #[test]
+    fn e1201_the_note_start_steps_is_proto3_json_and_round_trips() {
+        let note = parsed(start_steps(&start()));
+        assert_eq!(note["pitwall"], "start_steps");
+        assert_eq!(note["started_ms"], "1795000000123", "a 64-bit number is a text");
+        assert_eq!(note["total_ms"], "52000");
+        assert_eq!(note["mcp_needs_auth"], 34);
+        assert_eq!(note["steps"][0]["state"], "START_STEP_STATE_DONE");
+        assert_eq!(note["steps"][0]["duration_ms"], "120");
+        assert!(note["steps"][1].get("duration_ms").is_none(), "an optional field that is not set");
+        assert_eq!(note["steps"][1]["children"][0]["duration_ms"], "834");
+        assert_eq!(start_steps_of(&note), start());
+        // Numbers and state numbers are read too; a wrong form is empty.
+        let odd = json!({ "start_id": 5, "started_ms": 9, "steps": [{ "id": "spawn", "state": 3, "offset_ms": "x" }], "done": "yes" });
+        let read = start_steps_of(&odd);
+        assert_eq!((read.start_id.as_str(), read.started_ms, read.done), ("", 9, false));
+        assert_eq!((read.steps[0].state(), read.steps[0].offset_ms), (pb::StartStepState::Done, 0));
+        assert_eq!(start_steps_of(&json!("no object")), pb::StartSteps::default());
     }
 
     #[test]

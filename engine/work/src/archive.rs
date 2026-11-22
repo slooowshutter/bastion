@@ -612,6 +612,8 @@ impl Engine {
         workspace.error = None;
         workspace.archived_ms = now_ms();
         self.store(|s| s.update_workspace(workspace)).map_err(stay)?;
+        // CONTRACTS-12.md section 3: the debug files of its chats go.
+        self.remove_debug_files_of(&id).await;
         self.publish_workspace(workspace);
         self.close(intent);
         Ok(())

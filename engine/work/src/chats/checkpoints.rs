@@ -13,6 +13,7 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_store::{CheckpointRow, ProjectRow};
 use tokio::sync::Mutex as AsyncMutex;
+use tracing::Instrument;
 
 use super::{Chat, State};
 use crate::checkpoint::{self, Checked, Taken, WorktreeTree};
@@ -71,7 +72,9 @@ impl Engine {
         turn_id: &str,
     ) -> Result<Taken, EngineError> {
         let line = self.checkpoint_line(&workspace.workspace_id);
-        let _one_at_a_time = line.lock().await;
+        // The wait for the line, timed in the step `checkpoint` of a start
+        // (CONTRACTS-12.md section 5).
+        let _one_at_a_time = line.lock().instrument(tracing::info_span!("checkpoint_lock")).await;
         self.take_in_line(workspace, project, kind, turn_id).await
     }
 

@@ -119,6 +119,9 @@ pub const DECODER_VERSION: u32 = 4;
 
 type Events = Vec<pb::AgentEvent>;
 
+/// The action of the notice of a login that failed (CONTRACTS-5.md 18.6).
+const LOGIN: &str = "login";
+
 /// What the decoder keeps of the process totals for one model, to give the
 /// difference of the next `result` (section 5.7).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -206,6 +209,13 @@ struct State {
     /// it. A `limit_wait` note after a turn that ended at no limit waits
     /// for this one.
     last: Option<(String, bool)>,
+    /// The host and the account of the newest `process` note, for the
+    /// notice of a login that failed (CONTRACTS-12.md section 7). Empty in
+    /// a state of before part 12.
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    account: String,
 }
 
 /// The block that a `stream_event` started.
@@ -250,6 +260,8 @@ impl Decoder {
                 totals: BTreeMap::new(),
                 limit: None,
                 last: None,
+                host: String::new(),
+                account: String::new(),
             },
             stream: Stream::default(),
         }
@@ -332,7 +344,18 @@ impl Decoder {
         if !parsed.is_object() {
             return vec![raw_event(ts_ms, "not_json", raw_ref)];
         }
+        // Where the process runs, for the notice of a login that failed
+        // (CONTRACTS-12.md 7.1). A note of no place changes no state.
+        if source == Source::Engine && raw_ref.is_some() && get_str(&parsed, "pitwall") == "process" {
+            self.state.host = get_str(&parsed, "host").to_string();
+            self.state.account = get_str(&parsed, "account").to_string();
+        }
         let mut events = match source {
+            // CONTRACTS-12.md 2.3: the steps of a start of a Claude process.
+            Source::Engine if parsed.get("pitwall").and_then(Value::as_str) == Some("start_steps") => {
+                let start = crate::notes::start_steps_of(&parsed);
+                vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::StartSteps(start))]
+            }
             // The rows of the notes are the same for every kind.
             Source::Engine => match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
                 Some(events) => return events,
@@ -714,6 +737,30 @@ impl Decoder {
             ));
         }
         let turn_id = self.turn_id();
+        // CONTRACTS-12.md 7.1: the login of the account failed. The notice
+        // of the engine, with the button `login`, not the words of the agent.
+        if get_str(obj, "error") == "authentication_failed" {
+            let host = match self.state.host.as_str() {
+                "" => "this host",
+                host => host,
+            };
+            events.push(make(
+                ts_ms,
+                &turn_id,
+                "",
+                raw_ref,
+                Body::Notice(pb::Notice {
+                    level: pb::NoticeLevel::Error as i32,
+                    text: format!(
+                        "Claude is not logged in on {host} for account {}. Log in again.",
+                        self.state.account
+                    ),
+                    action: LOGIN.to_string(),
+                    ..Default::default()
+                }),
+            ));
+            return events;
+        }
         let message = obj.get("message");
         let model = message
             .and_then(|message| message.get("model"))
@@ -1455,8 +1502,12 @@ fn is_limit(obj: &Value, rejected: bool) -> bool {
     !text.contains("context") && (rejected || text.contains("usage limit"))
 }
 
+/// CONTRACTS-12.md 7.2: a `result` with `is_error` true is never
+/// `COMPLETED`. With the subtype `success` its text is the error.
 fn turn_status(obj: &Value, interrupted: bool) -> (pb::TurnStatus, String, String) {
+    let is_error = obj.get("is_error").and_then(Value::as_bool) == Some(true);
     match get_str(obj, "subtype") {
+        "success" if is_error => (pb::TurnStatus::Failed, "agent".to_string(), get_str(obj, "result").to_string()),
         "success" => (pb::TurnStatus::Completed, String::new(), String::new()),
         "error_max_turns" => (pb::TurnStatus::MaxTurns, String::new(), String::new()),
         "error_during_execution" => {

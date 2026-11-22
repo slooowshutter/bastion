@@ -781,12 +781,13 @@ async fn session_stream(
             ended: true,
         })
     };
+    // `None`: the version of the connection does not get this event.
     let event = |mut event: pb::AgentEvent| {
-        version::rewrite_agent_event(version, &mut event);
-        FromHost::SessionEvent(pb::SessionEvent {
+        let sent = version::rewrite_agent_event(version, &mut event);
+        sent.then_some(FromHost::SessionEvent(pb::SessionEvent {
             handle,
             event: Some(event),
-        })
+        }))
     };
     // Sends one message of the stream. False: the stream is over. A message
     // that fits in no frame ends it with an error: after a gap that the
@@ -828,7 +829,10 @@ async fn session_stream(
         }
         while let Some(stored) = subscription.replay.recv().await {
             let sent = match stored {
-                Ok(stored) => deliver(event(stored)).await,
+                Ok(stored) => match event(stored) {
+                    Some(body) => deliver(body).await,
+                    None => true,
+                },
                 Err(error) => {
                     let _ = send(&outbox, ended(error)).await;
                     return;
@@ -839,14 +843,18 @@ async fn session_stream(
             }
         }
         for open in subscription.open {
-            if !deliver(event(open)).await {
+            if let Some(body) = event(open)
+                && !deliver(body).await
+            {
                 return;
             }
         }
         loop {
             match subscription.events.recv().await {
                 Ok(live) => {
-                    if !deliver(event(live)).await {
+                    if let Some(body) = event(live)
+                        && !deliver(body).await
+                    {
                         return;
                     }
                 }

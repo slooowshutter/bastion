@@ -16,6 +16,8 @@ use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 
+use tracing::Instrument;
+
 use crate::git::Env;
 use crate::tools::{ToolRun, Tools, run, run_to_file};
 
@@ -49,7 +51,10 @@ fn index_ref_of(workspace_id: &str, n: u32) -> String {
 /// One git command in the worktree. Status not 0 is `TOOL_FAILED`.
 async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result<String, EngineError> {
     let what = format!("git {}", args.first().copied().unwrap_or(""));
+    // A span for each git command: timed in the step `checkpoint` of a
+    // start (CONTRACTS-12.md section 5).
     Ok(run(&tools.git, args, worktree, env, TOOL_TIMEOUT)
+        .instrument(tracing::info_span!("git", command = %what))
         .await?
         .ok(&what)?
         .stdout
@@ -63,8 +68,14 @@ async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result
 /// bytes stay as they are. The environment, the time limit and the errors
 /// are those of `run`; the command starts no other program.
 pub(crate) async fn git_fed(tools: &Tools, worktree: &Path, env: &Env, args: &[&str], input: &[u8]) -> Result<Vec<u8>, EngineError> {
-    use tokio::io::AsyncWriteExt;
     let what = format!("git {}", args.first().copied().unwrap_or(""));
+    let span = tracing::info_span!("git", command = %what);
+    fed(tools, worktree, env, args, input, what).instrument(span).await
+}
+
+/// `git_fed` in its span.
+async fn fed(tools: &Tools, worktree: &Path, env: &Env, args: &[&str], input: &[u8], what: String) -> Result<Vec<u8>, EngineError> {
+    use tokio::io::AsyncWriteExt;
     // The one builder of the engine: its environment and argument rules.
     let mut child = crate::tools::command(&tools.git, args, worktree, env)
         .stdin(Stdio::piped())
@@ -750,6 +761,7 @@ async fn take_all(
     )
     .await?;
     let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)
+        .instrument(tracing::info_span!("git", command = "git symbolic-ref"))
         .await?
         .stdout
         .trim()

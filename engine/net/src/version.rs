@@ -13,7 +13,10 @@
 //! Search only adds to protocol 2 too (CONTRACTS-9.md section 3): a
 //! connection of version 1 gets no `search_files`, so no `search_results`.
 //! So do the ideas, the feedback and the voice of part 10 (CONTRACTS-10.md):
-//! commands 99 to 105, results 66 to 70.
+//! commands 99 to 105, results 66 to 70. And the starts of part 12
+//! (CONTRACTS-12.md): `list_chat_starts` (111, result 75), and the event
+//! `start_steps` (28): a connection of version 1 gets no transient one, and
+//! a stored one as a `raw` event, so its numbers have no gap.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -112,6 +115,8 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::SetVoiceKey(_)
                 | Body::StartVoice(_)
                 | Body::ReadIdea(_)
+                // Part 12 (CONTRACTS-12.md, "Protocol rules").
+                | Body::ListChatStarts(_)
         )
     );
     if version < 2 && new_in_2 {
@@ -187,21 +192,34 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
         Some(Outcome::Workspace(workspace)) => old_workspace(workspace),
         Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
         Some(Outcome::Checkpoints(list)) => list.checkpoints.iter_mut().for_each(old_checkpoint),
-        Some(Outcome::Events(list)) => list.events.iter_mut().for_each(|event| rewrite_agent_event(version, event)),
+        Some(Outcome::Events(list)) => list.events.retain_mut(|event| rewrite_agent_event(version, event)),
         _ => {}
     }
 }
 
 /// An event of a chat (of a `session:` stream or of `read_events`) as a
 /// connection of `version` gets it: a `CheckpointEvent` of a kind of part
-/// 8 says `BEFORE_ARCHIVE` (CONTRACTS-8.md 3.3). Nothing changes on
+/// 8 says `BEFORE_ARCHIVE` (CONTRACTS-8.md 3.3); a transient `start_steps`
+/// of part 12 is not sent, and a stored one is a `raw` event with the
+/// native type `start_steps`, so the numbers have no gap (CONTRACTS-12.md,
+/// "Protocol rules"). False: the event is not sent. Nothing changes on
 /// version 2.
-pub fn rewrite_agent_event(version: u32, event: &mut pb::AgentEvent) {
-    if version < 2
-        && let Some(pb::agent_event::Body::Checkpoint(checkpoint)) = &mut event.body
-    {
-        checkpoint.kind = old_kind(checkpoint.kind);
+pub fn rewrite_agent_event(version: u32, event: &mut pb::AgentEvent) -> bool {
+    use pb::agent_event::Body as Event;
+    if version >= 2 {
+        return true;
     }
+    match &mut event.body {
+        Some(Event::Checkpoint(checkpoint)) => checkpoint.kind = old_kind(checkpoint.kind),
+        Some(Event::StartSteps(_)) if event.seq == 0 => return false,
+        Some(Event::StartSteps(_)) => {
+            event.body = Some(Event::Raw(pb::RawEvent {
+                native_type: "start_steps".to_string(),
+            }))
+        }
+        _ => {}
+    }
+    true
 }
 
 /// A workspace of part 8 as version 1 knows it: `MOVING` is `ARCHIVING`,
@@ -254,6 +272,53 @@ mod tests {
     #[test]
     fn e702_unit_ring_builds() {
         assert_eq!(ring::digest::digest(&ring::digest::SHA256, b"").as_ref().len(), 32);
+    }
+
+    #[test]
+    fn e1201_version_1_gets_a_stored_start_steps_as_raw_and_no_transient_one() {
+        let steps = |seq: u64| pb::AgentEvent {
+            seq,
+            turn_id: "t1".to_string(),
+            body: Some(pb::agent_event::Body::StartSteps(pb::StartSteps::default())),
+            ..Default::default()
+        };
+        let raw = pb::AgentEvent {
+            body: Some(pb::agent_event::Body::Raw(pb::RawEvent {
+                native_type: "start_steps".to_string(),
+            })),
+            ..steps(4)
+        };
+        assert!(!rewrite_agent_event(1, &mut steps(0)), "a transient one is not sent on version 1");
+        let mut stored = steps(4);
+        assert!(rewrite_agent_event(1, &mut stored));
+        assert_eq!(stored, raw, "the same number and turn, as raw");
+        let mut kept = steps(4);
+        assert!(rewrite_agent_event(2, &mut kept));
+        assert_eq!(kept, steps(4), "version 2 gets it as it is");
+        assert!(rewrite_agent_event(2, &mut steps(0)));
+        let other = pb::AgentEvent {
+            seq: 5,
+            body: Some(pb::agent_event::Body::Notice(pb::Notice::default())),
+            ..Default::default()
+        };
+        let mut result = pb::CommandResult {
+            result: Some(Outcome::Events(pb::EventList {
+                events: vec![steps(4), other.clone()],
+                first_seq: 4,
+            })),
+            ..Default::default()
+        };
+        rewrite_result(1, &mut result);
+        let Some(Outcome::Events(list)) = result.result else {
+            panic!("events");
+        };
+        assert_eq!(list.events, [raw, other], "read_events has no gap either");
+        let list = pb::Command {
+            command_id: String::new(),
+            body: Some(Body::ListChatStarts(pb::ListChatStarts::default())),
+        };
+        assert_eq!(check_command(1, &list).expect_err("version 1").code, pb::ErrorCode::InvalidArgument);
+        assert!(check_command(2, &list).is_ok());
     }
 
     #[test]

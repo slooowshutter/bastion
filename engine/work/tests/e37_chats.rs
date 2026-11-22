@@ -606,6 +606,8 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
             "state:running",
             "session_started",
             "ratelimit_updated",
+            // CONTRACTS-12.md 2.3: the steps of the start, before the first reply.
+            "start_steps",
             "item_completed:assistant_text",
             "usage_updated",
             "usage_updated",
@@ -615,9 +617,9 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
         ]
     );
     let turn_started = &events[3];
-    assert!(events[3..14].iter().all(|event| event.turn_id == turn_started.turn_id));
+    assert!(events[3..15].iter().all(|event| event.turn_id == turn_started.turn_id));
     // The two checkpoints are around the turn: no turn is open at their notes.
-    assert!(events[2].turn_id.is_empty() && events[14].turn_id.is_empty());
+    assert!(events[2].turn_id.is_empty() && events[15].turn_id.is_empty());
     assert!(matches!(&turn_started.body, Some(EventBody::TurnStarted(started)) if started.prompt_id == prompt_id));
 
     // The chat row, and the chat on the `host` stream.
@@ -719,7 +721,9 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
         ]
     );
     // CONTRACTS-3.md third version, 16.3: the two flags of the tool hub.
-    assert_eq!(argv.len(), 14, "no model, no effort, no resume: {argv:?}");
+    // CONTRACTS-12.md section 3: the debug flags of the process at the end.
+    assert_eq!(argv.len(), 17, "no model, no effort, no resume: {argv:?}");
+    assert_eq!(argv[14..16], ["--debug=hooks,mcp,startup", "--debug-file"]);
     assert_eq!(argv[10], "--mcp-config");
     let hub: Value = serde_json::from_str(argv[11]).expect("the hub entry is JSON");
     assert_eq!(hub["mcpServers"]["pitwall"]["type"], "stdio");
@@ -1004,6 +1008,8 @@ async fn e37_an_interrupt_ends_the_turn_and_a_late_subscriber_gets_the_text_so_f
                 pieces.push_str(&delta.text);
             }
             Some(EventBody::ItemStarted(_)) => assert_eq!(event.seq, 0),
+            // CONTRACTS-12.md 2.3: the steps of the start, transient.
+            Some(EventBody::StartSteps(_)) if event.seq == 0 => {}
             _ => live_stored.push(event),
         }
     }
@@ -1293,7 +1299,8 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     std::fs::remove_file(w.top.join("claude")).expect("remove");
     let prompt_id = w.send(&chat_id, "one").await;
     let events = w.wait(&chat_id, "a notice", |events| has(events, "notice:error")).await;
-    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
+    // CONTRACTS-12.md 2.3: the steps of the start that failed.
+    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error", "start_steps"]);
     let said = &notices(&events, pb::NoticeLevel::Error)[0];
     assert!(
         said.starts_with("The agent did not start: the agent claude did not start: "),
@@ -1314,8 +1321,14 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
         .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
         .await;
     assert_eq!(
-        kinds(&events)[2..],
-        ["state:starting", "notice:error", "session_exited:crashed", "state:exited"]
+        kinds(&events)[3..],
+        [
+            "state:starting",
+            "notice:error",
+            "start_steps",
+            "session_exited:crashed",
+            "state:exited"
+        ]
     );
     assert!(notices(&events, pb::NoticeLevel::Error)[1].starts_with("The agent ended before it answered"));
     assert_eq!(w.listed(&chat_id).queued, 1);
@@ -1458,6 +1471,7 @@ async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
             "prompt:accepted",
             "state:starting",
             "notice:error",
+            "start_steps",
             "session_exited:stopped",
             "state:exited"
         ]
@@ -2222,7 +2236,8 @@ async fn e37_one_more_process_than_the_limit_stops_the_one_that_was_idle_the_lon
     let extra = w.chat(&workspace.workspace_id).await;
     let prompt_id = w.send(&extra, "go").await;
     let events = w.wait(&extra, "a notice", |events| has(events, "notice:error")).await;
-    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
+    // CONTRACTS-12.md 2.3: the steps of the start that failed.
+    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error", "start_steps"]);
     assert_eq!(
         notices(&events, pb::NoticeLevel::Error)[0],
         format!(
@@ -2612,6 +2627,7 @@ async fn e37_an_error_answer_to_initialize_stops_the_process_and_nothing_hangs()
             "state:starting",
             "notice:error",
             "notice:error",
+            "start_steps",
             "session_exited:stopped",
             "state:exited"
         ]
@@ -2703,12 +2719,14 @@ async fn e37_an_agent_that_does_not_read_holds_no_chat_and_is_stopped() {
     let events = w
         .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
         .await;
-    let tail: Vec<String> = kinds(&events).into_iter().rev().take(5).rev().collect();
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(6).rev().collect();
     assert_eq!(
         tail,
         [
             "state:running",
             "notice:error",
+            // CONTRACTS-12.md 2.2: the start failed at its step `mcp`.
+            "start_steps",
             "turn_completed:failed",
             "session_exited:stopped",
             "state:exited"

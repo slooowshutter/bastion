@@ -21,6 +21,8 @@ use rusqlite::Connection;
 
 pub mod agents;
 mod backup;
+// Part 12 (CONTRACTS-12.md 4.1): the table `chat_start`, card E1201.
+pub mod chat_start;
 pub mod chats;
 // Part 10 (CONTRACTS-10.md 2.1): the tables `idea` and `feedback`, card E1001.
 pub mod feedback;
@@ -37,6 +39,7 @@ pub mod usage;
 pub mod usage_query;
 pub mod workspaces;
 
+pub use chat_start::ChatStartRow;
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
 pub use moves::{MoveRow, MoveRowState, MoveSide};
 pub use orgs::GitLoginRow;
