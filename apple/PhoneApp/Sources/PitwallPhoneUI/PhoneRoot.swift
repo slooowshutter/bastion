@@ -271,6 +271,9 @@ struct PhoneLiveRoot: View {
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
+    /// The workspaces made on this phone in this run: their first chat
+    /// starts by itself once they are ready.
+    @State private var madeHere: Set<PhoneLiveRoute> = []
 
     var body: some View {
         let screen = PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen)
@@ -370,6 +373,12 @@ struct PhoneLiveRoot: View {
             openOnRecord: { [model] recordID, workspace in
                 guard PhoneRoot.canOpen(workspaceID: workspace.id, recordID: recordID, in: model.hosts) else { return }
                 path.append(.chat(recordID: recordID, workspaceID: workspace.id))
+            },
+            makeWorkspace: { [model] project in
+                let workspaceID = try await model.newWorkspace(projectID: project.projectID, on: project.recordID)
+                let route = PhoneLiveRoute.chat(recordID: project.recordID, workspaceID: workspaceID)
+                madeHere.insert(route)
+                path = [route]
             })
     }
 
@@ -378,7 +387,8 @@ struct PhoneLiveRoot: View {
         case .chat(let recordID, let id):
             PhoneChatLive(
                 model: model, recordID: recordID, workspaceID: id, back: back,
-                openTerminal: { path.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions)
+                openTerminal: { path.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions,
+                startsChat: madeHere.contains(route))
         case .terminal(let recordID, let id):
             PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back, hostRow: actions)
         }
@@ -463,15 +473,25 @@ private struct PhoneChatLive: View {
     let openTerminal: @MainActor @Sendable () -> Void
     /// The buttons of the row of the host, as the list has them.
     let hostRow: WorkspacesActions
+    /// This phone made the workspace: its first chat starts by itself.
+    var startsChat = false
 
     @State private var opened = false
+    /// The chat on screen was made from the screen of a workspace with no chat.
+    @State private var madeFirst = false
 
     var body: some View {
         Group {
             if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
-                ChatScreen(
-                    values: values,
-                    actions: PhoneRoot.chatActions(of: model, recordID: recordID, back: back, openTerminal: openTerminal, hostRow: hostRow))
+                ChatScreen(values: values, actions: actions, focusOnOpen: madeFirst)
+            } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
+                WorkspaceStartScreen(
+                    values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,
+                    newChat: { [actions] in
+                        try await actions.newChat()
+                        madeFirst = true
+                    },
+                    startsChat: startsChat)
             } else if opened {
                 PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
             } else {
@@ -482,6 +502,15 @@ private struct PhoneChatLive: View {
             PhoneRoot.chatScreenOpened(model: model, recordID: recordID, workspaceID: workspaceID)
             opened = true
         }
+        // A chat made elsewhere (the Mac) in a workspace that had none comes on screen.
+        .onChange(of: PhoneRoot.chatIDs(of: model, recordID: recordID, workspaceID: workspaceID)) {
+            PhoneRoot.chatScreenOpened(model: model, recordID: recordID, workspaceID: workspaceID)
+        }
+    }
+
+    private var actions: ChatActions {
+        PhoneRoot.chatActions(
+            of: model, recordID: recordID, workspaceID: workspaceID, back: back, openTerminal: openTerminal, hostRow: hostRow)
     }
 }
 
@@ -735,7 +764,44 @@ extension PhoneRoot {
             // A host that shows its row shows that, not the bar: its model keeps it catching up.
             catchingUp: hosts.contains { $0.catchingUp && $0.row == nil },
             hostRows: hosts.compactMap { host in host.row.map { PairedHostRow(recordID: host.id, name: host.record.name, row: $0) } },
-            notificationsOff: notificationsOff)
+            notificationsOff: notificationsOff, projects: projects(of: hosts))
+    }
+
+    /// What "New workspace" offers: the git projects of each host that is
+    /// connected now (a plain folder has one workspace and gets no more), in
+    /// the order of the records, then by name.
+    static func projects(of hosts: [PhoneHost]) -> [PhoneProject] {
+        hosts.filter { $0.state == .ready && $0.row == nil }.flatMap { host in
+            host.work.projects
+                .filter { $0.kind == .git }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                .map { PhoneProject(recordID: host.id, projectID: $0.projectID, name: $0.name, machine: machine(of: host.record)) }
+        }
+    }
+
+    /// The screen of a workspace with no chat yet, or nil when it has one, is
+    /// gone, or its host has not said yet (catching up).
+    static func startValues(of model: PhoneModel, recordID: String, workspaceID: String) -> WorkspaceStartValues? {
+        guard
+            let host = model.hosts.first(where: { $0.id == recordID }), !host.catchingUp,
+            let space = host.work.workspaces.first(where: { $0.workspaceID == workspaceID }), isListed(space),
+            host.work.chats(ofWorkspace: workspaceID).isEmpty
+        else { return nil }
+        let row = workspace(space, on: host, chats: [], facts: model.chatFacts, now: Date())
+        let phase: WorkspaceStartValues.Phase
+        switch space.state {
+        case .creating: phase = .settingUp(WorkspaceList.stepText(space.step))
+        case .ready: phase = .ready
+        case .failed: phase = .failed(row.detail)
+        default: phase = .unavailable(PhoneMoveRows.detail(of: space.state) ?? row.detail)
+        }
+        return WorkspaceStartValues(workspace: row, phase: phase, hostRow: hostRow(of: host), waiting: host.row != nil || host.state != .ready)
+    }
+
+    /// The chats of a workspace on a record, by ID: a chat that comes or goes
+    /// while its screen shows.
+    static func chatIDs(of model: PhoneModel, recordID: String, workspaceID: String) -> [String] {
+        model.hosts.first { $0.id == recordID }?.work.chats(ofWorkspace: workspaceID).map(\.chatID) ?? []
     }
 
     /// The values of the chat screen of the workspace `workspaceID` from the
@@ -778,7 +844,8 @@ extension PhoneRoot {
             },
             blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
-            hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host))
+            hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
+            effortID: source.effort)
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from
@@ -816,8 +883,10 @@ extension PhoneRoot {
     /// watches that chat on `recordID` (the record of the screen); with none
     /// given, on the record of the chat that is watched, else on the one
     /// record that lists the chat; never on a record by its place in the list.
+    /// "+" (`newChat`) makes a chat in `workspaceID` on `recordID`; with
+    /// either one not given, in the workspace of the chat on screen.
     static func chatActions(
-        of model: PhoneModel, recordID: String? = nil, back: @escaping @MainActor @Sendable () -> Void,
+        of model: PhoneModel, recordID: String? = nil, workspaceID: String? = nil, back: @escaping @MainActor @Sendable () -> Void,
         openTerminal: @escaping @MainActor @Sendable () -> Void, hostRow: WorkspacesActions = .none
     ) -> ChatActions {
         ChatActions(
@@ -832,7 +901,24 @@ extension PhoneRoot {
             answer: { [model] chatID, requestID, decision, choiceID in
                 model.answer(chatID: chatID, requestID: requestID, decision: decision, choiceID: choiceID)
             },
-            loadOlder: { [model] in model.loadOlder() }, hostRow: hostRow)
+            loadOlder: { [model] in model.loadOlder() }, hostRow: hostRow,
+            newChat: { [model] in
+                guard
+                    let record = recordID ?? model.chatRecordID,
+                    let workspace = workspaceID ?? model.chat.flatMap({ chat in
+                        model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == chat.chatID }?.workspaceID
+                    })
+                else { throw PhoneCreateError.notConnected }
+                try await model.newChat(inWorkspace: workspace, on: record)
+            },
+            choices: { [model] chatID in
+                guard let record = recordID ?? model.chatRecordID else { return PhoneChoices() }
+                return try await model.choices(ofChat: chatID, on: record)
+            },
+            pick: { [model] chatID, picked, effort in
+                guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
+                try await model.pick(model: picked, effort: effort, chat: chatID, on: record)
+            })
     }
 
     /// The actions of the terminal screen on `model`: `selectTerminal` to

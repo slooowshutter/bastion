@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import PitwallKit
+import os
 
 // Card A715. Fixture mode (CONTRACTS-7.md 9.3): `--fixture` gives `PhoneModel`
 // one record, `fixture`, and a dialer whose transport answers as a host of
@@ -173,6 +174,8 @@ struct FixtureChange: Sendable {
     var chat: PWChat?
     /// The new record of a terminal.
     var terminal: PWTerminalInfo?
+    /// The new record of a workspace.
+    var workspace: PWWorkspace?
     /// The number of the `host` event that tells it, 0 for none.
     var hostSeq: UInt64 = 0
 }
@@ -190,6 +193,8 @@ actor FixtureWorld {
     private var echoed: [String: Data] = [:]
     /// Card A1001: the ideas of the host, by ID.
     private var ideas: [String: PWIdea] = [:]
+    private var chatsMade = 0
+    private var workspacesMade = 0
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
@@ -269,6 +274,65 @@ actor FixtureWorld {
         return append(
             chat: id, [(.prompt(accepted), ""), (.prompt(delivered), ""), (.itemCompleted(completed), message.itemID)], turn: "turn-\(promptID)",
             now: now, state: nil)
+    }
+
+    /// `create_chat`: a chat with no event yet, in a workspace that is ready.
+    /// Nil when the workspace is not there or not ready, as a host refuses it.
+    func createChat(in workspaceID: String, agent: String, now: Date) -> FixtureChange? {
+        guard base.workspaces.contains(where: { $0.workspaceID == workspaceID && $0.state == .ready }) else { return nil }
+        chatsMade += 1
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
+        var chat = FixtureContent.chat(id: "chat-made-\(chatsMade)", workspace: workspaceID, title: "", state: .idle, activeMs: nowMs, events: [])
+        chat.agent = agent.isEmpty ? "claude" : agent
+        chat.createdMs = nowMs
+        chats.append(chat)
+        stored[chat.chatID] = []
+        hostSeq += 1
+        return FixtureChange(chat: chat, hostSeq: hostSeq)
+    }
+
+    /// `create_workspace`: a workspace that is `CREATING`, named at once
+    /// (a host names it in its first step). Nil for a project that is not
+    /// there or not a git project.
+    func createWorkspace(in projectID: String, now: Date) -> FixtureChange? {
+        guard base.projects.contains(where: { $0.projectID == projectID && $0.kind == .git }) else { return nil }
+        workspacesMade += 1
+        let name = FixtureContent.madeNames[(workspacesMade - 1) % FixtureContent.madeNames.count]
+        var space = PWWorkspace()
+        space.workspaceID = "made-\(workspacesMade)"
+        space.projectID = projectID
+        space.name = name
+        space.branch = "marc/\(name)"
+        space.state = .creating
+        space.step = .worktree
+        space.createdMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
+        base.workspaces.append(space)
+        hostSeq += 1
+        return FixtureChange(workspace: space, hostSeq: hostSeq)
+    }
+
+    /// The next step of a workspace that is set up, `READY` after the last:
+    /// the change, and whether it is ready now. Nil when it is not `CREATING`.
+    func advance(workspace id: String) -> (change: FixtureChange, ready: Bool)? {
+        guard let index = base.workspaces.firstIndex(where: { $0.workspaceID == id && $0.state == .creating }) else { return nil }
+        let steps: [PWWorkspaceStep] = [.worktree, .copy, .setup]
+        if let at = steps.firstIndex(of: base.workspaces[index].step), at + 1 < steps.count {
+            base.workspaces[index].step = steps[at + 1]
+        } else {
+            base.workspaces[index].state = .ready
+            base.workspaces[index].step = .unspecified
+        }
+        hostSeq += 1
+        return (FixtureChange(workspace: base.workspaces[index], hostSeq: hostSeq), base.workspaces[index].state == .ready)
+    }
+
+    /// `update_chat` of the model or the effort.
+    func updateChat(_ update: PWUpdateChat) -> FixtureChange? {
+        guard let index = chats.firstIndex(where: { $0.chatID == update.chatID }) else { return nil }
+        if update.hasModel { chats[index].model = update.model }
+        if update.hasEffort { chats[index].effort = update.effort }
+        hostSeq += 1
+        return FixtureChange(chat: chats[index], hostSeq: hostSeq)
     }
 
     func resize(terminal id: String, cols: UInt32, rows: UInt32) -> FixtureChange? {
@@ -382,6 +446,10 @@ enum FixtureContent {
         }
         return kept
     }
+    /// The names of the workspaces that the fixture makes, in turn.
+    static let madeNames = ["lisbon", "porto", "oslo", "kyoto"]
+    /// The time of each step of the setup of a workspace that the fixture makes.
+    static let stepTime: Duration = .milliseconds(900)
 
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
@@ -403,7 +471,14 @@ enum FixtureContent {
         project.projectID = "proj-fixture"
         project.name = "pitwall"
         project.organizationID = organization.organizationID
-        snapshot.projects = [project]
+        project.kind = .git
+        // A second project, so "New workspace" offers a choice.
+        var other = PWProject()
+        other.projectID = "proj-fitfight"
+        other.name = "fitfight"
+        other.organizationID = organization.organizationID
+        other.kind = .git
+        snapshot.projects = [project, other]
         // The workspaces of the sample are `created` 1 to 11: the time that
         // the host gives them, `created` days after a fixed day.
         for sample in PhoneSample.workspaces {
@@ -455,6 +530,8 @@ enum FixtureContent {
         chat.title = title
         chat.model = FixtureHost.chatModelID
         chat.effort = FixtureHost.chatEffortID
+        // What a host gives a Claude chat (CONTRACTS-5.md 3.6): its effort menu shows.
+        chat.capabilities = ["images", "effort", "deny_message", "account", "limits"]
         chat.state = .idle
         chat.activeMs = activeMs
         chat.createdMs = activeMs
@@ -646,6 +723,8 @@ enum FixtureContent {
         }
     }
 }
+
+private let fixtureLog = Logger(subsystem: "dev.pitwall.phone", category: "fixture")
 
 /// One connection to the fixture host: it answers each client message at once,
 /// as the host of 3.2 and 6 would, and never opens a socket.
@@ -867,6 +946,25 @@ actor FixtureTransport: Transport {
         case .startVoice:
             // As a host with no voice key (CONTRACTS-10.md 4): the fixture never calls ElevenLabs.
             return failed(command, .notFound, "Voice is off on this host. Run: pitwall voice key")
+        case .updateChat(let update):
+            guard let change = await world.updateChat(update), let chat = change.chat else {
+                return failed(command, .notFound, "The fixture host holds no such chat.")
+            }
+            reply.commandResult.chat = chat
+            return [.message(reply)] + told(change)
+        case .createChat(let create):
+            guard let change = await world.createChat(in: create.workspaceID, agent: create.agent, now: Date()), let chat = change.chat else {
+                return failed(command, .failedPrecondition, "this workspace is not ready")
+            }
+            reply.commandResult.chat = chat
+            return [.message(reply)] + told(change)
+        case .createWorkspace(let create):
+            guard let change = await world.createWorkspace(in: create.projectID, now: Date()), let workspace = change.workspace else {
+                return failed(command, .notFound, "no project with that ID")
+            }
+            reply.commandResult.workspace = workspace
+            setUpLater(workspace.workspaceID)
+            return [.message(reply)] + told(change)
         case .readEvents(let read):
             guard let events = await world.events(chat: read.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
             let page = events.filter { $0.seq < read.beforeSeq }
@@ -876,6 +974,23 @@ actor FixtureTransport: Transport {
         default:
             reply.commandResult.done = PWDone()
             return [.message(reply)]
+        }
+    }
+
+    /// The steps of a new workspace, one each `stepTime`, as a host runs them.
+    private func setUpLater(_ workspaceID: String) {
+        Task {
+            while true {
+                try? await Task.sleep(for: FixtureContent.stepTime)
+                guard open, let (change, ready) = await world.advance(workspace: workspaceID) else { return }
+                do {
+                    try deliver(told(change))
+                } catch {
+                    fixtureLog.error("a step of a new workspace was not told: \(String(describing: error), privacy: .public)")
+                    return
+                }
+                if ready { return }
+            }
         }
     }
 
@@ -897,6 +1012,7 @@ actor FixtureTransport: Transport {
             message.hostEvent.seq = change.hostSeq
             if let chat = change.chat { message.hostEvent.chatUpserted = chat }
             if let terminal = change.terminal { message.hostEvent.terminalUpserted = terminal }
+            if let workspace = change.workspace { message.hostEvent.workspaceUpserted = workspace }
             frames.append(.message(message))
         }
         return frames

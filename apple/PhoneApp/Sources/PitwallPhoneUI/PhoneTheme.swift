@@ -137,6 +137,11 @@ enum PhoneTheme {
         static let tabSide: CGFloat = 14
         static let tabSize: CGFloat = 13.5
         static let tabDotGap: CGFloat = 8
+        /// "+" at the right end of the tabs.
+        static let plusIcon: CGFloat = 15
+        static let plusSide: CGFloat = 6
+        /// Over and under the line of a "+" that made no chat.
+        static let failureVertical: CGFloat = 8
         static let listTop: CGFloat = 20
         /// Space under the last block: as high as the fade above the
         /// composer, so the fade never lies over the last block.
@@ -168,6 +173,44 @@ enum PhoneTheme {
         static let fade: CGFloat = 24
         /// The list fades into `bg` this far under the tab row.
         static let fadeTop: CGFloat = 16
+    }
+
+    /// The screen of a workspace with no chat yet (`WorkspaceStartScreen`).
+    enum Start {
+        static let top: CGFloat = 28
+        static let titleSize: CGFloat = 17
+        static let spinnerGap: CGFloat = 10
+        static let lineSize: CGFloat = 14.5
+        static let lineHeight: CGFloat = 21
+        static let lineGap: CGFloat = 8
+        static let buttonTop: CGFloat = 20
+        static let buttonHeight: CGFloat = 44
+        static let buttonSide: CGFloat = 20
+        static let buttonSize: CGFloat = 15
+        static let buttonIcon: CGFloat = 13
+        static let buttonGap: CGFloat = 7
+    }
+
+    /// "New workspace": the button at the foot of the list and its sheet.
+    enum NewWorkspace {
+        static let footHeight: CGFloat = 52
+        static let footIcon: CGFloat = 15
+        static let footSize: CGFloat = 15
+        static let footGap: CGFloat = 10
+        static let radius: CGFloat = 20
+        static let headTop: CGFloat = 12
+        static let headHeight: CGFloat = 60
+        static let titleSize: CGFloat = 18
+        static let cancelSize: CGFloat = 16
+        static let gap: CGFloat = 12
+        static let lineHeight: CGFloat = 20
+        static let introBottom: CGFloat = 10
+        static let failureTop: CGFloat = 12
+        static let rowHeight: CGFloat = 56
+        static let rowGap: CGFloat = 12
+        static let icon: CGFloat = 16
+        static let iconWidth: CGFloat = 22
+        static let chevron: CGFloat = 13
     }
 
     enum Approval {

@@ -1,0 +1,79 @@
+import Foundation
+import PitwallKit
+import os
+
+// The two things the phone makes (owner, 21 Nov 2026, lifting decision D9 of
+// CONTRACTS-7.md for these two): a chat in a workspace and a workspace in a
+// project. Both are commands any device may send (`create_chat`,
+// `create_workspace`; only a move needs an approver, CONTRACTS-8.md 3.2). The
+// host makes them and tells every client through its `host` stream, so the
+// Mac shows them at once.
+
+private let createLog = Logger(subsystem: "dev.pitwall.phone", category: "create")
+
+/// Why the phone could not make a chat or a workspace, in words for the owner.
+struct PhoneCreateError: Error, Equatable, Sendable {
+    var message: String
+
+    static let notConnected = PhoneCreateError(message: "your Mac is not connected")
+
+    /// The host's own words for a refusal (`CommandError.message`, written for
+    /// people); a lost connection or an answer of another kind gets one line.
+    static func of(_ error: any Error) -> PhoneCreateError {
+        if let made = error as? PhoneCreateError { return made }
+        if let refused = error as? CommandError, !refused.message.isEmpty { return PhoneCreateError(message: refused.message) }
+        return PhoneCreateError(message: "your Mac did not answer")
+    }
+}
+
+extension PhoneModel {
+    /// "+" of the chat tabs: `create_chat` in `workspaceID` on `recordID`, then
+    /// that chat is watched (on screen). The agent is the one of the newest chat
+    /// of the workspace, as the Mac's "+" does (CONTRACTS-5.md 18.1); none, the
+    /// host's default. Throws a `PhoneCreateError`.
+    func newChat(inWorkspace workspaceID: String, on recordID: String) async throws {
+        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        let chats = hosts.first { $0.id == recordID }?.work.chats(ofWorkspace: workspaceID) ?? []
+        let agent = chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
+        do {
+            let chat = try await connection.createChat(workspaceID: workspaceID, agent: agent)
+            watchChat(chat.chatID, on: recordID)
+        } catch {
+            createLog.error("create_chat failed: \(String(describing: error), privacy: .public)")
+            throw PhoneCreateError.of(error)
+        }
+    }
+
+    /// "New workspace": `create_workspace` in `projectID` on `recordID`. The
+    /// host names it and sets it up in steps; it is `CREATING` until `READY`.
+    /// Returns its ID. Throws a `PhoneCreateError`.
+    func newWorkspace(projectID: String, on recordID: String) async throws -> String {
+        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        var create = PWCreateWorkspace()
+        create.projectID = projectID
+        do {
+            switch try await connection.run(.createWorkspace(create)).result {
+            case .workspace(let workspace)?:
+                await waitUntilListed(workspace.workspaceID, on: recordID)
+                return workspace.workspaceID
+            case .error(let refused)?: throw CommandError(code: refused.code, message: refused.message)
+            default: throw PhoneCreateError(message: "your Mac answered with no workspace")
+            }
+        } catch {
+            createLog.error("create_workspace failed: \(String(describing: error), privacy: .public)")
+            throw PhoneCreateError.of(error)
+        }
+    }
+
+    /// The answer of `create_workspace` may come before the `host` event that
+    /// lists the workspace; a screen opened before it would be closed as gone
+    /// (`PhoneRoot.pruned`). Waits for the event, for 5 seconds at most.
+    // ponytail: a poll every 50 ms; an observation of `hosts` if it ever shows.
+    private func waitUntilListed(_ workspaceID: String, on recordID: String) async {
+        for _ in 0..<100 {
+            if hosts.first(where: { $0.id == recordID })?.work.workspaces.contains(where: { $0.workspaceID == workspaceID }) == true { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        createLog.notice("the host did not list a new workspace within 5 seconds")
+    }
+}
