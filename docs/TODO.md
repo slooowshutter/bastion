@@ -269,7 +269,7 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 3. A notice on the phone when the Mac's battery falls under 15%, and when the Mac goes to sleep with work still running.
 4. The setup screen (3.4) says it in one line for a person with one Mac: "Leave the lid open and plug in when you leave."
 
-**Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Pitwall today. To decide later, with part 8.
+**Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Pitwall today. To decide later, with part 8. A web page (section 77) would let a Windows PC be the screen; the host stays a Mac or Linux.
 
 **Every point of note 48, and where it is.**
 
@@ -4383,6 +4383,8 @@ Sources: [Grok Bot wiki, plugins, connectors and MCP](https://www.grokbotwiki.co
 2. **Else, one public path.** Tailscale Funnel publishes `https://<host>.<tailnet>.ts.net/mcp` and the OAuth paths of 38.3, with a certificate that Tailscale makes. Every other path of the host stays on the tailnet only, as today (CONTRACTS.md 11.1). Pitwall already depends on Tailscale, so this adds no vendor.
 3. **Not a relay of ours.** A server of our own between Grok Bot and the host would see every call. Not needed with 1 or 2.
 
+Section 77, Bastion in a web browser, uses the same Funnel door and the same "yes in Bastion" card.
+
 The MCP listener is a new listener of the host engine, apart from the socket of the app and devices. Its requests go through the same commands, with the checks of the role "Grok Bot" (38.4).
 
 ### 38.3 The server
@@ -7907,7 +7909,128 @@ charlot had Xcode 26.6 on macOS 26.5 on 22 Nov.
 
 Idea only. Not started. Not in PLAN.md. No stream, no touch, and no proof yet.
 
-## 77. Still to do for this list
+## 77. Bastion in a web browser: log in on a web page and use the host, with no app to install (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words:
+
+> But the UI, the sorry but we should be able to access the mac like the remote computer from web page not just from an app. We shouldn't necessarily have to install the app. We could have just like a web page to which we need to log in, which I don't know exactly how we'll do this. But yeah, this is just an idea. So we don't need an app. We may just need a login, you know, and we can have everything directly inside the navigator UI web page. Is that possible? Or is that too hard to do, you think?
+
+Idea only, no build. Not started. Not in PLAN.md.
+
+**What the owner asked.** A web page that reaches the host, for example charlot, from any browser. The owner logs in, then sees the workspaces, the chats, the terminals and the files in the browser. Nothing to install on that computer.
+
+**The problem today.** Bastion has two screens: the Mac app and the iPhone app. Both are native Swift, and both need Tailscale on the device, because the engine listens on the tailnet only (ARCHITECTURE.md 11). So a borrowed laptop, a work PC where the owner cannot install anything, a Windows or Linux computer (3.5, "Not covered: Windows") and an iPad cannot reach the host.
+
+**Not this: the whole screen of the Mac in a browser.** That exists already, free (Chrome Remote Desktop, for example). It shows the host's desktop, takes its mouse, and is small on a phone, like Screen Sharing in B14. This section is Bastion's own screens in a browser.
+
+### 77.1 Possible? Yes. How hard: the door and the login are medium, the screens are the real cost
+
+| Part | What it takes | Size |
+|---|---|---|
+| The protocol in a browser | A browser opens a WebSocket, and binary protobuf works in JavaScript: the TypeScript types are generated from `proto/`. Nothing in the protocol changes | Small |
+| The page | The engine serves the built page itself (`axum` is already a dependency of the engine). The page and the engine are then always the same build (ARCHITECTURE.md 5.2) | Small |
+| The door from the internet, with no Tailscale on the computer | Tailscale Funnel (77.2). It is the engine's first public door: today the internet reaches nothing (ARCHITECTURE.md 11) | Medium. The security review is the larger half |
+| The login | A passkey, approved once from a paired device (77.3). No password | Medium |
+| The screens | A third client: workspaces, chat, approvals, terminal, files, diffs. No Swift code runs in a browser, so each screen is built again | Large. Most of the work |
+
+**The answer to "too hard?": no.** The door and the login are about one train of builder cards. With the first cut of 77.4, the iPhone app's reach, the whole is about the size of part 7, the iPhone app. Matching the Mac app screen for screen is not the goal: the web page is for when the app is not there.
+
+### 77.2 The door: how a browser reaches the host
+
+| | A. Tailscale Funnel (proposed) | B. A relay server of ours | C. Tailscale on the computer |
+|---|---|---|---|
+| To install on the computer | Nothing | Nothing | The Tailscale app. The owner wants nothing |
+| Address | `https://charlot.<tailnet>.ts.net` | Our own domain | The tailnet address, as today |
+| Who sees the traffic | Only the host. Funnel passes the encrypted connection, and TLS ends on the host (from memory, to check in 77.7) | Our server, unless every frame is encrypted end to end | Only the host |
+| Cost | Free, and no new vendor: Bastion depends on Tailscale already (38.2) | A server to run, the "relay" that part 8 left waiting (CONTRACTS-8.md section 2) | Free |
+| Limits | Only ports 443, 8443 and 10000 (from memory, not checked). Funnel must be allowed in the tailnet's policy | Our uptime | Not the owner's ask |
+
+**Proposed: A.** Through Funnel, only two things answer before a login: the page and the login calls. The WebSocket answers only with a valid session.
+
+**Where Tailscale is still needed (asked by the owner on 22 Nov).** With A, Tailscale runs on the host only, as today. The computer with the browser needs nothing. To have no Tailscale anywhere:
+
+| Way | How | The catch |
+|---|---|---|
+| B. A relay server of ours (the way for other users) | The host dials out to our server, and the browser connects to it. The server passes the encrypted connection through by its name, as Funnel does, and the host holds its own certificate, so the server never reads a frame | A server to run and keep up. The protocol of the apps also has to cross it, so the Mac app and the iPhone app stop needing Tailscale too |
+| Cloudflare Tunnel | The host runs Cloudflare's program, which dials out to Cloudflare | Cloudflare ends the encryption, so it can read every frame. A new vendor and a domain at Cloudflare. From memory, not checked |
+| A port opened on the home router | Port forwarding, a name that follows the home address, and a free certificate | Breaks behind many internet boxes that share one public address. It shows the home address to the world. Not proposed |
+
+Proposed: A for the owner now, because Tailscale is already on charlot. B when Bastion is for other people, who should not have to install Tailscale. B is the "relay" that part 8 left waiting.
+
+**The `Origin` rule changes, and stays strict.** Today the engine rejects every request with an `Origin` header (ARCHITECTURE.md 11), so no web page can talk to it. With web access, it accepts exactly one origin, the host's own `https://<host>.<tailnet>.ts.net`, and still rejects every other one. A page in another tab of the same browser is still refused.
+
+**Off by default.** Settings, "Web access", one switch. On turns Funnel on for the host, and the phone gets a notice. Off closes the door at once, from the Mac or from the phone.
+
+### 77.3 The login: a passkey, never a password
+
+A passkey is a key pair that the browser makes for one website. The private half stays in the owner's iCloud Keychain (or 1Password), behind Face ID or Touch ID. The host keeps only the public half. Nothing is typed, so nothing can be guessed, and a key logger on a borrowed computer catches nothing. A passkey signs only for the host's real address, so a copy of the login page on another address gets nothing.
+
+1. **Once, to set it up.** On the owner's own Mac, the owner opens the host's address in Safari. The page shows "Waiting for your yes in Bastion" and 4 words, as the login of 38.3. A card in "Needs you", on the Mac app and the iPhone, shows the same 4 words, the browser and its network, with "Allow" and "Deny". After "Allow", the browser makes the passkey. iCloud Keychain syncs it to the iPhone.
+2. **On the owner's own computer.** "Log in", then Touch ID. No words, no card.
+3. **On a borrowed computer.** "Log in" shows a QR code. The owner scans it with the iPhone and confirms with Face ID. The passkey never leaves the phone, so nothing stays on that computer. The computer needs Bluetooth on: the phone proves it is near (from memory, to check in 77.7).
+4. **The session.** A cookie that scripts cannot read and that no other site can send (`Secure`, `HttpOnly`, `SameSite=Strict`). It also opens the WebSocket, because a browser sends the cookie with it. A box "This is not my computer" ends the session when the tab closes. Session times go into CONTRACTS.md with the card.
+5. **The list.** Settings, "Web sessions": each browser, its last use, and "Log out". The phone gets a notice at each new web login.
+
+For the engine, a web session is a new kind of device, beside the Mac's token and the phone's key (CONTRACTS-7.md). The check of a passkey is a P-256 signature, and `ring`, already a dependency of the engine, verifies it. So no new dependency is expected; to confirm with the card.
+
+### 77.4 What the page shows first
+
+**The first cut: the iPhone app's reach** (part 7, the first paragraph of CONTRACTS-7.md): the workspaces and their state, read a chat, send a message, answer an approval, a terminal. Then files and diffs, read only. Then each screen of the Mac app that the owner misses from the browser, one at a time.
+
+| Piece | Proposed | Why |
+|---|---|---|
+| Look | Design 15, "Focus", the same as the Mac app (ARCHITECTURE.md 10) | One product. The owner learns one layout |
+| Starting point | `testing-ui/`, the React mock of that design | Its layout and styles exist. Its data is fake, so the data layer is new, on the generated protobuf types |
+| Terminal | xterm.js (MIT), the terminal of VS Code and of most web terminals | It reads the same raw bytes as SwiftTerm. Nothing changes on the host (ARCHITECTURE.md 6) |
+| Code and diffs | Shiki, already in `testing-ui/` | Read only first |
+| On a phone's browser | The same page, laid out for a narrow screen | For a phone that has no Bastion app |
+
+### 77.5 Security: what changes
+
+| Attacker | Today | With web access on |
+|---|---|---|
+| The internet | Reaches nothing | Reaches the page and the login calls. Nothing else without a passkey of the owner |
+| A web page in another tab | Refused by the `Origin` rule | Still refused: only the host's own origin passes, and the cookie is never sent by another site |
+| A copy of the login page on another address | Not possible | Gets nothing: the passkey signs only for the real address |
+| Many login tries | Not possible | A rate limit on the login calls. The owner can close the door from the phone |
+| Malware on a borrowed computer | Not possible | Sees and acts while the owner is logged in, as on any website. Cannot log in again later: no passkey stays there |
+
+**The address becomes public.** Funnel's certificates show in public certificate logs, so the world can learn the host's address (from memory, to check). The login must hold on its own, and it does with a passkey only.
+
+### 77.6 What others do
+
+| Who | How | What to take |
+|---|---|---|
+| VS Code Remote Tunnels | `code tunnel` runs on the machine and prints `https://vscode.dev/tunnel/<machine>/<folder>`. The first time on a browser, the owner logs in with GitHub or Microsoft. Microsoft's tunnel service sits in the middle | Proof that "a web page, no install" works for coding on a far machine. Not a login through another company's account, and not a service in the middle |
+| code-server (Coder) | The machine serves VS Code to a browser by itself, behind a password. From memory, not checked | The host serves its own page (77.1). Not the password |
+| Tailscale Funnel | Public HTTPS to one node of the tailnet, with a certificate that Tailscale makes. From use, not checked here (38.5) | The door, 77.2 |
+| Chrome Remote Desktop | The whole screen of a computer in a browser. From memory | Not this idea (see the top of 77) |
+
+Sources: [VS Code Remote Tunnels](https://code.visualstudio.com/docs/remote/tunnels), [VS Code blog, "Remote Development Even Better", 7 Dec 2022](https://code.visualstudio.com/blogs/2022/12/07/remote-even-better).
+
+### 77.7 First step: a proof on charlot
+
+1. Turn Funnel on for charlot, on one test port. Open the address from the 16-inch with Tailscale off, and from Safari on the phone on 4G. Check that TLS ends on charlot.
+2. A test page, served by the engine, that makes a passkey after the 4-word yes, then opens the WebSocket and shows the workspace list live.
+3. The same login from a Windows computer, with the QR code and the iPhone.
+4. One terminal in the page, with xterm.js. Measure the time from a key to its echo, on Wi-Fi and on 4G, against the numbers of 57.1.
+5. A page on another address tries the WebSocket: refused.
+
+### 77.8 Open questions, each with a proposal
+
+1. Funnel, or a relay server of ours? Proposed: Funnel. No server of ours, and no vendor added (38.2).
+2. Everything at once, or the iPhone app's reach first? Proposed: the iPhone app's reach (77.4), then what the owner misses.
+3. Start from `testing-ui/`? Proposed: yes for the layout and the styles. The data layer is new.
+4. One host or several on one page? Proposed: one page for each host, at its own address, first. A list of hosts later.
+5. Can a web session answer approvals and type in terminals? Proposed: yes. The passkey proves the owner as well as a paired device does.
+6. Off by default? Proposed: yes, with a switch on the Mac and on the phone that closes the door at once.
+7. Which PLAN.md part? Proposed: a part after part 8. It reuses the pairing of part 7 and the yes card of 38.3.
+
+### 77.9 Status
+
+Idea only. Not started. Not in PLAN.md. No door, no login, no page, and no proof yet.
+
+## 78. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7922,3 +8045,4 @@ Idea only. Not started. Not in PLAN.md. No stream, no touch, and no proof yet.
 - Idea added 22 Nov, idea only and not started: 70, one profile of how the owner builds, applied to every new project. Not in PLAN.md. 70 points at 27, 28.6 and 32. One sentence in 28.6 and one in 32 point at 70. "Still to do for this list" moved from 70 to 71.
 - Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
 - Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
+- Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
