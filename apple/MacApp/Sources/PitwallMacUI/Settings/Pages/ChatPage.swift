@@ -126,12 +126,33 @@ final class ChatSettings: ObservableObject {
     private let defaults: UserDefaults
     private var values: [String: String] = [:]
 
+    /// Card A1201. Where `opensStartSteps` is saved. It is no row of the page: the head of the steps sets it.
+    static let startStepsKey = "settings.chat.startStepsOpen"
+
+    /// Card A1201 (CONTRACTS-12.md 8.4). The steps of a start that runs show open: the owner opened them once,
+    /// and the next starts show them open, until he closes them. Closed at first.
+    private(set) var opensStartSteps: Bool
+
     /// A saved value that the row cannot hold (a choice no longer offered) is logged, and the initial one is used.
     init(defaults: UserDefaults) {
         self.defaults = defaults
         for setting in ChatSetting.all {
             values[setting.id] = Self.saved(setting, in: defaults) ?? setting.initial
         }
+        let saved = defaults.object(forKey: Self.startStepsKey)
+        if saved != nil, !(saved is Bool) {
+            chatSettingsLogger.error("\(Self.startStepsKey, privacy: .public) holds \(String(describing: saved), privacy: .public): the steps start closed")
+        }
+        opensStartSteps = saved as? Bool ?? false
+    }
+
+    /// Card A1201. Sets and saves `opensStartSteps`, and posts `didChange` when it changed.
+    func setOpensStartSteps(_ open: Bool) {
+        guard open != opensStartSteps else { return }
+        objectWillChange.send()
+        opensStartSteps = open
+        defaults.set(open, forKey: Self.startStepsKey)
+        NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 
     private static func saved(_ setting: ChatSetting, in defaults: UserDefaults) -> String? {

@@ -456,18 +456,28 @@ public struct RestoredRow: Equatable, Sendable, Identifiable {
     }
 }
 
-/// The agent works and shows nothing yet.
+/// The agent works and shows nothing yet. Card A1201: or the steps of the
+/// start of its process (CONTRACTS-12.md 8), live, then folded into one
+/// line that stays in the transcript.
 public struct WorkingRow: Equatable, Sendable, Identifiable {
-    /// Always "working".
+    /// "working" for the row at the end of the chat. Card A1201:
+    /// `start-<start_id>` for the folded line of a start that ended.
     public var id: String
     public var gapAbove: ChatGap
-    /// "Starting Claude" in the state `starting`, "Working" in the state `running`.
+    /// "Starting Claude" in the state `starting`, "Working" in the state
+    /// `running`. Card A1201: with `start`, its `title`: the label of the
+    /// step that runs ("Connecting MCP servers"), or the folded line
+    /// ("Started in 52 s · slowest: startup hooks 32 s").
     public var text: String
+    /// Card A1201. The steps of the start. `nil`: no steps (a Codex or ACP
+    /// chat, an engine of an older part), the row of before.
+    public var start: StartRow?
 
-    public init(id: String, gapAbove: ChatGap, text: String) {
+    public init(id: String, gapAbove: ChatGap, text: String, start: StartRow? = nil) {
         self.id = id
         self.gapAbove = gapAbove
         self.text = text
+        self.start = start
     }
 }
 
@@ -515,6 +525,9 @@ public enum ChatRows {
     /// - A checkpoint with `restored` true: one `.restored` row. Any other
     ///   checkpoint: no row.
     /// - A turn whose `completed` is set: one `.turnEnd` row. Else no row.
+    /// - Card A1201. A start (its stored `start_steps`): one `.working` row
+    ///   with the ID of the entry, `start` `StartSteps.row(steps,
+    ///   eventTsMs: 0)` and its `title` as the text.
     ///
     /// **Groups.** Tool calls that give lines go into one `.tools` row as
     /// long as no entry between them gives a row. An entry that gives no
@@ -526,7 +539,12 @@ public enum ChatRows {
     ///   `entries` has: one `.approval` row, in the order of `approvals`.
     /// - One `.working` row when the state of the chat is `starting` or
     ///   `running`, unless the last row so far is a `.text` or a
-    ///   `.reasoning` row with `isStreaming` true.
+    ///   `.reasoning` row with `isStreaming` true. Card A1201: also when a
+    ///   start runs (`state.startSteps`, not `done`), whatever the state of
+    ///   the chat (CONTRACTS-12.md 8.7: no blank chat while the engine
+    ///   prepares). Then its `start` is `StartSteps.row(state.startSteps,
+    ///   eventTsMs: state.startStepsTsMs)` and its text the `title` of
+    ///   that.
     ///
     /// **The gap above a row** is the first of these that fits:
     /// 1. The first row: `.none`.
@@ -655,6 +673,10 @@ public enum ChatRows {
                     flush()
                     rows.append(.turnEnd(turnEndRow(entry: entry, turn: turn, completed: completed, entries: state.entries, time: formatTime(entry.tsMs))))
                 }
+            case .start(let steps):
+                flush()
+                let start = StartSteps.row(steps, eventTsMs: 0)
+                rows.append(.working(WorkingRow(id: entry.id, gapAbove: .none, text: start.title, start: start)))
             }
         }
         flush()
@@ -669,7 +691,9 @@ public enum ChatRows {
         }
 
         let session = state.chat.state
-        if session == .starting || session == .running {
+        if let live = state.startSteps.flatMap({ $0.done ? nil : StartSteps.row($0, eventTsMs: state.startStepsTsMs) }), !live.title.isEmpty {
+            rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: live.title, start: live)))
+        } else if session == .starting || session == .running {
             let quiet = rows.last.map { row -> Bool in
                 switch row {
                 case .text(let text): return text.isStreaming

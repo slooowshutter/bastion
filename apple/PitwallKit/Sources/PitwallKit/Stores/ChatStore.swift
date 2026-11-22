@@ -28,10 +28,15 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
         /// A checkpoint that was made, or a restore.
         case checkpoint(PWCheckpointEvent)
         case turn(ChatTurn)
+        /// Card A1201. The steps of a start that ended, from its stored
+        /// `start_steps` event (CONTRACTS-12.md 2.3): the folded line of
+        /// the transcript.
+        case start(PWStartSteps)
     }
 
     /// The same for the whole life of the row: the ID of the item,
-    /// `turn-<turn_id>`, `notice-<seq>` or `checkpoint-<seq>`.
+    /// `turn-<turn_id>`, `notice-<seq>`, `checkpoint-<seq>` or (card
+    /// A1201) `start-<start_id>`.
     public var id: String
     public var turnID: String
     /// The time of the first stored event of the row, on the clock of the
@@ -128,6 +133,12 @@ public struct ChatState: Equatable, Sendable {
     /// of the stream: the first one of each nested chat only.
     /// `ChatRows.make` gives each its row.
     public var nestedRuns: [PWAgentEvent] = []
+    /// Card A1201. The steps of the start that runs: the newest transient
+    /// `start_steps` event (CONTRACTS-12.md 2.3). `nil` when no start runs,
+    /// and once the stored event of that start came.
+    public var startSteps: PWStartSteps?
+    /// `ts_ms` of that event: the host's clock when it was sent.
+    public var startStepsTsMs: UInt64 = 0
     /// The last stored event that was applied.
     public var lastSeq: UInt64 = 0
     /// The oldest stored event that `entries` holds: `before_seq` of the
@@ -177,8 +188,14 @@ public enum ChatStore {
     ///   `output(_:_:to:)`.
     /// - `nested_run` is kept in `nestedRuns`, unless one of the same nested
     ///   chat is held already.
+    /// - Card A1201. `start_steps`, transient: it is the start that runs
+    ///   (`startSteps`, with its `ts_ms`), unless the stored event of that
+    ///   start came already. Stored: the row `start-<start_id>` (in place
+    ///   of one with that ID), and the start that runs with that ID is no
+    ///   more. A stored `session_exited` ends the start that runs too.
     /// - `raw`, `session_started` and `turn_started` add nothing. A transient
-    ///   event that is not `item_started` or `item_delta` changes nothing.
+    ///   event that is not `item_started`, `item_delta` or `start_steps`
+    ///   changes nothing.
     ///
     /// So the state is the same for a client that saw the transient events
     /// and for one that did not, at each end of a turn.
@@ -307,6 +324,20 @@ public enum ChatStore {
             state.approvals.removeAll { $0.id == resolved.requestID }
         case .sessionExited? where stored:
             state.approvals.removeAll()
+            state.startSteps = nil
+        case .startSteps(let steps)? where stored:
+            let entry = ChatEntry(id: "start-\(steps.startID)", turnID: event.turnID, tsMs: event.tsMs, body: .start(steps))
+            if let index = index(state, entry.id) {
+                state.entries[index].body = entry.body
+            } else {
+                state.entries.append(entry)
+            }
+            if state.startSteps?.startID == steps.startID { state.startSteps = nil }
+        case .startSteps(let steps)?:
+            // A transient event can come after the stored one of its start.
+            guard index(state, "start-\(steps.startID)") == nil else { break }
+            state.startSteps = steps
+            state.startStepsTsMs = event.tsMs
         case .usageUpdated(let usage)? where stored:
             if usage.hasContextUsed {
                 state.usage.contextUsed = usage.contextUsed
@@ -581,8 +612,8 @@ public final class ChatModel {
 
     /// Sends a prompt. It is in the queue at once, as `sending`. An error
     /// takes it out again and is thrown: the caller keeps the text.
-    public func send(_ blocks: [PWPromptBlock]) async throws {
-        let promptID = PitwallID.make()
+    /// Card A1201: the caller may give the `prompt_id` (it times the prompt).
+    public func send(_ blocks: [PWPromptBlock], promptID: String = PitwallID.make()) async throws {
         ChatStore.sending(&state, promptID: promptID, blocks: blocks)
         do {
             ChatStore.sent(&state, try await connection.sendPrompt(blocks, to: chatID, promptID: promptID))

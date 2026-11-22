@@ -84,6 +84,10 @@ public final class ChatController {
     var openFile: @MainActor (String) -> Void = { _ in }
     /// "Show the folder": the Files drawer at a path of the workspace.
     var showFolder: @MainActor (String) -> Void = { _ in }
+    /// Card A1201. "MCP servers…" of the cause of a slow start: the Agents
+    /// page of Settings for that host, at its servers. `nil`: the Agents
+    /// page (`openAgentsSheet`).
+    var openServers: (@MainActor (_ hostID: String) -> Void)?
 
     // MARK: State
 
@@ -146,6 +150,9 @@ public final class ChatController {
     /// the chat in front before, or the chat whose link was used.
     var bringNear: String?
     private var keyboardObservation: NSKeyValueObservation?
+    /// Card A1201. The intervals of the prompts that this app sent and whose
+    /// end did not come yet, by `prompt_id` (`ChatSignposts`).
+    var signposts: [String: ChatSignposts.Prompt] = [:]
 
     let header = ChatHeaderView()
     /// Card A966. The chats that wait on the owner, followed with no pane (`ChatFollow`).
@@ -732,6 +739,7 @@ public final class ChatController {
         }
         let before = shellKey(slot)
         model.receive(event)
+        if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
         noteEdits(event, of: slot)
         stateChanged(slot, from: before)
     }
@@ -942,6 +950,15 @@ public final class ChatController {
             answer(requestID, decision: option, in: shown)
         case .openChat(let chatID):
             open(chatID, from: shown)
+        case .startSteps(let open):
+            // Card A1201: the app's setting; every list follows it (`ChatSettings.didChange`).
+            chatSettings.setOpensStartSteps(open)
+        case .mcpServers:
+            if let openServers {
+                openServers(shown.hostID)
+            } else {
+                openAgentsSheet(onHost: shown.hostID)
+            }
         }
     }
 
@@ -1328,13 +1345,17 @@ public final class ChatController {
             Task { giveBack("no connection to this host") }
             return
         }
+        // Card A1201: the click is the start of `send` and `firstRow`.
+        let promptID = PitwallID.make()
+        signposts[promptID] = ChatSignposts.begin(chatID: chat.chatID)
         // It shows as "Sending" once it leaves, before the host answers.
-        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID)
+        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID)
         Task {
             do {
                 try await sent.value
                 for file in files { self.uploaded[file.id] = nil }
             } catch {
+                self.signposts.removeValue(forKey: promptID)?.endFailed()
                 giveBack(Self.text(of: error))
             }
             if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
@@ -1496,7 +1517,9 @@ public final class ChatController {
     /// that the prompt is sent: the mark leaves the main actor once the
     /// model waits for the connection, at the same priority (the actor runs
     /// the jobs of one priority in the order they came).
-    func enqueue(_ blocks: [PWPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String) -> Task<Void, any Error> {
+    func enqueue(
+        _ blocks: [PWPromptBlock], through model: ChatModel, on connection: Connection, ofHost hostID: String, promptID: String = PitwallID.make()
+    ) -> Task<Void, any Error> {
         let (before, sent) = takePlace(ofHost: hostID)
         return Task(priority: Self.callPriority) {
             if let before { for await _ in before {} }
@@ -1507,7 +1530,34 @@ public final class ChatController {
                 if let slot = self.slots[model.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
                 await Self.mark(on: connection, sent: sent)
             }
-            try await model.send(blocks)
+            try await model.send(blocks, promptID: promptID)
+        }
+    }
+
+    // MARK: - Signposts (card A1201)
+
+    /// The `prompt` event of a prompt that this app sent: the end of `send`.
+    private func endSend(_ promptID: String) {
+        guard var marks = signposts[promptID], marks.send != nil else { return }
+        marks.endSend()
+        signposts[promptID] = marks.isOver ? nil : marks
+    }
+
+    /// The list of a chat put new rows in its table: the first row of the
+    /// reply to a prompt is a row after the message of that prompt that is
+    /// not a message of the owner nor a working row. Its arrival ends `firstRow`.
+    func rowsDrawn(_ rows: [ChatRow], chatID: String) {
+        for (promptID, var marks) in signposts where marks.chatID == chatID && marks.firstRow != nil {
+            guard let message = rows.firstIndex(where: { $0.id == "prompt-\(promptID)" }) else { continue }
+            let replied = rows[(message + 1)...].contains { row in
+                switch row {
+                case .user, .working: return false
+                default: return true
+                }
+            }
+            guard replied else { continue }
+            marks.endFirstRow()
+            signposts[promptID] = marks.isOver ? nil : marks
         }
     }
 

@@ -211,6 +211,11 @@ extension ChatController {
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.send(action, in: slot)
         }
+        // Card A1201: the first row of a reply ends the signpost `firstRow`.
+        pane.list.onRowsApplied = { [weak self, weak pane] rows in
+            guard let self, !self.signposts.isEmpty, let slot = self.slot(holding: pane) else { return }
+            self.rowsDrawn(rows, chatID: slot.chat.chatID)
+        }
     }
 
     private func slot(holding pane: ChatPaneView?) -> ChatPaneSlot? {

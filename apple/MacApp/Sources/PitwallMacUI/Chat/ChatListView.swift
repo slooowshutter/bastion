@@ -38,6 +38,13 @@ public enum ChatListAction: Equatable, Sendable {
     case decide(requestID: String, option: PWApprovalOption)
     /// A click on the row of a nested run: the nested chat to open.
     case openChat(String)
+    /// Card A1201. The head of the steps of a start that runs: the owner
+    /// opens or closes them. Its owner keeps the choice in the app's
+    /// settings, for the next starts (CONTRACTS-12.md 8.4).
+    case startSteps(open: Bool)
+    /// Card A1201. "MCP servers…" of the cause of a slow start: Settings at
+    /// the Agents page, for the host of the chat (CONTRACTS-12.md 8.6).
+    case mcpServers
 }
 
 /// The identifiers of the views of the list: `view.identifier?.rawValue`.
@@ -233,7 +240,11 @@ public struct ChatListChange: Equatable, Sendable {
 /// - `.working`: a row of the height `workingLineHeight`: an arc of
 ///   `workingDot` in `soft` that turns once in 1.6 seconds (still when the
 ///   person asked for less motion), `workingGap`, the text in
-///   `workingSize`, `soft`.
+///   `workingSize`, `soft`. Card A1201: a row with a `start` is the view
+///   and the height of `StartStepsView`. It is open while the start runs
+///   when `settings` says so (`ChatSettings.opensStartSteps`), and once it
+///   ended when `expanded` holds the ID of the row. A change of that
+///   setting draws those rows again, and only them.
 /// - `.tools`, `.reasoning`, `.approval`: the view and the height that
 ///   `ChatBlockViews` gives for the row, the content width, `expanded` and
 ///   `host`. Its actions go to `onAction` as they are.
@@ -357,7 +368,11 @@ public final class ChatListView: NSView {
     /// `<item id>#output` (the output of that tool line is open),
     /// `<item id>#all` (that output shows all its lines), the ID of a
     /// `.reasoning` row (its text is open). The list never changes the set:
-    /// a click sends `.toggle(key)`, and the owner sets the new set.
+    /// a click sends `.toggle(key)`, and the owner sets the new set. Card
+    /// A1201: the ID of the folded line of a start (its steps show), and
+    /// `start-<start_id>#mcp.<status>`: the group `failed` or `needs_auth`
+    /// of its servers is open (closed at first), any other group is closed
+    /// (open at first).
     ///
     /// A new value reloads, at the next `applyPending`, the rows of each key
     /// that was added or removed: the row with that ID, or the `.tools` row
@@ -398,6 +413,10 @@ public final class ChatListView: NSView {
 
     /// The table, for tests. Its rows are those of the last `applyPending`.
     public var tableView: NSTableView { table }
+
+    /// Card A1201. Called after an `applyPending` that inserted rows, with
+    /// the rows of the table: its owner ends the signpost `firstRow` there.
+    var onRowsApplied: (@MainActor ([ChatRow]) -> Void)?
 
     /// What the last `applyPending` did. A test hook: it counts the rows
     /// that were drawn again.
@@ -446,6 +465,9 @@ public final class ChatListView: NSView {
     private var look: RowLook
     /// The rows that stay are drawn again at the next `applyPending`: `look` changed.
     private var lookDirty = false
+    /// Card A1201. Only the open state of the steps that run changed: their
+    /// rows alone are drawn again.
+    private var startDirty = false
 
     public init() {
         settings = .shared
@@ -574,7 +596,16 @@ public final class ChatListView: NSView {
     private func applySettings() {
         let now = RowLook(settings, appearanceSettings)
         guard now != look else { return }
+        var before = look
+        before.opensStartSteps = now.opensStartSteps
         look = now
+        // Card A1201: only the steps that run open or close.
+        if before == now {
+            startDirty = true
+            guard didReload else { return }
+            applyPending()
+            return
+        }
         heightCache.removeAll()
         lookDirty = true
         guard didReload else { return }
@@ -624,6 +655,9 @@ public final class ChatListView: NSView {
 
             var reloadIDs = Set<String>()
             if lookDirty { reloadIDs.formUnion(newRows.map(\.id)) }
+            if startDirty {
+                for row in newRows { if case .working(let working) = row, working.start?.done == false { reloadIDs.insert(row.id) } }
+            }
             for key in expandDirty { reloadIDs.formUnion(affectedIDs(for: key, in: newRows)) }
             if hostDirty {
                 for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
@@ -669,6 +703,7 @@ public final class ChatListView: NSView {
 
         expandDirty.removeAll()
         lookDirty = false
+        startDirty = false
         hostDirty = false
         offDirty = false
         noticeDirty = false
@@ -692,6 +727,7 @@ public final class ChatListView: NSView {
 
         _ = measureVisibleRows()
         maybeLoadOlder()
+        if !change.inserted.isEmpty { onRowsApplied?(tableRows) }
     }
 
     /// True when the end of the content is at most
@@ -771,7 +807,7 @@ public final class ChatListView: NSView {
 
     /// True when the next `applyPending` has something to do.
     private var hasPendingWork: Bool {
-        lookDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty || shown(pendingRows) != tableRows
+        lookDirty || startDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty || shown(pendingRows) != tableRows
     }
 
     @objc private func frameTick() {
@@ -918,6 +954,10 @@ public final class ChatListView: NSView {
                 ids.append(tools.id)
             case .reasoning(let reasoning) where reasoning.id == key:
                 ids.append(reasoning.id)
+            // Card A1201: the steps of a start: its folded line, and the
+            // row of the start that runs (`start-<start_id>#mcp.<status>`).
+            case .working(let working) where working.id == key || working.start.map({ $0.key == base }) == true:
+                ids.append(working.id)
             default:
                 break
             }
@@ -977,6 +1017,12 @@ public final class ChatListView: NSView {
         }
         guard let a else { return b }
         return rank(a) >= rank(b) ? a : b
+    }
+
+    /// Card A1201. True when the steps of a row show: while the start runs,
+    /// as the app's setting says; once it ended, when `expanded` holds the row.
+    private func startIsOpen(_ working: WorkingRow, _ start: StartRow) -> Bool {
+        start.done ? currentExpanded.contains(working.id) : look.opensStartSteps
     }
 
     /// What `ChatBlockViews` gets as open for a row: `expanded`, with the
@@ -1054,7 +1100,9 @@ public final class ChatListView: NSView {
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
-        case .working: return Theme.Chat.workingLineHeight
+        case .working(let working):
+            guard let start = working.start else { return Theme.Chat.workingLineHeight }
+            return StartStepsView.height(start, width: width, open: startIsOpen(working, start), expanded: currentExpanded)
         }
     }
 
@@ -1118,7 +1166,11 @@ public final class ChatListView: NSView {
             if !notice.action.isEmpty { return makeNoticeWithButtons(notice) }
             return makeNotice(notice.text, level: notice.level)
         case .restored(let restored): return makeNotice(restored.text, level: .info)
-        case .working(let working): return makeWorking(working)
+        case .working(let working):
+            guard let start = working.start else { return makeWorking(working) }
+            return StartStepsView.make(working, start: start, width: width, open: startIsOpen(working, start), expanded: currentExpanded) { [weak self] action in
+                self?.onAction?(action)
+            }
         }
     }
 
@@ -1960,6 +2012,8 @@ private struct RowLook: Equatable {
     var showsTimes: Bool
     /// Card A951. The chat text size of the Appearance page.
     var chatSize: CGFloat
+    /// Card A1201. The steps of a start that runs show open.
+    var opensStartSteps: Bool
 
     @MainActor
     init(_ settings: ChatSettings, _ appearance: AppearanceSettings) {
@@ -1967,6 +2021,7 @@ private struct RowLook: Equatable {
         opensTools = settings.opensTools
         showsTimes = settings.showsTimes
         chatSize = appearance.chatSize
+        opensStartSteps = settings.opensStartSteps
     }
 
     /// The chat's sizes against the theme's: 1 at the default size.
