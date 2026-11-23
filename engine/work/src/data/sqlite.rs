@@ -813,10 +813,10 @@ fn console_statement(conn: &Connection, brake: &Brake, sql: &str) -> Result<pb::
         return Err(EngineError::invalid("Run one statement at a time."));
     }
     let columns: Vec<pb::DataResultColumn> = statement
-        .column_names()
-        .map(|name| pb::DataResultColumn {
-            name: name.to_string(),
-            r#type: String::new(),
+        .columns()
+        .map(|column| pb::DataResultColumn {
+            name: column.name().to_string(),
+            r#type: column.decl_type().unwrap_or_default().to_string(),
         })
         .collect();
     let read = collect(&mut statement, [], DATA_QUERY_ROWS_MAX, DATA_CELL_MAX_BYTES, brake);

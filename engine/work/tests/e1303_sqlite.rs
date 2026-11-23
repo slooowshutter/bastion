@@ -702,6 +702,11 @@ async fn e1303_the_console_reads_and_refuses_writes_and_a_second_statement() {
     let read = world.query(&id, "SELECT id, name FROM users ORDER BY id").await.expect("rows");
     let names: Vec<&str> = read.columns.iter().map(|column| column.name.as_str()).collect();
     assert_eq!(names, ["id", "name"]);
+    let types: Vec<&str> = read.columns.iter().map(|column| column.r#type.as_str()).collect();
+    assert_eq!(types, ["INTEGER", "TEXT"]);
+    let counted = world.query(&id, "SELECT count(*) AS n, note FROM users").await.expect("a count");
+    let types: Vec<&str> = counted.columns.iter().map(|column| column.r#type.as_str()).collect();
+    assert_eq!(types, ["", ""], "an expression and a column declared with no type have none");
     assert_eq!(column_of(&read, 1), ["Ada", "Bo"]);
     assert_eq!(read.tag, "SELECT 2");
     assert!(!read.more);
