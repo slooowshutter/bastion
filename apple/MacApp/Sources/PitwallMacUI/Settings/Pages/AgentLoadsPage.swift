@@ -378,10 +378,12 @@ private struct AgentLoadsServerRow: View {
                     if server.canSignIn || server.canReconnect || server.canGive {
                         Divider()
                     }
+                    // A choice holds for every account of the agent (CONTRACTS-12.md
+                    // 9.4): a chat can move to another account by itself.
                     if server.isOff {
-                        Button("Turn on") { loads.perform(.serverOn(server.id), shown: keys) }
+                        Button("Turn on for every account") { loads.perform(.serverOn(server.id), shown: keys) }
                     } else {
-                        Button("Turn off") { loads.perform(.serverOff(server.id), shown: keys) }
+                        Button("Turn off for every account") { loads.perform(.serverOff(server.id), shown: keys) }
                     }
                 }
                 .disabled(busy != nil || signIn != nil)
