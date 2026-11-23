@@ -499,8 +499,13 @@ public final class ReviewController {
         guard selection.workspace.state == .ready else {
             if selection.workspace.state == .failed {
                 // A failed setup is never done by itself: the owner tries again.
+                // The cause shows whole here: the list and the bar cut it.
                 let id = selection.workspace.workspaceID
-                hint("The setup of this workspace failed. Its \(drawer.title.lowercased()) show once it is ready.", button: "Try again") { [weak self] in
+                let message = selection.workspace.error.message
+                let cause = message.isEmpty
+                    ? "Its \(drawer.title.lowercased()) show once it is ready."
+                    : "\(WorkspaceList.stepText(selection.workspace.step)): \(message)"
+                hintView(drawer).show(title: "The setup of this workspace failed.", detail: cause, button: "Try again") { [weak self] in
                     self?.retryWorkspace(id)
                 }
             } else if let reason = WorkspaceHeader.movedReason(selection.workspace, nameOfHostID: nameOfHostID) {

@@ -35,6 +35,8 @@ message ClientMessage {
     // The device ends its own request while it waits for the answer of the
     // owner (CONTRACTS-7.md 4.4).
     PairCancel pair_cancel = 12;
+    // Part 11 (CONTRACTS-11.md 3.1). Protocol 2 only. The mic of a talk.
+    TalkAudio talk_audio = 13;
   }
 }
 
@@ -64,6 +66,9 @@ message HostMessage {
     PairPending pair_pending = 21;
     // The end of a pairing. The host closes the connection after it.
     PairResult pair_result = 22;
+    // Part 11 (CONTRACTS-11.md 3.1). Protocol 2 only. One event of a
+    // `talk:` stream.
+    TalkEvent talk_event = 23;
   }
 }
 
@@ -241,6 +246,9 @@ message ResumeReset {
     SessionReset session = 7;
     // Part 4: for the `device` stream (CONTRACTS-4.md section 14).
     DeviceReset device = 8;
+    // Part 11: for a `talk:<talk_id>` stream (CONTRACTS-11.md 3.2). Protocol 2
+    // only.
+    TalkReset talk = 9;
   }
 }
 
@@ -492,6 +500,13 @@ message Command {
     SetVoiceKey set_voice_key = 103;
     StartVoice start_voice = 104;
     ReadIdea read_idea = 105;
+    // Part 11 (CONTRACTS-11.md section 5): talks and voice settings.
+    // Protocol 2 only.
+    ListTalks list_talks = 106;
+    ReadTalk read_talk = 107;
+    ReadVoiceSettings read_voice_settings = 108;
+    SetVoiceSettings set_voice_settings = 109;
+    ListVoices list_voices = 110;
   }
 }
 
@@ -588,6 +603,11 @@ message CommandResult {
     FeedbackList feedback_list = 68;
     Feedback feedback = 69;
     VoiceSession voice_session = 70;
+    // Part 11 (CONTRACTS-11.md section 5).
+    TalkList talks = 71;
+    Talk talk = 72;
+    VoiceSettings voice_settings = 73;
+    VoiceList voices = 74;
   }
 }
 
@@ -3136,6 +3156,9 @@ message Idea {
   int64 created_ms = 7;
   // The device that saved it.
   string device_id = 8;
+  // Part 11: the talk it was said in (CONTRACTS-11.md 2.2). Empty for a
+  // typed idea and for an idea of version 1.
+  string talk_id = 9;
 }
 
 message IdeaList {
@@ -3211,4 +3234,155 @@ message StartVoice {}
 message VoiceSession {
   // The signed `wss://` address that the app opens as it is. Short-lived.
   string signed_url = 1;
+}
+
+// ==================================================================== part 11
+// The voice agent, version 2: the host runs the talk (CONTRACTS-11.md).
+
+// The mic of a talk, on the handle of its `talk:` subscription: PCM 16 kHz,
+// 16 bit little endian, mono. The phone sends 100 ms at a time.
+message TalkAudio {
+  uint32 handle = 1;
+  bytes pcm = 2;
+}
+
+// The answer to a `talk:` subscribe once ElevenLabs answered: the part runs.
+message TalkReset {
+  string talk_id = 1;
+  string conversation_id = 2;
+  // 1 for a new talk, then 2, 3… for each resume.
+  uint32 part = 3;
+}
+
+// One event of a `talk:` stream.
+message TalkEvent {
+  uint32 handle = 1;
+  oneof event {
+    // The agent's speech, PCM 16 kHz, 16 bit little endian, mono.
+    bytes audio = 2;
+    // A new line, or a line that ElevenLabs corrected (the same seq).
+    TalkLine line = 3;
+    // The owner spoke over the agent: stop playing at once.
+    TalkInterruption interruption = 4;
+    // The agent saved an idea (no transcript).
+    Idea idea_saved = 5;
+    // The last event of the part. Nothing more comes on the handle.
+    TalkEnded ended = 6;
+  }
+}
+
+message TalkInterruption {}
+
+message TalkLine {
+  // From 1, on across the parts of a talk.
+  uint32 seq = 1;
+  // "owner" or "agent".
+  string who = 2;
+  string text = 3;
+  int64 at_ms = 4;
+  uint32 part = 5;
+}
+
+enum TalkEndReason {
+  // The part runs.
+  TALK_END_REASON_UNSPECIFIED = 0;
+  // Stop on the phone (unsubscribe).
+  TALK_END_REASON_STOPPED = 1;
+  // The agent ended it (end_call, its silence or time limit).
+  TALK_END_REASON_AGENT = 2;
+  // The connection of the phone ended, or no audio for TALK_NO_AUDIO_END.
+  TALK_END_REASON_PHONE_LOST = 3;
+  TALK_END_REASON_ELEVENLABS_LOST = 4;
+  // Another talk started or resumed on this host.
+  TALK_END_REASON_REPLACED = 5;
+  TALK_END_REASON_ENGINE_STOPPED = 6;
+  TALK_END_REASON_FAILED = 7;
+}
+
+message TalkEnded {
+  TalkEndReason reason = 1;
+  // One line for the owner when reason is FAILED or ELEVENLABS_LOST.
+  string message = 2;
+}
+
+// The talks, newest first by the start of their last part.
+message ListTalks {}
+
+// One whole talk. The answer is `talk`.
+message ReadTalk {
+  string talk_id = 1;
+}
+
+message Talk {
+  string talk_id = 1;
+  // The device that started it.
+  string device_id = 2;
+  int64 started_ms = 3;
+  // ElevenLabs' title of the first part; empty until then.
+  string title = 4;
+  // The first line of the owner, cut to TALK_FIRST_LINE_MAX_BYTES.
+  string first_line = 5;
+  uint32 idea_count = 6;
+  // The time talked: the sum of the lengths of the parts (a part that runs
+  // counts until now).
+  int64 length_ms = 7;
+  // read_talk: every part. list_talks: the last part only.
+  repeated TalkPart parts = 8;
+  // read_talk only, in seq order.
+  repeated TalkLine lines = 9;
+  // read_talk only, oldest first, each with an empty transcript.
+  repeated Idea ideas = 10;
+}
+
+message TalkPart {
+  uint32 part = 1;
+  string conversation_id = 2;
+  string device_id = 3;
+  int64 started_ms = 4;
+  // 0 while it runs.
+  int64 ended_ms = 5;
+  TalkEndReason end_reason = 6;
+  // From ElevenLabs after the end; empty until then.
+  string summary = 7;
+}
+
+message TalkList {
+  repeated Talk talks = 1;
+}
+
+// The voice settings of this host. The answer is `voice_settings`.
+message ReadVoiceSettings {}
+
+// Replaces the voice settings of this host. The answer is `voice_settings`.
+message SetVoiceSettings {
+  // "keep", "little", "more" or "most".
+  string music = 1;
+  string voice_id = 2;
+  string voice_name = 3;
+}
+
+message VoiceSettings {
+  // How far the phone lowers other apps' audio while someone speaks:
+  // "keep", "little", "more" or "most".
+  string music = 1;
+  // The ElevenLabs voice of the agent.
+  string voice_id = 2;
+  string voice_name = 3;
+  // False: nothing stored yet, these are the defaults.
+  bool stored = 4;
+}
+
+// The voices of the ElevenLabs account of this host's key.
+message ListVoices {}
+
+message Voice {
+  string voice_id = 1;
+  string name = 2;
+  string description = 3;
+  // A public MP3 that plays with no key. May be empty.
+  string preview_url = 4;
+}
+
+message VoiceList {
+  repeated Voice voices = 1;
 }

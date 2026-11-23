@@ -30,6 +30,15 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case ideasTalking = "ideas-talking"
     /// One idea, with the transcript of its talk.
     case idea
+    /// Card A1101: the Talks page of the Ideas tab.
+    case ideasTalks = "ideas-talks"
+    /// The Ideas tab while its host cannot be reached: Talk dimmed, the
+    /// lists not up to date.
+    case ideasOffline = "ideas-offline"
+    /// One talk with two parts.
+    case talk
+    /// The Voice sheet over the Ideas tab.
+    case voice
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -38,7 +47,9 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideas: PhoneIdeasSample.values()
         case .ideasEmpty: PhoneIdeasSample.empty
         case .ideasTalking: PhoneIdeasSample.talking
-        case .workspaces, .chat, .terminal, .idea: nil
+        case .ideasTalks: PhoneIdeasSample.talksPage
+        case .ideasOffline: PhoneIdeasSample.offline
+        case .workspaces, .chat, .terminal, .idea, .talk, .voice: nil
         }
     }
 }
@@ -51,9 +62,11 @@ extension PhoneScreen {
         case .workspaces: WorkspacesScreen().phoneTabBar(.workspaces)
         case .chat: ChatScreen()
         case .terminal: TerminalScreen()
-        case .ideas, .ideasEmpty, .ideasTalking:
+        case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline:
             IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
         case .idea: IdeaScreen(values: PhoneIdeasSample.idea)
+        case .talk: TalkScreen(values: PhoneTalksSample.talkValues)
+        case .voice: PhoneVoiceSheetPicture()
         }
     }
 }
@@ -145,7 +158,7 @@ public struct PhoneRoot: View {
         case .chat: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
-        case .ideas, .ideasEmpty, .ideasTalking, .idea: return []
+        case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice: return []
         }
     }
 
@@ -154,7 +167,7 @@ public struct PhoneRoot: View {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return screen == .idea || screen.ideasSample != nil ? screen : nil
+        return [.idea, .talk, .voice].contains(screen) || screen.ideasSample != nil ? screen : nil
     }
 
     public var body: some View {
@@ -266,8 +279,8 @@ struct PhoneLiveRoot: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [PhoneLiveRoute] = []
     @State private var tab = PhoneTab.workspaces
-    /// The ideas opened over the Ideas tab, by ID.
-    @State private var ideaPath: [String] = []
+    /// The ideas and talks opened over the Ideas tab.
+    @State private var ideaPath: [IdeasRoute] = []
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
@@ -296,7 +309,7 @@ struct PhoneLiveRoot: View {
             notifier.push?.begin()
             PhoneRoot.began(model: model, flow: flow)
             loaded = true
-            await AppLife(model: model).run()
+            await AppLife(model: model, talk: talk).run()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             PhoneRoot.scenePhaseChanged(phase, life: life)
@@ -321,6 +334,10 @@ struct PhoneLiveRoot: View {
             // A notification opens a chat: its tab comes forward.
             if !routes.isEmpty { tab = .workspaces }
         }
+        .onChange(of: tab) { _, shown in
+            // The lists of the Ideas tab are read again each time it comes forward (CONTRACTS-11.md 7.7).
+            if shown == .ideas { Task { await ideas.refreshAll() } }
+        }
         .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
             if kept != path { path = kept }
         }
@@ -342,13 +359,15 @@ struct PhoneLiveRoot: View {
             }
             .phoneTab(shown: tab == .workspaces)
             NavigationStack(path: $ideaPath) {
-                PhoneIdeasLive(model: model, ideas: ideas, talk: talk, open: { ideaPath.append($0) })
-                    .phoneTabBar(.ideas, talking: talk.phase != .idle, select: select)
-                    .phoneHidesNavigationBar()
-                    .navigationDestination(for: String.self) { ideaID in
-                        PhoneIdeaLive(ideas: ideas, ideaID: ideaID, back: { if !ideaPath.isEmpty { ideaPath.removeLast() } })
-                            .phoneHidesNavigationBar()
-                    }
+                PhoneIdeasLive(
+                    model: model, ideas: ideas, talk: talk, open: { ideaPath.append(.idea($0)) }, openTalk: { ideaPath.append(.talk($0)) }
+                )
+                .phoneTabBar(.ideas, talking: talk.phase != .idle, select: select)
+                .phoneHidesNavigationBar()
+                .navigationDestination(for: IdeasRoute.self) { route in
+                    ideasDestination(route)
+                        .phoneHidesNavigationBar()
+                }
             }
             .phoneTab(shown: tab == .ideas)
         }
@@ -356,6 +375,24 @@ struct PhoneLiveRoot: View {
 
     private var select: @MainActor @Sendable (PhoneTab) -> Void {
         { [$tab] chosen in $tab.wrappedValue = chosen }
+    }
+
+    @ViewBuilder private func ideasDestination(_ route: IdeasRoute) -> some View {
+        let back: @MainActor @Sendable () -> Void = { [$ideaPath] in
+            if !$ideaPath.wrappedValue.isEmpty { $ideaPath.wrappedValue.removeLast() }
+        }
+        switch route {
+        case .idea(let ideaID):
+            PhoneIdeaLive(ideas: ideas, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) })
+        case .talk(let talkID):
+            PhoneTalkLive(
+                ideas: ideas, talk: talk, talkID: talkID, back: back, openIdea: { [$ideaPath] in $ideaPath.wrappedValue.append(.idea($0)) },
+                resume: { [$ideaPath] title in
+                    // Resume goes back to the Ideas tab and takes the talk up there (CONTRACTS-11.md 7.7).
+                    $ideaPath.wrappedValue = []
+                    talk.resume(talkID: talkID, title: title)
+                })
+        }
     }
 
     private var values: WorkspacesValues {
@@ -399,20 +436,82 @@ struct PhoneLiveRoot: View {
     }
 }
 
+/// A screen over the Ideas tab (card A1101): an idea, or a talk.
+enum IdeasRoute: Hashable, Sendable {
+    case idea(String)
+    case talk(String)
+}
+
 /// The Ideas tab on the store and the talk of the app (card A1001). The
-/// list is asked when the tab first shows; the connection of the host asks
-/// it again each time it is ready.
+/// lists are asked when the tab first shows; the connection of the host asks
+/// them again each time it is ready. Card A1101: the Voice sheet.
 private struct PhoneIdeasLive: View {
     let model: PhoneModel
     let ideas: IdeasStore
     let talk: VoiceTalk
     let open: @MainActor @Sendable (String) -> Void
+    let openTalk: @MainActor @Sendable (String) -> Void
+
+    @State private var voiceOpen = false
 
     var body: some View {
         IdeasScreen(
             values: PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date()),
-            actions: PhoneRoot.ideasActions(ideas: ideas, talk: talk, open: open))
-            .task { await ideas.refresh() }
+            actions: PhoneRoot.ideasActions(ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true }))
+            .task { await ideas.refreshAll() }
+            .sheet(isPresented: $voiceOpen) {
+                VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
+            }
+    }
+}
+
+/// One talk (card A1101): what the list has at once, then the whole talk
+/// (`read_talk`), asked again when the host becomes ready.
+private struct PhoneTalkLive: View {
+    let ideas: IdeasStore
+    let talk: VoiceTalk
+    let talkID: String
+    let back: @MainActor @Sendable () -> Void
+    let openIdea: @MainActor @Sendable (String) -> Void
+    /// Resume, with the title of the talk.
+    let resume: @MainActor @Sendable (String) -> Void
+
+    @State private var full: PhoneTalk?
+    @State private var failure: String?
+    @State private var attempt = 0
+
+    private struct Load: Equatable {
+        var attempt: Int
+        var ready: Bool
+    }
+
+    var body: some View {
+        Group {
+            if let shown = full ?? ideas.talks.first(where: { $0.talkID == talkID }) {
+                TalkScreen(
+                    values: TalkValues.of(shown, content: content, resume: PhoneRoot.talkResume(ideas: ideas, talk: talk), now: Date()),
+                    back: back, retry: { attempt += 1 }, openIdea: openIdea, resume: { resume(shown.title) })
+            } else if let failure {
+                PhoneNothingToShow(text: "This talk could not be loaded. \(failure)", back: back)
+            } else {
+                TalkScreen(
+                    values: TalkValues(title: "", date: "", detail: "", content: .loading, resume: .talking, now: Date()), back: back)
+            }
+        }
+        .task(id: Load(attempt: attempt, ready: ideas.hostReady)) {
+            do {
+                full = try await ideas.readTalk(talkID)
+                failure = nil
+            } catch {
+                ideasLog.error("read_talk failed: \(String(describing: error), privacy: .public)")
+                failure = IdeasStore.reason(error, host: ideas.hostName)
+            }
+        }
+    }
+
+    private var content: TalkContent {
+        if let full { return .parts(full.timeline) }
+        return failure.map(TalkContent.failed) ?? .loading
     }
 }
 
@@ -422,6 +521,8 @@ private struct PhoneIdeaLive: View {
     let ideas: IdeasStore
     let ideaID: String
     let back: @MainActor @Sendable () -> Void
+    /// Card A1101: "From the talk of <date>" opens the talk.
+    let openTalk: @MainActor @Sendable (String) -> Void
 
     @State private var full: PhoneIdea?
     @State private var failure: String?
@@ -437,8 +538,9 @@ private struct PhoneIdeaLive: View {
             if let idea = full ?? ideas.all.first(where: { $0.ideaID == ideaID }) {
                 IdeaScreen(
                     values: IdeaValues.of(
-                        idea, pending: ideas.isPending(ideaID), refused: ideas.refused[ideaID], transcript: transcript(of: idea), now: Date()),
-                    back: back, retry: { attempt += 1 })
+                        idea, pending: ideas.isPending(ideaID), refused: ideas.refused[ideaID], transcript: transcript(of: idea), now: Date(),
+                        talkStarted: ideas.talks.first { $0.talkID == idea.talkID }?.started),
+                    back: back, retry: { attempt += 1 }, openTalk: openTalk)
             } else {
                 PhoneNothingToShow(text: PhoneRoot.ideaGone, back: back)
             }

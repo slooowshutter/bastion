@@ -22,6 +22,17 @@ pub fn is_valid_id(id: &str) -> bool {
     })
 }
 
+/// True for a UUID of any version in lower case: 36 characters, hyphens at
+/// 8, 13, 18 and 23, lower-case hex digits elsewhere. The ID of an idea and
+/// of a talk, which a phone makes (CONTRACTS-10.md 2.2, CONTRACTS-11.md 3.2).
+pub fn is_lower_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
 /// The name of a stream in `subscribe`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StreamName {
@@ -36,6 +47,9 @@ pub enum StreamName {
     /// "device": the requests of the device tool for the device of this
     /// connection (part 4, CONTRACTS-4.md section 2)
     Device,
+    /// "talk:<talk_id>": one part of a talk with the voice agent (part 11,
+    /// CONTRACTS-11.md 3.1). The ID is a UUID in lower case, of any version.
+    Talk(String),
 }
 
 impl StreamName {
@@ -49,6 +63,9 @@ impl StreamName {
             return Some(StreamName::Device);
         }
         let (kind, id) = name.split_once(':')?;
+        if kind == "talk" {
+            return is_lower_uuid(id).then(|| StreamName::Talk(id.to_string()));
+        }
         if !is_valid_id(id) {
             return None;
         }
@@ -70,6 +87,7 @@ impl fmt::Display for StreamName {
             StreamName::Git(id) => write!(f, "git:{id}"),
             StreamName::Session(id) => write!(f, "session:{id}"),
             StreamName::Device => f.write_str("device"),
+            StreamName::Talk(id) => write!(f, "talk:{id}"),
         }
     }
 }
@@ -95,6 +113,18 @@ mod tests {
         assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
         assert_eq!(StreamName::parse("session:not-an-id"), None);
         assert_eq!(StreamName::parse("chat:11111111-1111-4111-8111-111111111111"), None);
+    }
+
+    #[test]
+    fn e1101_a_talk_stream_name_is_a_lower_case_uuid_of_any_version() {
+        for id in [new_id(), "0b6c3a52-9d4e-7f1a-8c2b-7e5d6f8a9b01".to_string()] {
+            let name = format!("talk:{id}");
+            assert_eq!(StreamName::parse(&name), Some(StreamName::Talk(id)));
+            assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
+        }
+        assert_eq!(StreamName::parse("talk:0B6C3A52-9D4E-4F1A-8C2B-7E5D6F8A9B01"), None);
+        assert_eq!(StreamName::parse("talk:not-a-uuid"), None);
+        assert_eq!(StreamName::parse("talk"), None);
     }
 
     #[test]

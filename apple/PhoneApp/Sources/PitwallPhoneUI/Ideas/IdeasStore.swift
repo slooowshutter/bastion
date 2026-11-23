@@ -5,6 +5,7 @@ import PitwallKit
 // Card A1001 (CONTRACTS-10.md 5.1, 5.2). The ideas of the phone: those that
 // wait in `ideas-pending.json` and those that the host keeps. Every idea goes
 // to the first record of the phone, the Mac of the pill of the workspaces.
+// Card A1101 (CONTRACTS-11.md 7.7): the talks of that host too.
 
 /// The host that keeps the ideas, as the store needs it. The app gives
 /// `IdeasHost.firstRecord(of:)`; tests give their own.
@@ -21,6 +22,19 @@ struct IdeasHost: Sendable {
     /// background stops its connections (CONTRACTS-7.md 10), and a talk with
     /// the screen off still saves. Nothing when it runs already.
     var wake: @MainActor @Sendable () -> Void
+    /// Card A1101 (CONTRACTS-11.md 7.1): one part of a talk on the connection
+    /// of the host (`Connection.talk`). With no connection: lost at once.
+    var talk: @MainActor @Sendable (_ talkID: String) async -> TalkLink = { _ in .lost }
+}
+
+extension TalkLink {
+    /// A talk that has no connection to run on.
+    static var lost: TalkLink {
+        let (events, emit) = AsyncStream<TalkStreamEvent>.makeStream()
+        emit.yield(.lost)
+        emit.finish()
+        return TalkLink(events: events, send: { _ in }, stop: {})
+    }
 }
 
 extension IdeasHost {
@@ -38,6 +52,10 @@ extension IdeasHost {
             wake: {
                 guard let host = model.hosts.first, host.state == .disconnected else { return }
                 model.start(recordID: host.id)
+            },
+            talk: { talkID in
+                guard let recordID = model.hosts.first?.id, let connection = model.connection(ofRecord: recordID) else { return .lost }
+                return await connection.talk(talkID)
             })
     }
 }
@@ -85,12 +103,16 @@ final class IdeasStore {
     /// The reason of the last refusal of an idea that waits, by ID: the
     /// idea stays in the file, and its screen says why.
     private(set) var refused: [String: String] = [:]
+    /// Card A1101: the talks of the host, as the last `list_talks` gave them.
+    private(set) var talks: [PhoneTalk] = []
+    private(set) var talksList: IdeasListState = .notLoaded
 
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let file: PendingIdeasFile
     /// The saves on their way: one at a time for each idea.
     @ObservationIgnored private var sending: Set<String> = []
     @ObservationIgnored private var listing = false
+    @ObservationIgnored private var listingTalks = false
     /// The ideas that the host answered in this run: a list that was asked
     /// before an answer may lack it.
     @ObservationIgnored private var answered: [String: PhoneIdea] = [:]
@@ -147,10 +169,67 @@ final class IdeasStore {
     }
 
     /// The connection of the host became ready: the file goes out, and the
-    /// list is asked again.
+    /// lists are asked again.
     func connected() {
         send()
-        Task { await refresh() }
+        Task { await refreshAll() }
+    }
+
+    /// Both lists of the tab (CONTRACTS-11.md 7.7): when it comes forward,
+    /// and after each talk.
+    func refreshAll() async {
+        await refresh()
+        await refreshTalks()
+    }
+
+    /// An idea that the agent saved in a talk (`idea_saved`): at the top of
+    /// the list at once, as an answered save is.
+    func keep(talkIdea idea: PWIdea) {
+        keep(PhoneIdea(idea))
+    }
+
+    /// Asks the host for its talks, when its connection is ready. While it is
+    /// not, the last list stays.
+    func refreshTalks() async {
+        guard !listingTalks else { return }
+        guard host.isReady() else {
+            if talksList == .loading { talksList = .notLoaded }
+            return
+        }
+        listingTalks = true
+        defer { listingTalks = false }
+        if talksList != .loaded { talksList = .loading }
+        do {
+            let result = try await host.run(.listTalks(PWListTalks()))
+            switch result.result {
+            case .talks(let list)?:
+                talks = list.talks.map(PhoneTalk.init)
+                talksList = .loaded
+            case .error(let error)?:
+                ideasLog.error("list_talks failed: \(error.message, privacy: .public)")
+                talksList = .failed(error.message)
+            default:
+                ideasLog.error("list_talks got another result")
+                talksList = .failed(IdeasError.unexpected.description)
+            }
+        } catch {
+            ideasLog.error("list_talks failed: \(String(describing: error), privacy: .public)")
+            talksList = .failed(Self.reason(error, host: host.name()))
+        }
+    }
+
+    /// One whole talk (`read_talk`). Throws `notConnected` at once when the
+    /// host is not ready.
+    func readTalk(_ talkID: String) async throws -> PhoneTalk {
+        guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+        var read = PWReadTalk()
+        read.talkID = talkID
+        let result = try await host.run(.readTalk(read))
+        switch result.result {
+        case .talk(let talk)?: return PhoneTalk(talk)
+        case .error(let error)?: throw IdeasError.refused(error.message)
+        default: throw IdeasError.unexpected
+        }
     }
 
     /// Asks the host for its list, when its connection is ready (a command

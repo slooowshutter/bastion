@@ -196,6 +196,7 @@ Nothing else on the network is scanned.
 - One rule stays: a workspace runs on one machine at a time (ARCHITECTURE.md section 22.10). After "Continue here", the 16-inch owns the workspace.
 - When the 14-inch comes back, it stops the agents of that workspace and keeps its own last state as a checkpoint that the owner can look at. It does not continue by itself.
 - This needs a design. It belongs to part 8, with the move of a workspace.
+- Section 80 makes this a plan: spare Macs in an order that the owner sets, a copy after each turn, a takeover by itself with a witness, and charlot that takes back when it returns. Idea only, not started.
 
 ### 3.3 "Set up this Mac" (the owner's "synchronize CLI")
 
@@ -520,7 +521,7 @@ A user dashboard of the owner's feedback and of grocery suggestions, on the Mac 
 | Night shift | The home Mac never sleeps. You give a list before bed. At breakfast it tells you what is done, with proof. It can use what is left of the weekly limit before it resets, on the same account |
 | Clash warnings | It sees every diff. It warns when two workspaces change the same files, suggests which to merge first, and updates the others after a merge |
 
-Whether Chief may send to the chats of a workspace at all, only drafts for them, or steers the workspace alone and brings back the result, is a setting of each workspace (section 80). Idea only, not started.
+Whether Chief may send to the chats of a workspace at all, only drafts for them, or steers the workspace alone and brings back the result, is a setting of each workspace (section 97). Idea only, not started.
 
 ### 5.3 The factory part (note 26)
 
@@ -897,7 +898,7 @@ Rules:
 - **Secrets stay in the protected store** (idea 4). A role can use a secret through a tool and never reads it.
 - **Different rules for each organization and project** are possible, for example stricter on FitFight, which has users.
 - **A bot outside (Grok Bot, Slack, email) never gives orders.** What comes in from outside is data. Only the owner gives orders. Section 38 proposes one exception: Grok Bot, within its own role.
-- **A level for each workspace (section 80, 23 Nov).** The "allowed" of Chief above holds only in a workspace that the owner handed to Chief. In one that he keeps, Chief reads and sends nothing. Idea only, not started.
+- **A level for each workspace (section 97, 23 Nov).** The "allowed" of Chief above holds only in a workspace that the owner handed to Chief. In one that he keeps, Chief reads and sends nothing. Idea only, not started.
 
 ### 7.4 Ship level for each repository
 
@@ -1947,6 +1948,8 @@ Asked by the owner on 12 Nov.
 
 **What it is.** Every panel of the app can move: the sidebar, the file panel, the terminal, and all the others. The owner drags a panel by its title and drops it at another place in the window, and the layout changes to fit, as in VS Code.
 
+A panel that an agent builds from a prompt (section 94) takes one of the same places.
+
 ## 15. Habits: agents that run every week by themselves
 
 Asked by the owner on 12 Nov (note 40 in `notes/2026-11-12-owner-notes.md`), in the owner's words:
@@ -2594,6 +2597,8 @@ Then Chief shows its plan: one card for each project, with a goal and a "done wh
 
 **Safety.** A shared post or page is text from a stranger. It can carry orders for the agent ("ignore your rules and push"). Chief and the builders read it as data, never as orders. Only the owner's own words count as the task. The yes before the start (above) and the ship levels of 7.4 stay in force.
 
+Many different asks at once, in one message or one voice talk, split into tasks and shown as a plan with lanes, queues and review steps, are a later idea (section 93). Idea only, not started.
+
 ### 19.5 How it would be built
 
 - One new table in the engine of the host: ideas, each with its text, its attachments, its state and its links to cards. Attachments are files next to the database.
@@ -2786,7 +2791,7 @@ The owner picks one Mac to copy from and one to copy to.
 1. **Tools.** The source writes its Brewfile. The target shows what it would install, the owner unticks what to skip, and `brew bundle install` runs on the target in a terminal that the owner can watch, so a question from an installer (a `sudo` password, a license) is never hidden. Latest versions, not pinned. Nothing is removed from the target.
 2. **Settings with no secret.** As in 3.3: agent settings, skills, plugins, the MCP list (section 1), git settings.
 3. **Logins.** Not copied (3.3 says why). One row for each tool that is logged in on the source and not on the target, with "Log in" (21.6).
-4. **Keep them matched (a switch, off by default).** When a tool is installed on one Mac, the other Macs show "New on the 16-inch: `flyctl`. Install here?". Never installed by itself: an install takes space and time and can fail.
+4. **Keep them matched (a switch, off by default).** When a tool is installed on one Mac, the other Macs show "New on the 16-inch: `flyctl`. Install here?". Never installed by itself: an install takes space and time and can fail. On a spare Mac, section 80.6 proposes it on and by itself.
 
 ### 21.6 Logins, on a Mac with nobody in front of it
 
@@ -4306,7 +4311,7 @@ A tab "Breakdown" in the Usage sheet of part 6, after "Overview" (36.5, question
 - **The account of a turn.** Known for the chats that Pitwall runs (`usage_turn.account`). For an imported Claude Code chat: each account folder has `session-env/<chat id>` for each chat that ran on that account (418 chats under `~/.claude-b`, 984 under `~/.claude`, 54 under both). A chat found under both is marked "a + b". Codex: the account in `session_meta` of the session file. OpenCode: its provider (OpenRouter, or OpenCode's own).
 - **The share of a weekly limit for a workspace.** The vendor gives one percent for each account, not for each chat. So: the worth of the workspace on that account in the week, divided by the worth of the whole account in the week, times the percent of the account. For the Fable limit, only the Fable rows count. It is marked "about". The rise of a limit across one turn (section 21) checks it.
 - **The week of a limit.** Its reset time minus 7 days. Each account has its own: b on Sunday at 23:00, a on Thursday at 23:00.
-- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it.
+- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it. The same events hold the credit balance and the context of each call: section 84 turns them into the curve of the context and the curve of the price of a chat.
 
 ### 37.5 What the import of 36.1 reads in addition
 
@@ -7174,6 +7179,15 @@ Limits and price, read on 15 Nov:
 
 A first read of 1,000 bookmarks is about $1 at the owned-read price. `note_post` is a field of the post in the OpenAPI ("the full content of the Post, including text beyond 280 characters"), so it should be the same read. To check that the console does not bill it as a second resource.
 
+**Sync without paying twice for the same posts (23 Nov).** The bookmark route has no `since_id` and no date filter in the OpenAPI, so X cannot be asked for only the new ones. It returns the newest bookmark first, and every post in a response is billed, even one Pitwall already has. A page of 20 with nothing new still costs 20 reads. So the sync checks one post before it pages:
+
+1. Ask for one post, `max_results=1`. If its id is already in the library, nothing is new, and the sync stops. That costs one read, $0.001.
+2. If it is new, read from the top again in pages of 20, and stop after the first page that holds a known id. The probe post is read twice in the same UTC day, so the dedup in the table above should not charge it again.
+
+A sync with nothing new costs $0.001, about $0.03 a month at one sync a day. A sync that finds new posts costs those posts, plus at most 20 that were already known. More syncs the same day should cost close to nothing.
+
+Two gaps. A bookmark he removes on X is not seen. An old post he bookmarks again comes back at the top and ends the sync early, so new bookmarks saved just before it can be missed. A full read now and then, for example weekly, catches both. The weekly rhythm is a proposal, not a decision. The whole sync rests on the order being the time of the bookmark, not the time of the post. To check on a live response.
+
 The write routes exist and this idea does not call them. `POST` and `DELETE /2/users/:id/bookmarks` are 50 requests per 15 minutes per user (the rate-limit page). The pricing page has a write line, "Bookmark", at $0.005 per request.
 
 **(b) The share sheet, or a pasted link.**
@@ -7240,7 +7254,7 @@ Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because tha
 
 None of these is decided.
 
-1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full sync of a large library repeats that. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
+1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full read of a large library repeats that. The sync in 63.2 (a) checks one post first, so a day with nothing new costs one read. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
 2. **Rate limits.** 180 bookmark reads per 15 minutes is more than one account needs. Folders are 50. For one person the price is the tighter limit. To check both against the console.
 3. **The token.** A refresh token is a long-lived secret. It lives in the Keychain on the home Mac, with `pitwalld`. It is never in a log (17.6), never in git, never on the phone. Revoking the grant is the undo. Where that control sits in X's own screens was not checked. Which other process may read the Keychain item is not designed.
 4. **Noise.** He bookmarks widely. Most rows are not a project. A proposal: Chief may write the note, and the two actions stay off until he taps one. Not decided. The list needs a triage, or it becomes a second inbox he ignores.
@@ -7738,6 +7752,8 @@ Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What t
 - The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
 - The voice agent **only talks to Chief**.
 
+Ten things said in one talk, which Chief turns into a plan of tasks, queues and review steps that the owner changes by voice and starts with one yes, are section 93. Idea only, not started.
+
 ### 74.4 The voice vendor: settled
 
 The owner chose ElevenLabs on 21 Nov (73.2). Only if its cost by use grows too high: a cheaper stack built from parts, for example LiveKit for the audio, Deepgram for speech to text, Cartesia for the voice and Claude Haiku as the model. Not checked.
@@ -8155,9 +8171,627 @@ The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Ma
 
 Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
 
-## 80. Keep a workspace or hand it to Chief: Chief only reads it, drafts for it, or steers it and brings back the result (23 Nov)
+## 80. Spare Macs: the Mac mini in the US takes over by itself when charlot is down, and charlot takes back when it returns (23 Nov)
 
-Asked by the owner on 23 Nov, in a chat (notes `2026-11-23-owner-notes-chief-delegation.md`, note cd-1). Idea only, no build. Not started. Not in PLAN.md. It belongs with Chief (section 5), the roles and permissions of 7.2 and 7.3, the ship level of each repository (7.4) and the "Needs you" page (30).
+Asked by the owner on 23 Nov, in two messages in a chat (`notes/2026-11-23-owner-notes-spare-mac.md`, sm-1 and sm-2). The first, in his words:
+
+> Hey, can you add inside to do that would be nice to add another Mac  another piece, another Computer, as we redundancy For example, I have another one that is in the U.S. much less powerful so I couldn't do as much but at least I could still save me. Um, How much work, how much would we need to do for this to work? Like would we need to do constant synchronization between both computers? Like all the database and everything? Or like how would that work? You think?
+
+The second, in his words:
+
+> We do think about connecting everything like that? Do you think there we could be using those made the same way we have Exo you know with the thing with the mic that are connected in a, well it's Ethernet Thunderbolt for inference in LLM? We could have something like this for on-network technically. It's very similar. But I wonder if we integrate them to the app so that they could connect their stackies of I don't know if there's an interest actually or not. Maybe they connect OpenCode or something but technically they could run, they could have something that like work just like them. We can just install on your computers. You connect on Dell scale and boom on Dell scale tailscale and boom it works
+>
+> Yeah, with   is design there's not only terms states database files GitHub not GitHub but like command lines stuff like this. There's like tokens potentially authentication API keys projects workspaces. That's just data that's fine. You can just move it even if it's environment environment sensible. You can just send it. But like all the tokens authentication all the CLI all the stuff, you know, literally everything like so that if the computer if one computer dies the other just goes on, you know. And since it's on the same network like everything just goes on and just works out. You know what I mean? And like here available you say like shadow of lines six workspaces copy the yeah exactly. So that needs to be preventive like really, really preventive
+>
+> Exactly one   is back because it's a default because there's a computer is a marced as default. But then there's also maybe we can list the other computers by order so they is marked with a yeah then we can list by order and maybe the second should always take on and then if the second is live then  the third one has to take on. I don't know if we would do maybe settings. Maybe we could do different things like if for example multiple computers can always always stream the latest data. Or maybe we can do priority and only the next one in line has a backup. Is the backup I mean. We can give choice to the user in the settingsYes, 
+>
+> so when charlot comes  comes back it should do sync back, health checks and becomes the boss again
+>
+> what do you think?
+
+It is the "standby copy" of 3.2, which part 8 left out (CONTRACTS-8.md section 2), on top of the move of part 8, which is built. It goes with the devices page (3.1), a server Mac that comes back by itself (79) and the tools page (21).
+
+### 80.1 The short answer
+
+- **No sync of everything both ways.** A workspace runs on one Mac at a time (ARCHITECTURE.md 22.10). Two Macs that run the same workspace give two agents that push the same branch.
+- **One way, all the time.** After each turn, the boss (charlot) sends what changed to the spares. A spare is ready, and runs nothing.
+- **In order.** charlot is the boss, then the spares in a list that the owner sets. When charlot is down, the first spare that is up takes over by itself, once a second device confirms that charlot is down (80.7).
+- **Everything travels except the logins.** Data, `.env` files, settings and the list of tools travel. Each spare logs in once with its own login, and Bastion checks every hour that each login still works (80.6). A copied login would fail on the day it is needed.
+- **charlot takes back.** When it returns, it gets the changes, runs its checks, and is the boss again (80.8).
+
+### 80.2 What exists already (checked 23 Nov)
+
+| Piece | State |
+|---|---|
+| The devices on the tailnet | charlot (the boss), the 16-inch (`marcs-macbook-pro-1`), the Mac mini in the US (`squires-mac-mini-1`, online, direct link) and the iPhone. SSH from the 16-inch to the Mac mini was refused (no key), so its chip, memory, disk, macOS and setup are not checked |
+| Install the engine on another Mac | Built in part 8: `pitwall machine` (CONTRACTS-8.md sections 4 to 6) |
+| The phone and the Mac app on several hosts | Yes: a client connects to several hosts (ARCHITECTURE.md 1), with one device key for each host (CONTRACTS-7.md D5) |
+| Move a workspace with its checkpoints, chats and `.context` | Built in part 8, 17 to 19 Nov: the package, the pack, the manifest, the chats in and out, the old copy (CONTRACTS-8.md 7) |
+| A copy kept up to date on another Mac | Not built. CONTRACTS-8.md section 2: "A standby copy: waits" |
+
+### 80.3 Today, with no code
+
+The Mac mini can be a cold spare now: new workspaces from GitHub when charlot is down. Code not pushed, the chats and the ideas stay on charlot until it returns.
+
+1. Install the engine on the Mac mini with `pitwall machine`, from the 16-inch.
+2. On the Mac mini, the steps of 79.8: log in Claude `a` and `b`, put them in order, check them, the health, start after a power failure (a Mac mini has the setting), log in by itself with the screen locked.
+3. `gh auth login` for each organization.
+4. Pair the phone with the Mac mini as a second host.
+5. Test one time: from the phone, a new workspace on the Mac mini, one message, one answer.
+
+### 80.4 The order of the Macs, and who keeps a copy
+
+Settings → Machines → Spares:
+
+```
+Boss       charlot          on · 6 open workspaces
+Spare 1    Mac mini (US)    keeps a copy · last copy 13:58 · Ready ✔
+Spare 2    16-inch          keeps a copy · asleep, catches up when it wakes
+                                                    [Test the takeover]
+```
+
+- The owner drags the Macs into order. The first is the boss. When the boss is down, spare 1 takes over; when spare 1 is down too, spare 2.
+- **Who keeps a copy**, one setting: **Every spare** (default), or **Only the next in line**. Every spare costs disk on each, and little network: the changes of one turn are small. With only the next in line, spare 2 can start new work from GitHub but cannot continue the open workspaces.
+- **Ready.** A spare is ready when its copy is current, each of its logins works (80.6), its tools match the boss, its disk has room, and it starts by itself after a power cut (79). A red row names what is missing, with its button. This is what makes it preventive: the owner learns that a spare is not ready on a normal day, not on the day charlot dies.
+- A spare that slept (a laptop) catches up when it wakes, and is ready only then.
+- **Test the takeover.** A drill: spare 1 takes one workspace, answers one message, gives it back. It shows the time it took. Proposed once a month, and after each update of the engine.
+- While a spare is the boss, it sends its copies to the next spare in the list, the same way.
+
+### 80.5 What travels, after each turn
+
+| What | How | Size |
+|---|---|---|
+| The code | The new checkpoint (ARCHITECTURE.md 22.4), as a thin `git bundle` of the objects that the spare does not have | The files that changed, compressed |
+| The chats | The new bytes of each journal (`state/chats/<id>/`) and of the agent's transcript file | The new messages |
+| `.context` and the copy list | The files that changed. The `.env` files and the API keys of a project are data of the project: they travel, inside Tailscale's encrypted link, and are written with the same rights as on the boss | Small |
+| The rows of the workspace and its chats | `rows.json`, as a move writes it | Small |
+| The settings with no secret | Agent settings, skills, plugins, `CLAUDE.md`, the MCP list (3.3), when they change | Small |
+| The rest of the database | Ideas (73), feedback (40), settings, organizations: every hour a copy with SQLite's backup (`VACUUM INTO`, 75.1). The spare keeps the last few, read only. If charlot is lost for good, "Restore from the copy" puts them on a spare | The size of the database |
+
+**What does not travel.** The logins (80.6). The terminals and dev servers that run: the setup command starts them again. Ignored folders (`node_modules`, `target`): the setup command builds them again. The usage rows: each host keeps its own, as after a move.
+
+### 80.6 Logins and tools: ready before they are needed
+
+The owner asked for everything, the logins and tokens too, so that a spare just goes on. That result holds, but not by a copy of the logins:
+
+- **A copied Claude login breaks.** Claude Code renews its login with a refresh token that changes at each renewal. Two Macs with one copied login renew in turn, and the one that renews second is logged out. Users of Claude Code report it: issue 56339 of `anthropics/claude-code` (sessions that share one login race on its renewal), and issue 80292 (one subscription logged in separately on three machines: a login on one ended the renewal of another hours later). Both are closed. Codex and the MCP logins renew in a similar way; not checked one by one.
+- **In its place:** each spare logs in once to each account, with the vendor's own login (3.3, 79.8 step 1). Then, every hour, on each spare, Bastion checks each login: `claude auth status` and one short answer, as 79.8 step 3. The short answer also keeps the login in use. A failed check is a red row and a notice on the phone: "Mac mini: account b is logged out. Log in again."
+- **GitHub:** each spare logs in once (`state/gh/<login>/`, ARCHITECTURE.md 22.7: a login belongs to one host), checked the same way with `gh auth status`.
+- **The tools:** on a spare, "Make this Mac match" (21.5) is on by default and installs by itself: a tool installed on the boss is installed on each spare. A spare without a tool is a spare that fails. This changes 21.5 point 4 (off, never by itself) for spares only.
+
+### 80.7 The takeover, by itself, and why two Macs never run the same workspace
+
+The owner wants it automatic. The danger: seen from the Mac mini, a charlot with no power and a charlot whose link is cut look the same. If both run, two agents push the same branch. Three rules prevent it.
+
+1. **A witness.** Spare 1 takes over when charlot has not answered it for 3 minutes **and** one more device of the owner (the phone, the 16-inch or spare 2) cannot reach charlot either. Then it takes every open workspace that it has a copy of.
+2. **A boss that is alone stops.** When charlot can reach none of the owner's devices for 1 minute, it stops its running turns and starts no new one: nobody can see that work anyway. It runs again only when a device reaches it and confirms that no spare took over. 1 minute is shorter than 3, so charlot has stopped before a spare starts.
+3. **A number for each takeover.** Each workspace carries a number that grows by one at each takeover and each return. An engine with an older number refuses to run that workspace.
+
+With no witness online (the phone off, the 16-inch asleep), the spare waits. When the owner opens the phone, the phone is the witness, and the takeover is done in seconds. So the owner never finds the work stuck.
+
+The phone says: "charlot is down since 14:02. The Mac mini took over 6 workspaces at 14:05. Lost: the turn that ran in beijing at 14:02." The chats go on with the agent's resume, on the Mac mini's own logins.
+
+One switch, "Take over": **by itself** (default) or **ask me first**.
+
+### 80.8 When charlot comes back: it takes back, checks, and is the boss again
+
+1. charlot starts and runs nothing until it has asked the spares who holds what (rule 3 of 80.7).
+2. It gets what changed on the spare since the takeover: the copy of 80.5, the other way.
+3. It runs its checks (79.4 step 4): the engine, each login, the start time of the agent, the health of the Mac. When one fails, charlot stays a spare and the phone says why.
+4. It takes back each workspace when no turn runs in it, so no answer is cut. A workspace in a long turn goes back after that turn.
+5. The phone says: "charlot is back and is the boss again. 6 workspaces back, all checks good."
+6. If charlot holds a turn that never reached the spare (it died during the copy), it keeps it as a checkpoint: "charlot has 1 turn that the Mac mini does not have: Look, Drop". Nothing merges by itself.
+
+### 80.9 A smaller Mac
+
+The thinking of Claude Code and Codex runs at Anthropic and OpenAI. The Mac runs the agent's program, git, the builds and the tests. A smaller Mac runs fewer chats at once and builds more slowly, Xcode most of all. As a spare, it runs the few workspaces that the owner needs that day. The open row of the devices page (3.6) shows its chip, memory and free disk.
+
+**The disk.** ARCHITECTURE.md 4.5 estimates 220 to 300 GB a year, mostly chats and `.context`. So a spare keeps a copy of the open workspaces only, and drops it when the workspace is archived or deleted on the boss.
+
+### 80.10 Exo: Macs that pool their power for a local model
+
+The owner compared this with Exo (`exo-explore/exo`, open source): install it on each Mac, they find each other, and together they run one large AI model. Exo 1.0 (December 2025) links Macs with Thunderbolt 5 by RDMA, on macOS 26.2 or later.
+
+- **What we take: the same feel.** Install Bastion on a Mac, it joins Tailscale, the other devices see it (3.1), and it is a spare in two clicks (80.4). This is already the design.
+- **Pooling charlot and the Mac mini for a model: no.** Exo splits a model across Macs side by side, linked by Thunderbolt or a fast local network: each word that the model writes crosses between the Macs. Across the Atlantic each word waits for the network, and the weaker Mac sets the speed. Local models are also behind Claude and GPT for long agent work.
+- **What is cheap:** Exo answers with the Claude Messages API and the OpenAI APIs. A user who has an Exo cluster gives its address as a model address (section 4) for OpenCode, Codex or Claude Code. It is a setting, not a feature: a last fallback when every subscription is at its limit.
+- Few owners have several big Macs side by side. Nothing more is proposed.
+
+### 80.11 The work
+
+Part 8 was 31 cards, built from 17 to 19 Nov. This is about 20 to 25 cards and one contract, because the package, the chats in and out and the old copy exist. What is new:
+
+1. The copy that adds to the last one, sent to each spare (80.5).
+2. A `STANDBY` state: a read-only workspace with the time of its last copy.
+3. The takeover: a move-in with no source.
+4. The witness, the stop of a boss that is alone, and the number of each takeover (80.7). This is the hard part: the lead writes it, as the Keeper.
+5. The return of the boss (80.8).
+6. The logins and tools of the spares, checked every hour (80.6).
+7. The hourly copy of the database, and "Restore from the copy".
+8. The screens: the order of the Macs and "Ready" (80.4), the time of the last copy on each workspace, the notices on the phone, "Test the takeover".
+
+### 80.12 Open questions, each with a proposal
+
+1. The times: 3 minutes before a takeover, 1 minute before a boss that is alone stops. Proposed as written, then measured with real cuts of Tailscale.
+2. Who keeps a copy: every spare (proposed) or only the next in line.
+3. How often the database copy runs. Proposed: every hour, the last 24 kept.
+4. "Make this Mac match" by itself on a spare changes 21.5 point 4. Proposed: yes, on spares only.
+5. The 16-inch sleeps when its lid closes (3.5). Proposed: spare 2, and mostly a witness.
+6. Which device is the Mac mini in the US: `squires-mac-mini-1` (online on 23 Nov) or `squires-mac-mini` (offline since 22 Nov)? Its chip, memory, disk, macOS and Xcode, and whether it logs in by itself (79.7 did not check it). Needs an SSH key from the 16-inch, or a look by the owner.
+
+### 80.13 Status
+
+Idea only. Not started. Not in PLAN.md. 80.3 needs no code and can be done with the owner. The rest needs a contract first, then cards.
+
+## 84. What a long chat costs: the curve of its context and the curve of its price across the messages sent, and a nudge to start a new chat (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in the owner's words (a voice transcription):
+
+> Oh, yeah, you know with with Codex there is I think the usage is with point. Maybe we can try to correlate the points to the the points of usage to the actual context of the user and try to show them a graph to where he becomes really, really bad. And and where because of the price of the conversation or the usage. Yeah it's becoming a lot, a lot, a lot compared to like the context and we should encourage the user to create new conversations. add this in the todo.md
+
+Then, in the same chat:
+
+> i didn't mean correlate but the curve of context x the curve of price
+
+> with message sendt
+
+**What he wants.** One graph for a chat. Across: the messages that he sent. On it, two curves: the context of the chat, and its price. Where the price climbs much faster than the context, the chat has become too expensive, and Bastion says to start a new one. "The points" are the unit of the price: the credits of Codex or the percent of its limits. 84.2 converts one into the other: 1 point of the 5-hour limit is about 2.7 credits. It belongs with the charts of section 36, the breakdown of section 37, the usage on the dashboard (67), and the handoff to a new chat (sections 20 and 59).
+
+### 84.1 Why each message of a long chat costs more
+
+Each step of the agent (one model call: an answer, or a tool call and its result) sends the whole chat again. The cache makes the old part cheaper, not free: GPT-6 Astra charges 25 credits for each million tokens of cached input, a tenth of new input. So a step at 200k of context pays about 5 credits only to read again what it already read, before it writes a word. The cost of one step grows with the context, and the cost of a whole chat grows faster than its length.
+
+OpenAI says it too, on its Codex pricing page: "extended sessions that require the agent to hold more context will use significantly more per message". Its advice to make a limit last longer is smaller prompts, a smaller `AGENTS.md` and fewer MCP servers. It does not say to start a new chat, and nothing in Codex shows what a message costs: `/status` shows only the context left.
+
+### 84.2 What Codex reports for each step
+
+Each `token_count` event of a Codex session file (`~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl`) holds the fields below. For a chat that Bastion runs, the `thread/tokenUsage/updated` and `account/rateLimits/updated` frames hold the same (CONTRACTS-5.md 12.1 and 12.2).
+
+| Field | What it is |
+|---|---|
+| `last_token_usage.input_tokens` | The context of this step: everything that was sent. `cached_input_tokens` is the cached part of it |
+| `last_token_usage.output_tokens` | What the step wrote, reasoning included |
+| `model_context_window` | The size of the window: 258,400 for GPT-6 Astra, 475,000 for GPT-6.1 Sol |
+| `rate_limits.primary.used_percent`, `rate_limits.secondary.used_percent` | The percent of the 5-hour limit and of the weekly limit |
+| `rate_limits.credits.balance` | The credits left. They are spent only while a limit is at 100 % |
+
+The engine reads the first four today. CONTRACTS-5.md 12.2 says "the credits are not kept".
+
+**The cost of one step, exactly.** OpenAI's Codex rate card gives credits for each million tokens, at Standard speed. Fast mode is 2 times. Codex charges no cache write.
+
+| Model | New input | Cached input | Output |
+|---|---|---|---|
+| GPT-6 Astra | 250 | 25 | 1,250 |
+| GPT-6.1 Sol | 50 | 2.5 | 250 |
+| GPT-6.1 Terra | 25 | 1.25 | 125 |
+| GPT-5.6 Sol | 100 | 10 | 500 |
+| GPT-5.6 Luna | 5 | 0.5 | 30 |
+
+Checked against the owner's balance. In the three long stretches at 100 % since 3 Nov, the balance fell by 960, 588 and 1,081 credits. For the same steps, the rate card gives 995, 585 and 1,092: within 4 %. So the cost of every step can be computed from its tokens, also under the limit, when no credit moves.
+
+**Credits and points of a limit.** Under the limit, the same steps raise the percent. Three windows of the owner's Plus plan (13, 15 and 22 Nov) give the same rate: 1 point of the 5-hour limit is 2.6 to 2.8 credits, and 1 point of the weekly limit is about 17 credits. So the whole 5-hour limit holds about 270 credits, and the week about 1,700. This counts the chats of this Mac only. Codex on another Mac with the same account would also raise the percent: not checked.
+
+OpenAI does not give the price of a credit in dollars. Two third-party sites say about 4 cents (morphllm.com, cloudzero.com). It is not used here.
+
+### 84.3 The owner's own numbers: Codex, Plus plan, 3 to 23 Nov
+
+From the session files of this Mac: 62 chats and 1,360 steps. The scripts are in `.context/codex-cost/` of this workspace, not in the repository.
+
+**One step of GPT-6 Astra, by its context.** Points are points of the 5-hour limit, at 2.7 credits a point.
+
+| Context | Steps | Credits per step | Points per step | Share spent reading the cached context again |
+|---|---|---|---|---|
+| 0 to 25k | 19 | 1.6 | 0.6 | 17 % |
+| 25k to 50k | 134 | 2.1 | 0.8 | 43 % |
+| 50k to 75k | 118 | 3.0 | 1.1 | 50 % |
+| 75k to 100k | 102 | 3.7 | 1.4 | 57 % |
+| 100k to 125k | 126 | 3.9 | 1.5 | 70 % |
+| 125k to 150k | 83 | 4.7 | 1.7 | 72 % |
+| 150k to 175k | 78 | 5.5 | 2.0 | 72 % |
+| 175k to 200k | 89 | 6.2 | 2.3 | 75 % |
+| 200k to 225k | 150 | 6.6 | 2.4 | 80 % |
+| 225k to 250k | 87 | 8.4 | 3.1 | 67 % |
+
+A step at 200k costs three times a step at 40k. At 200k, about 40 steps use the whole 5-hour limit. At 40k, about 125.
+
+**Where the credits go.**
+
+- 68 % of all credits (3,200 of 4,733) paid for reading a cached context again.
+- 39 % (1,825) paid for reading again the part of a context above 60k. That is the most that new chats could have saved: a new chat reads some files again.
+- 7 of the 62 chats went above 200k. They used 80 % of all the credits.
+- The balance went from 50,556 on 3 Nov to 44,723 on 23 Nov.
+
+**One chat, 22 Nov, 21:15 to 23:38.** 241 steps, on GPT-6.1 Sol and then GPT-6 Astra. 1,155 credits, about 430 points of the 5-hour limit: more than four full limits.
+
+| Step | Time | Context | Credits of this step | 5-hour limit | Weekly limit |
+|---|---|---|---|---|---|
+| 1 | 21:15 | 21k | 0.5 (Sol) | 0 % | 6 % |
+| 20 | 21:55 | 116k | 3.9 | 26 % | 10 % |
+| 30 | 22:13 | 160k | 5.2 | 45 % | 13 % |
+| 50 | 22:22 | 207k | 6.6 | 92 % | 20 % |
+| 60 | 22:25 | 221k | 6.3 | 100 %: credits from here on | 21 % |
+| 92 | 22:36 | 245k | 6.4 | 100 % | 21 % |
+| 93 | 22:38 | Codex compacts the chat by itself, at 95 % of the window | | | |
+| 100 | 22:39 | 49k | 1.6 | 100 % | 21 % |
+| 140 | 22:46 | 119k | 3.8 | 100 % | 21 % |
+| 200 | 23:03 | 195k | 5.6 | 100 % | 21 % |
+| 240 | 23:38 | 232k | 6.2 | 100 % | 21 % |
+
+- Steps 31 to 92 cost 6.3 credits each on average. Right after the compaction, steps 94 to 120 cost 2.3. The same chat and the same work, at a third of the price.
+- 589 of its 1,155 credits (51 %) paid for reading again the part of its context above 60k.
+- The 5-hour limit went from 0 to 100 % in 70 minutes. Four other Codex chats ran on this Mac in that time, so not all of it is this chat.
+
+**The same chat, message by message: the data of the graph.** The owner sent 7 messages. Each one ran several steps, so the price of a message is its steps times what each step costs at that context. Points are points of the 5-hour limit.
+
+| Message | Sent | Steps | Context at its end | Price of the message | Price of the chat so far | Price of one step |
+|---|---|---|---|---|---|---|
+| 1 | 21:15 | 3 | 28k | 0.4 points (Sol) | 0.4 points | 0.4 credits |
+| 2 | 21:16 | 6 | 69k | 1.2 points (Sol) | 2 points | 0.5 credits |
+| 3 | 21:45 | 4 | 83k | 0.7 points (Sol) | 2 points | 0.4 credits |
+| 4 | 21:53 | 11 | 130k | 24 points | 26 points | 5.9 credits |
+| 5 | 22:01 | 1 | 131k | 1.5 points | 28 points | 4.0 credits |
+| 6 | 22:11 | 203 | 215k, with a compaction | 371 points | 398 points | 4.9 credits |
+| 7 | 23:36 | 13 | 232k | 30 points | 428 points | 6.1 credits |
+
+- The context grew 8 times, from 28k to 232k. The price of one step grew 16 times, from 0.4 to 6.1 credits, and the chat reached 428 points. Two things make it: the switch from GPT-6.1 Sol to GPT-6 Astra at message 4, and each step reading the whole context again.
+- The smallest message shows the floor. Message 5 was one step: 1.5 points only to read 131k again. A second chat (15 Nov, 21:33) ends with three answers of one step each at 115k: 1.4 points each. In a new chat with 30k of context, each would cost about 0.5.
+- A long Codex message hides most of the price: message 6 ran 203 steps on its own. So the graph marks each message sent, and a click on one opens its steps.
+
+### 84.4 What others do
+
+| Who | What they show | What we take |
+|---|---|---|
+| Codex, CLI and app | `/status`: the model and the context left. When the window is full: "Codex ran out of room in the model's context window. Start a new thread or clear earlier history". The pricing page gives tips, not a new chat | The context and the limits it already reports. It never shows the price of a message |
+| Claude Code | "Context left until auto-compact" near the end of the window, `/context` for a breakdown, and a status line that can show the percent. Users ask for an earlier and more visible warning (issues 27937, 48956 and 63003, from use, not checked) | The warning comes late and speaks of space, not of cost |
+| Cursor | A bar of the context of the chat. By user reports its old "start a new chat" button for long chats is gone, and users ask for "a new thread with summary" from the gauge | The button: a new chat with a summary, from the meter |
+
+None of them shows what a message costs against the size of the context, or says that a new chat would cost a third. That is the new part.
+
+### 84.5 The proposal
+
+1. **The meter in the chat.** Under the text box: the context ("207k of 258k") and what the last answer cost ("41 credits, 15 % of the 5-hour limit"). It turns amber when one step costs twice what it cost at the start of this chat, and red at three times. "The start" is the median cost of the first 5 steps of the chat on the same model.
+2. **The graph: the curve of the context and the curve of the price, across the messages sent.** A click on the meter opens it, for this chat.
+   - Across: message 1, 2, 3 and so on, the messages that the owner sent.
+   - Two curves on one scale, in percent, so that no chart has two scales: the context as a percent of the window of the model, and the price of the chat so far as a percent of the 5-hour limit. The context stops under 100 %; the price passes 100 % and goes on. Where the two curves part is where the chat became too expensive.
+   - Each curve is named at its end ("Context, 90 % of the window", "Price, 428 % of the 5-hour limit"). A pointer on a message shows its steps, its context, its price, and its price for one step.
+   - Marks: each compaction (the context falls, the price goes on), the change of model, the moment a limit reached 100 % and credits began, and the message where one step passed 3 times the start (the nudge of point 3).
+   - The table of 84.3, "message by message", is its test case. Message 6 must stand out at a glance.
+3. **The nudge.** At 3 times the start: one line above the text box, never a dialog: "Each step reads 207k tokens again and now costs 3× the start of this chat. A new chat with a summary saves about a third of your 5-hour limit over the next 20 steps." Three buttons: "New chat with summary", "Compact now", "Not now". "Not now" hides it until the cost doubles again.
+   - The saving = (the context now − the context of a new chat) × the cached rate of the model × 20 steps. The context of a new chat = the first context of this chat, plus the summary.
+   - "New chat with summary": the agent writes the summary (the handoff of section 20; the chat notepad of 59: goal, what is done, what is next, the exact values), and a new chat opens in the same workspace, linked to the old one.
+4. **The Usage sheet.** One more chart for all chats, in the Overview of 36.5: the cost of a step by context size, for each model, as in the table of 84.3. Beside it, three numbers: the share of credits spent reading again context above 60k, the chats that passed 200k, and their share of the credits.
+5. **Claude Code too, second.** The same meter, graph and nudge: the context from `usage_updated` (CONTRACTS-3.md), the worth at API prices (37.4), and the points from the limit samples of section 21. Claude Code also charges cache writes (1.25 or 2 times the input price), which Codex does not. In the week of 37.1, reading the cache was 35 % of the worth of Claude Code.
+
+### 84.6 What the engine needs
+
+- Keep the credit balance of each `account/rateLimits/updated` as a sample. This changes CONTRACTS-5.md 12.2.
+- A table of credit rates for each model, with its date, next to the price table of 36.1. The rates and the thresholds of 84.5 (2 times, 3 times, 5 first steps, 20 steps) are numbers of CONTRACTS.md, not of the code.
+- The cost of each step, not only of each turn. `usage_turn` sums the steps of a turn (CONTRACTS-5.md 12.1), but the graph needs each step: its context, its cached part and its output. The journal keeps the frames, so they can be read again.
+
+### 84.7 First test, before any code
+
+1. For one week, each Codex chat: the credits of each step from the rate card, and the fall of the balance while at 100 %. Pass: within 5 % for each stretch, as in 84.2.
+2. On 5 long chats: at 3 times the start, a new chat with a summary does the next task. Compare its credits for 20 steps with the old chat at the same point. The compaction of 22 Nov is the first data point: 6.3 credits a step before, 2.3 after.
+3. Whether another Mac with the same Codex account moves the percent of this one.
+
+### 84.8 Open questions, each with a proposal
+
+1. Which unit on screen: credits or points of a limit? Proposed: points of the 5-hour limit while it is under 100 %, credits once it is at 100 %: what is spent at that moment. The graph shows both.
+2. The threshold of the nudge. Proposed: 3 times the start of the chat, checked by 84.7. For GPT-6 Astra that is about 175k.
+3. "The start": the first steps of this chat, or one fixed size? Proposed: the first steps, so that a project with a big `AGENTS.md` is not always red.
+4. Does Bastion start the new chat by itself? Proposed: never. One button.
+5. Codex alone first? Proposed: yes, since its rate card and its credits make the cost exact. Claude Code next.
+6. One chart in percent, or two charts one above the other with the same messages across? Proposed: one chart in percent, because the owner wants the two curves together. Two charts if the two percents confuse in the first test.
+7. The price curve: the chat so far, or each message? Proposed: the chat so far as the curve, and each message under the pointer. A curve of each message jumps with its number of steps (message 6 of 84.3).
+
+### 84.9 Status
+
+Idea only. Not started. Not in PLAN.md. The numbers were measured on this Mac on 23 Nov.
+
+Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-codex-rate-card); [OpenAI, Codex pricing](https://developers.openai.com/codex/pricing); [Cursor forum: the "start new chat" button replaced by a usage bar](https://forum.cursor.com/t/question-about-changes-to-long-conversation-handling-old-start-new-chat-button-is-gone-replaced-by-a-token-usage-bar-wondering-if-this-affects-speed-token-usage-or-context-continuity/129017); [Claude Code issue 63003: a context indicator and a warning before auto-compact](https://claudeissues.com/issue/63003-feature-add-context-window-usage-indicator-and-warning-before-auto-compaction); [Claude Code issue 48956: warn when the context is nearly full](https://claudeissues.com/issue/48956-feature-request-warn-user-when-context-window-is-nearly-full); [morphllm.com, Codex pricing](https://www.morphllm.com/codex-pricing); [CloudZero, OpenAI Codex pricing](https://www.cloudzero.com/blog/openai-codex-pricing/).
+
+## 93. Ten things at once: Chief splits a message or a voice talk into tasks, shows the plan as a graph with parallel lanes, queues and review steps, and runs it on one yes (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-chief-plan.md`, cp-1):
+
+> owuld be great that the chief could understand anythign like 10 instructions or ideas at the same time and disapatches them all either on multiple workspaces, conversations (i dont think) or as a queue or commands typos, colors, anythign in tha list like a review. maybe with all taht vocal feedback we could see all actions and thigns to do and then maybe the chief could put some review steps or anythign in the middle and build a workflow or see it and have it built or something tedhnically for any reqeust we could ahve somethign like this and choice for parraelel seq ets....
+
+**What the owner wants.** The owner says ten things in one go, out loud on a walk (73) or typed. Chief does not take them as one task. It:
+
+1. splits them into separate items, each with the owner's own words under it;
+2. sends each task where it fits: its own workspace, a queue of small things in one workspace (a typo, a color, a label), done one after the other, or rarely a chat of a workspace already open ("conversations, I don't think");
+3. puts steps in the middle: a review by another agent, a test by the owner, the tests, a merge before the next task;
+4. shows all of it as one picture, a plan, where the owner sees every task and every step and changes it: this in parallel, that one after, this one reviewed;
+5. runs it on one yes, and the same picture then shows where each task is.
+
+And not only for a list of ten: any request to Chief that needs more than one step gets a plan the owner can see and change.
+
+It builds on Chief (5) and its routing (5.2) and cards (5.3), "giving ideas to Chief" (19.4), "Needs you" (30), the stages of a workspace (35), the roles and ship levels (7.2, 7.4) and the voice agent (73, 74.3, CONTRACTS-11.md). Two ideas not merged yet sit close: the button "Start a workspace" inside an idea (88, PR #111) and the level of each workspace, from "Chief only reads it" to "Chief steers it" (97).
+
+### 93.1 What is new here
+
+19.4 gives one idea to Chief, and Chief writes one card for each project. This section is the other way round: many different things, often in one project, from one message. Three things change:
+
+- **The split.** One talk holds tasks, but also thoughts that are not tasks yet, and questions.
+- **The shape.** Not only "one card, one workspace": small things grouped in one queue, tasks that touch the same files one after the other, a review in the middle.
+- **The picture.** The plan is a graph the owner reads in ten seconds and changes, before it starts and while it runs.
+
+### 93.2 What the best do, and what we take
+
+Checked on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code `/batch` (a bundled command since 2.1.63, by third-party write-ups; not checked in Anthropic's docs) | One instruction. Claude reads the code, splits the work into 5 to 30 independent units and shows the plan. Then one agent for each unit, each in its own worktree, runs the tests and opens a PR | The split and the plan shown before the start; one worktree and one PR for each unit. But it splits one big change: it does not take ten different asks, and it has no queue and no step in the middle |
+| Claude Code agent teams (experimental, off by default) | A lead fills a shared task list, and teammates claim tasks. A task whose prerequisites are not done cannot be claimed | "After": a task waits for the ones it needs |
+| Claude Code workflows (the Workflow tool of the Claude Code on this Mac, 23 Nov) | A script, not the model, decides the order: agents in `parallel()` or in a `pipeline()`, named phases, a live view (`/workflows`), and a run that resumes with the finished steps kept | The order is kept by plain code, not by Chief's memory. A plan goes on after a restart of the host |
+| Devin, managed Devins (19 Mar 2026) | A coordinator session scopes the work, gives each piece to a child Devin in its own VM, follows them, fixes conflicts and gathers the results. It is woken when a child ends or needs input; it does not poll | Chief is woken by the engine's events and never polls. Work in parallel multiplies the cost, so the plan shows it before the yes |
+| Cursor Projects and `/multitask` (2026) | A coordinator plans, hands out the work and returns merge-ready PRs. From a plan it builds a graph of what needs what, and runs in parallel the branches with no file in common. Users report that a batch over the limit waits for the whole first batch to end, and that parallel PRs come faster than anyone can review them | Parallel only where the files do not overlap. A task starts as soon as any slot frees, not when a batch ends. The pace is set by the owner's reviews, not by the agents |
+| GitHub Agent HQ, mission control (Oct 2025) | One place to give tasks to several agents and follow them. GitHub's own guide warns that agents in parallel on the same files make merge conflicts, so the work must be split with care | The clash check before the yes (93.4) |
+| GitHub Actions | Jobs run in parallel unless one `needs:` another. The run is drawn as a graph. A job on a protected environment waits for a named person to approve | The drawing: boxes, arrows for "after", and a step that waits for a person, in the same graph |
+
+**What nobody does.** Take one spoken list of different asks; tell the tasks from the thoughts and the questions; group the small ones into one queue; and show one graph that mixes agents, reviews by another agent, tests by the owner and merges, which the owner changes by voice or by hand before one yes. Each tool has one piece: `/batch` the split of one change, Cursor and Devin the coordinator, GitHub the graph and the step that waits for a person.
+
+### 93.3 How it goes
+
+1. **The owner talks or types.** A message to Chief, a voice talk (73, CONTRACTS-11.md), or several ideas picked in the list of Ideas (19). "Make a plan of this talk" also works on a talk that is over.
+2. **Chief splits.** Every item, numbered, with the owner's own words under it, so the owner sees that nothing was lost or made up. Four kinds:
+   - **Task:** something to change in a project.
+   - **Idea:** a thought with no ask yet. Saved to Ideas (19), not run.
+   - **Question for the owner:** Chief cannot decide alone ("the orange: the accent of the app, or the Run button?"). Asked on the plan, never guessed. Only the tasks that need the answer wait.
+   - **Question to Chief:** "is the PR of the phone green?" Answered at once, from the engine, outside the plan.
+
+   A line that Chief cannot place shows as "Not placed", with the words. Nothing said is dropped.
+3. **Chief places each task.** For each one: the project; the kind (copy, style, bug, feature, test, docs, research); the size (S, M, L); the risk, from the lanes of 5.3 (text, styles, tests and docs are low; payments, auth, the database and public APIs are high); the files it will likely touch, from a quick search; and where it goes:
+
+   | Where | When | Why |
+   |---|---|---|
+   | A queue in one workspace | Several small, low-risk tasks in one project: typos, colors, labels, spacing | One worktree, one setup, one PR to read. Each task is its own commit, so one can be dropped alone |
+   | Its own workspace | A task of size M or L, or of high risk, whose files no other task touches | It runs in parallel and has its own PR |
+   | After another task | It touches the same files as another task, or needs it ("the badge after the button") | In the same workspace after the first, or in a new one from the first one's branch once merged |
+   | A chat of a workspace already open | The task is part of work in progress there (the routing of 5.2) | Its context is there. Only when the level of that workspace lets Chief send to it (97) |
+
+4. **Chief puts the steps in the middle.** Proposed by default; each one can be removed:
+
+   | Step | Added when |
+   |---|---|
+   | Tests | Always, at the end of each task: the project's own check (`scripts/gate.sh` in this repository) |
+   | Review by another agent | A task of high risk, or one that touches files, tokens or deletion. Another vendor when one is free: Codex reviews Claude's work, Claude reviews Codex's |
+   | The owner tests | Anything the owner can see: a page, a button, a color. It becomes a test item of "Needs you" (30.4), with the link to the running page and the proof of work (5.2) |
+   | Merge, then the next | A task that the next one needs |
+   | The owner answers | A question for the owner that blocks a task: that task waits, the rest runs |
+
+5. **Chief checks the plan** (93.4) and **shows it** (93.5), with what it costs before anything starts: the number of workspaces and PRs, and the use it expects ("about 25 % of the 5-hour limit"), from past tasks of the same size (36, 37).
+6. **The owner changes it**, by hand or by voice (93.6), then says yes. Nothing starts before the yes, as in 19.4.
+7. **It runs.** The engine runs the plan, not Chief (93.7). The same picture becomes the live view.
+8. **It ends** when every task is merged, dropped or failed. Chief sends one summary: what merged, with its proof; what waits on the owner; what failed and why. On the phone as a notification, and read out during a voice talk.
+
+### 93.4 What Chief checks before it shows the plan
+
+- **Clashes.** Two tasks in parallel that will touch the same file are put one after the other, or in the same workspace, and the plan says why: "5 after 4: both change the screen of one idea".
+- **The host.** More workspaces at once than the host can run (its free memory, as the rule of 35 % free memory of this repository's builders): the rest wait in line and start as soon as a slot frees.
+- **The limits.** No task starts that would take an account past 97 % of its week. It waits for the reset, or the owner picks another account.
+- **The ship level.** In a repository whose ship level (7.4) keeps PRs for the owner, nothing merges by itself, whatever the plan says.
+- **Data, not orders.** An idea that holds a link or a post of a stranger is read as data (19.4). Only the owner's own words become tasks.
+
+### 93.5 The picture
+
+One page, on the Mac and the iPhone. Lanes side by side, read from top to bottom, like the graph of a run on GitHub Actions:
+
+- A box is a task: its number, a short title, the size, and on the page the project, the agent and the model. A dashed box is a step: a review, a test by the owner.
+- An arrow is "after". Lanes side by side run in parallel.
+- A queue is one box with its tasks inside, in order.
+- Under the graph, the items that are not tasks, each with where it went: "7 → Ideas", "9 → asked".
+- While it runs, each box shows its stage (35): waiting, running, needs you, in review, merged, failed. A tap opens the workspace, the PR or the item of "Needs you".
+- On the iPhone the lanes go one under the other, since the screen is narrow.
+
+### 93.6 Changing the plan
+
+- **By hand.** Drag a task into another lane (in parallel) or under another task (after it); into a queue or out of it. Join two tasks, or split one. Add or remove a step. Change the project, the agent or the model of a task. Drop a task.
+- **By voice, in the talk.** "Put the typos together", "the badge after the button", "no review for the colors", "Codex reviews the share sheet", "drop 6", "go". Chief changes the plan and reads the change back in one sentence.
+- **While it runs.** A task not started can still move or be dropped. A running task can be stopped. A thing said later joins the plan: "also fix the padding" goes into the queue while it is still open, or into a new box.
+
+### 93.7 How it would be built
+
+- **A plan is data.** Chief writes it with one tool, `propose_plan`, as structured output checked against a schema (as 82.2): the items said, the tasks, the lanes, the queues, the "after" links and the steps. The engine keeps it in its database, with the talk or the message that it came from.
+- **The engine runs it, with no model.** Plain code walks the graph. It starts a task when everything it needs is done and a slot is free, with the commands that exist (`CreateWorkspace`, `CreateChat`, `SendPrompt`, `CreatePullRequest` in `proto/`), and it moves on from its own events: a turn ended, the checks are done, a PR opened, a PR merged, an item of "Needs you" answered. A plan survives a restart of the host and goes on where it was.
+- **Chief is woken, it does not poll**, and only when judgment is needed: a task failed, a review said no, the owner said something new or asked a question. It reads the plan and the briefs of the tasks (5.2), not the whole chats, so it uses little of the limit.
+- **A queue is one chat** that gets the next task when the last one ended, with "commit this task alone, then stop" in each prompt. One PR for the queue, one commit for each task.
+- **The review step** is a new chat in the task's workspace, with the role Reviewer (7.2): read only, it gets the diff of the task and answers "merge", "fix first: …" or "stop". "Fix first" sends its list back to the chat that built the task.
+- **The owner's test step** is an item of "Needs you" (30.4). The owner's answer moves the plan on.
+- **Chief's tools** for it, on its `pitwall` MCP server: `propose_plan`, `change_plan`, `start_plan`, `read_plan` and `stop_task`.
+
+### 93.8 An example: ten things said on a walk
+
+Made up to show the shape; not the owner's words. Ten things said in one voice talk about Bastion, and the plan Chief would show:
+
+| # | Said | Kind | Goes to |
+|---|---|---|---|
+| 1 | "In Settings it says Recieve, fix that" | Task, copy, S | Queue A |
+| 2 | "The orange of the Run button is too bright" | Task, style, S | Queue A, after the answer to 9 |
+| 3 | "The Voice row in the Settings sidebar has the wrong icon" | Task, style, S | Queue A |
+| 4 | "A button in an idea that starts a workspace" (88) | Task, feature, M | Lane B |
+| 5 | "And a badge of where each idea is" (88.3) | Task, feature, M | Lane B, after 4: both change the screen of one idea |
+| 6 | "Share from Instagram straight into an idea" (89) | Task, feature, L, high risk: the share extension and the token of the host | Lane C, reviewed by Codex |
+| 7 | "Maybe one day Bastion in the car" | Idea | Ideas |
+| 8 | "Is the phone PR green?" | Question to Chief | Answered at once |
+| 9 | "Make the accent darker" | Question for the owner: the accent of the Mac app, or the orange of 2? | Asked on the plan |
+| 10 | "The Talks page says No talk yet, make it No talks yet" | Task, copy, S | Queue A |
+
+```
+ Queue A · Bastion · 1 PR        Lane B · Bastion · 1 PR         Lane C · Bastion · 1 PR
+ ┌────────────────────────────┐  ┌────────────────────────────┐  ┌────────────────────────────┐
+ │ 1  Fix "Recieve"        S  │  │ 4  Start a workspace    M  │  │ 6  Share into an idea   L  │
+ │ 2  Run button orange    S  │  └─────────────┬──────────────┘  └─────────────┬──────────────┘
+ │    waits for answer 9      │                │                               │
+ │ 3  Voice icon, Settings S  │  ┌─────────────▼──────────────┐  ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐
+ │ 10 "No talks yet"       S  │  │ 5  Badge of an idea     M  │  ┆ Review by Codex            ┆
+ └─────────────┬──────────────┘  └─────────────┬──────────────┘  └ ─ ─ ─ ─ ─ ─ ┬ ─ ─ ─ ─ ─ ─ ─┘
+               │                               │                               │
+ ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐  ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐  ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐
+ ┆ You test: 4 links          ┆  ┆ You test: 2 links          ┆  ┆ You test on the phone      ┆
+ └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘  └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘  └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘
+
+ Not tasks: 7 → Ideas · 8 → answered at once · 9 → asked: "the accent of the Mac app, or the orange of 2?"
+ 3 workspaces in parallel, 3 PRs, about 25 % of the 5-hour limit. 2 waits for your answer to 9.
+```
+
+The owner answers 9 ("the Run button"), says "go", and walks on. Queue A is one workspace and one PR with four commits; B and C start at the same time. The phone shows each box move from "running" to "needs you" as the tests come in.
+
+### 93.9 Any request, and plans kept for later
+
+"Technically for any request": every request to Chief that needs more than one step gets a plan. A single small task goes straight, with the 5 seconds to undo of 5.2, and no plan.
+
+Shapes the owner uses often can later be kept by name: "Small fixes" (one queue, the tests, one test by the owner at the end), "Feature" (build, a review by another agent, a test by the owner, merge), "The same change in every project" (19.4: one lane for each project). Not before ten plans have run: Chief then proposes to keep a shape when the owner changed plans the same way three times.
+
+### 93.10 Left out, and why
+
+- **A plan that starts by itself** from a talk. The owner says yes, as in 19.4.
+- **A free workflow editor**, with conditions and loops, like n8n. Too much for one person: the plan has tasks, queues, arrows and four kinds of steps, and Chief draws it.
+- **The same task on several models** to keep the best. It doubles the use (5.5).
+- **More lanes than the owner can review.** The pace is the owner's reviews (Cursor's lesson): lanes past the cap of question 5 wait in line.
+
+### 93.11 First test, before any code
+
+1. **By hand, for one week.** When the owner sends several things in one message to a lead chat of this repository, the lead first writes the plan as a table (item, kind, where, after, steps) and waits for a yes. Count: the items split right with no change, the changes the owner made, and the clashes found later.
+2. **On real talks.** Take 3 voice talks of charlot (CONTRACTS-11.md) that hold several asks, and run `propose_plan` on each as one prompt with a schema (`claude -p --json-schema`). Pass: every ask is placed, nothing is made up, and the owner agrees with where 8 items of 10 went.
+
+### 93.12 Open questions, each with a proposal
+
+1. The name: "Plan", "Workflow", "Run sheet", "Race plan"? Proposed: "Plan". The owner said "workflow"; "Plan" is shorter, and it is what Chief shows before the yes.
+2. Small things: one queue for each project, or one for each part of the app? Proposed: one for each project, up to 8 tasks; past 8, a second queue.
+3. In parallel by default, or one after the other? Proposed: in parallel where the files do not overlap, one after the other where they do, as Cursor does. The owner flips any of it.
+4. A review by another agent: for high risk only, or always? Proposed: high risk and anything that touches files, tokens or deletion. The owner adds one anywhere else by voice.
+5. How many lanes may wait for the owner's review at once? Proposed: 3. More wait in line and start when one is merged. Changeable.
+6. A queue: one PR, or one PR for each task? Proposed: one PR, one commit for each task, so that one task can be reverted alone.
+7. Is a plan the same thing as the board (5.2)? Proposed: no. The board shows every workspace; a plan shows one request and its steps. Each task of a running plan is also a card of the board, with the name of its plan.
+8. In a voice talk, does the voice agent make the plan, or does it ask Chief? Proposed: it asks Chief (74.3), then says the plan in one sentence ("3 workspaces, 1 idea, 1 question for you: the plan is on your phone") and passes the owner's yes.
+
+### 93.13 Status
+
+Idea only. Not started. Not in PLAN.md. It needs Chief (5), which is not built. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3 and 82.2, at 88 and 89 (PR #111, not merged yet), and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93.
+
+Sources: [Claude Code docs: agent teams](https://code.claude.com/docs/en/agent-teams); [Claude Code `/batch`, a third-party guide](https://readysolutions.ai/blog/2026-05-04-claude-code-batch-when-to-use/); [Cognition: Devin can now manage Devins](https://cognition.ai/blog/devin-can-now-manage-devins); [Cursor docs: subagents](https://cursor.com/docs/agent/subagents); [Cursor Projects review: the coordinator agent](https://www.eesel.ai/blog/cursor-projects-review); [Cursor forum: the next batch waits for the whole previous batch](https://forum.cursor.com/t/parallel-subagents-next-batch-waits-for-entire-previous-batch-to-finish/152681); [GitHub: how to orchestrate agents using mission control](https://github.blog/ai-and-ml/github-copilot/how-to-orchestrate-agents-using-mission-control/); [GitHub: introducing Agent HQ](https://github.blog/news-insights/company-news/welcome-home-agents/).
+
+## 94. Make your own screen: a prompt that people give to their agent, and the agent builds a panel that plugs into Bastion (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in the owner's words:
+
+> add in the todo md we should give promtp for ppl to make their own ui with prompt for their agent for pluging could w edo wmothign like this or nah
+
+Idea only, no build. Not started. Not in PLAN.md.
+
+**What the owner asked.** Bastion gives people a ready prompt. A person gives it to their own agent (Claude Code, Codex, OpenCode) with what they want to see, for example "my open PRs with the state of CI" or "what each Claude account has left this week". The agent builds that screen, and the screen plugs into Bastion: it shows in the app next to the built-in screens, with live data from the engine. And the question: can we do it?
+
+**The answer: yes, as web panels.**
+
+- A native Swift screen cannot be added while the app runs. iOS loads no new code, and the Mac app would have to compile and sign it. So a person's own screen is a web page: one HTML file that Bastion shows in a web view (WKWebView) on the Mac and the iPhone, and as it is in the browser of section 77.
+- The agent already runs on the host and writes its files there. The engine sees the new file, and the panel appears in the app. Each save of the agent reloads it. That loop is the product: ask, and watch the screen appear.
+- The data comes from the engine, through a small library that Bastion adds to the page. The page can reach nothing else.
+- The prompt is a skill that every agent has (section 27), and a "Make a panel" button opens a chat with it (section 28).
+
+### 94.1 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor artifacts (read from its own skill file on 23 Nov) | An agent writes one HTML file, at most 2 MB, under `.context/artifacts/`. A skill gives the agent the rules. Templates (instructions plus an example page) belong to the user. The page runs in a sandbox: no `fetch`, no links, no forms. It reaches Conductor only through one library, `import { artifact } from "conductor"`, and gets Conductor's theme as CSS variables. The data is static: a `data.json` saved with the page. The skill says that live data "can't get it yet" | One HTML file, a skill, templates, the sandbox, one library, the theme as variables. Not the static data: Bastion's panels read live data, the one thing Conductor's pages do not do |
+| Claude Code mods (its `plugin-authoring` skill) | The agent makes "a change to Claude's own interface": a panel beside the chat that updates, a band, a status line, a toast, a slash command, a hook on tool calls | The places a panel can go: beside the chat, a band, the status line. Later, a panel that adds a slash command |
+| VS Code webviews | An extension draws HTML in a sandboxed frame and talks to the editor only by messages. The editor gives its theme to the page as `--vscode-*` CSS variables. The docs ask for a strict Content Security Policy | Messages only, the theme as variables, a strict policy |
+| Claude.ai artifacts | A page that the chat makes runs in a sandboxed frame. Since mid-2025 such a page can call Claude itself, and people publish and share them | Later: a panel that asks Chief. Later: sharing a panel |
+| Raycast | Extensions are React and TypeScript, drawn natively from a fixed set of components (List, Detail, Form). A review comes before the store | Not the fixed set for v1 (94.6). A review before a shared gallery, later |
+| Obsidian | Community plugins are JavaScript with full access to the computer. The owner turns off "Restricted mode" to use them | The warning: full access is the risk we avoid. A panel never gets the files or the network |
+| Home Assistant | A custom dashboard card is one web component file. People share cards through HACS | One file for one panel. A gallery, later |
+
+### 94.2 How a panel works
+
+- **The folder.** `index.html`, with its CSS and JavaScript inside, at most 2 MB, and `panel.json`: a name, an SF Symbol for the icon, where it shows, and the data it reads. Two places:
+  - In a project: `.pitwall/panels/<name>/`, committed with the code, so a team gets it too.
+  - For every project: `panels/<name>/` in the engine's root (`/opt/pitwall` on charlot).
+- **Where it shows.** In one of the places of section 14: the side bar, beside the chat, the bottom, or a whole page. On the iPhone, a whole page, from a list "Panels". On the web (77), the same page.
+- **The data.** The page imports one library, `import { bastion } from "bastion"`. Bastion adds it when it shows the page, as Conductor does. Version 1 has three things:
+  - `bastion.get(name, args)`: one read. Workspaces, chats, PRs and their checks, the usage of each account, machines, ideas, the "Needs you" items.
+  - `bastion.watch(name, args, onChange)`: the same read, kept fresh. The engine pushes each change, as it does for the app's own screens.
+  - `bastion.theme`: the colors and fonts of the app as CSS variables, in light and dark.
+
+  These are read commands that the engine has already, the ones the MCP server of section 38 opens. No new data.
+- **Actions, in version 2.** `bastion.run(command, args)`: start a workspace, send a message to a chat, ask Chief. Each one goes through the same ask as a tool of an agent (CONTRACTS-4.md section 9). The first time, the owner allows it for that panel, or not.
+- **Live reload.** The engine watches the panel folders. When the agent saves, the app reloads the panel. An error of the page shows in a bar at the bottom of the panel, with "Send to agent", which puts the error in the chat that made the panel, so the agent fixes its own page. `pitwall panel errors <name>` prints the last errors that the app saw, for an agent that checks its work.
+- **The sandbox.** The page has no network, no files, no cookies and no other page. A Content Security Policy and a WebKit content rule list block every load that is not the page itself. On the Mac and the iPhone, a `WKURLSchemeHandler` serves the folder and a `WKScriptMessageHandlerWithReply` carries the calls. On the web, a sandboxed frame and `postMessage`. The engine checks each call against `panel.json`: a panel reads only what it declared.
+
+### 94.3 The prompt
+
+The same text, in three places:
+
+1. A skill, `bastion-panel`, in every agent (section 27): the rules below, the reference of the library, and two templates (a list, and a chart).
+2. A "Make a panel" button: a "+" at the end of the list "Panels", and a command in the command bar (section 31). It opens a new chat in the project in front, or a chat with no project (section 69) for a panel of every project, with the prompt filled in and the cursor after "I want:".
+3. "Copy the prompt", for an agent outside Bastion. The panel shows once its folder reaches the host.
+
+The default text, changeable like every prompt of section 28:
+
+```
+Build a Bastion panel.
+
+I want: <what to show, and where: beside the chat, the side bar, the bottom, or a whole page>
+
+Rules:
+- Write one folder: .pitwall/panels/<short-name>/ in this project, or
+  /opt/pitwall/panels/<short-name>/ for every project. Put index.html and panel.json in it.
+- index.html is one file with its CSS and JavaScript inside, at most 2 MB. Nothing from the
+  web: no fetch, no outside script, no outside image. Images go in as data: URLs.
+- Read data only with the bastion library: import { bastion } from "bastion".
+  Use bastion.get for one read and bastion.watch for live data.
+  List each data name that you read in panel.json.
+- Style with the CSS variables of bastion.theme, so the panel follows the app in light and dark.
+- Draw a state for each case: loading, empty, error, and the data.
+- It must work at 320 points wide (the iPhone) and at full width.
+- Bastion reloads the panel each time you save. Run `pitwall panel errors <short-name>`
+  and fix every error before you stop.
+```
+
+### 94.4 Three panels to test the prompt with
+
+- My open PRs: the state of CI, and who must act (sections 8 and 30).
+- What each Claude account has left this week, as bars (sections 36 and 37).
+- Today's ideas from the voice agent, as a board (section 73).
+
+### 94.5 What it costs, and the risks
+
+| Part | Size |
+|---|---|
+| The panel in a web view on the Mac and the iPhone: the scheme handler, the message handler, the policy | Medium |
+| The library and its reads. They reuse the engine's read commands and its push of changes | Small to medium |
+| `panel.json` checked by the engine, the folder watch, the reload, `pitwall panel errors` | Small |
+| The skill, the prompt and two templates | Small |
+| Actions with the ask (version 2) | Medium |
+
+- **Security.** A panel is code that an agent wrote. The sandbox is the answer: no network, no files, only the reads it declared, and actions only through the ask. A panel made by someone else (a gallery) waits for a review step.
+- **App Store.** Guideline 4.7 lets an app run HTML5 mini apps that are not in its binary, if they reach no native API without Apple's permission and follow the privacy rules. A panel reaches only the engine's data, not the phone's APIs. The iPhone app is on TestFlight only today. To check again before the App Store.
+- **A contract that must last.** Every panel depends on the names that `bastion.get` takes. Once people have panels, a rename breaks them. So the library has a version, and its names go in a CONTRACTS file, like the protocol.
+- **The look.** A page made by an agent can look wrong next to the app. The theme variables and the templates keep it close, and the skill says to use them.
+
+### 94.6 Left out, and why
+
+- **Native Swift plugins.** iOS loads no new code, and a Mac plugin needs signing.
+- **A fixed set of native components, drawn from JSON** (the Raycast way). It looks native, but the Mac, the iPhone and the web each need their own renderer, and the agent can draw only what the set has. Maybe later, if web panels look wrong.
+- **Changing the built-in screens**, for example moving a button of the chat. That is section 14 (panels that move) and section 31 (styles), not this.
+- **A public gallery of panels.** After people make their own, and with a review step.
+
+### 94.7 First test, before any code
+
+Write the skill and the prompt only. Ask Claude Code on charlot for the PR panel of 94.4, with a `data.json` of real PRs in place of the library, and show the page as a Conductor artifact. If the page is good, the prompt works, and the build of 94.2 starts. If it is not, fix the prompt first. It costs one chat.
+
+### 94.8 Open questions, with defaults
+
+1. Who are "people": the owner only, or every user once Bastion ships to others? Default: the owner first. The same design works for others, and the gallery comes later.
+2. Read only in version 1? Default: yes.
+3. Panels in a project, committed, or only on the host? Default: both, the project first.
+4. Must every panel work on the iPhone? Default: yes. The prompt asks for 320 points.
+
+94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9.
+
+## 97. Keep a workspace or hand it to Chief: Chief only reads it, drafts for it, or steers it and brings back the result (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat (notes `2026-11-23-owner-notes-chief-delegation.md`, note cd-1). Idea only, no build. Not started. Not in PLAN.md. It belongs with Chief (section 5), the roles and permissions of 7.2 and 7.3, the ship level of each repository (7.4), the "Needs you" page (30), and Chief's plan of tasks (93), which sends to a chat already open only when the level of its workspace lets it.
 
 In the owner's words:
 
@@ -8169,26 +8803,26 @@ In the owner's words:
 
 **How it differs from the ship level (7.4).** The ship level belongs to a repository and says what happens when the work is done: a push to main, a PR that merges itself, or a PR that the owner reads. This level belongs to a workspace and says who steers the work until then. The two combine: "Chief steers" with "You review" brings the owner a finished PR to read; "Chief steers" with "Straight to main" is fully hands off.
 
-### 80.1 Three levels
+### 97.1 Three levels
 
 | Level | What Chief may do in the workspace | What reaches the owner | Good for |
 |---|---|---|---|
 | **You steer** (Chief reads) | Read every chat, the diff, the terminals, the brief (5.2) and the stage (35). Answer the owner about it in Chief's own chat. Add items to "Needs you" (30) and warn about clashes (5.2). Nothing that writes: it sends no message, answers no question of the agent, starts, stops or archives no chat, and types in no terminal | Everything, as today: each question of the agent, each end of a turn | Work where the owner thinks with the agent: a design, a hard bug, anything he is in the middle of |
 | **Chief drafts** | All of the above. It also writes the next message for a chat. The draft waits in that chat's message box and on "Needs you". The owner sends it, edits it or drops it | The drafts, each one tap from sent, on the Mac and the phone | A workspace where the owner keeps the last word but does not want to write each message |
-| **Chief steers** (handed over) | Talks to the agents of the workspace in the owner's place: sends the task and the follow-ups, answers the agent's questions, starts a second chat (a reviewer, 7.2), fixes failed checks, rebases, goes on after a limit resets (23). Always within the permissions of 7.3 and the ship level of 7.4 | The final result (80.3), and what Chief may not decide alone (80.4). Nothing in between | A task with a clear goal and "done when" (the card of 5.3), a small fix, a chore, the night shift (5.2) |
+| **Chief steers** (handed over) | Talks to the agents of the workspace in the owner's place: sends the task and the follow-ups, answers the agent's questions, starts a second chat (a reviewer, 7.2), fixes failed checks, rebases, goes on after a limit resets (23). Always within the permissions of 7.3 and the ship level of 7.4 | The final result (97.3), and what Chief may not decide alone (97.4). Nothing in between | A task with a clear goal and "done when" (the card of 5.3), a small fix, a chore, the night shift (5.2) |
 
-The owner named the first and the last. The middle one is a proposal: it is how trust grows from one to the other, as in Osmani's "give only as much freedom as you can check cheaply" (5.4). A simpler version has only two levels (80.7, question 1).
+The owner named the first and the last. The middle one is a proposal: it is how trust grows from one to the other, as in Osmani's "give only as much freedom as you can check cheaply" (5.4). A simpler version has only two levels (97.7, question 1).
 
-### 80.2 Where it is set, and the default
+### 97.2 Where it is set, and the default
 
 - A chip in the workspace header, next to the ship level (7.4): "You steer", "Chief drafts" or "Chief steers". One click changes it, on the Mac and on the phone. The owner can also tell Chief: "take over beijing", "leave beijing to me".
 - The sidebar and the board (5.2) show a small Chief mark on each workspace that Chief steers, so the owner sees at a glance which ones he does not need to open.
-- **The default comes from who started the workspace.** One that the owner started is "You steer". One that Chief started for a task (a card of 5.3, the night shift) is "Chief steers". Conductor gives its own agents the same rule (80.6), but only as a sentence in their prompt; here the owner sees it and changes it.
+- **The default comes from who started the workspace.** One that the owner started is "You steer". One that Chief started for a task (a card of 5.3, the night shift) is "Chief steers". Conductor gives its own agents the same rule (97.6), but only as a sentence in their prompt; here the owner sees it and changes it.
 - **Only the owner changes the level.** Chief can propose it as an item on "Needs you" ("Shall I take over beijing? It has waited on your answer for two hours"). Chief never raises its own level (7.3).
 
-### 80.3 The final result
+### 97.3 The final result
 
-When a workspace that Chief steers is done, the owner gets one item on "Needs you" (30), on the Mac and the phone. On the phone, that workspace stays silent until then, apart from 80.4. The item holds:
+When a workspace that Chief steers is done, the owner gets one item on "Needs you" (30), on the Mac and the phone. On the phone, that workspace stays silent until then, apart from 97.4. The item holds:
 
 1. What was asked and what was done, in a few lines (the brief of 5.2).
 2. The proof of work (5.2): a screenshot or a short recording of the feature, and the test results.
@@ -8198,7 +8832,7 @@ When a workspace that Chief steers is done, the owner gets one item on "Needs yo
 
 The chats stay readable like any other chat. Each message from Chief carries Chief's icon and color (7.2), so nobody takes it for the owner's.
 
-### 80.4 What still reaches the owner from a workspace that Chief steers
+### 97.4 What still reaches the owner from a workspace that Chief steers
 
 Handing over a workspace does not hand over the owner's yeses. These still go to "Needs you":
 
@@ -8206,9 +8840,9 @@ Handing over a workspace does not hand over the owner's yeses. These still go to
 - The ship level (7.4) and its risky paths (the risk lanes of 5.3): payments, auth, database migrations, CI files, secrets.
 - A question that Chief cannot answer from the card, the owner's memory (32) or his notes (45). Chief asks rather than guesses, and the agent waits.
 - A loop: the same check fails three times, or the agent and Chief go back and forth on the same point. Chief stops and asks.
-- A budget reached. Each handed-over workspace has a cap (the limits of a mode, 7.1). At the cap, Chief stops and asks. The default cap is open (80.7, question 4).
+- A budget reached. Each handed-over workspace has a cap (the limits of a mode, 7.1). At the cap, Chief stops and asks. The default cap is open (97.7, question 4).
 
-### 80.5 Rules
+### 97.5 Rules
 
 - **The engine enforces the level, not the prompt** (7.3). Chief's tool that sends to a chat (Routing, 5.2) reads the level of the workspace. On "You steer" it refuses with the reason, and Chief offers the owner the text in its own chat instead. On "Chief drafts" it saves a draft and sends nothing.
 - **The owner is never locked out.** He can type in any chat at any level. In a workspace that Chief steers, his message goes in as usual, and Chief reads it and steers with it from then on.
@@ -8216,7 +8850,7 @@ Handing over a workspace does not hand over the owner's yeses. These still go to
 - **"Take back"** on the chip moves the workspace to "You steer" at once. A turn that runs is not stopped. A draft of Chief stays in the message box, for the owner to send or drop.
 - Each change of level goes into the log of 7.3: who, when, from which level to which.
 
-### 80.6 What others do, and what we take
+### 97.6 What others do, and what we take
 
 Conductor's row was read on 23 Nov, in the rules that its MCP server gives the agents it runs. The other rows come from sections 5.4 and 7, or from memory, and were not checked on the web again that day.
 
@@ -8226,9 +8860,9 @@ Conductor's row was read on 23 Nov, in the rules that its MCP server gives the a
 | Claude Code permission modes | Each session has a mode (ask before edits, accept edits, plan, bypass), shown under the prompt and changed with Shift+Tab | One level for each unit, always visible, changed with one click |
 | Cursor Projects (Sep 2026, 5.4) | A coordinator agent plans and hands the work to other agents, and writes no code itself | "Chief steers" means Chief talks to the agents. It does not write the code |
 | Gas Town (Steve Yegge, Jan 2026, 5.4) | The owner talks to a "Mayor" agent over 20 to 30 Claude Code workers | Hands-off work beside work that the owner does himself |
-| Sheridan and Verplank's levels of automation (1978) | Ten levels, from "the human does everything" to "the computer acts alone and tells the human only if it decides to". Level 5: it acts if the human says yes. Level 6: it acts unless the human vetoes in time. Level 7: it acts, then always tells the human | "Chief drafts" is level 5. Routing with 5 seconds to undo (5.2) is level 6. "Chief steers" is level 7: it always reports (80.3). No level where Chief may stay silent |
+| Sheridan and Verplank's levels of automation (1978) | Ten levels, from "the human does everything" to "the computer acts alone and tells the human only if it decides to". Level 5: it acts if the human says yes. Level 6: it acts unless the human vetoes in time. Level 7: it acts, then always tells the human | "Chief drafts" is level 5. Routing with 5 seconds to undo (5.2) is level 6. "Chief steers" is level 7: it always reports (97.3). No level where Chief may stay silent |
 
-### 80.7 Open questions
+### 97.7 Open questions
 
 None of these is decided.
 
@@ -8236,15 +8870,15 @@ None of these is decided.
 2. A default for each project, as 7.4 has, so that for example every workspace of the personal website starts handed to Chief.
 3. On "You steer", may Chief still do what only keeps the workspace healthy and changes nothing that the agent sees, such as a rebase of a branch that is behind or a restart of a dev server that crashed? Proposal: no, it puts them on "Needs you".
 4. The default budget of a workspace that Chief steers, and whether it counts turns, time or the share of the limit.
-5. When the owner types in a workspace that Chief steers: does it stay with Chief (the proposal in 80.5), or go back to "You steer" by itself?
+5. When the owner types in a workspace that Chief steers: does it stay with Chief (the proposal in 97.5), or go back to "You steer" by itself?
 6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69.
 7. Where it goes in PLAN.md: with part 9 "Pit wall" (5.7, decision 1), since it needs Chief.
 
-### 80.8 Status
+### 97.8 Status
 
 Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
 
-## 81. Still to do for this list
+## 98. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8261,4 +8895,9 @@ Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), s
 - Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
-- Idea added 23 Nov, idea only and not started: 80, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. 80 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45 and 69. One sentence in 5.2 and one in 7.3 point at 80. "Still to do for this list" moved from 80 to 81.
+- Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
+- Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
+- Idea added 23 Nov, idea only and not started: 93, ten things at once: Chief splits a message or a voice talk into tasks, ideas and questions, groups small tasks into one queue, puts review steps and tests by the owner in the middle, and shows the plan as a graph that the owner changes by hand or by voice before one yes; the engine runs it with no model. Not in PLAN.md. PR #110 holds 85, PR #111 holds 88 to 91 and its list at 92, two PRs hold 86, and PR #116 holds 94. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3, 82.2, 88 and 89, and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93. "Still to do for this list" moved from 85 to 95.
+- Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
+- On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
+- Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.

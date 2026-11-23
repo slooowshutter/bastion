@@ -7,6 +7,8 @@ pub mod carrier;
 pub mod client;
 pub mod conn;
 pub mod devices;
+// Part 11 (CONTRACTS-11.md 3.2): the socket of ElevenLabs, card E1101.
+pub mod eleven;
 pub mod fwd;
 pub mod keyed;
 pub mod keys;
