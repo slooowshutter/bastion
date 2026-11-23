@@ -325,6 +325,7 @@ public enum ChatStore {
         case .sessionExited? where stored:
             state.approvals.removeAll()
             state.startSteps = nil
+            state.startStepsTsMs = 0
         case .startSteps(let steps)? where stored:
             let entry = ChatEntry(id: "start-\(steps.startID)", turnID: event.turnID, tsMs: event.tsMs, body: .start(steps))
             if let index = index(state, entry.id) {
@@ -332,7 +333,11 @@ public enum ChatStore {
             } else {
                 state.entries.append(entry)
             }
-            if state.startSteps?.startID == steps.startID { state.startSteps = nil }
+            // Both fields go, so a client that saw the transient events and one that did not hold the same state.
+            if state.startSteps?.startID == steps.startID {
+                state.startSteps = nil
+                state.startStepsTsMs = 0
+            }
         case .startSteps(let steps)?:
             // A transient event can come after the stored one of its start.
             guard index(state, "start-\(steps.startID)") == nil else { break }
