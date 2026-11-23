@@ -3,20 +3,20 @@ import Combine
 import PitwallKit
 import os
 
-// Card A1204 (CONTRACTS-12.md 10.4, 10.5). Open of a file of another host:
-// the app reads it with `read_log_file`, one piece of at most
-// `LOG_READ_MAX_BYTES` after the other, into a window of its own: read-only,
-// monospaced, with the find bar. The size of the first answer is the end of
-// the read, whatever a later answer says, so a file written while it is
-// read (or a host that says it grows) never makes the read go on; of a file
-// larger than `LOG_VIEW_MAX_BYTES` only the last that many bytes before that
-// end are read, from the first whole line, and the window says so. The
+// Card A1204 (CONTRACTS-12.md 10.2, 10.4, 10.5). Open of a file of another
+// host: the app reads it with `read_log_file`, one piece after the other,
+// into a window of its own: read-only, monospaced, with the find bar. Each
+// answer echoes the offset asked, and the next ask is that offset plus the
+// bytes that came. The size of the first answer is the end of the read,
+// whatever a later answer says, so a file written while it is read (or a
+// host that says it grows) never makes the read go on; of a file larger
+// than `LOG_VIEW_MAX_BYTES` only the last that many bytes before that end
+// are read, the first line, cut, left out, and the window says so. The
 // first ask starts where those bytes start by the size known before (the
 // list's), so a file that did not change since is read with no byte more.
-// A Claude debug file comes redacted, each piece from a whole line: a
-// redacted line is not as long as the line, so the next ask is only near
-// the end of the piece before on the host, and the lines that it sends
-// again are left out. Nothing is kept on this Mac.
+// A Claude debug file comes redacted: its offsets and its size count the
+// bytes of the redacted text, and each piece ends at a line end. Nothing is
+// kept on this Mac.
 
 private let readerLogger = Logger(subsystem: "pitwall", category: "settings.files.reader")
 
@@ -63,9 +63,6 @@ final class FilesReading: ObservableObject {
     private var ended = false
     /// A read from the middle of the file: its first line is cut, and left out.
     private var skipsLine = false
-    /// The last piece of a debug file, when the host redacted something in it: the next piece can begin with its
-    /// last lines.
-    private var redacted: Data?
 
     init(
         hostID: String, hostName: String, entryID: String, kind: String, name: String, path: String, size: UInt64, send: @escaping FilesSource.Send
@@ -88,7 +85,6 @@ final class FilesReading: ObservableObject {
         carry = []
         ended = false
         skipsLine = false
-        redacted = nil
         state = .reading
         onRestart?()
         ask(from: Self.viewStart(size), run: run)
@@ -117,10 +113,9 @@ final class FilesReading: ObservableObject {
     private func take(_ answer: FilesSource.Answer, asked offset: UInt64, run: Int) {
         switch answer {
         case .success(.logChunk(let chunk)):
-            // A debug file's piece starts at the first whole line at or after the offset (10.2). A piece of another
-            // file or offset, or larger than one read may be, is the host's mistake: no text of it.
-            let whole = comesRedacted && offset > 0 && chunk.offset > offset
-            guard chunk.id == entryID, chunk.offset == offset || whole, chunk.data.count <= Limits.logReadMaxBytes else {
+            // The answer echoes the offset asked (10.2). A piece of another file or offset, or larger than one read
+            // may be, is the host's mistake: no text of it.
+            guard chunk.id == entryID, chunk.offset == offset, chunk.data.count <= Limits.logReadMaxBytes else {
                 fail("the host sent a piece that was not asked for")
                 return
             }
@@ -128,23 +123,22 @@ final class FilesReading: ObservableObject {
                 ended = true
                 size = chunk.size
                 from = Self.viewStart(chunk.size)
-                // The file changed since its size was known: its last bytes start elsewhere, asked there.
+                // From the middle of the file, the first line is cut: a log's at any byte, a debug file's too (the
+                // host sends the rest of that line).
+                skipsLine = from > 0
+                // The file changed since its size was known (a debug file's is the size of its redacted text): its
+                // last bytes start elsewhere, asked there.
                 if from != offset {
                     received = from
                     ask(from: from, run: run)
                     return
                 }
-                // A log read from the middle of a line: that line is cut. A debug file's piece starts whole.
-                skipsLine = from > 0 && !comesRedacted
             }
             // Never past the end of the first answer, also when the file grew since.
-            let start = chunk.offset
-            let data = chunk.data.prefix(Int(min(UInt64(chunk.data.count), size > start ? size - start : 0)))
-            received = start + UInt64(data.count)
+            let data = chunk.data.prefix(Int(min(UInt64(chunk.data.count), size > offset ? size - offset : 0)))
+            received = offset + UInt64(data.count)
             let last = data.isEmpty || received >= size
-            let again = redacted.map { Self.repeated(data, after: $0) } ?? 0
-            redacted = comesRedacted && data.range(of: Self.redactedMark) != nil ? data : nil
-            emit(data.dropFirst(again), last: last)
+            emit(data, last: last)
             if last {
                 state = .done
             } else {
@@ -182,22 +176,8 @@ final class FilesReading: ObservableObject {
         onText?(String(decoding: bytes[..<cut], as: UTF8.self))
     }
 
-    /// A Claude debug file: the host sends it redacted, each piece from a whole line (10.2).
-    private var comesRedacted: Bool { kind == "claude_debug" }
-
-    /// What the host sends in place of a line that may hold a secret (10.2).
-    static let redactedMark = Data("[redacted]".utf8)
-
-    /// The length of the start of `data` that repeats whole lines at the end of `before`, the longest such.
-    static func repeated(_ data: Data, after before: Data) -> Int {
-        var line = before.startIndex
-        while line < before.endIndex {
-            if data.starts(with: before[line...]) { return before.endIndex - line }
-            guard let newline = before[line...].firstIndex(of: 0x0A) else { return 0 }
-            line = before.index(after: newline)
-        }
-        return 0
-    }
+    /// A Claude debug file: the host sends it redacted line by line (10.2).
+    var comesRedacted: Bool { kind == "claude_debug" }
 
     /// The length of the bytes that end with a whole UTF-8 character: a lead byte near the end whose character is
     /// not complete is left out, with what follows it.
@@ -257,6 +237,8 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
     let textView = FilesReaderTextView(frame: .zero)
     let statusLine = NSTextField(labelWithString: "")
     private let tokens: StyleTokens
+    /// The read in front was shown at its end once.
+    private var shownEnd = false
 
     private static var open: [String: FilesReaderWindow] = [:]
 
@@ -297,7 +279,10 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.contentView = layout()
         window.center()
-        reading.onRestart = { [weak self] in self?.textView.string = "" }
+        reading.onRestart = { [weak self] in
+            self?.textView.string = ""
+            self?.shownEnd = false
+        }
         reading.onText = { [weak self] text in self?.append(text) }
         reading.onChange = { [weak self] in self?.showStatus() }
         showStatus()
@@ -407,6 +392,11 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
 
     private func showStatus() {
         statusLine.stringValue = reading.status
+        // A log grows at its end: once read, its newest lines show. A debug file, of one start, reads from its top.
+        if reading.state == .done, !reading.comesRedacted, !shownEnd {
+            shownEnd = true
+            textView.scrollToEndOfDocument(nil)
+        }
         if case .failed = reading.state {
             statusLine.textColor = SettingsMetrics.removed.color()
         } else {

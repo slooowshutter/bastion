@@ -623,7 +623,10 @@ private func a1204LongLog(_ hosts: A1204Hosts, size: UInt64, line: [UInt8]) {
         let grown = A1204Hosts()
         a1204LongLog(grown, size: size, line: line)
         let again = a1204Reading(grown, size: listed)
+        let start = A1204Kept<String>()
+        again.onText = { piece in if start.values.isEmpty { start.values.append(String(piece.prefix(40))) } }
         again.start()
+        #expect(start.values.first?.hasPrefix("2026-11-22T14:01:07.412Z") == true, "\(listed)")
         let asked = grown.commands(isRead).map(\.value.offset)
         #expect(asked.first == FilesReading.viewStart(listed) && Array(asked.dropFirst()) == offsets, "\(listed)")
         #expect(again.state == .done && again.from == from && again.size == size)
@@ -638,76 +641,114 @@ private func a1204Redacted(_ line: String) -> String {
     return String(line[..<level.upperBound]) + "[redacted]"
 }
 
-/// A host that reads a Claude debug file as the engine does (10.2): from the first whole line at or after the offset,
-/// whole lines of at most `most` bytes of the file, each redacted. `snapped` counts the answers that start after the
-/// offset asked.
-@MainActor
-private func a1204DebugHost(_ hosts: A1204Hosts, file: [UInt8], most: Int, snapped: A1204Kept<UInt64>) {
-    hosts.auto = { _, command in
-        guard case .readLogFile(let read) = command else { return nil }
-        let size = UInt64(file.count)
-        var start = Int(read.offset)
-        if start > 0 {
-            guard let newline = file[(start - 1)...].firstIndex(of: 0x0A) else { return a1204Chunk(read.id, offset: read.offset, [], size: size) }
-            start = newline + 1
-        }
-        if start > Int(read.offset) { snapped.values.append(read.offset) }
-        var end = start
-        while let newline = file[end...].firstIndex(of: 0x0A), newline + 1 - start <= most { end = newline + 1 }
-        let text = String(decoding: file[start..<end], as: UTF8.self).split(separator: "\n").map { a1204Redacted(String($0)) + "\n" }.joined()
-        return a1204Chunk(read.id, offset: UInt64(start), Array(text.utf8), size: size)
-    }
-}
-
-@MainActor @Test func a1204_aDebugFileComesFromWholeLinesAndWhatItsHostSendsAgainAfterARedactedPieceIsLeftOut() throws {
-    // A start's debug file: an MCP server's options with its token now and then, short lines between. A redacted line
-    // is shorter than the line, so the next ask lands lines before the end of the piece on the host.
-    let token = "sk-ant-oat01-" + String(repeating: "Qx7vR2mT9pLk", count: 24)
-    let lines = (0..<90).map { n in
-        let time = "2026-11-22T14:01:\(String(format: "%02d.%03d", n / 10, n * 37 % 1000))Z [DEBUG] "
+/// A start's debug file of `count` lines: an MCP server's options with its token now and then, short lines between.
+private func a1204DebugLines(_ count: Int, token: String) -> [String] {
+    (0..<count).map { n in
+        let time = "2026-11-22T14:\(String(format: "%02d:%02d.%03d", n / 6_000 % 60, n / 100 % 60, n * 37 % 1000))Z [DEBUG] "
         return n % 20 == 4
             ? time + "MCP server \"linear\": HTTP transport options: {\"url\":\"https://mcp.linear.app/mcp\",\"headers\":{\"Authorization\":\"Bearer \(token)\"}}"
             : time + "Hooks: step \(n) ok"
     }
-    let file = Array((lines.joined(separator: "\n") + "\n").utf8)
-    let hosts = A1204Hosts()
-    let snapped = A1204Kept<UInt64>()
-    a1204DebugHost(hosts, file: file, most: 900, snapped: snapped)
-    let reading = FilesReading(
+}
+
+/// A host that reads a Claude debug file as the engine does (10.2): `text` is its redacted text, and the offsets and
+/// the size count its bytes. From the offset: the rest of the line there, then whole lines while the piece is at most
+/// `most` bytes; the answer echoes the offset.
+@MainActor
+private func a1204DebugHost(_ hosts: A1204Hosts, text: [UInt8], most: Int) {
+    hosts.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        let size = UInt64(text.count)
+        let start = Int(min(size, read.offset))
+        guard let first = text[start...].firstIndex(of: 0x0A) else { return a1204Chunk(read.id, offset: read.offset, [], size: size) }
+        var end = first + 1
+        let limit = min(text.count, start + most)
+        if end < limit, let last = text[end..<limit].lastIndex(of: 0x0A) { end = last + 1 }
+        return a1204Chunk(read.id, offset: read.offset, Array(text[start..<end]), size: size)
+    }
+}
+
+/// A reading of a Claude debug file of Home Mac on `hosts`, of `size` bytes in the list.
+@MainActor
+private func a1204DebugReading(_ hosts: A1204Hosts, size: UInt64) -> FilesReading {
+    FilesReading(
         hostID: "home", hostName: "Home Mac", entryID: "claude_debug:state/chats/01JD4QK8/claude-3.txt", kind: "claude_debug",
-        name: "Fix the login redirect", path: "/opt/pitwall/state/chats/01JD4QK8/claude-3.txt", size: UInt64(file.count), send: hosts.source.send)
+        name: "Fix the login redirect", path: "/opt/pitwall/state/chats/01JD4QK8/claude-3.txt", size: size, send: hosts.source.send)
+}
+
+@MainActor @Test func a1204_aDebugFileIsReadAsItsRedactedTextAtTheOffsetsOfThatText() throws {
+    // A redacted line is shorter than the line: the offsets and the size are those of the redacted text (10.2), and
+    // each next ask is the offset before plus the bytes that came.
+    let token = "sk-ant-oat01-" + String(repeating: "Qx7vR2mT9pLk", count: 24)
+    let lines = a1204DebugLines(90, token: token)
+    let file = Array((lines.joined(separator: "\n") + "\n").utf8)
+    let redacted = lines.map { a1204Redacted($0) + "\n" }.joined()
+    let hosts = A1204Hosts()
+    a1204DebugHost(hosts, text: Array(redacted.utf8), most: 900)
+    let reading = a1204DebugReading(hosts, size: UInt64(file.count))
+    let text = A1204Kept<String>()
+    let pieces = A1204Kept<Int>()
+    reading.onText = {
+        text.values.append($0)
+        pieces.values.append($0.utf8.count)
+    }
+    reading.start()
+    #expect(reading.state == .done && !reading.isCut)
+    // Every line once, in its order, redacted.
+    let shown = text.values.joined()
+    #expect(shown == redacted)
+    #expect(!shown.contains(token) && shown.contains("Z [DEBUG] [redacted]\n"))
+    let size = UInt64(redacted.utf8.count)
+    #expect(size < UInt64(file.count) && reading.size == size && reading.received == size)
+    #expect(reading.status == "\(FilesFormat.size(size)) from Home Mac. Read-only. A line that may hold a secret shows as [redacted].")
+    // Pieces of whole lines, shorter than a read, each asked at the end of the one before.
+    #expect(pieces.values.count > 1)
+    let asked = hosts.commands(isRead).map(\.value.offset)
+    #expect(asked == pieces.values.dropLast().reduce(into: [UInt64(0)]) { $0.append($0[$0.count - 1] + UInt64($1)) })
+
+    // An answer at another offset than the one asked is refused, of a debug file as of a log.
+    for kind in ["claude_debug", "engine_log"] {
+        let other = A1204Hosts()
+        other.auto = { _, command in
+            guard case .readLogFile(let read) = command else { return nil }
+            return a1204Chunk(read.id, offset: read.offset + 3, Array("line\n".utf8), size: 20 * 1_048_576)
+        }
+        let log = kind == "claude_debug" ? a1204DebugReading(other, size: 20 * 1_048_576) : a1204Reading(other, size: 20 * 1_048_576)
+        log.start()
+        #expect(log.state == .failed("the host sent a piece that was not asked for"), "\(kind)")
+    }
+}
+
+@MainActor @Test func a1204_ofALargeDebugFileTheLast16MBOfItsRedactedTextAreReadFromAWholeLine() throws {
+    // Above 16 MiB once redacted, and larger in the list, which gives the size of the file: the first answer's size
+    // (of the redacted text) places the read again, 16 MiB before it.
+    let token = "sk-ant-oat01-" + String(repeating: "Qx7vR2mT9pLk", count: 24)
+    let lines = a1204DebugLines(200, token: token)
+    let repeats = 3_000
+    let fileSize = UInt64((lines.joined(separator: "\n") + "\n").utf8.count * repeats)
+    let pattern = Array(lines.map { a1204Redacted($0) + "\n" }.joined().utf8)
+    var redacted: [UInt8] = []
+    redacted.reserveCapacity(pattern.count * repeats)
+    for _ in 0..<repeats { redacted += pattern }
+    let size = UInt64(redacted.count)
+    try #require(size > Limits.logViewMaxBytes + 1_048_576 && fileSize > size + 1_048_576)
+    let hosts = A1204Hosts()
+    a1204DebugHost(hosts, text: redacted, most: Limits.logReadMaxBytes)
+    let reading = a1204DebugReading(hosts, size: fileSize)
     let text = A1204Kept<String>()
     reading.onText = { text.values.append($0) }
     reading.start()
-    #expect(reading.state == .done)
-    // Every line once, in its order, redacted.
+    let from = size - Limits.logViewMaxBytes
+    #expect(reading.state == .done && reading.isCut && reading.from == from && reading.size == size && reading.received == size)
+    let asked = hosts.commands(isRead).map(\.value.offset)
+    #expect(Array(asked.prefix(2)) == [fileSize - Limits.logViewMaxBytes, from])
+    // The line cut at the start is left out: the text starts at the next whole line and runs to the end.
+    let rest = try #require(redacted[Int(from)...].firstIndex(of: 0x0A))
     let shown = text.values.joined()
-    #expect(shown == lines.map { a1204Redacted($0) + "\n" }.joined())
-    #expect(!shown.contains(token) && shown.contains("Z [DEBUG] [redacted]\n"))
-    #expect(reading.status == "\(FilesFormat.size(UInt64(file.count))) from Home Mac. Read-only. A line that may hold a secret shows as [redacted].")
-    // The test reached what it is about: pieces that started after the offset asked, and lines sent again.
-    #expect(snapped.values.count >= 3)
-    #expect(hosts.commands(isRead).count > 1)
-    // A plain log never starts after its offset: such a piece is refused.
-    let plain = A1204Hosts()
-    plain.auto = { _, command in
-        guard case .readLogFile(let read) = command else { return nil }
-        return a1204Chunk(read.id, offset: read.offset + 3, Array("line\n".utf8), size: 20 * 1_048_576)
-    }
-    let log = a1204Reading(plain, size: 20 * 1_048_576)
-    log.start()
-    #expect(log.state == .failed("the host sent a piece that was not asked for"))
-}
-
-@MainActor @Test func a1204_theLinesThatEndAPieceAndBeginTheNextAreFoundWhole() {
-    let before = Data("a 1\nb 2\nc 3\n".utf8)
-    #expect(FilesReading.repeated(Data("b 2\nc 3\nd 4\n".utf8), after: before) == 8)
-    #expect(FilesReading.repeated(Data("c 3\nd 4\n".utf8), after: before) == 4)
-    #expect(FilesReading.repeated(Data("d 4\n".utf8), after: before) == 0)
-    // Only whole lines: the end of a line is not a line.
-    #expect(FilesReading.repeated(Data(" 3\nd 4\n".utf8), after: before) == 0)
-    #expect(FilesReading.repeated(Data("a 1\nb 2\nc 3\nd\n".utf8), after: before) == 12)
-    #expect(FilesReading.repeated(Data(), after: before) == 0 && FilesReading.repeated(Data("x\n".utf8), after: Data()) == 0)
+    #expect(shown.utf8.count == redacted.count - rest - 1)
+    #expect(shown.utf8.elementsEqual(redacted[(rest + 1)...]))
+    #expect(shown.hasPrefix("2026-11-22T14:") && !shown.contains(token))
+    #expect(reading.status == "Showing the last 16 MB of \(FilesFormat.size(size)), from Home Mac. Read-only. A line that may hold a secret shows as [redacted].")
 }
 
 @MainActor @Test func a1204_theUTF8OfAPieceEndsOnAWholeCharacter() {
@@ -944,7 +985,7 @@ private struct A1204NoTokens: TokenStore {
 }
 
 /// A busy host's engine log of `bytes` or a little more, as pitwalld writes it at INFO: whole lines, a third of a
-/// second or so apart, from 21 Nov at 18:00 UTC.
+/// second or so apart, from 21 Nov at 18:43 UTC: its last line is a minute before the pictures' now.
 private func a1204EngineLog(bytes: Int) -> [UInt8] {
     let said: [(level: String, target: String, message: (Int) -> String)] = [
         ("INFO", "pitwall_net::conn", { "a device connected device=iphone-4f2a protocol=2 resume=\($0 % 2 == 0)" }),
@@ -965,7 +1006,7 @@ private func a1204EngineLog(bytes: Int) -> [UInt8] {
     func two(_ value: Int) -> String { value < 10 ? "0\(value)" : "\(value)" }
     var out: [UInt8] = []
     out.reserveCapacity(bytes + 400)
-    var ms = 18 * 3_600_000
+    var ms = 18 * 3_600_000 + 43 * 60_000
     var n = 0
     while out.count < bytes {
         let line = said[order[n % order.count]]
@@ -996,12 +1037,16 @@ private func a1204EngineLog(bytes: Int) -> [UInt8] {
         if let custom { style.setCustom(custom, for: theme) }
         let reading = a1204Reading(hosts, size: size)
         let window = FilesReaderWindow(reading: reading, tokens: style.tokens)
+        // As on the screen: the window is laid out before the first answer comes.
+        let frame = try #require(window.window?.contentView?.superview)
+        frame.layoutSubtreeIfNeeded()
         reading.start()
         #expect(reading.state == .done && reading.isCut)
         #expect(window.statusLine.stringValue == "Showing the last 16 MB of \(FilesFormat.size(size)), from Home Mac. Read-only.")
         #expect(window.textView.string.hasPrefix("2026-11-2"))
-        let frame = try #require(window.window?.contentView?.superview)
         frame.layoutSubtreeIfNeeded()
+        // A log shows its newest lines once read.
+        #expect(window.textView.visibleRect.maxY >= window.textView.bounds.maxY - 1 && window.textView.visibleRect.minY > 0)
         try FileManager.default.createDirectory(at: a1204Shots, withIntermediateDirectories: true)
         try Snapshotter.png(of: frame, size: frame.bounds.size).write(to: a1204Shots.appendingPathComponent("a1204-reader-16mb-\(name).png"))
         window.close()
