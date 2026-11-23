@@ -386,30 +386,48 @@ public enum EnvFile {
     // MARK: Values
 
     /// How a value reads before it is revealed: an address keeps its shape with the password hidden, a key shows
-    /// only its kind. A template's values are placeholders, never masked.
+    /// only its kind. A template's values are placeholders, never masked. Two rules are stricter than the web's,
+    /// where the web's leak (CONTRACTS-13.md 5.1 (a) and (b)): an address's password runs to the last `@`
+    /// (`userinfo`), and a secret key's number is masked.
     public static func shown(_ row: EnvVar, template: Bool) -> EnvShown {
         let value = row.value
         let parts = splitLines(value)
         let lines = parts.count
         if template || value.isEmpty || value.hasPrefix("${") { return EnvShown(text: parts.first ?? "", hidden: false, lines: lines) }
         if let pem = pemPattern.groups(value) { return EnvShown(text: "\(pem[1].lowercased()) ••••", hidden: true, lines: lines) }
+        let secret = secretKeyPattern.test(row.key)
         if let url = urlPattern.groups(value) {
-            let (scheme, auth, rest) = (url[1], url[2], url[3])
-            // user:password@ hides the password; a bare user@ in a secret key (a Sentry DSN) is the secret itself.
-            let user =
-                auth.contains(":")
-                ? passwordPattern.replacingFirst(in: auth, with: ":••••@") : !auth.isEmpty && secretKeyPattern.test(row.key) ? "••••@" : auth
-            let text = scheme + user + secretParamPattern.replacingAll(in: rest, with: "$1••••")
+            let (auth, rest) = userinfo(url[2])
+            // user:password@ hides everything after the first ":"; a bare user@ in a secret key (a Sentry DSN) is the
+            // secret itself.
+            let user: String =
+                if let colon = auth.firstIndex(of: ":") { auth[..<colon] + ":••••@" } else if !auth.isEmpty && secret { "••••@" } else { String(auth) }
+            let text = url[1] + user + secretParamPattern.replacingAll(in: String(rest), with: "$1••••")
             return EnvShown(text: text, hidden: text != value, lines: lines)
         }
-        if pathPattern.test(value) || plainWordPattern.test(value) { return EnvShown(text: value, hidden: false, lines: lines) }
+        // A flag or a path is never a secret; a number is one under a secret key (REDIS_PASSWORD=123456).
+        if pathPattern.test(value) || flagPattern.test(value) || (!secret && numberPattern.test(value)) {
+            return EnvShown(text: value, hidden: false, lines: lines)
+        }
         let length = value.utf16.count
         let tokenish =
             length >= 20 && digitPattern.test(value) && letterPattern.test(value) && !spacePattern.test(value) && !domainPattern.test(value)
-        if !secretKeyPattern.test(row.key) && !tokenish { return EnvShown(text: value, hidden: false, lines: lines) }
+        if !secret && !tokenish { return EnvShown(text: value, hidden: false, lines: lines) }
         // The kind of a key stays readable when it says it: sk_test_, sb_secret_, vercel_blob_rw_.
         let prefix = kindPrefixPattern.firstMatch(in: value) ?? ""
         return EnvShown(text: "\(Double(prefix.utf16.count) <= Double(length) / 2 ? prefix : "")••••", hidden: true, lines: lines)
+    }
+
+    /// The user and password part of what follows `scheme://`, with its `@`, and the rest of the address.
+    /// CONTRACTS-13.md 5.1 (a): everything up to the last `@` before the first `?` or `#`, so a password that holds
+    /// `/` or `@` is taken whole. Stricter still: with no `@` there, a `user:` part that runs on to an `@` after a
+    /// `?` or `#` is a password that holds one of them, and it is taken whole too. Taking too much only masks more.
+    static func userinfo(_ tail: String) -> (auth: Substring, rest: Substring) {
+        let cut = tail.firstIndex { $0 == "?" || $0 == "#" } ?? tail.endIndex
+        let at = tail[..<cut].lastIndex(of: "@") ?? (tail[..<cut].contains(":") ? tail.lastIndex(of: "@") : nil)
+        guard let at else { return ("", tail[...]) }
+        let after = tail.index(after: at)
+        return (tail[..<after], tail[after...])
     }
 
     /// A live payment key in a file on a laptop: worth a look.
@@ -580,10 +598,11 @@ public enum EnvFile {
     private static let secretParamPattern = Pattern(
         #"([?&](?:password|pass|pwd|token|key|apikey|api_key|secret|sig|signature|auth)=)[^&#\s]+"#, ignoreCase: true)
     private static let pemPattern = Pattern(#"^-----BEGIN ([A-Z ]+)-----"#)
-    private static let urlPattern = Pattern(#"^([a-z][a-z0-9+.:-]*://)([^/@\s]*@)?(.*)$"#, ignoreCase: true)
-    private static let passwordPattern = Pattern(#":[^@]*@$"#)
+    /// `\z`, not `$`: JavaScript's `$` is the end of the text, ICU's also the place before a last line break.
+    private static let urlPattern = Pattern(#"^([a-z][a-z0-9+.:-]*://)(.*)\z"#, ignoreCase: true)
     private static let pathPattern = Pattern(#"^(?:\.{0,2}/|~/)"#)
-    private static let plainWordPattern = Pattern(#"^(?:true|false|yes|no|on|off|[0-9]+(?:\.[0-9]+)?)$"#, ignoreCase: true)
+    private static let flagPattern = Pattern(#"^(?:true|false|yes|no|on|off)\z"#, ignoreCase: true)
+    private static let numberPattern = Pattern(#"^[0-9]+(?:\.[0-9]+)?\z"#)
     private static let digitPattern = Pattern(#"[0-9]"#)
     private static let letterPattern = Pattern(#"[A-Za-z]"#)
     private static let spacePattern = Pattern(#"\s"#)

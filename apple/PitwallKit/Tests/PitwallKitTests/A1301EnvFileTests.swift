@@ -293,7 +293,7 @@ private func a1301Var(_ vars: [EnvVar], _ key: String, line: Int? = nil) throws 
     #expect(shown("HOST", "api12345678901234567.example.com").hidden == false)
     #expect(shown("SECRET_FILE", "./secrets/file.json").hidden == false)
     #expect(shown("PASSWORD_ON", "TRUE").hidden == false)
-    #expect(shown("TOKEN_TTL", "3.14").hidden == false)
+    #expect(shown("RETRY_AFTER", "3.14").hidden == false)
     #expect(shown("API_KEY", "${OTHER_KEY}").hidden == false)
     #expect(shown("API_KEY", "") == EnvShown(text: "", hidden: false, lines: 1))
     #expect(shown("API_KEY", "short").text == "••••")
@@ -303,6 +303,34 @@ private func a1301Var(_ vars: [EnvVar], _ key: String, line: Int? = nil) throws 
         == EnvShown(text: "-----BEGIN PRIVATE KEY-----", hidden: false, lines: 3))
     #expect(EnvFile.isLiveKey("sk_live_FAKE") && EnvFile.isLiveKey("pk_live_FAKE") && !EnvFile.isLiveKey("sk_test_FAKE"))
     #expect(EnvFile.isPublic("NEXT_PUBLIC_X") && EnvFile.isPublic("VITE_X") && !EnvFile.isPublic("PUBLIC_X"))
+}
+
+/// CONTRACTS-13.md 5.1 (a) and (b): where the web's masks leak, the app masks more. The values are made up.
+@Test func a1301_shownIsStricterThanTheWebWhereTheWebLeaks() {
+    func shown(_ key: String, _ value: String) -> EnvShown {
+        EnvFile.shown(EnvVar(line: 1, end: 1, key: key, value: value), template: false)
+    }
+    let host = "db.example.com:5432/app"
+    // (a) The password runs to the last "@" before "?" or "#": a "/" or an "@" in it is masked whole.
+    #expect(shown("DATABASE_URL", "postgres://app:FAKE/pw@\(host)") == EnvShown(text: "postgres://app:••••@\(host)", hidden: true, lines: 1))
+    #expect(shown("DATABASE_URL", "postgres://app:FAKE@pw@\(host)").text == "postgres://app:••••@\(host)")
+    #expect(shown("DATABASE_URL", "postgres://app:FA/KE@p/w@\(host)?sslmode=require").text == "postgres://app:••••@\(host)?sslmode=require")
+    #expect(shown("DATABASE_URL", "postgres://app:FAKE%40pw@\(host)").text == "postgres://app:••••@\(host)")
+    // Stricter than (a): a "?" or a "#" in the password, which ends the part (a) looks in.
+    #expect(shown("DATABASE_URL", "postgres://app:FA#KE@\(host)").text == "postgres://app:••••@\(host)")
+    #expect(shown("DATABASE_URL", "postgres://app:FA?KE@\(host)").text == "postgres://app:••••@\(host)")
+    // A user with no password keeps its shape; under a secret key the user is the secret (a Sentry DSN).
+    #expect(shown("DATABASE_URL", "postgres://app@\(host)") == EnvShown(text: "postgres://app@\(host)", hidden: false, lines: 1))
+    #expect(shown("DATABASE_URL", "postgres://\(host)") == EnvShown(text: "postgres://\(host)", hidden: false, lines: 1))
+    #expect(shown("SENTRY_DSN", "https://FAKE0000@o1.ingest.example.io/1").text == "https://••••@o1.ingest.example.io/1")
+    // An "@" in a query, after the address's own part, is not a password.
+    #expect(shown("CALLBACK_URL", "https://api.example.com/v1?to=team@example.com").hidden == false)
+    // (b) A secret key's number is masked; its flag and its path are not; a number under another key is not.
+    #expect(shown("REDIS_PASSWORD", "123456") == EnvShown(text: "••••", hidden: true, lines: 1))
+    #expect(shown("TOKEN_TTL", "3.14").hidden)
+    #expect(shown("AUTH_ENABLED", "true") == EnvShown(text: "true", hidden: false, lines: 1))
+    #expect(shown("SECRET_FILE", "./secrets/file.json").hidden == false)
+    #expect(shown("DB_PORT", "5432") == EnvShown(text: "5432", hidden: false, lines: 1))
 }
 
 @Test func a1301_missingKeysAgainstTheTemplate() {
