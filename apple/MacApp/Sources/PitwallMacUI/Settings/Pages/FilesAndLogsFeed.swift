@@ -99,8 +99,14 @@ struct FilesKind: Hashable, Sendable {
 
     let raw: String
 
+    /// The logs of the engine and of the Keeper (10.1): cleared, cut above a size, opened as text.
+    static let logs = ["engine_log", "engine_err", "engine_out", "keeper_log", "keeper_err", "keeper_out"]
+
+    /// The Keeper's raw output: cut at the engine log's size, with no retention of its own (10.1).
+    static let keptAsEngineLog = ["keeper_err", "keeper_out"]
+
     /// The kinds of 10.1, in its order: the page's groups.
-    static let known = ["engine_log", "engine_err", "engine_out", "keeper_log", "claude_debug", "terminal_log", "chat_journal", "database"]
+    static let known = logs + ["claude_debug", "terminal_log", "chat_journal", "database"]
 
     var order: Int { Self.known.firstIndex(of: raw) ?? Self.known.count }
 
@@ -110,6 +116,8 @@ struct FilesKind: Hashable, Sendable {
         case "engine_err": "Engine errors"
         case "engine_out": "Engine output"
         case "keeper_log": "Keeper log"
+        case "keeper_err": "Keeper errors"
+        case "keeper_out": "Keeper output"
         case "claude_debug": "Claude debug files"
         case "terminal_log": "Terminal logs"
         case "chat_journal": "Chat journals"
@@ -125,6 +133,8 @@ struct FilesKind: Hashable, Sendable {
         case "engine_err": "What the engine wrote to its error output, a crash included."
         case "engine_out": "What the engine wrote to its standard output."
         case "keeper_log": "The keeper, which keeps the terminals alive when the engine restarts."
+        case "keeper_err": "What the keeper wrote to its error output, a crash included. Kept to the engine log's size."
+        case "keeper_out": "What the keeper wrote to its standard output. Kept to the engine log's size."
         case "claude_debug": "Claude's own log of each start, to see why one was slow. Each chat keeps its last \(Limits.debugFilesKept)."
         case "terminal_log": "Every byte of each terminal: its history."
         case "chat_journal": "The whole record of each chat. The chat on the screen is drawn from it."
@@ -144,15 +154,12 @@ struct FilesKind: Hashable, Sendable {
     }
 
     var keep: Keep? {
-        switch raw {
-        case "engine_log", "engine_err", "engine_out", "keeper_log": .megabytes
-        case "claude_debug": .days
-        default: nil
-        }
+        if Self.logs.contains(raw) { return Self.keptAsEngineLog.contains(raw) ? nil : .megabytes }
+        return raw == "claude_debug" ? .days : nil
     }
 
     /// Its files are text that Open shows.
-    var opens: Bool { ["engine_log", "engine_err", "engine_out", "keeper_log", "claude_debug"].contains(raw) }
+    var opens: Bool { Self.logs.contains(raw) || raw == "claude_debug" }
 
     /// One entry for each chat or terminal: the group shows its entries on a click.
     var items: (one: String, many: String)? {

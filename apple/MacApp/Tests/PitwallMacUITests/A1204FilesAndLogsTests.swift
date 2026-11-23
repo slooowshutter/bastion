@@ -109,7 +109,7 @@ private func a1204File(
     file.writing = writing
     file.files = files
     file.chatID = chat
-    file.clearable = ["engine_log", "engine_err", "engine_out", "keeper_log"].contains(kind)
+    file.clearable = FilesKind.logs.contains(kind)
     file.deletable = kind == "claude_debug"
     return file
 }
@@ -122,14 +122,22 @@ private func a1204Retention(_ kind: String, days: UInt32 = 0, mb: UInt32 = 0) ->
     return retention
 }
 
-/// What a host with a few weeks of work keeps, by kind then path as the engine sends it.
-private func a1204List(root: String = "/opt/pitwall", level: String = "info") -> PWLogFiles {
+/// Where This Mac's own engine keeps its files.
+private let a1204LocalRoot = "/Users/marc/Library/Application Support/Pitwall/local"
+
+/// What a host with a few weeks of work keeps, by kind then path as the engine sends it. `service`: the name of the
+/// engine's service, whose output files are named after it (10.1): `pitwalld` on a host, `dev.pitwall.local` for This
+/// Mac's own engine, whose Keeper's are `dev.pitwall.local.keeper`.
+private func a1204List(root: String = "/opt/pitwall", service: String = "pitwalld", level: String = "info") -> PWLogFiles {
+    let keeper = service == "pitwalld" ? "keeper" : "\(service).keeper"
     var list = PWLogFiles()
     list.files = [
         a1204File("engine_log", "state/pitwalld.log", size: 12_874_321, minutesAgo: 0, writing: true, root: root),
-        a1204File("engine_err", "state/pitwalld.err.log", size: 18_432, minutesAgo: 3 * 1440 + 200, root: root),
-        a1204File("engine_out", "state/pitwalld.out.log", size: 1_204, minutesAgo: 3 * 1440 + 200, root: root),
+        a1204File("engine_err", "state/\(service).err.log", size: 18_432, minutesAgo: 3 * 1440 + 200, root: root),
+        a1204File("engine_out", "state/\(service).out.log", size: 1_204, minutesAgo: 3 * 1440 + 200, root: root),
         a1204File("keeper_log", "state/keeper.log", size: 348_160, minutesAgo: 130, root: root),
+        a1204File("keeper_err", "state/\(keeper).err.log", size: 2_816, minutesAgo: 3 * 1440 + 200, root: root),
+        a1204File("keeper_out", "state/\(keeper).out.log", size: 412, minutesAgo: 3 * 1440 + 200, root: root),
         a1204File("claude_debug", "state/chats/01JCQ1HT/claude-1.txt", size: 912_384, minutesAgo: 6 * 1440, chat: "01JCQ1HT", root: root),
         a1204File("claude_debug", "state/chats/01JCZX3P/claude-3.txt", size: 2_211_840, minutesAgo: 1440 + 30, files: 3, chat: "01JCZX3P", root: root),
         a1204File("claude_debug", "state/chats/01JD2M7C/claude-2.txt", size: 1_250_112, minutesAgo: 125, files: 2, chat: "01JD2M7C", root: root),
@@ -211,9 +219,12 @@ private final class A1204Bench {
     bench.hosts.answer(index, a1204Answer(a1204List()))
     let facts = bench.feed.facts
     #expect(facts.phase == .shown && facts.total == a1204List().totalBytes && facts.free == 212_431_872_000 && facts.level == "info")
-    #expect(facts.groups.map(\.id) == ["engine_log", "engine_err", "engine_out", "keeper_log", "claude_debug", "terminal_log", "chat_journal", "database"])
+    #expect(facts.groups.map(\.id) == [
+        "engine_log", "engine_err", "engine_out", "keeper_log", "keeper_err", "keeper_out", "claude_debug", "terminal_log", "chat_journal", "database",
+    ])
     #expect(facts.groups.map(\.kind.title) == [
-        "Engine log", "Engine errors", "Engine output", "Keeper log", "Claude debug files", "Terminal logs", "Chat journals", "Database",
+        "Engine log", "Engine errors", "Engine output", "Keeper log", "Keeper errors", "Keeper output", "Claude debug files", "Terminal logs",
+        "Chat journals", "Database",
     ])
     // Each total is the sum of its entries; a group of chats counts them.
     let debug = try #require(bench.group("claude_debug"))
@@ -232,11 +243,16 @@ private final class A1204Bench {
     #expect(bench.group("terminal_log")?.entries.map(\.name) == ["t-3b81c2", "t-7f02aa"])
     #expect(bench.group("database")?.entries.first?.detail == "2 files")
     // The retention of 10.1: the engine's logs in MB, Claude's debug files in days, none for the others.
-    #expect(facts.groups.map(\.keep) == [50, 50, 50, 50, 14, nil, nil, nil])
-    #expect(facts.groups.map { $0.kind.keep } == [.megabytes, .megabytes, .megabytes, .megabytes, .days, nil, nil, nil])
+    // The Keeper's raw output has none of its own: it is cut at the engine log's size, and says so.
+    #expect(facts.groups.map(\.keep) == [50, 50, 50, 50, nil, nil, 14, nil, nil, nil])
+    #expect(facts.groups.map { $0.kind.keep } == [.megabytes, .megabytes, .megabytes, .megabytes, nil, nil, .days, nil, nil, nil])
+    #expect(["keeper_err", "keeper_out"].allSatisfy { FilesKind(raw: $0).about.hasSuffix("Kept to the engine log's size.") })
     // Clear for the logs, Delete for the debug files; never for a journal, a terminal log or the database, whatever an
     // entry says; each of those says why.
-    #expect(bench.group("engine_log")?.entries.first?.actions == [.clear])
+    for kind in FilesKind.logs {
+        #expect(bench.group(kind)?.entries.map(\.actions) == [[.clear]] && bench.group(kind)?.entries.first?.canOpen == true, "\(kind)")
+    }
+    #expect(bench.group("keeper_err")?.entries.map(\.name) == ["keeper.err.log"] && bench.group("keeper_out")?.entries.map(\.name) == ["keeper.out.log"])
     #expect(debug.entries.allSatisfy { $0.actions == [.delete] && $0.canOpen })
     var stubborn = a1204List()
     for index in stubborn.files.indices { (stubborn.files[index].clearable, stubborn.files[index].deletable) = (true, true) }
@@ -250,7 +266,7 @@ private final class A1204Bench {
     // Home Mac is another host: nothing shows in Finder.
     #expect(bench.feed.facts.groups.flatMap(\.entries).allSatisfy { !$0.canReveal })
     // The groups of chats and terminals open on a click; the others always show their entries.
-    #expect(bench.feed.facts.groups.map(\.expanded) == [true, true, true, true, false, false, false, true])
+    #expect(bench.feed.facts.groups.map(\.expanded) == [true, true, true, true, true, true, false, false, false, true])
     bench.feed.toggle("claude_debug")
     #expect(bench.group("claude_debug")?.expanded == true)
 }
@@ -320,10 +336,15 @@ private final class A1204Bench {
     bench.hosts.answer(homeRead, a1204Answer(a1204List()))
     #expect(bench.feed.facts.phase == .reading && bench.feed.facts.groups.isEmpty)
     let localRead = try #require(bench.hosts.last("local", isList))
-    bench.hosts.answer(localRead, a1204Answer(a1204List(root: "/Users/marc/Library/Application Support/Pitwall/local")))
+    bench.hosts.answer(localRead, a1204Answer(a1204List(root: a1204LocalRoot, service: "dev.pitwall.local")))
     #expect(bench.feed.facts.phase == .shown && bench.feed.facts.isLocal)
     let localLog = try #require(bench.group("engine_log")?.entries.first)
     #expect(localLog.hostID == "local" && localLog.canReveal)
+    // This Mac's own engine and Keeper: their services' output files by the names the host sends.
+    #expect(bench.group("engine_err")?.entries.map(\.name) == ["dev.pitwall.local.err.log"])
+    #expect(bench.group("engine_out")?.entries.map(\.name) == ["dev.pitwall.local.out.log"])
+    #expect(bench.group("keeper_err")?.entries.map(\.name) == ["dev.pitwall.local.keeper.err.log"])
+    #expect(bench.group("keeper_out")?.entries.map(\.name) == ["dev.pitwall.local.keeper.out.log"])
 
     // Back to Home Mac, then to This Mac again: the answer of the first visit of This Mac is dropped too.
     bench.feed.chooseHost("home")
@@ -399,7 +420,8 @@ private final class A1204Bench {
     // The engine log in MB, its days as the host keeps them; Claude's debug files in days, their MB kept.
     var list = a1204List()
     list.retention[0].keepDays = 3
-    list.retention[4].keepMb = 7
+    let debugRetention = try #require(list.retention.firstIndex { $0.kind == "claude_debug" })
+    list.retention[debugRetention].keepMb = 7
     bench.feed.reload()
     bench.hosts.answer(try #require(bench.hosts.last("home", isList)), a1204Answer(list))
     bench.feed.setKeep(200, kind: "engine_log", hostID: "home")
@@ -420,6 +442,7 @@ private final class A1204Bench {
     // A kind with no retention, or the value it has: nothing is sent.
     let now = bench.hosts.sent.count
     bench.feed.setKeep(5, kind: "database", hostID: "home")
+    bench.feed.setKeep(5, kind: "keeper_err", hostID: "home")
     bench.feed.setKeep(200, kind: "engine_log", hostID: "home")
     #expect(bench.hosts.sent.count == now)
 }
@@ -477,8 +500,8 @@ private final class A1204Bench {
     let bench = A1204Bench()
     bench.hosts.current = "local"
     bench.feed.appeared()
-    let root = "/Users/marc/Library/Application Support/Pitwall/local"
-    bench.hosts.answer(try #require(bench.hosts.last("local", isList)), a1204Answer(a1204List(root: root)))
+    let root = a1204LocalRoot
+    bench.hosts.answer(try #require(bench.hosts.last("local", isList)), a1204Answer(a1204List(root: root, service: "dev.pitwall.local")))
     let log = try #require(bench.group("engine_log")?.entries.first)
     bench.feed.open(log, tokens: .of("graphite"))
     bench.feed.reveal(log)
@@ -896,7 +919,7 @@ private func a1204Sample() -> A1204Bench {
     let bench = A1204Bench()
     bench.hosts.auto = { hostID, command in
         if case .listLogFiles = command {
-            return a1204Answer(hostID == "local" ? a1204List(root: "/Users/marc/Library/Application Support/Pitwall/local") : a1204List())
+            return a1204Answer(hostID == "local" ? a1204List(root: a1204LocalRoot, service: "dev.pitwall.local") : a1204List())
         }
         return nil
     }
@@ -978,9 +1001,9 @@ private struct A1204NoTokens: TokenStore {
         bench.feed.ask(.delete, entry: debug)
         try await window.shot("a1204-delete-\(name).png", showing: FilesPageRows.kind("claude_debug"))
         bench.feed.cancel()
-        // This Mac: Show in Finder is in each row's menu.
+        // This Mac, from the top: its own engine's output files by their names; Show in Finder is in each row's menu.
         bench.feed.chooseHost("local")
-        try window.shot("a1204-files-\(name)-this-mac.png")
+        try await window.shot("a1204-files-\(name)-this-mac.png", showing: FilesPageRows.disk)
     }
 }
 
