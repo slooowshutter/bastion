@@ -73,7 +73,7 @@ UPDATE chat_turn SET agent_kind = COALESCE((SELECT a.kind FROM agent a WHERE a.a
 Store::chat_agents(chat_id) -> Result<ChatAgents>            ChatAgents { first_agent, next_agent }
 Store::set_first_agent(chat_id, agent) -> Result<()>          by create_chat, and by the open of section 6
 Store::set_next_agent(chat_id, agent) -> Result<()>           '' clears it
-Store::insert_chat_turn_of(turn: &ChatTurnRow, agent: &str, kind: AgentKind) -> Result<()>
+Store::insert_chat_turn_of(turn: &ChatTurnRow, agent: &str, kind: pb::AgentKind) -> Result<()>
                                                               insert_chat_turn, its agent and its kind, in one transaction
 Store::turn_agents(chat_id) -> Result<Vec<TurnAgent>>         TurnAgent { turn_id, agent, kind }, in the order of the turns
 Store::chat_sessions(chat_id) -> Result<Vec<ChatSessionRow>>
@@ -83,7 +83,7 @@ Store::change_agent(row: &ChatRow, left: &ChatSessionRow, capabilities: &[String
                                                               the agent that leaves, the capabilities, next_agent cleared
 ```
 
-`Store` has no public transaction, so every write that 2.2 and 3.3 need together is one of these functions. An empty `chat_turn.agent` reads as `first_agent`, an empty `agent_kind` as the kind of the first stretch (3.3 rule 2). An empty `first_agent` (a chat that a move brought in) is found at its open (section 6).
+The kinds are `pb::AgentKind`, as in `store/agents.rs`: the store does not depend on `pitwall-agent`, and the session manager converts, as `kind_of_entry` does. `Store` has no public transaction, so every write that 2.2 and 3.3 need together is one of these functions. An empty `chat_turn.agent` reads as `first_agent`, an empty `agent_kind` as the kind of the first stretch (3.3 rule 2). An empty `first_agent` (a chat that a move brought in) is found at its open (section 6).
 
 ## 2. The command (E1402)
 
@@ -179,7 +179,7 @@ AnyDecoder::processes(&self) -> u32
 
 ### 3.4 The epoch of a `session:` stream
 
-`DECODER_VERSION` in CONTRACTS-3.md 11.2 rule 1 becomes the sum of `decoder_version(k)` over the distinct kinds of the chat: the `agent_kind` of its rows of `chat_turn`, and the kind of the agent of now. A stretch with no turn is left out: its few events (a start, a session, an end) are not worth a scan. A chat of one kind keeps the epoch that it has today. The first change of a chat to a new kind changes its epoch once, so a client that comes back gets one `resume_reset` with `NEW_EPOCH`; a later fix of any decoder that the chat used changes it again. That is accepted: versions only grow, so the sum changes at every fix that matters.
+`DECODER_VERSION` in CONTRACTS-3.md 11.2 rule 1 becomes the sum of `decoder_version(k)` over the distinct kinds of the chat: the `agent_kind` of its rows of `chat_turn`, and the kind of the agent of now. A stretch with no turn is left out: its few events (a start, a session, an end) are not worth a scan. So the sum can go back to an earlier value (A, then B with no turn, then A again); that is harmless, because no number of the stream changed in between. A chat of one kind keeps the epoch that it has today. The first change of a chat to a new kind changes its epoch once, so a client that comes back gets one `resume_reset` with `NEW_EPOCH`; a later fix of any decoder that the chat used changes it again. That is accepted: versions only grow, so the sum changes at every fix that matters.
 
 ### 3.5 Usage
 
@@ -361,6 +361,8 @@ E1401 and A1401 start when S14 is merged. E1402 needs E1401. A1402 and A1403 nee
 - A command of the CLI for the change.
 
 ## 13. The checks and their fixes
+
+**The fourth check** (of the fourth version): V1 to V4 fixed, one finding (W1: the kinds of the store are `pb::AgentKind`, because `pitwall-store` cannot depend on `pitwall-agent`), fixed in section 1. Verdict: ready for cards.
 
 **The third check** (of the third version): no blocker.
 
