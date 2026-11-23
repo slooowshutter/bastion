@@ -8250,7 +8250,101 @@ The thinking of Claude Code and Codex runs at Anthropic and OpenAI. The Mac runs
 
 Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done with the owner. Level 2 needs a contract first, then cards.
 
-## 81. Still to do for this list
+## 81. Change the agent of a chat in the middle: Claude Code to Codex to OpenCode, and back, in one chat (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in his words:
+
+> do we really have smething tha says we cna't swap the models together mid convo? like claude to codex to opencode to codex to claude?
+
+> when are we planning to work on it?
+
+> let's work on it then?
+
+### 81.1 The short answer
+
+Yes, one line says it: "The agent of a chat never changes" (CONTRACTS-5.md 3.3), and the agent chip "is a label" (18.1). It was a cut of part 5 to keep that part small, not a limit of the agents, and no note gives another reason. PLAN.md part 4 even says "The list changes when you change the agent". Today the model changes inside one agent (CONTRACTS-5.md 11.3), and `run_agent` lets one agent ask another for one task (CONTRACTS-4.md 13), but the chat keeps its agent.
+
+Proposed: the agent chip of a chat becomes a menu. The next message goes to the new agent, in the same chat, on the same files. An agent that comes into the chat for the first time gets the chat so far, written by the engine. An agent that was in the chat before continues its own session, so it keeps everything that it knew, and it gets only what happened while it was away. Claude Code, Codex, OpenCode, Codex, Claude Code: the second Codex and the last Claude Code each pick up where they left.
+
+### 81.2 What exists already (checked 23 Nov)
+
+| Piece | State |
+|---|---|
+| The chat on the screen | The journal, for every kind. "The engine reads no history of the agent" (CONTRACTS-5.md 5.5). So the old turns of Claude Code stay as they are when Codex takes over. Nothing to convert |
+| One decoder for each kind, behind one seam | `AnyDecoder` in `engine/agent/src/decode.rs`. The notes of the engine give the same events for every kind (`notes_events.rs`) |
+| A change at the end of a turn, a note, then a resume | The change of account (CONTRACTS-6.md 9.1, and 13.2 for Codex) does this inside one kind, with a copy of the agent's session file |
+| A new session that keeps the chat | `update_chat` with `new_session` (CONTRACTS-5.md 5.5) |
+| The usage of each turn | `usage_turn.agent` is a column of each row, not of the chat. The ledger needs no change |
+| Checkpoints, the queue, attachments, the tool hub | The same for every kind (CONTRACTS-5.md 3.7) |
+| A chat at a usage limit | `LIMIT_WAIT`, "Continue on account <x>" (CONTRACTS-6.md 9.2), and the wait for the reset (23) |
+| **What stops it** | 3.3 "never changes". 18.1 "the chip is a label". `chat_turn.decoder_version` and the epoch of a stream take "the kind of the chat" (CONTRACTS-5.md 4.4). The ID of an approval, `<n>:<id>`, counts the `process` notes inside one decoder (4.4 rule 4) |
+
+### 81.3 What the owner sees
+
+1. **The chip.** In the header of a chat, the agent chip opens the menu of the new-chat button (CONTRACTS-5.md 18.1): every agent of the host, with its blocked lines ("not installed", "not logged in") and their buttons. The agent of the chat has a check mark. During a turn, a choice waits for the end of that turn, as the account does, and the chip says "Codex after this turn".
+2. **The line in the chat.** A choice draws one line across the chat: "Codex · gpt-5.5 from here. It has this chat up to here (14 turns). Show what it got". "Show what it got" opens the file of 81.4. Back to an agent: "Claude Code from here. It continues its own session, and has the 6 turns since it left."
+3. **The pickers follow the agent.** The model, the effort, the account chip and every control of capability (CONTRACTS-5.md 3.6) are those of the new agent. Its model is the one that it had last in this chat, else the one that the workspace used last with it, else its default.
+4. **At a usage limit.** The limit card (CONTRACTS-6.md 9.2) gets one button for each other agent that is logged in and has usage: "Continue on Codex". It changes the agent and starts the turn again, as "Continue on account <x>" does.
+5. **The usage.** Each turn keeps its agent, its account and its model in the ledger. The cost of the chat adds them.
+6. **The iPhone** gets the same chip menu and the same line.
+
+### 81.4 What the new agent gets
+
+1. **Written by the engine, with no model call.** From the events of the journal, so it costs nothing, it is the same each time, and it works when the old agent is at its limit (the most common reason to change).
+2. **What it holds.** For each turn: the prompt of the owner (its text and the paths of its attachments); the text of the agent's answer; one line for each tool call (the command and its exit code, the file edited, the file read, the name of an outside tool); an approval that the owner denied; a restore of a checkpoint; a change of account. **Left out:** thinking, the output of tools, pictures (their paths stay). The files are not copied: the agent works in the same folder, and the first line says "The files are as the last turn left them. Run git status and git diff to see the changes."
+3. **The size.** The whole text is written to `.context/handoff/<chat_id>-<n>.md`, where every agent already knows to look (CONTRACTS-3.md 13). The prompt holds the first prompt of the owner and the newest turns, whole, up to a new limit `HANDOFF_PROMPT_MAX_BYTES` (proposed 64 KiB, about 16,000 tokens), and one line names the file for the rest.
+4. **No extra turn.** It goes as a text block before the owner's next message, in the same turn. The note `turn` keeps the owner's blocks only, so the chat shows his message as he wrote it.
+5. **An agent that comes back** continues its own session (`--resume`, `thread/resume`, `session/resume`: CONTRACTS-3.md 6.2, CONTRACTS-5.md 5.5 and 7.5), on its own account. The block then holds only the turns since its last turn. When its session is gone, it starts a new one with the whole text and a notice: the rule "never a new session by itself" (5.5) is there because the agent would not know the chat, and here it does.
+
+What each move loses:
+
+| Move | Kept | Lost |
+|---|---|---|
+| To an agent new to the chat | The prompts, the answers, each tool call as one line, the files, the checkpoints, the attachments | Thinking, the output of tools, the agent's own plan or to-do list, the cache of the prompt (its first turn costs more) |
+| Back to an agent | All of its own session, and the turns since it left as above | Nothing of its own |
+
+### 81.5 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor (changelog 0.28.7, Jan 2026) | Changing the agent in the middle of a chat makes a new chat tab with a summary of the conversation. It does not say who writes the summary | One chat, not a new tab. The old turns stay above the line |
+| T3 Code (v0.1.0, Oct 2026) | A change of provider is allowed and called "lossy": the new provider gets "a budgeted selection of the conversation's messages" and can look up the rest; reasoning, tool calls and attachments are lost. A change of model inside one provider keeps its native session. Issue #4766: "never silently start a blank provider-native session" | The budget and the rest in a file (81.4 point 3). A notice whenever a new session starts (81.4 point 5) |
+| Amp (Handoff, Oct 2025, later removed; the date of the removal is not confirmed) | A model read the thread and wrote a draft prompt and a list of files for a new thread, which the owner edited before sending. Today: a new thread that names the old one, and a sub-agent `read_thread` takes only what it needs | The new agent reads the full text when it needs it, instead of a summary. No model writes it (81.7 point 1) |
+| Codex (`/import`, 0.140.0, June 2026, and OpenAI's plugin for Claude Code, `/codex:transfer`) | Brings Claude Code sessions into Codex as threads, made of "visible turns". What survives of tool calls and thinking is not documented | The same idea, from our journal, for every kind and in both directions |
+| Cursor, OpenCode, Cline | One agent sends one history to any model. Mixing vendors broke chats: Cursor's forum (Opus 5.5 on Bedrock, "Invalid signature in thinking block"), OpenCode issue #11571 | Never put one vendor's raw turns into another vendor's session: only text crosses (81.4 point 2) |
+| Zed | The agent of a thread is chosen at its start and never changes. A past thread can be named with @ | Nothing |
+
+Sources: conductor.build/changelog/0.28.7-change-target-branch, github.com/pingdotgg/t3code/releases/tag/v0.1.0, ampcode.com/news/handoff, ampcode.com/news/read-bigger-threads, learn.chatgpt.com/docs/import.md, github.com/openai/codex-plugin-cc, forum.cursor.com (topic 172796), github.com/anomalyco/opencode/issues/11571, zed.dev/docs/ai/external-agents, platform.claude.com/docs/en/build-with-claude/preserved-thinking (thinking is bound to the history before it and to the model). Checked 23 Nov by a research agent; Factory Droid, Sculptor and Crystal could not be confirmed.
+
+Nobody found keeps each agent's own session and returns to it. That is the part of 81 that is new (81.4 point 5).
+
+### 81.6 How the engine does it (the outline for a contract)
+
+1. **The command.** `UpdateChat` gets `optional string agent = 7`: the ID of an entry of the registry (CONTRACTS-5.md 3.1). It works as the account (CONTRACTS-6.md 9.1): it takes effect at the end of a turn, an idle process stops now, the queue keeps its prompts and gives them to the new agent. Not for a nested chat (`run_agent`): one agent each.
+2. **The note `agent`** (`from`, `to`, `account`, `model`, `by`: `user` or `limit`) is written before the start of the new process. It gives an event that the app draws as the line of 81.3.
+3. **The decoder changes kind at that note.** `AnyDecoder` makes a decoder of the new kind and gives it the count of `process` notes, so an approval ID stays unique in the chat. The live chat and a reread give the same events. `chat_turn` keeps the kind of each row, and a fix of one decoder reads again only the chats that hold that kind.
+4. **One native session for each agent of a chat.** A table `chat_session` (`chat_id`, `agent`, `account`, `native_session_id`, `last_turn_id`). `Chat.native_session_id` stays the one of the agent of now. A return on another account copies the session file, as 9.1 and 13.2 do.
+5. **The account** of an agent is the one that it had in this chat, else the first account of the organization for its kind (CONTRACTS-5.md 13.1).
+6. **The handoff text** is one pure function, from the events to the text of 81.4, with its own tests.
+7. **The check of the project's config** (CONTRACTS-5.md 5.10) runs at the start of the new agent, as at every start.
+
+### 81.7 Open questions, with the proposed answer
+
+1. The text is written by the engine, not a summary by the old agent. Proposed: the engine (81.4 point 1). A summary needs the old agent, which is often the one at its limit.
+2. An agent that comes back continues its own session. Proposed: yes.
+3. At a usage limit, a button for each other agent, and no change by itself. Proposed: the button only. The automatic change stays inside one agent (CONTRACTS-6.md 9.2): a different agent works differently, and the owner chooses it.
+4. `HANDOFF_PROMPT_MAX_BYTES`. Proposed: 64 KiB.
+5. The iPhone in the same part. Proposed: yes.
+
+### 81.8 The work
+
+One contract, then about 10 cards: 6 in the engine (the command and the note; the decoder that changes kind and `chat_turn`; `chat_session` and the return; the handoff text; the button at the limit; the tests of a chat with three kinds, from the recordings) and 4 in the apps (the chip menu, the line and "Show what it got", the button of the limit card, the iPhone). Test 11 gets one more run on charlot, on the real agents: Claude Code, Codex, OpenCode, Codex, Claude Code in one chat, where each agent names a word that the one before it was told.
+
+### 81.9 Status
+
+Idea only. Not started. Not in PLAN.md. A contract first, then cards.
+
+## 84. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8268,3 +8362,4 @@ Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done wi
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
+- Idea added 23 Nov, idea only and not started: 81, change the agent of a chat in the middle: Claude Code, Codex, OpenCode and back, in one chat. An agent new to the chat gets a text of the chat that the engine writes; an agent that comes back continues its own session. Not in PLAN.md. 82 and 83 are taken by PR #107, not merged yet. 81 points at 23, at PLAN.md part 4, at CONTRACTS-3.md 6.2 and 13, CONTRACTS-4.md 13, CONTRACTS-5.md 3.3, 3.6, 3.7, 4.4, 5.5, 5.10, 7.5, 11.3, 13.1 and 18.1, and at CONTRACTS-6.md 9. "Still to do for this list" moved from 81 to 84.
