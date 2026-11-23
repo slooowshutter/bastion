@@ -7761,7 +7761,7 @@ Asked by the owner on 21 Nov, on the same call as 73. He split the voice agent i
 
 ### 74.1 A local voice model
 
-On the device, in place of the cloud voice of version 1. Free, private, works with a bad network. The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice.
+On the device, in place of the cloud voice of version 1. Free, private, works with a bad network. The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice. What runs on a Mac with 64 GB today, with tool calls, is in 74.7.
 
 ### 74.2 Lock-screen views
 
@@ -7801,6 +7801,49 @@ The owner, after using version 1: "technically everything should be stored on th
 - Charlot runs the tools itself and keeps every conversation, not only the saved ideas.
 - Every setting lives on charlot, including the music level of version 1 (today on the phone only): the app pulls them when it opens and writes each change back.
 - To design first in a new workspace: the extra delay on 4G over Tailscale, and what the phone shows when charlot cannot be reached.
+
+### 74.7 A local voice stack on the Mac: what runs today on 64 GB (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat: "what local voice agent could run on Mac right now? With 64gb of ram and can do tool calls (how many?)". This is the Mac side of 74.1: the whole voice runs on a Mac with 64 GB (the owner's M1 Max), in place of ElevenLabs (73.2), and the phone stays mic, speaker and screen (74.6). Idea only, not started. Not tried on any Mac of the owner.
+
+**What came out in November.**
+
+| Model | What it is | On this Mac | Tool calls |
+|---|---|---|---|
+| Haru-4B ([model card](https://huggingface.co/hyperakrep/Haru-4B), [release note](https://ai-tldr.dev/releases/higurashi-haru-4b/)) | True speech to speech: one model listens and talks at the same time. Out mid-November, Apache 2.0 | Yes, through MLX, with a native app. About 65 ms on an M1 Max (from the release, not measured here) | **None.** And it is a base model: weak on instructions and facts. It cannot save an idea or read the dashboard, so it cannot replace version 1 |
+| Hugging Face speech-to-speech ([repo](https://github.com/huggingface/speech-to-speech), [PyPI](https://pypi.org/project/speech-to-speech/)) | A pipeline of open models: Silero for the voice detection, Parakeet to listen, a Qwen model to think, Qwen3-TTS to speak. Each part can be swapped | Yes, all on MLX. The default needs 16 GB, so 64 GB leaves room for a much bigger Qwen | **Yes.** The model streams tool calls as events of the OpenAI Realtime protocol |
+| Sophon-Realtime ([Pipecat docs](https://docs.pipecat.ai/api-reference/server/services/s2s/sophon-realtime)) | The other big voice model of November, with tool calls | **No.** It needs an Nvidia GPU with 80 GB | Yes |
+
+**The proposal: Hugging Face's pipeline, on the Mac.** It is the only one of the three that runs on a Mac and calls tools. Checked in its README on 23 Nov:
+
+- **It speaks the OpenAI Realtime protocol**, over WebSocket and WebRTC. So Bastion talks to it like a cloud voice API, and a later move between local and cloud is a change of address, not a new client.
+- **To start:** `pip install speech-to-speech`, then `speech-to-speech local` (server and mic in one process). The first run downloads the models. After that it works offline, with no API key.
+- **Server mode:** `speech-to-speech serve` listens on `ws://127.0.0.1:8765/v1/realtime`. `--host 0.0.0.0` opens it to the network, so the iPhone app reaches the Mac over Tailscale.
+- **No login of its own.** The README says the server does no authentication and no throttling. So it stays on the tailnet, never open to the internet, or behind the engine.
+- **A bigger brain:** `--model_name mlx-community/Qwen3.5-9B-4bit`, or any MLX model, or a local server like llama.cpp.
+- **Our tools:** `--tool-module` loads Python functions, but only for its own packaged client (`talk` and `local`). Bastion would be its own Realtime client, so the tools (`save_idea`, `find_ideas`, `workspaces_status`, 73.2) stay in the engine on charlot (74.6), as they are with ElevenLabs. To check in its Realtime README how a client sends its tools.
+- **You can cut it off mid-sentence:** by default the owner's voice stops the answer. On speakers it needs `--echo-cancellation`; headphones do not.
+- **French works:** Parakeet covers 25 European languages and Qwen3-TTS is multilingual. Not tried.
+
+**How fast the brain is, on an M1 Max with 64 GB.** Voice needs little: speech is about 3 words a second, so 20 or 30 tokens a second is enough. These are estimates from a chat on 23 Nov, not measured on the owner's Mac, except the 125B line.
+
+| Model (4-bit) | Tokens a second | Memory | For voice |
+|---|---|---|---|
+| Qwen 3.5 35B-A3B | About 33 | 29 GB | **The pick.** It uses only 3B of its weights per token, so it is fast with a big model's smarts |
+| Qwen3-VL 30B-A3B | About 65 | 27 GB | Twice as fast, a little smaller |
+| Qwen 3.5 27B (dense) | About 8 | | Too slow for a quick voice |
+| Qwen3.8-Flash-Next 125B | 18, measured by someone else on an M1 Max with 64 GB | More than the Mac has | It spills into swap, so not for an agent that is always on |
+| Qwen3.5 4B and 9B (the pipeline's defaults) | No published numbers. A rough guess: 80 to 100, and 50 to 60 | | Fast, but small for a thinking partner |
+
+**What it would change.** Free, private, and no account at ElevenLabs. But the brain is a local Qwen, not Claude: weaker as a thinking partner, and Claude would still be needed for Chief's work (74.3). A mix stays possible: local ears and voice, Claude as the brain, which the pipeline allows with its OpenAI-compatible backends.
+
+**First test, before any code.** Run `speech-to-speech local` on the Mac with Qwen 3.5 35B-A3B, and brainstorm ten minutes in French, with headphones. Then the same from the iPhone over Tailscale and 4G. Compare the delay and the quality with ElevenLabs.
+
+**Open questions.**
+
+1. Is charlot the M1 Max with 64 GB, or another Mac? Not checked here. A model of 29 GB, always loaded, also takes memory from the agents and the builds (note 42).
+2. Is a local Qwen good enough as a thinking partner, or is local only for the ears and the voice, with Claude as the brain? The owner thought in 74.1 that the latency and the quality would not be good enough. Still open: decide after the first test.
+3. Local by default, ElevenLabs as the fallback, or the reverse (74.5, question 1)?
 
 ## 75. Every file Bastion keeps on a disk, explained in Settings: what it is for, how it works, and whether it can be deleted or copied
 
@@ -8929,3 +8972,4 @@ Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), s
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
+- Idea added 23 Nov, idea only and not started: 74.7, a local voice stack on the Mac: Hugging Face's speech-to-speech pipeline with a Qwen model on MLX, as a free and private alternative to ElevenLabs, with what came out in November and the speed of each model on an M1 Max with 64 GB. Not in PLAN.md. A subsection of 74, so no new number. 74.7 points at 73.2, 74.1, 74.3, 74.5, 74.6 and note 42. One sentence in 74.1 points at 74.7.
