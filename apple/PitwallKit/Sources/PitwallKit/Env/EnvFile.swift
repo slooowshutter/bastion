@@ -500,7 +500,7 @@ public enum EnvFile {
     /// What the key or the address names, before the data regex: a service that is not a data store, or one whose
     /// name in the key says more than its address (SUPABASE_DIRECT_DB_URL is Supabase, even though it is a
     /// Postgres address). A key that no line names still lands in a group by its first word.
-    private static let named: [(name: String, family: String, key: Pattern, host: Pattern?)] = {
+    private static let named: [(name: String, family: String, key: EnvPattern, host: EnvPattern?)] = {
         let list: [(String, String, String, String?)] = [
             ("Supabase", "backends", #"^SUPABASE_"#, #"\.supabase\.(?:co|com|in)(?![A-Za-z0-9_])"#),
             ("Cloudflare R2", "files", #"^R2_"#, #"\.r2\.cloudflarestorage\.com(?![A-Za-z0-9_])"#),
@@ -557,7 +557,7 @@ public enum EnvFile {
             ("Mapbox", "apis", #"^MAPBOX_"#, nil),
             ("Google Maps", "apis", #"^GOOGLE_MAPS_"#, nil),
         ]
-        return list.map { ($0.0, $0.1, Pattern($0.2), $0.3.map { Pattern($0) }) }
+        return list.map { ($0.0, $0.1, EnvPattern($0.2), $0.3.map { EnvPattern($0) }) }
     }()
 
     private static func serviceOf(_ item: EnvVar) -> (id: String, name: String, family: String, engine: String?) {
@@ -583,42 +583,42 @@ public enum EnvFile {
 
     // MARK: The patterns
 
-    private static let envFilePattern = Pattern(#"(?:^|/)(?:\.env(?:\.[A-Za-z0-9_.-]+)?|[A-Za-z0-9_.-]+\.env)$"#)
-    private static let templatePattern = Pattern(#"\.(?:example|sample|template|dist|defaults)$"#)
-    private static let assignPattern = Pattern(#"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*(.*)$"#)
+    private static let envFilePattern = EnvPattern(#"(?:^|/)(?:\.env(?:\.[A-Za-z0-9_.-]+)?|[A-Za-z0-9_.-]+\.env)$"#)
+    private static let templatePattern = EnvPattern(#"\.(?:example|sample|template|dist|defaults)$"#)
+    private static let assignPattern = EnvPattern(#"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*(.*)$"#)
     /// A line that is off: `# STRIPE_WEBHOOK_SECRET=whsec_…`. Upper case only, so prose with an "=" stays prose.
-    private static let offPattern = Pattern(#"^[ \t]*#[ \t]*(?:export[ \t]+)?([A-Z_][A-Z0-9_]*)=(.*)$"#)
-    private static let commentPattern = Pattern(#"^[ \t]*#"#)
-    private static let hashesPattern = Pattern(#"^[ \t]*#+"#)
-    private static let rulePattern = Pattern(#"^[\s=*~_#-]+|[\s=*~_#-]+$"#)
-    private static let noteStartPattern = Pattern(#"[ \t]#"#)
-    private static let commentStartPattern = Pattern(#"^[ \t]*#?[ \t]*"#)
+    private static let offPattern = EnvPattern(#"^[ \t]*#[ \t]*(?:export[ \t]+)?([A-Z_][A-Z0-9_]*)=(.*)$"#)
+    private static let commentPattern = EnvPattern(#"^[ \t]*#"#)
+    private static let hashesPattern = EnvPattern(#"^[ \t]*#+"#)
+    private static let rulePattern = EnvPattern(#"^[\s=*~_#-]+|[\s=*~_#-]+$"#)
+    private static let noteStartPattern = EnvPattern(#"[ \t]#"#)
+    private static let commentStartPattern = EnvPattern(#"^[ \t]*#?[ \t]*"#)
     /// The app's own settings: where it runs and how it behaves.
-    private static let appPattern = Pattern(
+    private static let appPattern = EnvPattern(
         #"^(?:APP_[A-Za-z0-9_]+|SITE_URL|BASE_URL|PUBLIC_URL|API_URL|ORIGIN|NODE_ENV|ENV|ENVIRONMENT|PORT|HOST|HOSTNAME|LOG_LEVEL|DEBUG|TZ|NEXT_TELEMETRY_DISABLED|SESSION_SECRET|JWT_SECRET|ENCRYPTION_KEY|CRON_SECRET|FEATURE_[A-Za-z0-9_]+|FLAG_[A-Za-z0-9_]+|RATE_LIMIT_[A-Za-z0-9_]+)$"#
     )
-    private static let publicPattern = Pattern(#"^(?:NEXT_PUBLIC_|EXPO_PUBLIC_|VITE_|REACT_APP_|NUXT_PUBLIC_|GATSBY_)"#)
-    private static let keySpacePattern = Pattern(#"[\s-]+"#)
-    private static let keyOtherPattern = Pattern(#"[^A-Z0-9_]"#)
-    private static let keyDigitsPattern = Pattern(#"^[0-9]+"#)
-    private static let quoteNeedPattern = Pattern(#"[\s#"'`\\]"#)
-    private static let secretKeyPattern = Pattern(
+    private static let publicPattern = EnvPattern(#"^(?:NEXT_PUBLIC_|EXPO_PUBLIC_|VITE_|REACT_APP_|NUXT_PUBLIC_|GATSBY_)"#)
+    private static let keySpacePattern = EnvPattern(#"[\s-]+"#)
+    private static let keyOtherPattern = EnvPattern(#"[^A-Z0-9_]"#)
+    private static let keyDigitsPattern = EnvPattern(#"^[0-9]+"#)
+    private static let quoteNeedPattern = EnvPattern(#"[\s#"'`\\]"#)
+    private static let secretKeyPattern = EnvPattern(
         #"(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|PRIVATE|CREDENTIALS?|SALT|SIGNATURE|SIG|DSN|COOKIE|AUTH|SID)(?:_|$)"#, ignoreCase: true)
-    private static let secretParamPattern = Pattern(
+    private static let secretParamPattern = EnvPattern(
         #"([?&](?:password|pass|pwd|token|key|apikey|api_key|secret|sig|signature|auth)=)[^&#\s]+"#, ignoreCase: true)
-    private static let pemPattern = Pattern(#"^-----BEGIN ([A-Z ]+)-----"#)
+    private static let pemPattern = EnvPattern(#"^-----BEGIN ([A-Z ]+)-----"#)
     /// `\z`, not `$`: JavaScript's `$` is the end of the text, ICU's also the place before a last line break.
     /// `.` crosses every line separator (a lone "\r", U+2028): no part of an address escapes its rule.
-    private static let urlPattern = Pattern(#"^([a-z][a-z0-9+.:-]*://)(.*)\z"#, ignoreCase: true, dotAll: true)
-    private static let pathPattern = Pattern(#"^(?:\.{0,2}/|~/)"#)
-    private static let flagPattern = Pattern(#"^(?:true|false|yes|no|on|off)\z"#, ignoreCase: true)
-    private static let numberPattern = Pattern(#"^[0-9]+(?:\.[0-9]+)?\z"#)
-    private static let digitPattern = Pattern(#"[0-9]"#)
-    private static let letterPattern = Pattern(#"[A-Za-z]"#)
-    private static let spacePattern = Pattern(#"\s"#)
-    private static let domainPattern = Pattern(#"^[a-z0-9.-]+\.[a-z]{2,}$"#)
-    private static let kindPrefixPattern = Pattern(#"^(?:[a-z]{1,8}[_-]){1,3}"#)
-    private static let liveKeyPattern = Pattern(#"^(?:sk|rk|pk)_live_"#)
+    private static let urlPattern = EnvPattern(#"^([a-z][a-z0-9+.:-]*://)(.*)\z"#, ignoreCase: true, dotAll: true)
+    private static let pathPattern = EnvPattern(#"^(?:\.{0,2}/|~/)"#)
+    private static let flagPattern = EnvPattern(#"^(?:true|false|yes|no|on|off)\z"#, ignoreCase: true)
+    private static let numberPattern = EnvPattern(#"^[0-9]+(?:\.[0-9]+)?\z"#)
+    private static let digitPattern = EnvPattern(#"[0-9]"#)
+    private static let letterPattern = EnvPattern(#"[A-Za-z]"#)
+    private static let spacePattern = EnvPattern(#"\s"#)
+    private static let domainPattern = EnvPattern(#"^[a-z0-9.-]+\.[a-z]{2,}$"#)
+    private static let kindPrefixPattern = EnvPattern(#"^(?:[a-z]{1,8}[_-]){1,3}"#)
+    private static let liveKeyPattern = EnvPattern(#"^(?:sk|rk|pk)_live_"#)
 
     // MARK: Text, as JavaScript reads it
 
@@ -663,7 +663,7 @@ public enum EnvFile {
 // MARK: - The patterns of the web
 
 /// A pattern of the web's, compiled once. They are constants: a test compiles every one of them.
-struct Pattern: @unchecked Sendable {
+struct EnvPattern: @unchecked Sendable {
     // An `NSRegularExpression` is immutable and safe to share between threads.
     let regex: NSRegularExpression
 
@@ -749,7 +749,7 @@ enum EnvDetect {
     struct Branch: Sendable {
         let kind: String
         let via: String
-        let pattern: Pattern
+        let pattern: EnvPattern
     }
 
     /// The kind and the way of the first branch that matches `line` (`KEY=value`). `nil`: none.
@@ -759,7 +759,7 @@ enum EnvDetect {
 
     /// Every branch, in the web's order, compiled once on the first env file read.
     static let branches: [Branch] = sources.map {
-        Branch(kind: $0.kind, via: $0.via, pattern: Pattern("^" + line + "(?:" + $0.source + ")", ignoreCase: true))
+        Branch(kind: $0.kind, via: $0.via, pattern: EnvPattern("^" + line + "(?:" + $0.source + ")", ignoreCase: true))
     }
 
     private static let word = #"[A-Za-z0-9]+_"#  //                       one word of a key, with its underscore

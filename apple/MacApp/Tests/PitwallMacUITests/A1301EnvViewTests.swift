@@ -104,6 +104,12 @@ private func hiddenValues(_ page: EnvView) -> [String] {
         #expect(!texts.contains { $0.contains(value) }, "a masked value can be read")
     }
     try scene.picture("env-local-organized.png")
+    // The end of the list, from Stripe on, as the web's picture scrolled to its end.
+    if let stripe = find(scene.root, EnvID.group("Stripe")), let clip = stripe.enclosingScrollView?.contentView {
+        clip.scroll(to: NSPoint(x: 0, y: stripe.frame.minY))
+        stripe.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+    try scene.picture("env-local-end.png")
 }
 
 @MainActor @Test func a1301_showRevealsOneValueAndHideMasksItAgain() throws {

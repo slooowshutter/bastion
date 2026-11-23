@@ -337,12 +337,6 @@ final class EnvTextField: NSTextField, NSTextFieldDelegate {
         onFocus?(false)
     }
 
-    /// True while the keyboard types into this field.
-    var hasKeyboard: Bool {
-        guard let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor else { return false }
-        return editor.delegate === self
-    }
-
     func controlTextDidChange(_ obj: Notification) {
         onChange?(stringValue)
     }
