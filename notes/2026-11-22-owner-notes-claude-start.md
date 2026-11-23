@@ -43,3 +43,9 @@ Answer: written as `docs/TODO.md` section 81 (71 at first, renumbered after deve
 > sick cna you build it all now?
 
 Answer: yes. Section 81 is built as a wave of cards, in the order of 81.9: the experiments that decide the contract first, then A, D and E, then B with 81.6, then C with section 75.
+
+## cs-7, 23 Nov 2026: go on
+
+> go on
+
+Answer: the builders went on from their saved work. Taken into the lead branch: E1202b, A1201, A1202 (gates passed). Restarted: E1203, A1203, A1204 (their gates had failed), with a review of E1204.
