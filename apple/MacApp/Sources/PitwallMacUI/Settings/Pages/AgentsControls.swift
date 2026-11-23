@@ -204,7 +204,9 @@ struct AgentsButton: View {
         let fill: Color =
             kind == .main
             ? Color(SettingsMetrics.blue)
-            : Color(SettingsMetrics.white, alpha: hovered && isEnabled ? AgentsMetrics.buttonHoverAlpha : AgentsMetrics.buttonAlpha)
+            // The text color, not white: a light theme then gets a dark wash, as
+            // a dark one gets a light one (white vanished on a light page).
+            : Color(tokens.text, alpha: hovered && isEnabled ? AgentsMetrics.buttonHoverAlpha : AgentsMetrics.buttonAlpha)
         let color: Color = kind == .main ? Color(SettingsMetrics.white) : kind == .destructive ? Color(AgentsMetrics.red) : Color(tokens.text)
         Button(action: action) {
             Text(title)
@@ -317,7 +319,7 @@ struct AgentsFormFrame<Rows: View, Leading: View, Trailing: View>: View {
         }
         .padding(.horizontal, AgentsMetrics.formInset)
         .padding(.vertical, AgentsMetrics.formInset - AgentsMetrics.formTop)
-        .background(RoundedRectangle(cornerRadius: AgentsMetrics.formRadius).fill(Color(SettingsMetrics.white, alpha: AgentsMetrics.formAlpha)))
+        .background(RoundedRectangle(cornerRadius: AgentsMetrics.formRadius).fill(Color(tokens.text, alpha: AgentsMetrics.formAlpha)))
         .padding(.horizontal, -AgentsMetrics.formInset)
         .padding(.vertical, AgentsMetrics.formTop)
     }

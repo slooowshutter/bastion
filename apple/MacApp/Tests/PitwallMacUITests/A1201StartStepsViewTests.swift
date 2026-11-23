@@ -149,11 +149,12 @@ private func container(in root: NSView) -> StartStepsContainer? {
 
     // The failed and the needs-sign-in servers are closed at first, the connected ones open.
     func shown(_ name: String) -> Bool { shownText(window.root).split(separator: "\n").contains { $0 == name } }
-    #expect(shown("pitwall") && !shown("claude.ai Notion") && !shown("plugin:sales:gmail"))
+    // A server of a plugin shows its own name, the plugin in its detail (the lead, 7c02ea06).
+    #expect(shown("pitwall") && !shown("claude.ai Notion") && !shown("gmail"))
     #expect(shownText(try control(window.root, StartStepsID.group(key, "failed"))) == "Failed\n16")
     try control(window.root, StartStepsID.group(key, "failed")).performClick(nil)
     window.root.layoutSubtreeIfNeeded()
-    #expect(shown("plugin:sales:gmail") && shown("ETIMEDOUT") && !shown("claude.ai Notion"))
+    #expect(shown("gmail") && shown("sales · ETIMEDOUT") && !shown("claude.ai Notion"))
     #expect(shownText(try control(window.root, StartStepsID.showAll(key))) == "Show all 52")
     try control(window.root, StartStepsID.showAll(key)).performClick(nil)
     window.root.layoutSubtreeIfNeeded()
