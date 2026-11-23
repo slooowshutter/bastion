@@ -219,7 +219,7 @@ The agent's audio waits for the phone in a queue of `TALK_AUDIO_QUEUE` pieces. W
 | Another talk starts or resumes on this host | `replaced` |
 | The engine stops | `engine_stopped` |
 
-On every end, in this order: the socket of ElevenLabs closes (a normal close), the part gets `ended_ms` and `end_reason`, and the phone gets `TalkEvent.ended` when its connection is still there. Nothing more comes on that handle.
+On every end, in this order: the socket of ElevenLabs closes (a normal close), the part gets `ended_ms` and `end_reason`, and the phone gets `TalkEvent.ended` when its connection is still there, except after its own `unsubscribe` (Stop is final on the phone; decided after the check of E1101, 22 Nov). Nothing more comes on that handle.
 
 ### 3.6 The title and summary of a talk
 
