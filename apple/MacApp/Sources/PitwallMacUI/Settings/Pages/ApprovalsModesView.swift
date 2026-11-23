@@ -110,12 +110,17 @@ private struct ApprovalModeRowView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                SegmentedControl(
-                    choices: ApprovalModeChoice.choices, value: ApprovalModeChoice.value(row.mode), label: "\(row.name): Auto or Ask", tokens: tokens
-                ) { change(ApprovalModeChoice.mode($0)) }
-                .disabled(!canChange || row.isSending)
-                // Dimmed only while its machine is away: the choice being saved stays as clear as the others.
-                .opacity(canChange ? 1 : SettingsMetrics.offAlpha)
+                if row.ownSettings {
+                    // Bastion sets no mode for a plain ACP agent: it asks as its own settings say.
+                    Text("Its own settings").foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.noteFont)
+                } else {
+                    SegmentedControl(
+                        choices: ApprovalModeChoice.choices, value: ApprovalModeChoice.value(row.mode), label: "\(row.name): Auto or Ask", tokens: tokens
+                    ) { change(ApprovalModeChoice.mode($0)) }
+                    .disabled(!canChange || row.isSending)
+                    // Dimmed only while its machine is away: the choice being saved stays as clear as the others.
+                    .opacity(canChange ? 1 : SettingsMetrics.offAlpha)
+                }
             }
             .fixedSize()
         }

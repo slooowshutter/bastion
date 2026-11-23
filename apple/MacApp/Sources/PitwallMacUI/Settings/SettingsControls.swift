@@ -118,7 +118,7 @@ struct SegmentedControl: View {
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: SettingsMetrics.segmentItemRadius)
-                                    .fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.segmentOnAlpha))
+                                    .fill(Color(tokens.text, alpha: SettingsMetrics.segmentOnAlpha))
                                     .shadow(
                                         color: Color(SettingsMetrics.black, alpha: SettingsMetrics.segmentShadowAlpha), radius: SettingsMetrics.knobShadowBlur / 2,
                                         y: SettingsMetrics.shadowY)
@@ -177,7 +177,7 @@ struct StepSlider: View {
         let thumb = SettingsMetrics.sliderThumb
         HStack(spacing: SettingsMetrics.sliderSpacing) {
             ZStack(alignment: .leading) {
-                Capsule().fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.sliderRestAlpha))
+                Capsule().fill(Color(tokens.text, alpha: SettingsMetrics.sliderRestAlpha))
                     .frame(width: width, height: SettingsMetrics.sliderTrack)
                 Capsule().fill(Color(SettingsMetrics.blue))
                     .frame(width: share * width, height: SettingsMetrics.sliderTrack)
@@ -271,7 +271,7 @@ struct MenuField: View {
             .padding(.leading, SettingsMetrics.menuLeading)
             .padding(.trailing, SettingsMetrics.menuTrailing)
             .frame(minWidth: SettingsMetrics.menuWidth, minHeight: SettingsMetrics.menuHeight, maxHeight: SettingsMetrics.menuHeight)
-            .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(SettingsMetrics.white, alpha: SettingsMetrics.menuAlpha)))
+            .background(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius).fill(Color(tokens.text, alpha: SettingsMetrics.menuAlpha)))
             .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.menuRadius))
         }
         .menuStyle(.button)

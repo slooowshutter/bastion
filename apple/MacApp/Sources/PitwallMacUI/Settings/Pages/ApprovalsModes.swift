@@ -31,6 +31,9 @@ struct ApprovalModesFacts: Equatable {
         let isSending: Bool
         /// Why the host refused the last change of the row.
         let error: String?
+        /// A plain ACP agent (not OpenCode): the mode changes nothing for it (CONTRACTS-12.md 9.6), so the row shows
+        /// no control.
+        var ownSettings = false
 
         var id: String { "\(hostID)/\(agentID)" }
     }
@@ -322,12 +325,13 @@ final class ApprovalModesFeed: ObservableObject {
                 // The registry's order, with its names; an entry that only the host's answer holds goes after them.
                 let agents = app.chat.agents(onHost: hostID)
                 let names = Dictionary(agents.map { ($0.agentID, Self.name(of: $0)) }, uniquingKeysWith: { first, _ in first })
+                let plain = Set(agents.filter { $0.kind == .acp && $0.flavor != "opencode" }.map(\.agentID))
                 let ids = agents.map(\.agentID)
                 let order = ids + answered.filter { !ids.contains($0) }
                 now.rows = order.map { id in
                     ApprovalModesFacts.Row(
                         hostID: hostID, agentID: id, name: names[id] ?? id, mode: sending[id] ?? modes[id] ?? .auto, isSending: sending[id] != nil,
-                        error: refusals[id])
+                        error: refusals[id], ownSettings: plain.contains(id))
                 }
                 now.status = .shown
             } else if let readError {
