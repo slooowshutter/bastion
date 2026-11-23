@@ -1,5 +1,6 @@
 import Foundation
 import PitwallKit
+import os
 
 // Card A1502 (CONTRACTS-15.md 5.4). The folder that the app and its share
 // extension share (the App Group), with the inbox of what the extension
@@ -19,7 +20,17 @@ public struct SharedFolder: Sendable {
     /// The folder of `appGroup`; nil where the process has no App Group
     /// (the macOS build of the package, a test, a build signed with no group).
     public static func standard() -> SharedFolder? {
-        notBuilt("A1502")
+        #if os(iOS)
+        guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
+            shareLog.error("no folder for the App Group \(appGroup, privacy: .public): the build is signed without it")
+            return nil
+        }
+        return SharedFolder(url: url)
+        #else
+        // On a Mac the call answers a path even with no entitlement, and
+        // reading it can ask the owner. The package's macOS build has no group.
+        return nil
+        #endif
     }
 
     /// `shared-inbox.json` and `shared-photos/` here.
@@ -103,26 +114,105 @@ public struct SharedInbox: Sendable {
         folder.url.appendingPathComponent("shared-photos", isDirectory: true).appendingPathComponent("\(photoID).jpg")
     }
 
+    /// `shared-inbox.json`.
+    var fileURL: URL { folder.url.appendingPathComponent("shared-inbox.json") }
+
+    private struct Stored: Codable {
+        var items: [SharedItem]
+    }
+
     /// Writes each photo of `photos` (by photo ID) to its file, then adds
     /// `item` at the end of the inbox, in place of an item with its ID.
+    /// A broken file is moved aside and logged, and the item goes into a new
+    /// one: a share is never refused for an older file.
     public func add(_ item: SharedItem, photos: [String: Data]) throws {
-        notBuilt("A1502")
+        for (photoID, data) in photos.sorted(by: { $0.key < $1.key }) {
+            let url = photoURL(photoID)
+            try SharedFile.coordinated(writing: url, options: .forReplacing) { url in
+                try SharedFile.write(data, to: url)
+            }
+        }
+        try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url in
+            var items: [SharedItem]
+            do {
+                items = try load(url)
+            } catch let error as DecodingError {
+                // Only a file that does not parse: one that cannot be read stays, and the error goes up.
+                shareLog.error("shared-inbox.json did not parse, moved aside: \(String(describing: error), privacy: .public)")
+                items = []
+            }
+            items.removeAll { $0.ideaID == item.ideaID }
+            items.append(item)
+            try save(items, to: url)
+        }
     }
 
     /// Marks the item of `ideaID` as sent. No item: nothing.
     public func markSent(_ ideaID: String) throws {
-        notBuilt("A1502")
+        try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url in
+            var items = try load(url)
+            guard let index = items.firstIndex(where: { $0.ideaID == ideaID }), !items[index].sent else { return }
+            items[index].sent = true
+            try save(items, to: url)
+        }
     }
 
     /// Every item, oldest first; none when there is no file.
     public func items() throws -> [SharedItem] {
-        notBuilt("A1502")
+        try SharedFile.coordinated(reading: fileURL) { url in try load(url) }
     }
 
     /// Removes the items of `ideaIDs` and their photo files that are still
     /// there (the app moves the files away first, 4.7).
     public func remove(_ ideaIDs: Set<String>) throws {
-        notBuilt("A1502")
+        let photoIDs = try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url -> [String] in
+            let items = try load(url)
+            let kept = items.filter { !ideaIDs.contains($0.ideaID) }
+            guard kept.count < items.count else { return [] }
+            try save(kept, to: url)
+            return items.filter { ideaIDs.contains($0.ideaID) }.flatMap { $0.photos.map(\.photoID) }
+        }
+        // After the items: a crash between the two leaves a file with no
+        // item, never an item with no file.
+        for photoID in photoIDs {
+            try SharedFile.coordinated(writing: photoURL(photoID), options: .forDeleting) { url in
+                do {
+                    try FileManager.default.removeItem(at: url)
+                } catch CocoaError.fileNoSuchFile {
+                    // The app moved it into its own folder.
+                }
+            }
+        }
+    }
+
+    /// The items of the file at `url`; none when there is none. A file that
+    /// does not parse is moved aside and the error thrown.
+    private func load(_ url: URL) throws -> [SharedItem] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+        do {
+            return try JSONDecoder().decode(Stored.self, from: data).items
+        } catch {
+            SharedFile.moveAside(url)
+            throw error
+        }
+    }
+
+    /// No items removes the file.
+    private func save(_ items: [SharedItem], to url: URL) throws {
+        guard !items.isEmpty else {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch CocoaError.fileNoSuchFile {
+                // Nothing was there.
+            }
+            return
+        }
+        try SharedFile.write(try SharedFile.encode(Stored(items: items)), to: url)
     }
 }
 
@@ -135,12 +225,85 @@ public struct SharedHosts: Sendable {
         self.folder = folder
     }
 
+    /// `hosts.json`.
+    var fileURL: URL { folder.url.appendingPathComponent("hosts.json") }
+
     public func write(_ records: [HostRecord]) throws {
-        notBuilt("A1502")
+        try SharedFile.coordinated(writing: fileURL, options: .forReplacing) { url in
+            try SharedFile.write(try SharedFile.encode(records), to: url)
+        }
     }
 
     /// None when there is no file.
     public func read() throws -> [HostRecord] {
-        notBuilt("A1502")
+        try SharedFile.coordinated(reading: fileURL) { url in
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch CocoaError.fileReadNoSuchFile {
+                return []
+            }
+            return try JSONDecoder().decode([HostRecord].self, from: data)
+        }
+    }
+}
+
+let shareLog = Logger(subsystem: "dev.pitwall.phone", category: "share")
+
+/// The file work of the shared folder: two processes use it, so each read
+/// and write is under `NSFileCoordinator`, and each file is written whole.
+private enum SharedFile {
+    static func coordinated<T>(
+        writing url: URL, options: NSFileCoordinator.WritingOptions, _ body: (URL) throws -> T
+    ) throws -> T {
+        var failure: NSError?
+        var result: Result<T, any Error>?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: options, error: &failure) { url in
+            result = Result { try body(url) }
+        }
+        return try outcome(result, failure)
+    }
+
+    static func coordinated<T>(reading url: URL, _ body: (URL) throws -> T) throws -> T {
+        var failure: NSError?
+        var result: Result<T, any Error>?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &failure) { url in
+            result = Result { try body(url) }
+        }
+        return try outcome(result, failure)
+    }
+
+    private static func outcome<T>(_ result: Result<T, any Error>?, _ failure: NSError?) throws -> T {
+        if let failure { throw failure }
+        // The coordinator runs the block or gives an error, so this does not happen.
+        guard let result else { throw CocoaError(.fileLocking) }
+        return try result.get()
+    }
+
+    static func encode(_ value: some Encodable) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        return try encoder.encode(value)
+    }
+
+    /// Atomically, and open after the first unlock as `ideas-pending.json`:
+    /// the app imports at a start that the phone may make while locked.
+    static func write(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+    }
+
+    /// As `PendingIdeasFile`: kept beside, never written over, readable by hand.
+    static func moveAside(_ url: URL) {
+        let aside = url.appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970))")
+        do {
+            try FileManager.default.moveItem(at: url, to: aside)
+        } catch {
+            shareLog.error("\(url.lastPathComponent, privacy: .public) could not be moved aside: \(String(describing: error), privacy: .public)")
+        }
     }
 }
