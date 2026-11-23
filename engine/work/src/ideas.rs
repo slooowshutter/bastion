@@ -33,6 +33,22 @@ impl Engine {
         })
     }
 
+    /// `put_idea_photo` (CONTRACTS-15.md section 3): the checks, then the
+    /// photo with the caller's device and the engine's clock, and the
+    /// cleanup of unplaced photos (2.2). A stored `photo_id` of the same idea
+    /// changes nothing and answers the stored photo.
+    pub(crate) fn put_idea_photo(&self, put: pb::PutIdeaPhoto, caller: &Caller) -> Result<pb::IdeaPhoto, EngineError> {
+        let _ = (put, caller);
+        pitwall_protocol::not_built("E1501")
+    }
+
+    /// `read_idea_photo` (CONTRACTS-15.md section 3): the bytes of one stored
+    /// photo, placed or not. `NOT_FOUND` for an unknown ID.
+    pub(crate) fn read_idea_photo(&self, photo_id: &str) -> Result<pb::IdeaPhotoData, EngineError> {
+        let _ = photo_id;
+        pitwall_protocol::not_built("E1501")
+    }
+
     /// `read_idea` (2.2): the whole idea. `NOT_FOUND` for an unknown ID.
     pub(crate) fn read_idea(&self, idea_id: &str) -> Result<pb::Idea, EngineError> {
         self.store(|s| s.idea(idea_id))?
@@ -144,6 +160,8 @@ fn checked_idea(save: pb::SaveIdea, device_id: &str) -> Result<pb::Idea, EngineE
         created_ms: save.created_ms,
         device_id: device_id.to_string(),
         talk_id: String::new(),
+        // Part 15 (CONTRACTS-15.md section 3): E1501 checks and keeps them.
+        ..Default::default()
     })
 }
 
@@ -160,6 +178,7 @@ mod tests {
             transcript: String::new(),
             source: "typed".into(),
             created_ms: 5,
+            ..Default::default()
         }
     }
 

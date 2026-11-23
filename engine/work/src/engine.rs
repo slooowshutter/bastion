@@ -1009,6 +1009,9 @@ impl Engine {
             | Body::ReadVoiceSettings(_)
             | Body::SetVoiceSettings(_)
             | Body::ListVoices(_)
+            // Part 15 (CONTRACTS-15.md, "Protocol rules"): the photos of ideas, by the same rule.
+            | Body::PutIdeaPhoto(_)
+            | Body::ReadIdeaPhoto(_)
                 if cli =>
             {
                 refused("Use the app.")
@@ -1265,6 +1268,8 @@ impl Engine {
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
             Body::ListIdeas(_) => self.list_ideas().map(Outcome::Ideas),
             Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
+            Body::PutIdeaPhoto(put) => self.put_idea_photo(put, caller).map(Outcome::IdeaPhoto),
+            Body::ReadIdeaPhoto(read) => self.read_idea_photo(&read.photo_id).map(Outcome::IdeaPhotoData),
             Body::ListFeedback(_) => self.list_feedback().map(Outcome::FeedbackList),
             Body::UpdateFeedback(update) => self.update_feedback(update).map(Outcome::Feedback),
             Body::SetVoiceKey(set) => self.set_voice_key(set, caller).await.map(done),
@@ -2055,6 +2060,8 @@ fn body_name(body: &Body) -> &'static str {
         Body::SetVoiceKey(_) => "set_voice_key",
         Body::StartVoice(_) => "start_voice",
         Body::ReadIdea(_) => "read_idea",
+        Body::PutIdeaPhoto(_) => "put_idea_photo",
+        Body::ReadIdeaPhoto(_) => "read_idea_photo",
         Body::ListTalks(_) => "list_talks",
         Body::ReadTalk(_) => "read_talk",
         Body::ReadVoiceSettings(_) => "read_voice_settings",

@@ -22,6 +22,8 @@ fn idea(idea_id: &str, created_ms: i64, talk_id: &str) -> pb::Idea {
         created_ms,
         device_id: "phone".into(),
         talk_id: talk_id.into(),
+        // Part 15 added fields to `Idea` (CONTRACTS-15.md): none matters here.
+        ..Default::default()
     }
 }
 

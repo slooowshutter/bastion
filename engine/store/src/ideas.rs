@@ -26,7 +26,9 @@ const FOUND_MAX: i64 = 10;
 /// One idea that `find_ideas` found, and when it was made, as the agent says
 /// it: `Today at 14:05`, `Yesterday at 09:30`, or `Monday 17 November 2026`,
 /// in the time zone of the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Not `Eq`: `pb::Idea` holds `IdeaPhoto` messages since part 15, and prost
+// derives no `Eq` for a message with a message field.
+#[derive(Debug, Clone, PartialEq)]
 pub struct FoundIdea {
     /// With no transcript.
     pub idea: pb::Idea,
@@ -164,6 +166,10 @@ fn read_idea(row: &rusqlite::Row<'_>) -> rusqlite::Result<pb::Idea> {
         created_ms: row.get(6)?,
         device_id: row.get(7)?,
         talk_id: row.get(8)?,
+        // Part 15: E1501 reads them (CONTRACTS-15.md 2.1).
+        edited_ms: 0,
+        url: String::new(),
+        photos: Vec::new(),
     })
 }
 
@@ -217,6 +223,7 @@ mod tests {
             created_ms,
             device_id: "phone".into(),
             talk_id: String::new(),
+            ..Default::default()
         }
     }
 
