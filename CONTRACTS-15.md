@@ -54,6 +54,8 @@ CREATE TABLE idea_photo (
   saved_ms    INTEGER NOT NULL
 );
 CREATE INDEX idea_photo_by_idea ON idea_photo (idea_id, place);
+-- The cleanup of 2.2 reads no bytes of a photo to find the old unplaced ones.
+CREATE INDEX idea_photo_unplaced ON idea_photo (saved_ms) WHERE place IS NULL;
 ```
 
 The photo bytes live in the database, in a table of their own, so a list never reads them, a move of the host (part 8) and the backup before a migration carry them, and an idea and its photos change in one transaction.
