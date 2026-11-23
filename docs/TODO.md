@@ -1275,7 +1275,7 @@ A tool to fetch or grep the discussion, not the files, is a separate idea (secti
 
 ## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
-**Status (22 Nov 2026): part 11 builds the first version: Postgres and SQLite, read only, in the Mac app, with the `.env` view. Its contract is `CONTRACTS-11.md`, its cards `tasks/E1101.md` to `E1103.md` and `A1101.md` to `A1103.md`, the owner's words `notes/2026-11-22-owner-notes-data.md`. What follows is the whole design; `CONTRACTS-11.md` section 10 says what part 11 leaves for later.**
+**Status (22 Nov 2026): part 13 builds the first version: Postgres and SQLite, read only, in the Mac app, with the `.env` view. Its contract is `CONTRACTS-13.md`, its cards `tasks/E1301.md` to `E1303.md` and `A1301.md` to `A1303.md`, the owner's words `notes/2026-11-22-owner-notes-data.md`. What follows is the whole design; `CONTRACTS-13.md` section 10 says what part 13 leaves for later.**
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 

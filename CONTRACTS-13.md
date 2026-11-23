@@ -1,23 +1,23 @@
-# Pitwall: contract of part 11, the database browser (Postgres and SQLite, read only)
+# Pitwall: contract of part 13, the database browser (Postgres and SQLite, read only)
 
-Date: 22 Nov 2026, first version, by the lead of part 11. The owner's ask is `docs/TODO.md` section 12, and his words of 22 Nov are in `notes/2026-11-22-owner-notes-data.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 11") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-10.md` do, and every rule of those files still holds. Only the lead changes this file.
+Date: 22 Nov 2026, first version, by the lead of part 13. (First written as part 11; renamed on 23 Nov because two other workspaces took parts 11 and 12, their card IDs and their protocol numbers: the voice agent version 2, `Command` 106 to 110 and `CommandResult` 71 to 74, and the start of a chat, `Command` 111 to 120 and `CommandResult` 75 to 80. This part's arms come after theirs.) The owner's ask is `docs/TODO.md` section 12, and his words of 22 Nov are in `notes/2026-11-22-owner-notes-data.md`. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 13") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-12.md` do, and every rule of those files still holds. Only the lead changes this file.
 
 **What it builds.** The Mac app's Data tab, ported from the web's Data area (`testing-ui/app/data-area/`): the databases that the engine finds in a workspace, the tables of one, their rows, their structure, and a SQL console. Postgres (any host: local, Supabase, Neon, any other) and SQLite files. Beside it, the web's `.env` view in the Mac app's file tabs.
 
 **The owner's rules (22 Nov), which every card follows.**
 
-1. **Read only, everywhere.** Part 11 has no edit, no write path, no "Add row", no "Delete". A later part adds edits for Local connections first.
+1. **Read only, everywhere.** Part 13 has no edit, no write path, no "Add row", no "Delete". A later part adds edits for Local connections first.
 2. **Nothing runs that the owner did not ask for.** Opening a connection reads its schema (one round trip). Opening a table reads its first page. Everything else (an exact count, the full value of a cell, a console statement) runs only on a click. No prefetch, no background refresh, no connection at all before the owner opens one.
 3. **No "rows that point here".** The row panel shows the row's own values only (`docs/TODO.md` 12.10).
-4. **Not in part 11:** Redis, S3 and every other kind of store. When Redis comes, nothing is read before the owner presses Run (`docs/TODO.md` 12.6).
+4. **Not in part 13:** Redis, S3 and every other kind of store. When Redis comes, nothing is read before the owner presses Run (`docs/TODO.md` 12.6).
 
-**Cards.** E1101 (the schema, the numbers, the finder, the commands' frame), then E1102 (Postgres) and E1103 (SQLite) side by side, A1101 (the `.env` view, any time: it needs no engine change), A1102 (the Data tab: connections, tables, rows) after E1101, A1103 (structure and console) after A1102. No two cards change the same file.
+**Cards.** E1301 (the schema, the numbers, the finder, the commands' frame), then E1302 (Postgres) and E1303 (SQLite) side by side, A1301 (the `.env` view, any time: it needs no engine change), A1302 (the Data tab: connections, tables, rows) after E1301, A1303 (structure and console) after A1302. No two cards change the same file.
 
-**Protocol rules** (as parts 9 and 10): the arms `Command` 106 to 112 and `CommandResult` 71 to 74, at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (section 9). On a connection of version 1 a host answers `INVALID_ARGUMENT` "This command needs protocol 2."
+**Protocol rules** (as parts 9 and 10): the arms `Command` 121 to 127 and `CommandResult` 81 to 84, at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (section 9). On a connection of version 1 a host answers `INVALID_ARGUMENT` "This command needs protocol 2."
 
 ## 1. Limits
 
-Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (both by E1101), each with its doc comment and this section. The walk of the finder uses `FILE_LIST_MAX`, and a file it reads uses `FILE_READ_MAX_BYTES`: they exist, and are not written again.
+Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Sources/PitwallKit/Limits.swift` (both by E1301), each with its doc comment and this section. The walk of the finder uses `FILE_LIST_MAX`, and a file it reads uses `FILE_READ_MAX_BYTES`: they exist, and are not written again.
 
 | Name | Value | For |
 |---|---|---|
@@ -39,7 +39,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 | `DATA_SQLITE_BUSY_TIMEOUT` | 2 s | SQLite waits this long for a writer's lock |
 | `DATA_HISTORY_MAX` | 100 | the app: console statements kept for each connection (app only) |
 
-## 2. The finder (E1101)
+## 2. The finder (E1301)
 
 The finder runs on the machine of the workspace (the host), on the workspace's own folder: the copies of the `.env*` files that the copy list made (ARCHITECTURE.md 22.2), and the files the agents and the project made since. It reads files only. It never opens a network connection.
 
@@ -93,7 +93,7 @@ Each file of 2.1 rule 3 is one connection. Its address is its path relative to t
 | `LOCAL` | Else: the host is `localhost`, `127.0.0.1` or `::1`, or a Unix socket folder; and every SQLite file |
 | `REMOTE` | Else |
 
-Every tag is read only in part 11. The tag tells the owner where the data lives, and `PRODUCTION` puts the red frame of the web around the Data tab (5.2).
+Every tag is read only in part 13. The tag tells the owner where the data lives, and `PRODUCTION` puts the red frame of the web around the Data tab (5.2).
 
 ### 2.7 What leaves the engine
 
@@ -102,17 +102,17 @@ Every tag is read only in part 11. The tag tells the owner where the data lives,
 - `name`: the database's name; for SQLite, the file's name.
 - **Never:** a password, a query string, or any other value of an env file. Not in an answer, an error or a log. The finder's answer, with the passwords, stays in the engine's memory for the workspace (3.2).
 
-## 3. The commands (E1101 the frame, E1102 Postgres, E1103 SQLite)
+## 3. The commands (E1301 the frame, E1302 Postgres, E1303 SQLite)
 
 | Command (arm) | Result (arm) | What |
 |---|---|---|
-| `list_data_connections` (106) | `data_connections` (71) | The finder (section 2) |
-| `read_data_schema` (107) | `data_schema` (72) | The namespaces, tables, views and their columns (3.5) |
-| `read_data_structure` (108) | `data_structure` (73) | Everything about one table or view (3.6) |
-| `read_data_rows` (109) | `data_result` (74) | One page of a table or view (3.7) |
-| `run_data_query` (110) | `data_result` (74) | One console statement (3.8) |
-| `read_data_cell` (111) | `data_result` (74) | The full value of one cell (3.9) |
-| `stop_data_run` (112) | `done` | Stops a run (3.10) |
+| `list_data_connections` (121) | `data_connections` (81) | The finder (section 2) |
+| `read_data_schema` (122) | `data_schema` (82) | The namespaces, tables, views and their columns (3.5) |
+| `read_data_structure` (123) | `data_structure` (83) | Everything about one table or view (3.6) |
+| `read_data_rows` (124) | `data_result` (84) | One page of a table or view (3.7) |
+| `run_data_query` (125) | `data_result` (84) | One console statement (3.8) |
+| `read_data_cell` (126) | `data_result` (84) | The full value of one cell (3.9) |
+| `stop_data_run` (127) | `done` | Stops a run (3.10) |
 
 ### 3.1 Rules of every data command
 
@@ -130,16 +130,16 @@ Runs the finder, keeps its answer for the workspace in the engine's memory (it r
 
 ### 3.3 Sessions
 
-**Postgres** (E1102).
+**Postgres** (E1302).
 
 - At most two sessions for each workspace and connection: **browse** (schema, structure, rows, cell) and **console** (`run_data_query`), so a long console statement never freezes the grid. A session opens at the first command that needs it, within `DATA_CONNECT_TIMEOUT`, with `application_name` `bastion`, and runs one command at a time (the next waits its turn).
-- **Only the simple query protocol** (`simple_query` and `simple_query_raw` of `tokio-postgres`). Every value comes as Postgres's own text, for every type, and no statement is prepared, so a transaction pooler works (Supabase's port 6543, PgBouncer). No command of part 11 uses `prepare`, `query` or `query_typed`.
+- **Only the simple query protocol** (`simple_query` and `simple_query_raw` of `tokio-postgres`). Every value comes as Postgres's own text, for every type, and no statement is prepared, so a transaction pooler works (Supabase's port 6543, PgBouncer). No command of part 13 uses `prepare`, `query` or `query_typed`.
 - **Each command is one transaction that is never committed.** It is sent as one string: `BEGIN READ ONLY; SET LOCAL statement_timeout = <DATA_QUERY_TIMEOUT in ms>; SET LOCAL standard_conforming_strings = on; <the statements>`, then `ROLLBACK` as its own query once the results are read, also after an error (a `ROLLBACK` with no transaction is a warning, ignored). Because the `SET` is `LOCAL`, it holds through a transaction pooler.
 - Closed after `DATA_IDLE_CLOSE` with no command, after a console run stopped at its cap (3.8), when its connection leaves the finder's answer, and when the engine stops.
 
-**SQLite** (E1103). One connection for each workspace and file, opened by `rusqlite` with `SQLITE_OPEN_READ_ONLY` and `SQLITE_OPEN_NO_MUTEX`, then `PRAGMA query_only = ON` and a busy timeout of `DATA_SQLITE_BUSY_TIMEOUT`. The path is resolved by the path rule of the workspace (no link out of it). All of its work runs off the runtime (`spawn_blocking`); a run longer than `DATA_QUERY_TIMEOUT` is stopped with the connection's interrupt. Closed as a Postgres session is.
+**SQLite** (E1303). One connection for each workspace and file, opened by `rusqlite` with `SQLITE_OPEN_READ_ONLY` and `SQLITE_OPEN_NO_MUTEX`, then `PRAGMA query_only = ON` and a busy timeout of `DATA_SQLITE_BUSY_TIMEOUT`. The path is resolved by the path rule of the workspace (no link out of it). All of its work runs off the runtime (`spawn_blocking`); a run longer than `DATA_QUERY_TIMEOUT` is stopped with the connection's interrupt. Closed as a Postgres session is.
 
-### 3.4 A Postgres address (E1101 reads it, E1102 connects)
+### 3.4 A Postgres address (E1301 reads it, E1302 connects)
 
 The engine reads the URL itself, in the finder (2.3 needs the host, port, database and user to merge and name a connection): the parser of `tokio-postgres` refuses unknown parameters (Prisma's `schema` and `pgbouncer`, Neon's `options`) and the `sslmode` values `verify-ca` and `verify-full`.
 
@@ -204,7 +204,7 @@ The object and every column named must be in the kept schema (else `NOT_FOUND` a
 | `IS_NULL`, `NOT_NULL` | `<col> IS NULL`, `IS NOT NULL` | Same |
 
 4. **Names** come from the kept schema only, each in `"…"` with every `"` doubled.
-5. **Postgres literals** are `'…'` with every `'` doubled. This is safe only because the same transaction set `standard_conforming_strings` to `on` (3.3), so a `\` is a plain character. The test of E1102 proves it with a value that holds `'`, `\`, `\'` and `'; DROP TABLE x; --`.
+5. **Postgres literals** are `'…'` with every `'` doubled. This is safe only because the same transaction set `standard_conforming_strings` to `on` (3.3), so a `\` is a plain character. The test of E1302 proves it with a value that holds `'`, `\`, `\'` and `'; DROP TABLE x; --`.
 6. Answer: `columns` (name and type from the schema), at most `DATA_PAGE_ROWS` rows, `more` true when the extra row came, `elapsed_ms`.
 
 ### 3.8 `run_data_query { workspace_id, connection_id, run_id, sql }` (the console)
@@ -229,24 +229,24 @@ A run of `read_data_rows`, `run_data_query` or `read_data_cell` with that ID: Po
 - **SQLite:** `INTEGER` as decimal; `REAL` as Rust's shortest form of the `f64`; `TEXT` as it is (bytes that are not UTF-8 become U+FFFD); `BLOB` as `x'<hex>'` of its first `DATA_CELL_MAX_BYTES / 2` bytes, `cut` when longer.
 - **A statement that fails** answers `data_result` with `error { message, detail, hint, position, code }`: Postgres's fields (`position`: 1-based character in the statement, 0 when none; `code`: the SQLSTATE); SQLite's message and its extended code in `code`. The timeout: Postgres's own `57014` "canceling statement due to statement timeout"; SQLite "The statement ran longer than 30 seconds and was stopped." A stop: Postgres's `57014` "canceling statement due to user request"; SQLite "Stopped."
 
-## 4. The schema (E1101)
+## 4. The schema (E1301)
 
-The block "part 11" of `proto/pitwall/v1/pitwall.proto`, each message and field with a comment in the style of the file (what it holds, its limit, the section of this file).
+The block "part 13" of `proto/pitwall/v1/pitwall.proto`, each message and field with a comment in the style of the file (what it holds, its limit, the section of this file).
 
 ```proto
 // Command arms
-ListDataConnections list_data_connections = 106;
-ReadDataSchema read_data_schema = 107;
-ReadDataStructure read_data_structure = 108;
-ReadDataRows read_data_rows = 109;
-RunDataQuery run_data_query = 110;
-ReadDataCell read_data_cell = 111;
-StopDataRun stop_data_run = 112;
+ListDataConnections list_data_connections = 121;
+ReadDataSchema read_data_schema = 122;
+ReadDataStructure read_data_structure = 123;
+ReadDataRows read_data_rows = 124;
+RunDataQuery run_data_query = 125;
+ReadDataCell read_data_cell = 126;
+StopDataRun stop_data_run = 127;
 // CommandResult arms
-DataConnectionList data_connections = 71;
-DataSchema data_schema = 72;
-DataStructure data_structure = 73;
-DataResult data_result = 74;
+DataConnectionList data_connections = 81;
+DataSchema data_schema = 82;
+DataStructure data_structure = 83;
+DataResult data_result = 84;
 
 message ListDataConnections { string workspace_id = 1; }
 message ReadDataSchema { string workspace_id = 1; string connection_id = 2; bool refresh = 3; }
@@ -301,27 +301,27 @@ message DataQueryError { string message = 1; string detail = 2; string hint = 3;
 
 ## 5. The app
 
-### 5.1 The `.env` view (A1101)
+### 5.1 The `.env` view (A1301)
 
 The web's `testing-ui/app/variants/v11-env.tsx` with its parser and masks in `testing-ui/app/shared/env-file.ts`, in the Mac app: a file tab whose file is an env file (`.env`, `.env.*`, `*.env`) and not binary shows it in place of the editor, as the web does (`v11-graphite-dock.tsx` 815 to 852). It reads and writes through the commands that exist (`read_file`, `write_file`): no engine change. Organized (the default) and Raw (the editor, at a line); groups by service or by the file's headings; each line's key, comment, masked value (Show and Hide, "N chars"), its tags (Missing, Commented out, Replaced, Public); the keys missing against the file's template (`.env.example` and the others of `templateOf`); add-only editing (a new key and value, written through `write_file`); a filter. The masks are the web's (`shown`): the value of a key never shows until the owner clicks Show, and nothing of a value goes to a log.
 
-### 5.2 The Data tab (A1102, A1103)
+### 5.2 The Data tab (A1302, A1303)
 
 One dock tab, `data`, per window, for the selected workspace, in the web's look. The owner picked **Inspector** on 22 Nov for the two pages that have one (the home's variant d, the rows' variant e). Structure and console have no Inspector, and port their variant a until the owner picks another:
 
 | Page | The web | Card |
 |---|---|---|
-| Connections (the tab's home) | `data-area/pages/home/variant-d.tsx` ("Inspector") with `logic.ts` and `parts.tsx`, pictures `testing-ui/shots/data/home/d-*.png` | A1102 |
-| Table rows | `data-area/pages/sql-rows/variant-e.tsx` ("Inspector") and `parts.tsx`, picture `shots/data/sql-rows/e-1512.png` | A1102 |
-| Table structure | `data-area/pages/sql-structure/variant-a.tsx` ("Reading view") and `parts.tsx`, pictures `shots/data/sql-structure/a-*.png` | A1103 |
-| SQL console | `data-area/pages/sql-console/variant-a.tsx` ("Stacked"), `panes.tsx`, `console.tsx`, `output.tsx`, pictures `shots/data/sql-console/a-*.png` | A1103 |
+| Connections (the tab's home) | `data-area/pages/home/variant-d.tsx` ("Inspector") with `logic.ts` and `parts.tsx`, pictures `testing-ui/shots/data/home/d-*.png` | A1302 |
+| Table rows | `data-area/pages/sql-rows/variant-e.tsx` ("Inspector") and `parts.tsx`, picture `shots/data/sql-rows/e-1512.png` | A1302 |
+| Table structure | `data-area/pages/sql-structure/variant-a.tsx` ("Reading view") and `parts.tsx`, pictures `shots/data/sql-structure/a-*.png` | A1303 |
+| SQL console | `data-area/pages/sql-console/variant-a.tsx` ("Stacked"), `panes.tsx`, `console.tsx`, `output.tsx`, pictures `shots/data/sql-console/a-*.png` | A1303 |
 
 1. **How it opens.** A button with the database glyph and the count, in the title bar's right row (`DockWindow`'s `headerRight`), shown only when the selected workspace has a connection, as the web's (`v11-graphite-dock.tsx` 1669 to 1681). The command bar gets "Data: Open the databases". The app asks `list_data_connections` once for each workspace when it is first selected in a run, and again on the home's Refresh; it caches the answer. That reads files on the host and opens no database (owner's rule 2).
-2. **Home** (Inspector). A dense grid of the connections: Name, Kind, Tag, State, Holds, Found in (the first source, `.env.local · DATABASE_URL`, "+ N more" when it has more). Above it: the filter, the tag switch (All, Local, Remote, Production, each with its count) and the kind menu. Kind is read from the address by the app: "Supabase Postgres" (a host in `supabase.co` or `pooler.supabase.com`, or the source `supabase/config.toml`), "Neon" (`neon.tech`), "Postgres", "SQLite". State is "Not opened" until the owner opens it in this run, then "Open", or "Could not connect" with the reason in the side panel and Try again. Holds and Server come from the kept schema once it was opened ("9 tables, 2 views", "PostgreSQL 16.4"), empty before. The side panel of the selected row: glyph, name, kind, **Open its tables**, Holds, Server, Found in (every source), Address, Runs on (the workspace's machine), Edits ("Off: read only for now"), the tag (shown, not changeable in part 11). A double-click or Return opens it too. No "Add a connection", no "Start", no "Enter password", no "Connection settings" in part 11.
-3. **The browser** of one connection: the sidebar of the web's rows page (the connection, its tag and source, a menu to switch connection or go back home; "Filter by name…"; the namespaces with Tables, Views, Materialized views and Enums, each with its row estimate, "—" when there is none). The page: Rows, Structure and Console (no SQL tab, no "Add row", no "Send to agent", no Export in part 11).
-4. **Rows** (A1102, Inspector): the grid of the web: column names with their type under them, `NULL` in grey italics, a cut cell ends with "…", a key glyph on key columns, click a header to sort (again for descending), "More" on scroll asks the next page (`offset` + 200); the filter bar (⌘F): rows of column, operator and value as the ops of 3.7, Apply; "About N rows" from the estimate, and **Count**, which runs `SELECT count(*) FROM <object>` as a console statement only on click. The side panel follows the selected cell: first the cell's value (its column and type over it; JSON formatted; a cut value shows its first 4 KB and **Show all**, which reads `read_data_cell` only on click), then its row as names and values. Not in part 11: Set to NULL, Send to agent, Delete row, Rows that point here, image previews.
-5. **Structure** (A1103): the web's reading view: header (kind and namespace, name, comment, "About N rows", size on disk, row level security), then Columns, Keys, Indexes, Checks, Triggers, Policies, Size, and, for a view or a SQLite table, its definition in the code font; the section list on the right with counts; a column whose type is an enum links to it; a foreign key column says "Points to <table>.<column>" and the link opens that table.
-6. **Console** (A1103): the web's stacked page: the connection's title and tag, the server, Run (⌘↩) and Stop; the editor (the app's code view with SQL colors); Results under it as the grid of 4 (read only, no paging: "First 1,000 rows" when `more`), the time and the tag; a statement error in place of the results with its message, detail, hint, and the position marked in the editor; History: the last `DATA_HISTORY_MAX` statements of the connection, kept by the app in its Application Support, newest first, a click puts one in the editor. Run sends the statement under the cursor (the text between the blank lines around it), or the selection. Not in part 11: completion (12.7), "Ask in words", Explain, the dialect menu, Plan, Export, Send to agent.
+2. **Home** (Inspector). A dense grid of the connections: Name, Kind, Tag, State, Holds, Found in (the first source, `.env.local · DATABASE_URL`, "+ N more" when it has more). Above it: the filter, the tag switch (All, Local, Remote, Production, each with its count) and the kind menu. Kind is read from the address by the app: "Supabase Postgres" (a host in `supabase.co` or `pooler.supabase.com`, or the source `supabase/config.toml`), "Neon" (`neon.tech`), "Postgres", "SQLite". State is "Not opened" until the owner opens it in this run, then "Open", or "Could not connect" with the reason in the side panel and Try again. Holds and Server come from the kept schema once it was opened ("9 tables, 2 views", "PostgreSQL 16.4"), empty before. The side panel of the selected row: glyph, name, kind, **Open its tables**, Holds, Server, Found in (every source), Address, Runs on (the workspace's machine), Edits ("Off: read only for now"), the tag (shown, not changeable in part 13). A double-click or Return opens it too. No "Add a connection", no "Start", no "Enter password", no "Connection settings" in part 13.
+3. **The browser** of one connection: the sidebar of the web's rows page (the connection, its tag and source, a menu to switch connection or go back home; "Filter by name…"; the namespaces with Tables, Views, Materialized views and Enums, each with its row estimate, "—" when there is none). The page: Rows, Structure and Console (no SQL tab, no "Add row", no "Send to agent", no Export in part 13).
+4. **Rows** (A1302, Inspector): the grid of the web: column names with their type under them, `NULL` in grey italics, a cut cell ends with "…", a key glyph on key columns, click a header to sort (again for descending), "More" on scroll asks the next page (`offset` + 200); the filter bar (⌘F): rows of column, operator and value as the ops of 3.7, Apply; "About N rows" from the estimate, and **Count**, which runs `SELECT count(*) FROM <object>` as a console statement only on click. The side panel follows the selected cell: first the cell's value (its column and type over it; JSON formatted; a cut value shows its first 4 KB and **Show all**, which reads `read_data_cell` only on click), then its row as names and values. Not in part 13: Set to NULL, Send to agent, Delete row, Rows that point here, image previews.
+5. **Structure** (A1303): the web's reading view: header (kind and namespace, name, comment, "About N rows", size on disk, row level security), then Columns, Keys, Indexes, Checks, Triggers, Policies, Size, and, for a view or a SQLite table, its definition in the code font; the section list on the right with counts; a column whose type is an enum links to it; a foreign key column says "Points to <table>.<column>" and the link opens that table.
+6. **Console** (A1303): the web's stacked page: the connection's title and tag, the server, Run (⌘↩) and Stop; the editor (the app's code view with SQL colors); Results under it as the grid of 4 (read only, no paging: "First 1,000 rows" when `more`), the time and the tag; a statement error in place of the results with its message, detail, hint, and the position marked in the editor; History: the last `DATA_HISTORY_MAX` statements of the connection, kept by the app in its Application Support, newest first, a click puts one in the editor. Run sends the statement under the cursor (the text between the blank lines around it), or the selection. Not in part 13: completion (12.7), "Ask in words", Explain, the dialect menu, Plan, Export, Send to agent.
 7. **Production** connections draw the web's red frame (`ProductionFrame`) around the whole tab.
 8. **Errors.** A refused or failed command shows its text in place of what it would fill, in `mute`, and keeps what was there.
 9. **Protocol 1 host:** the button is hidden, and the command says "Update Bastion on <host name> to browse its databases."
@@ -336,12 +336,12 @@ One dock tab, `data`, per window, for the selected workspace, in the web's look.
 
 | Card | What | Needs | Writer |
 |---|---|---|---|
-| E1101 | Sections 1, 2, 3.1, 3.2, the reading of an address in 3.4 (not the TLS), the register of runs that 3.10 stops (for both kinds), 4 and 9; the dependencies of decision 8; the routing of every command to `data/postgres.rs` and `data/sqlite.rs`, whose functions it writes with their final signatures and `not_built("E1102")` or `not_built("E1103")`; tests `e1101_` | Nothing | Opus |
-| E1102 | Postgres: 3.3, 3.4, 3.5 to 3.9 and 3.11; tests `e1102_` | E1101 | Opus |
-| E1103 | SQLite: the same sections; tests `e1103_` | E1101 | Opus |
-| A1101 | The `.env` view (5.1); tests `a1101_` | Nothing | Opus |
-| A1102 | PitwallKit's data commands; the Data tab's frame, home, browser and rows (5.2 rules 1 to 4, 7 to 9); tests `a1102_` | E1101, A1101 (both change `main.swift`) | Opus |
-| A1103 | Structure and console (5.2 rules 5 and 6); tests `a1103_` | A1102 | Opus |
+| E1301 | Sections 1, 2, 3.1, 3.2, the reading of an address in 3.4 (not the TLS), the register of runs that 3.10 stops (for both kinds), 4 and 9; the dependencies of decision 8; the routing of every command to `data/postgres.rs` and `data/sqlite.rs`, whose functions it writes with their final signatures and `not_built("E1302")` or `not_built("E1303")`; tests `e1301_` | Nothing | Opus |
+| E1302 | Postgres: 3.3, 3.4, 3.5 to 3.9 and 3.11; tests `e1302_` | E1301 | Opus |
+| E1303 | SQLite: the same sections; tests `e1303_` | E1301 | Opus |
+| A1301 | The `.env` view (5.1); tests `a1301_` | Nothing | Opus |
+| A1302 | PitwallKit's data commands; the Data tab's frame, home, browser and rows (5.2 rules 1 to 4, 7 to 9); tests `a1302_` | E1301, A1301 (both change `main.swift`) | Opus |
+| A1303 | Structure and console (5.2 rules 5 and 6); tests `a1303_` | A1302 | Opus |
 
 ## 8. Decisions of the lead
 
@@ -352,17 +352,17 @@ One dock tab, `data`, per window, for the selected workspace, in the web's look.
 5. **Two sessions for each connection** (3.3), so a long console statement never blocks the grid.
 6. **`OFFSET` paging** (3.7). Page n reads n × 200 rows on the server. Ceiling: a scroll of thousands of pages gets slow; keyset paging on the primary key is the upgrade if the owner meets it.
 7. **A narrow finder** (section 2): Postgres and SQLite, the two kinds the browser opens. The 85 kinds of `docs/TODO.md` 12.12 (the big regex) come with the stores that use them.
-8. **Two dependencies.** `tokio-postgres` 0.7.18 (`default-features = false`, `features = ["runtime"]`), approved by the owner on 22 Nov. It brings `unicode-normalization` and `unicode-properties` (through `stringprep`, used by SCRAM passwords), whose license is "(MIT or Apache 2.0) and Unicode 3.0": the first crates outside the list of ARCHITECTURE.md section 3 whose code ships in the engine. Unicode 3.0 is permissive (OSI approved, keep the notice). The owner said yes on 22 Nov: E1101 adds both to `engine/deny.toml` as exceptions and to `LICENSES.md` (the notice is kept there). And `rusqlite`, already in the engine (`pitwall-store`), added to `pitwall-work`. Checked on 22 Nov with `cargo deny check licenses` on a probe crate: these two crates are the only findings.
+8. **Two dependencies.** `tokio-postgres` 0.7.18 (`default-features = false`, `features = ["runtime"]`), approved by the owner on 22 Nov. It brings `unicode-normalization` and `unicode-properties` (through `stringprep`, used by SCRAM passwords), whose license is "(MIT or Apache 2.0) and Unicode 3.0": the first crates outside the list of ARCHITECTURE.md section 3 whose code ships in the engine. Unicode 3.0 is permissive (OSI approved, keep the notice). The owner said yes on 22 Nov: E1301 adds both to `engine/deny.toml` as exceptions and to `LICENSES.md` (the notice is kept there). And `rusqlite`, already in the engine (`pitwall-store`), added to `pitwall-work`. Checked on 22 Nov with `cargo deny check licenses` on a probe crate: these two crates are the only findings.
 9. **No new number in two places:** the walk reuses `FILE_LIST_MAX` and the reads `FILE_READ_MAX_BYTES`.
 
 ## 9. Protocol 2 only
 
-Row for the table of CONTRACTS-7.md 2.4 (the lead adds it there; E1101 adds it to `engine/net/src/version.rs`):
+Row for the table of CONTRACTS-7.md 2.4 (the lead adds it there; E1301 adds it to `engine/net/src/version.rs`):
 
 | New in 2 | On a connection of version 1 |
 |---|---|
-| `Command` arms 106 to 112 (`list_data_connections` to `stop_data_run`), `CommandResult` arms 71 to 74 (`data_connections` to `data_result`), and every field and enum of their messages (CONTRACTS-11.md) | A client never sends them. A host answers `INVALID_ARGUMENT` "This command needs protocol 2." |
+| `Command` arms 121 to 127 (`list_data_connections` to `stop_data_run`), `CommandResult` arms 81 to 84 (`data_connections` to `data_result`), and every field and enum of their messages (CONTRACTS-13.md) | A client never sends them. A host answers `INVALID_ARGUMENT` "This command needs protocol 2." |
 
-## 10. Not in part 11
+## 10. Not in part 13
 
 Edits of any kind (`docs/TODO.md` 12.3), the rows that point to a row (owner, 22 Nov), Redis, S3 and the other stores (12.5, 12.6, 12.8), compose files and ORM configs in the finder, a tag changed by the owner, "Add a connection" by pasting an address, "Enter password", the system namespaces, functions and sequences in the sidebar, the SQL tab of a Postgres table (its `CREATE`), completion (12.7), EXPLAIN as a button and the plan, Export, "Send to agent" (12.4), images in cells (section 16), keyset paging, the iPhone app.

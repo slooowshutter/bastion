@@ -1,6 +1,6 @@
 # Owner notes, the database browser and the `.env` view, from 22 Nov 2026
 
-Word for word, as PLAN.md section 7 asks. Numbered db-1, so that they do not collide with the notes of other workspaces. The design is in `docs/TODO.md` section 12; what is built first is `CONTRACTS-11.md`.
+Word for word, as PLAN.md section 7 asks. Numbered db-1, so that they do not collide with the notes of other workspaces. The design is in `docs/TODO.md` section 12; what is built first is `CONTRACTS-13.md`.
 
 ## db-1, 22 Nov 2026: is the database screen in the app?
 
@@ -62,10 +62,10 @@ Answer: right, nothing exists yet. Proposed: a contract and six cards, Postgres 
 
 > yeap exactly! sure let's use tokio postgres And what should we test exactly with? I don't understand why should we test? I mean we can test with the local database. We should potentially also list the SQL Lite database because those are files. So we might even be able to just list those files if they are in the project so we can query them But yeah, you go let's try the contract and the cards
 
-Answer: `CONTRACTS-11.md` and the cards E1101 to E1103 and A1101 to A1103. SQLite files of the workspace are found and opened read only. The automated tests start a throwaway Postgres in a temp folder on the gate's Mac; the first real try is the owner's local database. Decision 8 waits for the owner: two crates under the Unicode 3.0 license come with `tokio-postgres` and would ship in the engine.
+Answer: `CONTRACTS-13.md` and the cards E1301 to E1303 and A1301 to A1303. SQLite files of the workspace are found and opened read only. The automated tests start a throwaway Postgres in a temp folder on the gate's Mac; the first real try is the owner's local database. Decision 8 waits for the owner: two crates under the Unicode 3.0 license come with `tokio-postgres` and would ship in the engine.
 
 ## db-11, 22 Nov 2026: the license notice is fine; the Inspector pages
 
 > What do you mean, what do you mean by ask that the notice is skipped? I I don't understand what I have to, what is this? We need to add them inside the license? Is that right? If that's only that, that's totally fine. We can add them Oh each web database has five versions. Let me check themOnestly, I like the inspector. This is the best one. Yeah this really is the best one. let's do it!
 
-Answer: yes, keeping the notice means listing the two crates and their license in `LICENSES.md`; decision 8 of `CONTRACTS-11.md` is approved. Inspector is the home's variant d and the rows' variant e; both are now the pick in `CONTRACTS-11.md` 5.2 and card A1102. Structure and console have no Inspector variant and keep variant a.
+Answer: yes, keeping the notice means listing the two crates and their license in `LICENSES.md`; decision 8 of `CONTRACTS-13.md` is approved. Inspector is the home's variant d and the rows' variant e; both are now the pick in `CONTRACTS-13.md` 5.2 and card A1302. Structure and console have no Inspector variant and keep variant a.
