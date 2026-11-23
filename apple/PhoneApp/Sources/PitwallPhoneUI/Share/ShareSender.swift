@@ -48,35 +48,55 @@ struct ShareSender: Sendable {
     /// Sends `item` with the bytes of its photos (by photo ID) to `record`:
     /// `put_idea_photo` for each photo in order, then `save_idea` (`source`
     /// `shared`, `edited_ms` 0). A `FAILED_PRECONDITION` on the save sends
-    /// the photos once more, then the save (4.2). The whole send is kept
-    /// alive with `performExpiringActivity`, ends after `timeout`, and the
-    /// connection is stopped after it in every case.
+    /// the photos once more, then the save (4.2). A dial that cannot start
+    /// (no tailnet, an address that is no IP: `KeyedHandshake.beforeDial`)
+    /// ends at once. The whole send is kept alive with
+    /// `performExpiringActivity`, ends after `timeout`, and the connection
+    /// is stopped after it in every case.
     func send(_ item: SharedItem, photos: [String: Data], to record: HostRecord) async -> ShareSendOutcome {
         guard let hostID = record.firstHostID, let hex = record.hostKey, let hostKey = KeyProofs.bytes(hex: hex),
             case .webSocket(let url) = record.endpoint
         else { return .kept("the record \(record.id) has no host key") }
+        do {
+            // The connection would only wait and dial again until the time is over.
+            try KeyedHandshake.beforeDial(url, hasTailnet: hasTailnet)
+        } catch {
+            return .kept("the host cannot be dialed: \(String(describing: error))")
+        }
         let credentials = KeyedCredentials(
             deviceID: record.deviceID, build: build, hostRecordID: record.id, account: record.id, hostID: hostID, hostKey: hostKey, keys: keys,
             hasTailnet: hasTailnet)
         let connection = Connection(dialer: makeDialer(url), keyed: credentials, timing: timing)
         await connection.start()
-        let timeout = timeout
-        let outcome = await ShareKeepAlive.run(expired: { Task { await connection.stop() } }) {
-            await withTaskGroup(of: ShareSendOutcome?.self) { group in
-                group.addTask { await Self.deliver(item, photos: photos, on: connection) }
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(timeout))
-                    return nil
-                }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                // A command that waits for its answer ends only when the connection stops.
-                await connection.stop()
-                return first ?? .kept("no answer within \(timeout) seconds")
-            }
-        }
+        let outcome = await Self.race(timeout: timeout) { await Self.deliver(item, photos: photos, on: connection) }
         await connection.stop()
         return outcome
+    }
+
+    /// The first of `work`, the end of `timeout`, and the end of the time
+    /// that iOS gives (`ShareKeepAlive`). `work` is never awaited after
+    /// that: a command made after `Connection.stop` never returns, even
+    /// cancelled, so the caller stops the connection and goes on.
+    static func race(timeout: TimeInterval, _ work: @escaping @Sendable () async -> ShareSendOutcome) async -> ShareSendOutcome {
+        let (results, result) = AsyncStream<ShareSendOutcome>.makeStream()
+        let worker = Task { result.yield(await work()) }
+        let timer = Task {
+            do {
+                try await Task.sleep(for: .seconds(timeout))
+            } catch {
+                return
+            }
+            result.yield(.kept("no answer within \(timeout) seconds"))
+        }
+        defer {
+            worker.cancel()
+            timer.cancel()
+            result.finish()
+        }
+        return await ShareKeepAlive.run(expired: { result.yield(.kept("iOS ended the time of the extension")) }) {
+            for await first in results { return first }
+            return .kept("the send was cancelled")
+        }
     }
 
     /// The commands of one send, in order.

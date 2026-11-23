@@ -111,8 +111,11 @@ public struct SharedInbox: Sendable {
 
     /// Where the bytes of `photoID` are.
     public func photoURL(_ photoID: String) -> URL {
-        folder.url.appendingPathComponent("shared-photos", isDirectory: true).appendingPathComponent("\(photoID).jpg")
+        photosFolder.appendingPathComponent("\(photoID).jpg")
     }
+
+    /// `shared-photos/`.
+    private var photosFolder: URL { folder.url.appendingPathComponent("shared-photos", isDirectory: true) }
 
     /// `shared-inbox.json`.
     var fileURL: URL { folder.url.appendingPathComponent("shared-inbox.json") }
@@ -124,15 +127,14 @@ public struct SharedInbox: Sendable {
     /// Writes each photo of `photos` (by photo ID) to its file, then adds
     /// `item` at the end of the inbox, in place of an item with its ID.
     /// A broken file is moved aside and logged, and the item goes into a new
-    /// one: a share is never refused for an older file.
+    /// one: a share is never refused for an older file. The photos are
+    /// written under the coordination of the inbox file, so `remove` never
+    /// sweeps a photo whose item is not listed yet.
     public func add(_ item: SharedItem, photos: [String: Data]) throws {
-        for (photoID, data) in photos.sorted(by: { $0.key < $1.key }) {
-            let url = photoURL(photoID)
-            try SharedFile.coordinated(writing: url, options: .forReplacing) { url in
-                try SharedFile.write(data, to: url)
-            }
-        }
         try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url in
+            for (photoID, data) in photos.sorted(by: { $0.key < $1.key }) {
+                try SharedFile.write(data, to: photoURL(photoID))
+            }
             var items: [SharedItem]
             do {
                 items = try load(url)
@@ -163,23 +165,29 @@ public struct SharedInbox: Sendable {
     }
 
     /// Removes the items of `ideaIDs` and their photo files that are still
-    /// there (the app moves the files away first, 4.7).
+    /// there (the app moves the files away first, 4.7), and every photo
+    /// file that no item lists (left by a crash between a write and its
+    /// item). All under the coordination of the inbox file, as `add`: a
+    /// sweep outside it could take the photos of an `add` on its way.
     public func remove(_ ideaIDs: Set<String>) throws {
-        let photoIDs = try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url -> [String] in
+        try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url in
             let items = try load(url)
             let kept = items.filter { !ideaIDs.contains($0.ideaID) }
-            guard kept.count < items.count else { return [] }
-            try save(kept, to: url)
-            return items.filter { ideaIDs.contains($0.ideaID) }.flatMap { $0.photos.map(\.photoID) }
-        }
-        // After the items: a crash between the two leaves a file with no
-        // item, never an item with no file.
-        for photoID in photoIDs {
-            try SharedFile.coordinated(writing: photoURL(photoID), options: .forDeleting) { url in
+            if kept.count < items.count { try save(kept, to: url) }
+            // After the items: a crash between the two leaves a file with no
+            // item, which the next sweep takes, never an item with no file.
+            let listed = Set(kept.flatMap { $0.photos.map { "\($0.photoID).jpg" } })
+            let files: [String]
+            do {
+                files = try FileManager.default.contentsOfDirectory(atPath: photosFolder.path)
+            } catch CocoaError.fileReadNoSuchFile {
+                return
+            }
+            for file in files where file.hasSuffix(".jpg") && !listed.contains(file) {
                 do {
-                    try FileManager.default.removeItem(at: url)
+                    try FileManager.default.removeItem(at: photosFolder.appendingPathComponent(file))
                 } catch CocoaError.fileNoSuchFile {
-                    // The app moved it into its own folder.
+                    // Gone already.
                 }
             }
         }
@@ -228,9 +236,16 @@ public struct SharedHosts: Sendable {
     /// `hosts.json`.
     var fileURL: URL { folder.url.appendingPathComponent("hosts.json") }
 
+    /// Out of backups, as the app's own records file: a record restored to
+    /// another phone has no key there (CONTRACTS-7.md 9.2). Set after each
+    /// write, since an atomic write makes a new file.
     public func write(_ records: [HostRecord]) throws {
         try SharedFile.coordinated(writing: fileURL, options: .forReplacing) { url in
             try SharedFile.write(try SharedFile.encode(records), to: url)
+            var file = url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try file.setResourceValues(values)
         }
     }
 

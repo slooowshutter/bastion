@@ -38,17 +38,20 @@ final class ShareFlow {
         self.pageTitle = pageTitle
         self.finish = finish
         self.now = now
-        values = ShareCardValues(host: hosts.first?.name ?? "", hostColor: hosts.first?.colorHex ?? "", title: "")
+        values = ShareCardValues(host: hosts.first?.name ?? "", hostColor: hosts.first?.colorHex ?? "", reading: true, title: "")
     }
 
     /// Reads what came, one provider at a time, and shows each photo as it
-    /// is ready; then, for a link, asks the page for its title (5.2).
+    /// is ready; Save is off until all of it is read. Then, for a link,
+    /// asks the page for its title (5.2).
     func load(_ items: [NSExtensionItem]) async {
         let expected = ShareContent.imageCount(items)
         values.photosComing = expected
         content = await ShareContent.read(items) { [weak self] partial in
             self?.show(partial, coming: max(0, expected - partial.photos.count - partial.failedPhotos.count))
         }
+        // `keep` builds the idea from `content`: Save turns on only now.
+        values.reading = false
         show(content, coming: 0)
         guard let link = content.link else { return }
         pageTitleFound = await pageTitle(link)

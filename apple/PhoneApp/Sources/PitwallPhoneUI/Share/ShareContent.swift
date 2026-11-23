@@ -160,7 +160,8 @@ struct ShareContent: Sendable {
         let title: String? = await withCheckedContinuation { done in
             provider.startFetchingMetadata(for: url) { metadata, error in
                 if let error {
-                    shareLog.notice("no title for the shared page: \(String(describing: error), privacy: .public)")
+                    // The error may hold the shared link with its query.
+                    shareLog.notice("no title for the shared page: \(String(describing: error), privacy: .private)")
                 }
                 done.resume(returning: metadata?.title.flatMap { firstLine($0) })
             }

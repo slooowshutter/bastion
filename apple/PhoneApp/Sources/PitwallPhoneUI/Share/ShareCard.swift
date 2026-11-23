@@ -132,6 +132,9 @@ struct ShareCardValues: Equatable, Sendable {
     var photos: [ShareThumb] = []
     /// Images still being read: a tile waits for each.
     var photosComing = 0
+    /// What came is still being read (a link or a text after the last
+    /// photo): Save waits for it, so the idea holds all of it.
+    var reading = false
     var link: ShareLinkValues? = nil
     var text: String? = nil
     /// The title before the owner touches it.
@@ -158,8 +161,8 @@ struct ShareCardValues: Equatable, Sendable {
         }
     }
 
-    /// Save waits for every photo.
-    var ready: Bool { photosComing == 0 }
+    /// Save waits for every photo, and for the rest of what came.
+    var ready: Bool { photosComing == 0 && !reading }
     var kept: Bool { phase == .keptForLater || phase == .keptNoHost }
 }
 
