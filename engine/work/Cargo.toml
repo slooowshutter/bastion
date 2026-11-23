@@ -29,6 +29,10 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+# TLS of the data sessions (CONTRACTS-13.md 3.4), as pitwall-net has it.
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

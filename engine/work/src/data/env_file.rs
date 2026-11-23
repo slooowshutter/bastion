@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use pitwall_core::limits::FILE_READ_MAX_BYTES;
+
 /// The keys and values of an env file by the rules of 2.2, in the order in
 /// which each key first appears; a key given twice has its later value
 /// (rule 6).
@@ -23,6 +25,8 @@ pub(crate) fn parse(bytes: &[u8], beside: Option<&[u8]>) -> Vec<(String, String)
 struct Values {
     list: Vec<(String, String)>,
     index: HashMap<String, usize>,
+    /// The bytes of every value held, for the cap of `expand`.
+    total: usize,
 }
 
 impl Values {
@@ -31,8 +35,12 @@ impl Values {
     }
 
     fn set(&mut self, key: &str, value: String) {
+        self.total += value.len();
         match self.index.get(key) {
-            Some(&at) => self.list[at].1 = value,
+            Some(&at) => {
+                self.total -= self.list[at].1.len();
+                self.list[at].1 = value;
+            }
             None => {
                 self.index.insert(key.to_string(), self.list.len());
                 self.list.push((key.to_string(), value));
@@ -57,7 +65,9 @@ impl Values {
             let rest = &text[start..];
             let read = if let Some(inside) = rest.strip_prefix('\'') {
                 // Rule 4: as it is, up to the next `'`.
-                inside.find('\'').map(|close| (inside[..close].to_string(), start + 1 + close))
+                inside
+                    .find('\'')
+                    .map(|close| (Some(inside[..close].to_string()), start + 1 + close))
             } else if let Some(inside) = rest.strip_prefix('"') {
                 double_quoted(inside).map(|(value, close)| (values.expand(&value, beside), start + 1 + close))
             } else {
@@ -67,7 +77,11 @@ impl Values {
             };
             match read {
                 Some((value, last)) => {
-                    values.set(key, value);
+                    // `None`: the expansion passed the cap, and the key is
+                    // left out.
+                    if let Some(value) = value {
+                        values.set(key, value);
+                    }
                     // The rest of the line of the closing quote is not read.
                     at = line_end(&text, last) + 1;
                 }
@@ -80,8 +94,12 @@ impl Values {
 
     /// `${NAME}` in `value`: the value of `NAME` given earlier in this file,
     /// else in `beside`, else empty (rule 5). Nothing else is expanded.
-    fn expand(&self, value: &str, beside: &Values) -> String {
-        let mut out = String::with_capacity(value.len());
+    /// `None` when the values of the file would pass `FILE_READ_MAX_BYTES`
+    /// in all: `B=${A}${A}`, `C=${B}${B}`… doubles at each line, and a file
+    /// of a cloned project must not fill the host's memory (rule 5's cap).
+    fn expand(&self, value: &str, beside: &Values) -> Option<String> {
+        let room = (FILE_READ_MAX_BYTES as usize).saturating_sub(self.total);
+        let mut out = String::with_capacity(value.len().min(room));
         let mut rest = value;
         while let Some(open) = rest.find("${") {
             out.push_str(&rest[..open]);
@@ -90,6 +108,9 @@ impl Values {
                 Some(close) if is_key(&after[..close]) => {
                     let name = &after[..close];
                     out.push_str(self.get(name).or_else(|| beside.get(name)).unwrap_or_default());
+                    if out.len() > room {
+                        return None;
+                    }
                     rest = &after[close + 1..];
                 }
                 _ => {
@@ -99,7 +120,7 @@ impl Values {
             }
         }
         out.push_str(rest);
-        out
+        (out.len() <= room).then_some(out)
     }
 }
 
@@ -182,6 +203,26 @@ mod tests {
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn e1301_unit_an_expansion_that_doubles_stops_at_the_cap() {
+        let mut file = format!("A={}\n", "x".repeat(1000));
+        let mut previous = 'A';
+        for name in 'B'..='Z' {
+            file.push_str(&format!("{name}=${{{previous}}}${{{previous}}}\n"));
+            previous = name;
+        }
+        file.push_str("LAST=kept\n");
+        let values = parse(file.as_bytes(), None);
+        let total: usize = values.iter().map(|(_, value)| value.len()).sum();
+        assert!(total <= FILE_READ_MAX_BYTES as usize, "{total} bytes");
+        // I holds 256,000 bytes and the file 511,000 in all; J would pass the
+        // cap and is left out, so K to Z expand an unknown name to nothing.
+        assert!(values.iter().any(|(key, value)| key == "I" && value.len() == 256_000));
+        assert!(!values.iter().any(|(key, _)| key == "J"));
+        assert!(values.iter().any(|(key, value)| key == "Z" && value.is_empty()));
+        assert!(values.iter().any(|(key, value)| key == "LAST" && value == "kept"));
     }
 
     #[test]

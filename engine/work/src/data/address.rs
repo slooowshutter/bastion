@@ -277,12 +277,19 @@ impl PgUrl {
     /// and an IPv6 host, in brackets.
     pub(crate) fn shown(&self) -> String {
         let host = match &self.host {
-            PgHost::Tcp(name) if name.contains(':') => format!("[{name}]"),
-            PgHost::Tcp(name) => name.clone(),
-            PgHost::Socket(folder) => format!("[{folder}]"),
+            PgHost::Tcp(name) if name.contains(':') => format!("[{}]", escaped(name, ":")),
+            PgHost::Tcp(name) => escaped(name, ""),
+            PgHost::Socket(folder) => format!("[{}]", escaped(folder, "/")),
         };
         let mask = if self.password.is_some() { ":••••" } else { "" };
-        format!("postgres://{}{mask}@{host}:{}/{}", self.user, self.port, self.database)
+        // A decoded user or database that holds `@`, `/` or `:` must not
+        // make the owner read another host: they go back to percent form.
+        format!(
+            "postgres://{}{mask}@{host}:{}/{}",
+            escaped(&self.user, ""),
+            self.port,
+            escaped(&self.database, "")
+        )
     }
 
     /// `connection_id` (2.7): the first 16 hex digits of the SHA-256 of
@@ -313,12 +320,43 @@ fn id_of(parts: &[&str]) -> String {
     digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// `text` with every byte that could change how an address reads in
+/// percent form: `%`, `@`, `:`, `/`, `?`, `#`, `[`, `]`, a space, a control
+/// character and every byte above ASCII. A character of `keep` stays as it is.
+fn escaped(text: &str, keep: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        let plain = c.is_ascii_graphic() && !"%@:/?#[]".contains(c);
+        if plain || keep.contains(c) {
+            out.push(c);
+        } else {
+            for byte in text[at..at + c.len_utf8()].bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn read(value: &str) -> PgUrl {
         parse(value).unwrap_or_else(|error| panic!("{value}: {error}"))
+    }
+
+    #[test]
+    fn e1301_unit_the_shown_address_names_the_real_host() {
+        let url = read("postgres://admin%40trusted.example.com%3A5432%2Fprod%3Fx%3D:pw@evil.example.net:5432/d%2Fb");
+        let shown = url.shown();
+        assert_eq!(
+            shown,
+            "postgres://admin%40trusted.example.com%3A5432%2Fprod%3Fx=:••••@evil.example.net:5432/d%2Fb"
+        );
+        assert_eq!(shown.matches('@').count(), 1);
+        let mut socket = read("postgres://app@localhost/db");
+        socket.host = PgHost::Socket("/tmp/pg\nsock".to_string());
+        assert_eq!(socket.shown(), "postgres://app@[/tmp/pg%0Asock]:5432/db");
     }
 
     fn tcp(name: &str) -> PgHost {

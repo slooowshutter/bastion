@@ -65,7 +65,7 @@ The subset of dotenv that real files use. Lines end at `\n`; a `\r` before it is
    - starts with `"`: everything up to the next `"` not after a `\`, which may be on a later line; `\n`, `\r`, `\t`, `\"` and `\\` become their character; `${NAME}` is expanded (rule 5);
    - else: up to the end of the line or the first ` #` (a space, then `#`), trimmed; `${NAME}` is expanded.
    - A quote that never closes: the line is skipped, and the reading goes on at the next line.
-5. `${NAME}` is the value of `NAME` given earlier in the same file, else in the file `.env` of the same folder, else empty. Nothing else is expanded (no `$NAME`, no command).
+5. `${NAME}` is the value of `NAME` given earlier in the same file, else in the file `.env` of the same folder, else empty. Nothing else is expanded (no `$NAME`, no command). The values of one file, expanded, hold at most `FILE_READ_MAX_BYTES` in all; a key whose expansion would pass it is left out (`B=${A}${A}`, `C=${B}${B}`… doubles at each line, and a file of a cloned project must not fill the host's memory; lead, 23 Nov).
 6. A key given twice: the later value wins.
 
 ### 2.3 What is a Postgres connection
@@ -98,7 +98,7 @@ Every tag is read only in part 13. The tag tells the owner where the data lives,
 ### 2.7 What leaves the engine
 
 - `connection_id`: the first 16 hex digits of the SHA-256 of `postgres`, NUL, host, NUL, port, NUL, database, NUL, user (or `sqlite`, NUL, the relative path). The same database gets the same ID in every run, so the app can remember the last one opened.
-- `address`: `postgres://<user>:••••@<host>:<port>/<database>`, with no query string; `postgres://<user>@<host>:<port>/<database>` when there is no password; a Unix socket folder in brackets as the host. A SQLite file: its relative path.
+- `address`: `postgres://<user>:••••@<host>:<port>/<database>`, with no query string; the user, the host and the database back in percent form for `%`, `@`, `:`, `/`, `?`, `#`, `[`, `]`, a space, a control character and every byte above ASCII (the `:` of an IPv6 host and the `/` of a socket folder kept), so a decoded user like `admin@trusted.example.com` never makes the owner read another host (lead, 23 Nov); `postgres://<user>@<host>:<port>/<database>` when there is no password; a Unix socket folder in brackets as the host. A SQLite file: its relative path.
 - `name`: the database's name; for SQLite, the file's name.
 - **Never:** a password, a query string, or any other value of an env file. Not in an answer, an error or a log. The finder's answer, with the passwords, stays in the engine's memory for the workspace (3.2).
 
