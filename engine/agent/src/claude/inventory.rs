@@ -299,8 +299,17 @@ pub fn error_code(text: &str) -> String {
             && word.bytes().any(|byte| byte.is_ascii_uppercase())
     };
     let first = text.split([':', ' ']).next().unwrap_or_default();
-    if is_code(first) {
+    // "MCP error -32000: Connection closed": the word MCP names the
+    // protocol, not the error.
+    if is_code(first) && first != "MCP" {
         return first.to_string();
+    }
+    // Claude's own texts with no code: a fixed name for each.
+    let lower = text.to_ascii_lowercase();
+    for (phrase, code) in [("connection closed", "CONNECTION_CLOSED"), ("timed out", "TIMEOUT")] {
+        if lower.contains(phrase) {
+            return code.to_string();
+        }
     }
     let mut rest = text;
     while let Some(open) = rest.find('(') {
@@ -366,6 +375,10 @@ mod tests {
             panic!("the reconnect is an error")
         };
         assert_eq!(error_code(error), "ENOENT");
+        assert_eq!(error_code("MCP error -32000: Connection closed"), "CONNECTION_CLOSED");
+        assert_eq!(error_code("Connection closed"), "CONNECTION_CLOSED");
+        assert_eq!(error_code("Request timed out after 30000ms"), "TIMEOUT");
+        assert_eq!(error_code("something went wrong"), "");
         assert!(control_response(br#"{"type":"system","subtype":"init"}"#).is_none());
         assert!(control_response(b"not json").is_none());
     }
@@ -396,8 +409,12 @@ mod tests {
         let Answer::Success(second) = &answers[2].1 else { panic!("s2") };
         let rows = parse_mcp_status(second).expect("rows");
         let gitnexus = rows.iter().find(|row| row.name == "gitnexus").expect("gitnexus");
-        // "Connection closed" holds no code.
-        assert_eq!((gitnexus.status.as_str(), gitnexus.error_code.as_str()), ("failed", ""));
+        // "Connection closed" has a fixed code (the lead, 23 Nov: the page
+        // showed "Failed · MCP" for "MCP error -32000: Connection closed").
+        assert_eq!(
+            (gitnexus.status.as_str(), gitnexus.error_code.as_str()),
+            ("failed", "CONNECTION_CLOSED")
+        );
         assert!(rows.iter().all(|row| row.status != "pending"));
         assert!(parse_mcp_status(&json!({"other": []})).is_none());
     }
