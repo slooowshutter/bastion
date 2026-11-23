@@ -45,6 +45,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 | `VOICE_DEFAULT_ID` | `56bWURjYFHyYyVf490Dp` | the voice when none is stored (Emma, as `agent.json`) |
 | `VOICE_DEFAULT_NAME` | `Emma` | |
 | `VOICE_DEFAULT_MUSIC` | `more` | as `MusicDuck.standard` of version 1 |
+| `VOICE_CREDITS_LOW` | 1000 | credits left below which a close 3000 is said to be credits that ran out (3.2): about one minute of talk (399 credits for 25 s, 22 Nov) |
 
 `VOICE_START_TIMEOUT` (10 s, part 10) now bounds the whole start of a talk: the signed address, the socket, and `conversation_initiation_metadata`.
 
@@ -188,6 +189,17 @@ On a `talk:` subscribe, in this order:
 7. The host sends `resume_reset` with `TalkReset`. From then on the part runs.
 
 Steps 4 to 6 fit in `VOICE_START_TIMEOUT`. A failure before step 7 ends the stream with `stream_error` (`ended` true): `NOT_FOUND` "Voice is off on this host. Run: pitwall voice key", or `TOOL_FAILED` "ElevenLabs could not be reached." or "ElevenLabs refused the voice key (HTTP <status>).", and the part gets `failed`.
+
+**A talk that ElevenLabs refuses says why** (the owner, 23 Nov: "The AI agent you are trying to reach is not available" told him nothing; on 22 Nov it was the credits that ran out). When ElevenLabs closes the socket with a code other than 1000 before step 7, the `TOOL_FAILED` text is:
+
+| Close | Credits (`GET /v1/user/subscription`, `character_limit` minus `character_count`) | Text |
+|---|---|---|
+| 3000 | below `VOICE_CREDITS_LOW` | `ElevenLabs credits ran out: <left> of <limit> left this month. Add credits in ElevenLabs.` |
+| 3000 | `VOICE_CREDITS_LOW` or more | `ElevenLabs refused the talk: <reason> Credits are not the cause (<left> of <limit> left).` |
+| 3000 | not given (a key with no "User, Read": a 401) | `ElevenLabs refused the talk. Its credits most likely ran out: check them in ElevenLabs.` |
+| any other | not asked | `ElevenLabs refused the talk: <reason>` (or `(code <code>).` with no reason) |
+
+Numbers with a comma every three digits. The look at the credits comes after the wait of the start, within its own `VOICE_START_TIMEOUT`. A close 3000 while the part runs ends it `ELEVENLABS_LOST` with the same text; any other close while it runs keeps "The connection to the voice agent was lost."
 
 ### 3.3 While it runs
 

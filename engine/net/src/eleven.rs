@@ -89,6 +89,14 @@ pub enum Received {
     Message(FromAgent),
     /// ElevenLabs closed with a normal close (1000), also after `end_call`.
     Closed,
+    /// ElevenLabs closed with another code and its reason, for example
+    /// 3000 "The AI agent you are trying to reach is not available." when
+    /// the credits ran out (CONTRACTS-11.md 3.2). A close reason is at most
+    /// 123 bytes and holds no frame of the talk.
+    Refused {
+        code: u16,
+        reason: String,
+    },
     /// The socket ended any other way, or a frame was not JSON. Why, for
     /// the log: it holds no frame.
     Lost(String),
@@ -342,11 +350,14 @@ where
 }
 
 /// A close frame of ElevenLabs: 1000 is its normal close, any other code a
-/// loss, with the code and the reason that it gave.
+/// refusal, with the code and the reason that it gave.
 fn closed(close: Option<&CloseFrame>) -> Received {
     match close {
         Some(frame) if frame.code == CloseCode::Normal => Received::Closed,
-        Some(frame) => Received::Lost(format!("closed with {}: {}", u16::from(frame.code), frame.reason.as_str())),
+        Some(frame) => Received::Refused {
+            code: u16::from(frame.code),
+            reason: frame.reason.as_str().trim().to_string(),
+        },
         None => Received::Lost("closed with no code".to_string()),
     }
 }
@@ -636,7 +647,10 @@ mod tests {
         assert_eq!(closed(Some(&frame(CloseCode::Normal))), Received::Closed);
         assert_eq!(
             closed(Some(&frame(CloseCode::Policy))),
-            Received::Lost("closed with 1008: why".into())
+            Received::Refused {
+                code: 1008,
+                reason: "why".into()
+            }
         );
         assert!(matches!(closed(None), Received::Lost(_)));
     }

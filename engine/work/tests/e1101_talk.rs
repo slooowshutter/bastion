@@ -70,6 +70,9 @@ struct FakeState {
     conversations: HashMap<String, VecDeque<String>>,
     /// The status of the answer to a signed address.
     signed_status: u16,
+    /// `GET /v1/user/subscription`: (used, limit), or `None` for the 401 of
+    /// a key with no "User, Read", as the owner's key of 22 Nov.
+    credits: Option<(i64, i64)>,
 }
 
 struct Fake {
@@ -87,6 +90,7 @@ impl Fake {
             requests: Vec::new(),
             conversations: HashMap::new(),
             signed_status: 200,
+            credits: None,
         }));
         let (found, sockets) = mpsc::unbounded_channel();
         let shared = state.clone();
@@ -176,6 +180,14 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, port: u16, f
             }
             status => (status, json!({"detail": {"status": "invalid_api_key"}}).to_string()),
         }
+    } else if target == "/v1/user/subscription" {
+        match state.lock().expect("lock").credits {
+            Some((used, limit)) => (
+                200,
+                json!({"character_count": used, "character_limit": limit, "tier": "starter"}).to_string(),
+            ),
+            None => (401, json!({"detail": {"status": "missing_permissions"}}).to_string()),
+        }
     } else if target == "/v2/voices?page_size=100" {
         (200, std::fs::read_to_string(fixture("voices.json")).expect("the voices"))
     } else if let Some(id) = target.strip_prefix("/v1/convai/conversations/") {
@@ -214,8 +226,13 @@ impl Socket {
 
     /// Closes with `code`, as ElevenLabs does.
     async fn close(&mut self, code: u16) {
+        self.close_with(code, "test close").await;
+    }
+
+    /// Closes with `code` and the reason `why`.
+    async fn close_with(&mut self, code: u16, why: &str) {
         let mut payload = code.to_be_bytes().to_vec();
-        payload.extend_from_slice(b"test close");
+        payload.extend_from_slice(why.as_bytes());
         self.stream.write_all(&ws_frame(8, &payload)).await.expect("close");
     }
 
@@ -1018,6 +1035,79 @@ async fn e1101_a_part_that_cannot_start_fails() {
     phone.subscribe(5, "0B6C3A52-9D4E-4F1A-8C2B-7E5D6F8A9B01").await;
     assert_eq!(phone.error().await.0, ErrorCode::InvalidArgument);
     assert_eq!(t.w.stored(|s| s.list_talks(0)).len(), before);
+}
+
+/// A talk that ElevenLabs refuses says why (CONTRACTS-11.md 3.2): close
+/// 3000 is told from the credits of the plan, any other code with
+/// ElevenLabs' own reason, never "could not be reached".
+#[tokio::test(flavor = "multi_thread")]
+async fn e1101_a_refused_talk_says_why() {
+    const UNAVAILABLE: &str = "The AI agent you are trying to reach is not available.";
+    let mut t = World::new().await;
+    let mut phone = t.phone().await;
+    // The credits (used, limit), the close code, its reason, what the phone reads.
+    type Case<'a> = (Option<(i64, i64)>, u16, &'a str, &'a str);
+    let cases: [Case; 4] = [
+        // The key may not read the plan (22 Nov): the likely cause.
+        (
+            None,
+            3000,
+            UNAVAILABLE,
+            "ElevenLabs refused the talk. Its credits most likely ran out: check them in ElevenLabs.",
+        ),
+        // 9,877 of the free 10,000 used, as on 22 Nov.
+        (
+            Some((9_877, 10_000)),
+            3000,
+            UNAVAILABLE,
+            "ElevenLabs credits ran out: 123 of 10,000 left this month. Add credits in ElevenLabs.",
+        ),
+        (
+            Some((100, 30_000)),
+            3000,
+            UNAVAILABLE,
+            "ElevenLabs refused the talk: The AI agent you are trying to reach is not available. Credits are not the cause (29,900 of 30,000 left).",
+        ),
+        (
+            None,
+            1008,
+            "Override for field 'first_message' is not allowed by config.",
+            "ElevenLabs refused the talk: Override for field 'first_message' is not allowed by config.",
+        ),
+    ];
+    for (handle, (credits, code, why, said)) in (1..).zip(cases) {
+        t.fake.state.lock().expect("lock").credits = credits;
+        let talk_id = new_id();
+        phone.subscribe(handle, &talk_id).await;
+        let mut agent = t.fake.socket().await;
+        agent.recv().await.expect("the first message");
+        agent.close_with(code, why).await;
+        assert_eq!(phone.error().await, (ErrorCode::ToolFailed, said.to_string()), "close {code}");
+        assert_eq!(reason(&t.talk(&talk_id).parts[0]), TalkEndReason::Failed);
+    }
+
+    // Credits that run out while a talk runs end it with the same words.
+    t.fake.state.lock().expect("lock").credits = Some((10_000, 10_000));
+    let (talk_id, mut agent) = t.start(&mut phone, 9).await;
+    agent.close_with(3000, UNAVAILABLE).await;
+    assert_eq!(
+        phone.ended().await,
+        (
+            TalkEndReason::ElevenlabsLost,
+            "ElevenLabs credits ran out: 0 of 10,000 left this month. Add credits in ElevenLabs.".to_string()
+        )
+    );
+    assert_eq!(reason(&t.ended(&talk_id, 1).await), TalkEndReason::ElevenlabsLost);
+    // The key went with each look at the credits.
+    let asked: Vec<String> = t
+        .fake
+        .requests()
+        .into_iter()
+        .filter(|(line, _)| line.starts_with("GET /v1/user/subscription "))
+        .map(|(_, key)| key)
+        .collect();
+    assert_eq!(asked.len(), 4, "the four closes 3000");
+    assert!(asked.iter().all(|key| !key.is_empty()));
 }
 
 /// The title and summary of 3.6: asked after the end until ElevenLabs has

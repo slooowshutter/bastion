@@ -19,7 +19,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pitwall_core::limits::{
-    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, MCP_MESSAGE_MAX_BYTES, OAUTH_BODY_MAX_BYTES, VOICE_START_TIMEOUT, VOICES_MAX,
+    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, MCP_MESSAGE_MAX_BYTES, OAUTH_BODY_MAX_BYTES, VOICE_CREDITS_LOW, VOICE_START_TIMEOUT,
+    VOICES_MAX,
 };
 use pitwall_core::{EngineError, Paths};
 use pitwall_net::devices::CLI_DEVICE_ID;
@@ -102,6 +103,67 @@ pub(crate) async fn talk_address(file: &Path, api: &str, loopback: bool) -> Resu
         return Ok(address.to_string());
     }
     session_of(answer.status, &answer.body).map(|session| session.signed_url)
+}
+
+/// The close code of ElevenLabs for a talk it will not start: "The AI agent
+/// you are trying to reach is not available." On 22 Nov 2026 it was the
+/// credits of the account that ran out (CONTRACTS-11.md 3.2).
+pub(crate) const AGENT_UNAVAILABLE: u16 = 3000;
+
+/// The line for the owner when ElevenLabs closed a talk with `code` and
+/// `reason` (CONTRACTS-11.md 3.2). For `AGENT_UNAVAILABLE` the credits of
+/// the plan tell the cause: below `VOICE_CREDITS_LOW` left, the credits ran
+/// out; a key that may not read them (no "User, Read") gives the likely
+/// cause. Any other code: ElevenLabs' own reason.
+pub(crate) async fn refusal(file: &Path, api: &str, loopback: bool, code: u16, reason: &str) -> String {
+    if code != AGENT_UNAVAILABLE {
+        return match reason {
+            "" => format!("ElevenLabs refused the talk (code {code})."),
+            reason => format!("ElevenLabs refused the talk: {reason}"),
+        };
+    }
+    match credits(file, api, loopback).await {
+        Some((left, limit)) if left < VOICE_CREDITS_LOW => format!(
+            "ElevenLabs credits ran out: {} of {} left this month. Add credits in ElevenLabs.",
+            grouped(left),
+            grouped(limit)
+        ),
+        Some((left, limit)) => format!(
+            "ElevenLabs refused the talk: {reason} Credits are not the cause ({} of {} left).",
+            grouped(left),
+            grouped(limit)
+        ),
+        None => "ElevenLabs refused the talk. Its credits most likely ran out: check them in ElevenLabs.".to_string(),
+    }
+}
+
+/// The credits of the plan of the key, as (left, limit), from
+/// `GET <api>/v1/user/subscription`. `None` when ElevenLabs does not say: a
+/// key with no "User, Read" gets a 401, which is logged at `info` only.
+async fn credits(file: &Path, api: &str, loopback: bool) -> Option<(i64, i64)> {
+    let url = format!("{api}/v1/user/subscription");
+    let answer = get_with_key(file, |_| url, OAUTH_BODY_MAX_BYTES, loopback).await.ok()?;
+    if answer.status != 200 {
+        tracing::info!(status = answer.status, "ElevenLabs did not give the credits of the plan");
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&answer.body).ok()?;
+    let used = value.get("character_count")?.as_i64()?;
+    let limit = value.get("character_limit")?.as_i64()?;
+    Some(((limit - used).max(0), limit))
+}
+
+/// `n` with a comma every three digits: 10000 is "10,000".
+fn grouped(n: i64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) && digit.is_ascii_digit() {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The title and summary of a conversation of ElevenLabs (CONTRACTS-11.md

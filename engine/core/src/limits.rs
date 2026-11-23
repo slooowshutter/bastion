@@ -1019,3 +1019,10 @@ pub const VOICE_DEFAULT_NAME: &str = "Emma";
 
 /// The music step when none is stored, as `MusicDuck.standard` of version 1.
 pub const VOICE_DEFAULT_MUSIC: &str = "more";
+
+/// Credits left below which a refusal of ElevenLabs (close 3000) is said to
+/// be credits that ran out (CONTRACTS-11.md 3.2): about one minute of talk,
+/// at the 399 credits of a talk of 25 s measured on 22 Nov 2026. It refused
+/// with 123 left: the Starter plan of 23 Nov carried those 123 over (its
+/// limit is 30,123), so zero left is not the line.
+pub const VOICE_CREDITS_LOW: i64 = 1_000;

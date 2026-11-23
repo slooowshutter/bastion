@@ -253,6 +253,27 @@ private func a1101_running(_ talk: VoiceTalk, _ host: A1101Host) async -> A1101L
     talk.stop()
 }
 
+/// A talk that ElevenLabs refused shows the cause that the host found
+/// (CONTRACTS-11.md 3.2), as it came, never the agent's "not available".
+@MainActor @Test func a1101_aRefusedTalkShowsItsCause() async throws {
+    let host = A1101Host()
+    let (talk, _, temp) = try a1101_talk(host, sound: A1101Sound())
+    defer { temp.remove() }
+    let credits = "ElevenLabs credits ran out: 123 of 10,000 left this month. Add credits in ElevenLabs."
+    talk.start()
+    await phoneEventually("subscribed") { host.last != nil }
+    host.last?.send(.failed(code: .toolFailed, message: credits))
+    await phoneEventually("refused") { talk.phase == .idle }
+    #expect(talk.end == .failed(credits))
+    #expect(talk.end?.text(host: "charlot") == credits)
+    #expect(talk.end?.isError == true && talk.resumable)
+    // Credits that run out during a talk end it with the same words.
+    let line = try #require(await a1101_running(talk, host))
+    line.ended(.elevenlabsLost, credits)
+    await phoneEventually("ended") { talk.phase == .idle }
+    #expect(talk.end?.text(host: "charlot") == credits && talk.resumable)
+}
+
 @MainActor @Test func a1101_eachEndHasItsLineAndItsResume() async throws {
     let cases: [(PWTalkEndReason, String, VoiceTalkEnd?, String?)] = [
         (.agent, "", .agent, "The voice agent ended the talk."),

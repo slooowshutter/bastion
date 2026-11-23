@@ -360,6 +360,9 @@ public enum Limits {
     public static let voiceDefaultName = "Emma"
     /// The music step when none is stored (`VOICE_DEFAULT_MUSIC`).
     public static let voiceDefaultMusic = "more"
+    /// Credits left below which a refusal of ElevenLabs is said to be credits
+    /// that ran out (`VOICE_CREDITS_LOW`).
+    public static let voiceCreditsLow = 1_000
 
     /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
     public static let moveOriginMaxBytes = 2_048

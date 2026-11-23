@@ -152,7 +152,7 @@ struct End {
 enum Tell {
     /// `ended`, with the line for the owner (empty but for `FAILED` and
     /// `ELEVENLABS_LOST`).
-    Ended(&'static str),
+    Ended(String),
     /// A `stream_error`: the part did not start.
     Refused(EngineError),
 }
@@ -161,7 +161,7 @@ impl End {
     fn of(reason: TalkEndReason) -> End {
         End {
             reason,
-            tell: Tell::Ended(""),
+            tell: Tell::Ended(String::new()),
         }
     }
 
@@ -258,7 +258,7 @@ impl Engine {
                 tracing::warn!(talk_id, "the voice agent does not use pcm_16000");
                 End {
                     reason: TalkEndReason::Failed,
-                    tell: Tell::Ended(PCM_ONLY),
+                    tell: Tell::Ended(PCM_ONLY.to_string()),
                 }
             }
         };
@@ -347,19 +347,29 @@ impl Engine {
                         conversation_id,
                         agent_output,
                         user_input,
-                    }) => return Ok((conversation_id, agent_output, user_input)),
+                    }) => return Ok(Ok((conversation_id, agent_output, user_input))),
                     Received::Message(FromAgent::Ping { event_id }) => socket.send(ToAgent::Pong { event_id }),
                     Received::Message(_) => {}
                     Received::Closed => return Err(lost_at_start(talk_id, "ElevenLabs closed before the talk started")),
+                    Received::Refused { code, reason } => return Ok(Err((code, reason))),
                     Received::Lost(cause) => return Err(lost_at_start(talk_id, &cause)),
                 }
             }
         };
-        let (conversation_id, agent_output, user_input) = match tokio::time::timeout(VOICE_START_TIMEOUT, opening).await {
+        let started = match tokio::time::timeout(VOICE_START_TIMEOUT, opening).await {
             Ok(opened) => opened.map_err(Failure::Refused)?,
             Err(_) => {
                 tracing::warn!(talk_id, wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not start the talk in time");
                 return Err(Failure::Refused(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE)));
+            }
+        };
+        // A refusal is told with its cause, looked up outside the wait of the start.
+        let (conversation_id, agent_output, user_input) = match started {
+            Ok(started) => started,
+            Err((code, reason)) => {
+                tracing::warn!(talk_id, code, reason, "ElevenLabs refused the talk before it started");
+                let text = voice::refusal(&file, &setup.api, setup.loopback, code, &reason).await;
+                return Err(Failure::Refused(EngineError::new(ErrorCode::ToolFailed, text)));
             }
         };
         let (id, conversation) = (talk_id.to_string(), conversation_id.clone());
@@ -422,11 +432,25 @@ impl Engine {
                 received = agent.next() => match received {
                     Received::Message(message) => heard_agent(part, agent, message, phone, &work, &mut live),
                     Received::Closed => break End::of(TalkEndReason::Agent),
+                    Received::Refused { code, reason } => {
+                        tracing::warn!(talk_id = part.talk_id, part = part.part, code, reason, "ElevenLabs closed the talk");
+                        // Credits that run out mid-talk are said as at the start; any other close is a loss.
+                        let tell = match code {
+                            voice::AGENT_UNAVAILABLE => {
+                                voice::refusal(&self.paths().voice_file(), &setup.api, setup.loopback, code, &reason).await
+                            }
+                            _ => LOST.to_string(),
+                        };
+                        break End {
+                            reason: TalkEndReason::ElevenlabsLost,
+                            tell: Tell::Ended(tell),
+                        };
+                    }
                     Received::Lost(cause) => {
                         tracing::warn!(talk_id = part.talk_id, part = part.part, %cause, "the socket of ElevenLabs was lost");
                         break End {
                             reason: TalkEndReason::ElevenlabsLost,
-                            tell: Tell::Ended(LOST),
+                            tell: Tell::Ended(LOST.to_string()),
                         };
                     }
                 },
@@ -492,7 +516,7 @@ impl Engine {
         match end.tell {
             Tell::Ended(message) => phone.send(TalkOut::Event(TalkEvent::Ended(pb::TalkEnded {
                 reason: end.reason as i32,
-                message: message.to_string(),
+                message,
             }))),
             Tell::Refused(error) => phone.send(TalkOut::Refused(error)),
         }
