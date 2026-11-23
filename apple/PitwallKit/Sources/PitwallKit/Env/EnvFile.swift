@@ -386,15 +386,18 @@ public enum EnvFile {
     // MARK: Values
 
     /// How a value reads before it is revealed: an address keeps its shape with the password hidden, a key shows
-    /// only its kind. A template's values are placeholders, never masked. Two rules are stricter than the web's,
-    /// where the web's leak (CONTRACTS-13.md 5.1 (a) and (b)): an address's password runs to the last `@`
-    /// (`userinfo`), and a secret key's number is masked.
+    /// only its kind. A template's values are placeholders, never masked. Three rules are stricter than the web's,
+    /// where the web's leak (CONTRACTS-13.md 5.1 (a) to (c)): an address's password runs to its last `@`
+    /// (`userinfo`), a secret key's number is masked, and a value of several lines is masked whole.
     public static func shown(_ row: EnvVar, template: Bool) -> EnvShown {
         let value = row.value
         let parts = splitLines(value)
         let lines = parts.count
         if template || value.isEmpty || value.hasPrefix("${") { return EnvShown(text: parts.first ?? "", hidden: false, lines: lines) }
         if let pem = pemPattern.groups(value) { return EnvShown(text: "\(pem[1].lowercased()) ••••", hidden: true, lines: lines) }
+        // CONTRACTS-13.md 5.1 (c): the rules below read one line. A value of several lines is a key, a certificate
+        // or JSON, and is masked whole ("•••• N lines"); a trailing line break counts.
+        if lines > 1 { return EnvShown(text: "••••", hidden: true, lines: lines) }
         let secret = secretKeyPattern.test(row.key)
         if let url = urlPattern.groups(value) {
             let (auth, rest) = userinfo(url[2])
@@ -419,12 +422,13 @@ public enum EnvFile {
     }
 
     /// The user and password part of what follows `scheme://`, with its `@`, and the rest of the address.
-    /// CONTRACTS-13.md 5.1 (a): everything up to the last `@` before the first `?` or `#`, so a password that holds
-    /// `/` or `@` is taken whole. Stricter still: with no `@` there, a `user:` part that runs on to an `@` after a
-    /// `?` or `#` is a password that holds one of them, and it is taken whole too. Taking too much only masks more.
+    /// CONTRACTS-13.md 5.1 (a): when the text before the first `@` holds a `:`, it is a password, which may hold `/`,
+    /// `@`, `?` or `#`: the part runs to the last `@` of the whole value. Else (a bare `user@`, or none) it runs to the
+    /// last `@` before the first `?` or `#`. Taking too much only masks more.
     static func userinfo(_ tail: String) -> (auth: Substring, rest: Substring) {
+        guard let first = tail.firstIndex(of: "@") else { return ("", tail[...]) }
         let cut = tail.firstIndex { $0 == "?" || $0 == "#" } ?? tail.endIndex
-        let at = tail[..<cut].lastIndex(of: "@") ?? (tail[..<cut].contains(":") ? tail.lastIndex(of: "@") : nil)
+        let at = tail[..<first].contains(":") ? tail.lastIndex(of: "@") : tail[..<cut].lastIndex(of: "@")
         guard let at else { return ("", tail[...]) }
         let after = tail.index(after: at)
         return (tail[..<after], tail[after...])
@@ -599,7 +603,8 @@ public enum EnvFile {
         #"([?&](?:password|pass|pwd|token|key|apikey|api_key|secret|sig|signature|auth)=)[^&#\s]+"#, ignoreCase: true)
     private static let pemPattern = Pattern(#"^-----BEGIN ([A-Z ]+)-----"#)
     /// `\z`, not `$`: JavaScript's `$` is the end of the text, ICU's also the place before a last line break.
-    private static let urlPattern = Pattern(#"^([a-z][a-z0-9+.:-]*://)(.*)\z"#, ignoreCase: true)
+    /// `.` crosses every line separator (a lone "\r", U+2028): no part of an address escapes its rule.
+    private static let urlPattern = Pattern(#"^([a-z][a-z0-9+.:-]*://)(.*)\z"#, ignoreCase: true, dotAll: true)
     private static let pathPattern = Pattern(#"^(?:\.{0,2}/|~/)"#)
     private static let flagPattern = Pattern(#"^(?:true|false|yes|no|on|off)\z"#, ignoreCase: true)
     private static let numberPattern = Pattern(#"^[0-9]+(?:\.[0-9]+)?\z"#)
@@ -657,9 +662,12 @@ struct Pattern: @unchecked Sendable {
     // An `NSRegularExpression` is immutable and safe to share between threads.
     let regex: NSRegularExpression
 
-    init(_ pattern: String, ignoreCase: Bool = false) {
+    init(_ pattern: String, ignoreCase: Bool = false, dotAll: Bool = false) {
+        var options: NSRegularExpression.Options = []
+        if ignoreCase { options.insert(.caseInsensitive) }
+        if dotAll { options.insert(.dotMatchesLineSeparators) }
         do {
-            regex = try NSRegularExpression(pattern: pattern, options: ignoreCase ? [.caseInsensitive] : [])
+            regex = try NSRegularExpression(pattern: pattern, options: options)
         } catch {
             preconditionFailure("the pattern \(pattern) does not compile: \(error)")
         }

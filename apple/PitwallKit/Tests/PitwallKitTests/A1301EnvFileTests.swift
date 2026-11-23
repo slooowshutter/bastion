@@ -316,15 +316,28 @@ private func a1301Var(_ vars: [EnvVar], _ key: String, line: Int? = nil) throws 
     #expect(shown("DATABASE_URL", "postgres://app:FAKE@pw@\(host)").text == "postgres://app:••••@\(host)")
     #expect(shown("DATABASE_URL", "postgres://app:FA/KE@p/w@\(host)?sslmode=require").text == "postgres://app:••••@\(host)?sslmode=require")
     #expect(shown("DATABASE_URL", "postgres://app:FAKE%40pw@\(host)").text == "postgres://app:••••@\(host)")
-    // Stricter than (a): a "?" or a "#" in the password, which ends the part (a) looks in.
+    // With a ":" before the first "@", the password runs to the last "@" of the value: a "?" or a "#" in it too.
     #expect(shown("DATABASE_URL", "postgres://app:FA#KE@\(host)").text == "postgres://app:••••@\(host)")
     #expect(shown("DATABASE_URL", "postgres://app:FA?KE@\(host)").text == "postgres://app:••••@\(host)")
+    #expect(shown("DATABASE_URL", "postgres://u:p@ss?x@h/db") == EnvShown(text: "postgres://u:••••@h/db", hidden: true, lines: 1))
+    #expect(shown("DATABASE_URL", "postgres://u:p#w@h/db").text == "postgres://u:••••@h/db")
+    #expect(shown("DATABASE_URL", "postgres://u:p@ss#x@h/db").text == "postgres://u:••••@h/db")
+    // No password: an "@" in a query stays shown.
+    #expect(shown("CALLBACK_URL", "https://h/p?email=a@b.com") == EnvShown(text: "https://h/p?email=a@b.com", hidden: false, lines: 1))
     // A user with no password keeps its shape; under a secret key the user is the secret (a Sentry DSN).
     #expect(shown("DATABASE_URL", "postgres://app@\(host)") == EnvShown(text: "postgres://app@\(host)", hidden: false, lines: 1))
     #expect(shown("DATABASE_URL", "postgres://\(host)") == EnvShown(text: "postgres://\(host)", hidden: false, lines: 1))
-    #expect(shown("SENTRY_DSN", "https://FAKE0000@o1.ingest.example.io/1").text == "https://••••@o1.ingest.example.io/1")
+    #expect(shown("SENTRY_DSN", "https://abc@o1.ingest.sentry.io/1") == EnvShown(text: "https://••••@o1.ingest.sentry.io/1", hidden: true, lines: 1))
+    #expect(shown("ERRORS_URL", "https://abc@o1.ingest.sentry.io/1") == EnvShown(text: "https://abc@o1.ingest.sentry.io/1", hidden: false, lines: 1))
     // An "@" in a query, after the address's own part, is not a password.
     #expect(shown("CALLBACK_URL", "https://api.example.com/v1?to=team@example.com").hidden == false)
+    // (c) A value of several lines is masked whole, a trailing line break included: the URL rules read one line.
+    #expect(shown("DATABASE_URL", "postgres://u:FAKE@h/db\n") == EnvShown(text: "••••", hidden: true, lines: 2))
+    #expect(shown("DATABASE_URL", "postgres://u:FAKE@h/db\nsecond") == EnvShown(text: "••••", hidden: true, lines: 2))
+    #expect(shown("SERVICE_JSON", "{\"type\": \"FAKE\",\n\"id\": 1}") == EnvShown(text: "••••", hidden: true, lines: 2))
+    // A line separator that is not "\n" never stops the URL rule.
+    #expect(shown("DATABASE_URL", "postgres://u:FA\u{2028}KE@h/db").text == "postgres://u:••••@h/db")
+    #expect(shown("DATABASE_URL", "postgres://u:FA\rKE@h/db").text == "postgres://u:••••@h/db")
     // (b) A secret key's number is masked; its flag and its path are not; a number under another key is not.
     #expect(shown("REDIS_PASSWORD", "123456") == EnvShown(text: "••••", hidden: true, lines: 1))
     #expect(shown("TOKEN_TTL", "3.14").hidden)
