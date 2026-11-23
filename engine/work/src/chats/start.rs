@@ -53,6 +53,10 @@ pub(super) struct ToolStart {
     /// (CONTRACTS-12.md 9.4), which its start sends as `mcp_toggle`: a
     /// change restarts the process too. Else empty.
     server_choices: Vec<(String, bool)>,
+    /// The approval mode of the chat's agent (CONTRACTS-12.md 9.6, card
+    /// E1203): what the start gives the agent, and a part of the digest, so
+    /// a change restarts a live process of every kind.
+    pub(super) mode: pb::ApprovalMode,
 }
 
 impl ToolStart {
@@ -434,7 +438,7 @@ impl Engine {
     /// `tool_start_of`, with the server choices of the agent and account
     /// of a Claude chat (CONTRACTS-12.md 9.4).
     async fn tool_start_for(&self, row: &ChatRow, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
-        let mut tools = self.tool_start_of(facts).await?;
+        let mut tools = self.tool_start_of(facts, &row.agent).await?;
         if facts.family == Some(Family::Claude) {
             tools.server_choices = self.server_choices(&row.agent, &row.account)?;
         }
@@ -449,7 +453,8 @@ impl Engine {
     /// `SUBAGENTS_ARG_MAX_BYTES`; OpenCode: the same JSON of its rows, for
     /// the digest only, since `acp::wire` makes the entries of 12.4), and
     /// the offered hub names. A chat with no family has the hub names only.
-    pub(super) async fn tool_start_of(&self, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
+    /// Every chat: the approval mode of its agent entry `agent` (9.6).
+    pub(super) async fn tool_start_of(&self, facts: &ChatFacts, agent: &str) -> Result<ToolStart, EngineError> {
         let memory = self.tool_memory().await?;
         let (disallowed, subagents) = match facts.family {
             Some(Family::Claude) => {
@@ -476,6 +481,7 @@ impl Engine {
             offered: memory.offered_names(facts),
             read_only: memory.read_only_names(facts),
             server_choices: Vec::new(),
+            mode: self.approval_mode(agent)?,
         })
     }
 
@@ -714,6 +720,7 @@ mod tests {
             offered: offered.iter().map(|name| name.to_string()).collect(),
             read_only: Vec::new(),
             server_choices: Vec::new(),
+            mode: pb::ApprovalMode::Auto,
         };
         assert_eq!(start(&["workspace_info"]).digest(), start(&["workspace_info"]).digest());
         assert_ne!(
@@ -735,6 +742,7 @@ mod tests {
             offered: vec!["srv__x_y".to_string(), "workspace_info".to_string()],
             read_only: read_only.iter().map(|name| name.to_string()).collect(),
             server_choices: Vec::new(),
+            mode: pb::ApprovalMode::Auto,
         };
         let marked = start(&["srv__x_y", "workspace_info"]).digest();
         assert_eq!(marked, start(&["srv__x_y", "workspace_info"]).digest());
@@ -752,12 +760,32 @@ mod tests {
             offered: vec!["workspace_info".to_string()],
             read_only: Vec::new(),
             server_choices: choices.iter().map(|(name, off)| (name.to_string(), *off)).collect(),
+            mode: pb::ApprovalMode::Auto,
         };
         let off = start(&[("pencil", true)]).digest();
         assert_eq!(off, start(&[("pencil", true)]).digest());
         assert_ne!(off, start(&[]).digest());
         assert_ne!(off, start(&[("pencil", false)]).digest(), "turned back on");
         assert_ne!(off, start(&[("notion", true), ("pencil", true)]).digest());
+    }
+
+    /// CONTRACTS-12.md 9.6: the same tools in another approval mode give
+    /// another digest, so a live process of any kind started in `AUTO` stops
+    /// when the owner chooses `ASK`.
+    #[test]
+    fn e1203_the_digest_follows_the_approval_mode() {
+        let start = |mode: pb::ApprovalMode| ToolStart {
+            disallowed: vec!["WebSearch".to_string()],
+            agents_json: String::new(),
+            too_large: false,
+            offered: vec!["workspace_info".to_string()],
+            read_only: vec!["workspace_info".to_string()],
+            server_choices: Vec::new(),
+            mode,
+        };
+        let auto = start(pb::ApprovalMode::Auto).digest();
+        assert_eq!(auto, start(pb::ApprovalMode::Auto).digest());
+        assert_ne!(auto, start(pb::ApprovalMode::Ask).digest());
     }
 
     #[test]

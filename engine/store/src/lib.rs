@@ -20,6 +20,8 @@ use pitwall_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
 pub mod agents;
+// Part 12 (CONTRACTS-12.md 9.6): the table `agent_approval_mode`, card E1203.
+pub mod approval_modes;
 mod backup;
 // Part 12 (CONTRACTS-12.md 4.1): the table `chat_start`, card E1201.
 pub mod chat_start;

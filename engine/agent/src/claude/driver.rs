@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES, TOOL_DRAIN};
+use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
@@ -47,6 +48,10 @@ pub struct Spec {
     /// The debug file of this process, which the engine made empty before
     /// the spawn (CONTRACTS-12.md section 3). `None`: no debug flags.
     pub debug_file: Option<PathBuf>,
+    /// The approval mode of the agent (CONTRACTS-12.md 9.6): `AUTO` gives
+    /// `--permission-mode auto`. `ASK`, and `UNSPECIFIED` (the default
+    /// here), give no flag: Claude asks.
+    pub approval_mode: pb::ApprovalMode,
 }
 
 /// The categories of Claude's debug file: the hook and server lines of
@@ -68,6 +73,11 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
     .iter()
     .map(|arg| arg.to_string())
     .collect();
+    // CONTRACTS-12.md 9.6: right after `--permission-prompt-tool stdio`,
+    // which stays, so a question that Claude still asks is a card.
+    if spec.approval_mode == pb::ApprovalMode::Auto {
+        args.extend(["--permission-mode".to_string(), "auto".to_string()]);
+    }
     for (flag, value) in [("--model", &spec.model), ("--effort", &spec.effort)] {
         if !value.is_empty() {
             args.extend([flag.to_string(), value.clone()]);
@@ -544,6 +554,25 @@ mod tests {
             "--append-system-prompt start --agents {} --debug=hooks,mcp,startup \
              --debug-file /root/state/chats/c1/claude-4.txt --resume abc"
         );
+    }
+
+    #[test]
+    fn e1203_auto_comes_right_after_the_prompt_tool_and_ask_has_no_flag() {
+        let mut spec = spec("");
+        spec.model = "sonnet".to_string();
+        spec.resume = "abc".to_string();
+        let ask = arguments(&spec);
+        spec.approval_mode = pb::ApprovalMode::Ask;
+        assert_eq!(arguments(&spec), ask, "ASK is the line of part 3");
+        assert!(!ask.iter().any(|arg| arg.starts_with("--permission-mode")), "{ask:?}");
+        spec.approval_mode = pb::ApprovalMode::Auto;
+        let auto = arguments(&spec);
+        assert_eq!(
+            auto[6..].join(" "),
+            "--permission-prompt-tool stdio --permission-mode auto --model sonnet \
+             --append-system-prompt start --resume abc"
+        );
+        assert_eq!(auto.len(), ask.len() + 2);
     }
 
     #[tokio::test]

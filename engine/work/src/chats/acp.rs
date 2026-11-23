@@ -148,6 +148,10 @@ pub(crate) struct AcpPrep {
     subagents_cut: bool,
     /// The digest of what the tools gave this start (CONTRACTS-4.md 10.6).
     digest: u64,
+    /// The approval mode of the agent that this start was made for
+    /// (CONTRACTS-12.md 9.6): for OpenCode, whether the owner's own servers
+    /// are off (`ASK` only).
+    mode: pb::ApprovalMode,
     agent: pb::Agent,
     argv: Vec<String>,
     env: Env,
@@ -410,7 +414,9 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
+        let tools = self.tool_start_of(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
+        // CONTRACTS-12.md 9.6: the mode of the digest.
+        let mode = tools.mode;
         let mut subagents_cut = false;
         let content = match opencode {
             false => None,
@@ -423,7 +429,7 @@ impl Engine {
                     plain: !allowed,
                 };
                 let config = self
-                    .acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools.disallowed)
+                    .acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools.disallowed, mode)
                     .await?;
                 subagents_cut = config.subagents_cut;
                 let content = config.content;
@@ -450,6 +456,7 @@ impl Engine {
             allowed,
             subagents_cut,
             digest: tools.digest(),
+            mode,
             agent: agent.clone(),
             argv: process::command_line(&program, &agent.command),
             env: env_of(content.as_deref()),
@@ -476,6 +483,7 @@ impl Engine {
             allowed,
             subagents_cut,
             digest,
+            mode,
             agent,
             argv,
             env,
@@ -532,7 +540,8 @@ impl Engine {
         };
         // CONTRACTS-4.md 10.6: what the tools gave this process.
         self.keep_digest(chat, st, digest).await;
-        if first && opencode {
+        // The line of 7.1 says that his servers are off: `ASK` only (9.6).
+        if first && opencode && mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
         if subagents_cut {
@@ -590,6 +599,12 @@ impl Engine {
     /// built-in tools that are off for the chat (`off`, 10.5) and the
     /// sub-agents of OpenCode of its organization (12.4). Nothing that they
     /// print is logged: it holds the owner's providers.
+    ///
+    /// The approval mode `AUTO` (CONTRACTS-12.md 9.6): the variable of
+    /// `wire::opencode_mode_config`, with no forced `ask` and the owner's
+    /// servers on. Its entries keep the `deny` of each tool that is off,
+    /// and the check above still runs for each entry that holds one; an
+    /// entry with no rule of Bastion (no tool off) has nothing to keep.
     #[allow(clippy::too_many_arguments)]
     async fn acp_owner_config(
         &self,
@@ -600,6 +615,7 @@ impl Engine {
         place: &SidePlace<'_>,
         env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
         off: &[String],
+        mode: pb::ApprovalMode,
     ) -> Result<wire::ToolsConfig, Failed> {
         let wait = self.agent_waits().status;
         let env = env_of(None);
@@ -622,7 +638,7 @@ impl Engine {
             }
             allowed
         });
-        let tools = wire::opencode_tools_config(
+        let tools = wire::opencode_mode_config(
             &OpencodeConfig {
                 servers: &names.servers,
                 agents: &names.agents,
@@ -630,9 +646,20 @@ impl Engine {
             },
             off,
             &subagents,
+            mode,
         );
         let env = env_of(Some(&tools.content));
         for name in wire::agents_to_check_with(&names, &tools) {
+            let wanted = tools
+                .agents
+                .iter()
+                .find(|(agent, _)| *agent == name)
+                .map(|(_, rules)| rules.as_slice());
+            // `AUTO` with no tool off for this agent: no rule to keep. In
+            // `ASK` an entry always holds the two `ask` rules.
+            if wanted.is_some_and(<[wire::PermissionRule]>::is_empty) {
+                continue;
+            }
             if place.plain
                 && let Check::Refused(failed) = self
                     .project_config_check(place.workspace, place.project, pb::AgentKind::Acp, &agent.name)
@@ -642,11 +669,6 @@ impl Engine {
                 return Err(failed);
             }
             self.pause_point("acp:debug-agent").await;
-            let wanted = tools
-                .agents
-                .iter()
-                .find(|(agent, _)| *agent == name)
-                .map(|(_, rules)| rules.as_slice());
             let keeps = match (process::debug_agent_command(program, &name), wanted) {
                 (Some(argv), Some(wanted)) => self
                     .acp_command(chat, token, &argv, place.folder, &env, wait)

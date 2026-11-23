@@ -1507,6 +1507,8 @@ impl Engine {
             agents_json: tools.agents_json.clone(),
             // Made by `start_claude` right before the spawn.
             debug_file: None,
+            // CONTRACTS-12.md 9.6: the mode of the digest of this start.
+            approval_mode: tools.mode,
         })
     }
 
@@ -4323,6 +4325,7 @@ mod start_stop_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn e61_no_debug_agent_after_the_stop_of_the_engine() {
         let a = AcpWorld::new("text").await;
+        a.c.ask_mode("opencode").await;
         a.c.set("debug-config", WILDCARD);
         let chat = a.chat_of("opencode", DEEPSEEK).await;
         pause_at(&a.c.w.engine, "acp:debug-agent");

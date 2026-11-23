@@ -188,6 +188,7 @@ async fn other_organization(w: &P4World) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_allowed_tools_is_the_server() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -212,6 +213,7 @@ async fn e413_allowed_tools_is_the_server() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_off_builtin_is_disallowed_at_next_start() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -250,6 +252,7 @@ async fn e413_off_builtin_is_disallowed_at_next_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_agents_flag_holds_the_subagents() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -304,6 +307,7 @@ async fn e413_agents_flag_holds_the_subagents() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_agents_too_large_gives_a_notice() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let chat = w.chat(&workspace.workspace_id).await;
@@ -357,6 +361,7 @@ async fn e413_tool_timeout_in_the_environment() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_idle_process_stops_after_a_change() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();
@@ -386,6 +391,7 @@ async fn e413_idle_process_stops_after_a_change() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e413_running_turn_stops_at_its_end() {
     let w = P4World::new().await;
+    w.ask_mode("claude").await;
     let organization = w.organization();
     let workspace = w.workspace("alpha").await;
     let ws = workspace.workspace_id.as_str();

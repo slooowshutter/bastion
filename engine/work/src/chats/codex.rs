@@ -118,6 +118,10 @@ struct Conversation {
     /// The engine stopped this process for a server that started against
     /// the rule (5.8 rule 5).
     server_stopped: bool,
+    /// The approval mode of the agent at the start of this process
+    /// (CONTRACTS-12.md 9.6): the `approvalPolicy` of its thread, and
+    /// whether the owner's own servers are off (`ASK` only).
+    mode: pb::ApprovalMode,
 }
 
 /// A start of a Codex process, made beside the lock (`codex_prepare`): its
@@ -130,6 +134,8 @@ pub(crate) struct CodexPrep {
     env: Vec<(String, String)>,
     /// The digest of what the tools gave this command line (CONTRACTS-4.md 10.6).
     digest: u64,
+    /// The approval mode of the agent that this command line was made for.
+    mode: pb::ApprovalMode,
 }
 
 /// Why a handshake failed (5.2).
@@ -357,12 +363,21 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
+        let tools = self.tool_start_of(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
         self.pause_point("codex:tools").await;
+        // CONTRACTS-12.md 9.6: the owner's own servers are off in `ASK`
+        // only. In `AUTO` a server of his named `pitwall` would still merge
+        // with the hub entry, so that name refuses the start in both modes.
+        // The mode is the one of the digest.
+        let mode = tools.mode;
+        if mode == pb::ApprovalMode::Auto && names.iter().any(|name| name == HUB) {
+            return Err(Failed::new(HUB_NAME_TAKEN, "fix_on_host"));
+        }
+        let owner_servers: &[String] = if mode == pb::ApprovalMode::Auto { &[] } else { &names };
         let args = wire::chat_args_with_tools(
             &ChatArgs {
                 rest: &rest,
-                owner_servers: &names,
+                owner_servers,
                 tool: &tool,
                 root: &root,
                 chat_id: &chat.chat_id,
@@ -396,6 +411,7 @@ impl Engine {
             cwd: folder,
             env,
             digest: tools.digest(),
+            mode,
         })
     }
 
@@ -414,6 +430,7 @@ impl Engine {
             cwd,
             env,
             digest,
+            mode,
         } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
@@ -456,7 +473,8 @@ impl Engine {
         };
         // CONTRACTS-4.md 10.6: what the tools put on its command line.
         self.keep_digest(chat, st, digest).await;
-        if first {
+        // The line of 5.8 rule 6 says that his servers are off: `ASK` only.
+        if first && mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }
         st.codex.run = Some(Conversation {
@@ -473,6 +491,7 @@ impl Engine {
             allowed_config: allowed,
             warned: HashSet::new(),
             server_stopped: false,
+            mode,
         });
         tokio::spawn(self.clone().codex_init_timer(chat.clone(), generation));
         if let Err(error) = self
@@ -554,16 +573,23 @@ impl Engine {
                     self.send_line(chat, st, &wire::initialized(), None).await?;
                     let (cwd, instruction) = self.codex_place(st)?;
                     let (model, thread) = (st.row.model.clone(), st.row.native_session_id.clone());
+                    let mode = st
+                        .codex
+                        .run
+                        .as_ref()
+                        .map_or(pb::ApprovalMode::Ask, |conversation| conversation.mode);
                     match resume {
                         true => {
                             self.codex_send(chat, st, "thread/resume", |id| {
-                                wire::thread_resume(id, &thread, &cwd, &model, &instruction)
+                                wire::thread_resume_with_mode(id, &thread, &cwd, &model, &instruction, mode)
                             })
                             .await
                         }
                         false => {
-                            self.codex_send(chat, st, "thread/start", |id| wire::thread_start(id, &cwd, &model, &instruction))
-                                .await
+                            self.codex_send(chat, st, "thread/start", |id| {
+                                wire::thread_start_with_mode(id, &cwd, &model, &instruction, mode)
+                            })
+                            .await
                         }
                     }
                 };
@@ -694,6 +720,11 @@ impl Engine {
                     self.codex_ready(chat, st).await;
                 }
             }
+            return;
+        }
+        // CONTRACTS-12.md 9.6: in `AUTO` the owner's own servers are on,
+        // so one that starts is expected.
+        if conversation.mode == pb::ApprovalMode::Auto {
             return;
         }
         if conversation.allowed_config {

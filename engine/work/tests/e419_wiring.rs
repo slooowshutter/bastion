@@ -411,6 +411,7 @@ fn answer_body(chat_id: &str, request_id: &str, decision: ApprovalOption) -> Bod
 async fn e419_hub_call_runs_beside() {
     let net = Net::new().await;
     let w = &net.w;
+    w.ask_mode("claude").await;
     echo_ready(w, &[], &[]).await;
     let (_, chat_id) = w.held_chat("plain").await;
     let mut agent = net.cli().await;
@@ -456,6 +457,7 @@ async fn e419_hub_call_runs_beside() {
 async fn e419_cli_cannot_answer_an_engine_question() {
     let net = Net::new().await;
     let w = &net.w;
+    w.ask_mode("claude").await;
     echo_ready(w, &[], &[]).await;
     let (_, chat_id) = w.held_chat("plain").await;
     let mut agent = net.cli().await;

@@ -579,6 +579,12 @@ fn fixture_frames(name: &str) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn e37_a_whole_turn_of_the_fixture_text() {
     let w = World::new("text", "").await;
+    // CONTRACTS-12.md 9.6: the line of part 3 is the one of the mode ASK.
+    let ask = Body::SetApprovalMode(pb::SetApprovalMode {
+        agent: "claude".into(),
+        mode: pb::ApprovalMode::Ask as i32,
+    });
+    assert!(matches!(w.run(ask).await, Ok(Outcome::ApprovalModes(_))));
     let (workspace, folder) = w.workspace("alpha").await;
     let created = w.chat_with(&workspace.workspace_id, "", "", "").await;
     assert_eq!((created.account.as_str(), created.agent.as_str()), ("a", "claude"));
@@ -741,6 +747,12 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() {
     let w = World::new("text", "").await;
+    // CONTRACTS-12.md 9.6: the line of part 3 is the one of the mode ASK.
+    let ask = Body::SetApprovalMode(pb::SetApprovalMode {
+        agent: "claude".into(),
+        mode: pb::ApprovalMode::Ask as i32,
+    });
+    assert!(matches!(w.run(ask).await, Ok(Outcome::ApprovalModes(_))));
     let (workspace, _) = w.folder_workspace("plain").await;
     let id = &workspace.workspace_id;
     // No account of the organization: the alias a.
