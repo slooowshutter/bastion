@@ -347,16 +347,26 @@ public enum StartSteps {
     /// status by its name; in a group, the servers by name. A server is a
     /// line with its name, the code of a failed server as its detail, and
     /// its time. The groups `failed` and `needs_auth` are closed at first.
+    /// Claude names a server of a plugin `plugin:<plugin>:<server>`: the
+    /// row shows `<server>`, and the plugin as its quiet detail.
+    static func serverName(_ name: String) -> (name: String, plugin: String) {
+        let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "plugin", !parts[1].isEmpty, !parts[2].isEmpty else { return (name, "") }
+        return (String(parts[2]), String(parts[1]))
+    }
+
     public static func serverGroups(_ children: [PWStartStepChild]) -> [StartServerGroup] {
         let known = ["failed", "needs_auth", "pending", "connected"]
         let statuses = Set(children.map(\.status))
         let order = known.filter(statuses.contains) + statuses.subtracting(known).sorted()
         return order.map { status in
-            let servers = children.filter { $0.status == status }.sorted { $0.name < $1.name }.map { child in
-                StartChildLine(
-                    id: "server-\(child.name)", name: ChatRows.mark(child.name), detail: ChatRows.mark(child.detail),
-                    time: child.hasDurationMs ? time(child.durationMs) : "")
-            }
+            let servers = children.filter { $0.status == status }.map { child -> (String, StartChildLine) in
+                let (name, plugin) = serverName(child.name)
+                let detail = [plugin, child.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+                return (name, StartChildLine(
+                    id: "server-\(child.name)", name: ChatRows.mark(name), detail: ChatRows.mark(detail),
+                    time: child.hasDurationMs ? time(child.durationMs) : ""))
+            }.sorted { ($0.0, $0.1.id) < ($1.0, $1.1.id) }.map(\.1)
             return StartServerGroup(id: status, title: groupTitle(status), servers: servers, closedAtFirst: status == "failed" || status == "needs_auth")
         }
     }
