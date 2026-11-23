@@ -196,6 +196,7 @@ Nothing else on the network is scanned.
 - One rule stays: a workspace runs on one machine at a time (ARCHITECTURE.md section 22.10). After "Continue here", the 16-inch owns the workspace.
 - When the 14-inch comes back, it stops the agents of that workspace and keeps its own last state as a checkpoint that the owner can look at. It does not continue by itself.
 - This needs a design. It belongs to part 8, with the move of a workspace.
+- Section 80 makes this a plan for the owner's Mac mini in the US as the spare of charlot. Idea only, not started.
 
 ### 3.3 "Set up this Mac" (the owner's "synchronize CLI")
 
@@ -8152,7 +8153,104 @@ The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Ma
 
 Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
 
-## 80. Still to do for this list
+## 80. A second Mac as a spare: the Mac mini in the US takes over when charlot is down (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in his words:
+
+> Hey, can you add inside to do that would be nice to add another Mac  another piece, another Computer, as we redundancy For example, I have another one that is in the U.S. much less powerful so I couldn't do as much but at least I could still save me. Um, How much work, how much would we need to do for this to work? Like would we need to do constant synchronization between both computers? Like all the database and everything? Or like how would that work? You think?
+
+It is the "standby copy" of 3.2, which part 8 left out (CONTRACTS-8.md section 2), on top of the move of part 8, which is built. It goes with the devices page (3.1) and a server Mac that comes back by itself (79).
+
+### 80.1 The short answer
+
+No constant sync of the database. Two engines that run the same workspace give two agents that push the same branch. And a cut network looks like a dead Mac, so both Macs can believe they are the server. The rule stays: a workspace lives on one host at a time (ARCHITECTURE.md 22.10).
+
+In its place, a copy that goes one way. After each turn, charlot sends what changed in each open workspace to the Mac mini. The Mac mini keeps it, read only, and runs nothing. When charlot is down, the owner taps "Continue on the Mac mini", and the Mac mini takes the workspace, as at the end of a move. When charlot comes back, it gives that workspace up.
+
+### 80.2 What exists already (checked 23 Nov)
+
+| Piece | State |
+|---|---|
+| The Mac mini on the tailnet | Yes: `squires-mac-mini-1`, online, direct link. SSH from this Mac was refused (no key), so its chip, memory, disk, macOS and setup are not checked |
+| Install the engine on another Mac | Built in part 8: `pitwall machine` (CONTRACTS-8.md sections 4 to 6) |
+| The phone and the Mac app on two hosts | Yes: a client connects to several hosts (ARCHITECTURE.md 1), with one device key for each host (CONTRACTS-7.md D5) |
+| Move a workspace with its checkpoints, chats and `.context` | Built in part 8, 17 to 19 Nov: the package, the pack, the manifest, the chats in and out, the old copy (CONTRACTS-8.md 7) |
+| A copy kept up to date on another Mac | Not built. CONTRACTS-8.md section 2: "A standby copy: waits" |
+
+### 80.3 Three levels
+
+| Level | What the owner gets | What is lost when charlot dies | Work |
+|---|---|---|---|
+| 1. A cold spare | The Mac mini is a second host. When charlot is down, the owner starts new workspaces there from GitHub, from the phone | All that is only on charlot: code not pushed, the chats, the ideas and feedback in its database | No code. The owner's setup, one time (80.4) |
+| 2. A warm spare (proposed) | Level 1, and each open workspace continues on the Mac mini: its code at the last turn, its chats, its `.context` | At most the turn that ran when charlot died | About half of part 8 (80.5) |
+| 3. Both live, synced all the time | Either Mac runs any workspace at any time | Nothing, in theory | Not proposed: the risks of 80.1, for a case that level 2 covers |
+
+### 80.4 Level 1: possible now, with the owner
+
+1. Install the engine on the Mac mini with `pitwall machine`, from this Mac.
+2. On the Mac mini, the steps of 79.8: log in Claude `a` and `b`, put them in order, check them, the health, start after a power failure (a Mac mini has the setting), log in by itself with the screen locked.
+3. `gh auth login` for each organization. Logins are never copied (3.3): each Mac logs in with the vendor's own flow.
+4. Pair the phone with the Mac mini as a second host.
+5. Test one time: from the phone, a new workspace on the Mac mini, one message, one answer.
+
+### 80.5 Level 2: the warm spare
+
+**What travels after each turn.** Only what is new since the last copy.
+
+| What | How | Size |
+|---|---|---|
+| The code | The new checkpoint (ARCHITECTURE.md 22.4), as a thin `git bundle` of the objects that the Mac mini does not have | The files that changed, compressed |
+| The chats | The new bytes of each journal (`state/chats/<id>/`) and of the agent's transcript file | The new messages |
+| `.context` and the copy list (`.env*`) | The files that changed | Small |
+| The rows of the workspace and its chats | `rows.json`, as a move writes it | Small |
+
+**What does not travel.** The logins (3.3). The terminals and dev servers that run: the setup command starts them again. Ignored folders (`node_modules`, `target`): the setup command builds them again. The usage rows: each host keeps its own, as after a move.
+
+**The rest of the database.** Ideas (73), feedback (40), settings, organizations: not live. Every hour, charlot writes a copy with SQLite's backup (`VACUUM INTO`, 75.1) and sends it to the Mac mini, which keeps the last few, read only. If charlot is lost for good, "Restore from the copy" puts them on another host.
+
+**When charlot is down.**
+
+1. The phone says: "charlot is offline since 14:02. 6 workspaces have a copy on the Mac mini, the last one at 13:58."
+2. The owner taps "Continue on the Mac mini", for one workspace or for all. Never by itself (80.6).
+3. The Mac mini does the end of a move-in from its copy: the worktree, the files of the checkpoint, the setup command, the chats. The workspace is now on the Mac mini. Its chats go on with the agent's resume, on the Mac mini's own logins.
+
+**When charlot comes back.**
+
+1. Before it runs an agent of a workspace that has a copy, it asks the Mac mini who holds it. A workspace that the Mac mini took becomes `MOVED` on charlot (the old copy of part 8), and charlot does not run it. Each take-over adds one to a number of the workspace, and an engine with an older number refuses to run it.
+2. If charlot holds a turn that never reached the Mac mini (it died during the copy), it keeps it as a checkpoint. The app says: "charlot has 1 turn that the Mac mini does not have: Look, Drop". Nothing merges by itself.
+3. "Send back" (part 8) moves the workspace to charlot when the owner wants.
+
+**The work.** Part 8 was 31 cards, built from 17 to 19 Nov. Level 2 is about half: 12 to 16 cards and one contract, because the package, the chats in and out and the old copy exist. What is new:
+
+1. A copy that adds to the last one, in place of one full package.
+2. A `STANDBY` state on the Mac mini: a read-only workspace, with the time of its last copy.
+3. "Continue here": a move-in that ends with no source.
+4. The return of charlot, and the number of each take-over (above).
+5. The hourly copy of the database, and "Restore from the copy".
+6. The screens: a column "Spare" on the devices page (3.1), the time of the last copy on each workspace, the notice on the phone.
+
+### 80.6 Why the owner taps, and nothing takes over by itself
+
+Seen from the Mac mini, a charlot with no power and a charlot with no internet look the same. If the Mac mini took over by itself while charlot was only cut off for a minute, both would run the same workspace, and both agents would push the same branch. The owner, on the phone, knows which it is. The tap takes a few seconds.
+
+### 80.7 A smaller Mac
+
+The thinking of Claude Code and Codex runs at Anthropic and OpenAI. The Mac runs the agent's program, git, the builds and the tests. A smaller Mac runs fewer chats at once and builds more slowly, Xcode most of all. As a spare, it runs the few workspaces that the owner needs that day. The open row of the devices page (3.6) shows its chip, memory and free disk.
+
+**The disk.** ARCHITECTURE.md 4.5 estimates 220 to 300 GB a year, mostly chats and `.context`. So the Mac mini keeps a copy of open workspaces only, and drops it when the workspace is archived or deleted on charlot.
+
+### 80.8 Open questions
+
+1. Copy every open workspace, or only the ones that the owner marks? Proposed: every open one, with the size on the devices page.
+2. The Mac mini as the spare of charlot only, or each host the spare of the other (a workspace made on the Mac mini copied to charlot)? Proposed: one way first.
+3. How often the database copy runs. Proposed: every hour, and the last 24 kept.
+4. Which device is the Mac mini in the US: `squires-mac-mini-1` (online on 23 Nov) or `squires-mac-mini` (offline since 22 Nov)? And its chip, memory, disk, macOS and Xcode, and whether it logs in by itself (79.7 did not check it).
+
+### 80.9 Status
+
+Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done with the owner. Level 2 needs a contract first, then cards.
+
+## 81. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8169,3 +8267,4 @@ Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done
 - Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
+- Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
