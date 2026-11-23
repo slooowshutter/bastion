@@ -25,6 +25,8 @@ enum AgentsMetrics {
     static let buttonFont: CGFloat = 13
     static let buttonAlpha = 0.08
     static let buttonHoverAlpha = 0.12
+    /// A button held down (card A1206).
+    static let pressedAlpha = 0.7
     /// A button inside a row: `h-[26px] rounded-[7px] px-2.5 text-[12.5px]`.
     static let smallButtonHeight: CGFloat = 26
     static let smallButtonRadius: CGFloat = 7
@@ -59,6 +61,28 @@ enum AgentsMetrics {
     static let red = SettingsMetrics.removed
     /// A status that blocks an agent: the status bar's amber.
     static let amber = RGB(red: 0xf2, green: 0xa6, blue: 0x5a)
+    /// Card A1206. The red and the amber of a theme made light: the web's are pale on a light page, so an error, the
+    /// title of a button that destroys and a status that waits ("Needs sign-in") take full ones, as dark as a text
+    /// needs to be read there.
+    static let redOnLight = RGB(red: 0xc0, green: 0x36, blue: 0x2c)
+    static let amberOnLight = RGB(red: 0x9a, green: 0x5a, blue: 0x0a)
+
+    /// The red of an error and of a button that destroys, in the theme's light.
+    static func red(_ tokens: StyleTokens) -> Color {
+        Color(isLight(tokens) ? redOnLight : red)
+    }
+
+    /// The amber of a status text, in the theme's light. A dot keeps `amber`: it is seen, not read.
+    static func amber(_ tokens: StyleTokens) -> Color {
+        Color(isLight(tokens) ? amberOnLight : amber)
+    }
+
+    /// A theme whose window is brighter than its text.
+    static func isLight(_ tokens: StyleTokens) -> Bool {
+        let window = tokens.window
+        let text = tokens.text
+        return Int(window.red) + Int(window.green) + Int(window.blue) > Int(text.red) + Int(text.green) + Int(text.blue)
+    }
 
     /// The first two lines of a row: its name (`leading-5`) and its note (`mt-0.5`, `leading-[1.5]`).
     static let firstLines = SettingsMetrics.labelLeading + SettingsMetrics.descriptionGap + SettingsMetrics.descriptionFont * SettingsMetrics.bodyLeading
@@ -183,7 +207,8 @@ struct AgentsTextArea: View {
 }
 
 /// The web's `Button`, and a smaller one for the buttons inside a row. A main one is in the blue of the
-/// window's switches; one that destroys has its title in the web's red.
+/// window's switches; one that destroys has its title in the theme's red (`AgentsMetrics.red`). One that cannot be
+/// clicked keeps its wash with its title in `soft`: never faded as a whole, so it reads on a light page too.
 struct AgentsButton: View {
     enum Kind {
         case normal, main, destructive
@@ -202,12 +227,18 @@ struct AgentsButton: View {
         let height = small ? AgentsMetrics.smallButtonHeight : SettingsMetrics.buttonHeight
         let radius = small ? AgentsMetrics.smallButtonRadius : SettingsMetrics.buttonRadius
         let fill: Color =
-            kind == .main
+            kind == .main && isEnabled
             ? Color(SettingsMetrics.blue)
             // The text color, not white: a light theme then gets a dark wash, as
             // a dark one gets a light one (white vanished on a light page).
             : Color(tokens.text, alpha: hovered && isEnabled ? AgentsMetrics.buttonHoverAlpha : AgentsMetrics.buttonAlpha)
-        let color: Color = kind == .main ? Color(SettingsMetrics.white) : kind == .destructive ? Color(AgentsMetrics.red) : Color(tokens.text)
+        let color: Color =
+            switch (isEnabled, kind) {
+            case (false, _): Color(tokens.soft)
+            case (true, .main): Color(SettingsMetrics.white)
+            case (true, .destructive): AgentsMetrics.red(tokens)
+            case (true, .normal): Color(tokens.text)
+            }
         Button(action: action) {
             Text(title)
                 .font(tokens.ui(small ? AgentsMetrics.smallButtonFont : AgentsMetrics.buttonFont, kind == .main ? .medium : .regular))
@@ -219,10 +250,18 @@ struct AgentsButton: View {
                 .background(RoundedRectangle(cornerRadius: radius).fill(fill))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AgentsAsDrawn())
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : SettingsMetrics.offAlpha)
         .onHover { hovered = $0 }
+    }
+}
+
+/// A button drawn as its label says, never faded by the system when it cannot be clicked: the plain style fades a
+/// disabled one to a grey that vanishes on a light page. The button says itself that it cannot be clicked. Pressed,
+/// it dims a little, as the plain style does.
+struct AgentsAsDrawn: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? AgentsMetrics.pressedAlpha : 1)
     }
 }
 
@@ -332,7 +371,7 @@ struct AgentsErrorLine: View {
 
     var body: some View {
         Text(text)
-            .foregroundStyle(Color(AgentsMetrics.red))
+            .foregroundStyle(AgentsMetrics.red(tokens))
             .fixedSize(horizontal: false, vertical: true)
             .text(tokens, SettingsMetrics.descriptionFont)
             .padding(.top, SettingsMetrics.descriptionGap)

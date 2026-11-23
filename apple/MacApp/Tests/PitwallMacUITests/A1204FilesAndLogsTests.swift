@@ -286,7 +286,8 @@ private final class A1204Bench {
 @MainActor @Test func a1204_sizesAndTimesForPeople() {
     // An empty file in figures, never "Zero KB".
     #expect(FilesFormat.size(0).hasPrefix("0 "))
-    #expect(FilesFormat.size(12_874_321) == ByteCountFormatter.string(fromByteCount: 12_874_321, countStyle: .file))
+    // Of 1024 × 1024 bytes, as the retention's MB and the reader's "last 16 MB" (A1206).
+    #expect(FilesFormat.size(12_874_321) == ByteCountFormatter.string(fromByteCount: 12_874_321, countStyle: .memory))
     #expect(FilesFormat.when(modifiedMs: a1204NowMs - 3 * minute, writing: true, nowMs: a1204NowMs) == "now")
     #expect(FilesFormat.when(modifiedMs: a1204NowMs - 30_000, writing: false, nowMs: a1204NowMs) == "Just now")
     #expect(FilesFormat.when(modifiedMs: a1204NowMs - 59 * minute, writing: false, nowMs: a1204NowMs) == "59m ago")
@@ -466,8 +467,8 @@ private final class A1204Bench {
 
     let debug = try #require(bench.group("claude_debug")?.entries.first)
     bench.feed.ask(.delete, entry: debug)
-    #expect(bench.feed.facts.confirming?.text
-        == "Delete the 3 Claude debug files of “Fix the login redirect” (\(FilesFormat.size(4_381_224)))? The chat stays; Claude writes a new file at its next start.")
+    // Claude writes the newest of the 3 now: the host keeps it, so only the older ones are named (A1206).
+    #expect(bench.feed.facts.confirming?.text == "Delete the 2 older Claude debug files of “Fix the login redirect”? The one Claude writes now stays.")
     // One file, of a chat the app does not know: by its ID.
     let unknown = try #require(bench.group("claude_debug")?.entries.first { $0.title == nil })
     bench.feed.ask(.delete, entry: unknown)

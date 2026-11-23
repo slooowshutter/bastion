@@ -368,7 +368,8 @@ extension NeedsYouItem {
                 if case .turnEnd(let end) = row, end.isError { end } else { nil }
             }.first
             let words = failed?.status ?? ""
-            let message = words.hasPrefix("Failed: ") ? String(words.dropFirst("Failed: ".count)) : nil
+            // "Failed: <message>", "Failed", or the agent's message that says "Failed" itself (`TurnEndRow.status`).
+            let message = words == "Failed" ? nil : words.hasPrefix("Failed: ") ? String(words.dropFirst("Failed: ".count)) : words
             let turnID = failed.map { String($0.id.dropFirst("turn-".count)) }
             // The newest notice of that turn that shows buttons, with the chat's own: what it offers to do next.
             var notice: NoticeRow?

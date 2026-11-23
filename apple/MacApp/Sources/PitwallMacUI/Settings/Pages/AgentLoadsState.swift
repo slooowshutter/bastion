@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import PitwallKit
+import os
 
 // Card A1202. The section "What each agent loads" of the Agents page
 // (CONTRACTS-12.md 9.7): the pickers (agent, account, folder), the inventory
@@ -11,6 +12,10 @@ import PitwallKit
 // is dropped; nothing typed survives a change of the pickers, and the
 // address pasted for a sign-in (it holds the login's code) is dropped when
 // the window closes.
+
+// Card A1206: the names of the commands in public; the host's words, the agents', servers' and hosts' names
+// private (a host's error can hold a path or a URL).
+private let agentLoadsLogger = Logger(subsystem: "pitwall", category: "settings.agents")
 
 /// The section's state for one app, kept by its `AgentsFeed`.
 @MainActor
@@ -289,7 +294,8 @@ final class AgentLoadsState: ObservableObject {
 
     private func readFailed(_ error: any Error, for shown: Keys, number: Int) {
         let text = AppModel.text(of: error)
-        NSLog("Pitwall: list_agent_inventory of %@ failed: %@", shown.inventory.agent, text)
+        agentLoadsLogger.error(
+            "list_agent_inventory of \(shown.inventory.agent, privacy: .private) failed on \(shown.hostID, privacy: .private): \(text, privacy: .private)")
         guard shown == keys, readingNumber == number else { return }
         readingNumber = nil
         reading = false
@@ -376,13 +382,14 @@ final class AgentLoadsState: ObservableObject {
             inventory.servers[at].inBastion = true
             self.inventory = inventory
         case .signIn:
-            NSLog("Pitwall: agent_inventory_action answered a sign-in for %@", row)
+            agentLoadsLogger.error("agent_inventory_action answered a sign-in for \(row, privacy: .private)")
         }
     }
 
     private func failed(_ error: any Error, row: String, action: PWAgentInventoryAction.OneOf_Action, shown: Keys) {
         let text = AppModel.text(of: error)
-        NSLog("Pitwall: agent_inventory_action %@ on %@ failed: %@", Self.busyText(of: action), row, text)
+        agentLoadsLogger.error(
+            "agent_inventory_action \(Self.busyText(of: action), privacy: .public) on \(row, privacy: .private) failed: \(text, privacy: .private)")
         guard shown == keys else { return }
         busy[row] = nil
         rowErrors[row] = text
@@ -414,7 +421,7 @@ final class AgentLoadsState: ObservableObject {
                 (catcher, port) = try await self.startCatcher()
             } catch {
                 // The address is pasted instead.
-                NSLog("Pitwall: the catcher of a sign-in did not listen: %@", "\(error)")
+                agentLoadsLogger.error("the catcher of a sign-in did not listen: \(String(describing: error), privacy: .private)")
             }
             guard self.isCurrent(number) else {
                 catcher?.stop()
@@ -515,7 +522,7 @@ final class AgentLoadsState: ObservableObject {
             signInFailed(text, number: number)
             return
         }
-        NSLog("Pitwall: finish_agent_sign_in failed: %@", text)
+        agentLoadsLogger.error("finish_agent_sign_in failed: \(text, privacy: .private)")
         self.signIn?.finishing = false
         rowErrors["server:\(signIn.server)"] = text
     }
@@ -530,7 +537,7 @@ final class AgentLoadsState: ObservableObject {
     }
 
     private func signInFailed(_ text: String, number: Int) {
-        NSLog("Pitwall: a sign-in to a server of an agent failed: %@", text)
+        agentLoadsLogger.error("a sign-in to a server of an agent failed: \(text, privacy: .private)")
         guard isCurrent(number), let server = signIn?.server else { return }
         stopSignIn()
         rowErrors["server:\(server)"] = text

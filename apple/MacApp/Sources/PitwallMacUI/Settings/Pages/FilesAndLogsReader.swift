@@ -208,8 +208,8 @@ final class FilesReading: ObservableObject {
     /// What a debug file hides (10.2), after the status of its read.
     private var redactedNote: String { comesRedacted ? " A line that may hold a secret shows as [redacted]." : "" }
 
-    /// `LOG_VIEW_MAX_BYTES` as the contract says it: "16 MB" (of 1024 × 1024 bytes).
-    static var viewMost: String { ByteCountFormatter.string(fromByteCount: Int64(Limits.logViewMaxBytes), countStyle: .memory) }
+    /// `LOG_VIEW_MAX_BYTES` as the contract says it: "16 MB", in the unit of the file's size beside it.
+    static var viewMost: String { FilesFormat.size(Limits.logViewMaxBytes) }
 }
 
 /// The text view of the window: ⌘F shows its find bar.
@@ -292,11 +292,7 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { nil }
 
     /// A theme whose window is brighter than its text.
-    static func isLight(_ tokens: StyleTokens) -> Bool {
-        let window = tokens.window
-        let text = tokens.text
-        return Int(window.red) + Int(window.green) + Int(window.blue) > Int(text.red) + Int(text.green) + Int(text.blue)
-    }
+    static func isLight(_ tokens: StyleTokens) -> Bool { AgentsMetrics.isLight(tokens) }
 
     private func layout() -> NSView {
         let content = NSView()
@@ -398,7 +394,7 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
             textView.scrollToEndOfDocument(nil)
         }
         if case .failed = reading.state {
-            statusLine.textColor = SettingsMetrics.removed.color()
+            statusLine.textColor = (Self.isLight(tokens) ? AgentsMetrics.redOnLight : AgentsMetrics.red).color()
         } else {
             statusLine.textColor = tokens.soft.color()
         }

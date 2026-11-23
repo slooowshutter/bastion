@@ -88,8 +88,6 @@ public struct StartStepLine: Equatable, Sendable, Identifiable {
     /// Empty for a step that runs (the view counts it, from `clock`) and a
     /// step that waits.
     public var time: String
-    /// The duration of a step that is done or failed.
-    public var durationMs: UInt64?
     /// Set for the step that runs.
     public var clock: StartClock?
     /// The time of the slowest step, when it is above
@@ -101,15 +99,14 @@ public struct StartStepLine: Equatable, Sendable, Identifiable {
     public var groups: [StartServerGroup]
 
     public init(
-        id: String, mark: StartStepMark, label: String, detail: String = "", time: String = "", durationMs: UInt64? = nil, clock: StartClock? = nil,
-        timeAccent: Bool = false, children: [StartChildLine] = [], groups: [StartServerGroup] = []
+        id: String, mark: StartStepMark, label: String, detail: String = "", time: String = "", clock: StartClock? = nil, timeAccent: Bool = false,
+        children: [StartChildLine] = [], groups: [StartServerGroup] = []
     ) {
         self.id = id
         self.mark = mark
         self.label = label
         self.detail = detail
         self.time = time
-        self.durationMs = durationMs
         self.clock = clock
         self.timeAccent = timeAccent
         self.children = children
@@ -197,8 +194,8 @@ public enum StartSteps {
     /// - `detail`: `spawn` its `detail` (the version); `hooks` with
     ///   children "<ok>/<all>" (the hooks whose status is "ok" of all its
     ///   hooks); `mcp` `counts(steps)`. Else empty.
-    /// - `time` and `durationMs`: of a step that is done or failed with a
-    ///   duration. `clock`: of the step that runs.
+    /// - `time`: of a step that is done or failed with a duration. `clock`:
+    ///   of the step that runs.
     /// - `timeAccent`: the step whose duration is the largest (the first
     ///   of equals), when it is above `START_SLOWEST_ACCENT_AFTER`, in a
     ///   start where no step failed (a failed start shows its red alone).
@@ -229,10 +226,7 @@ public enum StartSteps {
                 }
             default: break
             }
-            if (step.state == .done || step.state == .failed) && step.hasDurationMs {
-                line.durationMs = step.durationMs
-                line.time = time(step.durationMs)
-            }
+            if (step.state == .done || step.state == .failed) && step.hasDurationMs { line.time = time(step.durationMs) }
             if step.state == .running { line.clock = clock(since: sum(steps.startedMs, step.offsetMs), eventTsMs: eventTsMs) }
             line.timeAccent = !anyFailed && index == slowest && step.durationMs > accentAfterMs
             lines.append(line)
@@ -342,28 +336,37 @@ public enum StartSteps {
         return lines
     }
 
-    /// The servers of `mcp` grouped by status, the groups in this order:
-    /// `failed`, `needs_auth`, `pending`, `connected`, then every other
-    /// status by its name; in a group, the servers by name. A server is a
-    /// line with its name, the code of a failed server as its detail, and
-    /// its time. The groups `failed` and `needs_auth` are closed at first.
-    /// Claude names a server of a plugin `plugin:<plugin>:<server>`: the
-    /// row shows `<server>`, and the plugin as its quiet detail.
-    static func serverName(_ name: String) -> (name: String, plugin: String) {
+    /// The name of a server as the row shows it, and where it comes from,
+    /// as the Agents page groups them: Claude names a server of a plugin
+    /// `plugin:<plugin>:<server>` (`<server>`, from the plugin) and a
+    /// connector of claude.ai `claude.ai <name>` (`<name>`, from
+    /// "claude.ai"); Bastion's own server `pitwall` is "Bastion". Any other
+    /// name is itself, from nowhere ("").
+    static func serverName(_ name: String) -> (name: String, from: String) {
+        if name == "pitwall" { return ("Bastion", "") }
+        let connector = "claude.ai "
+        if name.hasPrefix(connector), name.count > connector.count { return (String(name.dropFirst(connector.count)), "claude.ai") }
         let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "plugin", !parts[1].isEmpty, !parts[2].isEmpty else { return (name, "") }
         return (String(parts[2]), String(parts[1]))
     }
 
+    /// The servers of `mcp` grouped by status, the groups in this order:
+    /// `failed`, `needs_auth`, `pending`, `connected`, then every other
+    /// status by its name; in a group, the servers by the name shown
+    /// (`serverName`), whatever its case. A server is a line with that
+    /// name, where it comes from and the code of a failed server as its
+    /// quiet detail ("sales · ENOENT"), and its time. The groups `failed`
+    /// and `needs_auth` are closed at first.
     public static func serverGroups(_ children: [PWStartStepChild]) -> [StartServerGroup] {
         let known = ["failed", "needs_auth", "pending", "connected"]
         let statuses = Set(children.map(\.status))
         let order = known.filter(statuses.contains) + statuses.subtracting(known).sorted()
         return order.map { status in
             let servers = children.filter { $0.status == status }.map { child -> (String, StartChildLine) in
-                let (name, plugin) = serverName(child.name)
-                let detail = [plugin, child.detail].filter { !$0.isEmpty }.joined(separator: " · ")
-                return (name, StartChildLine(
+                let (name, from) = serverName(child.name)
+                let detail = [from, child.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+                return (name.lowercased(), StartChildLine(
                     id: "server-\(child.name)", name: ChatRows.mark(name), detail: ChatRows.mark(detail),
                     time: child.hasDurationMs ? time(child.durationMs) : ""))
             }.sorted { ($0.0, $0.1.id) < ($1.0, $1.1.id) }.map(\.1)

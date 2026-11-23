@@ -140,6 +140,9 @@ private struct FilesHostView: View {
                 Text("Reading the files of \(name)…").foregroundStyle(AgentsMetrics.mute(tokens)).text(tokens, SettingsMetrics.descriptionFont)
             }
             .padding(.vertical, SettingsMetrics.rowPadding)
+        case .outdated:
+            // As the Approvals page says it of a host too old for its commands.
+            FilesNote(text: "Update Bastion on \(name) to see its files.", tokens: tokens)
         case .failed(let reason):
             VStack(alignment: .leading, spacing: 0) {
                 AgentsErrorLine(text: "\(name) could not list its files: \(PairSheetModel.shown(reason))", tokens: tokens)

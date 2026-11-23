@@ -1,5 +1,6 @@
 import Foundation
 import PitwallKit
+import os
 
 // Card A1203. What the section "Agents ask before they act" of the Approvals
 // page reads and asks (CONTRACTS-12.md 9.6, 9.8): the approval mode of each
@@ -11,6 +12,9 @@ import PitwallKit
 // agent; a change is sent to the host of the row it began on, never to
 // another; a reply that comes for another host than the one shown, or for an
 // older showing of it, is dropped.
+
+// Card A1206: the names of the commands in public; the host's words, its name and the agents' private.
+private let approvalModesLogger = Logger(subsystem: "pitwall", category: "settings.approvals")
 
 /// What the section shows at one moment, for the host chosen.
 struct ApprovalModesFacts: Equatable {
@@ -279,7 +283,7 @@ final class ApprovalModesFeed: ObservableObject {
             if number > applied { take(list, number: number) }
             if number == lastRead { readError = nil }
         case .failure(let failure):
-            NSLog("Pitwall: the approval modes of %@ were not read: %@", hostName, failure.message)
+            approvalModesLogger.error("list_approval_modes failed on \(hostName, privacy: .private): \(failure.message, privacy: .private)")
             if number == lastRead { readError = failure.text(hostName: hostName, reading: true) }
         }
         if number == lastRead { lastRead = 0 }
@@ -298,7 +302,8 @@ final class ApprovalModesFeed: ObservableObject {
                 modes?[agentID] = list.first { $0.agent == agentID }?.mode ?? .auto
             }
         case .failure(let failure):
-            NSLog("Pitwall: %@ did not change the approval mode of %@: %@", hostName, agentID, failure.message)
+            approvalModesLogger.error(
+                "set_approval_mode of \(agentID, privacy: .private) failed on \(hostName, privacy: .private): \(failure.message, privacy: .private)")
             refusals[agentID] = failure.text(hostName: hostName, reading: false)
         }
         publish()

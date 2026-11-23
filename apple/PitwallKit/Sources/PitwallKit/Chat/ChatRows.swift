@@ -390,7 +390,10 @@ public struct TurnEndRow: Equatable, Sendable, Identifiable {
     public var duration: String
     /// `completed`: `nil`. `interrupted`: "Stopped". `maxTurns`: "Stopped
     /// at the turn limit". `failed`: "Failed: <error_message>", and
-    /// "Failed" when the message is empty. Every other value: `nil`.
+    /// "Failed" when the message is empty; a message that starts with the
+    /// word "failed" alone, its first letter in upper case ("Failed to
+    /// authenticate: …", never "Failed: Failed to …"). Every other value:
+    /// `nil`.
     public var status: String?
     /// True for `failed`.
     public var isError: Bool
@@ -842,11 +845,20 @@ public enum ChatRows {
         case .maxTurns: status = "Stopped at the turn limit"
         case .failed:
             isError = true
-            status = completed.errorMessage.isEmpty ? "Failed" : "Failed: \(completed.errorMessage)"
+            status = failedStatus(completed.errorMessage)
         default: status = nil
         }
         let duration = completed.hasDurationMs ? duration(completed.durationMs) : ""
         return TurnEndRow(id: entry.id, gapAbove: .none, model: modelName(entry: entry, turn: turn, entries: entries), time: time, duration: duration, status: status, isError: isError)
+    }
+
+    /// The status of a failed turn (`TurnEndRow.status`): the word "Failed"
+    /// once, so a message of the agent that starts with it stands alone.
+    private static func failedStatus(_ message: String) -> String {
+        guard !message.isEmpty else { return "Failed" }
+        let word = message.prefix { $0.isLetter }
+        guard word.lowercased() == "failed" else { return "Failed: \(message)" }
+        return "F" + message.dropFirst()
     }
 
     private static func modelName(entry: ChatEntry, turn: ChatTurn, entries: [ChatEntry]) -> String {

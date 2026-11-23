@@ -145,7 +145,7 @@ private struct AgentLoadsStateLine: View {
                 }
             } else if !loads.readError.isEmpty {
                 Text("\(agentName) was not read: \(loads.readError)")
-                    .foregroundStyle(Color(AgentsMetrics.red))
+                    .foregroundStyle(AgentsMetrics.red(tokens))
                     .fixedSize(horizontal: false, vertical: true)
                     .text(tokens, SettingsMetrics.descriptionFont)
             } else if loads.choices?.connected == false {
@@ -155,7 +155,7 @@ private struct AgentLoadsStateLine: View {
                 VStack(alignment: .leading, spacing: SettingsMetrics.descriptionGap) {
                     Text(Self.readLine(inventory, agentName: agentName)).foregroundStyle(mute).text(tokens, SettingsMetrics.descriptionFont)
                     if !inventory.error.isEmpty {
-                        Text("Not all was read: \(inventory.error)").foregroundStyle(Color(AgentsMetrics.amber))
+                        Text("Not all was read: \(inventory.error)").foregroundStyle(AgentsMetrics.amber(tokens))
                             .fixedSize(horizontal: false, vertical: true)
                             .text(tokens, SettingsMetrics.descriptionFont)
                     }
@@ -231,7 +231,8 @@ struct AgentLoadsGroupHeader<Trailing: View>: View {
     }
 }
 
-/// A quiet text that acts, as "Open Agents" of the search's results: `soft`, `text` under the pointer.
+/// A quiet text that acts, as "Open Agents" of the search's results: `soft`, `text` under the pointer; `mute` when
+/// it cannot act, still read on a light page.
 struct AgentLoadsLink: View {
     let title: String
     var isEnabled = true
@@ -242,15 +243,14 @@ struct AgentLoadsLink: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .foregroundStyle(Color(hovered && isEnabled ? tokens.text : tokens.soft))
+                .foregroundStyle(isEnabled ? Color(hovered ? tokens.text : tokens.soft) : AgentsMetrics.mute(tokens))
                 .lineLimit(1)
                 .fixedSize()
                 .text(tokens, SettingsMetrics.noteFont)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AgentsAsDrawn())
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : SettingsMetrics.offAlpha)
         .onHover { hovered = $0 }
     }
 }
@@ -317,8 +317,8 @@ private struct AgentLoadsServerRow: View {
 
     private var statusColor: Color {
         switch server.state {
-        case .needsSignIn: Color(AgentsMetrics.amber)
-        case .failed: Color(AgentsMetrics.red)
+        case .needsSignIn: AgentsMetrics.amber(tokens)
+        case .failed: AgentsMetrics.red(tokens)
         case .connected: Color(tokens.soft)
         default: AgentsMetrics.mute(tokens)
         }

@@ -636,9 +636,10 @@ private let a1203Light = ThemeCustom(colors: [
         bench.feed.setMode(.ask, agentID: "claude", hostID: "rec-home")
         try await waitUntil("Home Mac holds the change", seconds: 30) { await bench.home.heldCount == 1 }
         await bench.home.hold { _ in false }
-        await bench.home.set { $0.setError = a1203Error(.failedPrecondition, "the entry gemini is being removed") }
-        bench.feed.setMode(.ask, agentID: "gemini", hostID: "rec-home")
-        try await waitUntil("the refusal of Gemini CLI", seconds: 30) { bench.row("gemini")?.error != nil }
+        // The refusal on a row with a control: Gemini CLI, a plain ACP agent, shows none (A1206).
+        await bench.home.set { $0.setError = a1203Error(.failedPrecondition, "the entry opencode is being removed") }
+        bench.feed.setMode(.ask, agentID: "opencode", hostID: "rec-home")
+        try await waitUntil("the refusal of OpenCode", seconds: 30) { bench.row("opencode")?.error != nil }
         for (theme, custom, name) in [("graphite", nil, "graphite"), ("graphite", a1203Light, "light")] {
             let window = try A1203Window(theme: theme, app: bench.app, custom: custom)
             defer { window.finish() }

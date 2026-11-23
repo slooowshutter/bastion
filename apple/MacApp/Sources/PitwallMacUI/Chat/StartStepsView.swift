@@ -51,6 +51,8 @@ extension Theme.Chat {
     /// The arrow after "Full log": it opens elsewhere.
     static let startFootArrow: CGFloat = 8
     static let startFootArrowGap: CGFloat = 1
+    /// Card A1206. The corners of the keyboard's ring around a control of the steps.
+    static let startFocusRadius: CGFloat = 4
 }
 
 /// The identifiers of the views of the steps: `view.identifier?.rawValue`.
@@ -216,6 +218,8 @@ enum StartStepsView {
         head.frame = NSRect(x: 0, y: 0, width: width, height: height)
         let rowID = row.id
         head.onClick = { onAction(start.done ? .toggle(rowID) : .startSteps(open: !open)) }
+        // Open or closed in words too, not only by the chevron.
+        head.setAccessibilityExpanded(open)
 
         let chevron = symbol(open ? "chevron.up" : "chevron.down", size: Theme.Chat.startChevron, weight: .medium, color: Theme.Color.mute)
         chevron.frame.origin = NSPoint(x: width - chevron.frame.width, y: ((height - chevron.frame.height) / 2).rounded())
@@ -257,7 +261,7 @@ enum StartStepsView {
             fit(title, x: Theme.Chat.startLabelX, room: room, in: height)
             head.addSubview(title)
             head.setAccessibilityLabel(wholeStart)
-            ticker.follow(title, clock: clock, key: "\(start.startID)/start") { [weak title, weak head] text in
+            ticker.follow(title, clock: clock, start: start.startID, step: "start") { [weak title, weak head] text in
                 guard let title else { return }
                 let line = NSMutableAttributedString(string: wholeStart, attributes: [.font: titleFont, .foregroundColor: Theme.Color.soft])
                 line.append(NSAttributedString(string: " · \(text)", attributes: [.font: digits, .foregroundColor: Theme.Color.mute]))
@@ -286,7 +290,7 @@ enum StartStepsView {
         head.setAccessibilityLabel(start.title)
         if let current, let clock = current.clock {
             // "Connecting MCP servers · 12 s": the time in the secondary text, counting.
-            ticker.follow(title, clock: clock, key: "\(start.startID)/\(current.id)") { [weak title, weak head] text in
+            ticker.follow(title, clock: clock, start: start.startID, step: current.id) { [weak title, weak head] text in
                 guard let title else { return }
                 let line = NSMutableAttributedString(string: start.title, attributes: [.font: titleFont, .foregroundColor: color])
                 line.append(NSAttributedString(string: " · \(text)", attributes: [.font: digits, .foregroundColor: Theme.Color.soft]))
@@ -346,7 +350,11 @@ enum StartStepsView {
             let mark = markView(step.mark)
             place(mark, x: 0, in: height)
             view.addSubview(mark)
-            let time = timeLabel(step, start: start, width: width, height: height, ticker: ticker)
+            // One element for VoiceOver, its state in words: "First reply, failed, 9.4 s".
+            let spoken = { (time: String) in spokenStep(step, done: start.done, time: time) }
+            let time = timeLabel(step, start: start, width: width, height: height, ticker: ticker) { [weak view] text in
+                view?.setAccessibilityLabel(spoken(text))
+            }
             let end = width - max(time.frame.width, timeColumn) - Theme.Chat.startDetailGap
             let color: NSColor =
                 switch step.mark {
@@ -365,6 +373,10 @@ enum StartStepsView {
                 view.addSubview(detail)
             }
             view.addSubview(time)
+            for part in view.subviews { part.setAccessibilityElement(false) }
+            view.setAccessibilityElement(true)
+            view.setAccessibilityRole(.group)
+            view.setAccessibilityLabel(spoken(time.stringValue))
             return view
         case .child(let child):
             return childLine(child, x: Theme.Chat.startChildX, width: width, height: height)
@@ -388,6 +400,7 @@ enum StartStepsView {
             fit(count, x: title.frame.maxX + Theme.Chat.startDetailGap, room: width, in: height)
             control.addSubview(count)
             control.setAccessibilityLabel("\(group.title), \(group.servers.count)")
+            control.setAccessibilityExpanded(open)
             return control
         case .showAll(let count, let closed):
             let control = StartControl(id: StartStepsID.showAll(start.key))
@@ -429,9 +442,29 @@ enum StartStepsView {
         return view
     }
 
+    /// What VoiceOver says of a step: its label, its detail, its state in
+    /// words and its time, as they are seen ("MCP servers, 2 connected,
+    /// running, 12 s"; "First reply, failed, 9.4 s").
+    static func spokenStep(_ step: StartStepLine, done: Bool, time: String) -> String {
+        let state =
+            switch step.mark {
+            case .done: "done"
+            case .running: "running"
+            case .failed: "failed"
+            case .pending: done ? "not reached" : "waiting"
+            }
+        // The counts of `mcp` are said as a list, not with their dots.
+        let detail = step.detail.replacingOccurrences(of: " · ", with: ", ")
+        return [step.label, detail, state, time].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     /// The time at the right of a step: its duration, or the time of the
-    /// step that runs, counting. A step that waits has none.
-    private static func timeLabel(_ step: StartStepLine, start: StartRow, width: CGFloat, height: CGFloat, ticker: StartStepsContainer) -> NSTextField {
+    /// step that runs, counting (`counted` gets it at each tick). A step
+    /// that waits has none.
+    private static func timeLabel(
+        _ step: StartStepLine, start: StartRow, width: CGFloat, height: CGFloat, ticker: StartStepsContainer,
+        counted: @escaping @MainActor (String) -> Void
+    ) -> NSTextField {
         let font = smallFont
         let color = step.timeAccent ? Theme.Color.blue : (step.mark == .running ? Theme.Color.soft : Theme.Color.mute)
         let time = label(step.time, font: font, color: color)
@@ -443,10 +476,11 @@ enum StartStepsView {
         }
         place(time)
         if let clock = step.clock {
-            ticker.follow(time, clock: clock, key: "\(start.startID)/\(step.id)") { [weak time] text in
+            ticker.follow(time, clock: clock, start: start.startID, step: step.id) { [weak time] text in
                 guard let time else { return }
                 time.stringValue = text
                 place(time)
+                counted(text)
             }
         }
         return time
@@ -544,10 +578,21 @@ private class StartFlipView: NSView {
 /// (a scroll, a new event) goes on from where it was.
 @MainActor
 final class StartStepsContainer: NSView {
-    /// When each step that runs began, on this Mac's clock, by
-    /// "<start_id>/<step id>". Kept for every list: the view of a row is
-    /// made again at each event.
-    private static var began: [String: Date] = [:]
+    /// When a step that runs began, on this Mac's clock, and when a view
+    /// last followed it (the oldest goes first).
+    private struct Began {
+        let start: String
+        let at: Date
+        var used: UInt64
+    }
+
+    /// When each step that runs began, by "<start_id>/<step id>". Kept for
+    /// every list: the view of a row is made again at each event.
+    private static var began: [String: Began] = [:]
+    private static var uses: UInt64 = 0
+    /// The steps of a few starts are kept: past this, the steps of the other
+    /// starts go, the one followed longest ago first.
+    private static let keptSteps = 32
     /// The clock of the list: a test gives its own.
     static var now: @MainActor () -> Date = { Date() }
     /// The longest time that a step that runs shows: 24 hours. The times
@@ -555,27 +600,43 @@ final class StartStepsContainer: NSView {
     /// to this, never trap in a conversion.
     private static let longestLive: TimeInterval = 24 * 3_600
 
-    private var followed: [(clockKey: String, show: @MainActor (String) -> Void)] = []
+    /// Each label that counts, with the moment its step began: a step that
+    /// the table lets go counts on in the views made before.
+    private var followed: [(since: Date, show: @MainActor (String) -> Void)] = []
     private var timer: Timer?
 
     override var isFlipped: Bool { true }
 
-    /// `show` gets the time of the step now (`StartSteps.time`), at once and
-    /// at each tick while the view is in a window.
-    func follow(_ field: NSTextField, clock: StartClock, key: String, show: @escaping @MainActor (String) -> Void) {
-        if Self.began[key] == nil {
-            // A few starts are kept; the oldest go.
-            if Self.began.count > 32 { Self.began.removeAll() }
-            Self.began[key] =
-                clock.atEventMs.map { Self.now().addingTimeInterval(-min(Double($0) / 1000, Self.longestLive)) }
-                ?? Date(timeIntervalSince1970: Double(clock.sinceMs) / 1000)
-        }
-        followed.append((key, show))
-        show(Self.text(key))
+    /// `show` gets the time of the step `step` of the start `start` now
+    /// (`StartSteps.time`), at once and at each tick while the view is in a
+    /// window.
+    func follow(_ field: NSTextField, clock: StartClock, start: String, step: String, show: @escaping @MainActor (String) -> Void) {
+        let since = Self.since(start: start, step: step, clock: clock)
+        followed.append((since, show))
+        show(Self.text(since))
     }
 
-    private static func text(_ key: String) -> String {
-        let since = began[key] ?? now()
+    /// When the step began: as a view of it saw it before, else from its own
+    /// clock, kept for the views made after.
+    private static func since(start: String, step: String, clock: StartClock) -> Date {
+        let key = "\(start)/\(step)"
+        uses += 1
+        if var known = began[key] {
+            known.used = uses
+            began[key] = known
+            return known.at
+        }
+        let at =
+            clock.atEventMs.map { now().addingTimeInterval(-min(Double($0) / 1000, longestLive)) }
+            ?? Date(timeIntervalSince1970: Double(clock.sinceMs) / 1000)
+        began[key] = Began(start: start, at: at, used: uses)
+        // Only the steps of other starts go: this start's count on.
+        let others = began.filter { $0.value.start != start }.sorted { $0.value.used < $1.value.used }.map(\.key)
+        for key in others.prefix(max(0, began.count - keptSteps)) { began[key] = nil }
+        return at
+    }
+
+    private static func text(_ since: Date) -> String {
         let elapsed = now().timeIntervalSince(since)
         // Between 0 and `longestLive`; NaN gives 0. So the conversion never traps.
         let seconds = elapsed.isNaN ? 0 : min(max(0, elapsed), longestLive)
@@ -598,7 +659,7 @@ final class StartStepsContainer: NSView {
 
     /// Each time that counts, again. The timer calls it; a test too.
     func tick() {
-        for item in followed { item.show(Self.text(item.clockKey)) }
+        for item in followed { item.show(Self.text(item.since)) }
     }
 }
 
@@ -620,7 +681,6 @@ private final class StartControl: NSButton {
         setButtonType(.momentaryChange)
         target = self
         action = #selector(fire)
-        focusRingType = .none
     }
 
     @available(*, unavailable)
@@ -629,6 +689,15 @@ private final class StartControl: NSButton {
     @objc private func fire() { onClick?() }
 
     override var isFlipped: Bool { true }
+
+    // The keyboard's ring around the whole control: a button with no title
+    // and no border has nothing else to ring.
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        let radius = max(layer?.cornerRadius ?? 0, Theme.Chat.startFocusRadius)
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

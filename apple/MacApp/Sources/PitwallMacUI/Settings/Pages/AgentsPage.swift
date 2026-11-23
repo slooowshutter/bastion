@@ -575,7 +575,7 @@ private struct ServerRow: View {
                         Text(row.stateText).foregroundStyle(Color(tokens.soft)).fixedSize().text(tokens, SettingsMetrics.descriptionFont)
                         // The text of a login state is its error too: one line is enough.
                         if !row.error.isEmpty, row.error != row.stateText {
-                            Text(row.error).foregroundStyle(Color(AgentsMetrics.red)).lineLimit(2).text(tokens, SettingsMetrics.descriptionFont)
+                            Text(row.error).foregroundStyle(AgentsMetrics.red(tokens)).lineLimit(2).text(tokens, SettingsMetrics.descriptionFont)
                         }
                     }
                     .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)

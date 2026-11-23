@@ -262,6 +262,8 @@ struct FilesPageFacts: Equatable {
         /// The first list of the host is on its way.
         case reading
         case failed(String)
+        /// Card A1206. The host's engine is older than these commands: "Update Bastion on <host> to see its files".
+        case outdated
         case shown
     }
 
@@ -293,10 +295,11 @@ struct FilesPageFacts: Equatable {
 
 /// Sizes and times for people.
 enum FilesFormat {
-    /// "12.4 MB", "340 KB", "0 bytes".
+    /// "12.4 MB", "340 KB", "0 bytes": of 1024 × 1024 bytes, as the retention's MB (10.1) and "the last 16 MB" of
+    /// a read (10.4) count them.
     static func size(_ bytes: UInt64) -> String {
         let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
+        formatter.countStyle = .memory
         formatter.allowsNonnumericFormatting = false
         return formatter.string(fromByteCount: Int64(clamping: bytes))
     }
@@ -536,17 +539,23 @@ final class FilesAndLogsFeed: ObservableObject {
         publish()
     }
 
-    /// The question: what goes, its size, and what stays.
+    /// The question: what goes, its size, and what stays. Never more than goes: while Claude writes a chat's newest
+    /// debug file (`writing`), the host keeps that one (10.2), so only the older ones are named, with no size (the
+    /// entry's size counts the newest too), and no count when the host gave none.
     static func question(_ action: FilesAction, _ entry: FilesEntry) -> String {
         let size = FilesFormat.size(entry.size)
         switch action {
         case .clear:
             return "Clear \(entry.name)? Its \(size) of lines go; the file stays and fills again."
         case .delete:
-            let files = entry.files == 1 ? "the Claude debug file" : "the \(entry.files) Claude debug files"
-            let chat = entry.title.map { "“\($0)”" } ?? entry.chatID.map { "chat \($0)" }
-            let what = chat.map { "\(files) of \($0)" } ?? entry.name
-            return "Delete \(what) (\(size))? The chat stays; Claude writes a new file at its next start."
+            let chat = entry.title.map { "“\($0)”" } ?? entry.chatID.map { "chat \($0)" } ?? entry.name
+            guard entry.writing else {
+                let files = entry.files == 1 ? "the Claude debug file" : "the \(entry.files) Claude debug files"
+                return "Delete \(files) of \(chat) (\(size))? The chat stays; Claude writes a new file at its next start."
+            }
+            let older = entry.files > 1 ? entry.files - 1 : 0
+            let files = older == 1 ? "the older Claude debug file" : older > 1 ? "the \(older) older Claude debug files" : "the older Claude debug files"
+            return "Delete \(files) of \(chat)? The one Claude writes now stays."
         }
     }
 
@@ -639,6 +648,12 @@ extension FilesPageFacts {
         var expanded: Set<String> = []
     }
 
+    /// The words of an engine older than these commands ("the command has no body": it does not know them), or of a
+    /// connection of protocol 1 (CONTRACTS-12.md, protocol rules): the owner updates Bastion on that host.
+    static func isOutdated(_ reason: String) -> Bool {
+        reason == "This command needs protocol 2." || reason == "the command has no body"
+    }
+
     /// The page from the host's list: a group for each kind of 10.1 in its order (a kind with no file says so), and
     /// one for a kind the app does not know that has files; in a group, the entry written last first.
     static func make(
@@ -650,7 +665,7 @@ extension FilesPageFacts {
         facts.hostID = hostID
         guard let hostID, let host = hosts.first(where: { $0.id == hostID }) else { return facts }
         guard let list else {
-            facts.phase = listError.map(Phase.failed) ?? (reading ? .reading : host.isReady ? .reading : .notConnected)
+            facts.phase = listError.map { isOutdated($0) ? .outdated : .failed($0) } ?? (reading ? .reading : host.isReady ? .reading : .notConnected)
             return facts
         }
         facts.phase = .shown
@@ -670,8 +685,13 @@ extension FilesPageFacts {
             let keep: UInt32? = kind.keep.map { keep in
                 pending.keep[kind.raw] ?? (keep == .megabytes ? retention?.keepMb : retention?.keepDays) ?? 0
             }
+            // The sizes come from the host: their sum stops at the largest, never traps.
+            let total = entries.reduce(UInt64(0)) { sum, entry in
+                let (added, over) = sum.addingReportingOverflow(entry.size)
+                return over ? .max : added
+            }
             return FilesGroup(
-                kind: kind, total: entries.reduce(0) { $0 + $1.size }, entries: entries, keep: keep, keepBusy: pending.keep[kind.raw] != nil,
+                kind: kind, total: total, entries: entries, keep: keep, keepBusy: pending.keep[kind.raw] != nil,
                 keepError: pending.keepErrors[kind.raw], expanded: kind.items == nil || pending.expanded.contains(kind.raw))
         }
         return facts
