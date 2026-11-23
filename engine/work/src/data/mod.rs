@@ -21,6 +21,7 @@ mod address;
 mod env_file;
 pub mod finder;
 mod postgres;
+mod postgres_tls;
 mod sqlite;
 
 use std::collections::{HashMap, HashSet};
