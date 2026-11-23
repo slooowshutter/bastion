@@ -3,10 +3,11 @@ import PitwallKit
 import SwiftUI
 
 // Card A955. The frame of the Dashboard tab (testing-ui/app/dashboard/shell.tsx):
-// a row of 48 with the eight pages as quiet words, then Ideas and Feedback,
-// which the web does not have (card A1002) (a short line under the page
-// in front, the count of what waits beside "Needs you") and, from 820 wide, the
-// pill of what works now; under it, the page in front, filling the tab.
+// a row of 48 with the eight pages as quiet words, then Ideas, Talks and
+// Feedback, which the web does not have (cards A1002 and A1102) (a short line
+// under the page in front, the count of what waits beside "Needs you") and,
+// from 820 wide, the pill of what works now; under it, the page in front,
+// filling the tab.
 
 /// The Dashboard, filling its tab.
 struct DashboardView: View {

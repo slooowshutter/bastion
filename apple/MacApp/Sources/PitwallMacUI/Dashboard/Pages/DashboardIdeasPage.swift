@@ -8,7 +8,10 @@ import SwiftUI
 // date and how it came (by voice, typed). On the right the idea in front,
 // whole: its title, its points, the agent's summary, then the talk, turn by
 // turn (`read_idea`). The list is read each time the page comes forward and
-// on Refresh (`DashboardIdeasData.swift`).
+// on Refresh (`DashboardIdeasData.swift`). Card A1102: an idea said in a talk
+// says "From the talk of <date>" beside its transcript, which opens that talk
+// on the Talks page (CONTRACTS-11.md 8.2); the Talks page draws its summaries
+// and turns with the views of this page.
 
 extension DashboardPage {
     static let ideas = DashboardPage(id: .ideas, title: "Ideas") { model in AnyView(DashboardIdeasPage(model: model)) }
@@ -22,6 +25,8 @@ enum DashboardIdeasID {
     static let empty = "ideas-empty"
     static let refresh = "ideas.refresh"
     static let transcript = "ideas.transcript"
+    /// Card A1102. "From the talk of <date>".
+    static let talk = "ideas.talk"
     static func row(_ key: DashboardRowKey) -> String { "ideas.row.\(key.hostID).\(key.id)" }
 }
 
@@ -35,6 +40,18 @@ enum DashboardIdeasWords {
 
     static func source(_ row: DashboardIdeaRow) -> (glyph: String, word: String) {
         row.isVoice ? ("waveform", "Voice") : ("keyboard", "Typed")
+    }
+
+    /// Card A1102. "From the talk of Thursday 12 November" (its year when not this year): the day the idea was said,
+    /// which is a day of its talk.
+    @MainActor
+    static func fromTalk(_ ms: Int64, in model: DashboardModel) -> String {
+        let date = DashboardDates.date(ms)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = model.timeZone
+        let style = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: model.timeZone).weekday(.wide).day().month(.wide)
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: model.now)
+        return "From the talk of \(date.formatted(sameYear ? style : style.year()))"
     }
 }
 
@@ -124,22 +141,34 @@ private struct IdeasList: View {
         let look = model.look
         let notes = ideas.lists.notes("ideas")
         let sections = DashboardIdeas.sections(rows, now: model.now, timeZone: model.timeZone)
-        VStack(alignment: .leading, spacing: 0) {
-            if !notes.isEmpty {
-                DashboardHostNotes(notes: notes, look: look).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
-            }
-            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                DashboardListHead(title: section.title, count: nil, look: look).padding(.top, index == 0 ? 2 : 8)
-                ForEach(section.rows) { row in
-                    IdeaRowView(model: model, ideas: ideas, row: row, isOn: row.id == front)
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
+                if !notes.isEmpty {
+                    DashboardHostNotes(notes: notes, look: look).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
+                }
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                    DashboardListHead(title: section.title, count: nil, look: look).padding(.top, index == 0 ? 2 : 8)
+                    ForEach(section.rows) { row in
+                        IdeaRowView(model: model, ideas: ideas, row: row, isOn: row.id == front).id(row.id)
+                    }
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Card A1102. An idea opened from its talk: its row in sight, once the list holds it.
+            .onAppear { reveal(proxy) }
+            .onChange(of: ideas.reveal) { _, _ in reveal(proxy) }
+            .onChange(of: rows.map(\.id)) { _, _ in reveal(proxy) }
         }
-        .padding(.horizontal, 6)
-        .padding(.top, 6)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier(DashboardIdeasID.list)
+    }
+
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard let key = ideas.reveal, rows.contains(where: { $0.id == key }) else { return }
+        proxy.scrollTo(key, anchor: .center)
+        ideas.reveal = nil
     }
 }
 
@@ -225,19 +254,21 @@ private struct IdeaFront: View {
                     IdeaText(text: body, look: look).padding(.top, 14)
                 }
                 if !summary.isEmpty {
-                    IdeaSection(title: "Summary", look: look) {
-                        Text(summary)
-                            .font(look.ui(13)).foregroundStyle(look.body)
-                            .lineSpacing(5)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .padding(.leading, 12)
-                            .overlay(alignment: .leading) { Rectangle().fill(look.line).frame(width: 1) }
+                    DashboardFrontSection(title: "Summary", look: look) {
+                        DashboardSummaryText(text: summary, look: look)
                     }
                     .padding(.top, 24)
                 }
-                IdeaSection(title: "Transcript", count: whole.map { $0.turns.isEmpty ? nil : "\($0.turns.count) turns" } ?? nil, look: look) {
+                DashboardFrontSection(title: "Transcript", count: whole.map { $0.turns.isEmpty ? nil : "\($0.turns.count) turns" } ?? nil, look: look) {
                     IdeaTranscript(model: model, ideas: ideas, row: row, whole: whole)
+                } accessory: {
+                    // Card A1102. Its transcript is the whole talk (CONTRACTS-11.md 2.2): the talk itself is one click away.
+                    if row.talk != nil {
+                        DashboardGhostButton(
+                            title: DashboardIdeasWords.fromTalk(row.idea.createdMs, in: model), glyph: "arrow.up.right", look: look, id: DashboardIdeasID.talk
+                        ) { ideas.openTalk(of: row) }
+                        .help("Open this talk on the Talks page")
+                    }
                 }
                 .padding(.top, 24)
             }
@@ -247,23 +278,92 @@ private struct IdeaFront: View {
     }
 }
 
-/// A section of the idea: its title, quiet, then what it holds.
-private struct IdeaSection<Content: View>: View {
+/// A section of the item in front (an idea, a talk): its title, quiet, with its count and, at its right, an action;
+/// then what it holds.
+struct DashboardFrontSection<Content: View, Accessory: View>: View {
     let title: String
     var count: String?
     let look: DashboardLook
     @ViewBuilder var content: () -> Content
+    @ViewBuilder var accessory: () -> Accessory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text(title).font(look.ui(12.5, .medium)).foregroundStyle(look.soft)
-                if let count { Text(count).font(look.ui(12)).foregroundStyle(look.muted) }
+            // The action at the right of the title while the row holds both; else under it.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 6) {
+                    head
+                    Spacer(minLength: 12)
+                    accessory().fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    head
+                    accessory()
+                }
             }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    private var head: some View {
+        HStack(spacing: 6) {
+            Text(title).font(look.ui(12.5, .medium)).foregroundStyle(look.soft)
+            if let count { Text(count).font(look.ui(12)).foregroundStyle(look.muted) }
+        }
+    }
+}
+
+extension DashboardFrontSection where Accessory == EmptyView {
+    init(title: String, count: String? = nil, look: DashboardLook, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, count: count, look: look, content: content, accessory: { EmptyView() })
+    }
+}
+
+/// The agent's summary: quiet words beside a rule.
+struct DashboardSummaryText: View {
+    let text: String
+    let look: DashboardLook
+
+    var body: some View {
+        Text(text)
+            .font(look.ui(13)).foregroundStyle(look.body)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .padding(.leading, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) { Rectangle().fill(look.line).frame(width: 1) }
+    }
+}
+
+/// One turn of a talk: "You" or "Agent" in a column of their own, then what was said.
+struct DashboardTurnView: View {
+    let speaker: DashboardTranscriptTurn.Speaker?
+    let text: String
+    let look: DashboardLook
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DashboardTurnMetrics.gap) {
+            Text(speaker == .owner ? "You" : speaker == .agent ? "Agent" : "")
+                .font(look.ui(12.5, .medium))
+                .foregroundStyle(speaker == .owner ? look.strong : look.soft)
+                .frame(width: DashboardTurnMetrics.speaker, alignment: .leading)
+            Text(text)
+                .font(look.ui(13)).foregroundStyle(speaker == .owner ? look.ink : look.body)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+enum DashboardTurnMetrics {
+    /// The column of "You" and "Agent", and the gap after it: what a turn's words, and a card among them, start after.
+    static let speaker: CGFloat = 44
+    static let gap: CGFloat = 12
+    static var indent: CGFloat { speaker + gap }
 }
 
 /// The owner's points: a line that starts as an item of a list ("- ", "• ", "* ") is drawn as one.
@@ -308,18 +408,7 @@ private struct IdeaTranscript: View {
                 } else {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(whole.turns) { turn in
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(turn.speaker == .owner ? "You" : turn.speaker == .agent ? "Agent" : "")
-                                    .font(look.ui(12.5, .medium))
-                                    .foregroundStyle(turn.speaker == .owner ? look.strong : look.soft)
-                                    .frame(width: 44, alignment: .leading)
-                                Text(turn.text)
-                                    .font(look.ui(13)).foregroundStyle(turn.speaker == .owner ? look.ink : look.body)
-                                    .lineSpacing(4)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                            DashboardTurnView(speaker: turn.speaker, text: turn.text, look: look)
                         }
                     }
                 }

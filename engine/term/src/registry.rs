@@ -165,6 +165,126 @@ pub trait Upper: Send + Sync + 'static {
     }
     /// The connection of `caller` ended. Called once, after its last command.
     fn connection_closed(&self, _caller: &Caller) {}
+    /// A client subscribes to `talk:<talk_id>` (CONTRACTS-11.md 3.1): the
+    /// upper engine starts or resumes that talk in a task of its own, which
+    /// owns the end of the part (3.5), and returns at once. `input` is what
+    /// the phone says on the handle; the answer is what goes to the phone,
+    /// in order. An upper engine with no talks refuses it.
+    fn talk(&self, _caller: &Caller, _talk_id: String, _input: TalkInput) -> TalkEvents {
+        let (phone, events) = talk_channel();
+        let refused = EngineError::new(pb::ErrorCode::FailedPrecondition, "no talk on this engine");
+        phone.send(TalkOut::Refused(refused));
+        events
+    }
+}
+
+/// Why a connection lets go of its talk (CONTRACTS-11.md 3.5). A
+/// connection that drops `TalkInput::let_go` with no word lost its phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TalkLetGo {
+    /// `unsubscribe`: Stop on the phone.
+    Stopped,
+    /// The engine stops, and its connections with it.
+    EngineStopped,
+}
+
+/// What the phone says to a talk, through its connection.
+pub struct TalkInput {
+    /// The `pcm` of each `talk_audio` on the handle, as it came.
+    pub mic: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    /// Why the connection let go of the talk. Closed with no word: the
+    /// connection of the phone ended.
+    pub let_go: tokio::sync::oneshot::Receiver<TalkLetGo>,
+}
+
+/// One thing for the phone on a `talk:` handle.
+pub enum TalkOut {
+    /// The part runs: `resume_reset` with this state (3.2 step 7).
+    Reset(pb::TalkReset),
+    /// One `talk_event`. `ended` is the last.
+    Event(pb::talk_event::Event),
+    /// The part did not start: `stream_error` with `ended` true, the last.
+    Refused(EngineError),
+}
+
+/// Only the kind: an event holds audio and the words of a talk.
+impl std::fmt::Debug for TalkOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use pb::talk_event::Event;
+        f.write_str(match self {
+            TalkOut::Reset(_) => "Reset",
+            TalkOut::Event(Event::Audio(_)) => "Audio",
+            TalkOut::Event(Event::Line(_)) => "Line",
+            TalkOut::Event(Event::Interruption(_)) => "Interruption",
+            TalkOut::Event(Event::IdeaSaved(_)) => "IdeaSaved",
+            TalkOut::Event(Event::Ended(_)) => "Ended",
+            TalkOut::Refused(_) => "Refused",
+        })
+    }
+}
+
+/// The upper engine's side of what goes to the phone. It never waits: the
+/// agent's audio waits in a queue of `TALK_AUDIO_QUEUE` pieces and a new
+/// piece is dropped when it is full; everything else is never dropped
+/// (CONTRACTS-11.md 3.4). One queue for both, so the order holds: an
+/// interruption comes after the audio before it.
+#[derive(Clone)]
+pub struct TalkSender {
+    queue: tokio::sync::mpsc::UnboundedSender<TalkOut>,
+    audio: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The connection's side of the same queue.
+pub struct TalkEvents {
+    queue: tokio::sync::mpsc::UnboundedReceiver<TalkOut>,
+    audio: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A new queue to a phone.
+pub fn talk_channel() -> (TalkSender, TalkEvents) {
+    let (queue, taken) = tokio::sync::mpsc::unbounded_channel();
+    let audio = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    (
+        TalkSender {
+            queue,
+            audio: audio.clone(),
+        },
+        TalkEvents { queue: taken, audio },
+    )
+}
+
+impl TalkSender {
+    /// Queues a piece of the agent's speech. False: `TALK_AUDIO_QUEUE`
+    /// pieces wait already, and this one is dropped. A phone that is gone
+    /// takes it and nothing comes of it.
+    pub fn audio(&self, pcm: Vec<u8>) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.audio.fetch_add(1, Ordering::AcqRel) >= limits::TALK_AUDIO_QUEUE {
+            self.audio.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        if self.queue.send(TalkOut::Event(pb::talk_event::Event::Audio(pcm))).is_err() {
+            self.audio.fetch_sub(1, Ordering::AcqRel);
+        }
+        true
+    }
+
+    /// Queues anything but audio: never dropped while the phone is there.
+    pub fn send(&self, out: TalkOut) {
+        // A phone that is gone needs nothing more.
+        let _ = self.queue.send(out);
+    }
+}
+
+impl TalkEvents {
+    /// The next thing for the phone. `None`: the talk let go of the phone.
+    pub async fn recv(&mut self) -> Option<TalkOut> {
+        let out = self.queue.recv().await?;
+        if matches!(out, TalkOut::Event(pb::talk_event::Event::Audio(_))) {
+            self.audio.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        Some(out)
+    }
 }
 
 /// Who sent a command or a subscribe (CONTRACTS-4.md 21.2).
@@ -1712,6 +1832,54 @@ fn b64_value(byte: u8) -> Option<u8> {
         b'+' => Some(62),
         b'/' => Some(63),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod talk_tests {
+    use super::*;
+
+    /// A phone that does not read: past `TALK_AUDIO_QUEUE` pieces the
+    /// audio is dropped, never a line, and the order holds.
+    #[tokio::test]
+    async fn e1101_a_full_queue_drops_audio_and_no_line() {
+        let (phone, mut events) = talk_channel();
+        for n in 0..limits::TALK_AUDIO_QUEUE + 10 {
+            let queued = phone.audio(vec![n as u8]);
+            assert_eq!(queued, n < limits::TALK_AUDIO_QUEUE, "piece {n}");
+        }
+        for seq in 1..=3 {
+            phone.send(TalkOut::Event(pb::talk_event::Event::Line(pb::TalkLine {
+                seq,
+                ..Default::default()
+            })));
+        }
+        let mut seen = Vec::new();
+        for _ in 0..limits::TALK_AUDIO_QUEUE + 3 {
+            match events.recv().await {
+                Some(TalkOut::Event(pb::talk_event::Event::Audio(pcm))) => seen.push(format!("a{}", pcm[0])),
+                Some(TalkOut::Event(pb::talk_event::Event::Line(line))) => seen.push(format!("l{}", line.seq)),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(seen[0], "a0");
+        assert_eq!(seen[limits::TALK_AUDIO_QUEUE - 1], format!("a{}", limits::TALK_AUDIO_QUEUE - 1));
+        assert_eq!(seen[limits::TALK_AUDIO_QUEUE..], ["l1", "l2", "l3"]);
+        // Once read, the queue takes audio again.
+        assert!(phone.audio(vec![1]));
+        drop(phone);
+        assert!(matches!(events.recv().await, Some(TalkOut::Event(pb::talk_event::Event::Audio(_)))));
+        assert!(events.recv().await.is_none());
+    }
+
+    #[test]
+    fn e1101_a_talk_out_prints_its_kind_only() {
+        let line = TalkOut::Event(pb::talk_event::Event::Line(pb::TalkLine {
+            text: "a secret line".into(),
+            ..Default::default()
+        }));
+        assert_eq!(format!("{line:?}"), "Line");
+        assert_eq!(format!("{:?}", TalkOut::Event(pb::talk_event::Event::Audio(vec![7; 3]))), "Audio");
     }
 }
 

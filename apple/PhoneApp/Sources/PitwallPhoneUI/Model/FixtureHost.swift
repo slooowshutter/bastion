@@ -193,6 +193,10 @@ actor FixtureWorld {
     private var echoed: [String: Data] = [:]
     /// Card A1001: the ideas of the host, by ID.
     private var ideas: [String: PWIdea] = [:]
+    /// Card A1101: the talks of the host, newest first by their last part,
+    /// and its voice settings (none stored at first, as a new host).
+    private var talks: [PWTalk] = []
+    private var voiceSettings: PWVoiceSettings = FixtureContent.defaultVoiceSettings
     private var chatsMade = 0
     private var workspacesMade = 0
     private let terminalSample: Result<Data, any Error>
@@ -208,6 +212,7 @@ actor FixtureWorld {
             terminals = content.snapshot.terminals
             stored = content.stored
             ideas = FixtureContent.ideas(now: now)
+            talks = FixtureContent.talks(now: now)
             failure = nil
         } catch {
             base = PWHostSnapshot()
@@ -382,7 +387,43 @@ actor FixtureWorld {
         }
     }
 
-    func idea(_ id: String) -> PWIdea? { ideas[id] }
+    /// `read_idea`: an idea said in a talk gets the lines of its talk as its
+    /// transcript, one `Owner: …` or `Agent: …` line each (CONTRACTS-11.md 2.2).
+    func idea(_ id: String) -> PWIdea? {
+        guard var idea = ideas[id] else { return nil }
+        if !idea.talkID.isEmpty, let talk = talks.first(where: { $0.talkID == idea.talkID }) {
+            idea.transcript = talk.lines.map { "\($0.who == "owner" ? "Owner" : "Agent"): \($0.text)" }.joined(separator: "\n")
+        }
+        return idea
+    }
+
+    /// `list_talks`: each with its last part only, and no lines or ideas.
+    func listTalks() -> [PWTalk] {
+        talks.map { talk in
+            var listed = talk
+            listed.parts = Array(talk.parts.suffix(1))
+            listed.lines = []
+            listed.ideas = []
+            return listed
+        }
+    }
+
+    /// `read_talk`: the whole talk, its ideas oldest first with no transcript.
+    func talk(_ id: String) -> PWTalk? { talks.first { $0.talkID == id } }
+
+    func readVoiceSettings() -> PWVoiceSettings { voiceSettings }
+
+    /// `set_voice_settings` with the checks of CONTRACTS-11.md 5; nil when one fails.
+    func setVoiceSettings(_ set: PWSetVoiceSettings) -> PWVoiceSettings? {
+        let name = set.voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let printable = !set.voiceID.isEmpty && set.voiceID.unicodeScalars.allSatisfy { $0.isASCII && $0.value > 0x20 && $0.value < 0x7f }
+        guard MusicDuck(rawValue: set.music) != nil, printable, !name.isEmpty, name.utf8.count <= Limits.voiceNameMaxBytes else { return nil }
+        voiceSettings.music = set.music
+        voiceSettings.voiceID = set.voiceID
+        voiceSettings.voiceName = name
+        voiceSettings.stored = true
+        return voiceSettings
+    }
 
     private func append(
         chat id: String, _ bodies: [(PWAgentEvent.OneOf_Body, String)], turn: String, now: Date, state: PWSessionState?
@@ -442,10 +483,84 @@ enum FixtureContent {
             idea.source = sample.source
             idea.createdMs = sample.createdMs + Int64(shift * 1000)
             idea.deviceID = FixtureHost.deviceID
+            idea.talkID = sample.talkID
             kept[idea.ideaID] = idea
         }
         return kept
     }
+    /// Card A1101: the voice settings of a host that has none stored
+    /// (CONTRACTS-11.md 1).
+    static var defaultVoiceSettings: PWVoiceSettings {
+        var settings = PWVoiceSettings()
+        settings.music = Limits.voiceDefaultMusic
+        settings.voiceID = Limits.voiceDefaultID
+        settings.voiceName = Limits.voiceDefaultName
+        settings.stored = false
+        return settings
+    }
+
+    /// Card A1101: the sample talks, moved as the ideas are.
+    static func talks(now: Date) -> [PWTalk] {
+        let shift = Int64(now.timeIntervalSince(PhoneIdeasSample.now) * 1000)
+        return PhoneTalksSample.whole.map { sample in
+            var talk = PWTalk()
+            talk.talkID = sample.talkID
+            talk.deviceID = FixtureHost.deviceID
+            talk.startedMs = sample.startedMs + shift
+            talk.title = sample.title
+            talk.firstLine = sample.firstLine
+            talk.ideaCount = UInt32(sample.ideaCount)
+            talk.lengthMs = sample.lengthMs
+            talk.parts = sample.parts.map { part in
+                var made = PWTalkPart()
+                made.part = part.part
+                made.deviceID = FixtureHost.deviceID
+                made.startedMs = part.startedMs + shift
+                made.endedMs = part.endedMs == 0 ? 0 : part.endedMs + shift
+                made.endReason = part.endReason
+                made.summary = part.summary
+                return made
+            }
+            talk.lines = sample.lines.map { line in
+                var made = PWTalkLine()
+                made.seq = line.seq
+                made.who = line.who
+                made.text = line.text
+                made.atMs = line.atMs + shift
+                made.part = line.part
+                return made
+            }
+            talk.ideas = sample.ideas.map { idea in
+                var made = PWIdea()
+                made.ideaID = idea.ideaID
+                made.title = idea.title
+                made.body = idea.body
+                made.summary = idea.summary
+                made.source = idea.source
+                made.createdMs = idea.createdMs + shift
+                made.deviceID = FixtureHost.deviceID
+                made.talkID = idea.talkID
+                return made
+            }
+            return talk
+        }
+    }
+
+    /// Card A1101: the voices of `list_voices`.
+    static var voices: [PWVoice] {
+        PhoneVoicesSample.voices.map { sample in
+            var voice = PWVoice()
+            voice.voiceID = sample.voiceID
+            voice.name = sample.name
+            voice.description_p = sample.description
+            voice.previewURL = sample.preview
+            return voice
+        }
+    }
+
+    /// What a host with no voice key says to a talk.
+    static let voiceOff = "Voice is off on this host. Run: pitwall voice key"
+
     /// The names of the workspaces that the fixture makes, in turn.
     static let madeNames = ["lisbon", "porto", "oslo", "kyoto"]
     /// The time of each step of the setup of a workspace that the fixture makes.
@@ -945,7 +1060,26 @@ actor FixtureTransport: Transport {
             return [.message(reply)]
         case .startVoice:
             // As a host with no voice key (CONTRACTS-10.md 4): the fixture never calls ElevenLabs.
-            return failed(command, .notFound, "Voice is off on this host. Run: pitwall voice key")
+            return failed(command, .notFound, FixtureContent.voiceOff)
+        case .listTalks:
+            reply.commandResult.talks.talks = await world.listTalks()
+            return [.message(reply)]
+        case .readTalk(let read):
+            guard let talk = await world.talk(read.talkID) else { return failed(command, .notFound, "The fixture host holds no such talk.") }
+            reply.commandResult.talk = talk
+            return [.message(reply)]
+        case .readVoiceSettings:
+            reply.commandResult.voiceSettings = await world.readVoiceSettings()
+            return [.message(reply)]
+        case .setVoiceSettings(let set):
+            guard let stored = await world.setVoiceSettings(set) else {
+                return failed(command, .invalidArgument, "The fixture host keeps a known music step, a voice ID and a voice name.")
+            }
+            reply.commandResult.voiceSettings = stored
+            return [.message(reply)]
+        case .listVoices:
+            reply.commandResult.voices.voices = FixtureContent.voices
+            return [.message(reply)]
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
@@ -1144,6 +1278,10 @@ actor FixtureTransport: Transport {
             reply.resumeReset.terminal.rows = held.info.rows
             reply.resumeReset.terminal.snapshotBytes = total
             return [.message(reply)] + output(bytes, stream: handle, from: 0, snapshot: true)
+        }
+        if stream.hasPrefix("talk:") {
+            // As a host with no voice key (CONTRACTS-11.md 3.2): the fixture never calls ElevenLabs.
+            return stop(subscribe, .notFound, FixtureContent.voiceOff)
         }
         return stop(subscribe, .notFound, "The fixture host holds no such stream.")
     }
