@@ -8417,7 +8417,13 @@ The MCP step is most of the start here too. Host 14 is not measured yet: its Cla
 
 ### 81.11 Status
 
-Agreed by the owner on 22 Nov (cs-4, cs-5). Being built as part 12 (`CONTRACTS-12.md`, cards E1201 to E1204 and A1201 to A1204) on the branch `yellowknife/claude-startup-delay-chat`. Not in PLAN.md.
+Built as part 12 (`CONTRACTS-12.md`) on the branch `yellowknife/claude-startup-delay-chat`, 22 to 23 Nov: cards E1201 to E1204 (engine) and A1201 to A1206 (Mac), each reviewed, the security findings fixed (E1203c, E1203d, E1204b). Parts A, B, C, D, E and 81.6 are in. Not in PLAN.md.
+
+Left for later, each small:
+- Host 14 measured with the new engine once its Claude is logged in again (81.10b has this Mac).
+- The chat's red on a light custom theme is pale (about 2.5:1): a light-aware red in the chat palette, which also touches the diff colors (the design of A907).
+- The Delete question of a chat's debug files reads `writing`; the engine keeps the newest file while the chat's process runs. They differ for a minute after a stop.
+- 81.10 questions 2 and 3 (a lower `MCP_TIMEOUT`, a server both in Bastion and in Claude's settings) wait for the numbers of host 14.
 
 ## 82. Still to do for this list
 
