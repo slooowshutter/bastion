@@ -15,6 +15,9 @@ import os
 
 /// The fixture host: its record, its keys and its folder.
 enum FixtureHost {
+    /// Card A725. The defaults of a fixture run, cleared at its start.
+    static let defaultsSuite = "pitwall.fixture"
+
     /// The ID of the one record of fixture mode.
     static let recordID = "fixture"
     /// The `host_id` of the pair `host` of `tests/fixtures/keys/vectors.json`.
@@ -203,7 +206,10 @@ actor FixtureWorld {
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
 
-    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes) {
+    /// `newer` (card A725, `--fixture --newer-host`): a host of a newer
+    /// schema. Its snapshot holds a state, and its approval an option, that
+    /// this build does not know (CONTRACTS-7.md 2.6).
+    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false) {
         self.terminalSample = terminalSample
         do {
             let content = try FixtureContent.make(now: now)
@@ -211,6 +217,22 @@ actor FixtureWorld {
             chats = content.snapshot.chats
             terminals = content.snapshot.terminals
             stored = content.stored
+            if newer {
+                // A state of a git login that no build of this schema has. The phone shows no git login.
+                var login = PWGitLogin()
+                login.gitLoginID = "login-newer"
+                login.state = .UNRECOGNIZED(9)
+                base.gitLogins.append(login)
+                stored = stored.mapValues { events in
+                    events.map { event in
+                        guard case .approvalRequested(var request)? = event.body else { return event }
+                        request.options.append(.UNRECOGNIZED(9))
+                        var newer = event
+                        newer.approvalRequested = request
+                        return newer
+                    }
+                }
+            }
             ideas = FixtureContent.ideas(now: now)
             talks = FixtureContent.talks(now: now)
             failure = nil

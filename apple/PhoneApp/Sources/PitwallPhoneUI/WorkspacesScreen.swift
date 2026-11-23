@@ -17,6 +17,8 @@ struct WorkspacesScreen: View {
     /// The bars and rows under the head (card A708): none in the sample.
     var catchingUp = false
     var hostRows: [PairedHostRow] = []
+    /// Card A725. Under the rows of the hosts.
+    var newerHosts: [NewerHostBanner] = []
     var notificationsOff = false
     var actions = WorkspacesActions.none
     /// The record of each of `workspaces`, in order; empty for the sample.
@@ -70,6 +72,7 @@ struct WorkspacesScreen: View {
                     // The rows scroll with the list, so that a large text size
                     // never takes the whole screen from the workspaces.
                     ForEach(hostRows) { PairedHostRowView(row: $0, actions: actions) }
+                    ForEach(newerHosts) { NewerHostBar(banner: $0, close: actions.closeNewer) }
                     if notificationsOff { NotificationsOffBar(actions: actions) }
                     if workspaces.isEmpty && !catchingUp && hostRows.isEmpty { EmptyWorkspaces() }
                     if recordIDs.isEmpty {
@@ -122,7 +125,7 @@ extension WorkspacesScreen {
     init(values: WorkspacesValues, actions: WorkspacesActions) {
         self.init(
             organization: values.organization, account: values.account, host: values.host, workspaces: values.workspaces,
-            onOpen: { actions.open($0) }, catchingUp: values.catchingUp, hostRows: values.hostRows,
+            onOpen: { actions.open($0) }, catchingUp: values.catchingUp, hostRows: values.hostRows, newerHosts: values.newerHosts,
             notificationsOff: values.notificationsOff, actions: actions, recordIDs: values.recordIDs, hostMuted: values.hostMuted,
             projects: values.projects, live: true)
     }
