@@ -45,6 +45,12 @@ public enum ChatListAction: Equatable, Sendable {
     /// Card A1201. "MCP servers…" of the cause of a slow start: Settings at
     /// the Agents page, for the host of the chat (CONTRACTS-12.md 8.6).
     case mcpServers
+    /// Card A1205. "Full log" of the open steps of a start (CONTRACTS-12.md
+    /// 10.5 point 3): the newest Claude debug file of the chat, opened as the
+    /// page "Files and logs" opens it. Bound to the host and the chat that
+    /// the list was drawn for; `start` is the `StartRow.key` of the steps
+    /// clicked, where "No log for this start" shows.
+    case fullLog(hostID: String, chatID: String, start: String)
 }
 
 /// The identifiers of the views of the list: `view.identifier?.rawValue`.
@@ -303,6 +309,20 @@ public final class ChatListView: NSView {
         }
     }
 
+    /// Card A1205. The chat of the list: with `host`, the open steps of a
+    /// start show "Full log", which sends `.fullLog` for that host and chat.
+    /// `nil`, or no `host`: no link. A new value draws the steps of each
+    /// start again at the next `applyPending`, as a new `host` does.
+    var chatID: String? {
+        get { currentChatID }
+        set {
+            guard newValue != currentChatID else { return }
+            currentChatID = newValue
+            hostDirty = true
+            scheduleFrame()
+        }
+    }
+
     /// Card A945b. Not `nil`: the workspace of the chat moves or moved, and
     /// takes nothing from the app (CONTRACTS-8.md 7.12). The buttons that
     /// would send to the host are off, with this reason as their tooltip:
@@ -372,7 +392,8 @@ public final class ChatListView: NSView {
     /// A1201: the ID of the folded line of a start (its steps show), and
     /// `start-<start_id>#mcp.<status>`: the group `failed` or `needs_auth`
     /// of its servers is open (closed at first), any other group is closed
-    /// (open at first).
+    /// (open at first). Card A1205: `start-<start_id>#nolog`: its "Full log"
+    /// found no log, and says so beside the link.
     ///
     /// A new value reloads, at the next `applyPending`, the rows of each key
     /// that was added or removed: the row with that ID, or the `.tools` row
@@ -450,6 +471,7 @@ public final class ChatListView: NSView {
     private var heightCache: [HeightKey: CGFloat] = [:]
 
     private var currentHost: HostChip?
+    private var currentChatID: String?
     private var currentExpanded: Set<String> = []
     private var hostDirty = false
     private var currentOffReason: String?
@@ -660,7 +682,14 @@ public final class ChatListView: NSView {
             }
             for key in expandDirty { reloadIDs.formUnion(affectedIDs(for: key, in: newRows)) }
             if hostDirty {
-                for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
+                for row in newRows {
+                    switch row {
+                    case .approval(let a): reloadIDs.insert(a.id)
+                    // Card A1205: the "Full log" of a start carries its host and chat.
+                    case .working(let working) where working.start != nil: reloadIDs.insert(working.id)
+                    default: break
+                    }
+                }
             }
             // Card A945d: the off state changes the buttons, not the heights:
             // those rows are drawn again with the heights they had.
@@ -1025,6 +1054,12 @@ public final class ChatListView: NSView {
         start.done ? currentExpanded.contains(working.id) : look.opensStartSteps
     }
 
+    /// Card A1205. The host and the chat that "Full log" sends, when the list knows both.
+    private var logChat: (hostID: String, chatID: String)? {
+        guard let host = currentHost, let chatID = currentChatID else { return nil }
+        return (host.id, chatID)
+    }
+
     /// What `ChatBlockViews` gets as open for a row: `expanded`, with the
     /// key of a tool group turned over while groups open by default.
     private func shownExpanded(for row: ChatRow) -> Set<String> {
@@ -1102,7 +1137,7 @@ public final class ChatListView: NSView {
         case .restored(let restored): return noticeHeight(restored.text)
         case .working(let working):
             guard let start = working.start else { return Theme.Chat.workingLineHeight }
-            return StartStepsView.height(start, width: width, open: startIsOpen(working, start), expanded: currentExpanded)
+            return StartStepsView.height(start, width: width, open: startIsOpen(working, start), expanded: currentExpanded, fullLog: logChat != nil)
         }
     }
 
@@ -1168,7 +1203,9 @@ public final class ChatListView: NSView {
         case .restored(let restored): return makeNotice(restored.text, level: .info)
         case .working(let working):
             guard let start = working.start else { return makeWorking(working) }
-            return StartStepsView.make(working, start: start, width: width, open: startIsOpen(working, start), expanded: currentExpanded) { [weak self] action in
+            return StartStepsView.make(
+                working, start: start, width: width, open: startIsOpen(working, start), expanded: currentExpanded, fullLog: logChat
+            ) { [weak self] action in
                 self?.onAction?(action)
             }
         }

@@ -7,8 +7,8 @@ import os
 // Card A1204 (CONTRACTS-12.md 10.5). What the page "Files and logs" reads of
 // a host and asks of it: the list of `list_log_files`, the log level and the
 // retention of `set_log_settings`, Clear and Delete with `log_file_action`,
-// and Open (this Mac: the default editor; another host: `read_log_file` in a
-// window of the app). Everything is bound to the host it was shown for
+// and Open (this Mac: the default editor; another host, and a Claude debug
+// file on any host: `read_log_file` in a window of the app). Everything is bound to the host it was shown for
 // (A948b, 9.7 point 6): the rows carry their host, an action of a row of
 // another host is refused, and an answer that comes after the page moved to
 // another host is dropped. The page draws one value, `FilesPageFacts`.
@@ -69,6 +69,21 @@ struct FilesActions {
     }
     /// Shows a file of another host, read with `read_log_file`, in a window of the app.
     var read: @MainActor (FilesReading, StyleTokens) -> Void = { FilesReaderWindow.show($0, tokens: $1) }
+
+    /// Open (10.5 point 2), of the page and of the "Full log" of a chat's start (card A1205): this Mac's file in the
+    /// default editor; another host's, and a Claude debug file on any host (it can hold MCP headers: it comes
+    /// redacted), read with `read_log_file`, through `send`, into a read-only window of the app.
+    func open(_ entry: FilesEntry, on host: FilesHost, send: @escaping FilesSource.Send, tokens: StyleTokens) {
+        if host.isLocal, entry.kind.raw != "claude_debug" {
+            open(URL(fileURLWithPath: entry.path))
+        } else {
+            read(
+                FilesReading(
+                    hostID: entry.hostID, hostName: host.name, entryID: entry.id, kind: entry.kind.raw, name: entry.name, path: entry.path,
+                    size: entry.size, send: send),
+                tokens)
+        }
+    }
 
     /// The app that edits plain text (the owner's choice for `.txt`), else the one of the file's own type; a folder
     /// opens in Finder. A failure is logged with its cause.
@@ -537,17 +552,10 @@ final class FilesAndLogsFeed: ObservableObject {
 
     // Open, Show in Finder, Copy path.
 
-    /// This Mac's file in the default editor; another host's read into a window of the app.
+    /// This Mac's file in the default editor; another host's, and a Claude debug file, read into a window of the app.
     func open(_ entry: FilesEntry, tokens: StyleTokens) {
         guard entry.hostID == hostID, entry.canOpen, let host = facts.host else { return }
-        if host.isLocal {
-            actions.open(URL(fileURLWithPath: entry.path))
-        } else {
-            let reading = FilesReading(
-                hostID: entry.hostID, hostName: host.name, entryID: entry.id, kind: entry.kind.raw, name: entry.name, path: entry.path, size: entry.size,
-                send: source.send)
-            actions.read(reading, tokens)
-        }
+        actions.open(entry, on: host, send: source.send, tokens: tokens)
     }
 
     func reveal(_ entry: FilesEntry) {
@@ -669,8 +677,9 @@ extension FilesPageFacts {
         return facts
     }
 
-    private static func entry(
-        of file: PWLogFile, kind: FilesKind, hostID: String, isLocal: Bool, titles: [String: String], nowMs: UInt64, pending: Pending
+    /// One entry as its row shows it. Card A1205: also the entry that "Full log" of a chat's start opens.
+    static func entry(
+        of file: PWLogFile, kind: FilesKind, hostID: String, isLocal: Bool, titles: [String: String], nowMs: UInt64, pending: Pending = Pending()
     ) -> FilesEntry {
         let fileName = FilesFormat.name(file.path)
         let title = file.chatID.isEmpty ? nil : titles[file.chatID].flatMap { $0.isEmpty ? nil : $0 }

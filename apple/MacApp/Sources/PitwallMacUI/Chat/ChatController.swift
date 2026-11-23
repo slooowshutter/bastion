@@ -1,5 +1,6 @@
 import AppKit
 import PitwallKit
+import os
 
 // Card A23 (lead). The chat of the selected workspace joined to its host:
 // which chat shows, its tabs and its state dots, the list and the composer
@@ -8,6 +9,8 @@ import PitwallKit
 // gives it sample chats. CONTRACTS-3.md sections 7, 8, 10, 11 and 15.
 // Card A924: a pane for each chat in front of a group of the dock, and the
 // chat in front among them (`ChatPanes.swift`).
+
+private let fullLogLogger = Logger(subsystem: "pitwall", category: "chat.fullLog")
 
 /// The chat that the window shows.
 public struct ShownChat: Equatable, Sendable {
@@ -88,6 +91,13 @@ public final class ChatController {
     /// page of Settings for that host, at its servers. `nil`: the Agents
     /// page (`openAgentsSheet`).
     var openServers: (@MainActor (_ hostID: String) -> Void)?
+    /// Card A1205. How "Full log" of a start reaches the hosts: the app's, as
+    /// the page "Files and logs" reaches them. `nil`: no host is asked, and
+    /// the link says "No log for this start".
+    var logFiles: FilesSource?
+    /// Card A1205. Where "Full log" opens a file: a debug file opens in the
+    /// app's read-only window, redacted, on every host. A test gives its own.
+    var logActions = FilesActions()
 
     // MARK: State
 
@@ -452,6 +462,7 @@ public final class ChatController {
 
         let list = pane.list
         if list.host != host { list.host = host }
+        if list.chatID != shown.chatID { list.chatID = shown.chatID }
         // Card A945b: in a workspace that moves or moved, the buttons of the
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
@@ -959,7 +970,62 @@ public final class ChatController {
             } else {
                 openAgentsSheet(onHost: shown.hostID)
             }
+        case .fullLog(let hostID, let chatID, let start):
+            // Card A1205: only for the host and the chat the list was drawn for.
+            guard hostID == shown.hostID, chatID == shown.chatID else { return }
+            openFullLog(of: shown, start: start, in: slot)
         }
+    }
+
+    // MARK: - "Full log" (card A1205)
+
+    /// "Full log" of the steps of a start (CONTRACTS-12.md 10.5 point 3):
+    /// `list_log_files` to the host of the chat, then the chat's
+    /// `claude_debug` entry (one for each chat, named after its newest file)
+    /// opened as the page "Files and logs" opens it: in the app's read-only
+    /// window, redacted, on This Mac too. No entry, or an error of
+    /// the host: "No log for this start" beside the link, never a dialog.
+    /// Bound to the pane it was clicked in (A948b): an answer that comes once
+    /// that pane is given up is dropped.
+    func openFullLog(of chat: ShownChat, start: String, in slot: ChatPaneSlot) {
+        guard let source = logFiles else {
+            fullLogLogger.error("Full log: the app gave the chat no way to reach its host")
+            showNoLog(true, start: start, in: slot)
+            return
+        }
+        source.send(chat.hostID, .listLogFiles(PWListLogFiles())) { [weak self, weak slot] answer in
+            guard let self, let slot, self.slots[chat.chatID] === slot, slot.chat == chat else { return }
+            var file: PWLogFile?
+            switch answer {
+            case .success(.logFiles(let list)):
+                file = list.files.first { $0.kind == "claude_debug" && $0.chatID == chat.chatID }
+            case .success:
+                fullLogLogger.error("list_log_files on \(chat.hostID, privacy: .private): \(DashboardCommandFailure.unexpected.text, privacy: .public)")
+            case .failure(let failure):
+                // The host's reason can hold a path: private.
+                fullLogLogger.error("list_log_files failed on \(chat.hostID, privacy: .private): \(failure.text, privacy: .private)")
+            }
+            guard let file else { return self.showNoLog(true, start: start, in: slot) }
+            guard let host = source.hosts().first(where: { $0.id == chat.hostID }) else {
+                fullLogLogger.error("Full log: the host \(chat.hostID, privacy: .private) is not among the app's machines")
+                return self.showNoLog(true, start: start, in: slot)
+            }
+            self.showNoLog(false, start: start, in: slot)
+            let entry = FilesPageFacts.entry(
+                of: file, kind: FilesKind(raw: file.kind), hostID: chat.hostID, isLocal: host.isLocal, titles: source.chatTitles(chat.hostID),
+                nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+            self.logActions.open(entry, on: host, send: source.send, tokens: Theme.style)
+        }
+    }
+
+    /// "No log for this start" beside "Full log" of the start `start`, or not.
+    private func showNoLog(_ shows: Bool, start: String, in slot: ChatPaneSlot) {
+        let key = StartStepsView.noLogKey(start)
+        var open = expanded[slot.chat.chatID] ?? []
+        guard open.contains(key) != shows else { return }
+        if shows { open.insert(key) } else { open.remove(key) }
+        expanded[slot.chat.chatID] = open
+        renderPane(slot)
     }
 
     /// "Allow" or "Deny" of an approval of the chat in front.

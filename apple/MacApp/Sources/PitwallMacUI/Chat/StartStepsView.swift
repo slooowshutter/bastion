@@ -45,6 +45,12 @@ extension Theme.Chat {
     /// The chevron at the right of the head, and the one of a group.
     static let startChevron: CGFloat = 10
     static let startGroupChevron: CGFloat = 8.5
+    /// Card A1205. The line of "Full log" under the open steps: a step's
+    /// height and a little more, so it stands apart from the last step.
+    static let startFootHeight: CGFloat = 28
+    /// The arrow after "Full log": it opens elsewhere.
+    static let startFootArrow: CGFloat = 8
+    static let startFootArrowGap: CGFloat = 1
 }
 
 /// The identifiers of the views of the steps: `view.identifier?.rawValue`.
@@ -66,6 +72,10 @@ public enum StartStepsID {
     public static func cause(_ key: String) -> String { "chat.startCause.\(key)" }
     /// "MCP servers…" of the cause: a control.
     public static func servers(_ key: String) -> String { "chat.startServers.\(key)" }
+    /// Card A1205. "Full log" under the open steps: a control.
+    public static func fullLog(_ key: String) -> String { "chat.startFullLog.\(key)" }
+    /// Card A1205. "No log for this start" beside it: a label.
+    public static func noLog(_ key: String) -> String { "chat.startNoLog.\(key)" }
 }
 
 @MainActor
@@ -79,21 +89,32 @@ enum StartStepsView {
         expanded.contains(groupKey(start, group.id)) != !group.closedAtFirst
     }
 
+    /// Card A1205. The key of `expanded` of a start whose "Full log" found
+    /// no log: "No log for this start" shows beside the link.
+    static func noLogKey(_ start: String) -> String { "\(start)#nolog" }
+
     /// The height of the view of `make`, exactly: the list caches it.
-    static func height(_ start: StartRow, width: CGFloat, open: Bool, expanded: Set<String>) -> CGFloat {
+    /// `fullLog`: the list knows the host and the chat of the steps.
+    static func height(_ start: StartRow, width: CGFloat, open: Bool, expanded: Set<String>, fullLog: Bool) -> CGFloat {
         var height = Theme.Chat.startHeadHeight
         if start.cause != nil { height += Theme.Chat.startCauseHeight }
-        if open { height += Theme.Chat.startListTop + lines(start, expanded: expanded).reduce(0) { $0 + $1.height } + Theme.Chat.startListBottom }
+        guard open else { return height }
+        height += Theme.Chat.startListTop + lines(start, expanded: expanded).reduce(0) { $0 + $1.height } + Theme.Chat.startListBottom
+        if fullLog { height += Theme.Chat.startFootHeight }
         return height
     }
 
     /// The view of the steps at the width of the column. `open`: the six
     /// steps show (the setting while the start runs; `expanded` holds the
-    /// row's ID once it ended). A click sends its action and changes nothing.
+    /// row's ID once it ended), with "Full log" under them when `fullLog`
+    /// names the host and the chat of the list (card A1205). A click sends
+    /// its action and changes nothing.
     static func make(
-        _ row: WorkingRow, start: StartRow, width: CGFloat, open: Bool, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void
+        _ row: WorkingRow, start: StartRow, width: CGFloat, open: Bool, expanded: Set<String>, fullLog: (hostID: String, chatID: String)?,
+        onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
-        let view = StartStepsContainer(frame: NSRect(x: 0, y: 0, width: width, height: height(start, width: width, open: open, expanded: expanded)))
+        let total = height(start, width: width, open: open, expanded: expanded, fullLog: fullLog != nil)
+        let view = StartStepsContainer(frame: NSRect(x: 0, y: 0, width: width, height: total))
         var y: CGFloat = 0
         let head = makeHead(row, start: start, width: width, open: open, ticker: view, onAction: onAction)
         view.addSubview(head)
@@ -112,7 +133,45 @@ enum StartStepsView {
             view.addSubview(made)
             y += line.height
         }
+        if let fullLog {
+            let action = ChatListAction.fullLog(hostID: fullLog.hostID, chatID: fullLog.chatID, start: start.key)
+            let foot = makeFoot(start, width: width, noLog: expanded.contains(noLogKey(start.key))) { onAction(action) }
+            foot.frame.origin.y = y
+            view.addSubview(foot)
+        }
         return view
+    }
+
+    // MARK: - "Full log" (card A1205)
+
+    /// The line under the steps: "Full log ↗" in the secondary text, in the
+    /// column of the labels, the text color under the pointer as the other
+    /// controls of the steps; "No log for this start" after it, tertiary,
+    /// once a click found none.
+    private static func makeFoot(_ start: StartRow, width: CGFloat, noLog: Bool, onClick: @escaping @MainActor () -> Void) -> NSView {
+        let height = Theme.Chat.startFootHeight
+        let line = StartFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let title = label("Full log", font: smallFont, color: Theme.Color.soft)
+        let arrow = symbol("arrow.up.right", size: Theme.Chat.startFootArrow, weight: .semibold, color: Theme.Color.soft)
+        let control = StartControl(id: StartStepsID.fullLog(start.key))
+        control.frame = NSRect(x: Theme.Chat.startLabelX, y: 0, width: title.frame.width + Theme.Chat.startFootArrowGap + arrow.frame.width, height: height)
+        fit(title, x: 0, room: title.frame.width, in: height)
+        place(arrow, x: title.frame.maxX + Theme.Chat.startFootArrowGap, in: height)
+        control.addSubview(title)
+        control.addSubview(arrow)
+        control.hoverViews = [title, arrow]
+        control.setAccessibilityLabel("Full log")
+        control.toolTip = "Claude's own log of this chat's latest start"
+        control.onClick = onClick
+        line.addSubview(control)
+        if noLog {
+            let x = control.frame.maxX + Theme.Chat.startDetailGap
+            let note = label("No log for this start", font: smallFont, color: Theme.Color.mute, truncating: true)
+            note.identifier = NSUserInterfaceItemIdentifier(StartStepsID.noLog(start.key))
+            fit(note, x: x, room: width - x, in: height)
+            line.addSubview(note)
+        }
+        return line
     }
 
     // MARK: - The lines of the open steps
