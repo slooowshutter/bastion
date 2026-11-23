@@ -67,8 +67,9 @@ extension PhoneModel {
             guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
             do {
                 let list = try await connection.listModels(chatID)
+                // As the Mac's picker: "Default" first, so a chat on the agent's default shows its check.
                 return PhoneChoices(
-                    models: list.models.map { PhoneChoice(id: $0.id, name: $0.name.isEmpty ? $0.id : $0.name) },
+                    models: ModelChoices.models(list, current: chat.model).map { PhoneChoice(id: $0.id, name: $0.name) },
                     efforts: chat.capabilities.contains("effort") ? list.efforts.map { PhoneChoice(id: $0, name: AgentModels.effortName($0)) } : [])
             } catch {
                 pickLog.error("list_models failed: \(String(describing: error), privacy: .public)")

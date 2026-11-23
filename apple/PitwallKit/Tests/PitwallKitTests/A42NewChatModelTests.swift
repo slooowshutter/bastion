@@ -30,3 +30,12 @@ import Testing
     #expect(NewChatModel.selection("codex/").model.isEmpty)
     #expect(NewChatModel.selection("opencode/provider/model").model == "provider/model")
 }
+
+@Test func a42_newChatModelsGroupByAgentInTheOrderTheyFirstAppear() {
+    func choice(_ agent: String, _ model: String) -> NewChatModel {
+        NewChatModel(agent: agent, model: model, name: model, agentName: agent)
+    }
+    let groups = NewChatModel.byAgent([choice("claude", ""), choice("codex", ""), choice("claude", "opus"), choice("codex", "gpt")])
+    #expect(groups.map { $0.map(\.id) } == [["claude/", "claude/opus"], ["codex/", "codex/gpt"]])
+    #expect(NewChatModel.byAgent([]).isEmpty)
+}

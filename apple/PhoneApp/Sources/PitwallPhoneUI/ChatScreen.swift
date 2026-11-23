@@ -1204,18 +1204,26 @@ private struct Composer: View {
                     Text("Loading…")
                 }
                 if name == "Model", let choices {
-                    Section("Start a new chat") {
-                        ForEach(choices.newChatModels.filter { $0.agent != choices.currentAgent }) { choice in
-                            Button("\(choice.name) · \(choice.agentName)") { startChat(choice) }
-                                .disabled(startingChat || live.map { ChatScreen.isWaiting($0.values) } == true)
-                                .accessibilityIdentifier("composer.newChat.\(choice.id)")
+                    // Another agent's model starts a fresh chat; this chat keeps its agent.
+                    ForEach(NewChatModel.byAgent(choices.newChatModels.filter { $0.agent != choices.currentAgent }), id: \.first?.agent) { group in
+                        Section("New \(group.first?.agentName ?? "") chat") {
+                            ForEach(group) { choice in
+                                Button(choice.name) { startChat(choice) }
+                                    .disabled(startingChat || live.map { ChatScreen.isWaiting($0.values) } == true)
+                                    .accessibilityIdentifier("composer.newChat.\(choice.id)")
+                            }
                         }
                     }
                     ForEach(choices.notices, id: \.self) { Text($0) }
                     if !choices.notices.isEmpty { Button("Try again") { Task { await loadChoices() } } }
-                    Button("Chat settings…") {
-                        preferredModel = live?.actions.defaultModel()
-                        showingSettings = true
+                    Section {
+                        Button {
+                            preferredModel = live?.actions.defaultModel()
+                            showingSettings = true
+                        } label: {
+                            Label("Default model…", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("composer.defaultModel")
                     }
                 }
             } label: {

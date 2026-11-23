@@ -134,7 +134,7 @@ final class ChatSettings: ObservableObject {
     }
 
     var modelChoices: [ThemeChoice] {
-        var result = ChatSetting.model.choices + [ThemeChoice(value: "codex/", label: "GPT — Codex default")]
+        var result = ChatSetting.model.choices + [ThemeChoice(value: "codex/", label: "Codex default")]
         for choice in modelCatalog where choice.agent != "claude" && !result.contains(where: { $0.value == choice.id }) {
             result.append(ThemeChoice(value: choice.id, label: choice.name, note: choice.agentName))
         }

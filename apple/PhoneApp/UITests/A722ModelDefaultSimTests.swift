@@ -9,7 +9,6 @@ extension A718SimTests {
         let before = tabs.allElementsBoundByIndex.map(\.identifier)
         Sim.wait(app, "composer.model", 20).tap()
         let codex = Sim.wait(app, "composer.newChat.codex/", 20)
-        XCTAssertTrue(codex.label.contains("GPT"))
         Sim.shot("phone-model-picker")
         codex.tap()
         Sim.until(20, "Codex did not start a fresh conversation") {
@@ -17,12 +16,13 @@ extension A718SimTests {
         }
         Sim.wait(app, "composer.model", 20).tap()
         XCTAssertTrue(app.buttons["GPT-6-Astra"].waitForExistence(timeout: 20), "the fresh Codex chat has no named GPT models")
-        Sim.wait(app, "Chat settings…", 20).tap()
+        Sim.shot("phone-model-picker-codex")
+        Sim.wait(app, "composer.defaultModel", 20).tap()
         let defaults = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'settings.defaultModel.codex/'"))
         Sim.until(20, "settings shows no GPT models") { defaults.count > 0 }
         Sim.wait(app, "settings.defaultModel.codex/gpt-6-astra", 20).tap()
         Sim.shot("phone-settings")
-        app.buttons["Done"].tap()
+        Sim.wait(app, "defaultModel.done", 20).tap()
         let count = tabs.count
         Sim.wait(app, "chat.new", 20).tap()
         Sim.until(20, "+ did not start another empty conversation") { tabs.count == count + 1 }

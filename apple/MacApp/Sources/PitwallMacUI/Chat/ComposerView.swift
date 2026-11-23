@@ -1284,16 +1284,18 @@ public final class ComposerView: NSView {
         freshModelItems = []
         guard let menu = modelPill?.menu, !storedModel.newChatModels.isEmpty else { return }
         menu.delegate = self
-        let separator = NSMenuItem.separator()
-        let heading = NSMenuItem(title: "Start a new chat", action: nil, keyEquivalent: "")
-        heading.isEnabled = false
-        freshModelItems = [separator, heading]
-        for choice in storedModel.newChatModels {
-            let item = NSMenuItem(title: "\(choice.name) · \(choice.agentName)", action: #selector(freshModelPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = choice
-            item.isEnabled = storedModel.isEnabled
-            freshModelItems.append(item)
+        // Another agent's model starts a fresh chat; this chat keeps its agent.
+        for group in NewChatModel.byAgent(storedModel.newChatModels) {
+            let heading = NSMenuItem(title: "New \(group.first?.agentName ?? "") chat", action: nil, keyEquivalent: "")
+            heading.isEnabled = false
+            freshModelItems += [NSMenuItem.separator(), heading]
+            for choice in group {
+                let item = NSMenuItem(title: choice.name, action: #selector(freshModelPicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = choice
+                item.isEnabled = storedModel.isEnabled
+                freshModelItems.append(item)
+            }
         }
         for item in freshModelItems { menu.addItem(item) }
         if let open = webMenu, webMenuPicker == ComposerID.model {

@@ -34,9 +34,23 @@ public struct NewChatModel: Equatable, Codable, Sendable, Identifiable {
             } else if agent.hasModelProvider, !agent.modelProvider.models.isEmpty {
                 models = agent.modelProvider.models.map { AgentChoice(id: $0, name: $0, note: "") }
             } else {
-                models = [AgentChoice(id: "", name: agent.kind == .codex ? "GPT — Codex default" : "\(title) default", note: "")]
+                models = [AgentChoice(id: "", name: "Default", note: "")]
             }
             return models.map { NewChatModel(agent: agent.agentID, model: $0.id, name: $0.name, agentName: title) }
         }
+    }
+
+    /// One group for each agent, in the order the agents first appear.
+    /// Menus title each group with its agent, so a row needs only the model's name.
+    public static func byAgent(_ choices: [NewChatModel]) -> [[NewChatModel]] {
+        var groups: [[NewChatModel]] = []
+        for choice in choices {
+            if let index = groups.firstIndex(where: { $0.first?.agent == choice.agent }) {
+                groups[index].append(choice)
+            } else {
+                groups.append([choice])
+            }
+        }
+        return groups
     }
 }
