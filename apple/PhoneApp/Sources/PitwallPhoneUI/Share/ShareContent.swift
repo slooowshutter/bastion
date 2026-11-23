@@ -86,7 +86,8 @@ struct ShareContent: Sendable {
 
     /// The image providers of `items`, for the count of the card before they are read.
     static func imageCount(_ items: [NSExtensionItem]) -> Int {
-        min(Limits.ideaPhotosMax, items.flatMap { $0.attachments ?? [] }.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }.count)
+        let images = items.flatMap { $0.attachments ?? [] }.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        return min(Limits.ideaPhotosMax, images.count)
     }
 
     /// Reads `items` one provider at a time: each image is encoded as it
@@ -99,7 +100,8 @@ struct ShareContent: Sendable {
         // A link that an app gives as its text is no title.
         let titles = items.compactMap { $0.attributedTitle?.string } + items.compactMap { $0.attributedContentText?.string }
         content.givenTitle = titles.lazy.compactMap { firstLine($0) }.first { !isLinkAlone($0) }
-        var texts = items.compactMap { $0.attributedContentText?.string }
+        // A text that came as an attachment goes before the text of an item.
+        var attached: [String] = []
         for provider in items.flatMap({ $0.attachments ?? [] }) {
             if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                 guard content.photos.count + content.failedPhotos.count < Limits.ideaPhotosMax else { continue }
@@ -120,13 +122,13 @@ struct ShareContent: Sendable {
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                 do {
-                    texts.insert(try await load(String.self, from: provider), at: 0)
+                    attached.append(try await load(String.self, from: provider))
                 } catch {
                     shareLog.error("a shared text could not be read: \(String(describing: error), privacy: .public)")
                 }
             }
         }
-        for raw in texts {
+        for raw in attached + items.compactMap({ $0.attributedContentText?.string }) {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
             // Many apps share a link as a text: it is the link then.

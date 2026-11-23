@@ -33,7 +33,8 @@ struct ShareSender: Sendable {
         #if DEBUG || targetEnvironment(simulator)
         if record.id == FixtureHost.recordID {
             do {
-                return ShareSender(keys: try FixtureHost.keys(), build: PhoneRoot.appBuild, makeDialer: { _ in FixtureDialer() }, hasTailnet: { true })
+                return ShareSender(
+                    keys: try FixtureHost.keys(), build: PhoneRoot.appBuild, makeDialer: { _ in FixtureDialer() }, hasTailnet: { true })
             } catch {
                 shareLog.error("no key for the fixture host: \(String(describing: error), privacy: .public)")
             }

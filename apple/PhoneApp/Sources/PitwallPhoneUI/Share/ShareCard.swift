@@ -21,9 +21,15 @@ extension PhoneTheme {
         static let saveSize: CGFloat = 15
         static let saveHeight: CGFloat = 34
         static let saveSide: CGFloat = 16
+        /// Each side of the head, so that its middle stays in the middle.
+        static let sideWidth: CGFloat = 76
         static let statusHeight: CGFloat = 38
         static let statusSide: CGFloat = 16
+        static let statusVertical: CGFloat = 6
+        static let statusLines = 2
         static let statusIcon: CGFloat = 15
+        /// The status grows in from this size when Save turns into it.
+        static let statusGrow: CGFloat = 0.92
         static let spinner: CGFloat = 14
         static let spinnerLine: CGFloat = 2
         /// The part of the circle that the spinner draws, and one turn.
@@ -179,7 +185,6 @@ struct ShareCard: View {
     /// The owner changed the title: a page title that comes later leaves it.
     @State private var titleTouched = false
     @FocusState private var focus: Field?
-    @Namespace private var morph
 
     private enum Field { case title, note }
 
@@ -197,7 +202,7 @@ struct ShareCard: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ShareHead(values: values, canSave: canSave, morph: morph, cancel: actions.cancel, save: save, done: actions.done)
+            ShareHead(values: values, canSave: canSave, cancel: actions.cancel, save: save, done: actions.done)
             ScrollView {
                 VStack(alignment: .leading, spacing: S.sectionGap) {
                     if let kept = values.keptText {
@@ -334,40 +339,24 @@ struct ShareCard: View {
 private struct ShareHead: View {
     var values: ShareCardValues
     var canSave: Bool
-    var morph: Namespace.ID
     var cancel: @MainActor @Sendable () -> Void
     var save: @MainActor () -> Void
     var done: @MainActor @Sendable () -> Void
 
+    @Environment(\.dynamicTypeSize) private var setting
+
     var body: some View {
-        ZStack {
+        Group {
             switch values.phase {
             case .editing:
-                destination
-                HStack(spacing: 0) {
-                    Button { cancel() } label: {
-                        Text("Cancel")
-                            .phoneFont(S.cancelSize)
-                            .foregroundStyle(C.soft)
-                            .frame(minHeight: PhoneTheme.Metric.tap)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityIdentifier("share.cancel")
-                    Spacer(minLength: S.gap)
-                    pill("Save", id: "share.save", enabled: canSave, action: save)
-                        .matchedGeometryEffect(id: "status", in: morph)
-                }
+                sides(left: cancelButton, right: pill("Save", id: "share.save", enabled: canSave, action: save))
             case .saving, .saved:
                 ShareStatus(saved: values.phase == .saved, text: values.phase == .saved ? values.savedText : values.savingText)
-                    .matchedGeometryEffect(id: "status", in: morph)
+                    .frame(maxWidth: .infinity)
+                    .transition(.scale(scale: S.statusGrow).combined(with: .opacity))
             case .keptForLater, .keptNoHost:
-                destination
-                HStack(spacing: 0) {
-                    Spacer(minLength: S.gap)
-                    pill("Done", id: "share.done", enabled: true, action: done)
-                        .matchedGeometryEffect(id: "status", in: morph)
-                }
+                // An empty side that still takes its width, so the host stays in the middle.
+                sides(left: Color.clear.frame(width: 0, height: 0), right: pill("Done", id: "share.done", enabled: true, action: done))
             }
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
@@ -375,15 +364,66 @@ private struct ShareHead: View {
         .frame(minHeight: S.headHeight)
     }
 
-    /// "To" and the pill of the host, as the Ideas tab shows its host.
-    private var destination: some View {
+    /// The buttons at the sides and the host in the middle, on one row when
+    /// the whole name fits; else the host goes under the buttons (large text,
+    /// a long name).
+    private func sides(left: some View, right: some View) -> some View {
+        // The two sides are as wide as each other, so the middle stays in the middle.
+        let side = S.sideWidth * PhoneTheme.factor(setting)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                left.frame(minWidth: side, alignment: .leading)
+                destination(cut: false)
+                    .padding(.horizontal, S.gap)
+                    .frame(maxWidth: .infinity)
+                right.frame(minWidth: side, alignment: .trailing)
+            }
+            VStack(spacing: S.gap) {
+                HStack(spacing: 0) {
+                    left
+                    Spacer(minLength: S.gap)
+                    right
+                }
+                destination(cut: true)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var cancelButton: some View {
+        Button { cancel() } label: {
+            Text("Cancel")
+                .phoneFont(S.cancelSize)
+                .foregroundStyle(C.soft)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityIdentifier("share.cancel")
+    }
+
+    /// "To" and the pill of the host, as the Ideas tab shows its host. `cut`:
+    /// a name too long for the row ends in "…".
+    private func destination(cut: Bool) -> some View {
         HStack(spacing: S.gap) {
             Text("To")
                 .phoneFont(S.toSize, .medium)
                 .foregroundStyle(C.mute)
-            HostPill(
-                machine: PhoneMachine(name: values.hostName, shortName: values.hostName, color: PhoneTheme.color(hex: values.hostColor)),
-                muted: values.host.isEmpty)
+                .fixedSize()
+            HStack(spacing: W.pillGap) {
+                PhoneDot(color: values.host.isEmpty ? C.mute : PhoneTheme.color(hex: values.hostColor), size: PhoneTheme.Metric.hostDot)
+                Text(verbatim: values.hostName)
+                    .phoneFont(W.pillSize, .medium)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: !cut, vertical: false)
+            }
+            .padding(.horizontal, W.pillSide)
+            .phoneMinHeight(W.pillHeight, text: W.pillSize)
+            .background(Capsule().fill(C.raised))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(values.destination)
@@ -415,6 +455,11 @@ private struct ShareStatus: View {
     var saved: Bool
     var text: String
 
+    /// A capsule on one line, with the same round ends on two.
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: S.statusHeight / 2, style: .continuous)
+    }
+
     var body: some View {
         HStack(spacing: S.gap) {
             if saved {
@@ -425,20 +470,23 @@ private struct ShareStatus: View {
             } else {
                 ShareSpinner()
             }
+            // A long name at a large text size takes a second line, never a cut in the middle.
             Text(verbatim: text)
                 .phoneFont(S.saveSize, .semibold)
                 .foregroundStyle(C.text)
-                .lineLimit(1)
+                .lineLimit(S.statusLines)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .contentTransition(.opacity)
         }
         .padding(.horizontal, S.statusSide)
+        .padding(.vertical, S.statusVertical)
         .phoneMinHeight(S.statusHeight, text: S.saveSize)
         .background {
-            Capsule().fill(C.raised)
-            Capsule().strokeBorder(saved ? C.add.opacity(0.35) : C.lineStrong, lineWidth: PhoneTheme.Metric.hairline)
+            shape.fill(C.raised)
+            shape.strokeBorder(saved ? C.add.opacity(0.35) : C.lineStrong, lineWidth: PhoneTheme.Metric.hairline)
         }
-        .clipShape(Capsule())
-        .fixedSize()
+        .clipShape(shape)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("share.status")
     }

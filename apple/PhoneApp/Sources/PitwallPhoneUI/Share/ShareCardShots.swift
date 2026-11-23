@@ -33,7 +33,11 @@ public enum ShareCardShot: String, CaseIterable, Sendable {
         case .saved: (ShareCardSample.link.in(.saved), ShareCardSample.linkNote)
         case .kept: (try ShareCardSample.photos().in(.keptForLater), ShareCardSample.photosNote)
         case .keptNoHost:
-            (ShareCardValues(host: "", hostColor: "", text: ShareCardSample.text.text, title: ShareCardSample.text.title, phase: .keptNoHost), "")
+            (
+                ShareCardValues(
+                    host: "", hostColor: "", text: ShareCardSample.text.text, title: ShareCardSample.text.title, phase: .keptNoHost),
+                ""
+            )
         }
     }
 }
@@ -66,16 +70,18 @@ enum ShareCardSample {
         let screens: [PhoneScreen] = [.workspaces, .chat, .ideas]
         let thumbs = try screens.map { screen -> ShareThumb in
             let png = try PhoneSnapshot.png(of: screen)
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: ShareContent.thumbEdge,
+            ]
             guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-                let image = CGImageSourceCreateThumbnailAtIndex(
-                    source, 0,
-                    [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: ShareContent.thumbEdge] as CFDictionary)
+                let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
             else { throw PhoneSnapshot.Failed(description: "the screenshot of \(screen.rawValue) did not read back") }
             let width = Int(PhoneSnapshot.points.width * PhoneSnapshot.scale)
             let height = Int(PhoneSnapshot.points.height * PhoneSnapshot.scale)
             return ShareThumb(id: screen.rawValue, image: image, width: width, height: height)
         }
-        return ShareCardValues(host: "charlot", hostColor: "#4ade80", photos: thumbs, title: ShareContent.title(given: nil, pageTitle: nil, text: nil, link: nil))
+        return ShareCardValues(
+            host: "charlot", hostColor: "#4ade80", photos: thumbs, title: ShareContent.title(given: nil, pageTitle: nil, text: nil, link: nil))
     }
 }
 

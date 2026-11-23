@@ -7,6 +7,8 @@ import UIKit
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
+        // A swipe down would lose a note that the owner typed: Cancel is the way out.
+        isModalInPresentation = true
         let card = ShareExtensionEntry.controller(for: extensionContext)
         addChild(card)
         card.view.frame = view.bounds
