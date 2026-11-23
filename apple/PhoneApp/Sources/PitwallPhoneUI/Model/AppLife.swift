@@ -122,23 +122,41 @@ private final class SystemBackgroundTask {
 ///   task sooner, its handler calls `model.stop()` at once and ends the
 ///   task. A return to active before `keep` cancels the wait: no stop, and
 ///   the task ends.
+///
+/// Card A1101 (CONTRACTS-11.md 7.4): a talk keeps the app and its
+/// connections alive. While a talk runs, a trip to the background starts no
+/// task and no wait; both start when the talk ends, so the connections stop
+/// `keep` seconds after its end. The audio of the talk keeps the app running
+/// meanwhile, and the presence and the notifications go on as in the keep.
 @MainActor
 public final class AppLife {
     let model: PhoneModel
     let keep: TimeInterval
     let wait: @MainActor @Sendable (TimeInterval) async throws -> Void
+    /// The talk of the Ideas tab, or nil.
+    let talk: VoiceTalk?
 
     /// The life is the one that `model` was made with (`PhoneModel.life`).
     /// `keep` is `Limits.phoneBackgroundKeep` in the app. `wait` is the clock
     /// of the keep: the app sleeps, a test gives one that it ends by hand.
     /// It throws when the wait is cancelled.
-    public init(
+    public convenience init(
         model: PhoneModel, keep: TimeInterval = Limits.phoneBackgroundKeep,
         wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
+        self.init(model: model, keep: keep, wait: wait, talk: nil)
+    }
+
+    /// As the public one, with the talk that holds the app awake.
+    init(
+        model: PhoneModel, keep: TimeInterval = Limits.phoneBackgroundKeep,
+        wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        talk: VoiceTalk?
     ) {
         self.model = model
         self.keep = keep
         self.wait = wait
+        self.talk = talk
     }
 
     /// Follows `model.life.phases` until the stream ends, by the rows above.
@@ -152,7 +170,7 @@ public final class AppLife {
                 break
             case .background:
                 // Two background phases with no active one between them: one trip.
-                if trip == nil { trip = BackgroundTrip(model: model, life: model.life, keep: keep, wait: wait) }
+                if trip == nil { trip = BackgroundTrip(model: model, life: model.life, keep: keep, wait: wait, talk: talk) }
             case .active:
                 // A stop that already began finishes before the app starts again.
                 if let back = trip {
@@ -197,23 +215,80 @@ public final class AppLife {
 /// wait of `keep`. It ends in one of three ways, and only one happens: the
 /// time runs out, iOS ends the task, or the app comes back (`cancel`). The
 /// task ends exactly once, and `stop()` runs at most once.
+///
+/// Card A1101: with a talk that runs, the wait begins when the talk ends. iOS
+/// ending the task during the talk ends only the task: the sound of the talk
+/// holds the app. The keep then takes a new task for its wait.
 @MainActor
 private final class BackgroundTrip {
     private let model: PhoneModel
+    private let life: any PhoneLife
+    private let keep: TimeInterval
+    private let wait: @MainActor @Sendable (TimeInterval) async throws -> Void
+    private let talk: VoiceTalk?
     private var end: (@MainActor @Sendable () -> Void)?
     private var timer: Task<Void, Never>?
     private var stopping: Task<Void, Never>?
     /// True when the way of this trip is chosen.
     private var decided = false
+    /// iOS ended the task during a talk, maybe before `beginBackground`
+    /// returned: the task that it returned is over.
+    private var taskOver = false
 
-    init(model: PhoneModel, life: any PhoneLife, keep: TimeInterval, wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void) {
+    init(
+        model: PhoneModel, life: any PhoneLife, keep: TimeInterval, wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void,
+        talk: VoiceTalk?
+    ) {
         self.model = model
-        end = life.beginBackground { [weak self] in self?.stopNow() }
+        self.life = life
+        self.keep = keep
+        self.wait = wait
+        self.talk = talk
+        takeTask()
+        // iOS ended the task before `beginBackground` returned, with no talk.
+        if decided {
+            endTask()
+            return
+        }
+        if let talk {
+            // At once when no talk runs. A trip that ended meanwhile begins nothing.
+            talk.onIdle { [weak self] in self?.startKeep() }
+        } else {
+            startKeep()
+        }
+    }
+
+    /// A task of the system for this trip. One that iOS ends before
+    /// `beginBackground` returns is ended at once and not kept.
+    private func takeTask() {
+        taskOver = false
+        let ending = life.beginBackground { [weak self] in self?.expired() }
+        if taskOver {
+            ending()
+        } else {
+            end = ending
+        }
+    }
+
+    /// iOS ends the task sooner than the app did.
+    private func expired() {
+        if talk?.isRunning == true {
+            taskOver = true
+            endTask()
+            return
+        }
+        stopNow()
+    }
+
+    /// The wait of `keep`, from now, held by a task of the system.
+    private func startKeep() {
+        guard !decided else { return }
+        if end == nil { takeTask() }
+        let (wait, keep) = (wait, keep)
         timer = Task { [weak self] in
             do { try await wait(keep) } catch { return }
             self?.stopNow()
         }
-        // iOS ended the task before `beginBackground` returned.
         if decided {
             timer?.cancel()
             endTask()

@@ -25,6 +25,9 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
     var source: String
     /// When the phone saved it, in milliseconds since 1970.
     var createdMs: Int64
+    /// Card A1101 (CONTRACTS-11.md 2.2): the talk it was said in, or empty.
+    /// Only the host sets it, so the pending file never holds it.
+    var talkID = ""
 
     var id: String { ideaID }
 
@@ -40,7 +43,10 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         case createdMs = "created_ms"
     }
 
-    init(ideaID: String, title: String, body: String, summary: String, transcript: String, source: String, createdMs: Int64) {
+    init(
+        ideaID: String, title: String, body: String, summary: String, transcript: String, source: String, createdMs: Int64,
+        talkID: String = ""
+    ) {
         self.ideaID = ideaID
         self.title = title
         self.body = body
@@ -48,13 +54,14 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         self.transcript = transcript
         self.source = source
         self.createdMs = createdMs
+        self.talkID = talkID
     }
 
     /// The idea that a host answered.
     init(_ idea: PWIdea) {
         self.init(
             ideaID: idea.ideaID, title: idea.title, body: idea.body, summary: idea.summary, transcript: idea.transcript,
-            source: idea.source, createdMs: idea.createdMs)
+            source: idea.source, createdMs: idea.createdMs, talkID: idea.talkID)
     }
 
     /// The command that saves it.

@@ -89,7 +89,7 @@ private actor ScriptedHost {
             commands.append(command)
             reply.commandResult.commandID = command.commandID
             reply.commandResult.result = answer ?? .done(PWDone())
-        case .pairRequest, .keyProof, .pairCancel, nil:
+        case .pairRequest, .keyProof, .pairCancel, .talkAudio, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }
