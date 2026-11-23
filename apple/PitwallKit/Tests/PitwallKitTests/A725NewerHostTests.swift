@@ -75,3 +75,18 @@ private func a725_defaults() throws -> UserDefaults {
     let r9 = next.received(try a725_hostEvent(arm: 40), from: "home")
     #expect(r9)
 }
+
+/// The session that the real engine recorded on protocol 2 (E713): a host of
+/// this schema or an older one never shows the banner, so the Mac's own Local
+/// engine never does.
+@Test func a725_aRecordedEngineSessionShowsNoBanner() throws {
+    let url = repoRoot.appendingPathComponent("tests/fixtures/protocol/v2/session.jsonl")
+    let frames = try ReplaySession.lines(url: url).filter { $0.direction == .host }
+    var messages = 0
+    for line in frames {
+        guard case .message(let message) = try FrameCodec.decodeFromHost(line.frame) else { continue }
+        messages += 1
+        #expect(!NewerHosts.holdsUnknown(message), "frame \(line.n)")
+    }
+    #expect(messages > 50, "the session holds the host's messages")
+}
