@@ -33,7 +33,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// A `claude` whose start takes known times, read from the file `mode` of
 /// its folder: `steps` (the start of 2.2, with debug lines), `hang` (no
 /// answer after the user frame), `auth` (the frames of host 14 after the
-/// user frame), `fast` (no wait). Its first line is a `hook_started` frame.
+/// user frame), `fast` (no wait), `held` (as `steps`, and `initialize` is
+/// answered once the file `go` is there). Its first line is a
+/// `hook_started` frame.
 const SCRIPTED: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
 BIN = "BIN_FOLDER"
@@ -67,6 +69,8 @@ for line in sys.stdin:
     got = json.loads(line)
     if got.get("type") == "control_request":
         if got["request"]["subtype"] == "initialize":
+            while mode == "held" and not os.path.exists(os.path.join(BIN, "go")):
+                time.sleep(0.05)
             wait(0.6)
             log(
                 "Hooks: SessionStart:startup [node /h/.claude/plugins/cache/stripe/start.mjs] (plugin stripe@claude-plugins-official) finished with status 0 (580ms)",
@@ -107,13 +111,53 @@ struct World {
 
 impl World {
     async fn new(mode: &str) -> World {
-        let w = ClaudeWorld::new().await;
+        World::on(ClaudeWorld::new().await, mode)
+    }
+
+    /// `new`, with the stand-in git of `ClaudeWorld::new_with`.
+    async fn with_git(mode: &str) -> World {
+        World::on(ClaudeWorld::new_with(true).await, mode)
+    }
+
+    fn on(w: ClaudeWorld, mode: &str) -> World {
         let claude = w.c.bin.join("claude");
         write(&claude, &SCRIPTED.replace("BIN_FOLDER", &w.c.bin.to_string_lossy()));
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
         let world = World { w };
         world.mode(mode);
         world
+    }
+
+    /// A Claude account `name` of the organization of the workspace, logged
+    /// in on this host (its config folder is there).
+    async fn add_account(&self, name: &str) {
+        let mut organization = {
+            let store = self.w.c.w.store.lock().expect("lock");
+            let project = store.project(&self.w.c.workspace.project_id).expect("read").expect("the project");
+            store
+                .organization(&project.organization_id)
+                .expect("read")
+                .expect("the organization")
+        };
+        organization.accounts.push(pb::AgentAccount {
+            account_id: pitwall_protocol::ids::new_id(),
+            agent: "claude".to_string(),
+            name: name.to_string(),
+        });
+        let update = Body::UpdateOrganization(pb::UpdateOrganization {
+            organization: Some(organization),
+        });
+        assert!(self.w.c.run(update).await.is_ok());
+        std::fs::create_dir_all(self.w.c.w.top.join(format!("home/.claude-{name}"))).expect("the config folder");
+    }
+
+    async fn set_account(&self, chat_id: &str, account: &str) {
+        let update = Body::UpdateChat(pb::UpdateChat {
+            chat_id: chat_id.to_string(),
+            account: Some(account.to_string()),
+            ..Default::default()
+        });
+        assert!(matches!(self.w.c.run(update).await, Ok(Outcome::Chat(_))));
     }
 
     fn mode(&self, mode: &str) {
@@ -478,4 +522,270 @@ async fn e1201_list_chat_starts_is_newest_first_limited_and_knows_its_chats() {
     assert_eq!(w.starts(&other.chat_id, 0).await.expect("one").len(), 1);
     let unknown = w.starts("5c7e2f0a-1111-4222-8333-444455556666", 0).await.expect_err("unknown");
     assert_eq!(unknown.code, ErrorCode::NotFound as i32);
+}
+
+/// Fix round of E1201: a prompt cancelled while its start runs stops the
+/// start at once (CONTRACTS-12.md 2.1), with `cancel_prompt` or with the
+/// `cancel_queued` of `interrupt_chat`. Its debug file is read no more, and
+/// the next prompt, which goes to the same process, takes no part of it:
+/// before, it ended that start with the time of both, and a false WARN.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1201_a_prompt_cancelled_during_its_start_stops_the_start() {
+    let w = World::new("held").await;
+    for by_interrupt in [false, true] {
+        let _ = std::fs::remove_file(w.w.c.bin.join("go"));
+        let chat = w.w.claude_chat().await;
+        let mut subscription = Upper::watch_session(&w.w.c.w.engine, chat.chat_id.clone(), None, false)
+            .await
+            .expect("subscribe");
+        while subscription.replay.recv().await.is_some() {}
+        let prompt_id = w.w.c.send(&chat.chat_id, "one").await;
+        // The start runs: its first steps came.
+        loop {
+            let event = tokio::time::timeout(PATIENCE, subscription.events.recv())
+                .await
+                .expect("the steps came")
+                .expect("an event");
+            if steps_of(&event).is_some() {
+                break;
+            }
+        }
+        let cancel = match by_interrupt {
+            false => Body::CancelPrompt(pb::CancelPrompt {
+                chat_id: chat.chat_id.clone(),
+                prompt_id,
+            }),
+            true => Body::InterruptChat(pb::InterruptChat {
+                chat_id: chat.chat_id.clone(),
+                cancel_queued: true,
+            }),
+        };
+        assert!(matches!(w.w.c.run(cancel).await, Ok(Outcome::Done(_))));
+        let starts = w.starts(&chat.chat_id, 0).await.expect("the starts");
+        assert_eq!(starts.len(), 1, "the start ended with the cancel");
+        assert_eq!(starts[0].outcome, "stopped");
+        let end = starts[0].steps.clone().expect("the steps");
+        assert!(end.done);
+        assert!(end.steps.iter().all(|step| step.state() != pb::StartStepState::Running), "{end:?}");
+        // The process goes on; the next prompt goes to it with no start.
+        write(&w.w.c.bin.join("go"), "");
+        let events = w.follow(&chat.chat_id, "two", |event| turn_completed(event).is_some()).await;
+        assert!(
+            events.iter().all(|(_, event)| steps_of(event).is_none()),
+            "a prompt to a live process has no steps"
+        );
+        let starts = w.starts(&chat.chat_id, 0).await.expect("the starts");
+        assert_eq!(starts.len(), 1, "the next prompt took over no start");
+        assert_eq!((starts[0].outcome.as_str(), starts[0].steps.as_ref()), ("stopped", Some(&end)));
+        let stored = w.w.c.events(&chat.chat_id).await;
+        assert_eq!(stored.iter().filter(|event| steps_of(event).is_some()).count(), 1, "one note");
+    }
+}
+
+/// Fix round of E1201: the account of a chat changes while its start runs
+/// beside the lock (the listing below the workspace folder waits): the
+/// start begins again for that account and goes on (2.1). Its row and its
+/// span name the account it ran under.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1201_a_start_that_begins_again_for_another_account_names_that_account() {
+    let w = World::with_git("fast").await;
+    w.add_account("b").await;
+    let chat = w.w.c.chat_of("claude", "a").await.expect("a Claude chat");
+    assert_eq!(chat.account, "a");
+
+    w.w.git_hold(true);
+    w.w.c.send(&chat.chat_id, "one").await;
+    w.w.git_held().await;
+    w.set_account(&chat.chat_id, "b").await;
+    w.w.git_hold(false);
+    w.w.c.turns(&chat.chat_id, 1).await;
+
+    let starts = w.starts(&chat.chat_id, 0).await.expect("the starts");
+    assert_eq!(starts.len(), 1, "one start, that began again");
+    assert_eq!((starts[0].account.as_str(), starts[0].outcome.as_str()), ("b", "ok"));
+    let process = w.w.c.notes(&chat.chat_id, "process");
+    assert_eq!(process.len(), 1);
+    assert_eq!(process[0]["account"], "b");
+}
+
+/// Fix round of E1201: a process that the engine itself stops during its
+/// start (here for a change of account, CONTRACTS-6.md 9.1) ends that start
+/// `stopped`, not `failed`; the start of the next process for the new
+/// account is a start of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1201_a_start_whose_process_the_engine_stops_is_stopped() {
+    let w = World::new("held").await;
+    w.add_account("b").await;
+    let chat = w.w.c.chat_of("claude", "a").await.expect("a Claude chat");
+    w.w.c.send(&chat.chat_id, "one").await;
+    // Its process runs and waits before its answer to `initialize`.
+    let deadline = Instant::now() + PATIENCE;
+    while w.w.claude_starts().is_empty() {
+        assert!(Instant::now() < deadline, "no process started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    w.set_account(&chat.chat_id, "b").await;
+    write(&w.w.c.bin.join("go"), "");
+    w.w.c.turns(&chat.chat_id, 1).await;
+    let starts = w.starts(&chat.chat_id, 0).await.expect("the starts");
+    let seen: Vec<(&str, &str)> = starts
+        .iter()
+        .map(|start| (start.account.as_str(), start.outcome.as_str()))
+        .collect();
+    assert_eq!(seen, [("b", "ok"), ("a", "stopped")], "newest first");
+}
+
+/// What a test subscriber of `tracing` saw of one span.
+#[derive(Debug, Clone, Default)]
+struct SeenSpan {
+    name: &'static str,
+    parent: Option<u64>,
+    entered: u32,
+}
+
+/// A subscriber that keeps each span with its parent and how often it was
+/// entered. Spans with no explicit parent take the span that the thread is
+/// in.
+#[derive(Default)]
+struct Spans {
+    next: std::sync::atomic::AtomicU64,
+    spans: std::sync::Mutex<std::collections::HashMap<u64, SeenSpan>>,
+    current: std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, Vec<u64>>>,
+}
+
+struct SpansSubscriber(std::sync::Arc<Spans>);
+
+impl tracing::Subscriber for SpansSubscriber {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        let id = self.0.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let parent = match span.parent() {
+            Some(parent) => Some(parent.into_u64()),
+            None if span.is_contextual() => self
+                .0
+                .current
+                .lock()
+                .expect("lock")
+                .get(&std::thread::current().id())
+                .and_then(|stack| stack.last().copied()),
+            None => None,
+        };
+        let seen = SeenSpan {
+            name: span.metadata().name(),
+            parent,
+            entered: 0,
+        };
+        self.0.spans.lock().expect("lock").insert(id, seen);
+        tracing::span::Id::from_u64(id)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, _: &tracing::Event<'_>) {}
+
+    fn enter(&self, span: &tracing::span::Id) {
+        if let Some(seen) = self.0.spans.lock().expect("lock").get_mut(&span.into_u64()) {
+            seen.entered += 1;
+        }
+        let mut current = self.0.current.lock().expect("lock");
+        current.entry(std::thread::current().id()).or_default().push(span.into_u64());
+    }
+
+    fn exit(&self, span: &tracing::span::Id) {
+        let mut current = self.0.current.lock().expect("lock");
+        if let Some(stack) = current.get_mut(&std::thread::current().id())
+            && let Some(at) = stack.iter().rposition(|id| *id == span.into_u64())
+        {
+            stack.remove(at);
+        }
+    }
+}
+
+/// Fix round of E1201 (CONTRACTS-12.md section 5): each of the six step
+/// spans is a child of `chat.start` and is entered while its step runs, and
+/// the work before the spawn and before the prompt runs in the child spans
+/// of `prepare` and `checkpoint`. The whole engine runs on threads that
+/// all report to one test subscriber.
+#[test]
+fn e1201_the_step_spans_are_entered_and_hold_the_work_of_their_step() {
+    let spans = std::sync::Arc::new(Spans::default());
+    let dispatch = tracing::Dispatch::new(SpansSubscriber(spans.clone()));
+    // With one dispatcher only, `tracing` asks the dispatcher of the thread
+    // that first meets a span whether it is ever wanted: the thread of
+    // another test of this binary has none, and the answer would stay
+    // "never". A second one makes it ask every registered dispatcher.
+    let _second = tracing::Dispatch::new(SpansSubscriber(std::sync::Arc::default()));
+    let _main = tracing::dispatcher::set_default(&dispatch);
+    let on_threads = dispatch.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            // For the whole life of the thread.
+            std::mem::forget(tracing::dispatcher::set_default(&on_threads));
+        })
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let w = World::new("steps").await;
+        let chat = w.w.claude_chat().await;
+        w.follow(&chat.chat_id, "Say ready", |event| turn_completed(event).is_some()).await;
+        let starts = w.starts(&chat.chat_id, 0).await.expect("the starts");
+        assert_eq!(starts[0].outcome, "ok");
+    });
+    drop(runtime);
+
+    let seen = spans.spans.lock().expect("lock").clone();
+    let named = |name: &str| -> Vec<(u64, SeenSpan)> {
+        seen.iter()
+            .filter(|(_, span)| span.name == name)
+            .map(|(id, span)| (*id, span.clone()))
+            .collect()
+    };
+    let start = named("chat.start");
+    assert_eq!(start.len(), 1, "one start");
+    let start = start[0].0;
+    let step = |name: &str| -> u64 {
+        let found: Vec<(u64, SeenSpan)> = named(name).into_iter().filter(|(_, span)| span.parent == Some(start)).collect();
+        assert_eq!(found.len(), 1, "one step {name} in chat.start");
+        assert!(found[0].1.entered > 0, "the step {name} was entered");
+        found[0].0
+    };
+    let steps: Vec<u64> = IDS.iter().map(|id| step(id)).collect();
+    let within = |mut id: u64, ancestor: u64| loop {
+        if id == ancestor {
+            return true;
+        }
+        match seen.get(&id).and_then(|span| span.parent) {
+            Some(parent) => id = parent,
+            None => return false,
+        }
+    };
+    let children = |name: &str, of: u64| {
+        let found: Vec<(u64, SeenSpan)> = named(name).into_iter().filter(|(id, _)| within(*id, of)).collect();
+        assert!(!found.is_empty(), "{name} in its step");
+        assert!(found.iter().all(|(_, span)| span.entered > 0), "{name} was entered");
+    };
+    children("claude_below", steps[0]);
+    children("claude_checked", steps[0]);
+    for name in [
+        "listed_before_prompt",
+        "claude_config_holds",
+        "take_checkpoint",
+        "checkpoint_lock",
+        "git",
+    ] {
+        children(name, steps[3]);
+    }
+    // The listing before the prompt is timed alone, not with the delivery.
+    let listing = named("listed_before_prompt");
+    assert!(
+        named("take_checkpoint")
+            .iter()
+            .all(|(id, _)| !listing.iter().any(|(listed, _)| within(*id, *listed)))
+    );
 }

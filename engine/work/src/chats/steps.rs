@@ -43,8 +43,11 @@ pub(super) const FIRST_REPLY: usize = 5;
 pub(super) enum Outcome {
     /// The first output of the agent came.
     Ok,
+    /// The start failed, or its process crashed.
     Failed,
-    /// The owner, an archive or the planned stop of the engine stopped it.
+    /// The owner, an archive, the planned stop of the engine or the engine
+    /// itself stopped it (a change of model, tools or account), or its
+    /// prompt left before it was given.
     Stopped,
 }
 
@@ -136,6 +139,15 @@ impl Start {
     /// The span of the step that runs, for the work of that step.
     pub(super) fn step_span(&self) -> &tracing::Span {
         &self.step_span
+    }
+
+    /// The start began again for another account (2.1): its row and its
+    /// span name that one.
+    pub(super) fn set_account(&mut self, account: &str) {
+        if self.account != account {
+            self.account = account.to_string();
+            self.span.record("account", tracing::field::display(account));
+        }
     }
 
     /// True once the moment of `step` came (it is `DONE` or `FAILED`).
@@ -277,8 +289,10 @@ impl Start {
                 "needs-auth" => "needs_auth".to_string(),
                 other => other.to_string(),
             };
+            // The key of the debug file: the name cut as there.
+            let name = debug_log::cut(name);
             let child = all.entry(name.clone()).or_insert_with(|| pb::StartStepChild {
-                name: debug_log::cut(name),
+                name,
                 ..Default::default()
             });
             if status != "failed" {
@@ -320,6 +334,12 @@ impl Start {
             mcp_other: self.counts[3],
         }
     }
+}
+
+/// The span of the step of the start that runs, for the work of the engine
+/// in that step (section 5); none with no start.
+pub(super) fn step_now(st: &State) -> tracing::Span {
+    st.start.as_ref().map_or_else(tracing::Span::none, |start| start.step_span.clone())
 }
 
 /// The span of one step, a child of `chat.start` (section 5).
@@ -456,11 +476,16 @@ impl Engine {
     }
 
     /// A start of a process of a Claude chat begins (2.1): its steps, with
-    /// `prepare` running, go to the subscribers at once. A start that runs
-    /// already (it began again for another account) goes on.
-    pub(super) fn start_begins(&self, chat: &Arc<Chat>, st: &mut State) {
-        if st.start.is_some() {
-            return;
+    /// `prepare` running, go to the subscribers at once. `again`: a start
+    /// beside the lock ran already, and this one takes over from it (it
+    /// began again for another account): its steps go on, under the
+    /// account of now. Else a start that is still there was left by a start
+    /// that ended in a panic: it failed.
+    pub(super) fn start_begins(&self, chat: &Arc<Chat>, st: &mut State, again: bool) {
+        match st.start.as_mut() {
+            Some(start) if again => return start.set_account(&st.row.account),
+            Some(_) => self.end_start(chat, st, Outcome::Failed),
+            None => {}
         }
         let host = crate::move_in::host_name();
         st.start = Some(Start::begin(
@@ -478,6 +503,16 @@ impl Engine {
     pub(super) fn start_step(&self, chat: &Arc<Chat>, st: &mut State, step: usize) {
         if st.start.as_mut().is_some_and(|start| start.step_ended(step, Instant::now())) {
             self.start_changed(chat, st);
+        }
+    }
+
+    /// The prompt of a start left before it was given (2.1): the queue is
+    /// empty, no turn runs, and the engine has no prompt of its own to
+    /// give. The start is stopped: its debug file is read no more, and the
+    /// next prompt, given to the same process, is no part of it.
+    pub(super) fn start_without_prompt(&self, chat: &Chat, st: &mut State) {
+        if st.queue.is_empty() && st.turn.is_none() && st.again.is_none() && !st.again_accepted() {
+            self.end_start(chat, st, Outcome::Stopped);
         }
     }
 
@@ -592,9 +627,17 @@ impl Engine {
     /// fails it (section 7); a `result` of a turn that the owner
     /// interrupted stops it.
     pub(super) fn start_frame(&self, chat: &Arc<Chat>, st: &mut State, generation: u64, line: &[u8]) {
-        if !st.start.as_ref().is_some_and(|start| start.generation == Some(generation)) {
+        let Some(step) = st
+            .start
+            .as_ref()
+            .filter(|start| start.generation == Some(generation))
+            .map(|start| start.step_span.clone())
+        else {
             return;
-        }
+        };
+        // The frame is handled in the span of the step that it may end
+        // (section 5).
+        let _in_step = step.enter();
         let now = Instant::now();
         let frame: Value = serde_json::from_slice(line).unwrap_or(Value::Null);
         let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -865,6 +908,83 @@ mod tests {
         let mut fast = Start::begin("c", "w", "a", "h", 0, t0);
         fast.end(Outcome::Ok, t0 + START_SLOW_WARN);
         assert_eq!(slow_line("c1", &fast.to_pb()), None);
+    }
+
+    /// A server whose name is longer than a child's text is one child: the
+    /// debug file gives it cut, `system/init` whole.
+    #[test]
+    fn e1201_a_long_server_name_is_one_child_from_both_sources() {
+        let long = "s".repeat(pitwall_core::limits::START_CHILD_TEXT_MAX_BYTES + 50);
+        let mut start = Start::begin("c", "w", "a", "h", 0, Instant::now());
+        let line = format!("t [DEBUG] MCP server \"{long}\": Successfully connected (transport: stdio) in 9ms");
+        start.add_line(debug_log::parse_line(&line).expect("a child"));
+        start.set_init(vec![(long.clone(), "connected".to_string())]);
+        let children = start.to_pb().steps[MCP].children.clone();
+        assert_eq!(children.len(), 1, "{children:?}");
+        assert_eq!((children[0].status.as_str(), children[0].duration_ms), ("connected", Some(9)));
+    }
+
+    #[test]
+    fn e1201_a_start_that_begins_again_takes_the_account_of_now() {
+        let mut start = Start::begin("c", "w", "a", "h", 0, Instant::now());
+        start.set_account("b");
+        assert_eq!(start.account, "b");
+    }
+
+    /// A start that is still there when the next one begins, with no start
+    /// beside the lock (the task of a start ended in a panic, and its guard
+    /// freed `starting` only), failed; the new start is one of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1201_a_start_left_by_a_panic_fails_when_the_next_one_begins() {
+        let w = super::super::world::claude_world::ClaudeWorld::new().await;
+        let engine = &w.c.w.engine;
+        let created = w.claude_chat().await;
+        let chat = engine.chat(&created.chat_id).expect("the chat");
+        let left = Start::begin(&chat.chat_id, &chat.workspace_id, "a", "h", now_ms(), Instant::now());
+        let left_id = left.start_id.clone();
+        {
+            let mut st = chat.state.lock().await;
+            assert!(st.starting.is_none() && st.run.is_none());
+            st.start = Some(left);
+        }
+        // The two starts are told apart by their start time.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        w.c.send(&chat.chat_id, "one").await;
+        w.c.turns(&chat.chat_id, 1).await;
+        let rows = engine.store(|s| s.chat_starts(&chat.chat_id, 10)).expect("the starts");
+        let seen: Vec<(bool, &str)> = rows.iter().map(|row| (row.start_id == left_id, row.outcome.as_str())).collect();
+        assert_eq!(seen, [(false, "ok"), (true, "failed")], "newest first");
+    }
+
+    /// The debug file is made before the last check of a stop (section 3):
+    /// it is there when the start waits right before that check, and a stop
+    /// that counts then starts no process. The start is stopped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1201_the_debug_file_is_made_before_the_last_check_of_a_stop() {
+        use std::future::Future;
+        use std::pin::pin;
+
+        let w = super::super::world::claude_world::ClaudeWorld::new().await;
+        let engine = &w.c.w.engine;
+        let chat = w.claude_chat().await;
+        *engine.chats().pause.at.lock().expect("the hook") = Some("claude:spawn");
+        w.c.send(&chat.chat_id, "one").await;
+        tokio::time::timeout(Duration::from_secs(60), engine.chats().pause.reached.notified())
+            .await
+            .expect("the start came to the spawn");
+        let folder = w.c.w.top.join("root/state/chats").join(&chat.chat_id);
+        assert!(folder.join("claude-1.txt").exists(), "made before the last check");
+        // The stop counts, then waits for the lock that the start holds.
+        let mut stop = pin!(engine.stop_chat(&chat.chat_id));
+        let waits = std::future::poll_fn(|cx| std::task::Poll::Ready(stop.as_mut().poll(cx).is_pending())).await;
+        assert!(waits, "the stop waits for the lock of the chat");
+        engine.chats().pause.go.notify_one();
+        stop.await.expect("stop_chat");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(w.claude_starts().is_empty(), "a Claude process started after the stop");
+        let rows = engine.store(|s| s.chat_starts(&chat.chat_id, 10)).expect("the starts");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "stopped");
     }
 
     #[tokio::test]

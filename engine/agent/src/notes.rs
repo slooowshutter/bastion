@@ -42,6 +42,19 @@ pub fn process(pid: u32, version: &str, resume: bool, account: &str) -> Vec<u8> 
     bytes(json!({ "pitwall": "process", "pid": pid, "version": version, "resume": resume, "account": account }))
 }
 
+/// `process`, with the host that runs it: the notice of a login that
+/// failed names it (CONTRACTS-12.md 7.1).
+pub fn process_on_host(pid: u32, version: &str, resume: bool, account: &str, host: &str) -> Vec<u8> {
+    bytes(json!({
+        "pitwall": "process",
+        "pid": pid,
+        "version": version,
+        "resume": resume,
+        "account": account,
+        "host": host,
+    }))
+}
+
 /// The agent process ended. `reason` is `stopped`, `crashed`, `idle` or
 /// `engine_stop`.
 pub fn exit(code: Option<i32>, signal: Option<&str>, reason: &str) -> Vec<u8> {
@@ -489,6 +502,14 @@ mod tests {
             mcp_failed: 16,
             mcp_other: 1,
         }
+    }
+
+    #[test]
+    fn e1201_the_note_process_names_its_host() {
+        assert_eq!(
+            parsed(process_on_host(42, "2.1.322", true, "b", "charlot")),
+            json!({ "pitwall": "process", "pid": 42, "version": "2.1.322", "resume": true, "account": "b", "host": "charlot" })
+        );
     }
 
     #[test]

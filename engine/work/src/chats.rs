@@ -643,14 +643,6 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
     lines.join("\n")
 }
 
-/// The note `process` with the key `host`: the host that the notice of a
-/// login that failed names (CONTRACTS-12.md 7.1).
-fn process_note(pid: u32, version: &str, resume: bool, account: &str) -> Vec<u8> {
-    let mut note: Value = serde_json::from_slice(&notes::process(pid, version, resume, account)).unwrap_or_else(|_| json!({}));
-    note["host"] = json!(crate::move_in::host_name());
-    note.to_string().into_bytes()
-}
-
 /// A `system` frame `hook_started` adds its `hook_id`, `hook_response`
 /// takes it away. Any other line changes nothing.
 fn note_hook(hooks: &mut HashSet<String>, line: &[u8]) {
@@ -1584,18 +1576,21 @@ impl Engine {
     /// below of the listing); the stop of the owner is compared once more
     /// right before the program runs.
     fn begin_start(&self, chat: &Arc<Chat>, st: &mut State) {
+        let again = st.starting.is_some();
         st.start_tokens += 1;
         let token = st.start_tokens;
         st.starting = Some((token, st.stops_seen));
         // CONTRACTS-12.md 2.1: the steps of a start, for Claude only.
         if st.decoder.kind() == AgentKind::Claude {
-            self.start_begins(chat, st);
+            self.start_begins(chat, st, again);
         }
         // `list_models` waits for this start's own end, not for the failure
         // of an older one (E61 second check, item 3).
         st.acp.failed = None;
         let (engine, chat) = (self.clone(), chat.clone());
-        tokio::spawn(async move { engine.start_beside(chat, token).await });
+        // In the step `prepare` of a Claude start (CONTRACTS-12.md 5).
+        let prepare = steps::step_now(st);
+        tokio::spawn(async move { engine.start_beside(chat, token).await }.instrument(prepare));
     }
 
     /// A start beside the lock runs for the chat, and no stop of the owner
@@ -1758,19 +1753,20 @@ impl Engine {
         self.claude_checked(&chat.workspace_id, &agent_id, Ok(below), false)
             .instrument(checked)
             .await?;
-        self.pause_point("claude:spawn").await;
-        if !self.start_holds(chat, st, token)? {
-            return Err(Failed::stopped());
-        }
-        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
         // CONTRACTS-12.md section 3: Claude's debug file of this process,
-        // made empty by the engine; with none the start goes on.
+        // made empty by the engine; with none the start goes on. Before the
+        // last check of a stop: a stop during this await starts nothing.
         match steps::new_debug_file(&chat.dir).await {
             Ok(file) => spec.debug_file = Some(file),
             Err(error) => {
                 tracing::warn!(%error, chat = %chat.chat_id, "the debug file of a Claude start could not be made: it starts with no debug flags")
             }
         }
+        self.pause_point("claude:spawn").await;
+        if !self.start_holds(chat, st, token)? {
+            return Err(Failed::stopped());
+        }
+        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
         // The engine calls spawn: the end of `prepare` (2.2).
         self.start_step(chat, st, steps::PREPARE);
         let (process, output) = match AgentProcess::start(&spec, &chat.chat_id) {
@@ -1878,12 +1874,18 @@ impl Engine {
         }
         st.listing = Some(generation);
         let stops = st.stops_seen;
-        // CONTRACTS-12.md section 5: timed in the step `checkpoint`.
-        let span = match &st.start {
+        // CONTRACTS-12.md section 5: in the step `checkpoint`, the listing
+        // in a span of its own.
+        let listing = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "listed_before_prompt"),
             None => tracing::Span::none(),
         };
-        tokio::spawn(self.clone().listed_before_prompt(chat.clone(), generation, stops).instrument(span));
+        let step = steps::step_now(st);
+        tokio::spawn(
+            self.clone()
+                .listed_before_prompt(chat.clone(), generation, stops, listing)
+                .instrument(step),
+        );
     }
 
     /// The listing of `list_before_prompt` for the process `generation`,
@@ -1900,9 +1902,10 @@ impl Engine {
         chat: Arc<Chat>,
         generation: u64,
         stops: u64,
+        listing: tracing::Span,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
-            let listed = self.claude_below(&chat.workspace_id).await;
+            let listed = self.claude_below(&chat.workspace_id).instrument(listing).await;
             let mut st = chat.state.lock().await;
             if st.listing == Some(generation) {
                 st.listing = None;
@@ -2050,7 +2053,10 @@ impl Engine {
         }
         st.started += 1;
         let generation = st.started;
-        let note = process_note(process.pid(), &st.agent_version, resume, &st.row.account);
+        // With the host, which the notice of a login that failed names
+        // (CONTRACTS-12.md 7.1).
+        let host = crate::move_in::host_name();
+        let note = notes::process_on_host(process.pid(), &st.agent_version, resume, &st.row.account, &host);
         st.process = Some(process);
         st.run = Some(Run {
             generation,
@@ -2110,6 +2116,7 @@ impl Engine {
                         "retry",
                         "",
                     );
+                    self.end_start(chat, &mut st, steps::Outcome::Failed);
                     self.begin_stop(chat, &mut st, "stopped");
                     self.publish_chat(&mut st);
                 }
@@ -2211,9 +2218,16 @@ impl Engine {
                 if let Some(run) = st.run.as_mut() {
                     run.ready = true;
                 }
-                self.send_server_choices(chat, st).await;
-                self.set_slot(&chat.chat_id, Some(Instant::now()));
-                self.start_head(chat, st, false).await;
+                // Up to the user frame: the step `checkpoint` of a start
+                // (CONTRACTS-12.md 5).
+                let checkpoint = steps::step_now(st);
+                async {
+                    self.send_server_choices(chat, st).await;
+                    self.set_slot(&chat.chat_id, Some(Instant::now()));
+                    self.start_head(chat, st, false).await;
+                }
+                .instrument(checkpoint)
+                .await;
             }
             // The decoder made the notice of the error, with the words of
             // the agent and no action; the notice of the engine after it
@@ -2287,6 +2301,7 @@ impl Engine {
             "retry",
             "",
         );
+        self.end_start(chat, &mut st, steps::Outcome::Failed);
         self.begin_stop(chat, &mut st, "stopped");
         self.publish_chat(&mut st);
     }
@@ -2298,6 +2313,7 @@ impl Engine {
         self.free_slot(&chat.chat_id);
         let reason = run.as_ref().and_then(|run| run.reason);
         let ready = run.as_ref().is_some_and(|run| run.ready);
+        let refused = run.as_ref().is_some_and(|run| run.config_refused);
         let kind = st.decoder.kind();
         if kind == AgentKind::Claude && reason.is_none() && run.is_some_and(|run| !run.ready) {
             self.notice_with(
@@ -2310,10 +2326,11 @@ impl Engine {
             );
         }
         // A start of this process that did not end (CONTRACTS-12.md 2.2):
-        // the end of an idle process or of the engine is a stop.
+        // an end that the engine caused is a stop; a crash, or a place that
+        // failed its check, a failure.
         if st.start.as_ref().is_some_and(|start| start.generation == Some(generation)) {
             let outcome = match reason {
-                Some("idle" | "engine_stop") => steps::Outcome::Stopped,
+                Some(_) if !refused => steps::Outcome::Stopped,
                 _ => steps::Outcome::Failed,
             };
             self.end_start(chat, &mut st, outcome);
@@ -2562,6 +2579,11 @@ impl Engine {
         // queue of a chat in `LIMIT_WAIT` waits for the owner's choice
         // (CONTRACTS-6.md 9.2).
         if st.again.is_none() && !st.again_accepted() && (st.queue.is_empty() || st.limit_wait().is_some()) {
+            // A ready process with nothing to send: no first reply comes
+            // for its start (CONTRACTS-12.md 2.1).
+            if st.run.as_ref().is_some_and(|run| run.ready) {
+                self.end_start(chat, st, steps::Outcome::Stopped);
+            }
             return;
         }
         match (&st.run, st.process.is_some()) {
@@ -3178,6 +3200,7 @@ impl Engine {
         self.record(chat, st, Source::Engine, &notes::cancel(prompt_id))?;
         self.store(|s| s.set_chat_prompt_state(&chat.chat_id, prompt_id, pb::PromptState::Cancelled))?;
         st.queue.retain(|queued| queued.row.prompt_id != prompt_id);
+        self.start_without_prompt(chat, st);
         Ok(())
     }
 
@@ -3214,6 +3237,7 @@ impl Engine {
             // before the queue: it goes with it.
             st.again = None;
             st.again_id = None;
+            self.start_without_prompt(&chat, &mut st);
         }
         let open = st.turn.as_ref().filter(|turn| !turn.interrupted).map(|turn| turn.turn_id.clone());
         if let Some(turn_id) = open

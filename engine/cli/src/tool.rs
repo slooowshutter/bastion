@@ -361,8 +361,6 @@ fn item_text(item: &Option<pb::Item>) -> String {
     }
 }
 
-/// One line for one stored event of a chat: its number, its kind, and the
-/// short text that is of use.
 /// Seconds with one decimal.
 fn seconds(ms: u64) -> String {
     format!("{:.1}", ms as f64 / 1_000.0)
@@ -470,6 +468,8 @@ pub fn starts_lines(starts: &[pb::ChatStart], time: impl Fn(u64) -> String) -> V
     lines
 }
 
+/// One line for one stored event of a chat: its number, its kind, and the
+/// short text that is of use.
 pub fn event_line(event: &pb::AgentEvent) -> String {
     use pb::agent_event::Body as Event;
     let (kind, text) = match &event.body {

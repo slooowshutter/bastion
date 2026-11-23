@@ -1038,9 +1038,9 @@ impl Decoder {
                 turn: entries,
             }),
         ));
-        let (status, category, message) = turn_status(obj, interrupted);
         let rejected = self.state.turn.as_ref().is_some_and(|turn| turn.rejected);
         let limit = is_limit(obj, rejected);
+        let (status, category, message) = turn_status(obj, interrupted, limit);
         let worked = self.state.turn.as_ref().is_some_and(|turn| turn.worked);
         if raw_ref.is_some() {
             self.state.last = Some((turn_id.clone(), worked));
@@ -1505,11 +1505,13 @@ fn is_limit(obj: &Value, rejected: bool) -> bool {
 }
 
 /// CONTRACTS-12.md 7.2: a `result` with `is_error` true is never
-/// `COMPLETED`. With the subtype `success` its text is the error.
-fn turn_status(obj: &Value, interrupted: bool) -> (pb::TurnStatus, String, String) {
+/// `COMPLETED`. With the subtype `success` its text is the error. Except at
+/// a usage limit (`limit`): that status stays as before part 12, so the
+/// limit wait and its notifications do not change.
+fn turn_status(obj: &Value, interrupted: bool, limit: bool) -> (pb::TurnStatus, String, String) {
     let is_error = obj.get("is_error").and_then(Value::as_bool) == Some(true);
     match get_str(obj, "subtype") {
-        "success" if is_error => (pb::TurnStatus::Failed, "agent".to_string(), get_str(obj, "result").to_string()),
+        "success" if is_error && !limit => (pb::TurnStatus::Failed, "agent".to_string(), get_str(obj, "result").to_string()),
         "success" => (pb::TurnStatus::Completed, String::new(), String::new()),
         "error_max_turns" => (pb::TurnStatus::MaxTurns, String::new(), String::new()),
         "error_during_execution" => {
