@@ -25,6 +25,8 @@ enum AgentLoadsMetrics {
     static let namesSpacing: CGFloat = 4
     static let namesGap: CGFloat = 10
     static let partLabel: CGFloat = 84
+    /// The folder of a source's skills, under their names.
+    static let folderTop: CGFloat = 6
     /// The chevron of a count that opens its names.
     static let chevron: CGFloat = 8.5
     static let partsTop: CGFloat = 8
@@ -53,9 +55,8 @@ struct AgentLoadsSection<Bastion: View>: View {
                 AgentLoadsPickers(tokens: tokens, loads: loads, choices: choices, keys: keys)
                 AgentLoadsStateLine(tokens: tokens, loads: loads, agentName: agentName, isClaude: agent?.kind == .claude, hostName: choices.hostName)
             }
-            AgentsHeading(
-                title: "MCP servers",
-                aside: shown.map { "\(bastionCount + $0.serverCount) for \(agentName)" } ?? "\(bastionCount) in Bastion", tokens: tokens)
+            // Before the agent is read, Bastion's group says its own count: the heading says none.
+            AgentsHeading(title: "MCP servers", aside: shown.map { "\(bastionCount + $0.serverCount) for \(agentName)" } ?? "", tokens: tokens)
             bastion()
             if shown == nil, loads.reading {
                 AgentLoadsEmpty(text: "The servers of \(agentName)'s own settings, of its plugins and of claude.ai show here once read.", tokens: tokens)
@@ -462,7 +463,8 @@ private struct AgentLoadsPaste: View {
             }
         }
         .padding(AgentsMetrics.formInset)
-        .background(RoundedRectangle(cornerRadius: AgentsMetrics.formRadius).fill(Color(SettingsMetrics.white, alpha: AgentsMetrics.formAlpha)))
+        // The text's color, not white: the box shows on a theme the owner made light too.
+        .background(RoundedRectangle(cornerRadius: AgentsMetrics.formRadius).fill(Color(tokens.text, alpha: AgentsMetrics.formAlpha)))
         .padding(.top, AgentLoadsMetrics.pasteTop)
     }
 }
@@ -504,12 +506,12 @@ private struct AgentLoadsPluginRow: View {
     @ObservedObject var loads: AgentLoadsState
     let keys: AgentLoadsState.Keys
     let plugin: AgentLoadsShown.Plugin
-    @State private var open = false
 
     var body: some View {
         let mute = AgentsMetrics.mute(tokens)
         let row = "plugin:\(plugin.id)"
         let busy = loads.busy[row]
+        let open = loads.openParts.contains(plugin.id)
         HStack(alignment: .top, spacing: SettingsMetrics.rowSpacing) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: AgentsMetrics.nameSpacing) {
@@ -530,7 +532,7 @@ private struct AgentLoadsPluginRow: View {
                         Text(" · ").foregroundStyle(mute).text(tokens, SettingsMetrics.descriptionFont)
                     }
                     if !plugin.countsText.isEmpty {
-                        AgentLoadsDisclosure(title: plugin.countsText, open: open, tokens: tokens) { open.toggle() }
+                        AgentLoadsDisclosure(title: plugin.countsText, open: open, tokens: tokens) { loads.toggleParts(plugin.id) }
                             .accessibilityLabel("\(plugin.countsText) of \(plugin.name)")
                     }
                 }
@@ -567,14 +569,12 @@ private struct AgentLoadsPluginParts: View {
         let parts = [("Skills", plugin.skills), ("Hooks", plugin.hooks), ("MCP servers", plugin.servers)].filter { !$0.1.isEmpty }
         VStack(alignment: .leading, spacing: AgentLoadsMetrics.partsSpacing) {
             ForEach(parts, id: \.0) { title, names in
-                HStack(alignment: .firstTextBaseline, spacing: AgentsMetrics.nameSpacing) {
+                HStack(alignment: .top, spacing: AgentsMetrics.nameSpacing) {
                     Text(title).foregroundStyle(AgentsMetrics.mute(tokens)).text(tokens, SettingsMetrics.descriptionFont)
                         .frame(width: AgentLoadsMetrics.partLabel, alignment: .leading)
-                    Text(names.joined(separator: ", "))
-                        .font(tokens.mono(AgentLoadsMetrics.folderFont))
-                        .foregroundStyle(Color(tokens.soft))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // The names' first line on the label's.
+                    AgentLoadsNames(names: names, tokens: tokens)
+                        .padding(.top, (SettingsMetrics.descriptionFont - AgentLoadsMetrics.folderFont) * SettingsMetrics.bodyLeading / 2)
                 }
             }
         }
@@ -584,8 +584,8 @@ private struct AgentLoadsPluginParts: View {
 
 // MARK: - Skills and hooks
 
-/// The skills of one source, as one row: the source and the folder that holds them at the left, their names at the
-/// right. Skills in several folders: each with its own, at the right of its name.
+/// The skills of one source, as one row: the source at the left, their names at the right and the folder that holds
+/// them under the names. Skills in several folders: each with its own, at the right of its name.
 private struct AgentLoadsSkillGroup: View {
     let tokens: StyleTokens
     let group: AgentLoadsShown.ItemGroup
@@ -598,66 +598,87 @@ private struct AgentLoadsSkillGroup: View {
                     HStack(alignment: .firstTextBaseline, spacing: SettingsMetrics.rowSpacing) {
                         Text(item.name).font(tokens.mono(AgentLoadsMetrics.folderFont + 0.5)).foregroundStyle(Color(tokens.text)).lineLimit(1).fixedSize()
                         Spacer(minLength: 0)
-                        Text(item.folder)
-                            .font(tokens.mono(AgentLoadsMetrics.folderFont))
-                            .foregroundStyle(AgentsMetrics.mute(tokens))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(item.folder)
+                        AgentLoadsFolder(folder: item.folder, size: AgentLoadsMetrics.folderFont, tokens: tokens)
                     }
                     .padding(.vertical, AgentLoadsMetrics.itemPadding)
                 }
             }
         } else {
-            AgentLoadsSourceRow(tokens: tokens, title: group.title, detail: group.folder, detailIsFolder: true, names: group.items.map(\.name))
-                .help(group.items.map(\.folder).joined(separator: "\n"))
+            AgentLoadsSourceRow(tokens: tokens, title: group.title, note: group.note, names: group.items.map(\.name), folder: group.folder)
         }
     }
 }
 
-/// One source of skills or hooks: its name and where it is at the left (`w-[240px]`), the names it holds at the right.
+/// One source of skills or hooks: its name and what it is at the left (`w-[240px]`), the names it holds at the right,
+/// and under them the folder that holds them.
 private struct AgentLoadsSourceRow: View {
     let tokens: StyleTokens
     let title: String
-    let detail: String
-    var detailIsFolder = false
+    let note: String
     let names: [String]
+    var folder = ""
 
     var body: some View {
-        let mute = AgentsMetrics.mute(tokens)
         HStack(alignment: .top, spacing: SettingsMetrics.rowSpacing) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).foregroundStyle(Color(tokens.text)).lineLimit(1).text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                if !detail.isEmpty {
-                    Group {
-                        if detailIsFolder {
-                            Text(detail).font(tokens.mono(AgentLoadsMetrics.folderFont - 0.5)).truncationMode(.middle)
-                        } else {
-                            Text(detail).text(tokens, SettingsMetrics.descriptionFont)
-                        }
-                    }
-                    .foregroundStyle(mute)
-                    .lineLimit(1)
-                    .padding(.top, SettingsMetrics.descriptionGap)
+                if !note.isEmpty {
+                    // "Synced from your claude.ai organization" goes on to a second line, never cut.
+                    Text(note).foregroundStyle(AgentsMetrics.mute(tokens)).fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .padding(.top, SettingsMetrics.descriptionGap)
                 }
             }
             .frame(width: AgentLoadsMetrics.sourceLabel, alignment: .leading)
-            // Each name whole on its line (a name breaks at none of its hyphens), a quiet dot after all but the last.
-            AgentLoadsFlow(spacing: AgentLoadsMetrics.namesGap, lineSpacing: AgentLoadsMetrics.namesSpacing) {
-                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                    HStack(spacing: 0) {
-                        Text(name).font(tokens.mono(AgentLoadsMetrics.folderFont)).foregroundStyle(Color(tokens.soft))
-                        if index < names.count - 1 {
-                            Text("  ·").font(tokens.ui(AgentLoadsMetrics.folderFont)).foregroundStyle(mute)
-                        }
-                    }
-                    .fixedSize()
+            VStack(alignment: .leading, spacing: AgentLoadsMetrics.folderTop) {
+                AgentLoadsNames(names: names, tokens: tokens)
+                if !folder.isEmpty {
+                    AgentLoadsFolder(folder: folder, size: AgentLoadsMetrics.folderFont - 0.5, tokens: tokens)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, (SettingsMetrics.labelLeading - AgentLoadsMetrics.folderFont * SettingsMetrics.bodyLeading) / 2 + 2)
         }
         .padding(.vertical, AgentsMetrics.formRowPadding)
+    }
+}
+
+/// Names in mono, each whole on its line (a name breaks at none of its hyphens), a quiet dot after all but the last.
+private struct AgentLoadsNames: View {
+    let names: [String]
+    let tokens: StyleTokens
+
+    var body: some View {
+        AgentLoadsFlow(spacing: AgentLoadsMetrics.namesGap, lineSpacing: AgentLoadsMetrics.namesSpacing) {
+            ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                HStack(spacing: 0) {
+                    Text(name).font(tokens.mono(AgentLoadsMetrics.folderFont)).foregroundStyle(Color(tokens.soft))
+                    if index < names.count - 1 {
+                        Text("  ·").font(tokens.ui(AgentLoadsMetrics.folderFont)).foregroundStyle(AgentsMetrics.mute(tokens))
+                    }
+                }
+                .fixedSize()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A folder in mono, in the longest of its forms that fits (`folderForms`); the whole folder under the pointer.
+private struct AgentLoadsFolder: View {
+    let folder: String
+    let size: CGFloat
+    let tokens: StyleTokens
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(AgentLoadsShown.ItemGroup.folderForms(folder), id: \.self) { form in
+                Text(form).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .font(tokens.mono(size))
+        .foregroundStyle(AgentsMetrics.mute(tokens))
+        .help(folder)
     }
 }
 
@@ -732,6 +753,6 @@ private struct AgentLoadsHookRow: View {
     let group: AgentLoadsShown.ItemGroup
 
     var body: some View {
-        AgentLoadsSourceRow(tokens: tokens, title: group.title, detail: group.note, names: group.items.map(\.name))
+        AgentLoadsSourceRow(tokens: tokens, title: group.title, note: group.note, names: group.items.map(\.name))
     }
 }

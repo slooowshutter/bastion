@@ -130,6 +130,8 @@ final class AgentLoadsState: ObservableObject {
     @Published private(set) var busy: [String: String] = [:]
     /// Why the host refused the last action of a row.
     @Published private(set) var rowErrors: [String: String] = [:]
+    /// The plugins whose skills, hooks and servers are open to their names, by ID.
+    @Published private(set) var openParts: Set<String> = []
     @Published private(set) var signIn: SignIn?
     /// The address pasted for a sign-in. It holds the login's code: it lives here until it is sent, and never
     /// past a change of the pickers or the window's close.
@@ -227,7 +229,13 @@ final class AgentLoadsState: ObservableObject {
         readError = ""
         busy = [:]
         rowErrors = [:]
+        openParts = []
         readIfShown()
+    }
+
+    /// A plugin's counts, clicked: its names open, or close.
+    func toggleParts(_ pluginID: String) {
+        if openParts.remove(pluginID) == nil { openParts.insert(pluginID) }
     }
 
     // MARK: Reading

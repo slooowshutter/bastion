@@ -38,7 +38,8 @@ struct AgentLoadsShown: Equatable {
         var statusText: String {
             switch state {
             case .connected: "Connected"
-            case .needsSignIn: "Needs sign-in"
+            // A connector has no "Sign in" here: the row says where it signs in.
+            case .needsSignIn: detail == AgentLoadsShown.claudeAIDetail ? "Needs sign-in on claude.ai" : "Needs sign-in"
             case .pending: "Pending"
             case .disabled: "Disabled"
             case .off: "Off"
@@ -177,6 +178,21 @@ struct AgentLoadsShown: Equatable {
             })
             guard parents.count == 1, let parent = parents.first else { return "" }
             return parent
+        }
+
+        /// A folder in the forms a column can show, longest first: whole, then with one run of its middle folders
+        /// as "…" ("~/.claude/plugins/synced/…/data/skills"). Its first two folders and its last stay, and a cut
+        /// never falls inside a folder's name.
+        static func folderForms(_ folder: String) -> [String] {
+            let parts = folder.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count > 3 else { return [folder] }
+            var forms: Set<String> = []
+            for start in 2..<(parts.count - 1) {
+                for end in (start + 1)...(parts.count - 1) {
+                    forms.insert((parts[..<start] + ["…"] + parts[end...]).joined(separator: "/"))
+                }
+            }
+            return [folder] + forms.sorted { ($1.count, $0) < ($0.count, $1) }
         }
     }
 

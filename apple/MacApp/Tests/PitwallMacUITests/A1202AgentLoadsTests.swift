@@ -63,6 +63,8 @@ private func a1202Plugin(
 }
 
 private let a1202Synced = "knowledge-work-plugins"
+/// The folder of an organization's synced plugins, as Claude names it: `<organization>_<user>`, two UUIDs.
+private let a1202SyncedFolder = "0d6f3b8e-5a41-4c2f-9e17-2b8c4a6d9f03_7c2e9a14-3b5d-4f68-a0c1-e4d7b2f8a965"
 
 /// The plugin IDs of the nine synced plugins that ship a server.
 private func a1202Kw(_ names: String...) -> [String] { names.map { "\($0)@\(a1202Synced)" } }
@@ -160,7 +162,7 @@ private func a1202Inventory(version: String = "2.1.322") -> PWAgentInventory {
     }
     for plugin in synced {
         inventory.skills += plugin.skills.map {
-            skill($0, "plugin:\(plugin.name)@\(a1202Synced)", "~/.claude/plugins/synced/4f1c_9a2e/\(plugin.name)/skills/\($0)")
+            skill($0, "plugin:\(plugin.name)@\(a1202Synced)", "~/.claude/plugins/synced/\(a1202SyncedFolder)/\(plugin.name)/skills/\($0)")
         }
     }
     func hook(_ event: String, _ source: String) -> PWAgentHook {
@@ -586,6 +588,16 @@ private func withA1202(_ test: @MainActor (A1202Bench) async throws -> Void) asy
     await bench.stop()
 }
 
+/// Graphite made light by the owner on the Theme page (every theme of the app is dark): its six colors changed, as
+/// A1203's pictures do.
+private let a1202Light = ThemeCustom(colors: [
+    .window: RGB(red: 0xf3, green: 0xf2, blue: 0xef), .sheet: RGB(red: 0xfb, green: 0xfa, blue: 0xf8), .raised: RGB(red: 0xe6, green: 0xe4, blue: 0xdf),
+    .text: RGB(red: 0x1f, green: 0x1e, blue: 0x1c), .soft: RGB(red: 0x64, green: 0x62, blue: 0x5d), .accent: RGB(red: 0x9a, green: 0x6b, blue: 0x2c),
+])
+
+/// The two looks of every picture: its name in the file, the theme, and the owner's colors.
+private let a1202Looks: [(name: String, theme: String, custom: ThemeCustom?)] = [("graphite", "graphite", nil), ("light", "graphite", a1202Light)]
+
 /// A Settings window at Agents that never comes on the screen, on a style model with defaults of its own.
 @MainActor
 private final class A1202Window {
@@ -593,10 +605,11 @@ private final class A1202Window {
     let style: StyleModel
     let controller: SettingsWindowController
 
-    init(theme: String, app: AppModel?) throws {
+    init(theme: String, app: AppModel?, custom: ThemeCustom? = nil) throws {
         _ = NSApplication.shared
         style = StyleModel(defaults: try #require(UserDefaults(suiteName: suite)))
         style.select(theme)
+        if let custom { style.setCustom(custom, for: theme) }
         controller = SettingsWindowController(style: style, drawsLights: true)
         controller.model.app = app
         controller.model.page = .agents
@@ -614,16 +627,28 @@ private final class A1202Window {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }
 
-    /// The page scrolled so that `anchor` (the section's top) is at the top, then the window as a PNG, kept in
+    /// The section from its top down to the page's end, in a window just tall enough for it, kept in
     /// `/tmp/a1202-shots/` as `name`.
     @discardableResult
-    func shot(_ name: String, size: NSSize, feed: AgentsFeed? = nil) throws -> Data {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    func shot(_ name: String, feed: AgentsFeed) throws -> Data {
         let window = try #require(controller.window)
+        let content = try #require(window.contentView)
+        // Taller than the page, so that all of it is laid out.
+        window.setContentSize(NSSize(width: SettingsMetrics.width, height: 9000))
+        try layout()
+        let anchor = try #require(feed.serversAnchor.view)
+        let scroll = try #require(anchor.enclosingScrollView)
+        let document = try #require(scroll.documentView)
+        let frame = anchor.convert(anchor.bounds, to: document)
+        let top = document.isFlipped ? frame.minY : document.bounds.height - frame.maxY
+        let chrome = content.bounds.height - scroll.contentView.bounds.height
+        let size = NSSize(width: SettingsMetrics.width, height: (chrome + document.bounds.height - top).rounded(.up))
         window.setContentSize(size)
-        try #require(window.contentView).layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        if let feed { _ = feed.scrollToServers() }
+        try layout()
+        // The section's top at the window's: what is above it shows nowhere, not even cut.
+        let most = max(0, document.bounds.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: document.isFlipped ? min(top, most) : most - min(top, most)))
+        scroll.reflectScrolledClipView(scroll.contentView)
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         let png = try controller.picture(size: size)
         try FileManager.default.createDirectory(at: a1202Shots, withIntermediateDirectories: true)
@@ -748,6 +773,24 @@ private func a1202FollowRedirect(of page: URL, code: String, state: String) {
     #expect(shown.servers.first { $0.title == "design" }?.turnOffBrokenTitle == nil)
     #expect(shown.servers.first { $0.kind == .claudeAI }?.broken == ["claude.ai Google Calendar"])
     #expect(shown.servers.first { $0.kind == .shared }?.turnOffBrokenTitle == "Turn off the 4 that need sign-in or failed")
+}
+
+@MainActor @Test func a1202_aLongFolderLosesWholeFoldersInItsMiddleAndAConnectorSaysWhereItSignsIn() throws {
+    // Longest first; a cut never falls inside a folder's name, and the home and Claude's folder stay.
+    let stripe = AgentLoadsShown.ItemGroup.folderForms("~/.claude/plugins/cache/claude-plugins-official/stripe/0.11.17/skills")
+    #expect(stripe.first == "~/.claude/plugins/cache/claude-plugins-official/stripe/0.11.17/skills" && stripe.last == "~/.claude/…/skills")
+    #expect(stripe.contains("~/.claude/plugins/cache/…/stripe/0.11.17/skills") && !stripe.contains { $0.contains("…/…") })
+    #expect(zip(stripe, stripe.dropFirst()).allSatisfy { $0.count >= $1.count }, "the longest first")
+    #expect(stripe.dropFirst().allSatisfy { $0.hasPrefix("~/.claude/…/") || $0.hasPrefix("~/.claude/plugins/") } && stripe.allSatisfy { $0.hasSuffix("/skills") })
+    // An organization's synced folder: its two UUIDs go first, the plugin's name stays.
+    let synced = AgentLoadsShown.ItemGroup.folderForms("~/.claude/plugins/synced/\(a1202SyncedFolder)/data/skills")
+    #expect(synced.first { $0.count <= 40 } == "~/.claude/plugins/synced/…/data/skills")
+    #expect(AgentLoadsShown.ItemGroup.folderForms("~/.claude/skills") == ["~/.claude/skills"])
+    #expect(AgentLoadsShown.ItemGroup.folderForms("<workspace>/.claude/skills/x") == ["<workspace>/.claude/skills/x", "<workspace>/.claude/…/x"])
+    // A connector has no "Sign in" of its own: its status says where.
+    let rows = AgentLoadsShown.of(a1202Inventory(), agentName: "Claude Code", folderName: "").servers.flatMap(\.servers)
+    #expect(rows.first { $0.id == "claude.ai Google Calendar" }?.statusText == "Needs sign-in on claude.ai")
+    #expect(rows.first { $0.id == "notion-marc" }?.statusText == "Needs sign-in")
 }
 
 // MARK: - The keys of the pickers
@@ -1018,32 +1061,43 @@ private func a1202FollowRedirect(of page: URL, code: String, state: String) {
 @MainActor @Test func a1202_picturesOfTheSection() async throws {
     try await withA1202 { bench in
         let loads = bench.loads
-        // While Claude is read.
+        /// The section, from its top to the page's end, in each look.
+        @MainActor func shots(_ name: String) throws {
+            for look in a1202Looks {
+                let window = try A1202Window(theme: look.theme, app: bench.app, custom: look.custom)
+                defer { window.finish() }
+                try window.shot("a1202-\(name)-\(look.name).png", feed: bench.feed)
+            }
+        }
+        // While Claude is read. A window shows the page, so the section reads.
         await bench.home.hold { if case .listAgentInventory? = $0.body { true } else { false } }
         bench.app.openAgentsSheet()
-        let reading = try A1202Window(theme: "graphite", app: bench.app)
-        defer { reading.finish() }
+        let page = try A1202Window(theme: "graphite", app: bench.app)
+        defer { page.finish() }
+        try page.layout()
         try await waitUntil("the read is held", seconds: 30) { await bench.home.heldCount == 1 }
-        try reading.shot("a1202-reading-graphite.png", size: NSSize(width: SettingsMetrics.width, height: 900), feed: bench.feed)
+        try shots("reading")
         await bench.home.release()
         try await waitUntil("Claude's inventory shows", seconds: 30) { loads.inventory != nil }
 
-        for theme in ["graphite", "sandstone"] {
-            let window = try A1202Window(theme: theme, app: bench.app)
-            defer { window.finish() }
-            try window.shot("a1202-loads-\(theme).png", size: NSSize(width: SettingsMetrics.width, height: SettingsMetrics.height), feed: bench.feed)
-            try window.shot("a1202-loads-all-\(theme).png", size: NSSize(width: SettingsMetrics.width, height: 5200), feed: bench.feed)
-        }
-        // A sign-in that asks for the address, and a refused row.
-        bench.script.change { $0.paste = true }
+        // The servers by source, the plugins (stripe's parts open), the skills and the hooks.
+        loads.toggleParts("stripe@claude-plugins-official")
+        try shots("loaded")
+        loads.toggleParts("stripe@claude-plugins-official")
+
+        // A sign-in in progress: the browser has the page, the catcher waits for its redirect.
         let keys = try #require(loads.keys)
+        loads.beginSignIn(server: "notion-marc", urlHost: "mcp.notion.com", shown: keys)
+        try await waitUntil("the page opens", seconds: 30) { bench.opened.values.count == 1 && loads.signIn?.flowID.isEmpty == false }
+        try shots("sign-in")
+        loads.cancelSignIn()
+
+        // A sign-in whose redirect nothing on the Mac takes: the field for the address, filled in.
+        bench.script.change { $0.paste = true }
         loads.beginSignIn(server: "plugin:stripe:stripe", urlHost: "mcp.stripe.com", shown: keys)
         try await waitUntil("the field shows", seconds: 30) { loads.signIn?.paste == true }
-        loads.perform(.giveToEveryAgent("notion"), shown: keys)
-        try await waitUntil("the row's error", seconds: 30) { loads.rowErrors["server:notion"] != nil }
-        let signIn = try A1202Window(theme: "graphite", app: bench.app)
-        defer { signIn.finish() }
-        try signIn.shot("a1202-sign-in-paste-graphite.png", size: NSSize(width: SettingsMetrics.width, height: 2800), feed: bench.feed)
+        loads.typePasted("http://localhost:54210/callback?code=ac_8Hq2vNfT41xLmZ0p&state=st-1")
+        try shots("paste")
         loads.cancelSignIn()
 
         // Codex: servers of its own config, its skills; no plugins and no hooks.
@@ -1051,6 +1105,6 @@ private func a1202FollowRedirect(of page: URL, code: String, state: String) {
         try await waitUntil("Codex's inventory", seconds: 30) { loads.inventory?.agent == "codex" }
         let codex = try A1202Window(theme: "graphite", app: bench.app)
         defer { codex.finish() }
-        try codex.shot("a1202-codex-graphite.png", size: NSSize(width: SettingsMetrics.width, height: SettingsMetrics.height), feed: bench.feed)
+        try codex.shot("a1202-codex-graphite.png", feed: bench.feed)
     }
 }
