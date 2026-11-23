@@ -28,6 +28,15 @@ gui_job() { launchctl print "gui/$uid/$1" > /dev/null 2>&1; }
 linger() { loginctl show-user "$user" -p Linger --value 2> /dev/null; }
 # The root is a folder of this user, not a link: a link under /tmp can be another user's, and can change.
 mine() { [ ! -L "$PW_ROOT" ] && [ -d "$PW_ROOT" ] && [ -O "$PW_ROOT" ]; }
+# One certificate and a fixed identifier keep macOS's privacy grants from one
+# build to the next (deploy/signing-keychain.sh). With no keychain: ad-hoc.
+sign() {
+    kc=$HOME/Library/Keychains/pitwall-signing.keychain-db
+    if [ -f "$kc" ]; then
+        security unlock-keychain -p "" "$kc" \
+            && codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$2" --timestamp=none "$1"
+    else codesign --force --sign - "$1"; fi
+}
 
 probe() {
     say os "$os"; say arch "$arch"; say user "$user"; say home "$HOME"
@@ -84,7 +93,7 @@ make_root() {
 install_programs() {
     for program in pitwalld pitwall; do
         chmod 0755 "$staged/$program" || fail program
-        if [ "$os" = macos ]; then codesign --force --sign - "$staged/$program" > /dev/null 2>&1 || fail codesign; fi
+        if [ "$os" = macos ]; then sign "$staged/$program" "$program" > /dev/null 2>&1 || fail codesign; fi
     done
     [ "$("$staged/pitwalld" --build 2> /dev/null)" = "$PW_BUILD" ] || fail build
     if [ "$PW_NOW" = 0 ] && [ -x "$PW_ROOT/bin/pitwall" ]; then
