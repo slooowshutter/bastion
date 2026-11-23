@@ -214,14 +214,16 @@ private func a1503Draw(_ model: DashboardModel, size: NSSize, name: String) thro
     #expect(ideas.photos[keys[0]] == .failed("NOT_FOUND"))
     #expect(DashboardIdeasWords.couldNotLoad == "Could not load")
 
-    // The row of photos draws each state: the photo, the grey square, one on its way.
-    let onItsWay = DashboardRowKey(hostID: "home", id: "p-3")
-    let states = ideas.photos.merging([onItsWay: .reading]) { $1 }
+    // The row of photos draws each state: the photo, the grey square, ones on their way; past its width it goes on
+    // under, every photo in sight.
+    let onTheirWay = (3...5).map { DashboardRowKey(hostID: "home", id: "p-\($0)") }
+    let states = ideas.photos.merging(onTheirWay.map { ($0, DashboardIdeaPhotoState.reading) }) { $1 }
     let strip = NSHostingView(
-        rootView: DashboardIdeaPhotoRow(look: model.look, keys: keys + [onItsWay], states: states) { _ in }
-            .padding(20).frame(width: 460, alignment: .leading).background(Color(model.look.tokens.work)))
-    let stripWindow = host(strip, size: NSSize(width: 460, height: 160))
-    let stripPNG = try Snapshotter.png(of: strip, size: NSSize(width: 460, height: 160))
+        rootView: DashboardIdeaPhotoRow(look: model.look, keys: keys + onTheirWay, states: states) { _ in }
+            .padding(20).frame(width: 460, alignment: .topLeading).background(Color(model.look.tokens.work)))
+    #expect(strip.fittingSize.height == 40 + 2 * DashboardIdeaPhotoMetrics.side + DashboardIdeaPhotoMetrics.gap, "two rows: \(strip.fittingSize)")
+    let stripWindow = host(strip, size: NSSize(width: 460, height: 300))
+    let stripPNG = try Snapshotter.png(of: strip, size: NSSize(width: 460, height: 300))
     stripWindow.close()
     try FileManager.default.createDirectory(at: a1503Shots, withIntermediateDirectories: true)
     try stripPNG.write(to: a1503Shots.appendingPathComponent("photo-row.png"))

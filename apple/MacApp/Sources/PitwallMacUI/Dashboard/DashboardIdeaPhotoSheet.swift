@@ -88,14 +88,16 @@ struct DashboardIdeaPhotoSheet: View {
             Spacer(minLength: 12)
             if keys.count > 1 {
                 HStack(spacing: 4) {
-                    PhotoSheetButton(look: look, glyph: "chevron.left", help: "Previous photo (←)", isOn: place > 0) { index = place - 1 }
-                        .keyboardShortcut(.leftArrow, modifiers: [])
-                    PhotoSheetButton(look: look, glyph: "chevron.right", help: "Next photo (→)", isOn: place < keys.count - 1) { index = place + 1 }
-                        .keyboardShortcut(.rightArrow, modifiers: [])
+                    PhotoSheetButton(
+                        look: look, glyph: "chevron.left", help: "Previous photo (←)", shortcut: KeyboardShortcut(.leftArrow, modifiers: []), isOn: place > 0
+                    ) { index = place - 1 }
+                    PhotoSheetButton(
+                        look: look, glyph: "chevron.right", help: "Next photo (→)", shortcut: KeyboardShortcut(.rightArrow, modifiers: []),
+                        isOn: place < keys.count - 1
+                    ) { index = place + 1 }
                 }
             }
-            PhotoSheetButton(look: look, title: "Close", help: "Close (Esc)", isOn: true) { dismiss() }
-                .keyboardShortcut(.cancelAction)
+            PhotoSheetButton(look: look, title: "Close", help: "Close (Esc)", shortcut: .cancelAction, isOn: true) { dismiss() }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -137,22 +139,27 @@ struct DashboardIdeaPhotoSheet: View {
     }
 }
 
-/// A button of the sheet's bar: a word or a mark on a wash, the theme's tint under the pointer; dimmed and still
-/// while it cannot act.
+/// A button of the sheet's bar: a word or a mark on a wash, the theme's tint under the pointer, its key; dimmed and
+/// still while it cannot act.
 private struct PhotoSheetButton: View {
     let look: DashboardLook
     var glyph: String?
     var title: String?
     let help: String
+    let shortcut: KeyboardShortcut
     let isOn: Bool
     let action: () -> Void
     @State private var hovering = false
 
-    init(look: DashboardLook, glyph: String? = nil, title: String? = nil, help: String, isOn: Bool, action: @escaping () -> Void) {
+    init(
+        look: DashboardLook, glyph: String? = nil, title: String? = nil, help: String, shortcut: KeyboardShortcut, isOn: Bool,
+        action: @escaping () -> Void
+    ) {
         self.look = look
         self.glyph = glyph
         self.title = title
         self.help = help
+        self.shortcut = shortcut
         self.isOn = isOn
         self.action = action
     }
@@ -172,6 +179,7 @@ private struct PhotoSheetButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardShortcut(shortcut)
         .disabled(!isOn)
         .onHover { hovering = $0 }
         .help(help)
