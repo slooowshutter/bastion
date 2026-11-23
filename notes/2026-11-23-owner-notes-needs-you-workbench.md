@@ -1,6 +1,6 @@
 # Owner notes, "Needs you" as a workbench, from 23 Nov 2026
 
-Word for word, as PLAN.md section 7 asks. Numbered nw-1, so that it does not collide with the notes of other workspaces. The design is in `docs/TODO.md` section 82.
+Word for word, as PLAN.md section 7 asks. Numbered nw-1 to nw-3, so that they do not collide with the notes of other workspaces. The design is in `docs/TODO.md` sections 82 and 83.
 
 ## nw-1, 23 Nov 2026: fill the card, one Send, PRs, a visual for each item
 
@@ -9,3 +9,15 @@ Word for word, as PLAN.md section 7 asks. Numbered nw-1, so that it does not col
 Answer: added as `docs/TODO.md` section 82, before "Still to do for this list", which became 83. 80 was taken by PR #105 that day, and 81 is kept for PR #106, not merged yet. The right side of each item becomes a draft: text, voice notes, pins on the page, files, a changed answer, "Run it" for the server, and a side talk with Chief. Nothing leaves before one Send at the top right, like a GitHub review. PRs that wait on the owner come from GitHub into the same list, with their message, files, checks, a visual and the running branch, and Send posts the review. Each visual is data from a fixed list of kinds, drawn by the app, made by plain code first, then by the agent or Chief.
 
 On structured objects: yes. Claude Code's print mode takes `--json-schema` and returns the answer in `structured_output`, checked against the schema; tried on 23 Nov with Claude Code 2.1.330, on the subscription. The Agent SDK has the same option (`outputFormat` in TypeScript, `output_format` in Python), and the Claude API has `output_config.format` (with `messages.parse()` in the SDKs). Idea only, not started.
+
+## nw-2, 23 Nov 2026: one small call in place of Chief, a title, a summary
+
+> Right, so can you add instead of choose us more because we're gonna need something like for example generating a title of the conversation, and it should be like one generation with Haiku or something of the title of the conversation based on the user first message, right? Maybe they will be summary on the top right of the conversation that will update every couple of message, right?
+
+Read as "instead of Chief, use (one structured call) more": the dictation is not clear there. Answer: added as `docs/TODO.md` section 83, and "Still to do for this list" became 84. One command of the engine, `small_call`, gives back an object of a known shape from one call of a small model, with no tools. The title of a chat: the first line at once, then 3 to 7 words from the first message, a second later, and it stays. The summary: one line at the top right of the chat, the brief of 5.2 made visible, after every 3 messages of the owner and when the chat goes quiet. The visuals of 82.7 now use the same call, not Chief.
+
+## nw-3, 23 Nov 2026: the same with Claude Code, Codex and OpenCode
+
+> And technically, we need to do it with Claude Codex and OpenCode every time we need to map those functions, all those things together so it works with the app and user can use anything, right?
+
+Answer: yes, in 83.3: one adapter for each agent, as ARCHITECTURE.md 19 already does for MCP and sub-agents, and a test for each agent. Checked on 23 Nov: Claude Code takes `--json-schema` (tried); Codex takes `--output-schema` (tried, with `gpt-5.6-luna`, since this Mac's default `gpt-6-sol` is refused with a ChatGPT login); OpenCode has no flag on `opencode run`, but its program holds a `StructuredOutput` tool, reached through its server (the exact field is to check). Idea only, not started.
