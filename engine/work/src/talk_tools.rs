@@ -3,20 +3,56 @@
 //! answers are those of `deploy/voice-agent/agent.json` and of version 1
 //! (`VoiceTools.swift`, CONTRACTS-10.md 5.6), so the agent and its prompt
 //! do not change. No argument and no answer goes to the log.
+//!
+//! Card EV1 adds four: `save_feedback` (a row of part 10's `feedback`),
+//! `web_search` (a run of Claude Code on the host, on the owner's
+//! subscription), and `find_todos` and `read_todo` (the owner's to-do file
+//! of a project as GitHub has it, `talk_todos.rs`). The last three wait on a
+//! process or the network: they run beside the reader of the talk
+//! (`runs_apart`), not in its store worker.
 
-use pitwall_core::limits::{IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use pitwall_agent::hub;
+use pitwall_core::limits::{
+    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT, VOICE_WEB_SEARCH_TURNS,
+};
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{WorkspaceState, WorkspaceStep};
 use pitwall_store::ideas::FoundIdea;
 use serde_json::{Map, Value};
+use tokio::io::AsyncReadExt;
 
+use crate::chats::claude_program;
 use crate::engine::{Engine, now_ms};
 use crate::push::{Dot, host_dot};
+use crate::talk_todos::{self, Scratch};
 
 /// `find_ideas` gives the first this many characters of the summary or
 /// body of each idea (CONTRACTS-10.md 5.6).
 const FOUND_TEXT_MAX: usize = 200;
+
+/// The tools that run beside the reader of the talk (card EV1).
+const APART: [&str; 3] = ["web_search", "find_todos", "read_todo"];
+
+/// `agent` of a feedback of the voice agent.
+const FEEDBACK_AGENT: &str = "voice";
+
+/// `model` of a feedback of the voice agent: the engine does not know the
+/// model that ElevenLabs runs for it.
+const FEEDBACK_MODEL: &str = "elevenlabs";
+
+/// The model of `web_search`: quick, and enough to read search results.
+const SEARCH_MODEL: &str = "haiku";
+
+/// The only tools of the run of `web_search`.
+const SEARCH_TOOLS: &str = "WebSearch,WebFetch";
+
+/// What the agent hears when a search did not end well.
+const SEARCH_FAILED: &str = "The web search failed.";
 
 /// What a tool answers: the text that the agent reads, whether it is an
 /// error, and the idea that `save_idea` saved, for the phone.
@@ -51,7 +87,143 @@ impl Engine {
             "save_idea" => self.save_said_idea(arguments, talk_id, device_id),
             "find_ideas" => self.find_said_ideas(arguments),
             "workspaces_status" => ToolAnswer::text(self.workspaces_status()),
+            "save_feedback" => self.save_said_feedback(arguments, talk_id),
             _ => ToolAnswer::error(format!("The host has no tool named {name}.")),
+        }
+    }
+
+    /// One `client_tool_call` of a tool that `runs_apart`: in a task of its
+    /// own beside the reader of the talk.
+    pub(crate) async fn talk_tool_apart(&self, name: &str, arguments: &Map<String, Value>) -> ToolAnswer {
+        match name {
+            "web_search" => self.web_search(arguments).await,
+            "find_todos" => self.find_todos(arguments).await,
+            "read_todo" => self.read_todo(arguments).await,
+            _ => ToolAnswer::error(format!("The host has no tool named {name}.")),
+        }
+    }
+
+    /// `save_feedback { kind, title, details }`: the checks of the hub tool
+    /// `send_feedback` (CONTRACTS-10.md section 3), then a row of `feedback`
+    /// in state `new` with the talk as its chat, no workspace and no
+    /// project, the agent `voice`. At most `FEEDBACK_PER_HOUR` for a talk.
+    fn save_said_feedback(&self, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
+        let asked = match hub::feedback_arguments(&Value::Object(arguments.clone())) {
+            Ok(asked) => asked,
+            Err(reason) => return ToolAnswer::error(reason),
+        };
+        let feedback = pb::Feedback {
+            feedback_id: new_id(),
+            kind: asked.kind as i32,
+            title: asked.title,
+            details: asked.details,
+            state: pb::FeedbackState::New as i32,
+            chat_id: talk_id.to_string(),
+            workspace_id: String::new(),
+            project_id: String::new(),
+            agent: FEEDBACK_AGENT.to_string(),
+            model: FEEDBACK_MODEL.to_string(),
+            created_ms: i64::try_from(now_ms()).unwrap_or(i64::MAX),
+        };
+        match self.store(|s| s.add_feedback(&feedback)) {
+            Ok(true) => ToolAnswer::text("Feedback saved."),
+            Ok(false) => ToolAnswer::error("Too much feedback from this talk. Try again in an hour."),
+            Err(error) => {
+                tracing::error!(talk_id, %error, "a feedback of a talk was not saved");
+                ToolAnswer::error("The feedback was not saved.")
+            }
+        }
+    }
+
+    /// `web_search { query }`: one run of Claude Code on the host, on the
+    /// owner's subscription, in an empty folder of its own, with the web
+    /// tools only, killed after `VOICE_WEB_SEARCH_TIMEOUT`. The answer is
+    /// made for the ear and cut at `VOICE_WEB_SEARCH_ANSWER_MAX_BYTES`.
+    async fn web_search(&self, arguments: &Map<String, Value>) -> ToolAnswer {
+        let query = match text(arguments, "query") {
+            Ok(query) => query.trim(),
+            Err(reason) => return ToolAnswer::error(reason),
+        };
+        if query.is_empty() {
+            return ToolAnswer::error("Say what to search for.");
+        }
+        // `claude_program` reads the settings file.
+        let paths = self.paths().clone();
+        let program = match tokio::task::spawn_blocking(move || claude_program(&paths)).await {
+            Ok(Ok(program)) => program,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "no web search for the voice agent");
+                return ToolAnswer::error("Web search is not available: Claude Code is not installed on the host.");
+            }
+            Err(error) => {
+                tracing::error!(%error, "the program of a web search was not found");
+                return ToolAnswer::error(SEARCH_FAILED);
+            }
+        };
+        let folder = match self.tmp_folder() {
+            Ok(tmp) => Scratch(tmp.join(format!("voice-search-{}", new_id()))),
+            Err(error) => {
+                tracing::error!(%error, "no folder for a web search");
+                return ToolAnswer::error(SEARCH_FAILED);
+            }
+        };
+        match search_web(Path::new(&program), query, &folder.0, VOICE_WEB_SEARCH_TIMEOUT).await {
+            Searched::Answer(answer) => ToolAnswer::text(answer),
+            Searched::Nothing => ToolAnswer::text("The web search found no answer."),
+            Searched::TimedOut => ToolAnswer::error(format!(
+                "The web search took more than {} seconds and was stopped.",
+                VOICE_WEB_SEARCH_TIMEOUT.as_secs()
+            )),
+            Searched::Failed(cause) => {
+                tracing::warn!(cause, "a web search of the voice agent failed");
+                ToolAnswer::error(SEARCH_FAILED)
+            }
+        }
+    }
+
+    /// `find_todos { project, query }`: the sections of the project's to-do
+    /// file that hold the words of the query (`talk_todos::find`).
+    async fn find_todos(&self, arguments: &Map<String, Value>) -> ToolAnswer {
+        let (project, query) = match (optional_text(arguments, "project"), optional_text(arguments, "query")) {
+            (Ok(project), Ok(query)) => (project, query.to_string()),
+            (Err(reason), _) | (_, Err(reason)) => return ToolAnswer::error(reason),
+        };
+        match self.todo_text(project).await {
+            // About a megabyte to read: off the runtime.
+            Ok(file) => match tokio::task::spawn_blocking(move || talk_todos::find(&file, &query)).await {
+                Ok(found) => ToolAnswer::text(found),
+                Err(error) => {
+                    tracing::error!(%error, "a search of the to-do file ended badly");
+                    ToolAnswer::error("The to-do file could not be read.")
+                }
+            },
+            Err(answer) => ToolAnswer::error(answer),
+        }
+    }
+
+    /// `read_todo { project, section }`: one section of the project's to-do
+    /// file, or one part of it (`talk_todos::read`).
+    async fn read_todo(&self, arguments: &Map<String, Value>) -> ToolAnswer {
+        let project = match optional_text(arguments, "project") {
+            Ok(project) => project,
+            Err(reason) => return ToolAnswer::error(reason),
+        };
+        // A number is taken as the text it is: 19.6 is "19.6".
+        let section = match arguments.get("section") {
+            Some(Value::String(section)) => section.clone(),
+            Some(Value::Number(number)) => number.to_string(),
+            _ => return ToolAnswer::error("The argument section is missing or is not a text."),
+        };
+        match self.todo_text(project).await {
+            Ok(file) => match tokio::task::spawn_blocking(move || talk_todos::read(&file, &section)).await {
+                Ok(Ok(text)) => ToolAnswer::text(text),
+                Ok(Err(answer)) => ToolAnswer::error(answer),
+                Err(error) => {
+                    tracing::error!(%error, "a read of the to-do file ended badly");
+                    ToolAnswer::error("The to-do file could not be read.")
+                }
+            },
+            Err(answer) => ToolAnswer::error(answer),
         }
     }
 
@@ -153,6 +325,132 @@ impl Engine {
             true => "No workspaces.".to_string(),
             false => lines.join("\n"),
         }
+    }
+}
+
+/// True for a tool that runs beside the reader of the talk, in a task of
+/// its own: it waits on a process or the network (card EV1).
+pub(crate) fn runs_apart(name: &str) -> bool {
+    APART.contains(&name)
+}
+
+/// How one run of `web_search` ended.
+#[derive(Debug, PartialEq)]
+enum Searched {
+    Answer(String),
+    /// It ended well and said nothing.
+    Nothing,
+    TimedOut,
+    /// The cause, for the log.
+    Failed(String),
+}
+
+/// What the run of `web_search` is asked. The query comes after the fixed
+/// text, so the argument never starts with `-`.
+fn search_prompt(query: &str) -> String {
+    format!(
+        "Search the web, then answer this question for someone who hears your answer read aloud while he walks: {query}\n\n\
+         Answer in two to four short spoken sentences of plain text. No URLs, no links, no markdown, no lists, no emoji. \
+         When you report news, say its date. When you find nothing reliable, say so in one sentence. \
+         Write only the answer: no preamble and no list of sources."
+    )
+}
+
+/// One run of `program` (Claude Code) for `web_search`, in the new empty
+/// folder `folder`, as a chat runs it (`AgentProcess::start`): the engine's
+/// environment without the settings of an agent that started the engine,
+/// and the default account. Its own process group, killed at `wait`.
+async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) -> Searched {
+    if let Err(error) = tokio::fs::create_dir_all(folder).await {
+        return Searched::Failed(format!("its folder could not be made: {error}"));
+    }
+    let turns = VOICE_WEB_SEARCH_TURNS.to_string();
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("-p")
+        .arg(search_prompt(query))
+        .args(["--model", SEARCH_MODEL])
+        .args(["--tools", SEARCH_TOOLS, "--allowedTools", SEARCH_TOOLS])
+        .args(["--max-turns", &turns, "--output-format", "text"])
+        // No MCP server, no settings or hooks of the owner, no session kept.
+        .args(["--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"])
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .env_remove("CLAUDE_CONFIG_DIR");
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
+            command.env_remove(&name);
+        }
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Searched::Failed(format!("claude did not start: {error}")),
+    };
+    let group = child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32));
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    // Both pipes are read while it runs: a full pipe would stop it.
+    let ran = tokio::time::timeout(wait, async {
+        let (said, told, status) = tokio::join!(read_all(stdout), read_all(stderr), child.wait());
+        status.map(|status| (status, said, told))
+    })
+    .await;
+    let (status, said, told) = match ran {
+        Ok(Ok(done)) => done,
+        Ok(Err(error)) => return Searched::Failed(format!("claude could not be waited for: {error}")),
+        Err(_) => {
+            // The group while its leader is not reaped yet: its ID cannot be taken again.
+            if let Some(group) = group
+                && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+                && error != rustix::io::Errno::SRCH
+            {
+                tracing::warn!(%error, "a web search could not be killed at its time limit");
+            }
+            return Searched::TimedOut;
+        }
+    };
+    let said = String::from_utf8_lossy(&said);
+    let said = said.trim();
+    if !status.success() {
+        // The last line of stderr, else an error line of stdout: never the answer.
+        let stderr = String::from_utf8_lossy(&told);
+        let last = stderr.trim().lines().last().filter(|line| !line.is_empty());
+        let last = last.or_else(|| said.lines().last().filter(|line| line.starts_with("Error")));
+        let last = last.unwrap_or("");
+        return Searched::Failed(format!("claude ended with {status}: {}", &last[..last.floor_char_boundary(200)]));
+    }
+    match said.is_empty() {
+        true => Searched::Nothing,
+        false => Searched::Answer(
+            said[..said.floor_char_boundary(VOICE_WEB_SEARCH_ANSWER_MAX_BYTES)]
+                .trim_end()
+                .to_string(),
+        ),
+    }
+}
+
+/// What a pipe gave until its end. A read that fails keeps what came, and
+/// its cause goes to the log.
+async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe
+        && let Err(error) = pipe.read_to_end(&mut bytes).await
+    {
+        tracing::warn!(%error, "the output of a web search could not be read to its end");
+    }
+    bytes
+}
+
+/// An argument that may be missing: then it is empty.
+fn optional_text<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(text)) => Ok(text),
+        Some(_) => Err(format!("The argument {name} is not a text.")),
     }
 }
 
@@ -320,6 +618,328 @@ mod tests {
         ];
         let refs: Vec<&pb::Chat> = chats.iter().collect();
         assert_eq!(doing(&ready, &refs), "1 chat waiting for the owner, 2 chats working, 3 chats done");
+    }
+
+    // ------------------------------------------------------------ card EV1
+
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    /// A stand-in for `claude`: a shell script.
+    fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
+        let path = folder.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        path
+    }
+
+    #[tokio::test]
+    async fn ev1_web_search_runs_claude_with_the_web_tools_only_in_an_empty_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = dir.path().join("seen");
+        let program = script(
+            dir.path(),
+            "claude",
+            &format!(
+                "pwd > {seen}; ls -A >> {seen}; for a in \"$@\"; do printf '%s\\n' \"$a\" >> {seen}; done; printf '  It rained in Paris on 22 November.  \\n'",
+                seen = seen.display()
+            ),
+        );
+        let folder = dir.path().join("search");
+        let searched = search_web(&program, "rain in Paris", &folder, Duration::from_secs(20)).await;
+        assert_eq!(searched, Searched::Answer("It rained in Paris on 22 November.".into()));
+        let seen = std::fs::read_to_string(&seen).expect("the stand-in ran");
+        let lines: Vec<&str> = seen.lines().collect();
+        assert_eq!(
+            std::fs::canonicalize(lines[0]).expect("its folder"),
+            std::fs::canonicalize(&folder).expect("the folder")
+        );
+        // The folder was empty: the next line is the first argument.
+        assert_eq!(lines[1], "-p");
+        assert!(lines[2].starts_with("Search the web") && lines[2].ends_with("while he walks: rain in Paris"));
+        let flags = lines[3..].join(" ");
+        assert!(flags.contains("say its date"), "{flags}");
+        assert!(
+            flags.ends_with(
+                "--model haiku --tools WebSearch,WebFetch --allowedTools WebSearch,WebFetch --max-turns 4 \
+                 --output-format text --strict-mcp-config --setting-sources  --no-session-persistence"
+            ),
+            "{flags}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ev1_web_search_is_killed_at_its_time_and_says_why_it_failed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path().join("search");
+        // The time limit: the stand-in and the sleep that it started are killed.
+        let pid = dir.path().join("pid");
+        let slow = script(dir.path(), "slow", &format!("sleep 30 & echo $! > {}; wait", pid.display()));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            search_web(&slow, "q", &folder, Duration::from_millis(500)).await,
+            Searched::TimedOut
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let child: i32 = std::fs::read_to_string(&pid).expect("pid").trim().parse().expect("a pid");
+        let gone = async {
+            while rustix::process::test_kill_process(rustix::process::Pid::from_raw(child).expect("pid")).is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .expect("its group is killed");
+        // A failure: its cause for the log, never the answer.
+        let failing = script(dir.path(), "failing", "echo 'half an answer'; echo 'Error: no login' >&2; exit 1");
+        let Searched::Failed(cause) = search_web(&failing, "q", &folder, Duration::from_secs(20)).await else {
+            panic!("a failure")
+        };
+        assert!(cause.ends_with(": Error: no login") && !cause.contains("half"), "{cause}");
+        let max_turns = script(dir.path(), "turns", "echo 'Error: Reached max turns (4)'; exit 1");
+        let Searched::Failed(cause) = search_web(&max_turns, "q", &folder, Duration::from_secs(20)).await else {
+            panic!("a failure")
+        };
+        assert!(cause.ends_with(": Error: Reached max turns (4)"), "{cause}");
+        let missing = search_web(&dir.path().join("no-claude"), "q", &folder, Duration::from_secs(20)).await;
+        assert!(matches!(missing, Searched::Failed(cause) if cause.starts_with("claude did not start")));
+        // Nothing said, and an answer that is too long.
+        let quiet = script(dir.path(), "quiet", "printf '\\n'");
+        assert_eq!(search_web(&quiet, "q", &folder, Duration::from_secs(20)).await, Searched::Nothing);
+        let long = script(dir.path(), "long", "i=0; while [ $i -lt 1500 ]; do printf 'é'; i=$((i+1)); done");
+        let Searched::Answer(answer) = search_web(&long, "q", &folder, Duration::from_secs(20)).await else {
+            panic!("an answer")
+        };
+        assert_eq!(answer, "é".repeat(VOICE_WEB_SEARCH_ANSWER_MAX_BYTES / 2));
+    }
+
+    /// An engine of a temp root with no network, as `push.rs` makes one, with
+    /// `git` for the to-do file.
+    async fn test_engine() -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::Builder::new().prefix("pwev1").tempdir_in("/tmp").expect("temp dir");
+        let paths = pitwall_core::Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
+        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry,
+            tools: Ok(crate::tools::Tools {
+                git: git_program(),
+                gh: PathBuf::from("/no/such/gh"),
+            }),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        (dir, engine)
+    }
+
+    fn arguments(json: Value) -> Map<String, Value> {
+        match json {
+            Value::Object(map) => map,
+            _ => panic!("an object"),
+        }
+    }
+
+    #[tokio::test]
+    async fn ev1_web_search_of_the_engine_runs_the_named_claude_and_leaves_no_folder() {
+        let (dir, engine) = test_engine().await;
+        let none = engine
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": " "})))
+            .await;
+        assert!(none.is_error && none.text == "Say what to search for.");
+        let program = script(dir.path(), "claude", "echo 'Meta bought it on 3 November.'");
+        let settings = serde_json::json!({"claude_path": program.to_string_lossy()});
+        std::fs::write(engine.paths().settings_file(), settings.to_string()).expect("settings");
+        let answer = engine
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})))
+            .await;
+        assert!(
+            !answer.is_error && answer.text == "Meta bought it on 3 November.",
+            "{}",
+            answer.text
+        );
+        let left: Vec<_> = std::fs::read_dir(engine.paths().tmp()).expect("state/tmp").collect();
+        assert!(left.is_empty(), "{left:?}");
+        let gone = serde_json::json!({"claude_path": dir.path().join("no-claude").to_string_lossy()});
+        std::fs::write(engine.paths().settings_file(), gone.to_string()).expect("settings");
+        let failed = engine
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})))
+            .await;
+        assert!(failed.is_error && failed.text == SEARCH_FAILED, "{}", failed.text);
+    }
+
+    #[tokio::test]
+    async fn ev1_save_feedback_stores_a_row_of_the_talk_and_refuses_another_kind() {
+        let (_dir, engine) = test_engine().await;
+        let said = |kind: &str| arguments(serde_json::json!({"kind": kind, "title": " Too slow to answer ", "details": "It waited."}));
+        let saved = engine.talk_tool("save_feedback", &said("bad_design"), "talk-1", "phone-1");
+        assert!(!saved.is_error && saved.text == "Feedback saved.", "{}", saved.text);
+        let rows = engine.list_feedback().expect("the feedback").feedback;
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(
+            (row.kind(), row.state(), row.title.as_str(), row.details.as_str()),
+            (
+                pb::FeedbackKind::BadDesign,
+                pb::FeedbackState::New,
+                "Too slow to answer",
+                "It waited."
+            )
+        );
+        assert_eq!(
+            (row.chat_id.as_str(), row.workspace_id.as_str(), row.project_id.as_str()),
+            ("talk-1", "", "")
+        );
+        assert_eq!((row.agent.as_str(), row.model.as_str()), ("voice", "elevenlabs"));
+        let praise = engine.talk_tool("save_feedback", &said("praise"), "talk-1", "phone-1");
+        assert!(
+            praise.is_error && praise.text == "kind must be missing_tool, bad_design or error.",
+            "{}",
+            praise.text
+        );
+        let untitled = arguments(serde_json::json!({"kind": "error", "title": "  ", "details": ""}));
+        assert!(engine.talk_tool("save_feedback", &untitled, "talk-1", "phone-1").is_error);
+        assert_eq!(engine.list_feedback().expect("the feedback").feedback.len(), 1);
+        // FEEDBACK_PER_HOUR for one talk.
+        for _ in 1..pitwall_core::limits::FEEDBACK_PER_HOUR {
+            assert!(!engine.talk_tool("save_feedback", &said("error"), "talk-1", "phone-1").is_error);
+        }
+        let more = engine.talk_tool("save_feedback", &said("error"), "talk-1", "phone-1");
+        assert!(more.is_error && more.text == "Too much feedback from this talk. Try again in an hour.");
+        assert!(!engine.talk_tool("save_feedback", &said("error"), "talk-2", "phone-1").is_error);
+    }
+
+    fn git_program() -> PathBuf {
+        ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .expect("git is installed")
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let output = std::process::Command::new(git_program())
+            .args(args)
+            .current_dir(folder)
+            .envs([
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_AUTHOR_NAME", "Test"),
+                ("GIT_AUTHOR_EMAIL", "test@example.com"),
+                ("GIT_COMMITTER_NAME", "Test"),
+                ("GIT_COMMITTER_EMAIL", "test@example.com"),
+            ])
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    /// A commit of `docs/TODO.md` with `text` on `develop` of `work`, pushed.
+    fn push_todo(work: &Path, text: &str) {
+        std::fs::create_dir_all(work.join("docs")).expect("docs");
+        std::fs::write(work.join("docs/TODO.md"), text).expect("write");
+        git(work, &["add", "docs/TODO.md"]);
+        git(work, &["commit", "-q", "-m", "todo"]);
+        git(work, &["push", "-q", "origin", "develop"]);
+    }
+
+    fn add_project(engine: &Engine, name: &str, main: &Path, origin: &Path) {
+        let organization_id = new_id();
+        engine
+            .store(|s| {
+                s.insert_organization(&pb::Organization {
+                    organization_id: organization_id.clone(),
+                    name: format!("Org of {name}"),
+                    ..Default::default()
+                })?;
+                s.insert_project(&pitwall_store::ProjectRow {
+                    project_id: new_id(),
+                    name: name.into(),
+                    organization_id: organization_id.clone(),
+                    kind: pb::ProjectKind::Git,
+                    origin_url: origin.to_string_lossy().into_owned(),
+                    main_path: main.to_string_lossy().into_owned(),
+                    settings: pb::ProjectSettings {
+                        base_branch: "develop".into(),
+                        ..Default::default()
+                    },
+                    branch_prefix: String::new(),
+                    created_ms: 1,
+                })
+            })
+            .expect("a project");
+    }
+
+    #[tokio::test]
+    async fn ev1_the_todo_file_is_fetched_from_github_kept_a_minute_and_its_project_named() {
+        let (dir, engine) = test_engine().await;
+        let top = dir.path();
+        let (origin, work, main) = (top.join("origin.git"), top.join("work"), top.join("main"));
+        std::fs::create_dir_all(&origin).expect("origin");
+        git(&origin, &["init", "-q", "--bare", "-b", "develop"]);
+        git(top, &["clone", "-q", origin.to_str().expect("path"), "work"]);
+        git(&work, &["checkout", "-q", "-b", "develop"]);
+        push_todo(&work, "# To do\n\n## 1. First\n\nOld text.\n");
+        git(top, &["clone", "-q", origin.to_str().expect("path"), "main"]);
+        // GitHub moves on after the clone: the tool fetches it.
+        push_todo(
+            &work,
+            "# To do\n\n## 1. First\n\nWalk text.\n\n## 2. Voice agent\n\nWeb search by voice.\n",
+        );
+        add_project(&engine, "Pitwall", &main, &origin);
+        let call = |name: &'static str, json: Value| {
+            let engine = engine.clone();
+            async move { engine.talk_tool_apart(name, &arguments(json)).await }
+        };
+
+        let found = call("find_todos", serde_json::json!({"query": "voice"})).await;
+        assert_eq!((found.is_error, found.text.as_str()), (false, "section 2: Voice agent (2 hits)"));
+        // Within VOICE_TODO_CACHE the text read is used again.
+        push_todo(&work, "# To do\n\n## 1. First\n\nNewer text.\n");
+        let read = call("read_todo", serde_json::json!({"project": "PITWALL", "section": 1})).await;
+        assert_eq!((read.is_error, read.text.as_str()), (false, "## 1. First\n\nWalk text."));
+        let unknown = call("read_todo", serde_json::json!({"project": "Bastion", "section": "1"})).await;
+        assert_eq!(
+            (unknown.is_error, unknown.text.as_str()),
+            (true, "No project is named Bastion. The projects are: Pitwall.")
+        );
+
+        // A second project with no to-do file: a name is needed only when two have one.
+        let (bare, other) = (top.join("bare.git"), top.join("other"));
+        std::fs::create_dir_all(&bare).expect("bare");
+        git(&bare, &["init", "-q", "--bare", "-b", "develop"]);
+        git(top, &["clone", "-q", bare.to_str().expect("path"), "other"]);
+        git(&other, &["checkout", "-q", "-b", "develop"]);
+        std::fs::write(other.join("README"), "x").expect("write");
+        git(&other, &["add", "README"]);
+        git(&other, &["commit", "-q", "-m", "readme"]);
+        git(&other, &["push", "-q", "origin", "develop"]);
+        add_project(&engine, "FitFight", &other, &bare);
+        let still = call("read_todo", serde_json::json!({"section": "2"})).await;
+        assert_eq!(
+            (still.is_error, still.text.as_str()),
+            (false, "## 2. Voice agent\n\nWeb search by voice.")
+        );
+        let none = call("find_todos", serde_json::json!({"project": "fit fight", "query": "x"})).await;
+        assert_eq!(
+            (none.is_error, none.text.as_str()),
+            (true, "The project FitFight has no docs/TODO.md on origin/develop.")
+        );
+        let bad = call("read_todo", serde_json::json!({"section": true})).await;
+        assert_eq!(
+            (bad.is_error, bad.text.as_str()),
+            (true, "The argument section is missing or is not a text.")
+        );
+        assert!(std::fs::read_dir(engine.paths().tmp()).expect("state/tmp").next().is_none());
     }
 
     #[test]

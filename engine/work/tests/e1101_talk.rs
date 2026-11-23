@@ -1288,3 +1288,80 @@ async fn e1101_the_log_of_a_talk_holds_no_line_of_it() {
         assert!(lines.is_empty(), "the log holds {never:?}: {lines:#?}");
     }
 }
+
+// ------------------------------------------------------------ card EV1
+
+/// Card EV1: a tool that waits on a process runs beside the talk. While the
+/// stand-in of `claude` of a `web_search` runs, a ping is answered, a line
+/// is stored and sent, and a `save_feedback` is answered; the search
+/// answers when it ends. A search that still runs when the part ends is
+/// killed with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ev1_a_web_search_runs_beside_the_talk_and_stops_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut t = World::new().await;
+    let state = t.w.paths().state();
+    let (go, pids, program) = (state.join("ev1-go"), state.join("ev1-pids"), state.join("ev1-claude"));
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho $$ >> '{pids}'\nwhile [ ! -e '{go}' ]; do sleep 0.05; done\necho 'Rain on 22 November.'\n",
+            pids = pids.display(),
+            go = go.display()
+        ),
+    )
+    .expect("the stand-in");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::fs::write(t.w.paths().settings_file(), json!({"claude_path": program}).to_string()).expect("settings");
+    let call = |id: &str, name: &str, parameters: Value| {
+        json!({"type": "client_tool_call", "client_tool_call": {"tool_name": name, "tool_call_id": id, "parameters": parameters}})
+            .to_string()
+    };
+
+    let mut phone = t.phone().await;
+    let (talk_id, mut agent) = t.start(&mut phone, 1).await;
+    agent.send(&call("call_web", "web_search", json!({"query": "rain in Paris"}))).await;
+    until("the search runs", || {
+        std::fs::read_to_string(&pids).ok().filter(|text| !text.is_empty())
+    })
+    .await;
+    agent.play("ping").await;
+    assert_eq!(agent.recv().await, Some(json!({"type": "pong", "event_id": 5})));
+    agent.play("user_transcript").await;
+    assert_eq!(phone.line().await.text, "A test line of the owner.");
+    agent
+        .send(&call(
+            "call_feedback",
+            "save_feedback",
+            json!({"kind": "missing_tool", "title": "No maps", "details": "Wanted a map."}),
+        ))
+        .await;
+    assert_eq!(agent.tool_result("call_feedback").await, ("Feedback saved.".to_string(), false));
+    let feedback = t.w.stored(|s| s.list_feedback());
+    assert_eq!(
+        (feedback.len(), feedback[0].chat_id.as_str(), feedback[0].agent.as_str()),
+        (1, talk_id.as_str(), "voice")
+    );
+    std::fs::write(&go, "").expect("go");
+    assert_eq!(agent.tool_result("call_web").await, ("Rain on 22 November.".to_string(), false));
+
+    // A second search that never ends: Stop ends the part, and the search with it.
+    std::fs::remove_file(&go).expect("no go");
+    agent.send(&call("call_slow", "web_search", json!({"query": "slow"}))).await;
+    let second = until("the second search runs", || {
+        let text = std::fs::read_to_string(&pids).ok()?;
+        let pids: Vec<String> = text.lines().map(str::to_string).collect();
+        (pids.len() == 2).then(|| pids[1].clone())
+    })
+    .await;
+    phone.unsubscribe(1).await;
+    assert_eq!(reason(&t.ended(&talk_id, 1).await), TalkEndReason::Stopped);
+    until("the second search is killed", || {
+        let alive = std::process::Command::new("kill").args(["-0", &second]).status().ok()?.success();
+        (!alive).then_some(())
+    })
+    .await;
+    let left: Vec<_> = std::fs::read_dir(t.w.paths().tmp()).expect("state/tmp").collect();
+    assert!(left.is_empty(), "{left:?}");
+}

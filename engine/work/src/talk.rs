@@ -15,6 +15,10 @@
 //! corrections and tools go in order to a store worker of the part, on a
 //! blocking thread; the writes of the part itself run on blocking threads.
 //!
+//! The tools that wait on a process or the network (`web_search`, the
+//! to-do file: card EV1) run beside the reader in a task each, and answer
+//! when they end; they stop with the part.
+//!
 //! Nothing of a talk goes to the log: no audio, no line, no tool argument,
 //! no signed address, no key. The log says that a part started and ended,
 //! its `talk_id`, its reason, and the causes of errors.
@@ -39,6 +43,8 @@ use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::engine::{Engine, now_ms};
+use crate::talk_todos::TodoCache;
+use crate::talk_tools;
 use crate::voice::{self, UNREACHABLE};
 
 /// The line of `ended` when the agent does not speak PCM at 16 kHz (3.2
@@ -91,6 +97,8 @@ pub(crate) struct Talks {
     running: Mutex<Option<Running>>,
     setup: Mutex<TalkSetup>,
     runs: AtomicU64,
+    /// The to-do files that the voice agent read lately (card EV1).
+    todos: TodoCache,
 }
 
 /// The run that holds the seat of the host.
@@ -217,6 +225,10 @@ impl Engine {
 
     fn talks(&self) -> &Talks {
         &self.inner.talks
+    }
+
+    pub(crate) fn todo_cache(&self) -> &TodoCache {
+        &self.talks().todos
     }
 
     /// `Upper::talk` (3.1): the part runs in a task of its own, which owns
@@ -413,6 +425,8 @@ impl Engine {
             let (engine, part, phone, sender) = (self.clone(), part.clone(), phone.clone(), agent.sender());
             tokio::task::spawn_blocking(move || engine.store_work(&part, queue, &phone, &sender))
         };
+        // The tools that run beside the reader (card EV1).
+        let mut apart = tokio::task::JoinSet::new();
         let mut live = Live::default();
         let quiet = tokio::time::sleep(setup.no_audio_end);
         tokio::pin!(quiet);
@@ -430,6 +444,17 @@ impl Engine {
                     None => break End::of(left((&mut *let_go).await)),
                 },
                 received = agent.next() => match received {
+                    Received::Message(FromAgent::ToolCall { call_id, name, parameters }) if talk_tools::runs_apart(&name) => {
+                        let (engine, sender) = (self.clone(), agent.sender());
+                        apart.spawn(async move {
+                            let answer = engine.talk_tool_apart(&name, &parameters).await;
+                            sender.send(ToAgent::ToolResult {
+                                call_id: &call_id,
+                                result: &answer.text,
+                                is_error: answer.is_error,
+                            });
+                        });
+                    }
                     Received::Message(message) => heard_agent(part, agent, message, phone, &work, &mut live),
                     Received::Closed => break End::of(TalkEndReason::Agent),
                     Received::Refused { code, reason } => {
@@ -454,8 +479,15 @@ impl Engine {
                         };
                     }
                 },
+                Some(done) = apart.join_next(), if !apart.is_empty() => {
+                    if let Err(error) = done {
+                        tracing::error!(talk_id = part.talk_id, %error, "a tool of a talk ended badly");
+                    }
+                },
             }
         };
+        // A tool that still runs has no socket to answer on: it stops, and its process with it.
+        apart.shutdown().await;
         drop(work);
         if let Err(error) = worker.await {
             tracing::error!(talk_id = part.talk_id, %error, "the store worker of a talk part ended badly");
@@ -598,7 +630,7 @@ impl Engine {
 
     /// One store call of a talk on a blocking thread: the lock of the store
     /// can be held long by another command.
-    async fn stored<T: Send + 'static>(
+    pub(crate) async fn stored<T: Send + 'static>(
         &self,
         call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, EngineError> {

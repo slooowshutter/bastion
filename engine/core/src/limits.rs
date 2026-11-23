@@ -1026,3 +1026,31 @@ pub const VOICE_DEFAULT_MUSIC: &str = "more";
 /// with 123 left: the Starter plan of 23 Nov carried those 123 over (its
 /// limit is 30,123), so zero left is not the line.
 pub const VOICE_CREDITS_LOW: i64 = 1_000;
+
+/// `web_search` of the voice agent (card EV1): the run of Claude Code that
+/// searches is killed after this long, and the agent hears an error. Below
+/// the 60 s that `deploy/voice-agent/agent.json` gives ElevenLabs to wait.
+pub const VOICE_WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The turns that the run of `web_search` may take (`--max-turns`): a
+/// search, a page or two, and the answer.
+pub const VOICE_WEB_SEARCH_TURNS: u32 = 4;
+
+/// The answer of `web_search`, in UTF-8 bytes: more is cut at a character.
+/// Two to four spoken sentences are far below it.
+pub const VOICE_WEB_SEARCH_ANSWER_MAX_BYTES: usize = 2_000;
+
+/// Each git command of `find_todos` and `read_todo` (card EV1): the fetch
+/// of the to-do file, with the wait for the project's turn, and each read.
+pub const VOICE_TODO_GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the text of a project's to-do file is used again before it is
+/// fetched again.
+pub const VOICE_TODO_CACHE: Duration = Duration::from_secs(60);
+
+/// Sections in one answer of `find_todos`.
+pub const VOICE_TODO_FOUND_MAX: usize = 10;
+
+/// The text of one answer of `read_todo`, in UTF-8 bytes: a longer section
+/// is cut at a line, and the agent is told to ask for a part.
+pub const VOICE_TODO_READ_MAX_BYTES: usize = 6_000;
