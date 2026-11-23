@@ -63,7 +63,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::project_config::Check;
-use super::start::AGENTS_TOO_LARGE;
+use super::start::{AGENTS_TOO_LARGE, ToolStart};
 use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, approval_note, hub_tool, start_instruction};
 use crate::agent_check::{chat_env, engine_env};
 use crate::engine::{Engine, workspace_env, workspace_folder};
@@ -367,7 +367,7 @@ impl Engine {
     /// check, the check of 5.10 runs again before each `debug agent`: `debug
     /// config` loads the project's config and its plugins, and `debug
     /// agent` would run what it wrote (E61 round 2, items 2 and 3).
-    pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent) -> Result<AcpPrep, Failed> {
+    pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<AcpPrep, Failed> {
         let opencode = agent.flavor == "opencode";
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
@@ -414,7 +414,10 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self.tool_start_of(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
+        let tools = self
+            .tool_start_with(&facts, &agent.agent_id, account)
+            .await
+            .map_err(Failed::retry)?;
         // CONTRACTS-12.md 9.6: the mode of the digest.
         let mode = tools.mode;
         let mut subagents_cut = false;
@@ -428,9 +431,7 @@ impl Engine {
                     project: &project,
                     plain: !allowed,
                 };
-                let config = self
-                    .acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools.disallowed, mode)
-                    .await?;
+                let config = self.acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools).await?;
                 subagents_cut = config.subagents_cut;
                 let content = config.content;
                 tokio::task::spawn_blocking({
@@ -600,11 +601,12 @@ impl Engine {
     /// sub-agents of OpenCode of its organization (12.4). Nothing that they
     /// print is logged: it holds the owner's providers.
     ///
-    /// The approval mode `AUTO` (CONTRACTS-12.md 9.6): the variable of
-    /// `wire::opencode_mode_config`, with no forced `ask` and the owner's
-    /// servers on. Its entries keep the `deny` of each tool that is off,
-    /// and the check above still runs for each entry that holds one; an
-    /// entry with no rule of Bastion (no tool off) has nothing to keep.
+    /// The approval mode `AUTO` of `tools` (CONTRACTS-12.md 9.6): the
+    /// variable of `wire::opencode_mode_config`, with no forced `ask`, and
+    /// of the owner's servers only those turned off in Bastion (9.4) off.
+    /// Its entries keep the `deny` of each tool that is off, and the check
+    /// above still runs for each entry that holds one; an entry with no
+    /// rule of Bastion (no tool off) has nothing to keep.
     #[allow(clippy::too_many_arguments)]
     async fn acp_owner_config(
         &self,
@@ -614,8 +616,7 @@ impl Engine {
         program: &str,
         place: &SidePlace<'_>,
         env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
-        off: &[String],
-        mode: pb::ApprovalMode,
+        tools: &ToolStart,
     ) -> Result<wire::ToolsConfig, Failed> {
         let wait = self.agent_waits().status;
         let env = env_of(None);
@@ -638,15 +639,17 @@ impl Engine {
             }
             allowed
         });
+        let servers_off = tools.servers_off(&names.servers);
         let tools = wire::opencode_mode_config(
             &OpencodeConfig {
                 servers: &names.servers,
                 agents: &names.agents,
                 instruction_file: &self.instruction_file(&chat.chat_id).to_string_lossy(),
             },
-            off,
+            &tools.disallowed,
             &subagents,
-            mode,
+            tools.mode,
+            &servers_off,
         );
         let env = env_of(Some(&tools.content));
         for name in wire::agents_to_check_with(&names, &tools) {

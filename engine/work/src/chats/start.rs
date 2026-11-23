@@ -49,10 +49,11 @@ pub(super) struct ToolStart {
     /// The offered hub names that say `readOnlyHint` (5.2): a mark that
     /// changes restarts the process too (10.6).
     read_only: Vec<String>,
-    /// Claude: the owner's server choices of the chat's agent and account
-    /// (CONTRACTS-12.md 9.4), which its start sends as `mcp_toggle`: a
-    /// change restarts the process too. Else empty.
-    server_choices: Vec<(String, bool)>,
+    /// Claude, Codex and OpenCode: the owner's server choices of the chat's
+    /// agent and account (CONTRACTS-12.md 9.4), which a Claude start sends
+    /// as `mcp_toggle` and a Codex or OpenCode start in `AUTO` turns off
+    /// (9.6): a change restarts the process too. Else empty.
+    pub(super) server_choices: Vec<(String, bool)>,
     /// The approval mode of the chat's agent (CONTRACTS-12.md 9.6, card
     /// E1203): what the start gives the agent, and a part of the digest, so
     /// a change restarts a live process of every kind.
@@ -67,6 +68,18 @@ impl ToolStart {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// The names of `configured` (the owner's servers that the agent's own
+    /// config has now) that a Codex or OpenCode start turns off
+    /// (CONTRACTS-12.md 9.6): in `AUTO` those turned off in Bastion (9.4),
+    /// else every one (CONTRACTS-5.md 5.8 and 7.1).
+    pub(super) fn servers_off(&self, configured: &[String]) -> Vec<String> {
+        configured
+            .iter()
+            .filter(|name| self.mode != pb::ApprovalMode::Auto || self.server_choices.iter().any(|(chosen, off)| *off && chosen == *name))
+            .cloned()
+            .collect()
     }
 }
 
@@ -432,15 +445,17 @@ impl Engine {
     /// What the tools give the next start of the process of a chat.
     pub(super) async fn tool_start(&self, row: &ChatRow) -> Result<ToolStart, EngineError> {
         let facts = self.facts_of(row)?;
-        self.tool_start_for(row, &facts).await
+        self.tool_start_with(&facts, &row.agent, &row.account).await
     }
 
-    /// `tool_start_of`, with the server choices of the agent and account
-    /// of a Claude chat (CONTRACTS-12.md 9.4).
-    async fn tool_start_for(&self, row: &ChatRow, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
-        let mut tools = self.tool_start_of(facts, &row.agent).await?;
-        if facts.family == Some(Family::Claude) {
-            tools.server_choices = self.server_choices(&row.agent, &row.account)?;
+    /// `tool_start_of`, with the server choices of the agent entry `agent`
+    /// and the account `account` for a chat of Claude, Codex or OpenCode
+    /// (CONTRACTS-12.md 9.4). The start of each kind makes its tools with
+    /// this, so its digest is the one that `tool_start` makes again.
+    pub(super) async fn tool_start_with(&self, facts: &ChatFacts, agent: &str, account: &str) -> Result<ToolStart, EngineError> {
+        let mut tools = self.tool_start_of(facts, agent).await?;
+        if facts.family.is_some() {
+            tools.server_choices = self.server_choices(agent, account)?;
         }
         Ok(tools)
     }
@@ -534,7 +549,7 @@ impl Engine {
             }
             let tools = match self.facts_of(&st.row) {
                 Ok(facts) if !organization_id.is_empty() && facts.organization_id != organization_id => continue,
-                Ok(facts) => self.tool_start_for(&st.row, &facts).await,
+                Ok(facts) => self.tool_start_with(&facts, &st.row.agent, &st.row.account).await,
                 Err(error) => Err(error),
             };
             let digest = match tools {

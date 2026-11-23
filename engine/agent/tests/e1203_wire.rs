@@ -84,10 +84,10 @@ fn content(config: &pitwall_agent::acp::wire::ToolsConfig) -> Value {
     serde_json::from_str(&config.content).expect("JSON")
 }
 
-/// `AUTO`: no `ask` anywhere and no server of the owner turned off; a tool
-/// that is off keeps its `deny` at the top, in every agent entry and in the
-/// sub-agents, and the rules that the check of 7.1 must find are those
-/// `deny` rules only.
+/// `AUTO`: no `ask` anywhere and of the owner's servers only those turned
+/// off in Bastion off (CONTRACTS-12.md 9.4); a tool that is off keeps its
+/// `deny` at the top, in every agent entry and in the sub-agents, and the
+/// rules that the check of 7.1 must find are those `deny` rules only.
 #[test]
 fn e1203_opencode_auto_forces_no_ask_and_keeps_every_deny() {
     let servers = names(&["gitnexus", "a.b"]);
@@ -98,9 +98,15 @@ fn e1203_opencode_auto_forces_no_ask_and_keeps_every_deny() {
         instruction_file: "/r/state/chats/c/instruction.md",
     };
     let rows = [subagent("reviewer", &["read"])];
-    let auto = opencode_mode_config(&config, &names(&["websearch", "bash"]), &rows, ApprovalMode::Auto);
+    let auto = opencode_mode_config(&config, &names(&["websearch", "bash"]), &rows, ApprovalMode::Auto, &[]);
     let value = content(&auto);
     assert_eq!(value["mcp"], json!({}), "the owner's servers stay on");
+    let chosen = opencode_mode_config(&config, &[], &[], ApprovalMode::Auto, &names(&["a.b"]));
+    assert_eq!(
+        content(&chosen)["mcp"],
+        json!({"a.b": {"enabled": false}}),
+        "the one turned off in Bastion"
+    );
     assert_eq!(value["permission"], json!({"bash": "deny", "websearch": "deny"}));
     for name in ["review", "build", "plan", "general", "explore"] {
         assert_eq!(
@@ -128,7 +134,7 @@ fn e1203_opencode_auto_forces_no_ask_and_keeps_every_deny() {
     assert!(review.iter().all(|rule| rule.action == "deny") && review.len() == 2, "{review:?}");
 
     // No tool off: nothing at all to keep, and still no `ask`.
-    let none = opencode_mode_config(&config, &[], &[], ApprovalMode::Auto);
+    let none = opencode_mode_config(&config, &[], &[], ApprovalMode::Auto, &[]);
     let value = content(&none);
     assert_eq!(value["permission"], json!({}));
     assert_eq!(value["mcp"], json!({}));
@@ -147,9 +153,9 @@ fn e1203_opencode_ask_is_todays_variable() {
     };
     let rows = [subagent("reviewer", &[])];
     let off = names(&["lsp"]);
-    let ask = opencode_mode_config(&config, &off, &rows, ApprovalMode::Ask);
+    let ask = opencode_mode_config(&config, &off, &rows, ApprovalMode::Ask, &servers);
     assert_eq!(ask, opencode_tools_config(&config, &off, &rows));
-    let unspecified = opencode_mode_config(&config, &off, &rows, ApprovalMode::Unspecified);
+    let unspecified = opencode_mode_config(&config, &off, &rows, ApprovalMode::Unspecified, &servers);
     assert_eq!(unspecified, ask, "only AUTO runs with no question");
     let value = content(&ask);
     assert_eq!(value["mcp"], json!({"gitnexus": {"enabled": false}}));

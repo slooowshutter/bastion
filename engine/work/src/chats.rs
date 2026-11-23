@@ -1708,7 +1708,7 @@ impl Engine {
     async fn prepare_start(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<Prepared, Failed> {
         match kind_of_entry(agent) {
             Some(AgentKind::Codex) => self.codex_prepare(chat, token, agent, account).await.map(Prepared::Codex),
-            Some(AgentKind::Acp) => self.acp_prepare(chat, token, agent).await.map(Prepared::Acp),
+            Some(AgentKind::Acp) => self.acp_prepare(chat, token, agent, account).await.map(Prepared::Acp),
             Some(AgentKind::Claude) => {
                 let below = self.claude_below(&chat.workspace_id).await?;
                 Ok(Prepared::Claude(ClaudePrep {

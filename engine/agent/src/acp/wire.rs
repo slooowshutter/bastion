@@ -244,16 +244,25 @@ pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
 /// of 10.3, which all sort after `edit`, so each `deny` comes after the
 /// two `ask` rules of part 5.
 pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subagents: &[SubAgentRow]) -> ToolsConfig {
-    opencode_mode_config(config, off, subagents, pb::ApprovalMode::Ask)
+    opencode_mode_config(config, off, subagents, pb::ApprovalMode::Ask, config.servers)
 }
 
-/// `opencode_tools_config` for an approval mode (CONTRACTS-12.md 9.6).
-/// `ASK` (and `UNSPECIFIED`, which the engine never starts a process in):
-/// exactly `opencode_tools_config`. `AUTO`: no `ask` in any `permission`
-/// object (only the `deny` of the tools that are off, 10.5 and 12.4), and
-/// `mcp` is an empty object, so the owner's own servers start. The rest is
+/// `opencode_tools_config` for an approval mode (CONTRACTS-12.md 9.6), with
+/// `{"enabled":false}` in `mcp` for each name of `servers_off` only: the
+/// engine gives every name of `config.servers` in `ASK` (7.1), and in
+/// `AUTO` those that the owner turned off in Bastion (CONTRACTS-12.md 9.4),
+/// so his other servers start. `ASK` (and `UNSPECIFIED`, which the engine
+/// never starts a process in) with every name: exactly
+/// `opencode_tools_config`. `AUTO`: no `ask` in any `permission` object
+/// (only the `deny` of the tools that are off, 10.5 and 12.4). The rest is
 /// the same.
-pub fn opencode_mode_config(config: &OpencodeConfig<'_>, off: &[String], subagents: &[SubAgentRow], mode: pb::ApprovalMode) -> ToolsConfig {
+pub fn opencode_mode_config(
+    config: &OpencodeConfig<'_>,
+    off: &[String],
+    subagents: &[SubAgentRow],
+    mode: pb::ApprovalMode,
+    servers_off: &[String],
+) -> ToolsConfig {
     let ask = mode != pb::ApprovalMode::Auto;
     let builtins = Family::OpenCode.builtins();
     let off: Vec<&str> = builtins
@@ -287,10 +296,8 @@ pub fn opencode_mode_config(config: &OpencodeConfig<'_>, off: &[String], subagen
         entries.insert(row.name.clone(), Value::Object(entry));
     }
     let mut mcp = Map::new();
-    if ask {
-        for name in config.servers {
-            mcp.insert(name.clone(), json!({"enabled": false}));
-        }
+    for name in servers_off {
+        mcp.insert(name.clone(), json!({"enabled": false}));
     }
     let content_of = |agent: &Map<String, Value>| {
         json!({

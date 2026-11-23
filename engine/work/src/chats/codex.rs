@@ -363,21 +363,26 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self.tool_start_of(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
+        let tools = self
+            .tool_start_with(&facts, &agent.agent_id, account)
+            .await
+            .map_err(Failed::retry)?;
         self.pause_point("codex:tools").await;
-        // CONTRACTS-12.md 9.6: the owner's own servers are off in `ASK`
-        // only. In `AUTO` a server of his named `pitwall` would still merge
-        // with the hub entry, so that name refuses the start in both modes.
-        // The mode is the one of the digest.
+        // CONTRACTS-12.md 9.6: every server of the owner is off in `ASK`; in
+        // `AUTO` only those turned off in Bastion (9.4), in the same form,
+        // so a name that a flag cannot hold refuses the start in both. In
+        // `AUTO` a server of his named `pitwall` would still merge with the
+        // hub entry, so that name refuses it too. The mode is the one of the
+        // digest.
         let mode = tools.mode;
         if mode == pb::ApprovalMode::Auto && names.iter().any(|name| name == HUB) {
             return Err(Failed::new(HUB_NAME_TAKEN, "fix_on_host"));
         }
-        let owner_servers: &[String] = if mode == pb::ApprovalMode::Auto { &[] } else { &names };
+        let owner_servers = tools.servers_off(&names);
         let args = wire::chat_args_with_tools(
             &ChatArgs {
                 rest: &rest,
-                owner_servers,
+                owner_servers: &owner_servers,
                 tool: &tool,
                 root: &root,
                 chat_id: &chat.chat_id,

@@ -20,6 +20,7 @@ use common::codex_world::{CodexWorld, notices};
 use common::write;
 use pitwall_agent::Source;
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::agent_inventory_action::Action;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
@@ -41,6 +42,24 @@ async fn set_mode(c: &CodexWorld, agent: &str, mode: pb::ApprovalMode) {
         mode: mode as i32,
     });
     assert!(matches!(c.run(set).await, Ok(Outcome::ApprovalModes(_))), "set_approval_mode");
+}
+
+/// `server_off` of CONTRACTS-12.md 9.3 for the server `server` of the
+/// agent `agent`, as the app sends it from the workspace of the world.
+async fn server_off(c: &CodexWorld, agent: &str, server: &str) {
+    let action = Body::AgentInventoryAction(pb::AgentInventoryAction {
+        agent: agent.to_string(),
+        workspace_id: c.workspace.workspace_id.clone(),
+        action: Some(Action::ServerOff(server.to_string())),
+        ..Default::default()
+    });
+    match c.run(action).await {
+        Ok(Outcome::AgentInventory(inventory)) => {
+            let row = inventory.servers.iter().find(|row| row.name == server).expect("the row");
+            assert!(row.off, "{row:?}");
+        }
+        other => panic!("server_off {server}: {other:?}"),
+    }
 }
 
 async fn set_tool(c: &CodexWorld, key: &str, state: pb::ToolState) {
@@ -180,6 +199,37 @@ async fn e1203_codex_idle_process_stops_when_the_mode_changes() {
     let resume = c.sent_requests(&chat.chat_id, "thread/resume");
     assert_eq!(resume.len(), 1);
     assert_eq!(resume[0]["params"]["approvalPolicy"], "on-request");
+    c.w.engine.stop_agents().await;
+}
+
+/// `AUTO` with a server turned off in Bastion (CONTRACTS-12.md 9.4): the
+/// choice is in the digest, so the idle process stops at once, and the
+/// next one turns off that server only, in the form of 5.8, still with
+/// `approvalPolicy` `"never"`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_codex_auto_turns_off_only_a_server_turned_off_in_bastion() {
+    let c = CodexWorld::new("text", &[]).await;
+    c.set("mode", "e1203");
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    c.turns(&chat.chat_id, 1).await;
+    c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+
+    server_off(&c, "codex", "alpha").await;
+    c.notice(&chat.chat_id, CHANGED).await;
+    until("the idle process stopped", || stops(&c, &chat.chat_id) == 1).await;
+
+    c.send(&chat.chat_id, "two").await;
+    c.turns(&chat.chat_id, 2).await;
+    let starts = c.chat_starts();
+    assert_eq!(starts.len(), 2);
+    assert!(owner_flags(&CodexWorld::argv(&starts[0])).is_empty());
+    assert_eq!(owner_flags(&CodexWorld::argv(&starts[1])), ["mcp_servers.alpha.enabled=false"]);
+    let resume = c.sent_requests(&chat.chat_id, "thread/resume");
+    assert_eq!(resume.len(), 1);
+    assert_eq!(resume[0]["params"]["approvalPolicy"], "never");
+    assert!(!notice_texts(&c, &chat.chat_id).await.contains(&CODEX_SERVERS_OFF.to_string()));
     c.w.engine.stop_agents().await;
 }
 
@@ -439,6 +489,33 @@ async fn e1203_opencode_auto_keeps_an_off_tool_denied() {
     );
     assert_eq!(notice.action, "fix_on_host");
     assert_eq!(o.starts("acp").len(), before, "a process ran with the tool allowed");
+    o.c.w.engine.stop_agents().await;
+}
+
+/// `AUTO` with a server turned off in Bastion (CONTRACTS-12.md 9.4): the
+/// choice is in the digest, so the idle process stops at once, and the
+/// next variable turns off that server only, still with no `ask`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_opencode_auto_turns_off_only_a_server_turned_off_in_bastion() {
+    let o = OpenCode::new().await;
+    o.c.set("debug-config", r#"{"mcp": {"gitnexus": {}, "notion": {}}, "agent": {}}"#);
+    let chat = o.chat_with_prompt().await;
+    o.c.turns(&chat.chat_id, 1).await;
+    o.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+
+    server_off(&o.c, "opencode", "gitnexus").await;
+    o.c.notice(&chat.chat_id, CHANGED).await;
+    until("the idle process stopped", || stops(&o.c, &chat.chat_id) == 1).await;
+
+    o.c.send(&chat.chat_id, "two").await;
+    o.c.turns(&chat.chat_id, 2).await;
+    let contents = o.contents();
+    assert_eq!(contents.len(), 2);
+    assert_eq!(contents[0]["mcp"], json!({}));
+    assert_eq!(contents[1]["mcp"], json!({"gitnexus": {"enabled": false}}));
+    assert_eq!(contents[1]["permission"], json!({}));
+    assert!(!notice_texts(&o.c, &chat.chat_id).await.contains(&OPENCODE_SERVERS_OFF.to_string()));
     o.c.w.engine.stop_agents().await;
 }
 
