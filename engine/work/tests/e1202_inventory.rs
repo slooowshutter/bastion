@@ -389,7 +389,7 @@ async fn e1202_a_server_turned_off_in_bastion_is_kept_and_sent_to_claude() {
     let off = w.inventory_after(Action::ServerOff("pencil".to_string())).await;
     let pencil = server(&off, "pencil");
     assert!(pencil.off && pencil.status == "off", "{pencil:?}");
-    assert_eq!(w.w.stored(|s| s.server_choices("claude", "a")), [("pencil".to_string(), true)]);
+    assert_eq!(w.w.stored(|s| s.server_choices("claude")), [("pencil".to_string(), true)]);
     // CONTRACTS-12.md 9.3 (c77e12c4): nothing goes to the inventory
     // session, so Claude's own settings of the home folder stay as they are;
     // each chat start sends the choices.
@@ -401,13 +401,13 @@ async fn e1202_a_server_turned_off_in_bastion_is_kept_and_sent_to_claude() {
     let on = w.inventory_after(Action::ServerOn("pencil".to_string())).await;
     assert_eq!(server(&on, "pencil").status, "failed");
     // The row stays, turned back on (9.4).
-    assert_eq!(w.w.stored(|s| s.server_choices("claude", "a")), [("pencil".to_string(), false)]);
+    assert_eq!(w.w.stored(|s| s.server_choices("claude")), [("pencil".to_string(), false)]);
     assert!(w.got("mcp_toggle").is_empty());
 
     // A server of a plugin: every name that Claude gives it.
     w.inventory_after(Action::ServerOff("stripe".to_string())).await;
     assert!(
-        w.w.stored(|s| s.server_choices("claude", "a"))
+        w.w.stored(|s| s.server_choices("claude"))
             .contains(&("plugin:stripe:stripe".to_string(), true))
     );
     let error = w
@@ -415,8 +415,33 @@ async fn e1202_a_server_turned_off_in_bastion_is_kept_and_sent_to_claude() {
         .await
         .expect_err("no such server");
     assert_eq!(code(&error), ErrorCode::NotFound);
-    // Another account has its own choices.
-    assert!(w.w.stored(|s| s.server_choices("claude", "b")).is_empty());
+    // Card E1203c (9.4): a choice holds for every account of the agent,
+    // since a chat can move to another account by itself.
+    let organization_id = w.w.organization();
+    let mut organization = w.w.stored(|s| s.organization(&organization_id)).expect("the organization");
+    for name in ["a", "b"] {
+        organization.accounts.push(pb::AgentAccount {
+            account_id: new_id(),
+            agent: "claude".to_string(),
+            name: name.to_string(),
+        });
+    }
+    let update = Body::UpdateOrganization(pb::UpdateOrganization {
+        organization: Some(organization),
+    });
+    assert!(w.w.run(update).await.is_ok(), "the accounts a and b");
+    std::fs::create_dir_all(w.w.top.join("home/.claude-b")).expect("the config folder of b");
+    let other = w
+        .list(pb::ListAgentInventory {
+            account: "b".to_string(),
+            refresh: true,
+            ..Default::default()
+        })
+        .await
+        .expect("the inventory of the account b");
+    assert_eq!(other.account, "b");
+    assert!(server(&other, "stripe").off, "{:?}", server(&other, "stripe"));
+    assert!(!server(&other, "pencil").off);
     w.w.stop().await;
 }
 
@@ -693,7 +718,7 @@ async fn e1202_a_place_above_a_folder_project_that_is_not_plain_starts_nothing()
         error.message
     );
     assert!(w.log().is_empty(), "no program of Claude ran");
-    assert!(w.w.stored(|s| s.server_choices("claude", "a")).is_empty(), "nothing was stored");
+    assert!(w.w.stored(|s| s.server_choices("claude")).is_empty(), "nothing was stored");
     assert!(!code_folder.join("below/ran").exists() && !code_folder.join("ran").exists());
 
     // The home folder of the host user is the owner's own config: listed.
@@ -822,8 +847,8 @@ async fn e1202_codex_and_opencode_list_their_own_servers() {
         panic!("an inventory")
     };
     assert!(server(&after, "plain").off);
-    assert_eq!(w.w.stored(|s| s.server_choices("codex", "a")), [("plain".to_string(), true)]);
-    assert!(w.w.stored(|s| s.server_choices("claude", "a")).is_empty());
+    assert_eq!(w.w.stored(|s| s.server_choices("codex")), [("plain".to_string(), true)]);
+    assert!(w.w.stored(|s| s.server_choices("claude")).is_empty());
 
     // Give to every agent, from Codex's own config.
     let Outcome::McpServer(made) = w.act("codex", Action::GiveToEveryAgent("plain".to_string())).await.expect("given") else {
@@ -1001,7 +1026,7 @@ fn spawn_command(engine: &Engine, body: Body) -> tokio::task::JoinHandle<pb::Com
 }
 
 /// The lead's wiring of 9.4 (e2d8774a) and the digest of 10.6: a Claude
-/// start sends one `mcp_toggle` for each choice of its agent and account,
+/// start sends one `mcp_toggle` for each choice of its agent (every account),
 /// a server turned back on too, after the answer to `initialize` and
 /// before the user frame; the inventory session never gets one (9.3). A
 /// change of a choice stops the live process, and the next start sends it.
@@ -1011,7 +1036,7 @@ async fn e1202_a_claude_start_sends_the_choices_and_a_change_restarts_it() {
     w.inventory_after(Action::ServerOff("pencil".to_string())).await;
     w.inventory_after(Action::ServerOn("notion".to_string())).await;
     assert_eq!(
-        w.w.stored(|s| s.server_choices("claude", "a")),
+        w.w.stored(|s| s.server_choices("claude")),
         [("notion".to_string(), false), ("pencil".to_string(), true)]
     );
     let workspace = w.w.workspace("alpha").await;

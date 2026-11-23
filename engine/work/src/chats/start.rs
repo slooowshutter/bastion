@@ -29,6 +29,9 @@ use crate::tool_memory::ChatFacts;
 /// The notice of a stop after a change of the tools (CONTRACTS-4.md 10.6).
 pub(super) const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
 
+/// The name of the hub entry of a chat's agent (CONTRACTS-3.md 16.3).
+pub(super) const HUB: &str = "pitwall";
+
 /// The notice of 12.3.
 pub(super) const AGENTS_TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
 
@@ -50,13 +53,14 @@ pub(super) struct ToolStart {
     /// changes restarts the process too (10.6).
     read_only: Vec<String>,
     /// Claude, Codex and OpenCode: the owner's server choices of the chat's
-    /// agent and account (CONTRACTS-12.md 9.4), which a Claude start sends
-    /// as `mcp_toggle` and a Codex or OpenCode start in `AUTO` turns off
-    /// (9.6): a change restarts the process too. Else empty.
+    /// agent, for every account of it (CONTRACTS-12.md 9.4), which a Claude
+    /// start sends as `mcp_toggle` and a Codex or OpenCode start in `AUTO`
+    /// turns off (9.6): a change restarts the process too. Else empty.
     pub(super) server_choices: Vec<(String, bool)>,
-    /// The approval mode of the chat's agent (CONTRACTS-12.md 9.6, card
-    /// E1203): what the start gives the agent, and a part of the digest, so
-    /// a change restarts a live process of every kind.
+    /// The approval mode that the chat runs in (CONTRACTS-12.md 9.6, card
+    /// E1203; `Engine::chat_approval_mode`): what the start gives the
+    /// agent, and a part of the digest, so a change restarts a live process
+    /// of every kind.
     pub(super) mode: pb::ApprovalMode,
 }
 
@@ -72,14 +76,21 @@ impl ToolStart {
 
     /// The names of `configured` (the owner's servers that the agent's own
     /// config has now) that a Codex or OpenCode start turns off
-    /// (CONTRACTS-12.md 9.6): in `AUTO` those turned off in Bastion (9.4),
-    /// else every one (CONTRACTS-5.md 5.8 and 7.1).
+    /// (CONTRACTS-12.md 9.6): in `AUTO` those turned off in Bastion (9.4)
+    /// and the one named `pitwall`, beside the hub entry; else every one
+    /// (CONTRACTS-5.md 5.8 and 7.1). A Codex start refuses that name
+    /// before (5.8 rule 2).
     pub(super) fn servers_off(&self, configured: &[String]) -> Vec<String> {
         configured
             .iter()
-            .filter(|name| self.mode != pb::ApprovalMode::Auto || self.server_choices.iter().any(|(chosen, off)| *off && chosen == *name))
+            .filter(|name| self.mode != pb::ApprovalMode::Auto || *name == HUB || self.bastion_off().any(|off| off == *name))
             .cloned()
             .collect()
+    }
+
+    /// The names that the owner turned off in Bastion (9.4).
+    pub(super) fn bastion_off(&self) -> impl Iterator<Item = &String> {
+        self.server_choices.iter().filter(|(_, off)| *off).map(|(name, _)| name)
     }
 }
 
@@ -445,17 +456,17 @@ impl Engine {
     /// What the tools give the next start of the process of a chat.
     pub(super) async fn tool_start(&self, row: &ChatRow) -> Result<ToolStart, EngineError> {
         let facts = self.facts_of(row)?;
-        self.tool_start_with(&facts, &row.agent, &row.account).await
+        self.tool_start_with(&facts, &row.agent).await
     }
 
     /// `tool_start_of`, with the server choices of the agent entry `agent`
-    /// and the account `account` for a chat of Claude, Codex or OpenCode
+    /// for a chat of Claude, Codex or OpenCode, for every account of it
     /// (CONTRACTS-12.md 9.4). The start of each kind makes its tools with
     /// this, so its digest is the one that `tool_start` makes again.
-    pub(super) async fn tool_start_with(&self, facts: &ChatFacts, agent: &str, account: &str) -> Result<ToolStart, EngineError> {
+    pub(super) async fn tool_start_with(&self, facts: &ChatFacts, agent: &str) -> Result<ToolStart, EngineError> {
         let mut tools = self.tool_start_of(facts, agent).await?;
         if facts.family.is_some() {
-            tools.server_choices = self.server_choices(agent, account)?;
+            tools.server_choices = self.server_choices(agent)?;
         }
         Ok(tools)
     }
@@ -468,7 +479,9 @@ impl Engine {
     /// `SUBAGENTS_ARG_MAX_BYTES`; OpenCode: the same JSON of its rows, for
     /// the digest only, since `acp::wire` makes the entries of 12.4), and
     /// the offered hub names. A chat with no family has the hub names only.
-    /// Every chat: the approval mode of its agent entry `agent` (9.6).
+    /// Every chat: the approval mode that it runs in, of its agent entry
+    /// `agent` and, for a nested chat, of its caller (9.6,
+    /// `chat_approval_mode`).
     pub(super) async fn tool_start_of(&self, facts: &ChatFacts, agent: &str) -> Result<ToolStart, EngineError> {
         let memory = self.tool_memory().await?;
         let (disallowed, subagents) = match facts.family {
@@ -496,19 +509,21 @@ impl Engine {
             offered: memory.offered_names(facts),
             read_only: memory.read_only_names(facts),
             server_choices: Vec::new(),
-            mode: self.approval_mode(agent)?,
+            mode: self.chat_approval_mode(&facts.chat_id, agent)?,
         })
     }
 
     /// Keeps on the run of a Codex or ACP process, under the lock of the
     /// chat, the digest of 10.6 that its start built beside the lock
-    /// (`given`). The tools may have changed while that start ran its side
-    /// commands, and then the hook saw no process: so the digest of now is
-    /// made again here, and when it differs (or cannot be made) the run is
-    /// stale, with the notice of 10.6. The process then stops before its
-    /// first prompt, and the next one starts with the tools of now (check of
-    /// E417, finding 1). Claude builds its tools under the lock already.
-    pub(super) async fn keep_digest(&self, chat: &Chat, st: &mut State, given: u64) {
+    /// (`given`), and the approval mode that it started in (`mode`,
+    /// CONTRACTS-12.md 9.6). The tools may have changed while that start ran
+    /// its side commands, and then the hook saw no process: so the digest of
+    /// now is made again here, and when it differs (or cannot be made) the
+    /// run is stale, with the notice of 10.6. The process then stops before
+    /// its first prompt, and the next one starts with the tools of now
+    /// (check of E417, finding 1). Claude builds its tools under the lock
+    /// already.
+    pub(super) async fn keep_digest(&self, chat: &Chat, st: &mut State, given: u64, mode: pb::ApprovalMode) {
         let now = match self.tool_start(&st.row).await {
             Ok(tools) => Some(tools.digest()),
             Err(error) => {
@@ -518,6 +533,7 @@ impl Engine {
         };
         let Some(run) = st.run.as_mut() else { return };
         run.digest = given;
+        run.mode = mode;
         if now != Some(given) {
             run.stale = true;
             self.notice(chat, st, pb::NoticeLevel::Info, TOOLS_CHANGED);
@@ -528,8 +544,10 @@ impl Engine {
     /// process of the organization (empty: every one) or the workspace
     /// (empty: all of the organization) whose digest changed stops, an idle
     /// one now, one in a turn or one that starts when no turn runs. Every
-    /// kind: each start sets the digest of what it gave its process.
-    pub(super) async fn restart_for_tools(&self, organization_id: &str, workspace_id: &str) {
+    /// kind: each start sets the digest of what it gave its process. A
+    /// digest that cannot be made again counts as changed (CONTRACTS-12.md
+    /// 9.6): what the process holds may be what the owner just took away.
+    pub(crate) async fn restart_for_tools(&self, organization_id: &str, workspace_id: &str) {
         let chats: Vec<Arc<Chat>> = match self.chats().all.lock() {
             Ok(all) => all.values().cloned().collect(),
             Err(_) => return tracing::error!("the tools changed, and the list of chats could not be read: its lock is poisoned"),
@@ -549,18 +567,18 @@ impl Engine {
             }
             let tools = match self.facts_of(&st.row) {
                 Ok(facts) if !organization_id.is_empty() && facts.organization_id != organization_id => continue,
-                Ok(facts) => self.tool_start_with(&facts, &st.row.agent, &st.row.account).await,
+                Ok(facts) => self.tool_start_with(&facts, &st.row.agent).await,
                 Err(error) => Err(error),
             };
             let digest = match tools {
-                Ok(tools) => tools.digest(),
+                Ok(tools) => Some(tools.digest()),
                 Err(error) => {
-                    tracing::error!(%error, chat = %chat.chat_id, "the tools changed, and the digest of a chat could not be made");
-                    continue;
+                    tracing::error!(%error, chat = %chat.chat_id, "the tools changed, and the digest of a chat could not be made: its process stops when idle");
+                    None
                 }
             };
             let Some(run) = st.run.as_mut() else { continue };
-            let was = std::mem::replace(&mut run.stale, run.digest != digest);
+            let was = std::mem::replace(&mut run.stale, digest != Some(run.digest));
             let (stale, ready) = (run.stale, run.ready);
             if stale && !was {
                 self.notice(&chat, &mut st, pb::NoticeLevel::Info, TOOLS_CHANGED);

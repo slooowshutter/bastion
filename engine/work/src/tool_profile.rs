@@ -38,6 +38,8 @@ const OPENCODE_PLACEHOLDER: &str = "An OpenCode sub-agent cannot hold {env: or {
 impl Engine {
     /// `list_chat_tools` (10.4): `tools::chat_tools` of the input that
     /// `ToolMemory::input_for` gives for the chat. `NOT_FOUND` for no chat.
+    /// An outside tool that runs with no question in the mode `AUTO` of the
+    /// chat (CONTRACTS-12.md 9.6, `runs_unasked`) has `asks` false.
     pub(crate) async fn list_chat_tools(&self, chat_id: &str) -> Result<pb::ChatTools, EngineError> {
         let chat = self
             .store(|s| s.chat(chat_id))?
@@ -45,7 +47,13 @@ impl Engine {
         // The family of the chat from the entry of its agent (10.4, 10.3).
         let facts = self.tool_facts(chat_id, &chat.workspace_id, &chat.agent)?;
         let input = self.tool_memory().await?.input_for(&facts);
-        Ok(tools::chat_tools(&input))
+        let mut list = tools::chat_tools(&input);
+        if self.runs_unasked(&facts, &chat.agent) {
+            for entry in list.tools.iter_mut().filter(|entry| entry.origin() == pb::ToolOrigin::Outside) {
+                entry.asks = false;
+            }
+        }
+        Ok(list)
     }
 
     /// `set_tool_state` (10.1, 10.2): `NOT_FOUND` for the organization or a

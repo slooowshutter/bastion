@@ -706,12 +706,16 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     // How the process was started.
     let starts = w.starts();
     assert_eq!(starts.len(), 1);
-    let argv: Vec<&str> = starts[0]["argv"]
+    let mut argv: Vec<&str> = starts[0]["argv"]
         .as_array()
         .expect("a list")
         .iter()
         .map(|arg| arg.as_str().expect("text"))
         .collect();
+    // CONTRACTS-12.md 9.6 (card E1203c): `ASK` says `default` right after
+    // `--permission-prompt-tool stdio`; the line of part 3 is the rest.
+    assert_eq!(argv[8..10], ["--permission-mode", "default"]);
+    argv.drain(8..10);
     assert_eq!(
         argv[..9],
         [
@@ -794,12 +798,15 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
     w.send(&chat.chat_id, "go").await;
     w.turns(&chat.chat_id, 1).await;
     let starts = w.starts();
-    let argv: Vec<&str> = starts[0]["argv"]
+    let mut argv: Vec<&str> = starts[0]["argv"]
         .as_array()
         .expect("a list")
         .iter()
         .map(|arg| arg.as_str().expect("text"))
         .collect();
+    // CONTRACTS-12.md 9.6 (card E1203c): `ASK` says `default`.
+    assert_eq!(argv[8..10], ["--permission-mode", "default"]);
+    argv.drain(8..10);
     assert_eq!(argv[8..13], ["--model", "opus", "--effort", "high", "--append-system-prompt"]);
     assert_eq!(
         argv[13],

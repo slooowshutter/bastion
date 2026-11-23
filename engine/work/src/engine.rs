@@ -1281,7 +1281,7 @@ impl Engine {
             Body::FinishAgentSignIn(finish) => self.finish_agent_sign_in(finish).await.map(Outcome::AgentInventory),
             // Part 12, wave 2 (CONTRACTS-12.md 9.6), card E1203: `approval_modes.rs`.
             Body::ListApprovalModes(_) => self.list_approval_modes().map(Outcome::ApprovalModes),
-            Body::SetApprovalMode(set) => self.set_approval_mode(set).map(Outcome::ApprovalModes),
+            Body::SetApprovalMode(set) => self.set_approval_mode(set).await.map(Outcome::ApprovalModes),
             // Part 12, wave 3 (CONTRACTS-12.md 10.2), card E1204: `logs.rs`.
             Body::ListLogFiles(_) => self.list_log_files().await.map(Outcome::LogFiles),
             Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),

@@ -55,6 +55,11 @@ fn argv(start: &Value) -> Vec<String> {
     if let Some(at) = argv.iter().position(|arg| arg == "--debug=hooks,mcp,startup") {
         argv.drain(at..at + 3);
     }
+    // CONTRACTS-12.md 9.6 (tests `e1203_`): the approval mode right after
+    // `--permission-prompt-tool stdio`, in every mode since card E1203c.
+    if argv.get(8).is_some_and(|arg| arg == "--permission-mode") {
+        argv.drain(8..10);
+    }
     argv
 }
 

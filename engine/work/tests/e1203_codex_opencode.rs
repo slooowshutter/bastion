@@ -570,3 +570,99 @@ async fn e1203_opencode_running_turn_stops_at_its_end_when_the_mode_changes() {
     until("the process stopped at the end of its turn", || stops(&o.c, &chat.chat_id) == 1).await;
     o.c.w.engine.stop_agents().await;
 }
+
+// ------------------------------------------------- card E1203c
+
+/// The owner turns `server` of `agent` off in Bastion, straight in the
+/// store: a server that the agent's own config does not list (one of a
+/// project config, or added since) can be off too.
+fn off_in_store(c: &CodexWorld, agent: &str, server: &str) {
+    let store = c.w.store.lock().expect("the store");
+    store.set_server_choice(agent, server, true, 1).expect("the choice");
+}
+
+/// `AUTO` (card E1203c, CONTRACTS-12.md 9.6): rule 5 of CONTRACTS-5.md 5.8
+/// still holds for a server that the owner turned off in Bastion. It
+/// starts in the chat: the process stops at once and starts once more;
+/// the second time the notice says it, with `retry`, and no turn runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_codex_auto_stops_when_a_server_off_in_bastion_starts() {
+    let c = CodexWorld::new("text", &[]).await;
+    c.set("mode", "owner-server");
+    off_in_store(&c, "codex", "gitnexus");
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    let notice = c
+        .notice(&chat.chat_id, "The MCP server gitnexus of Codex starts in this chat")
+        .await;
+    assert_eq!(notice.action, "retry");
+    assert_eq!(c.chat_starts().len(), 2, "one start more, then none");
+    assert!(c.sent_requests(&chat.chat_id, "turn/start").is_empty(), "a turn ran beside it");
+    c.w.engine.stop_agents().await;
+}
+
+/// `AUTO` (card E1203c, 9.6): the owner's own OpenCode server named
+/// `pitwall` is turned off beside the hub entry, as in `ASK`; his other
+/// servers stay on.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_opencode_auto_turns_off_an_owner_server_named_pitwall() {
+    let o = OpenCode::new().await;
+    o.c.set("debug-config", r#"{"mcp": {"pitwall": {}, "gitnexus": {}}, "agent": {}}"#);
+    let chat = o.chat_with_prompt().await;
+    o.c.turns(&chat.chat_id, 1).await;
+    assert_eq!(o.contents()[0]["mcp"], json!({"pitwall": {"enabled": false}}));
+    o.c.w.engine.stop_agents().await;
+}
+
+/// The nit of card E1203c: the mode is in the digest of a plain ACP chat
+/// too (9.6, "for every kind"). An idle process of a plain ACP agent
+/// started in `AUTO` stops at once when the owner chooses `ASK`, and the
+/// next prompt starts the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_plain_acp_idle_process_stops_when_the_mode_changes() {
+    let o = OpenCode::new().await;
+    write(
+        &o.c.w.top.join("root/state/settings.json"),
+        &json!({ "agent_paths": { "codex": o.c.bin.join("codex"), "opencode": opencode_wrapper(), "plain": opencode_wrapper() } })
+            .to_string(),
+    );
+    let plain = pb::Agent {
+        agent_id: "plain".into(),
+        kind: pb::AgentKind::Acp as i32,
+        name: "Plain".into(),
+        command: vec!["plain".into()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        o.c.run(Body::UpsertAgent(pb::UpsertAgent { agent: Some(plain) })).await,
+        Ok(Outcome::Agent(_))
+    ));
+    let create = Body::CreateChat(pb::CreateChat {
+        workspace_id: o.c.workspace.workspace_id.clone(),
+        agent: "plain".into(),
+        ..Default::default()
+    });
+    let chat = match o.c.run(create).await {
+        Ok(Outcome::Chat(chat)) => chat,
+        other => panic!("create_chat: {other:?}"),
+    };
+    o.c.send(&chat.chat_id, "one").await;
+    o.c.turns(&chat.chat_id, 1).await;
+    o.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    assert_eq!(o.starts("acp").len(), 1);
+    assert!(
+        o.starts("acp")[0]["content"].is_null(),
+        "a plain ACP agent gets no variable of OpenCode"
+    );
+
+    set_mode(&o.c, "plain", pb::ApprovalMode::Ask).await;
+    o.c.notice(&chat.chat_id, CHANGED).await;
+    until("the idle process stopped", || stops(&o.c, &chat.chat_id) == 1).await;
+    assert_eq!(o.starts("acp").len(), 1, "the next prompt starts the next process");
+
+    o.c.send(&chat.chat_id, "two").await;
+    o.c.turns(&chat.chat_id, 2).await;
+    assert_eq!(o.starts("acp").len(), 2);
+    o.c.w.engine.stop_agents().await;
+}

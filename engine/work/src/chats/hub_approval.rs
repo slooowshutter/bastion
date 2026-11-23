@@ -9,9 +9,11 @@
 //! `ALLOW_ALWAYS` and `DENY`. The answer writes the note `approval` and no
 //! line to the agent.
 //!
-//! In the approval mode `AUTO` of the chat's agent (CONTRACTS-12.md 9.6,
-//! card E1203), an outside tool asks nothing: it runs as in `ALWAYS`.
-//! `run_agent` still asks, and `device_run` keeps the device's card.
+//! In the approval mode `AUTO` of the chat (CONTRACTS-12.md 9.6, card
+//! E1203; `Engine::runs_unasked`), an outside tool of a chat of Claude,
+//! Codex or OpenCode asks nothing: it runs as in `ALWAYS`, and the hub
+//! (`hub_call_steps`) does not come here. `run_agent` still asks, and
+//! `device_run` keeps the device's card.
 //!
 //! A question that waits has a waiter in `Inner::questions`, by its
 //! `request_id`. Whoever takes the waiter first decides: the answer of the
@@ -141,11 +143,6 @@ fn not_asked() -> Asked {
 /// ended, or the owner stopped it, before the call came here): nothing is
 /// asked, and the call ends.
 pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, arguments: &Value, guard: &CallGuard) -> Asked {
-    // CONTRACTS-12.md 9.6: in the mode `AUTO` of the chat's agent, an
-    // outside tool in state `ON` runs as one in state `ALWAYS`.
-    if matches!(tool.kind, HubToolKind::Outside { .. }) && runs_unasked(engine, chat_id).await {
-        return Asked::Run;
-    }
     let request_id = format!("hub-{}", new_id());
     let (title, server) = match &tool.kind {
         HubToolKind::Outside { server, tool } => (format!("{server}: {tool}"), server.clone()),
@@ -206,24 +203,6 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
     }
     // The owner's answer took the waiter first: it counts.
     answered_or_closed(engine, chat_id, &request_id, answer.await.ok()).await
-}
-
-/// True when the agent of the chat is in the approval mode `AUTO`
-/// (CONTRACTS-12.md 9.6). A mode that cannot be read asks: the cause is
-/// logged.
-async fn runs_unasked(engine: &Engine, chat_id: &str) -> bool {
-    let mode = async {
-        let chat = engine.chat(chat_id)?;
-        let agent = chat.state.lock().await.row.agent.clone();
-        engine.approval_mode(&agent)
-    };
-    match mode.await {
-        Ok(mode) => mode == pb::ApprovalMode::Auto,
-        Err(error) => {
-            tracing::error!(%error, chat = chat_id, "the approval mode of a chat's agent could not be read: the engine asks");
-            false
-        }
-    }
 }
 
 /// What an answer gives. `None`: the answer took the waiter but could not

@@ -518,6 +518,14 @@ struct Run {
     /// That check failed since: the process stops at the end of its turn,
     /// by `SIGKILL` to its group (`begin_stop`), and the prompts wait.
     config_refused: bool,
+    /// The approval mode that the process started in (CONTRACTS-12.md 9.6):
+    /// compared with the mode of now before each prompt (`wants_new_tools`).
+    mode: pb::ApprovalMode,
+    /// A Claude process: the `mcp_toggle` requests of 9.4 with no answer
+    /// yet, by request ID, each with its server and whether it turns that
+    /// server off. No prompt goes to the process before they are answered
+    /// (`claude_toggled`), or `AGENT_INIT_WAIT` passed (`toggle_timer`).
+    toggles: HashMap<String, (String, bool)>,
 }
 
 struct Turn {
@@ -1708,7 +1716,7 @@ impl Engine {
     async fn prepare_start(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<Prepared, Failed> {
         match kind_of_entry(agent) {
             Some(AgentKind::Codex) => self.codex_prepare(chat, token, agent, account).await.map(Prepared::Codex),
-            Some(AgentKind::Acp) => self.acp_prepare(chat, token, agent, account).await.map(Prepared::Acp),
+            Some(AgentKind::Acp) => self.acp_prepare(chat, token, agent).await.map(Prepared::Acp),
             Some(AgentKind::Claude) => {
                 let below = self.claude_below(&chat.workspace_id).await?;
                 Ok(Prepared::Claude(ClaudePrep {
@@ -1797,6 +1805,7 @@ impl Engine {
             run.init_id = init_id.clone();
             // CONTRACTS-4.md 10.6: what the tools put on its command line.
             run.digest = tools.digest();
+            run.mode = tools.mode;
             // Its place passed the check above: the end of each turn of the
             // workspace checks it again (5.10).
             run.config_checked = true;
@@ -2072,6 +2081,9 @@ impl Engine {
             stale: false,
             config_checked: false,
             config_refused: false,
+            // Each kind sets the mode of its start right after this.
+            mode: pb::ApprovalMode::Unspecified,
+            toggles: HashMap::new(),
         });
         st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
@@ -2224,9 +2236,12 @@ impl Engine {
                 // (CONTRACTS-12.md 5).
                 let checkpoint = steps::step_now(st);
                 async {
-                    self.send_server_choices(chat, st).await;
+                    let sent = self.send_server_choices(chat, st).await;
                     self.set_slot(&chat.chat_id, Some(Instant::now()));
-                    self.start_head(chat, st, false).await;
+                    // With toggles to answer, their last answer gives the head.
+                    if sent && st.run.as_ref().is_some_and(|run| run.toggles.is_empty()) {
+                        self.start_head(chat, st, false).await;
+                    }
                 }
                 .instrument(checkpoint)
                 .await;
@@ -2241,28 +2256,136 @@ impl Engine {
                 self.end_start(chat, st, steps::Outcome::Failed);
                 self.begin_stop(chat, st, "stopped");
             }
-            None => {}
+            None => self.claude_toggled(chat, st, recorded).await,
         }
     }
 
     /// CONTRACTS-12.md 9.4: the servers the owner turned off or on in
     /// Bastion, as `mcp_toggle` before the user frame. Claude saves a toggle
     /// for one folder only, so every start sends them all, the ones turned
-    /// back on too. An error is logged and the start goes on.
-    async fn send_server_choices(&self, chat: &Arc<Chat>, st: &mut State) {
-        let choices = match self.server_choices(&st.row.agent, &st.row.account) {
+    /// back on too. Each one sent waits for its answer on the run
+    /// (`Run::toggles`, `claude_toggled`), at most `AGENT_INIT_WAIT`
+    /// (`toggle_timer`). False when the start failed: in `AUTO` choices that
+    /// cannot be read, or a toggle that turns a server off and cannot be
+    /// sent (`toggles_failed`); in `ASK` such an error is logged and the
+    /// start goes on, a card still guards each tool.
+    async fn send_server_choices(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+        let Some((generation, auto)) = st.run.as_ref().map(|run| (run.generation, run.mode == pb::ApprovalMode::Auto)) else {
+            return false;
+        };
+        let choices = match self.server_choices(&st.row.agent) {
             Ok(choices) => choices,
             Err(error) => {
-                tracing::warn!(chat = %chat.chat_id, %error, "the servers turned off in Bastion could not be read");
-                return;
+                tracing::warn!(chat = %chat.chat_id, %error, auto, "the servers turned off in Bastion could not be read");
+                if auto {
+                    self.toggles_failed(chat, st, None);
+                }
+                return !auto;
             }
         };
         for (server, off) in choices {
-            let line = pitwall_agent::claude::inventory::mcp_toggle(&new_id(), &server, !off);
-            if let Err(error) = self.send_line(chat, st, &line, None).await {
-                tracing::warn!(chat = %chat.chat_id, %error, "a server choice could not be sent to the agent");
+            let request_id = new_id();
+            let line = pitwall_agent::claude::inventory::mcp_toggle(&request_id, &server, !off);
+            match self.send_line(chat, st, &line, None).await {
+                Ok(()) => {
+                    if let Some(run) = st.run.as_mut() {
+                        run.toggles.insert(request_id, (server, off));
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(chat = %chat.chat_id, %error, %server, off, auto, "a server choice could not be sent to the agent");
+                    if auto && off {
+                        self.toggles_failed(chat, st, Some(&server));
+                        return false;
+                    }
+                }
             }
         }
+        if st.run.as_ref().is_some_and(|run| !run.toggles.is_empty()) {
+            tokio::spawn(self.clone().toggle_timer(chat.clone(), generation));
+        }
+        true
+    }
+
+    /// A `control_response` of a Claude process that is ready: the answer
+    /// to one of its `mcp_toggle` requests (9.4). An error that turned a
+    /// server off fails the start in `AUTO`; any other error is logged. The
+    /// last answer gives the head of the queue.
+    async fn claude_toggled(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
+        let Some((request_id, subtype)) = &recorded.response else { return };
+        let Some(run) = st.run.as_mut().filter(|run| run.ready) else {
+            return;
+        };
+        let Some((server, off)) = run.toggles.remove(request_id) else {
+            return;
+        };
+        let (auto, done) = (run.mode == pb::ApprovalMode::Auto, run.toggles.is_empty());
+        if subtype != "success" {
+            tracing::warn!(chat = %chat.chat_id, %server, off, auto, %subtype, "Claude did not take a server choice of Bastion");
+            if auto && off {
+                return self.toggles_failed(chat, st, Some(&server));
+            }
+        }
+        if done {
+            let checkpoint = steps::step_now(st);
+            self.start_head(chat, st, false).instrument(checkpoint).await;
+        }
+    }
+
+    /// `AGENT_INIT_WAIT` after the toggles of the Claude process
+    /// `generation` were sent (9.4): those with no answer yet are given up.
+    /// In `AUTO` one that turns a server off fails the start; else the head
+    /// of the queue goes on.
+    async fn toggle_timer(self, chat: Arc<Chat>, generation: u64) {
+        tokio::time::sleep(self.agent_waits().init).await;
+        let mut st = chat.state.lock().await;
+        let Some(run) = st
+            .run
+            .as_mut()
+            .filter(|run| run.generation == generation && !run.toggles.is_empty())
+        else {
+            return;
+        };
+        let auto = run.mode == pb::ApprovalMode::Auto;
+        let left = std::mem::take(&mut run.toggles);
+        if st.process.is_none() {
+            return;
+        }
+        let mut off_left = None;
+        for (server, off) in left.into_values() {
+            tracing::warn!(chat = %chat.chat_id, %server, off, auto, "Claude did not answer a server choice of Bastion in time");
+            if off {
+                off_left = Some(server);
+            }
+        }
+        match off_left.filter(|_| auto) {
+            Some(server) => self.toggles_failed(&chat, &mut st, Some(&server)),
+            None => {
+                let checkpoint = steps::step_now(&st);
+                self.start_head(&chat, &mut st, false).instrument(checkpoint).await;
+            }
+        }
+        self.publish_chat(&mut st);
+    }
+
+    /// The start of a Claude process in `AUTO` failed at the server choices
+    /// of 9.4 (`server`: the one that was not turned off; none: the choices
+    /// could not be read): the notice with `retry`, and the process stops
+    /// before any prompt reaches it. This is the reader task or a timer: it
+    /// does not wait for the note `exit`.
+    fn toggles_failed(&self, chat: &Chat, st: &mut State, server: Option<&str>) {
+        let text = match server {
+            Some(server) => format!(
+                "The MCP server {server} is off in Bastion, and Claude did not turn it off. The agent was stopped. \
+                 The log of the engine has the cause."
+            ),
+            None => "The MCP servers turned off in Bastion could not be read. The agent was stopped. \
+                     The log of the engine has the cause."
+                .to_string(),
+        };
+        self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
+        self.end_start(chat, st, steps::Outcome::Failed);
+        self.begin_stop(chat, st, "stopped");
     }
 
     /// A line of the agent above the limit of a record was dropped
@@ -2389,10 +2512,22 @@ impl Engine {
     }
 
     /// True when the tools of the live process changed (CONTRACTS-4.md
-    /// 10.6): it is stopped when no turn runs, and the next one starts with
-    /// the new command line.
+    /// 10.6), or the approval mode that the chat runs in is not the one
+    /// that the process started in (CONTRACTS-12.md 9.6): it is stopped
+    /// when no turn runs, and the next one starts with the new command
+    /// line. A mode that cannot be read counts as changed.
     fn wants_new_tools(&self, st: &State) -> bool {
-        st.process.is_some() && st.run.as_ref().is_some_and(|run| run.stale)
+        let Some(run) = st.run.as_ref().filter(|_| st.process.is_some()) else {
+            return false;
+        };
+        run.stale
+            || match self.chat_approval_mode(&st.row.chat_id, &st.row.agent) {
+                Ok(mode) => mode != run.mode,
+                Err(error) => {
+                    tracing::error!(%error, chat = %st.row.chat_id, "the approval mode of a chat could not be read: its process starts again");
+                    true
+                }
+            }
     }
 
     /// Takes the process of a chat out and stops it in a task of its own:
@@ -2585,7 +2720,7 @@ impl Engine {
         if st.again.is_none() && !st.again_accepted() && (st.queue.is_empty() || st.limit_wait().is_some()) {
             // A ready process with nothing to send: no first reply comes
             // for its start (CONTRACTS-12.md 2.1).
-            if st.run.as_ref().is_some_and(|run| run.ready) {
+            if st.run.as_ref().is_some_and(|run| run.ready && run.toggles.is_empty()) {
                 self.end_start(chat, st, steps::Outcome::Stopped);
             }
             return;
@@ -2597,6 +2732,9 @@ impl Engine {
             // Every kind starts beside the lock: Codex and ACP run their
             // side commands there, Claude Code its listings (card E66c).
             (None, _) => self.begin_start(chat, st),
+            // CONTRACTS-12.md 9.4: the answers to the server choices of a
+            // Claude start come here again (`claude_toggled`, `toggle_timer`).
+            (Some(run), true) if run.ready && !run.toggles.is_empty() => {}
             // The head waits for a process with the default model, or with
             // no session of before.
             (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st)) => {
@@ -4269,6 +4407,44 @@ mod start_stop_tests {
         assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
         assert_eq!(a.c.listed(&chat.chat_id).queued, 1);
         assert!(notices(&a.c.events(&chat.chat_id).await).is_empty());
+    }
+
+    /// Card E1203c (CONTRACTS-12.md 9.6): `set_approval_mode` answers only
+    /// after the hook marked every live process whose digest changed. While
+    /// the lock of a chat with an idle process is held, no answer comes;
+    /// once it is free, the answer comes after that process was stopped, so
+    /// a prompt sent right after it can never reach it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1203_set_approval_mode_answers_after_the_live_processes_are_marked() {
+        let c = CodexWorld::new("text", &[]).await;
+        c.set("mode", "e1203");
+        let chat = c.chat().await;
+        c.send(&chat.chat_id, "one").await;
+        c.turns(&chat.chat_id, 1).await;
+        c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+            .await;
+        let engine = &c.w.engine;
+        let held = engine.chat(&chat.chat_id).expect("the chat");
+        let lock = held.state.lock().await;
+        let set = pb::SetApprovalMode {
+            agent: "codex".into(),
+            mode: pb::ApprovalMode::Ask as i32,
+        };
+        let mut answer = pin!(engine.set_approval_mode(set));
+        let early = tokio::time::timeout(Duration::from_millis(500), answer.as_mut()).await;
+        assert!(early.is_err(), "an answer before the hook saw the live process");
+        drop(lock);
+        answer.await.expect("set_approval_mode");
+        assert!(
+            held.state.lock().await.process.is_none(),
+            "the idle process of AUTO still takes prompts"
+        );
+        let stopped = |c: &CodexWorld| c.notes(&chat.chat_id, "exit").iter().any(|note| note["reason"] == "stopped");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !stopped(&c) {
+            assert!(Instant::now() < deadline, "the process was never stopped");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     /// Item 6b, Claude: its start lists the places below the workspace

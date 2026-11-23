@@ -367,7 +367,7 @@ impl Engine {
     /// check, the check of 5.10 runs again before each `debug agent`: `debug
     /// config` loads the project's config and its plugins, and `debug
     /// agent` would run what it wrote (E61 round 2, items 2 and 3).
-    pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<AcpPrep, Failed> {
+    pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent) -> Result<AcpPrep, Failed> {
         let opencode = agent.flavor == "opencode";
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
@@ -414,10 +414,7 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self
-            .tool_start_with(&facts, &agent.agent_id, account)
-            .await
-            .map_err(Failed::retry)?;
+        let tools = self.tool_start_with(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
         // CONTRACTS-12.md 9.6: the mode of the digest.
         let mode = tools.mode;
         let mut subagents_cut = false;
@@ -540,7 +537,7 @@ impl Engine {
             }
         };
         // CONTRACTS-4.md 10.6: what the tools gave this process.
-        self.keep_digest(chat, st, digest).await;
+        self.keep_digest(chat, st, digest, mode).await;
         // The line of 7.1 says that his servers are off: `ASK` only (9.6).
         if first && opencode && mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);

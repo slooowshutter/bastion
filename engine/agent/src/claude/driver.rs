@@ -50,7 +50,8 @@ pub struct Spec {
     pub debug_file: Option<PathBuf>,
     /// The approval mode of the agent (CONTRACTS-12.md 9.6): `AUTO` gives
     /// `--permission-mode auto`. `ASK`, and `UNSPECIFIED` (the default
-    /// here), give no flag: Claude asks.
+    /// here), give `--permission-mode default`: Claude asks, whatever the
+    /// owner's own `permissions.defaultMode` says.
     pub approval_mode: pb::ApprovalMode,
 }
 
@@ -74,10 +75,13 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
     .map(|arg| arg.to_string())
     .collect();
     // CONTRACTS-12.md 9.6: right after `--permission-prompt-tool stdio`,
-    // which stays, so a question that Claude still asks is a card.
-    if spec.approval_mode == pb::ApprovalMode::Auto {
-        args.extend(["--permission-mode".to_string(), "auto".to_string()]);
-    }
+    // which stays, so a question that Claude still asks is a card. Only
+    // `AUTO` runs unasked.
+    let mode = match spec.approval_mode {
+        pb::ApprovalMode::Auto => "auto",
+        pb::ApprovalMode::Ask | pb::ApprovalMode::Unspecified => "default",
+    };
+    args.extend(["--permission-mode".to_string(), mode.to_string()]);
     for (flag, value) in [("--model", &spec.model), ("--effort", &spec.effort)] {
         if !value.is_empty() {
             args.extend([flag.to_string(), value.clone()]);
@@ -501,21 +505,21 @@ mod tests {
         assert_eq!(
             arguments(&spec).join(" "),
             "--input-format stream-json --output-format stream-json --verbose --include-partial-messages \
-             --permission-prompt-tool stdio --append-system-prompt start"
+             --permission-prompt-tool stdio --permission-mode default --append-system-prompt start"
         );
         spec.model = "sonnet".to_string();
         spec.effort = "high".to_string();
         spec.resume = "abc".to_string();
         let args = arguments(&spec);
         assert_eq!(
-            args[8..].join(" "),
+            args[10..].join(" "),
             "--model sonnet --effort high --append-system-prompt start --resume abc"
         );
         // The hub (third version of the contract, 16.3): after the start instruction.
         spec.mcp_config = "{}".to_string();
         spec.allowed_tools = "mcp__pitwall__workspace_info".to_string();
         assert_eq!(
-            arguments(&spec)[8..].join(" "),
+            arguments(&spec)[10..].join(" "),
             "--model sonnet --effort high --append-system-prompt start --mcp-config {} \
              --allowedTools mcp__pitwall__workspace_info --resume abc"
         );
@@ -531,7 +535,7 @@ mod tests {
         spec.disallowed_tools = vec!["Bash".to_string(), "WebSearch".to_string()];
         spec.agents_json = r#"{"a":{"description":"d","prompt":"p"}}"#.to_string();
         assert_eq!(
-            arguments(&spec)[8..].join(" "),
+            arguments(&spec)[10..].join(" "),
             "--append-system-prompt start --mcp-config {} --allowedTools mcp__pitwall \
              --disallowedTools Bash,WebSearch --agents {\"a\":{\"description\":\"d\",\"prompt\":\"p\"}} --resume abc"
         );
@@ -550,21 +554,29 @@ mod tests {
         assert!(!arguments(&spec).iter().any(|arg| arg.starts_with("--debug")));
         spec.debug_file = Some(PathBuf::from("/root/state/chats/c1/claude-4.txt"));
         assert_eq!(
-            arguments(&spec)[8..].join(" "),
+            arguments(&spec)[10..].join(" "),
             "--append-system-prompt start --agents {} --debug=hooks,mcp,startup \
              --debug-file /root/state/chats/c1/claude-4.txt --resume abc"
         );
     }
 
+    /// CONTRACTS-12.md 9.6 (card E1203c): `ASK` says `default`, so the
+    /// owner's own `permissions.defaultMode` cannot make the chat run
+    /// unasked; `UNSPECIFIED` is `ASK`.
     #[test]
-    fn e1203_auto_comes_right_after_the_prompt_tool_and_ask_has_no_flag() {
+    fn e1203_auto_comes_right_after_the_prompt_tool_and_ask_says_default() {
         let mut spec = spec("");
         spec.model = "sonnet".to_string();
         spec.resume = "abc".to_string();
-        let ask = arguments(&spec);
+        let unspecified = arguments(&spec);
         spec.approval_mode = pb::ApprovalMode::Ask;
-        assert_eq!(arguments(&spec), ask, "ASK is the line of part 3");
-        assert!(!ask.iter().any(|arg| arg.starts_with("--permission-mode")), "{ask:?}");
+        let ask = arguments(&spec);
+        assert_eq!(unspecified, ask, "UNSPECIFIED is ASK");
+        assert_eq!(
+            ask[6..].join(" "),
+            "--permission-prompt-tool stdio --permission-mode default --model sonnet \
+             --append-system-prompt start --resume abc"
+        );
         spec.approval_mode = pb::ApprovalMode::Auto;
         let auto = arguments(&spec);
         assert_eq!(
@@ -572,7 +584,7 @@ mod tests {
             "--permission-prompt-tool stdio --permission-mode auto --model sonnet \
              --append-system-prompt start --resume abc"
         );
-        assert_eq!(auto.len(), ask.len() + 2);
+        assert_eq!(auto.len(), ask.len());
     }
 
     #[tokio::test]

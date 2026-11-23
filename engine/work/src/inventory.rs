@@ -247,12 +247,12 @@ impl Engine {
         lock(&state.flows).retain(|_, flow| !flow.slot.is_ended());
     }
 
-    /// The owner's choices of 9.4 for one agent entry and account: each
-    /// server name with `true` when it is off. The start of a chat applies
-    /// them (Claude: `mcp_toggle` after `initialize`; Codex and OpenCode:
-    /// their config). The lead wires the calls in the start paths.
-    pub(crate) fn server_choices(&self, agent: &str, account: &str) -> Result<Vec<(String, bool)>, EngineError> {
-        self.store(|s| s.server_choices(agent, account))
+    /// The owner's choices of 9.4 for one agent entry, for every account of
+    /// it: each server name with `true` when it is off. The start of a chat
+    /// applies them (Claude: `mcp_toggle` after `initialize`; Codex and
+    /// OpenCode: their config).
+    pub(crate) fn server_choices(&self, agent: &str) -> Result<Vec<(String, bool)>, EngineError> {
+        self.store(|s| s.server_choices(agent))
     }
 
     // ------------------------------------------------------------ helpers
@@ -444,10 +444,7 @@ impl Engine {
     /// The rows of 9.2 from what the agent's config gave: the choices of 9.4
     /// (`off`, and the status `off`), `in_bastion` and `copyable`.
     fn inv_finish_servers(&self, target: &Target, found: Vec<Found>) -> Result<Vec<pb::AgentServer>, EngineError> {
-        let choices: HashMap<String, bool> = self
-            .store(|s| s.server_choices(&target.keys.agent, &target.keys.account))?
-            .into_iter()
-            .collect();
+        let choices: HashMap<String, bool> = self.server_choices(&target.keys.agent)?.into_iter().collect();
         let bastion = self.store(|s| s.mcp_servers())?;
         Ok(found
             .into_iter()
@@ -494,7 +491,7 @@ impl Engine {
             Kind::Acp => Vec::new(),
         };
         // A server that left the config can still be turned back on.
-        for (name, _) in self.store(|s| s.server_choices(&target.keys.agent, &target.keys.account))? {
+        for (name, _) in self.server_choices(&target.keys.agent)? {
             if row_name(&name) == server && !names.contains(&name) {
                 names.push(name);
             }
@@ -504,9 +501,10 @@ impl Engine {
         }
         let now = now_ms();
         for name in &names {
-            self.store(|s| s.set_server_choice(&target.keys.agent, &target.keys.account, name, off, now))?;
+            self.store(|s| s.set_server_choice(&target.keys.agent, name, off, now))?;
         }
-        tracing::info!(agent = %target.keys.agent, account = %target.keys.account, server, off, "a server of an agent was turned off or on in Bastion");
+        // For every account of the agent (9.4): a chat can move to another.
+        tracing::info!(agent = %target.keys.agent, server, off, "a server of an agent was turned off or on in Bastion");
         // CONTRACTS-4.md 10.6 rule 2: the processes of that agent start
         // again at their next prompt.
         self.tools_changed("", "");

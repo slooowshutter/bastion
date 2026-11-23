@@ -51,6 +51,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::nested::NestedRepos;
 use super::project_config::Check;
+use super::start::HUB;
 use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, hub_tool};
 use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
@@ -67,9 +68,6 @@ const HUB_NAME_TAKEN: &str =
 
 /// 5.2 step 4 and 6.2: the hub did not get ready in time.
 const HUB_NOT_READY: &str = "The tools of Bastion did not start in this chat.";
-
-/// The name of the hub entry (section 14).
-const HUB: &str = "pitwall";
 
 /// What the session manager keeps of the conversation of one Codex chat.
 #[derive(Default)]
@@ -122,6 +120,9 @@ struct Conversation {
     /// (CONTRACTS-12.md 9.6): the `approvalPolicy` of its thread, and
     /// whether the owner's own servers are off (`ASK` only).
     mode: pb::ApprovalMode,
+    /// The servers that the owner turned off in Bastion at that start
+    /// (9.4): in `AUTO`, rule 5 of 5.8 still holds for these names.
+    bastion_off: Vec<String>,
 }
 
 /// A start of a Codex process, made beside the lock (`codex_prepare`): its
@@ -136,6 +137,8 @@ pub(crate) struct CodexPrep {
     digest: u64,
     /// The approval mode of the agent that this command line was made for.
     mode: pb::ApprovalMode,
+    /// The servers turned off in Bastion that it was made with (9.4).
+    bastion_off: Vec<String>,
 }
 
 /// Why a handshake failed (5.2).
@@ -363,10 +366,7 @@ impl Engine {
         let facts = self
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
-        let tools = self
-            .tool_start_with(&facts, &agent.agent_id, account)
-            .await
-            .map_err(Failed::retry)?;
+        let tools = self.tool_start_with(&facts, &agent.agent_id).await.map_err(Failed::retry)?;
         self.pause_point("codex:tools").await;
         // CONTRACTS-12.md 9.6: every server of the owner is off in `ASK`; in
         // `AUTO` only those turned off in Bastion (9.4), in the same form,
@@ -417,6 +417,7 @@ impl Engine {
             env,
             digest: tools.digest(),
             mode,
+            bastion_off: tools.bastion_off().cloned().collect(),
         })
     }
 
@@ -436,6 +437,7 @@ impl Engine {
             env,
             digest,
             mode,
+            bastion_off,
         } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
@@ -477,7 +479,7 @@ impl Engine {
             }
         };
         // CONTRACTS-4.md 10.6: what the tools put on its command line.
-        self.keep_digest(chat, st, digest).await;
+        self.keep_digest(chat, st, digest, mode).await;
         // The line of 5.8 rule 6 says that his servers are off: `ASK` only.
         if first && mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
@@ -497,6 +499,7 @@ impl Engine {
             warned: HashSet::new(),
             server_stopped: false,
             mode,
+            bastion_off,
         });
         tokio::spawn(self.clone().codex_init_timer(chat.clone(), generation));
         if let Err(error) = self
@@ -728,8 +731,9 @@ impl Engine {
             return;
         }
         // CONTRACTS-12.md 9.6: in `AUTO` the owner's own servers are on,
-        // so one that starts is expected.
-        if conversation.mode == pb::ApprovalMode::Auto {
+        // so one that starts is expected; one that he turned off in Bastion
+        // (9.4) falls under rule 5 as in `ASK`.
+        if conversation.mode == pb::ApprovalMode::Auto && !conversation.bastion_off.contains(&name) {
             return;
         }
         if conversation.allowed_config {
