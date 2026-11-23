@@ -316,8 +316,8 @@ final class IdeasStore {
 
     /// One save on its way (CONTRACTS-15.md 4.2): the photos that this run
     /// did not send yet, one at a time and in order, then `save_idea`. A
-    /// photo that the host does not have (`FAILED_PRECONDITION`) is sent
-    /// again once, then the save. Only an answer `idea` for the version that
+    /// photo that the host does not have (`FAILED_PRECONDITION`): every
+    /// photo of the idea is sent again once, then the save. Only an answer `idea` for the version that
     /// waits takes it out of the file (4.3); a version that came while this
     /// one was on its way goes next.
     private func send(_ idea: PhoneIdea) async {
@@ -331,9 +331,11 @@ final class IdeasStore {
             }
             var result = try await host.run(.saveIdea(idea.command))
             if case .error(let error)? = result.result, error.code == .failedPrecondition, !idea.photos.isEmpty {
-                let named = idea.photos.filter { error.message.contains($0.photoID) }
+                // The host lacks a photo (its unplaced photos go after 7 days): every photo of
+                // the idea goes again, once, so that one save fixes them all.
                 ideasLog.notice("save_idea \(idea.ideaID, privacy: .public) lacks a photo: \(error.message, privacy: .public)")
-                guard try await sendPhotos(of: idea, again: named.isEmpty ? idea.photos : named) else { return }
+                sentPhotos.subtract(idea.photos.map(\.photoID))
+                guard try await sendPhotos(of: idea, again: idea.photos) else { return }
                 result = try await host.run(.saveIdea(idea.command))
             }
             switch result.result {
@@ -408,7 +410,9 @@ final class IdeasStore {
     /// version that waits only when it is the one answered (4.3), or older
     /// than what the host holds.
     private func took(_ stored: PhoneIdea, for sent: PhoneIdea) {
-        if stored.editedMs < sent.editedMs || (!sent.url.isEmpty && stored.url.isEmpty) {
+        // The link tells only when the host answers this very edit: a newer
+        // edit on the host may have removed it.
+        if stored.editedMs < sent.editedMs || (stored.editedMs == sent.editedMs && !sent.url.isEmpty && stored.url.isEmpty) {
             ideasLog.error("idea \(sent.ideaID, privacy: .public) went to an older host: kept on the phone")
             refused[sent.ideaID] = Self.olderHost
             return
@@ -487,8 +491,11 @@ final class IdeasStore {
     /// photos move into `idea-photos/`, each idea into the pending file (or,
     /// when the extension sent it already, into the list alone), and only
     /// then are the items removed from the inbox, so that a crash loses
-    /// nothing. Then the file goes out. At each start and each time the app
-    /// comes to the front, before anything else of the Ideas tab.
+    /// nothing. An item whose photos did not all move stays in the inbox
+    /// and is tried again next time; one whose idea waits in the file
+    /// already (taken before, maybe edited since) only leaves the inbox.
+    /// Then the file goes out. At each start and each time the app comes to
+    /// the front, before anything else of the Ideas tab.
     func takeShared() {
         guard let inbox else { return }
         let items: [SharedItem]
@@ -499,8 +506,14 @@ final class IdeasStore {
             return
         }
         guard !items.isEmpty else { return }
+        var taken: Set<String> = []
         for item in items {
-            var idea = PhoneIdea(shared: item)
+            let idea = PhoneIdea(shared: item)
+            // Never in place of a version that waits: the owner may have edited it.
+            if isPending(idea.ideaID) {
+                taken.insert(idea.ideaID)
+                continue
+            }
             // Only the photos whose ID is valid: no path is made from another.
             for photo in idea.photos {
                 do {
@@ -509,18 +522,21 @@ final class IdeasStore {
                     ideasLog.error("shared photo \(photo.photoID, privacy: .public) cannot be moved: \(String(describing: error), privacy: .public)")
                 }
             }
+            guard idea.photos.allSatisfy({ photos.has($0.photoID) }) else {
+                ideasLog.error("shared idea \(idea.ideaID, privacy: .public) stays in the inbox: a photo did not move")
+                continue
+            }
             if item.sent {
                 list(idea)
             } else {
-                // A photo with no file anywhere cannot be sent: the idea goes without it.
-                idea.photos.removeAll { !photos.has($0.photoID) }
-                pending.removeAll { $0.ideaID == idea.ideaID }
                 pending.append(idea.cutToLimits)
             }
+            taken.insert(idea.ideaID)
         }
+        guard !taken.isEmpty else { return }
         do {
             try file.write(pending)
-            try inbox.remove(Set(items.map(\.ideaID)))
+            try inbox.remove(taken)
         } catch {
             // The items stay in the inbox and come in again, in place, at the next start.
             ideasLog.error("the shared inbox cannot be taken in: \(String(describing: error), privacy: .public)")

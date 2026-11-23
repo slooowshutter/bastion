@@ -155,9 +155,12 @@ struct IdeaEditor: View {
         #if os(iOS)
         .fullScreenCover(isPresented: Binding(get: { picking == .camera }, set: { if !$0 { picking = nil } })) {
             IdeaCamera(
-                taken: { data in
+                taken: { image in
                     picking = nil
-                    Task { await model.add(files: [data]) }
+                    // The JPEG of a 48 MP photo takes a while: off the main actor, with its tile spinning.
+                    Task {
+                        await model.add([{ try await Task.detached(priority: .userInitiated) { try IdeaCamera.jpeg(image) }.value }])
+                    }
                 },
                 canceled: { picking = nil }
             )
@@ -412,10 +415,10 @@ private struct EditorOffsetKey: PreferenceKey {
 }
 
 #if os(iOS)
-/// The camera (4.1, "Take Photo"): `UIImagePickerController`, whose photo
-/// comes back as a JPEG with its orientation, which the encoder applies.
+/// The camera (4.1, "Take Photo"): `UIImagePickerController`. Its photo
+/// becomes a JPEG with its orientation, which the encoder applies.
 struct IdeaCamera: UIViewControllerRepresentable {
-    var taken: @MainActor (Data) -> Void
+    var taken: @MainActor (UIImage) -> Void
     var canceled: @MainActor () -> Void
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -430,6 +433,12 @@ struct IdeaCamera: UIViewControllerRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// The photo as a JPEG, off the main actor.
+    nonisolated static func jpeg(_ image: UIImage) throws -> Data {
+        guard let data = image.jpegData(compressionQuality: 0.95) else { throw IdeaPhotoError.unreadable }
+        return data
+    }
+
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         let parent: IdeaCamera
 
@@ -438,12 +447,12 @@ struct IdeaCamera: UIViewControllerRepresentable {
         }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            guard let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.95) else {
+            guard let image = info[.originalImage] as? UIImage else {
                 ideasLog.error("the camera gave no photo")
                 parent.canceled()
                 return
             }
-            parent.taken(data)
+            parent.taken(image)
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {

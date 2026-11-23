@@ -387,11 +387,14 @@ actor FixtureWorld {
         else {
             return .failure(FixtureRefusal(code: .invalidArgument, message: "The fixture host keeps an idea with a UUID, a title and a source."))
         }
+        // A retry or an older edit changes nothing, whatever photos it lists (CONTRACTS-15.md 3).
+        if let stored = ideas[save.ideaID], save.editedMs <= stored.editedMs {
+            return .success(stored)
+        }
         if let missing = save.photoIds.first(where: { photos[$0]?.ideaID != save.ideaID }) {
             return .failure(FixtureRefusal(code: .failedPrecondition, message: "Photo \(missing) is not on this host. Send it first."))
         }
         if var stored = ideas[save.ideaID] {
-            guard save.editedMs > stored.editedMs else { return .success(stored) }
             stored.title = title
             stored.body = save.body
             stored.url = save.url

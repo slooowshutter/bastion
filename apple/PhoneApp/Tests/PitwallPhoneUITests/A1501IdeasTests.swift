@@ -371,9 +371,11 @@ func a1501_photo(in files: IdeaPhotoFiles, id: String = PitwallID.make()) throws
     }
     store.save(idea)
     await a1001_until("the idea is answered") { !store.isPending(idea.ideaID) }
+    // Every photo of the idea goes again once, then the save.
     #expect(
         host.names == [
-            "put_idea_photo \(first.photoID)", "put_idea_photo \(second.photoID)", "save_idea", "put_idea_photo \(second.photoID)", "save_idea",
+            "put_idea_photo \(first.photoID)", "put_idea_photo \(second.photoID)", "save_idea",
+            "put_idea_photo \(first.photoID)", "put_idea_photo \(second.photoID)", "save_idea",
         ])
     let put = try #require(host.puts.first)
     #expect(put.ideaID == idea.ideaID && put.mediaType == "image/jpeg" && put.width == UInt32(first.width))
@@ -791,4 +793,162 @@ private func a1501_code<T>(_ result: Result<T, FixtureRefusal>) -> PWErrorCode? 
     }
     #expect(IdeaLinkValues.of("https://x.com/a/status/1")?.opens == URL(string: "https://x.com/a/status/1"))
     #expect(IdeaLinkValues.of("http://example.com")?.opens == URL(string: "http://example.com"))
+}
+
+// MARK: The review of the lead
+
+/// A load of a photo that waits until the test lets it go.
+actor A1501Gate {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var open = false
+    var count: Int { waiting.count }
+
+    func pass() async {
+        if open { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func release() {
+        open = true
+        for waiter in waiting { waiter.resume() }
+        waiting = []
+    }
+}
+
+@MainActor @Test func a1501_saveWaitsForAPhotoOnItsWayAndDiscardLeavesNoFile() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let files = IdeaPhotoFiles(folder: temp.folder)
+    let bytes = a1501_file(a1501_image(width: 120, height: 90))
+
+    // Save is off while a photo is being added, and the idea waits for it.
+    let gate = A1501Gate()
+    let editor = IdeaEditorModel(newTitle: "Gym TV", files: files)
+    let adding = Task { await editor.add([{ await gate.pass(); return bytes }]) }
+    await a1001_until("the photo is on its way") { editor.values.adding == 1 }
+    #expect(!editor.values.canSave && editor.saved(now: Date()) == nil)
+    await gate.release()
+    await adding.value
+    #expect(editor.values.canSave && editor.photos.count == 1)
+    #expect(try #require(editor.saved(now: Date())).photos.count == 1)
+
+    // Discard while a photo is on its way: when it ends, it writes no file.
+    let late = A1501Gate()
+    let discarded = IdeaEditorModel(newTitle: "Gym TV", files: files)
+    let ending = Task { await discarded.add([{ await late.pass(); return bytes }]) }
+    await a1001_until("the photo is on its way") { discarded.values.adding == 1 }
+    #expect(discarded.values.hasChanges, "Cancel asks first")
+    discarded.discard()
+    await late.release()
+    await ending.value
+    #expect(discarded.photos.isEmpty)
+    let names = try FileManager.default.contentsOfDirectory(atPath: files.url.path)
+    #expect(names == ["\(editor.photos[0].photoID).jpg"], "only the saved photo has a file: \(names)")
+}
+
+@MainActor @Test func a1501_aSharedItemWhosePhotoDidNotMoveStaysInTheInbox() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let shared = SharedFolder(url: temp.url.appendingPathComponent("group", isDirectory: true))
+    try FileManager.default.createDirectory(at: shared.url, withIntermediateDirectories: true)
+    let photo = a1501_file(a1501_image(width: 64, height: 48))
+    let present = PitwallID.make()
+    let absent = PitwallID.make()
+    let item = SharedItem(
+        ideaID: PitwallID.make(), title: "Two photos", body: "", url: "", createdMs: 1_795_000_000_000,
+        photos: [SharedPhoto(photoID: present, width: 64, height: 48, bytes: photo.count), SharedPhoto(photoID: absent, width: 64, height: 48, bytes: photo.count)])
+    // The file of the second photo is not there yet: its move fails.
+    try shared.inbox.add(item, photos: [present: photo])
+    let host = A1501Host()
+    host.ready = false
+    host.answer = { _ in nil }
+    let file = PendingIdeasFile(folder: temp.folder)
+    let store = IdeasStore(file: file, host: host.seam, inbox: shared.inbox)
+    store.takeShared()
+    #expect(try shared.inbox.items().map(\.ideaID) == [item.ideaID], "it stays, to be tried again")
+    #expect(try !store.isPending(item.ideaID) && file.load().isEmpty)
+
+    // Next time the file is there: the idea comes in whole.
+    try photo.write(to: shared.inbox.photoURL(absent))
+    store.takeShared()
+    #expect(try shared.inbox.items().isEmpty)
+    #expect(store.pending.first { $0.ideaID == item.ideaID }?.photos.map(\.photoID) == [present, absent])
+    #expect(store.photos.has(present) && store.photos.has(absent))
+}
+
+@MainActor @Test func a1501_aSharedIdeaEditedOfflineIsNotReplacedByItsFirstVersion() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let shared = SharedFolder(url: temp.url.appendingPathComponent("group", isDirectory: true))
+    try FileManager.default.createDirectory(at: shared.url, withIntermediateDirectories: true)
+    let item = SharedItem(ideaID: PitwallID.make(), title: "First", body: "", url: "https://x.com/a/status/1", createdMs: 1_795_000_000_000, photos: [])
+    try shared.inbox.add(item, photos: [:])
+    let host = A1501Host()
+    host.ready = false
+    host.answer = { _ in nil }
+    let store = IdeasStore(file: PendingIdeasFile(folder: temp.folder), host: host.seam, inbox: shared.inbox)
+    store.takeShared()
+    var edit = try #require(store.version(item.ideaID))
+    edit.title = "Edited on the train"
+    edit.editedMs = item.createdMs + 1
+    store.save(edit)
+
+    // The item is in the inbox again (a remove that did not happen): it only leaves.
+    try shared.inbox.add(item, photos: [:])
+    store.takeShared()
+    #expect(try shared.inbox.items().isEmpty)
+    #expect(store.version(item.ideaID)?.title == "Edited on the train")
+    #expect(store.pending.count == 1)
+}
+
+@MainActor @Test func a1501_aNewerEditOnTheHostThatRemovedTheLinkIsNoOlderHost() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let host = A1501Host()
+    // The host holds a newer edit, with no link.
+    host.answer = { body in
+        guard case .saveIdea(let save) = body else { return A1501Host.stores(body) }
+        var stored = a1501_stored(save)
+        stored.editedMs = save.editedMs + 1_000
+        stored.url = ""
+        return .idea(stored)
+    }
+    let store = IdeasStore(file: PendingIdeasFile(folder: temp.folder), host: host.seam)
+    var edit = a1001_sample()
+    edit.url = "https://x.com/a/status/1"
+    edit.editedMs = edit.createdMs + 5
+    store.save(edit)
+    await a1001_until("the answer") { !store.isPending(edit.ideaID) }
+    #expect(store.refused[edit.ideaID] == nil)
+    #expect(store.saved.first { $0.ideaID == edit.ideaID }?.url == "")
+}
+
+@Test func a1501_theFixtureAnswersARetryBeforeItChecksThePhotos() async throws {
+    let world = FixtureWorld()
+    var save = PWSaveIdea()
+    save.ideaID = PitwallID.make()
+    save.title = "Gym TV"
+    save.source = "typed"
+    save.createdMs = 1_795_000_000_000
+    save.editedMs = 20
+    guard case .success = await world.save(save, now: Date()) else {
+        Issue.record("the idea was refused")
+        return
+    }
+    // A retry, and an older edit, that list a photo the host does not have.
+    var retry = save
+    retry.photoIds = [PitwallID.make()]
+    guard case .success(let stored) = await world.save(retry, now: Date()) else {
+        Issue.record("a retry was refused for its photo")
+        return
+    }
+    #expect(stored.photos.isEmpty && stored.editedMs == 20)
+    retry.editedMs = 10
+    guard case .success = await world.save(retry, now: Date()) else {
+        Issue.record("an older edit was refused for its photo")
+        return
+    }
+    // A newer edit with that photo: refused.
+    retry.editedMs = 30
+    #expect(await a1501_code(world.save(retry, now: Date())) == .failedPrecondition)
 }

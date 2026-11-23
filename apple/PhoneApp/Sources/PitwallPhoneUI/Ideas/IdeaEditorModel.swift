@@ -40,7 +40,8 @@ struct IdeaLinkValues: Equatable, Sendable {
 struct IdeaEditorValues: Equatable, Sendable {
     /// "New idea" or "Edit idea".
     var heading: String
-    /// Save is on: the title holds more than spaces.
+    /// Save is on: the title holds more than spaces, and no photo is being
+    /// added (its tile spins).
     var canSave: Bool
     /// "247/300", from 80 % of the limit of the title; nil below.
     var titleCount: String?
@@ -91,6 +92,8 @@ final class IdeaEditorModel: Identifiable {
     private var pictures: [String: PhotoPicture] = [:]
     /// Photos added in this editor: Discard removes their files.
     @ObservationIgnored private var addedHere: Set<String> = []
+    /// Saved or discarded: an add that ends later writes no file.
+    @ObservationIgnored private var closed = false
 
     nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
 
@@ -129,7 +132,7 @@ final class IdeaEditorModel: Identifiable {
         let limit = Limits.ideaTitleMaxBytes
         return IdeaEditorValues(
             heading: original == nil ? "New idea" : "Edit idea",
-            canSave: !Self.trimmed(title).isEmpty,
+            canSave: !Self.trimmed(title).isEmpty && adding == 0,
             titleCount: bytes * 5 >= limit * 4 ? "\(bytes)/\(limit)" : nil,
             titleFull: bytes >= limit,
             link: IdeaLinkValues.of(url),
@@ -223,6 +226,8 @@ final class IdeaEditorModel: Identifiable {
     }
 
     private func place(_ encoded: Result<EncodedPhoto, any Error>) {
+        // The editor closed while this photo was encoded: no file is left behind.
+        guard !closed else { return }
         do {
             let photo = try encoded.get()
             let photoID = PitwallID.make()
@@ -255,9 +260,11 @@ final class IdeaEditorModel: Identifiable {
     /// source, summary, transcript and date, with `edited_ms` now.
     func saved(now: Date) -> PhoneIdea? {
         let title = Self.trimmed(title)
-        guard !title.isEmpty else { return nil }
+        // A photo on its way would be left out: Save waits for it.
+        guard !title.isEmpty, adding == 0 else { return nil }
         let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
         addedHere = []
+        closed = true
         guard var idea = original else {
             return PhoneIdea(
                 ideaID: ideaID, title: title, body: body, summary: "", transcript: "", source: PhoneIdea.Source.typed,
@@ -271,8 +278,10 @@ final class IdeaEditorModel: Identifiable {
         return idea
     }
 
-    /// Discard: the files of the photos added here go.
+    /// Discard: the files of the photos added here go, and a photo still
+    /// being added writes none when it ends.
     func discard() {
+        closed = true
         for photoID in addedHere { files.remove(photoID) }
         addedHere = []
     }
