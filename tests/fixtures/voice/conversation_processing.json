@@ -1,0 +1,8 @@
+{
+  "agent_id": "agent_test",
+  "conversation_id": "conv_test_one",
+  "status": "processing",
+  "transcript": [],
+  "metadata": {"start_time_unix_secs": 1794954600, "call_duration_secs": 42},
+  "analysis": null
+}

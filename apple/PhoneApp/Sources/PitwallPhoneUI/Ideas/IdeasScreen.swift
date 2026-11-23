@@ -2,11 +2,14 @@ import SwiftUI
 
 // Card A1001 (CONTRACTS-10.md 5.1, 5.3). The Ideas tab: the Talk button with
 // the last two lines of the talk under it, the field "Type an idea", then
-// every idea, newest first.
+// every idea, newest first. Card A1101 (CONTRACTS-11.md 7.2 to 7.7): the end
+// of a talk with Resume, a Talk that waits for its host, the row of the
+// voice settings, and the switch Ideas | Talks.
 
 private typealias C = PhoneTheme.Color
 private typealias W = PhoneTheme.Workspaces
 private typealias I = PhoneTheme.Ideas
+private typealias T = PhoneTheme.Talks
 
 /// One row of the list.
 struct IdeaRow: Identifiable, Equatable, Sendable {
@@ -35,8 +38,19 @@ struct IdeasTalkValues: Equatable, Sendable {
     /// The whole transcript of the talk on screen, or of the last one.
     var lines: [String]
     var end: VoiceTalkEnd?
+    /// The title of a resumed talk, on the panel while it runs.
+    var title: String? = nil
+    /// The end line is followed by Resume (7.2).
+    var resumable = false
+    /// The name of the ideas host, for the end lines.
+    var host = ""
+    /// "Talk needs charlot. …" while the ideas host is not ready: the Talk
+    /// button is dimmed and does nothing (7.3).
+    var unavailable: String? = nil
 
     static let idle = IdeasTalkValues(phase: .idle, lines: [], end: nil)
+
+    var available: Bool { unavailable == nil }
 
     /// The last two lines, as "who" and "what was said" (5.3).
     var lastTwo: [(who: String, said: String, owner: Bool)] {
@@ -51,13 +65,34 @@ enum IdeasNote: Equatable, Sendable {
     case loading
     case failed(String)
 
-    var text: String {
+    var text: String { text(.ideas) }
+
+    /// The line for the list of `page`.
+    func text(_ page: IdeasPage) -> String {
+        let what = page == .ideas ? "ideas" : "talks"
         switch self {
-        case .notConnected(let host): "Ideas kept on \(host.isEmpty ? "your Mac" : host) show here when it is connected."
-        case .loading: "Loading your ideas…"
-        case .failed(let reason): "Your ideas could not be loaded. \(reason)"
+        case .notConnected(let host): return "\(what.prefix(1).uppercased() + what.dropFirst()) kept on \(host.isEmpty ? "your Mac" : host) show here when it is connected."
+        case .loading: return "Loading your \(what)…"
+        case .failed(let reason): return "Your \(what) could not be loaded. \(reason)"
         }
     }
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+}
+
+/// The row under the Talk button that shows the voice settings and opens
+/// the Voice sheet (7.6).
+struct IdeasVoiceValues: Equatable, Sendable {
+    var voiceName: String
+    var music: MusicDuck
+
+    static let standard = IdeasVoiceValues(voiceName: PhoneVoiceSettings.defaults.voiceName, music: PhoneVoiceSettings.defaults.music)
+
+    /// "Voice: Emma · music lower it more".
+    var text: String { "Voice: \(voiceName) · music \(music.inLine)" }
 }
 
 /// What the Ideas tab shows.
@@ -68,8 +103,19 @@ struct IdeasValues: Equatable, Sendable {
     var sections: [IdeaSection]
     var note: IdeasNote?
     var talk: IdeasTalkValues
+    /// Card A1101: the row of the voice settings.
+    var voice = IdeasVoiceValues.standard
+    /// The talks of the host, newest first by their last part.
+    var talks: [TalkSection] = []
+    var talksNote: IdeasNote? = nil
+    /// The host is not ready and the lists are the last ones read: "Not up
+    /// to date" in the head (7.3).
+    var stale = false
+    /// The page shown first (the pictures; the app keeps the owner's).
+    var page = IdeasPage.ideas
 
     var count: Int { sections.reduce(0) { $0 + $1.rows.count } }
+    var talkCount: Int { talks.reduce(0) { $0 + $1.rows.count } }
     var pendingCount: Int { sections.reduce(0) { $0 + $1.rows.filter(\.pending).count } }
 
     /// The line under "Ideas": "14 ideas · 1 not sent yet".
@@ -78,6 +124,27 @@ struct IdeasValues: Equatable, Sendable {
         var parts = [count == 1 ? "1 idea" : "\(count) ideas"]
         if pendingCount > 0 { parts.append("\(pendingCount) not sent yet") }
         return parts.joined(separator: " · ")
+    }
+
+    /// The line under "Ideas" on the Talks page: "6 talks".
+    var talksSummary: String {
+        switch talkCount {
+        case 0: "No talks yet"
+        case 1: "1 talk"
+        default: "\(talkCount) talks"
+        }
+    }
+
+    nonisolated static let notUpToDate = "Not up to date"
+
+    /// The line under "Ideas" for `page`. While the lists are not up to
+    /// date, the count alone: the rows still say which idea waits.
+    func headSummary(_ page: IdeasPage) -> String {
+        guard stale else { return page == .ideas ? summary : talksSummary }
+        switch page {
+        case .ideas: return count == 0 ? summary : count == 1 ? "1 idea" : "\(count) ideas"
+        case .talks: return talksSummary
+        }
     }
 }
 
@@ -91,8 +158,12 @@ struct IdeasActions: Sendable {
     var open: @MainActor @Sendable (_ ideaID: String) -> Void
     /// Pull to refresh, and "Try again" of a list that failed.
     var refresh: @MainActor @Sendable () async -> Void
-    /// The owner picked how far the music goes down while someone talks.
-    var music: @MainActor @Sendable (MusicDuck) -> Void = { _ in }
+    /// Resume after the end line: the talk that just ended goes on (7.2).
+    var resume: @MainActor @Sendable () -> Void = {}
+    /// A row of the Talks list opens its talk.
+    var openTalk: @MainActor @Sendable (_ talkID: String) -> Void = { _ in }
+    /// The row of the voice settings opens the Voice sheet.
+    var voice: @MainActor @Sendable () -> Void = {}
 
     static let none = IdeasActions(talk: {}, stop: {}, save: { _ in false }, open: { _ in }, refresh: {})
 }
@@ -104,21 +175,38 @@ struct IdeasScreen: View {
     var draft = ""
 
     @State private var moved = false
+    @State private var page: IdeasPage
+
+    init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
+        self.values = values
+        self.actions = actions
+        self.draft = draft
+        _page = State(initialValue: values.page)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            IdeasHead(values: values)
+            IdeasHead(values: values, summary: values.headSummary(page))
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    TalkPanel(talk: values.talk, actions: actions)
+                    TalkPanel(talk: values.talk, voice: values.voice, actions: actions)
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, I.talkTop)
-                    IdeaField(draft: draft, save: actions.save)
+                    IdeasPageSwitch(page: $page)
                         .padding(.horizontal, PhoneTheme.Metric.side)
-                        .padding(.top, I.fieldTop)
-                    list
-                        .padding(.top, I.listTop)
+                        .padding(.top, T.switchTop)
+                    switch page {
+                    case .ideas:
+                        IdeaField(draft: draft, save: actions.save)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.top, T.fieldTop)
+                        list
+                            .padding(.top, I.listTop)
+                    case .talks:
+                        TalksPage(sections: values.talks, note: values.talksNote, open: actions.openTalk, refresh: actions.refresh)
+                            .padding(.top, I.listTop - W.groupTopFirst / 2)
+                    }
                 }
                 .background(
                     GeometryReader { proxy in
@@ -142,7 +230,7 @@ struct IdeasScreen: View {
 
     @ViewBuilder private var list: some View {
         if let note = values.note {
-            NoteLine(note: note, refresh: actions.refresh)
+            IdeasNoteLine(text: note.text(.ideas), failed: note.isFailure, refresh: actions.refresh)
         }
         if values.sections.isEmpty, values.note == nil {
             EmptyIdeas()
@@ -157,7 +245,6 @@ struct IdeasScreen: View {
             }
         }
     }
-
 
     nonisolated static func spoken(_ row: IdeaRow) -> String {
         [row.title, row.line, row.age, row.pending ? IdeaRowView.pendingText : ""].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -176,6 +263,8 @@ struct IdeasScreen: View {
 
 private struct IdeasHead: View {
     var values: IdeasValues
+    /// The count of the page on screen.
+    var summary: String
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -197,9 +286,8 @@ private struct IdeasHead: View {
                     .foregroundStyle(C.text)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
-                Text(values.summary)
+                head
                     .phoneFont(W.orgMetaSize)
-                    .foregroundStyle(C.mute)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ideas.summary")
             }
@@ -210,12 +298,20 @@ private struct IdeasHead: View {
         .padding(.horizontal, PhoneTheme.Metric.side)
         .frame(minHeight: W.headHeight)
     }
+
+    /// The count, and "Not up to date" while the lists are the last ones read.
+    private var head: Text {
+        let count = Text(summary).foregroundColor(C.mute)
+        guard values.stale else { return count }
+        return count + Text(" · ").foregroundColor(C.faint) + Text(IdeasValues.notUpToDate).foregroundColor(C.amber)
+    }
 }
 
 // MARK: Talk
 
 private struct TalkPanel: View {
     var talk: IdeasTalkValues
+    var voice: IdeasVoiceValues
     var actions: IdeasActions
 
     var body: some View {
@@ -224,6 +320,14 @@ private struct TalkPanel: View {
                 talkButton
             } else {
                 livePanel
+            }
+            if let unavailable = talk.unavailable, talk.phase == .idle {
+                Text(verbatim: unavailable)
+                    .phoneFont(I.noteSize)
+                    .foregroundStyle(C.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, I.noteTop)
+                    .accessibilityIdentifier("talk.unavailable")
             }
             if !talk.lines.isEmpty {
                 VStack(alignment: .leading, spacing: I.lineGap) {
@@ -235,16 +339,12 @@ private struct TalkPanel: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("talk.lines")
             }
-            MusicRow(actions: actions)
-                .padding(.top, I.noteTop)
-            if let end = talk.end {
-                Text(end.text)
-                    .phoneFont(I.noteSize)
-                    .foregroundStyle(end.isError ? C.del : C.mute)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let end = talk.end, talk.phase == .idle {
+                endLine(end)
                     .padding(.top, I.noteTop)
-                    .accessibilityIdentifier("talk.end")
             }
+            VoiceRow(voice: voice, open: actions.voice)
+                .padding(.top, I.noteTop)
         }
     }
 
@@ -263,8 +363,10 @@ private struct TalkPanel: View {
             .contentShape(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous))
         }
         .buttonStyle(PhonePlainStyle())
+        .disabled(!talk.available)
+        .opacity(talk.available ? 1 : T.dimmed)
         .accessibilityLabel("Talk")
-        .accessibilityHint("Starts a talk with your voice agent")
+        .accessibilityHint(talk.unavailable ?? "Starts a talk with your voice agent")
         .accessibilityIdentifier("talk.start")
     }
 
@@ -273,11 +375,21 @@ private struct TalkPanel: View {
         return HStack(spacing: 0) {
             PhoneDot(color: connecting ? C.amber : C.add, size: I.liveDot, pulses: true)
                 .padding(.trailing, I.liveDotGap)
-            Text(connecting ? "Connecting…" : "Talking")
-                .phoneFont(I.liveSize, .semibold)
-                .foregroundStyle(C.text)
-                .lineLimit(1)
-                .accessibilityIdentifier("talk.state")
+            VStack(alignment: .leading, spacing: I.whoGap) {
+                Text(connecting ? "Connecting…" : "Talking")
+                    .phoneFont(I.liveSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("talk.state")
+                if let title = talk.title {
+                    Text(verbatim: title)
+                        .phoneFont(T.liveTitleSize)
+                        .foregroundStyle(C.soft)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityIdentifier("talk.title")
+                }
+            }
             Spacer(minLength: I.talkGap)
             Button { actions.stop() } label: {
                 Text("Stop")
@@ -302,35 +414,89 @@ private struct TalkPanel: View {
                 .strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
         .accessibilityElement(children: .contain)
     }
+
+    /// How the talk ended, then Resume when it can go on (7.2).
+    private func endLine(_ end: VoiceTalkEnd) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: I.talkGap) {
+                endText(end)
+                if talk.resumable { resumeButton }
+            }
+            VStack(alignment: .leading, spacing: I.noteTop) {
+                endText(end)
+                if talk.resumable { resumeButton }
+            }
+        }
+    }
+
+    private func endText(_ end: VoiceTalkEnd) -> some View {
+        Text(verbatim: end.text(host: talk.host))
+            .phoneFont(I.noteSize)
+            .foregroundStyle(end.isError ? C.del : C.mute)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("talk.end")
+    }
+
+    private var resumeButton: some View {
+        Button { actions.resume() } label: {
+            HStack(spacing: I.whoGap * 3) {
+                Image(systemName: "arrow.clockwise")
+                    .phoneFont(T.resumeIcon, .semibold)
+                    .accessibilityHidden(true)
+                Text("Resume")
+                    .phoneFont(I.noteSize, .semibold)
+            }
+            .foregroundStyle(C.text)
+            .padding(.horizontal, T.resumeSide)
+            .phoneMinHeight(T.resumeHeight, text: I.noteSize)
+            .background {
+                Capsule().fill(C.raised)
+                Capsule().strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline)
+            }
+            .clipShape(Capsule())
+            .fixedSize()
+            .tapTarget(height: T.resumeHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(!talk.available)
+        .opacity(talk.available ? 1 : T.dimmed)
+        .accessibilityLabel("Resume the talk")
+        .accessibilityHint(talk.unavailable ?? "Takes up the talk that just ended")
+        .accessibilityIdentifier("talk.resume")
+    }
 }
 
-/// How far the music of other apps goes down while the agent or the owner
-/// speaks; a change takes effect at once, also during a talk.
-private struct MusicRow: View {
-    var actions: IdeasActions
-    @AppStorage(MusicDuck.key) private var music = MusicDuck.standard
+/// The voice settings in one line; a tap opens the Voice sheet (7.6).
+private struct VoiceRow: View {
+    var voice: IdeasVoiceValues
+    var open: @MainActor @Sendable () -> Void
 
     var body: some View {
-        Menu {
-            Picker("Your music while talking", selection: $music) {
-                ForEach(MusicDuck.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-        } label: {
+        Button { open() } label: {
             HStack(spacing: I.talkGap / 2) {
-                Image(systemName: "music.note")
+                Image(systemName: "person.wave.2")
+                    .phoneFont(T.voiceIcon)
                     .accessibilityHidden(true)
-                Text("Your music: \(music.title.prefix(1).lowercased() + music.title.dropFirst())")
-                Image(systemName: "chevron.up.chevron.down")
+                // Two lines at the large text sizes rather than a cut.
+                Text(verbatim: voice.text)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.right")
+                    .phoneFont(T.chevron, .semibold)
+                    .foregroundStyle(C.faint)
                     .accessibilityHidden(true)
             }
             .phoneFont(I.noteSize)
             .foregroundStyle(C.mute)
+            .contentShape(Rectangle())
             .tapTarget(height: I.stopHeight)
         }
-        .onChange(of: music) { _, picked in actions.music(picked) }
-        .accessibilityLabel("Your music while talking")
-        .accessibilityValue(music.title)
-        .accessibilityIdentifier("talk.music")
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel("Voice and music")
+        .accessibilityValue("\(voice.voiceName), your music: \(voice.music.title)")
+        .accessibilityHint("Opens the voice settings")
+        .accessibilityIdentifier("talk.voice")
     }
 }
 
@@ -470,34 +636,6 @@ private struct EmptyIdeas: View {
         .padding(.top, I.stepsTop)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("ideas.empty")
-    }
-}
-
-private struct NoteLine: View {
-    var note: IdeasNote
-    var refresh: @MainActor @Sendable () async -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: PhoneTheme.Metric.side) {
-            Text(note.text)
-                .phoneFont(W.detailSize)
-                .foregroundStyle(C.mute)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("ideas.note")
-            if case .failed = note {
-                Button { Task { await refresh() } } label: {
-                    Text(PairingTexts.tryAgain)
-                        .phoneFont(W.detailSize, .medium)
-                        .foregroundStyle(C.text)
-                        .tapTarget()
-                }
-                .buttonStyle(PhonePlainStyle())
-                .accessibilityIdentifier("ideas.tryAgain")
-            }
-        }
-        .padding(.horizontal, PhoneTheme.Metric.side)
-        .padding(.top, W.groupTopFirst)
     }
 }
 

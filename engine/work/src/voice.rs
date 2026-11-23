@@ -7,6 +7,10 @@
 //! logged and never in a reply or an error text. It leaves the host only in
 //! the `xi-api-key` header of the one request of `start_voice`, through the
 //! HTTPS client of the outside MCP servers (`pitwall_net::mcp_http`).
+//!
+//! Card E1101 (CONTRACTS-11.md): the same key, in the same header, gives a
+//! talk its signed address (3.2 step 4), lists the voices (`list_voices`,
+//! section 5), and reads the title and summary of a conversation (3.6).
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -14,7 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pitwall_core::limits::{OAUTH_BODY_MAX_BYTES, VOICE_START_TIMEOUT};
+use pitwall_core::limits::{
+    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, MCP_MESSAGE_MAX_BYTES, OAUTH_BODY_MAX_BYTES, VOICE_CREDITS_LOW, VOICE_START_TIMEOUT,
+    VOICES_MAX,
+};
 use pitwall_core::{EngineError, Paths};
 use pitwall_net::devices::CLI_DEVICE_ID;
 use pitwall_net::mcp_http::{self, HttpWaits};
@@ -29,6 +36,12 @@ use crate::engine::Engine;
 /// 2026: `GET /v1/convai/conversation/get-signed-url?agent_id=…`, answer
 /// `{"signed_url":"wss://…"}`).
 const SIGNED_URL: &str = "https://api.elevenlabs.io/v1/convai/conversation/get-signed-url";
+
+/// ElevenLabs' API: the base of every address of a talk (`TalkSetup::api`).
+pub(crate) const API: &str = "https://api.elevenlabs.io";
+
+/// The path of `SIGNED_URL` under `API`.
+const SIGNED_PATH: &str = "/v1/convai/conversation/get-signed-url";
 
 /// The `NOT_FOUND` of `start_voice` with no key.
 pub const VOICE_OFF: &str = "Voice is off on this host. Run: pitwall voice key";
@@ -63,6 +76,180 @@ impl Engine {
     pub(crate) async fn start_voice(&self) -> Result<pb::VoiceSession, EngineError> {
         start_voice_at(&self.paths().voice_file(), SIGNED_URL, false).await
     }
+
+    /// `list_voices` (CONTRACTS-11.md section 5): the voices of the account
+    /// of the key, in ElevenLabs' order.
+    pub(crate) async fn list_voices(&self) -> Result<pb::VoiceList, EngineError> {
+        let setup = self.talk_setup();
+        let url = format!("{}/v2/voices?page_size={VOICES_MAX}", setup.api);
+        let answer = get_with_key(&self.paths().voice_file(), |_| url, MCP_MESSAGE_MAX_BYTES, setup.loopback).await?;
+        voices_of(answer.status, &answer.body)
+    }
+}
+
+/// The signed address of a talk (CONTRACTS-11.md 3.2 step 4), as
+/// `start_voice` gets it, from ElevenLabs at `api`. `loopback`: a test, whose
+/// server on this Mac may also answer a `ws://` address on this Mac.
+pub(crate) async fn talk_address(file: &Path, api: &str, loopback: bool) -> Result<String, EngineError> {
+    let signed_url = format!("{api}{SIGNED_PATH}");
+    let url = |agent_id: &str| format!("{signed_url}?agent_id={}", query_value(agent_id));
+    let answer = get_with_key(file, url, OAUTH_BODY_MAX_BYTES, loopback).await?;
+    if loopback
+        && answer.status == 200
+        && let Ok(value) = serde_json::from_slice::<Value>(&answer.body)
+        && let Some(address) = value.get("signed_url").and_then(Value::as_str)
+        && address.starts_with("ws://127.0.0.1:")
+    {
+        return Ok(address.to_string());
+    }
+    session_of(answer.status, &answer.body).map(|session| session.signed_url)
+}
+
+/// The close code of ElevenLabs for a talk it will not start: "The AI agent
+/// you are trying to reach is not available." On 22 Nov 2026 it was the
+/// credits of the account that ran out (CONTRACTS-11.md 3.2).
+pub(crate) const AGENT_UNAVAILABLE: u16 = 3000;
+
+/// The line for the owner when ElevenLabs closed a talk with `code` and
+/// `reason` (CONTRACTS-11.md 3.2). For `AGENT_UNAVAILABLE` the credits of
+/// the plan tell the cause: below `VOICE_CREDITS_LOW` left, the credits ran
+/// out; a key that may not read them (no "User, Read") gives the likely
+/// cause. Any other code: ElevenLabs' own reason.
+pub(crate) async fn refusal(file: &Path, api: &str, loopback: bool, code: u16, reason: &str) -> String {
+    if code != AGENT_UNAVAILABLE {
+        return match reason {
+            "" => format!("ElevenLabs refused the talk (code {code})."),
+            reason => format!("ElevenLabs refused the talk: {reason}"),
+        };
+    }
+    match credits(file, api, loopback).await {
+        Some((left, limit)) if left < VOICE_CREDITS_LOW => format!(
+            "ElevenLabs credits ran out: {} of {} left this month. Add credits in ElevenLabs.",
+            grouped(left),
+            grouped(limit)
+        ),
+        Some((left, limit)) => format!(
+            "ElevenLabs refused the talk: {reason} Credits are not the cause ({} of {} left).",
+            grouped(left),
+            grouped(limit)
+        ),
+        None => "ElevenLabs refused the talk. Its credits most likely ran out: check them in ElevenLabs.".to_string(),
+    }
+}
+
+/// The credits of the plan of the key, as (left, limit), from
+/// `GET <api>/v1/user/subscription`. `None` when ElevenLabs does not say: a
+/// key with no "User, Read" gets a 401, which is logged at `info` only.
+async fn credits(file: &Path, api: &str, loopback: bool) -> Option<(i64, i64)> {
+    let url = format!("{api}/v1/user/subscription");
+    let answer = get_with_key(file, |_| url, OAUTH_BODY_MAX_BYTES, loopback).await.ok()?;
+    if answer.status != 200 {
+        tracing::info!(status = answer.status, "ElevenLabs did not give the credits of the plan");
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&answer.body).ok()?;
+    let used = value.get("character_count")?.as_i64()?;
+    let limit = value.get("character_limit")?.as_i64()?;
+    Some(((limit - used).max(0), limit))
+}
+
+/// `n` with a comma every three digits: 10000 is "10,000".
+fn grouped(n: i64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) && digit.is_ascii_digit() {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The title and summary of a conversation of ElevenLabs (CONTRACTS-11.md
+/// 3.6): `GET <api>/v1/convai/conversations/<conversation_id>`. `Some` once
+/// its `status` is `done`: `analysis.call_summary_title` and
+/// `analysis.transcript_summary`, each trimmed and cut at
+/// `IDEA_TITLE_MAX_BYTES` and `IDEA_TEXT_MAX_BYTES`. `None`: not yet, also
+/// a `done` with both empty. The body holds the whole talk: no byte of it
+/// goes to the log or an error.
+pub(crate) async fn conversation_summary(
+    file: &Path,
+    api: &str,
+    loopback: bool,
+    conversation_id: &str,
+) -> Result<Option<(String, String)>, EngineError> {
+    let url = format!("{api}/v1/convai/conversations/{}", query_value(conversation_id));
+    let answer = get_with_key(file, |_| url, MCP_MESSAGE_MAX_BYTES, loopback).await?;
+    if answer.status != 200 {
+        return Err(EngineError::new(
+            ErrorCode::ToolFailed,
+            format!("ElevenLabs refused to give the summary (HTTP {}).", answer.status),
+        ));
+    }
+    let value: Value = serde_json::from_slice(&answer.body)
+        .map_err(|_| EngineError::new(ErrorCode::ToolFailed, "ElevenLabs gave a summary that is not JSON."))?;
+    if value.get("status").and_then(Value::as_str) != Some("done") {
+        return Ok(None);
+    }
+    let text = |key: &str, max: usize| {
+        let text = value["analysis"][key].as_str().unwrap_or("").trim();
+        text[..text.floor_char_boundary(max)].trim_end().to_string()
+    };
+    let (title, summary) = (
+        text("call_summary_title", IDEA_TITLE_MAX_BYTES),
+        text("transcript_summary", IDEA_TEXT_MAX_BYTES),
+    );
+    // `done` before its analysis is written: ask again at the next wait.
+    if title.is_empty() && summary.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((title, summary)))
+}
+
+/// The voices of an answer of `GET /v2/voices` (CONTRACTS-11.md section 5):
+/// each voice's `voice_id`, `name`, `description` (else its labels joined
+/// with ", ") and `preview_url`, at most `VOICES_MAX`. A voice with no
+/// `voice_id` is skipped; a 200 with no voices is an empty list. Anything
+/// but a 200 with JSON is `TOOL_FAILED`
+/// "ElevenLabs refused to list the voices (HTTP <status>).", and the body
+/// goes to the log (it holds no key).
+fn voices_of(status: u16, body: &[u8]) -> Result<pb::VoiceList, EngineError> {
+    let answered = (status == 200).then(|| serde_json::from_slice::<Value>(body).ok()).flatten();
+    let Some(answered) = answered else {
+        tracing::warn!(status, body = %String::from_utf8_lossy(body), "ElevenLabs refused to list the voices");
+        return Err(EngineError::new(
+            ErrorCode::ToolFailed,
+            format!("ElevenLabs refused to list the voices (HTTP {status})."),
+        ));
+    };
+    let listed = answered.get("voices").and_then(Value::as_array).cloned().unwrap_or_default();
+    let text = |voice: &Value, key: &str| voice.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let voices = listed
+        .iter()
+        .filter(|voice| !text(voice, "voice_id").is_empty())
+        .take(VOICES_MAX)
+        .map(|voice| {
+            let mut description = text(voice, "description");
+            if description.is_empty()
+                && let Some(labels) = voice.get("labels").and_then(Value::as_object)
+            {
+                let labels: Vec<&str> = labels
+                    .values()
+                    .filter_map(Value::as_str)
+                    .filter(|label| !label.is_empty())
+                    .collect();
+                description = labels.join(", ");
+            }
+            pb::Voice {
+                voice_id: text(voice, "voice_id"),
+                name: text(voice, "name"),
+                description,
+                preview_url: text(voice, "preview_url"),
+            }
+        })
+        .collect();
+    Ok(pb::VoiceList { voices })
 }
 
 /// `set_voice_key { api_key, agent_id }` (section 4), from `caller`:
@@ -145,23 +332,39 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
 /// (no connection, no TLS, too slow, a body too large): `TOOL_FAILED`
 /// `UNREACHABLE`, and the cause goes to the log.
 async fn start_voice_at(file: &Path, signed_url: &str, loopback: bool) -> Result<pb::VoiceSession, EngineError> {
+    let url = |agent_id: &str| format!("{signed_url}?agent_id={}", query_value(agent_id));
+    let answer = get_with_key(file, url, OAUTH_BODY_MAX_BYTES, loopback).await?;
+    session_of(answer.status, &answer.body)
+}
+
+/// One `GET` of ElevenLabs with the key of the voice file `file` in the
+/// header `xi-api-key`, within `VOICE_START_TIMEOUT`, and a body of at most
+/// `max_bytes`. `url` gets the `agent_id` of the file. No file: `NOT_FOUND`
+/// `VOICE_OFF`. No answer (no connection, no TLS, too slow, a body too
+/// large): `TOOL_FAILED` `UNREACHABLE`, and the cause goes to the log.
+async fn get_with_key(
+    file: &Path,
+    url: impl FnOnce(&str) -> String,
+    max_bytes: usize,
+    loopback: bool,
+) -> Result<mcp_http::HttpAnswer, EngineError> {
     let (api_key, agent_id) = read_voice_file(file).await?;
-    let url = format!("{signed_url}?agent_id={}", query_value(&agent_id));
+    let url = url(&agent_id);
     let waits = HttpWaits {
         connect: VOICE_START_TIMEOUT,
         answer: VOICE_START_TIMEOUT,
     };
     let headers = [("xi-api-key", api_key.as_str()), ("accept", "application/json")];
-    let call = mcp_http::request("GET", &url, &headers, None, OAUTH_BODY_MAX_BYTES, waits, loopback);
+    let call = mcp_http::request("GET", &url, &headers, None, max_bytes, waits, loopback);
     match tokio::time::timeout(VOICE_START_TIMEOUT, call).await {
-        Ok(Ok(answer)) => session_of(answer.status, &answer.body),
+        Ok(Ok(answer)) => Ok(answer),
         Ok(Err(error)) => {
             // `HttpError` holds the origin and the path, never the query or a header.
-            tracing::warn!(?error, "ElevenLabs could not be reached for a signed address");
+            tracing::warn!(?error, "ElevenLabs could not be reached");
             Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE))
         }
         Err(_) => {
-            tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer in time for a signed address");
+            tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer in time");
             Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE))
         }
     }
@@ -214,7 +417,7 @@ async fn read_voice_file(file: &Path) -> Result<(String, String), EngineError> {
 }
 
 /// Non-empty printable ASCII with no space (section 4).
-fn is_token(text: &str) -> bool {
+pub(crate) fn is_token(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
@@ -460,6 +663,49 @@ mod tests {
             let error = session_of(status, body).expect_err("refused");
             assert_eq!(error.code, ErrorCode::ToolFailed);
             assert_eq!(error.message, format!("ElevenLabs refused the voice key (HTTP {status})."));
+        }
+    }
+
+    #[test]
+    fn e1101_the_signed_url_is_under_the_api() {
+        assert_eq!(SIGNED_URL, format!("{API}{SIGNED_PATH}"));
+    }
+
+    #[test]
+    fn e1101_voices_are_read_from_a_recorded_answer() {
+        let body =
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/voice/voices.json")).expect("the recorded answer");
+        let list = voices_of(200, &body).expect("voices");
+        assert_eq!(list.voices.len(), 3, "the voice with no voice_id is skipped");
+        let emma = &list.voices[0];
+        assert_eq!(
+            (emma.voice_id.as_str(), emma.name.as_str(), emma.description.as_str()),
+            ("56bWURjYFHyYyVf490Dp", "Emma", "Warm and clear, for long talks.")
+        );
+        assert_eq!(emma.preview_url, "https://storage.googleapis.com/test-previews/emma.mp3");
+        // No description: the labels; no preview: empty.
+        assert_eq!(
+            list.voices[1].description, "american, young, calm",
+            "the labels in the order of their names"
+        );
+        assert_eq!(list.voices[2].preview_url, "");
+        // A 200 with no voices is an empty list, not a refusal.
+        for body in [&br#"{"voices": []}"#[..], br#"{"voices": null}"#, b"{}", b"[]"] {
+            assert_eq!(voices_of(200, body).expect("an empty list").voices, []);
+        }
+        for (status, body) in [
+            (401, &br#"{"detail":{"status":"missing_permissions"}}"#[..]),
+            (500, b"[]"),
+            (200, b"not json"),
+        ] {
+            let error = voices_of(status, body).expect_err("refused");
+            assert_eq!(
+                (error.code, error.message),
+                (
+                    ErrorCode::ToolFailed,
+                    format!("ElevenLabs refused to list the voices (HTTP {status}).")
+                )
+            );
         }
     }
 

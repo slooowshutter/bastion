@@ -8,8 +8,9 @@ import PitwallKit
 // one, each row keyed by its host and its ID. A host that is not connected
 // is not asked: the page names it. The app's commands go through its
 // connections (`Connection.run`); the fixture's (`PitwallApp --fixture`) are
-// answered at once by a host in memory (`DashboardSampleHost`), so a picture
-// drawn before any task runs shows its sample.
+// answered at once by a host in memory (`DashboardSampleHost`, with its talks
+// since card A1102: `DashboardTalksSampleHost`), so a picture drawn before any
+// task runs shows its sample.
 
 /// A row of a list read from several hosts: its host and its ID there.
 struct DashboardRowKey: Hashable, Sendable {
@@ -67,7 +68,7 @@ struct DashboardCommands {
     }
 
     /// The fixture's: its window's hosts, each connected, answered by `host` at once.
-    static func sample(_ host: DashboardSampleHost, hosts: @escaping @MainActor () -> [WorkHost]) -> DashboardCommands {
+    static func sample(_ host: DashboardTalksSampleHost, hosts: @escaping @MainActor () -> [WorkHost]) -> DashboardCommands {
         DashboardCommands(hosts: hosts, isReady: { _ in true }, send: { hostID, command, done in done(host.answer(command, onHost: hostID)) })
     }
 
