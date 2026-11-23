@@ -89,7 +89,7 @@ struct FilesActions {
 }
 
 /// A kind of 10.1, with what the page says of it. A kind the app does not know (a newer engine's) is shown by its
-/// name, with no action but Copy path and Show in Finder.
+/// name, with Copy path, Show in Finder, and Clear or Delete where its host allows them; it does not open.
 struct FilesKind: Hashable, Sendable {
     /// What its retention field holds (10.1): the engine's logs are cut above a size, Claude's debug files go after
     /// some days.
@@ -182,6 +182,8 @@ struct FilesEntry: Equatable, Identifiable, Sendable {
     let name: String
     /// The chat's title, when the app knows it.
     let title: String?
+    /// The chat of a chat's entry.
+    let chatID: String?
     /// The line under the name: the file name under a chat's title, the chat under a file name, how many files.
     let detail: String?
     let path: String
@@ -512,16 +514,17 @@ final class FilesAndLogsFeed: ObservableObject {
         publish()
     }
 
-    /// The question: what goes, and what happens next.
+    /// The question: what goes, its size, and what stays.
     static func question(_ action: FilesAction, _ entry: FilesEntry) -> String {
         let size = FilesFormat.size(entry.size)
         switch action {
         case .clear:
-            return "Clear \(entry.name)? Its \(size) of lines go, and it is written again from empty."
+            return "Clear \(entry.name)? Its \(size) of lines go; the file stays and fills again."
         case .delete:
-            let what = entry.title.map { "the Claude debug files of “\($0)”" } ?? entry.name
-            let files = entry.files == 1 ? "1 file" : "\(entry.files) files"
-            return "Delete \(what)? \(files), \(size), go. Claude writes a new one at the chat's next start."
+            let files = entry.files == 1 ? "the Claude debug file" : "the \(entry.files) Claude debug files"
+            let chat = entry.title.map { "“\($0)”" } ?? entry.chatID.map { "chat \($0)" }
+            let what = chat.map { "\(files) of \($0)" } ?? entry.name
+            return "Delete \(what) (\(size))? The chat stays; Claude writes a new file at its next start."
         }
     }
 
@@ -673,7 +676,8 @@ extension FilesPageFacts {
         if file.clearable, kind.kept == nil { actions.append(.clear) }
         if file.deletable, kind.kept == nil { actions.append(.delete) }
         return FilesEntry(
-            id: file.id, hostID: hostID, kind: kind, name: title ?? fileName, title: title, detail: detail.isEmpty ? nil : detail, path: file.path,
+            id: file.id, hostID: hostID, kind: kind, name: title ?? fileName, title: title, chatID: file.chatID.isEmpty ? nil : file.chatID,
+            detail: detail.isEmpty ? nil : detail, path: file.path,
             size: file.size,
             when: FilesFormat.when(modifiedMs: file.modifiedMs, writing: file.writing, nowMs: nowMs), writing: file.writing, files: file.files,
             canOpen: kind.opens, canReveal: isLocal, actions: actions, busy: pending.busy[file.id], error: pending.rowErrors[file.id])

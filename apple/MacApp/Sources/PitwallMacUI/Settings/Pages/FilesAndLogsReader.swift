@@ -10,8 +10,13 @@ import os
 // the read, whatever a later answer says, so a file written while it is
 // read (or a host that says it grows) never makes the read go on; of a file
 // larger than `LOG_VIEW_MAX_BYTES` only the last that many bytes before that
-// end are read, from the first whole line, and the window says so. A Claude
-// debug file comes redacted from the host. Nothing is kept on this Mac.
+// end are read, from the first whole line, and the window says so. The
+// first ask starts where those bytes start by the size known before (the
+// list's), so a file that did not change since is read with no byte more.
+// A Claude debug file comes redacted, each piece from a whole line: a
+// redacted line is not as long as the line, so the next ask is only near
+// the end of the piece before on the host, and the lines that it sends
+// again are left out. Nothing is kept on this Mac.
 
 private let readerLogger = Logger(subsystem: "pitwall", category: "settings.files.reader")
 
@@ -58,6 +63,9 @@ final class FilesReading: ObservableObject {
     private var ended = false
     /// A read from the middle of the file: its first line is cut, and left out.
     private var skipsLine = false
+    /// The last piece of a debug file, when the host redacted something in it: the next piece can begin with its
+    /// last lines.
+    private var redacted: Data?
 
     init(
         hostID: String, hostName: String, entryID: String, kind: String, name: String, path: String, size: UInt64, send: @escaping FilesSource.Send
@@ -80,9 +88,15 @@ final class FilesReading: ObservableObject {
         carry = []
         ended = false
         skipsLine = false
+        redacted = nil
         state = .reading
         onRestart?()
-        ask(from: 0, run: run)
+        ask(from: Self.viewStart(size), run: run)
+    }
+
+    /// Where the last `LOG_VIEW_MAX_BYTES` of a file of `size` start.
+    static func viewStart(_ size: UInt64) -> UInt64 {
+        size > Limits.logViewMaxBytes ? size - Limits.logViewMaxBytes : 0
     }
 
     /// The window closed: what is on its way is dropped.
@@ -103,28 +117,34 @@ final class FilesReading: ObservableObject {
     private func take(_ answer: FilesSource.Answer, asked offset: UInt64, run: Int) {
         switch answer {
         case .success(.logChunk(let chunk)):
-            // A piece of another file or offset, or larger than one read may be, is the host's mistake: no text of it.
-            guard chunk.id == entryID, chunk.offset == offset, chunk.data.count <= Limits.logReadMaxBytes else {
+            // A debug file's piece starts at the first whole line at or after the offset (10.2). A piece of another
+            // file or offset, or larger than one read may be, is the host's mistake: no text of it.
+            let whole = comesRedacted && offset > 0 && chunk.offset > offset
+            guard chunk.id == entryID, chunk.offset == offset || whole, chunk.data.count <= Limits.logReadMaxBytes else {
                 fail("the host sent a piece that was not asked for")
                 return
             }
             if !ended {
                 ended = true
                 size = chunk.size
-                // A larger file: its last bytes, from a new ask; this piece is its start, not shown.
-                if chunk.size > Limits.logViewMaxBytes {
-                    from = chunk.size - Limits.logViewMaxBytes
-                    skipsLine = true
+                from = Self.viewStart(chunk.size)
+                // The file changed since its size was known: its last bytes start elsewhere, asked there.
+                if from != offset {
                     received = from
                     ask(from: from, run: run)
                     return
                 }
+                // A log read from the middle of a line: that line is cut. A debug file's piece starts whole.
+                skipsLine = from > 0 && !comesRedacted
             }
             // Never past the end of the first answer, also when the file grew since.
-            let data = chunk.data.prefix(Int(min(UInt64(chunk.data.count), size > offset ? size - offset : 0)))
-            received = offset + UInt64(data.count)
+            let start = chunk.offset
+            let data = chunk.data.prefix(Int(min(UInt64(chunk.data.count), size > start ? size - start : 0)))
+            received = start + UInt64(data.count)
             let last = data.isEmpty || received >= size
-            emit(data, last: last)
+            let again = redacted.map { Self.repeated(data, after: $0) } ?? 0
+            redacted = comesRedacted && data.range(of: Self.redactedMark) != nil ? data : nil
+            emit(data.dropFirst(again), last: last)
             if last {
                 state = .done
             } else {
@@ -162,6 +182,23 @@ final class FilesReading: ObservableObject {
         onText?(String(decoding: bytes[..<cut], as: UTF8.self))
     }
 
+    /// A Claude debug file: the host sends it redacted, each piece from a whole line (10.2).
+    private var comesRedacted: Bool { kind == "claude_debug" }
+
+    /// What the host sends in place of a line that may hold a secret (10.2).
+    static let redactedMark = Data("[redacted]".utf8)
+
+    /// The length of the start of `data` that repeats whole lines at the end of `before`, the longest such.
+    static func repeated(_ data: Data, after before: Data) -> Int {
+        var line = before.startIndex
+        while line < before.endIndex {
+            if data.starts(with: before[line...]) { return before.endIndex - line }
+            guard let newline = before[line...].firstIndex(of: 0x0A) else { return 0 }
+            line = before.index(after: newline)
+        }
+        return 0
+    }
+
     /// The length of the bytes that end with a whole UTF-8 character: a lead byte near the end whose character is
     /// not complete is left out, with what follows it.
     static func whole(_ bytes: [UInt8]) -> Int {
@@ -182,11 +219,14 @@ final class FilesReading: ObservableObject {
     var status: String {
         switch state {
         case .reading: "Reading \(FilesFormat.size(received > from ? received - from : 0)) of \(FilesFormat.size(size > from ? size - from : 0)) from \(hostName)…"
-        case .done where isCut: "Showing the last \(Self.viewMost) of \(FilesFormat.size(size)), from \(hostName). Read-only."
-        case .done: "\(FilesFormat.size(received)) from \(hostName). Read-only."
+        case .done where isCut: "Showing the last \(Self.viewMost) of \(FilesFormat.size(size)), from \(hostName). Read-only.\(redactedNote)"
+        case .done: "\(FilesFormat.size(size)) from \(hostName). Read-only.\(redactedNote)"
         case .failed(let reason): "\(hostName) could not send it: \(reason)"
         }
     }
+
+    /// What a debug file hides (10.2), after the status of its read.
+    private var redactedNote: String { comesRedacted ? " A line that may hold a secret shows as [redacted]." : "" }
 
     /// `LOG_VIEW_MAX_BYTES` as the contract says it: "16 MB" (of 1024 × 1024 bytes).
     static var viewMost: String { ByteCountFormatter.string(fromByteCount: Int64(Limits.logViewMaxBytes), countStyle: .memory) }
@@ -247,8 +287,9 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         window.title = reading.name
         window.subtitle = "\(reading.hostName) · \(reading.path)"
-        // Every theme is dark, as the Settings window is.
-        window.appearance = NSAppearance(named: .darkAqua)
+        // The title bar, the find bar and the scroller in the theme's own light: a theme the owner made light is
+        // read on light.
+        window.appearance = NSAppearance(named: Self.isLight(tokens) ? .aqua : .darkAqua)
         window.backgroundColor = tokens.sheet.color()
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: FilesReaderMetrics.minWidth, height: FilesReaderMetrics.minHeight)
@@ -264,6 +305,13 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    /// A theme whose window is brighter than its text.
+    static func isLight(_ tokens: StyleTokens) -> Bool {
+        let window = tokens.window
+        let text = tokens.text
+        return Int(window.red) + Int(window.green) + Int(window.blue) > Int(text.red) + Int(text.green) + Int(text.blue)
+    }
 
     private func layout() -> NSView {
         let content = NSView()
@@ -300,13 +348,13 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
         statusLine.font = tokens.font(FilesReaderMetrics.statusFont)
         statusLine.textColor = tokens.soft.color()
         statusLine.lineBreakMode = .byTruncatingMiddle
-        // The web's `Button`, small: the text on white at 0.08, in the theme's text color.
+        // The web's `Button`, small: on the theme's text color at 0.08, so it shows on a light theme too.
         let again = NSButton(title: "Read again", target: self, action: #selector(readAgain(_:)))
         again.isBordered = false
         again.attributedTitle = NSAttributedString(
             string: "Read again", attributes: [.font: tokens.font(FilesReaderMetrics.statusFont), .foregroundColor: tokens.text.color()])
         again.wantsLayer = true
-        again.layer?.backgroundColor = SettingsMetrics.white.color(AgentsMetrics.buttonAlpha).cgColor
+        again.layer?.backgroundColor = tokens.text.color(AgentsMetrics.buttonAlpha).cgColor
         again.layer?.cornerRadius = FilesReaderMetrics.buttonRadius
         again.toolTip = "Read the file from its start again"
         let line = NSBox()
@@ -346,9 +394,16 @@ final class FilesReaderWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func append(_ text: String) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: tokens.monoFont(FilesReaderMetrics.font), .foregroundColor: tokens.text.color()]
-        textView.textStorage?.append(NSAttributedString(string: text, attributes: attributes))
+        textView.textStorage?.append(NSAttributedString(string: text, attributes: textAttributes))
     }
+
+    /// The text of the file: a line that wraps goes on a few characters in, so each line's start stands out.
+    private lazy var textAttributes: [NSAttributedString.Key: Any] = {
+        let font = tokens.monoFont(FilesReaderMetrics.font)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.headIndent = (" " as NSString).size(withAttributes: [.font: font]).width * FilesReaderMetrics.wrapIndent
+        return [.font: font, .foregroundColor: tokens.text.color(), .paragraphStyle: paragraph]
+    }()
 
     private func showStatus() {
         statusLine.stringValue = reading.status
@@ -378,6 +433,8 @@ enum FilesReaderMetrics {
     /// The text: the editor's size of code, with room around it.
     static let font: CGFloat = 12
     static let inset: CGFloat = 10
+    /// How far in, in characters, a line that wraps goes on.
+    static let wrapIndent: CGFloat = 4
     /// The line under the text: the status and "Read again".
     static let bar: CGFloat = 30
     static let barInset: CGFloat = 12

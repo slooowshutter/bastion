@@ -433,7 +433,7 @@ private final class A1204Bench {
     bench.feed.ask(.clear, entry: log)
     let question = try #require(bench.feed.facts.confirming)
     #expect(question.action == .clear && question.entryID == log.id && question.hostID == "home")
-    #expect(question.text == "Clear pitwalld.log? Its \(FilesFormat.size(12_874_321)) of lines go, and it is written again from empty.")
+    #expect(question.text == "Clear pitwalld.log? Its \(FilesFormat.size(12_874_321)) of lines go; the file stays and fills again.")
     // "Cancel" sends nothing.
     bench.feed.cancel()
     #expect(bench.feed.facts.confirming == nil && bench.hosts.commands(isAction).isEmpty)
@@ -444,7 +444,13 @@ private final class A1204Bench {
     let debug = try #require(bench.group("claude_debug")?.entries.first)
     bench.feed.ask(.delete, entry: debug)
     #expect(bench.feed.facts.confirming?.text
-        == "Delete the Claude debug files of “Fix the login redirect”? 3 files, \(FilesFormat.size(4_381_224)), go. Claude writes a new one at the chat's next start.")
+        == "Delete the 3 Claude debug files of “Fix the login redirect” (\(FilesFormat.size(4_381_224)))? The chat stays; Claude writes a new file at its next start.")
+    // One file, of a chat the app does not know: by its ID.
+    let unknown = try #require(bench.group("claude_debug")?.entries.first { $0.title == nil })
+    bench.feed.ask(.delete, entry: unknown)
+    #expect(bench.feed.facts.confirming?.text
+        == "Delete the Claude debug file of chat 01JD5ZZZ (\(FilesFormat.size(402_112)))? The chat stays; Claude writes a new file at its next start.")
+    bench.feed.ask(.delete, entry: debug)
     bench.feed.confirm()
     let sent = try #require(bench.hosts.commands(isAction).last)
     #expect(sent.hostID == "home" && sent.value.id == debug.id && !sent.value.clear)
@@ -572,17 +578,25 @@ private func a1204Reading(_ hosts: A1204Hosts, size: UInt64) -> FilesReading {
     #expect(reading.status == "\(FilesFormat.size(2_500)) from Home Mac. Read-only.")
 }
 
+/// A host whose engine log is `size` bytes of `line` again and again; each answer at most LOG_READ_MAX_BYTES.
+@MainActor
+private func a1204LongLog(_ hosts: A1204Hosts, size: UInt64, line: [UInt8]) {
+    // One read's bytes from any place of the line: an answer is a slice of it.
+    let pattern = Array(Array(repeating: line, count: Limits.logReadMaxBytes / line.count + 2).joined())
+    hosts.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        let count = Int(min(UInt64(Limits.logReadMaxBytes), size - min(size, read.offset)))
+        let phase = Int(read.offset % UInt64(line.count))
+        return a1204Chunk(read.id, offset: read.offset, Array(pattern[phase..<phase + count]), size: size)
+    }
+}
+
 @MainActor @Test func a1204_ofALargeFileOnlyTheLast16MBAreReadFromAWholeLineAndTheWindowSaysSo() throws {
-    // 40 MiB of lines of 64 bytes; each answer at most LOG_READ_MAX_BYTES.
+    // 40 MiB of lines of 64 bytes.
     let size: UInt64 = 40 * 1_048_576
     let line = Array("2026-11-22T14:01:07.412Z  INFO pitwalld::net: a line of the log…\n".utf8)
     let hosts = A1204Hosts()
-    hosts.auto = { _, command in
-        guard case .readLogFile(let read) = command else { return nil }
-        let start = Int(read.offset)
-        let end = min(Int(size), start + Limits.logReadMaxBytes)
-        return a1204Chunk(read.id, offset: read.offset, (start..<end).map { line[$0 % line.count] }, size: size)
-    }
+    a1204LongLog(hosts, size: size, line: line)
     let reading = a1204Reading(hosts, size: size)
     let first = A1204Kept<String>()
     let bytes = A1204Kept<Int>()
@@ -593,15 +607,107 @@ private func a1204Reading(_ hosts: A1204Hosts, size: UInt64) -> FilesReading {
     reading.start()
     let from = size - Limits.logViewMaxBytes
     #expect(reading.state == .done && reading.isCut && reading.from == from && reading.received == size)
-    // The first answer gives the size; then the last 16 MiB, piece after piece, never past the end.
+    // The list's size places the first ask: the last 16 MiB, piece after piece, and not one byte before or after.
     let offsets = hosts.commands(isRead).map(\.value.offset)
-    #expect(offsets == [0] + (0..<16).map { from + UInt64($0 * Limits.logReadMaxBytes) })
-    // Nothing of the first piece shows; the text starts at a whole line and holds the rest of the 16 MiB.
+    #expect(offsets == (0..<16).map { from + UInt64($0 * Limits.logReadMaxBytes) })
+    // The text starts at a whole line and holds the rest of the 16 MiB.
     let skipped = (line.count - Int(from % UInt64(line.count))) % line.count
     #expect(first.values.first?.hasPrefix("2026-11-22T14:01:07.412Z") == true)
     #expect(bytes.values.reduce(0, +) == Int(Limits.logViewMaxBytes) - skipped)
     #expect(Limits.logViewMaxBytes == 16_777_216 && FilesReading.viewMost == "16 MB")
     #expect(reading.status == "Showing the last 16 MB of \(FilesFormat.size(size)), from Home Mac. Read-only.")
+
+    // The file grew since the list (30 MiB then, 40 now), or was small then: the first answer's size is the end, and
+    // the read starts again 16 MiB before it.
+    for listed: UInt64 in [30 * 1_048_576, 2_048] {
+        let grown = A1204Hosts()
+        a1204LongLog(grown, size: size, line: line)
+        let again = a1204Reading(grown, size: listed)
+        again.start()
+        let asked = grown.commands(isRead).map(\.value.offset)
+        #expect(asked.first == FilesReading.viewStart(listed) && Array(asked.dropFirst()) == offsets, "\(listed)")
+        #expect(again.state == .done && again.from == from && again.size == size)
+    }
+}
+
+/// A debug file's line as its host sends it (10.2): a line that may hold a secret is its time and level, then
+/// `[redacted]`; any other as it is.
+private func a1204Redacted(_ line: String) -> String {
+    let words = ["header", "authorization", "bearer", "basic ", "api-key", "api_key", "apikey", "x-api-key", "cookie", "token", "secret", "password", "oauth"]
+    guard words.contains(where: line.lowercased().contains), let level = line.range(of: "] ") else { return line }
+    return String(line[..<level.upperBound]) + "[redacted]"
+}
+
+/// A host that reads a Claude debug file as the engine does (10.2): from the first whole line at or after the offset,
+/// whole lines of at most `most` bytes of the file, each redacted. `snapped` counts the answers that start after the
+/// offset asked.
+@MainActor
+private func a1204DebugHost(_ hosts: A1204Hosts, file: [UInt8], most: Int, snapped: A1204Kept<UInt64>) {
+    hosts.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        let size = UInt64(file.count)
+        var start = Int(read.offset)
+        if start > 0 {
+            guard let newline = file[(start - 1)...].firstIndex(of: 0x0A) else { return a1204Chunk(read.id, offset: read.offset, [], size: size) }
+            start = newline + 1
+        }
+        if start > Int(read.offset) { snapped.values.append(read.offset) }
+        var end = start
+        while let newline = file[end...].firstIndex(of: 0x0A), newline + 1 - start <= most { end = newline + 1 }
+        let text = String(decoding: file[start..<end], as: UTF8.self).split(separator: "\n").map { a1204Redacted(String($0)) + "\n" }.joined()
+        return a1204Chunk(read.id, offset: UInt64(start), Array(text.utf8), size: size)
+    }
+}
+
+@MainActor @Test func a1204_aDebugFileComesFromWholeLinesAndWhatItsHostSendsAgainAfterARedactedPieceIsLeftOut() throws {
+    // A start's debug file: an MCP server's options with its token now and then, short lines between. A redacted line
+    // is shorter than the line, so the next ask lands lines before the end of the piece on the host.
+    let token = "sk-ant-oat01-" + String(repeating: "Qx7vR2mT9pLk", count: 24)
+    let lines = (0..<90).map { n in
+        let time = "2026-11-22T14:01:\(String(format: "%02d.%03d", n / 10, n * 37 % 1000))Z [DEBUG] "
+        return n % 20 == 4
+            ? time + "MCP server \"linear\": HTTP transport options: {\"url\":\"https://mcp.linear.app/mcp\",\"headers\":{\"Authorization\":\"Bearer \(token)\"}}"
+            : time + "Hooks: step \(n) ok"
+    }
+    let file = Array((lines.joined(separator: "\n") + "\n").utf8)
+    let hosts = A1204Hosts()
+    let snapped = A1204Kept<UInt64>()
+    a1204DebugHost(hosts, file: file, most: 900, snapped: snapped)
+    let reading = FilesReading(
+        hostID: "home", hostName: "Home Mac", entryID: "claude_debug:state/chats/01JD4QK8/claude-3.txt", kind: "claude_debug",
+        name: "Fix the login redirect", path: "/opt/pitwall/state/chats/01JD4QK8/claude-3.txt", size: UInt64(file.count), send: hosts.source.send)
+    let text = A1204Kept<String>()
+    reading.onText = { text.values.append($0) }
+    reading.start()
+    #expect(reading.state == .done)
+    // Every line once, in its order, redacted.
+    let shown = text.values.joined()
+    #expect(shown == lines.map { a1204Redacted($0) + "\n" }.joined())
+    #expect(!shown.contains(token) && shown.contains("Z [DEBUG] [redacted]\n"))
+    #expect(reading.status == "\(FilesFormat.size(UInt64(file.count))) from Home Mac. Read-only. A line that may hold a secret shows as [redacted].")
+    // The test reached what it is about: pieces that started after the offset asked, and lines sent again.
+    #expect(snapped.values.count >= 3)
+    #expect(hosts.commands(isRead).count > 1)
+    // A plain log never starts after its offset: such a piece is refused.
+    let plain = A1204Hosts()
+    plain.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        return a1204Chunk(read.id, offset: read.offset + 3, Array("line\n".utf8), size: 20 * 1_048_576)
+    }
+    let log = a1204Reading(plain, size: 20 * 1_048_576)
+    log.start()
+    #expect(log.state == .failed("the host sent a piece that was not asked for"))
+}
+
+@MainActor @Test func a1204_theLinesThatEndAPieceAndBeginTheNextAreFoundWhole() {
+    let before = Data("a 1\nb 2\nc 3\n".utf8)
+    #expect(FilesReading.repeated(Data("b 2\nc 3\nd 4\n".utf8), after: before) == 8)
+    #expect(FilesReading.repeated(Data("c 3\nd 4\n".utf8), after: before) == 4)
+    #expect(FilesReading.repeated(Data("d 4\n".utf8), after: before) == 0)
+    // Only whole lines: the end of a line is not a line.
+    #expect(FilesReading.repeated(Data(" 3\nd 4\n".utf8), after: before) == 0)
+    #expect(FilesReading.repeated(Data("a 1\nb 2\nc 3\nd\n".utf8), after: before) == 12)
+    #expect(FilesReading.repeated(Data(), after: before) == 0 && FilesReading.repeated(Data("x\n".utf8), after: Data()) == 0)
 }
 
 @MainActor @Test func a1204_theUTF8OfAPieceEndsOnAWholeCharacter() {
@@ -643,11 +749,9 @@ private func a1204Reading(_ hosts: A1204Hosts, size: UInt64) -> FilesReading {
     // Read again: the text is not doubled.
     reading.start()
     #expect(window.textView.string == String(decoding: file, as: UTF8.self))
-    window.textView.showFind()
-    let content = try #require(window.window?.contentView)
-    content.layoutSubtreeIfNeeded()
-    try FileManager.default.createDirectory(at: a1204Shots, withIntermediateDirectories: true)
-    try Snapshotter.png(of: content, size: content.bounds.size).write(to: a1204Shots.appendingPathComponent("a1204-reader-graphite.png"))
+    // Every theme is dark but the ones the owner makes light: the window takes the theme's light.
+    #expect(window.window?.appearance?.name == .darkAqua)
+    #expect(FilesReaderWindow(reading: reading, tokens: try a1204LightTokens()).window?.appearance?.name == .aqua)
     window.close()
 }
 
@@ -662,10 +766,11 @@ private final class A1204Window {
     let controller: SettingsWindowController
     var model: SettingsModel { controller.model }
 
-    init(theme: String, feed: FilesAndLogsFeed?) throws {
+    init(theme: String, custom: ThemeCustom? = nil, feed: FilesAndLogsFeed?) throws {
         _ = NSApplication.shared
         style = StyleModel(defaults: try #require(UserDefaults(suiteName: suite)))
         style.select(theme)
+        if let custom { style.setCustom(custom, for: theme) }
         let groups = SettingsPage.groups.map { group in group.map { $0.id == .files ? SettingsPage.filesPage { _ in feed } : $0 } }
         controller = SettingsWindowController(style: style, drawsLights: true, groups: groups)
         controller.model.page = .files
@@ -679,16 +784,70 @@ private final class A1204Window {
     /// The window as a PNG once SwiftUI took in the changes, also kept in `/tmp/a1204-shots/` as `name`.
     @discardableResult
     func shot(_ name: String, size: NSSize? = nil) throws -> Data {
-        for _ in 0..<3 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            try #require(controller.window?.contentView).layoutSubtreeIfNeeded()
-        }
+        settle()
         let png = try controller.picture(size: size)
         try FileManager.default.createDirectory(at: a1204Shots, withIntermediateDirectories: true)
         try png.write(to: a1204Shots.appendingPathComponent(name))
         return png
     }
+
+    /// The whole page in one picture: the window as tall as the page's scrolled text, with the room under it that the
+    /// window keeps.
+    @discardableResult
+    func shotOfThePage(_ name: String) throws -> Data {
+        controller.window?.setContentSize(NSSize(width: SettingsMetrics.width, height: A1204Window.tall))
+        settle()
+        let content = try #require(controller.window?.contentView)
+        let page = try #require(Self.scrolls(in: content).max { $0.height < $1.height })
+        let room = A1204Window.tall - page.visible
+        return try shot(name, size: NSSize(width: SettingsMetrics.width, height: page.height + room))
+    }
+
+    /// The page with `row` brought into view, as the command bar does. The scroll comes in a later turn of the main
+    /// queue: the test waits with `await`, which a run of the run loop inside this turn does not give.
+    @discardableResult
+    func shot(_ name: String, showing row: String) async throws -> Data {
+        // At the window's own size first: a page that fits needs no scroll.
+        controller.window?.setContentSize(NSSize(width: SettingsMetrics.width, height: SettingsMetrics.height))
+        settle()
+        // A short flash, its wash faded before the picture.
+        model.flashTime = .milliseconds(100)
+        model.show(page: .files, row: row)
+        try await waitUntil("the flash is over", seconds: 30, every: .milliseconds(50)) { self.model.flash == nil }
+        try await Task.sleep(for: .seconds(1))
+        return try shot(name)
+    }
+
+    private func settle() {
+        for _ in 0..<3 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+        }
+    }
+
+    /// Taller than the page: its text is laid out whole.
+    private static let tall: CGFloat = 4_000
+
+    /// The scroll views under `view`: the height of their text, and of what they show of it.
+    private static func scrolls(in view: NSView) -> [(height: CGFloat, visible: CGFloat)] {
+        let own = (view as? NSScrollView).flatMap { scroll in scroll.documentView.map { [($0.frame.height, scroll.contentView.bounds.height)] } } ?? []
+        return own + view.subviews.flatMap { scrolls(in: $0) }
+    }
 }
+
+/// Graphite made light by the owner on the Theme page: its six colors changed.
+private let a1204Light = ThemeCustom(colors: [
+    .window: RGB(red: 0xf3, green: 0xf2, blue: 0xef), .sheet: RGB(red: 0xfb, green: 0xfa, blue: 0xf8), .raised: RGB(red: 0xe6, green: 0xe4, blue: 0xdf),
+    .text: RGB(red: 0x1f, green: 0x1e, blue: 0x1c), .soft: RGB(red: 0x64, green: 0x62, blue: 0x5d), .accent: RGB(red: 0x9a, green: 0x6b, blue: 0x2c),
+])
+
+/// The tokens of Graphite made light.
+private func a1204LightTokens() throws -> StyleTokens {
+    StyleTokens(ThemeLook(try #require(Themes.named("graphite")), custom: a1204Light))
+}
+
+/// The themes of the pictures: Graphite, and Graphite made light.
+private let a1204Themes: [(theme: String, custom: ThemeCustom?, name: String)] = [("graphite", nil, "graphite"), ("graphite", a1204Light, "light")]
 
 /// A bench whose hosts answer at once with the sample: what the pictures show.
 @MainActor
@@ -762,23 +921,90 @@ private struct A1204NoTokens: TokenStore {
     func setToken(_ token: String?, forHost hostID: String) throws {}
 }
 
-@MainActor @Test func a1204_picturesOfThePageInTwoThemes() throws {
-    // Every theme of the app is dark (Themes.swift; the Settings window draws dark): Graphite, and Sandstone, a warm one.
-    for theme in ["graphite", "sandstone"] {
+@MainActor @Test func a1204_picturesOfThePageInTwoThemes() async throws {
+    // Every theme of the app is dark (Themes.swift); the owner can make one light on the Theme page.
+    for (theme, custom, name) in a1204Themes {
         let bench = a1204Sample()
-        let window = try A1204Window(theme: theme, feed: bench.feed)
+        let window = try A1204Window(theme: theme, custom: custom, feed: bench.feed)
         defer { window.finish() }
-        try window.shot("a1204-files-\(theme).png")
+        try window.shot("a1204-files-\(name).png")
         #expect(bench.feed.facts.phase == .shown && bench.feed.facts.hostID == "home")
-        // The debug files open, a Clear asked: the whole page.
-        bench.feed.toggle("claude_debug")
-        let log = try #require(bench.group("engine_log")?.entries.first)
-        bench.feed.ask(.clear, entry: log)
-        try window.shot("a1204-files-\(theme)-full.png", size: NSSize(width: SettingsMetrics.width, height: 1_960))
+        // The whole page: every group open.
+        for kind in ["claude_debug", "terminal_log", "chat_journal"] { bench.feed.toggle(kind) }
+        try window.shotOfThePage("a1204-files-\(name)-full.png")
+        // Delete of a chat's debug files, asked in its row.
+        let debug = try #require(bench.group("claude_debug")?.entries.first)
+        bench.feed.ask(.delete, entry: debug)
+        try await window.shot("a1204-delete-\(name).png", showing: FilesPageRows.kind("claude_debug"))
         bench.feed.cancel()
         // This Mac: Show in Finder is in each row's menu.
         bench.feed.chooseHost("local")
-        try window.shot("a1204-files-\(theme)-this-mac.png")
+        try window.shot("a1204-files-\(name)-this-mac.png")
+    }
+}
+
+/// A busy host's engine log of `bytes` or a little more, as pitwalld writes it at INFO: whole lines, a third of a
+/// second or so apart, from 21 Nov at 18:00 UTC.
+private func a1204EngineLog(bytes: Int) -> [UInt8] {
+    let said: [(level: String, target: String, message: (Int) -> String)] = [
+        ("INFO", "pitwall_net::conn", { "a device connected device=iphone-4f2a protocol=2 resume=\($0 % 2 == 0)" }),
+        ("INFO", "pitwall_work::chats", { "a turn began chat=01JD4QK8 agent=claude account=work queue=\($0 % 3)" }),
+        ("INFO", "pitwall_work::chats::steps", { "a start of Claude chat=01JD4QK8 ms=\(2_400 + $0 % 2_900) slowest=mcp" }),
+        ("INFO", "pitwall_work::chats", { "a call of an outside tool chat=01JD4QK8 server=github tool=search_code ms=\(90 + $0 % 700) outcome=ok" }),
+        ("INFO", "pitwall_work::checkpoint", { "a checkpoint was made workspace=w-3b81c2 n=\(40 + $0 % 60) files=\($0 % 17) ms=\(40 + $0 % 90)" }),
+        ("INFO", "pitwall_work::chats", { "a turn ended chat=01JD4QK8 status=completed ms=\(8_000 + $0 % 52_000) tokens_out=\(300 + $0 % 4_000)" }),
+        ("INFO", "pitwall_term::keeper", { "a terminal was resized terminal=t-3b81c2 cols=\(120 + $0 % 40) rows=\(36 + $0 % 12)" }),
+        ("INFO", "pitwall_work::inventory", { "a server is ready server=linear tools=\(20 + $0 % 5)" }),
+        ("INFO", "pitwall_net::push", { _ in "a notification was sent device=iphone-4f2a kind=turn_done" }),
+        ("INFO", "pitwall_work::usage", { "the usage of an account was read account=work five_hour=\($0 % 90) weekly=\($0 % 40)" }),
+        ("WARN", "pitwall_work::chats::steps", { "a slow start chat=01JD2M7C ms=\(15_100 + $0 % 4_000) slowest=mcp cause=\"MCP server linear\"" }),
+        ("INFO", "pitwall_net::conn", { "a device left device=iphone-4f2a after_ms=\(30_000 + $0 % 900_000)" }),
+    ]
+    // Most lines are the first ten; a slow start now and then.
+    let order = [0, 1, 2, 3, 3, 4, 3, 5, 6, 1, 3, 3, 7, 5, 8, 9, 1, 3, 4, 5, 10, 11]
+    func two(_ value: Int) -> String { value < 10 ? "0\(value)" : "\(value)" }
+    var out: [UInt8] = []
+    out.reserveCapacity(bytes + 400)
+    var ms = 18 * 3_600_000
+    var n = 0
+    while out.count < bytes {
+        let line = said[order[n % order.count]]
+        let (day, rest) = (21 + ms / 86_400_000, ms % 86_400_000)
+        let micros = String(rest % 1_000 * 1_000 + n * 37 % 1_000)
+        let time = "2026-11-\(day)T\(two(rest / 3_600_000)):\(two(rest / 60_000 % 60)):\(two(rest / 1_000 % 60)).\(String(repeating: "0", count: 6 - micros.count))\(micros)Z"
+        out += Array("\(time) \(String(repeating: " ", count: 5 - line.level.count))\(line.level) \(line.target): \(line.message(n))\n".utf8)
+        ms += 120 + n * 7_919 % 480
+        n += 1
+    }
+    return out
+}
+
+@MainActor @Test func a1204_picturesOfALargeLogOfAnotherHostInItsWindow() throws {
+    // Home Mac's engine log, above 16 MiB: the window shows its last 16 MB and says so.
+    let file = a1204EngineLog(bytes: 24_500_000)
+    let size = UInt64(file.count)
+    let hosts = A1204Hosts()
+    hosts.auto = { _, command in
+        guard case .readLogFile(let read) = command else { return nil }
+        let start = Int(min(size, read.offset))
+        return a1204Chunk(read.id, offset: read.offset, Array(file[start..<min(file.count, start + Limits.logReadMaxBytes)]), size: size)
+    }
+    _ = NSApplication.shared
+    for (theme, custom, name) in a1204Themes {
+        let style = StyleModel(defaults: try #require(UserDefaults(suiteName: "pitwall.test.a1204.reader.\(UUID().uuidString)")))
+        style.select(theme)
+        if let custom { style.setCustom(custom, for: theme) }
+        let reading = a1204Reading(hosts, size: size)
+        let window = FilesReaderWindow(reading: reading, tokens: style.tokens)
+        reading.start()
+        #expect(reading.state == .done && reading.isCut)
+        #expect(window.statusLine.stringValue == "Showing the last 16 MB of \(FilesFormat.size(size)), from Home Mac. Read-only.")
+        #expect(window.textView.string.hasPrefix("2026-11-2"))
+        let frame = try #require(window.window?.contentView?.superview)
+        frame.layoutSubtreeIfNeeded()
+        try FileManager.default.createDirectory(at: a1204Shots, withIntermediateDirectories: true)
+        try Snapshotter.png(of: frame, size: frame.bounds.size).write(to: a1204Shots.appendingPathComponent("a1204-reader-16mb-\(name).png"))
+        window.close()
     }
 }
 
@@ -788,7 +1014,7 @@ private struct A1204NoTokens: TokenStore {
     defer { window.finish() }
     try window.shot("a1204-reading.png")
     #expect(bench.feed.facts.phase == .reading)
-    bench.hosts.answer(try #require(bench.hosts.last("home", isList)), .failure(DashboardCommandFailure("INVALID_ARGUMENT: list_log_files needs protocol 2")))
+    bench.hosts.answer(try #require(bench.hosts.last("home", isList)), .failure(DashboardCommandFailure("This command needs protocol 2.")))
     try window.shot("a1204-failed.png")
     bench.hosts.hosts[1] = FilesHost(id: "home", name: "Home Mac", isLocal: false, isReady: false)
     bench.feed.hostsChanged()
