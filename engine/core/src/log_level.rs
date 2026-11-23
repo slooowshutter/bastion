@@ -27,3 +27,9 @@ pub fn set(level: &str) -> Result<(), EngineError> {
         None => Ok(()),
     }
 }
+
+/// True when this process has a setter: its log has a filter that `set`
+/// changes, so the level in force is that filter's, not only the one kept.
+pub fn installed() -> bool {
+    SETTER.get().is_some()
+}

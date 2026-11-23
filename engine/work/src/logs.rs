@@ -4,12 +4,14 @@
 mod files;
 mod redact;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use pitwall_core::limits::{DEBUG_KEEP_DAYS, ENGINE_LOG_KEEP_MB, LOG_SWEEP_EVERY};
 use pitwall_core::{EngineError, Paths, log_level};
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
+use tracing::level_filters::LevelFilter;
 
 use crate::engine::{Engine, Inner, now_ms};
 use files::Kind;
@@ -43,9 +45,9 @@ impl Settings {
         })
     }
 
-    /// The limit of one of the four logs in MB; 0 is no limit.
+    /// The limit of a log in MB; 0 is no limit.
     fn keep_mb(&self, kind: Kind) -> u32 {
-        self.number(format!("keep_mb.{}", kind.name()), ENGINE_LOG_KEEP_MB)
+        self.number(format!("keep_mb.{}", kind.kept_as().name()), ENGINE_LOG_KEEP_MB)
     }
 
     /// The age of the Claude debug files in days; 0 is no limit.
@@ -57,6 +59,7 @@ impl Settings {
     fn retention(&self) -> Vec<pb::LogRetention> {
         let mut retention: Vec<pb::LogRetention> = Kind::LOGS
             .into_iter()
+            .filter(|kind| kind.kept_as() == *kind)
             .map(|kind| pb::LogRetention {
                 kind: kind.name().to_string(),
                 keep_days: 0,
@@ -70,6 +73,20 @@ impl Settings {
         });
         retention
     }
+}
+
+/// The level in force: the one of the log's filter when this process has
+/// one (`pitwalld`, also when `PITWALL_LOG` set it at the start), else the
+/// one kept.
+fn level_in_force(kept: &str) -> String {
+    let current = log_level::installed().then(LevelFilter::current).and_then(level_name);
+    current.unwrap_or_else(|| kept.to_string())
+}
+
+/// The name in `LEVELS` of the most detailed level that a filter lets
+/// through; `None` for a filter that lets nothing through.
+fn level_name(filter: LevelFilter) -> Option<String> {
+    filter.into_level().map(|level| level.as_str().to_ascii_lowercase())
 }
 
 /// A blocking call of `files`, off the async threads.
@@ -88,6 +105,19 @@ impl Engine {
         self.store(|s| s.log_settings()).map(Settings)
     }
 
+    /// The chats whose agent process runs, from the `host` stream: a chat
+    /// with no process is `EXITED` there.
+    fn chats_with_a_process(&self) -> HashSet<String> {
+        self.registry()
+            .subscribe_host()
+            .snapshot
+            .chats
+            .into_iter()
+            .filter(|chat| chat.state() != pb::SessionState::Exited)
+            .map(|chat| chat.chat_id)
+            .collect()
+    }
+
     /// `list_log_files` (10.2).
     pub(crate) async fn list_log_files(&self) -> Result<pb::LogFiles, EngineError> {
         let settings = self.log_settings()?;
@@ -96,7 +126,7 @@ impl Engine {
             total_bytes: files.iter().map(|file| file.size).sum(),
             files,
             disk_free_bytes,
-            level: settings.level().to_string(),
+            level: level_in_force(settings.level()),
             retention: settings.retention(),
         })
     }
@@ -105,7 +135,8 @@ impl Engine {
     pub(crate) async fn log_file_action(&self, action: pb::LogFileAction) -> Result<pb::LogFiles, EngineError> {
         let entry = files::parse_id(self.paths(), &action.id)?;
         let kind = entry.kind.name();
-        let bytes = blocking(self.paths(), move |paths| files::act(paths, &entry, action.clear)).await?;
+        let running = self.chats_with_a_process();
+        let bytes = blocking(self.paths(), move |paths| files::act(paths, &entry, action.clear, &running)).await?;
         if action.clear {
             tracing::info!(kind, bytes, "a log was cleared");
         } else {
@@ -125,6 +156,11 @@ impl Engine {
         }
         for retention in &set.retention {
             match Kind::named(&retention.kind) {
+                Some(kind) if kind.is_log() && kind.kept_as() != kind => {
+                    return Err(EngineError::invalid(
+                        "The Keeper's raw output is kept by the retention of engine_log: it has none of its own.",
+                    ));
+                }
                 Some(kind) if kind.is_log() => {
                     if retention.keep_days != 0 {
                         return Err(EngineError::invalid("A log of the engine is kept by size, in MB, not by days."));
@@ -175,17 +211,19 @@ impl Engine {
             .map(|kind| (kind, files::limit_bytes(settings.keep_mb(kind))))
             .collect();
         let keep_days = settings.keep_days();
+        let running = self.chats_with_a_process();
         blocking(self.paths(), move |paths| {
             for (kind, limit) in logs {
-                let Some(path) = files::file_of(paths, kind) else { continue };
-                match files::cut_oldest(&path, limit) {
-                    Ok(Some((bytes, kept))) => tracing::info!(kind = kind.name(), bytes, kept, "a log was cut to its limit"),
-                    Ok(None) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => tracing::warn!(%error, kind = kind.name(), "a log could not be cut to its limit"),
+                for path in files::files_of(paths, kind) {
+                    match files::cut_oldest(&path, limit) {
+                        Ok(Some((bytes, kept))) => tracing::info!(kind = kind.name(), bytes, kept, "a log was cut to its limit"),
+                        Ok(None) => {}
+                        Err(error) if error.code == ErrorCode::NotFound => {}
+                        Err(error) => tracing::warn!(%error, kind = kind.name(), "a log could not be cut to its limit"),
+                    }
                 }
             }
-            for bytes in files::sweep_debug_files(paths, keep_days, std::time::SystemTime::now()) {
+            for bytes in files::sweep_debug_files(paths, keep_days, std::time::SystemTime::now(), &running) {
                 tracing::info!(kind = Kind::ClaudeDebug.name(), bytes, "a log file was deleted by its retention");
             }
             Ok(())
@@ -217,5 +255,28 @@ async fn sweep_every(engine: Weak<Inner>) {
         if let Err(error) = (Engine { inner }).sweep_logs().await {
             tracing::warn!(%error, "the retention of the logs did not run");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracing::level_filters::LevelFilter;
+
+    use super::{LEVELS, level_in_force, level_name};
+
+    #[test]
+    fn e1204_the_level_in_force_is_named_as_set_log_settings_names_it() {
+        let filters = [
+            LevelFilter::ERROR,
+            LevelFilter::WARN,
+            LevelFilter::INFO,
+            LevelFilter::DEBUG,
+            LevelFilter::TRACE,
+        ];
+        let names: Vec<Option<String>> = filters.into_iter().map(level_name).collect();
+        assert_eq!(names, LEVELS.map(|level| Some(level.to_string())));
+        assert_eq!(level_name(LevelFilter::OFF), None);
+        // No filter in this process (the tests install no setter): the level kept.
+        assert_eq!(level_in_force("warn"), "warn");
     }
 }

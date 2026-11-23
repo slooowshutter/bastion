@@ -4,19 +4,27 @@
 //! blocking thread.
 //!
 //! A chat journal, a terminal log and the database are listed for their
-//! size only: no function here writes them, whatever the `id`.
+//! size only: no function here writes them, whatever the `id`. A log, a
+//! debug file, a chat folder or `state/chats` that is a link is never
+//! followed, and a file is opened only when it is the regular file checked,
+//! with one name (10.2).
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pitwall_core::limits::{DEBUG_FILES_KEPT, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
+use rustix::fs::OFlags;
+use rustix::io::Errno;
 
 use super::redact;
 
@@ -33,6 +41,8 @@ pub(super) enum Kind {
     EngineLog,
     EngineErr,
     EngineOut,
+    KeeperErr,
+    KeeperOut,
     KeeperLog,
     ClaudeDebug,
     TerminalLog,
@@ -41,10 +51,12 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 8] = [
+    const ALL: [Kind; 10] = [
         Kind::EngineLog,
         Kind::EngineErr,
         Kind::EngineOut,
+        Kind::KeeperErr,
+        Kind::KeeperOut,
         Kind::KeeperLog,
         Kind::ClaudeDebug,
         Kind::TerminalLog,
@@ -52,14 +64,24 @@ impl Kind {
         Kind::Database,
     ];
 
-    /// The four logs of the engine and its service: cleared, kept by size.
-    pub(super) const LOGS: [Kind; 4] = [Kind::EngineLog, Kind::EngineErr, Kind::EngineOut, Kind::KeeperLog];
+    /// The logs of the engine, the Keeper and their services: cleared, kept
+    /// by size.
+    pub(super) const LOGS: [Kind; 6] = [
+        Kind::EngineLog,
+        Kind::EngineErr,
+        Kind::EngineOut,
+        Kind::KeeperErr,
+        Kind::KeeperOut,
+        Kind::KeeperLog,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Kind::EngineLog => "engine_log",
             Kind::EngineErr => "engine_err",
             Kind::EngineOut => "engine_out",
+            Kind::KeeperErr => "keeper_err",
+            Kind::KeeperOut => "keeper_out",
             Kind::KeeperLog => "keeper_log",
             Kind::ClaudeDebug => "claude_debug",
             Kind::TerminalLog => "terminal_log",
@@ -76,12 +98,21 @@ impl Kind {
         Kind::LOGS.contains(&self)
     }
 
+    /// The kind whose `keep_mb` a log follows. The Keeper's raw output has no
+    /// setting of its own: it is kept as `engine_log` (10.1).
+    pub(super) fn kept_as(self) -> Kind {
+        match self {
+            Kind::KeeperErr | Kind::KeeperOut => Kind::EngineLog,
+            kind => kind,
+        }
+    }
+
     /// Why this kind is not cleared (`clear`) or deleted, with the reason
     /// of 10.1. `None`: allowed.
     pub(super) fn refusal(self, clear: bool) -> Option<&'static str> {
         match self {
-            Kind::EngineLog | Kind::EngineErr | Kind::EngineOut | Kind::KeeperLog if clear => None,
-            Kind::EngineLog | Kind::EngineErr | Kind::EngineOut | Kind::KeeperLog => {
+            Kind::EngineLog | Kind::EngineErr | Kind::EngineOut | Kind::KeeperErr | Kind::KeeperOut | Kind::KeeperLog if clear => None,
+            Kind::EngineLog | Kind::EngineErr | Kind::EngineOut | Kind::KeeperErr | Kind::KeeperOut | Kind::KeeperLog => {
                 Some("A log of the engine is cleared, not deleted: its writer keeps it open.")
             }
             Kind::ClaudeDebug if clear => Some("A Claude debug file is deleted, not cleared."),
@@ -95,16 +126,21 @@ impl Kind {
     }
 }
 
-/// The file of a kind that is one file.
-pub(super) fn file_of(paths: &Paths, kind: Kind) -> Option<PathBuf> {
+/// The files of a kind that is files of the state folder; none for a kind
+/// of a chat or a terminal.
+pub(super) fn files_of(paths: &Paths, kind: Kind) -> Vec<PathBuf> {
+    // The services write their raw output beside the logs: `deploy/` on a
+    // host, `LocalService.swift` for the Mac's own engine.
+    let mac_engine = |end: &str| paths.state().join(format!("dev.pitwall.local.{end}"));
     match kind {
-        Kind::EngineLog => Some(paths.log_file()),
-        // The service writes these beside the engine's log (`deploy/`).
-        Kind::EngineErr => Some(paths.log_file().with_extension("err.log")),
-        Kind::EngineOut => Some(paths.log_file().with_extension("out.log")),
-        Kind::KeeperLog => Some(paths.keeper_log()),
-        Kind::Database => Some(paths.store()),
-        Kind::ClaudeDebug | Kind::TerminalLog | Kind::ChatJournal => None,
+        Kind::EngineLog => vec![paths.log_file()],
+        Kind::EngineErr => vec![paths.log_file().with_extension("err.log"), mac_engine("err.log")],
+        Kind::EngineOut => vec![paths.log_file().with_extension("out.log"), mac_engine("out.log")],
+        Kind::KeeperErr => vec![paths.keeper_log().with_extension("err.log")],
+        Kind::KeeperOut => vec![paths.keeper_log().with_extension("out.log")],
+        Kind::KeeperLog => vec![paths.keeper_log()],
+        Kind::Database => vec![paths.store()],
+        Kind::ClaudeDebug | Kind::TerminalLog | Kind::ChatJournal => Vec::new(),
     }
 }
 
@@ -142,15 +178,17 @@ pub(super) fn parse_id(paths: &Paths, id: &str) -> Result<Entry, EngineError> {
     let bad = || EngineError::invalid("This is not the id of a log. List the logs again.");
     let (name, rel) = id.split_once(':').ok_or_else(bad)?;
     let kind = Kind::named(name).ok_or_else(bad)?;
-    if let Some(path) = file_of(paths, kind) {
-        return match under_root(paths, &path) {
-            Some(expected) if expected == rel => Ok(Entry {
+    let files = files_of(paths, kind);
+    if !files.is_empty() {
+        return files
+            .into_iter()
+            .find(|path| under_root(paths, path).is_some_and(|expected| expected == rel))
+            .map(|path| Entry {
                 kind,
                 path,
                 chat_id: String::new(),
-            }),
-            _ => Err(bad()),
-        };
+            })
+            .ok_or_else(bad);
     }
     let folder = match kind {
         Kind::TerminalLog => paths.terminals(),
@@ -210,45 +248,56 @@ impl Group {
     }
 }
 
-/// The regular files of a folder, with their names. A folder that is not
-/// there has none; another error is logged with its cause.
-fn files_in(folder: &Path) -> Vec<(String, Metadata)> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+/// One step of a listing. A file or a folder that is not there gives
+/// nothing; another error is logged with its cause, and gives nothing.
+fn listed<T>(result: io::Result<T>, path: &Path) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
-            tracing::warn!(%error, folder = %folder.display(), "a folder of the logs could not be read");
-            return Vec::new();
+            tracing::warn!(%error, path = %path.display(), "a file of the logs could not be listed");
+            None
         }
+    }
+}
+
+/// The regular files of a folder, with their names.
+fn files_in(folder: &Path) -> Vec<(String, Metadata)> {
+    let Some(entries) = listed(std::fs::read_dir(folder), folder) else {
+        return Vec::new();
     };
     entries
         .filter_map(|entry| {
-            let entry = entry.ok()?;
+            let entry = listed(entry, folder)?;
+            let path = entry.path();
             // `file_type` does not follow a link: a link is never counted.
-            if !entry.file_type().ok()?.is_file() {
+            if !listed(entry.file_type(), &path)?.is_file() {
                 return None;
             }
             let name = entry.file_name().into_string().ok()?;
-            Some((name, entry.metadata().ok()?))
+            Some((name, listed(entry.metadata(), &path)?))
         })
         .collect()
 }
 
-/// The folders of a folder whose names are IDs.
+/// The folders of a folder whose names are IDs. A folder that is itself a
+/// link has none: `state/chats` linked elsewhere is never read (10.2).
 fn id_folders(folder: &Path) -> Vec<String> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => {
-            tracing::warn!(%error, folder = %folder.display(), "a folder of the logs could not be read");
-            return Vec::new();
-        }
+    let Some(meta) = listed(std::fs::symlink_metadata(folder), folder) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() {
+        tracing::warn!(folder = %folder.display(), "a folder of the logs is a link: it is not followed");
+        return Vec::new();
+    }
+    let Some(entries) = listed(std::fs::read_dir(folder), folder) else {
+        return Vec::new();
     };
     entries
         .filter_map(|entry| {
-            let entry = entry.ok()?;
+            let entry = listed(entry, folder)?;
             let name = entry.file_name().into_string().ok()?;
-            (entry.file_type().ok()?.is_dir() && is_id(&name)).then_some(name)
+            (listed(entry.file_type(), &entry.path())?.is_dir() && is_id(&name)).then_some(name)
         })
         .collect()
 }
@@ -280,20 +329,24 @@ pub(super) fn list(paths: &Paths, now_ms: u64) -> Vec<pb::LogFile> {
         }
     };
     for kind in Kind::LOGS.into_iter().chain([Kind::Database]) {
-        let Some(path) = file_of(paths, kind) else { continue };
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() {
-            continue;
+        for path in files_of(paths, kind) {
+            let Some(meta) = listed(std::fs::symlink_metadata(&path), &path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let mut group = Group::default();
+            group.add(&meta);
+            let wal = path.with_extension("db-wal");
+            if kind == Kind::Database
+                && let Some(wal) = listed(std::fs::symlink_metadata(&wal), &wal)
+                && wal.is_file()
+            {
+                group.add(&wal);
+            }
+            push(kind, &path, &group, "");
         }
-        let mut group = Group::default();
-        group.add(&meta);
-        if kind == Kind::Database
-            && let Ok(wal) = std::fs::symlink_metadata(path.with_extension("db-wal"))
-            && wal.is_file()
-        {
-            group.add(&wal);
-        }
-        push(kind, &path, &group, "");
     }
     for chat in id_folders(&paths.chats()) {
         let folder = paths.chat(&chat);
@@ -338,8 +391,16 @@ fn gone() -> EngineError {
     EngineError::not_found("This log is not there any more. List the logs again.")
 }
 
-/// The real path of `path`, refused when a link takes it out of the root.
-fn inside_root(paths: &Paths, path: &Path) -> Result<PathBuf, EngineError> {
+fn a_link() -> EngineError {
+    EngineError::invalid("This log is a link: Bastion does not follow it.")
+}
+
+fn a_hard_link() -> EngineError {
+    EngineError::invalid("This log is a hard link, another name of a file: Bastion does not open it.")
+}
+
+/// Refused when a link takes `path` out of the root.
+fn inside_root(paths: &Paths, path: &Path) -> Result<(), EngineError> {
     let real = std::fs::canonicalize(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => gone(),
         _ => EngineError::internal("a log", error),
@@ -348,47 +409,103 @@ fn inside_root(paths: &Paths, path: &Path) -> Result<PathBuf, EngineError> {
     if !real.starts_with(&root) {
         return Err(EngineError::invalid("This log is outside the root of the engine."));
     }
-    Ok(real)
+    Ok(())
 }
 
-/// The real path of the file (or the folder, `dir`) of an entry. The entry
-/// itself is never a link, as the list never shows one: a log linked to the
-/// database must not empty the database.
-fn entry_path(paths: &Paths, path: &Path, dir: bool) -> Result<PathBuf, EngineError> {
-    let real = inside_root(paths, path)?;
+/// What `path` itself is: a link is refused, never followed.
+fn not_a_link(path: &Path) -> Result<Metadata, EngineError> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(EngineError::invalid("This log is a link: Bastion does not follow it.")),
-        Ok(meta) if (dir && meta.is_dir()) || (!dir && meta.is_file()) => Ok(real),
-        Ok(_) => Err(gone()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(a_link()),
+        Ok(meta) => Ok(meta),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(gone()),
         Err(error) => Err(EngineError::internal("a log", error)),
     }
 }
 
+/// The regular file at `path`, no link, with one name: what it is, for the
+/// file opened to match.
+fn one_file(path: &Path) -> Result<Metadata, EngineError> {
+    let meta = not_a_link(path)?;
+    if !meta.is_file() {
+        return Err(gone());
+    }
+    // Checked before any open too: closing a descriptor of the database,
+    // through another name, would drop the locks SQLite holds on it here.
+    if meta.nlink() != 1 {
+        return Err(a_hard_link());
+    }
+    Ok(meta)
+}
+
+/// The folder of a chat, checked: neither `state/chats` nor the chat's
+/// folder is a link (10.2), so a chat folder linked to a terminal's is
+/// never read or emptied as a chat's.
+fn chat_folder(paths: &Paths, chat_id: &str) -> Result<PathBuf, EngineError> {
+    let folder = paths.chat(chat_id);
+    for path in [paths.chats(), folder.clone()] {
+        if !not_a_link(&path)?.is_dir() {
+            return Err(gone());
+        }
+    }
+    inside_root(paths, &folder)?;
+    Ok(folder)
+}
+
+/// The file of a log or of a debug entry, checked: inside the root, no link
+/// from `state/chats` down to it, and one name.
+fn entry_file(paths: &Paths, entry: &Entry) -> Result<Metadata, EngineError> {
+    if entry.kind == Kind::ClaudeDebug {
+        chat_folder(paths, &entry.chat_id)?;
+    }
+    let meta = one_file(&entry.path)?;
+    inside_root(paths, &entry.path)?;
+    Ok(meta)
+}
+
+/// Opens with no-follow the file that `checked` describes, and only it: the
+/// file opened must be a regular file with one name and the same device and
+/// inode. A folder swapped for a link since the check is caught here.
+fn open_checked(path: &Path, checked: &Metadata, options: &mut OpenOptions) -> Result<File, EngineError> {
+    let file = options
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(path)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => gone(),
+            _ if Errno::from_io_error(&error) == Some(Errno::LOOP) => a_link(),
+            _ => EngineError::internal("a log", error),
+        })?;
+    let opened = file.metadata().map_err(|error| EngineError::internal("a log", error))?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (checked.dev(), checked.ino()) {
+        return Err(a_link());
+    }
+    if opened.nlink() != 1 {
+        return Err(a_hard_link());
+    }
+    Ok(file)
+}
+
 /// `log_file_action`: clears (`clear`) or deletes the files of an entry,
 /// only where 10.1 allows it; else `FAILED_PRECONDITION` with its reason,
-/// before anything is touched. The bytes that went.
-pub(super) fn act(paths: &Paths, entry: &Entry, clear: bool) -> Result<u64, EngineError> {
+/// before anything is touched. `running`: the chats whose Claude process
+/// runs. The bytes that went.
+pub(super) fn act(paths: &Paths, entry: &Entry, clear: bool, running: &HashSet<String>) -> Result<u64, EngineError> {
     if let Some(reason) = entry.kind.refusal(clear) {
         return Err(EngineError::new(ErrorCode::FailedPrecondition, reason));
     }
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if clear {
-        empty(paths, &entry.path)
+        empty(paths, entry)
     } else {
-        delete_debug_files(paths, &entry.chat_id)
+        delete_debug_files(paths, &entry.chat_id, running.contains(&entry.chat_id))
     }
 }
 
 /// Empties a log in place, so a writer that holds it open (in append mode)
 /// goes on at its new end: never an unlink. The size it had.
-fn empty(paths: &Paths, path: &Path) -> Result<u64, EngineError> {
-    let path = entry_path(paths, path, false)?;
-    // No `create`, no `truncate` flag: only a file that is there, emptied by `set_len`.
-    let file = OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .map_err(|error| EngineError::internal("the log to clear", error))?;
+fn empty(paths: &Paths, entry: &Entry) -> Result<u64, EngineError> {
+    let checked = entry_file(paths, entry)?;
+    // No `create`, no `truncate` flag: only the file checked, emptied by `set_len`.
+    let file = open_checked(&entry.path, &checked, OpenOptions::new().write(true))?;
     let size = file
         .metadata()
         .map_err(|error| EngineError::internal("the log to clear", error))?
@@ -397,17 +514,26 @@ fn empty(paths: &Paths, path: &Path) -> Result<u64, EngineError> {
     Ok(size)
 }
 
-/// Deletes every Claude debug file of a chat (its entry groups them). Only
-/// `claude-<n>.txt` files: never a journal segment. `NOT_FOUND` when there
-/// was none.
-fn delete_debug_files(paths: &Paths, chat_id: &str) -> Result<u64, EngineError> {
-    let folder = entry_path(paths, &paths.chat(chat_id), true)?;
+/// The Claude debug files of a chat folder, the newest first.
+fn debug_files(folder: &Path) -> Vec<(u64, String, Metadata)> {
+    let mut files: Vec<(u64, String, Metadata)> = files_in(folder)
+        .into_iter()
+        .filter_map(|(name, meta)| Some((debug_number(&name)?, name, meta)))
+        .collect();
+    files.sort_by_key(|(n, _, _)| Reverse(*n));
+    files
+}
+
+/// Deletes the Claude debug files of a chat (its entry groups them). Only
+/// `claude-<n>.txt` files: never a journal segment. While the chat's Claude
+/// runs (`runs`), its newest file is the one it writes: that one stays.
+/// The bytes of the files removed; `NOT_FOUND` when there was none.
+fn delete_debug_files(paths: &Paths, chat_id: &str, runs: bool) -> Result<u64, EngineError> {
+    let folder = chat_folder(paths, chat_id)?;
+    let files = debug_files(&folder);
     let (mut count, mut bytes) = (0, 0);
-    for (name, meta) in files_in(&folder) {
-        if debug_number(&name).is_none() {
-            continue;
-        }
-        match std::fs::remove_file(folder.join(&name)) {
+    for (_, name, meta) in files.iter().skip(usize::from(runs)) {
+        match std::fs::remove_file(folder.join(name)) {
             Ok(()) => {
                 count += 1;
                 bytes += meta.len();
@@ -417,6 +543,12 @@ fn delete_debug_files(paths: &Paths, chat_id: &str) -> Result<u64, EngineError> 
             Err(error) => return Err(EngineError::internal("a Claude debug file", error)),
         }
     }
+    if count == 0 && runs && !files.is_empty() {
+        return Err(EngineError::new(
+            ErrorCode::FailedPrecondition,
+            "This chat's Claude runs and writes its newest debug file: that one stays until the chat stops.",
+        ));
+    }
     if count == 0 {
         return Err(gone());
     }
@@ -424,10 +556,10 @@ fn delete_debug_files(paths: &Paths, chat_id: &str) -> Result<u64, EngineError> 
 }
 
 /// The offset just after the first line end at or after `at`. `at` > 0.
-fn line_end_from(path: &Path, at: u64) -> io::Result<Option<u64>> {
+fn line_end_from(file: &File, at: u64) -> io::Result<Option<u64>> {
     // From the byte before: when it ends a line, `at` starts the next one.
     let mut pos = at - 1;
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(pos))?;
     loop {
         let buf = reader.fill_buf()?;
@@ -443,36 +575,43 @@ fn line_end_from(path: &Path, at: u64) -> io::Result<Option<u64>> {
     }
 }
 
-/// One of the four logs above `limit` bytes loses its oldest half, again
-/// while it is above, at a line end, in place: the newer part is copied to
-/// the start and the file is cut to it. Its writers append, so they go on at
-/// the new end; a line written while the cut ends (two system calls) can be
-/// lost, never mixed. The size before and after, `None` when nothing was cut.
-pub(super) fn cut_oldest(path: &Path, limit: u64) -> io::Result<Option<(u64, u64)>> {
+/// One of the logs above `limit` bytes loses its oldest half, again while
+/// it is above, at a line end, in place: the newer part is copied to the
+/// start and the file is cut to it. Its writers append, so they go on at the
+/// new end. What a writer adds while the cut ends (two system calls) can be
+/// lost: for a writer of whole lines, as the engine's log, a whole line,
+/// never a part, so no line is cut or mixed with another; a writer that
+/// writes a line in pieces can lose the end of one. A crash between the copy
+/// and the cut leaves the part kept twice, at the start and after it. The
+/// file is opened with no-follow and only when it is the regular file
+/// checked, with one name (10.2). The size before and after, `None` when
+/// nothing was cut; `NOT_FOUND` when there is no such file.
+pub(super) fn cut_oldest(path: &Path, limit: u64) -> Result<Option<(u64, u64)>, EngineError> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let meta = std::fs::symlink_metadata(path)?;
-    let size = meta.len();
-    if !meta.is_file() || limit == 0 || size <= limit {
+    let checked = one_file(path)?;
+    if limit == 0 || checked.len() <= limit {
         return Ok(None);
     }
+    let failed = |error: io::Error| EngineError::internal("the log to cut", error);
+    let mut reader = open_checked(path, &checked, OpenOptions::new().read(true))?;
+    let size = reader.metadata().map_err(failed)?.len();
     let mut keep = size;
     while keep > limit {
         keep /= 2;
     }
-    let Some(cut) = line_end_from(path, size - keep)? else {
+    let Some(cut) = line_end_from(&reader, size - keep).map_err(failed)? else {
         tracing::warn!(
             bytes = size,
             "a log above its limit has no line end in its newer part: it is not cut"
         );
         return Ok(None);
     };
-    let mut reader = File::open(path)?;
-    reader.seek(SeekFrom::Start(cut))?;
+    reader.seek(SeekFrom::Start(cut)).map_err(failed)?;
     // Not in append mode: this one writes at the start.
-    let mut writer = OpenOptions::new().write(true).open(path)?;
+    let mut writer = open_checked(path, &checked, OpenOptions::new().write(true))?;
     let (mut from, mut to) = (cut, 0u64);
     loop {
-        let end = writer.metadata()?.len();
+        let end = writer.metadata().map_err(failed)?.len();
         if end < from {
             // Emptied by someone else meanwhile: what is there is theirs.
             return Ok(None);
@@ -480,31 +619,28 @@ pub(super) fn cut_oldest(path: &Path, limit: u64) -> io::Result<Option<(u64, u64
         if end == from {
             break;
         }
-        let copied = io::copy(&mut (&mut reader).take(end - from), &mut writer)?;
+        let copied = io::copy(&mut (&mut reader).take(end - from), &mut writer).map_err(failed)?;
         to += copied;
         from += copied;
     }
-    writer.set_len(to)?;
+    writer.set_len(to).map_err(failed)?;
     Ok(Some((size, to)))
 }
 
 /// The Claude debug files that the retention removes: past the newest
 /// `DEBUG_FILES_KEPT` of each chat, or older than `keep_days` (0: no age).
-/// The bytes of each file deleted.
-pub(super) fn sweep_debug_files(paths: &Paths, keep_days: u32, now: std::time::SystemTime) -> Vec<u64> {
+/// The newest file of a chat in `running` (its Claude process runs) stays,
+/// whatever its age: its Claude writes it. The bytes of each file deleted.
+pub(super) fn sweep_debug_files(paths: &Paths, keep_days: u32, now: SystemTime, running: &HashSet<String>) -> Vec<u64> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let oldest = (keep_days > 0).then(|| now.checked_sub(DAY * keep_days)).flatten();
     let mut deleted = Vec::new();
     for chat in id_folders(&paths.chats()) {
         let folder = paths.chat(&chat);
-        let mut files: Vec<(u64, String, Metadata)> = files_in(&folder)
-            .into_iter()
-            .filter_map(|(name, meta)| Some((debug_number(&name)?, name, meta)))
-            .collect();
-        files.sort_by_key(|(n, _, _)| std::cmp::Reverse(*n));
-        for (index, (_, name, meta)) in files.into_iter().enumerate() {
+        let runs = running.contains(&chat);
+        for (index, (_, name, meta)) in debug_files(&folder).into_iter().enumerate() {
             let old = oldest.is_some_and(|oldest| meta.modified().is_ok_and(|modified| modified < oldest));
-            if index < DEBUG_FILES_KEPT && !old {
+            if (index < DEBUG_FILES_KEPT && !old) || (index == 0 && runs) {
                 continue;
             }
             match std::fs::remove_file(folder.join(&name)) {
@@ -535,8 +671,8 @@ pub(super) fn read(paths: &Paths, entry: &Entry, offset: u64) -> Result<(Vec<u8>
             "Only a log and a Claude debug file are read here.",
         ));
     }
-    let path = entry_path(paths, &entry.path, false)?;
-    let file = File::open(&path).map_err(|error| EngineError::internal("the log to read", error))?;
+    let checked = entry_file(paths, entry)?;
+    let file = open_checked(&entry.path, &checked, OpenOptions::new().read(true))?;
     let read = if entry.kind == Kind::ClaudeDebug {
         read_redacted(&file, offset)
     } else {
@@ -613,6 +749,16 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    /// `act` and `sweep_debug_files` as the first tests of E1204 call them:
+    /// no chat's Claude runs.
+    fn act(paths: &Paths, entry: &Entry, clear: bool) -> Result<u64, EngineError> {
+        super::act(paths, entry, clear, &HashSet::new())
+    }
+
+    fn sweep_debug_files(paths: &Paths, keep_days: u32, now: SystemTime) -> Vec<u64> {
+        super::sweep_debug_files(paths, keep_days, now, &HashSet::new())
+    }
 
     fn root() -> (tempfile::TempDir, Paths) {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1019,11 +1165,133 @@ mod tests {
         assert_eq!(read(&paths, &entry, 0).expect_err("a link").code, ErrorCode::InvalidArgument);
         let entry = parse_id(&paths, "claude_debug:state/chats/c2/claude-1.txt").expect("parses");
         assert_eq!(act(&paths, &entry, false).expect_err("a link").code, ErrorCode::InvalidArgument);
+        // Nor is a file read through a chat folder that is a link (the probe of the review).
+        assert_eq!(read(&paths, &entry, 0).expect_err("a link").code, ErrorCode::InvalidArgument);
         assert_eq!(std::fs::read_to_string(paths.store()).expect("db"), "the database");
         assert_eq!(
             std::fs::read_to_string(paths.terminal("t1").join("claude-1.txt")).expect("kept"),
             "kept"
         );
+        // `state/chats` itself a link: no action, no read, no list, no sweep through it.
+        let elsewhere = paths.state().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("c3")).expect("folder");
+        for n in 1..=5 {
+            std::fs::write(elsewhere.join("c3").join(format!("claude-{n}.txt")), "kept").expect("file");
+        }
+        std::fs::rename(paths.chats(), paths.state().join("chats-before")).expect("aside");
+        std::os::unix::fs::symlink(&elsewhere, paths.chats()).expect("link");
+        let entry = parse_id(&paths, "claude_debug:state/chats/c3/claude-5.txt").expect("parses");
+        assert_eq!(read(&paths, &entry, 0).expect_err("a link").code, ErrorCode::InvalidArgument);
+        assert_eq!(act(&paths, &entry, false).expect_err("a link").code, ErrorCode::InvalidArgument);
+        assert!(list(&paths, 0).iter().all(|file| file.kind != "claude_debug"));
+        assert!(sweep_debug_files(&paths, 1, SystemTime::now() + DAY * 30).is_empty());
+        assert_eq!(files_in(&elsewhere.join("c3")).len(), 5);
+    }
+
+    #[test]
+    fn e1204_a_log_that_is_a_hard_link_of_the_database_is_never_cleared_cut_or_read() {
+        let (_dir, paths) = root();
+        let db = lines(0, 1000);
+        std::fs::write(paths.store(), &db).expect("db");
+        std::fs::hard_link(paths.store(), paths.log_file()).expect("hard link");
+        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("parses");
+        assert_eq!(act(&paths, &entry, true).expect_err("a hard link").code, ErrorCode::InvalidArgument);
+        assert_eq!(read(&paths, &entry, 0).expect_err("a hard link").code, ErrorCode::InvalidArgument);
+        let error = cut_oldest(&paths.log_file(), db.len() as u64 / 4).expect_err("a hard link");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(std::fs::read_to_string(paths.store()).expect("db"), db);
+        // A link is refused by the cut too.
+        std::fs::remove_file(paths.log_file()).expect("unlink");
+        std::os::unix::fs::symlink(paths.store(), paths.log_file()).expect("link");
+        assert_eq!(
+            cut_oldest(&paths.log_file(), 1).expect_err("a link").code,
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(std::fs::read_to_string(paths.store()).expect("db"), db);
+        // No file: nothing to cut.
+        std::fs::remove_file(paths.log_file()).expect("unlink");
+        assert_eq!(cut_oldest(&paths.log_file(), 1).expect_err("none").code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn e1204_the_file_opened_must_be_the_file_checked() {
+        let (_dir, paths) = root();
+        std::fs::write(paths.log_file(), "the log\n").expect("log");
+        std::fs::write(paths.store(), "the database").expect("db");
+        let checked = one_file(&paths.log_file()).expect("checked");
+        // The path now names another file (a folder swapped for a link would do the same).
+        let error = open_checked(&paths.store(), &checked, OpenOptions::new().write(true)).expect_err("another file");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(open_checked(&paths.log_file(), &checked, OpenOptions::new().read(true)).is_ok());
+        assert_eq!(std::fs::read_to_string(paths.store()).expect("db"), "the database");
+    }
+
+    #[test]
+    fn e1204_the_service_output_of_the_mac_engine_and_of_the_keeper_are_listed_and_cleared() {
+        let (_dir, paths) = root();
+        for name in [
+            "dev.pitwall.local.err.log",
+            "dev.pitwall.local.out.log",
+            "pitwalld.out.log",
+            "keeper.err.log",
+            "keeper.out.log",
+            "keeper.log",
+        ] {
+            std::fs::write(paths.state().join(name), "a line\n").expect("log");
+        }
+        let ids: Vec<String> = list(&paths, 0).into_iter().map(|file| file.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "engine_err:state/dev.pitwall.local.err.log",
+                "engine_out:state/dev.pitwall.local.out.log",
+                "engine_out:state/pitwalld.out.log",
+                "keeper_err:state/keeper.err.log",
+                "keeper_out:state/keeper.out.log",
+                "keeper_log:state/keeper.log",
+            ]
+        );
+        assert!(list(&paths, 0).iter().all(|file| file.clearable && !file.deletable));
+        for id in ids {
+            let entry = parse_id(&paths, &id).expect(&id);
+            assert_eq!(read(&paths, &entry, 0).expect("read").0, b"a line\n", "{id}");
+            assert_eq!(act(&paths, &entry, true).expect("cleared"), 7, "{id}");
+            assert_eq!(std::fs::metadata(&entry.path).expect("kept").len(), 0, "{id}");
+        }
+        // The Keeper's raw output is kept by the retention of engine_log; it has none of its own.
+        assert_eq!(Kind::KeeperErr.kept_as(), Kind::EngineLog);
+        assert_eq!(Kind::KeeperOut.kept_as(), Kind::EngineLog);
+        assert_eq!(Kind::EngineOut.kept_as(), Kind::EngineOut);
+        for bad in ["keeper_err:state/keeper.out.log", "engine_err:state/keeper.err.log"] {
+            assert_eq!(parse_id(&paths, bad).expect_err(bad).code, ErrorCode::InvalidArgument);
+        }
+    }
+
+    #[test]
+    fn e1204_the_newest_debug_file_of_a_chat_whose_claude_runs_is_never_deleted() {
+        let (_dir, paths) = root();
+        let chat = paths.chat("c1");
+        std::fs::create_dir_all(&chat).expect("chat");
+        for n in 1..=3 {
+            std::fs::write(chat.join(format!("claude-{n}.txt")), "x".repeat(n)).expect("debug");
+        }
+        let running: HashSet<String> = ["c1".to_string()].into();
+        let entry = parse_id(&paths, "claude_debug:state/chats/c1/claude-3.txt").expect("entry");
+        // Only what really went is counted: 1 + 2 bytes, not the 3 of the newest.
+        assert_eq!(super::act(&paths, &entry, false, &running).expect("deleted"), 3);
+        let names: Vec<String> = files_in(&chat).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["claude-3.txt"]);
+        // Nothing else to delete: refused, and the file stays.
+        let error = super::act(&paths, &entry, false, &running).expect_err("it runs");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert!(chat.join("claude-3.txt").exists());
+        // The age retention keeps it too, while the chat runs.
+        let later = SystemTime::now() + DAY * 30;
+        assert!(super::sweep_debug_files(&paths, 14, later, &running).is_empty());
+        assert!(chat.join("claude-3.txt").exists());
+        // Once it stopped, it goes.
+        assert_eq!(super::sweep_debug_files(&paths, 14, later, &HashSet::new()), [3]);
+        assert!(!chat.join("claude-3.txt").exists());
     }
 
     #[test]

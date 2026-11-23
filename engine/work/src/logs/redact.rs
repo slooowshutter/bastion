@@ -1,40 +1,23 @@
 //! What `read_log_file` hides in a Claude debug file (CONTRACTS-12.md 10.2).
 //! The file can hold MCP HTTP headers and tokens (section 3), in layouts
 //! that change with Claude's versions, so the rule fails closed: a line that
-//! holds one of the words of 10.2, in any case, keeps only its time and
-//! level. The caller gives whole lines only, so no line is judged in halves.
+//! holds one of the words of 10.2, in any case, `basic` followed by white
+//! space, or a URL with a user part, keeps only its time and level. The
+//! caller gives whole lines only, so no line is judged in halves.
 
 use std::borrow::Cow;
 
 const REDACTED: &[u8] = b"[redacted]";
 
-/// The words of 10.2, in lower case.
-const WORDS: [&[u8]; 13] = [
-    b"header",
-    b"authorization",
-    b"bearer",
-    b"basic ",
-    b"api-key",
-    b"api_key",
-    b"apikey",
-    b"x-api-key",
-    b"cookie",
-    b"token",
-    b"secret",
-    b"password",
-    b"oauth",
+/// The words of 10.2, in lower case. `auth` holds `authorization` and
+/// `oauth`, `key` holds `api-key` and `?key=`, `pass` holds `password`.
+const WORDS: [&[u8]; 10] = [
+    b"header", b"auth", b"bearer", b"key", b"cookie", b"token", b"secret", b"pass", b"sk-", b"sk_",
 ];
 
 /// One whole line, its line end included, as it is sent.
 pub(super) fn line(input: &[u8]) -> Cow<'_, [u8]> {
-    // The first byte first: a file of many megabytes is judged at each read.
-    let holds = (0..input.len()).any(|i| {
-        let first = input[i].to_ascii_lowercase();
-        WORDS
-            .iter()
-            .any(|word| word[0] == first && input[i..].get(..word.len()).is_some_and(|at| at.eq_ignore_ascii_case(word)))
-    });
-    if !holds {
+    if !holds_a_secret(input) {
         return Cow::Borrowed(input);
     }
     let mut out = prefix(input).to_vec();
@@ -43,6 +26,26 @@ pub(super) fn line(input: &[u8]) -> Cow<'_, [u8]> {
         out.push(b'\n');
     }
     Cow::Owned(out)
+}
+
+fn holds_a_secret(input: &[u8]) -> bool {
+    let starts = |at: &[u8], word: &[u8]| at.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word));
+    // The first byte first: a file of many megabytes is judged at each read.
+    (0..input.len()).any(|i| {
+        let at = &input[i..];
+        let first = at[0].to_ascii_lowercase();
+        WORDS.iter().any(|word| word[0] == first && starts(at, word))
+            || (first == b'b' && starts(at, b"basic") && white_space_first(&at[b"basic".len()..]))
+            || (first == b':' && at.starts_with(b"://") && at[3..].iter().take_while(|&&b| b != b'/').any(|&b| b == b'@'))
+    })
+}
+
+/// True when `text` starts with a white space, in ASCII or not.
+fn white_space_first(text: &[u8]) -> bool {
+    text.utf8_chunks()
+        .next()
+        .and_then(|chunk| chunk.valid().chars().next())
+        .is_some_and(char::is_whitespace)
 }
 
 /// The `<ISO time> [<LEVEL>] ` that starts a line, else nothing. Strict, so
@@ -118,6 +121,34 @@ mod tests {
             "839201 [DEBUG] password\n",
         ] {
             assert_eq!(sent(input), "[redacted]\n", "{input}");
+        }
+    }
+
+    #[test]
+    fn e1204_the_wider_words_of_10_2_a_basic_after_any_white_space_and_a_url_with_a_user_are_redacted() {
+        let red = "2026-11-22T18:43:07.773Z [DEBUG] [redacted]\n";
+        for input in [
+            "  \"X-Notion-Key\": \"ntn_123\"",
+            "GET https://api.example.com/v1/items?key=abc",
+            "connecting to https://u:p@h/x",
+            "connecting to HTTPS://user@host",
+            "the scheme Basic\tabc",
+            "the scheme BASIC abc",
+            "basic\u{a0}abc",
+            "stripe sk_live_x",
+            "anthropic SK-ant-1",
+            "an OAuth flow",
+            "a passwd file",
+        ] {
+            assert_eq!(sent(&format!("2026-11-22T18:43:07.773Z [DEBUG] {input}\n")), red, "{input}");
+        }
+        // No word of 10.2, no user before the next `/`, `basic` with no white space after it: as it is.
+        for input in [
+            "2026-11-22T18:43:07.773Z [DEBUG] fetched https://h/x@y in 3ms\n",
+            "2026-11-22T18:43:07.773Z [DEBUG] a basically fine start\n",
+            "2026-11-22T18:43:07.773Z [DEBUG] mail a@b about it\n",
+        ] {
+            assert_eq!(sent(input), input);
         }
     }
 

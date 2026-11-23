@@ -8,6 +8,8 @@ mod support;
 use std::path::Path;
 use std::time::Instant;
 
+use common::claude_world::ClaudeWorld;
+use common::codex_world::turn_completed;
 use pitwall_core::limits::{DEBUG_FILES_KEPT, DEBUG_KEEP_DAYS, ENGINE_LOG_KEEP_MB};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -277,4 +279,97 @@ async fn e1204_the_retention_runs_at_the_engines_start() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(paths.chat("c1").join("claude-5.txt").exists() && !paths.chat("c1").join("claude-2.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1204_the_service_output_of_the_mac_engine_and_of_the_keeper_are_logs() {
+    let mut w = P4World::new().await;
+    let paths = w.paths();
+    // The Keeper's raw output has no retention of its own: it is kept as engine_log.
+    let error = w.refused(&app(), settings(None, &[("keeper_out", 0, 5)])).await;
+    assert_eq!(error.code, ErrorCode::InvalidArgument as i32);
+    files_of(w.run(settings(None, &[("engine_log", 0, 1), ("engine_out", 0, 1)])).await);
+    let line = "2026-11-22T18:43:07.773Z  INFO pitwall: a line of a service\n";
+    let big = line.repeat(2 * 1024 * 1024 / line.len() + 1);
+    let names = [
+        "dev.pitwall.local.err.log",
+        "dev.pitwall.local.out.log",
+        "keeper.err.log",
+        "keeper.out.log",
+    ];
+    for name in names {
+        write(&paths.state().join(name), &big);
+    }
+    let listed: Vec<(String, bool)> = list(&w)
+        .await
+        .files
+        .into_iter()
+        .filter(|file| file.kind != "database")
+        .map(|file| (file.id, file.clearable))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("engine_err:state/dev.pitwall.local.err.log".to_string(), true),
+            ("engine_out:state/dev.pitwall.local.out.log".to_string(), true),
+            ("keeper_err:state/keeper.err.log".to_string(), true),
+            ("keeper_out:state/keeper.out.log".to_string(), true),
+        ]
+    );
+    w.restart().await;
+    let limit = 1024 * 1024;
+    let start = Instant::now();
+    for name in &names[1..] {
+        while std::fs::metadata(paths.state().join(name)).expect("the log").len() > limit {
+            assert!(start.elapsed() < PATIENCE, "{name} was not cut at the start");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let kept = std::fs::read_to_string(paths.state().join(name)).expect("the log");
+        assert!(big.ends_with(&kept) && kept.starts_with("2026-"), "{name}");
+    }
+    // engine_err keeps its default limit: as it was.
+    assert_eq!(std::fs::read_to_string(paths.state().join(names[0])).expect("the log"), big);
+    files_of(w.run(action("keeper_out:state/keeper.out.log", true)).await);
+    assert_eq!(std::fs::metadata(paths.state().join("keeper.out.log")).expect("kept").len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1204_the_newest_debug_file_of_a_chat_whose_claude_runs_is_never_deleted() {
+    let w = ClaudeWorld::new().await;
+    let chat = w.claude_chat().await;
+    let folder = w.c.w.top.join("root/state/chats").join(&chat.chat_id);
+    // Two older starts: this one makes `claude-3.txt` (section 3).
+    for n in 1..=2 {
+        write(&folder.join(format!("claude-{n}.txt")), "an older start\n");
+    }
+    w.c.send(&chat.chat_id, "hello").await;
+    w.c.wait(&chat.chat_id, "the turn", |events| {
+        events.iter().any(|event| turn_completed(event).is_some())
+    })
+    .await;
+    assert_ne!(w.c.listed(&chat.chat_id).state(), pb::SessionState::Exited, "its Claude runs");
+    let debug_files = || {
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .expect("the chat folder")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("claude-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let id = format!("claude_debug:state/chats/{}/claude-3.txt", chat.chat_id);
+    files_of(w.c.w.run(action(&id, false)).await);
+    assert_eq!(debug_files(), ["claude-3.txt"]);
+    let error = w.c.w.run(action(&id, false)).await.expect_err("its Claude runs");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition as i32, "{error:?}");
+    assert_eq!(debug_files(), ["claude-3.txt"]);
+    // Once its Claude stopped, it goes.
+    w.c.stop_chat(&chat.chat_id).await;
+    let start = Instant::now();
+    while w.c.listed(&chat.chat_id).state() != pb::SessionState::Exited {
+        assert!(start.elapsed() < PATIENCE, "the chat did not stop");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    files_of(w.c.w.run(action(&id, false)).await);
+    assert!(debug_files().is_empty());
 }
