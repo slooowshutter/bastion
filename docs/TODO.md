@@ -857,6 +857,7 @@ Ideas:
 - The name is **Chief** (from crew chief), chosen by the owner on 11 Nov. It replaces "Big Bro", the first working name. The Big Bro bot of Grok Bot (idea 6) is a separate bot.
 - Each role has an icon and a color, so the owner sees at a glance who is talking.
 - A role can be given to any agent (Claude Code, Codex, OpenCode). Chief can be swapped like any other agent (idea 5).
+- A third level between the two, an agent for each workspace over its chats, that the owner can also talk to directly (section 99, 23 Nov). Idea only, not started.
 
 ### 7.3 Permissions
 
@@ -8899,14 +8900,112 @@ None of these is decided.
 3. On "You steer", may Chief still do what only keeps the workspace healthy and changes nothing that the agent sees, such as a rebase of a branch that is behind or a restart of a dev server that crashed? Proposal: no, it puts them on "Needs you".
 4. The default budget of a workspace that Chief steers, and whether it counts turns, time or the share of the limit.
 5. When the owner types in a workspace that Chief steers: does it stay with Chief (the proposal in 97.5), or go back to "You steer" by itself?
-6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69.
+6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69. An agent for each workspace, which could hold this level, is section 99.
 7. Where it goes in PLAN.md: with part 9 "Pit wall" (5.7, decision 1), since it needs Chief.
 
 ### 97.8 Status
 
 Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
 
-## 98. Still to do for this list
+## 99. Three levels of agent: the agent of a chat, the agent of a workspace, and Chief over everything, and talking to just one workspace (23 Nov)
+
+Asked by the owner on 21 Nov, by voice, in a chat (lost to a usage limit and picked up again on 23 Nov). Idea only, no build. Not started. Not in PLAN.md. It belongs with Chief (section 5), its threads (5.8.4), the roles and permissions of 7.2 and 7.3, the level of each workspace (97) and Chief's plan of tasks (93).
+
+In the owner's words:
+
+> Can you make please a new PR also that we should have different type of movement of agents? Maybe we should have the agent of the conversation, the agent of the workspace. And maybe, I don't know if you want to talk just with the workspace, and then maybe the agent, the global chief. I don't know, what do you think?
+
+**What he asked.** Not one kind of agent and one Chief, but three levels: the agent of a chat, which does the work; an agent of the workspace, over all the chats of one workspace; and Chief, over every workspace. And maybe a way to talk to just one workspace, without going through Chief. He asked what we think, so 99.5 gives a proposal. His questions stay open in 99.7.
+
+**Why two levels are not enough.** 7.2 has two roles today: the chat agent, inside one workspace on one task, and Chief, which sees and steers everything. That leaves a gap in the middle:
+
+- **A workspace often has more than one chat:** the builder, a reviewer (7.2), a chat that writes tests, a chat that fixes a failed check. Nobody inside the workspace holds them together. Chief does it today, from far away, for every workspace at once.
+- **Chief's context fills up.** For Chief to steer ten workspaces, it reads the briefs of every chat of every workspace (5.2). With one agent for each workspace, Chief reads one line for each workspace, and asks the workspace when it needs more.
+- **The owner thinks in workspaces** (97.7, question 6). "Where is the login fix?" is a question to the workspace, not to one chat and not to Chief.
+- **A workspace that Chief steers (97) needs someone close by** who answers the agent's questions every few minutes. Chief can, but each answer costs a turn of Chief, with all of Chief's context loaded.
+
+### 99.1 The three levels
+
+| Level | Who it is | What it sees | What it does | What it never does |
+|---|---|---|---|---|
+| **Chat agent** (today) | Every normal chat. Claude Code, Codex or OpenCode | Its own chat and the files of its workspace | The work: code, tests, commits, within its mode (7.1) and its permissions (7.3) | Start, stop or talk to other chats. It asks the level above |
+| **Workspace agent** (new, the name is open, 99.7 question 2) | One for each workspace, only when the workspace needs one (99.3) | Every chat of its workspace, the diff, the terminals, the ports, the stage (35) and the card (5.3) | Holds the chats of the workspace together: gives the task to the builder, starts a reviewer, answers the builder's questions from the card, says when the workspace is done, and writes the brief of the workspace. The owner can talk to it directly (99.2) | Write code itself. Read or touch another workspace. Change its own level (97) |
+| **Chief** (today, section 5) | One for the owner, with its threads (5.8.4) | Every workspace, through one line from each workspace agent, the board and "Needs you" | Plans across workspaces (93), starts and archives workspaces, warns about clashes, talks to the owner by text and voice | Write code itself. Talk to a chat over the head of its workspace agent, except when the owner asks |
+
+The rule of thumb: **the chat agent does, the workspace agent holds one workspace together, Chief holds the whole factory together.** Each level talks to the level next to it, and the owner can talk to any of them.
+
+### 99.2 Talking to just one workspace
+
+The owner asked whether he can talk "just with the workspace". Proposal: yes, in three places.
+
+- **In the workspace.** A "Workspace" tab next to its chats (on the Mac and the phone). It is the chat with the workspace agent. "Where are we?", "stop the reviewer, I like the design", "tell the builder to use Supabase auth, not our own".
+- **By voice.** "Talk to beijing" moves the voice (73) to that workspace's agent, the way "Switch to FitFight" moves it to a Chief thread (5.8.4). "Back to Chief" moves it back.
+- **From Chief.** "Ask beijing why the build fails" goes to that workspace agent, which answers from what it sees. Chief does not need to load the chats.
+
+What the owner says to the workspace agent is kept in the brief of the workspace, so Chief sees it the next time it reads the workspace. Nothing goes behind Chief's back, and nothing goes behind the owner's back either.
+
+The owner can still type in any chat directly, at any level, as today (97.5). The workspace agent reads it and steers with it from then on.
+
+### 99.3 When a workspace gets its own agent
+
+Not every workspace needs one. A workspace with one chat that the owner is in the middle of has nobody to hold together. An agent there costs part of the limit and adds a voice for nothing (5.5, 5.8.5).
+
+| Case | Workspace agent? |
+|---|---|
+| One chat, the owner steers it (97, "You steer") | No. The brief of the chat is the brief of the workspace, as today |
+| The owner opens the "Workspace" tab or says "talk to beijing" | Yes, started then, and it stops when the workspace goes quiet |
+| Two chats or more in the workspace (a builder and a reviewer, for example) | Yes |
+| The workspace is handed to Chief ("Chief steers", 97) | Yes. Chief hands the workspace to its agent and waits for the final result (97.3) |
+| A task from Chief's plan (93), the night shift (5.2) | Yes |
+
+When it stops, the workspace agent leaves a short "workspace notes" file in the workspace (next to `.context/brief.md`), so the next one starts where it left.
+
+### 99.4 How the three talk to each other
+
+- **Up:** a chat agent that is blocked asks its workspace agent. The workspace agent answers from the card, the owner's notes (45) and his memory (32). If it cannot, it asks Chief, and Chief asks the owner on "Needs you" (30). Each step answers if it can, so the owner only gets what nobody below could answer.
+- **Down:** Chief sends a task to a workspace, not to a chat. The workspace agent decides which chat does it, or starts one.
+- **Sideways:** two workspace agents never talk to each other. A clash between two workspaces (5.2) goes up to Chief.
+- **Every message shows who wrote it**, with the icon and the color of its role (7.2): the owner, Chief, the workspace agent or a chat agent.
+- **The engine carries the messages, not the prompt** (7.3). A workspace agent's tool that sends to a chat only works on the chats of its own workspace, and only at the level of 97 that the workspace has.
+
+### 99.5 What we think (proposal, not decided)
+
+Yes to three levels, built the cheap way:
+
+1. **The workspace agent is a Chief thread pinned to one workspace.** 5.8.4 already proposes Chief threads pinned to a project, each its own Claude Code chat with Chief's tools. The workspace agent is the same thing pinned one step lower, to a workspace, with its tools cut to that workspace. No new kind of agent to build, only a pin and a smaller set of tools.
+2. **Started only when needed** (99.3), so a quiet workspace costs nothing.
+3. **The owner can talk to it directly** (99.2), and Chief sees what was said through the brief.
+4. **Chief talks to workspaces, not chats.** Chief's context stays small, which matters most when it steers ten things at once (93).
+5. **A cheaper model is enough** for the workspace agent most of the time (Sonnet 5.5, or Haiku 5.5 for a quiet workspace), since it coordinates and answers from the card and writes no code. To test (99.6).
+
+### 99.6 What others do, and what we take
+
+From sections 5.4 and 97.6, and from memory. Not checked on the web again on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code agent teams (2026) | One lead session that plans and hands tasks to teammate sessions, with a shared task list. The user can also talk to a teammate directly | The workspace agent as a lead over the chats of one workspace, and talking to any level directly |
+| Cursor Projects (Sep 2026, 5.4) | A coordinator agent plans and hands the work to other agents, and writes no code itself | No level above the chat agent writes code |
+| Gas Town (Steve Yegge, Jan 2026, 5.4) | A "Mayor" agent the user talks to, over workers, with agents in between that watch the workers of one project | Three levels already work in practice, with one in the middle for each unit of work |
+| Formula 1 (the name of the app) | On the pit wall, the chief strategist sees every car. Each car has a race engineer who talks to its driver. The driver drives | Chief is the strategist, the workspace agent is the race engineer, the chat agent is the driver. "Engineer" is one name for the workspace agent (99.7, question 2) |
+
+### 99.7 Open questions
+
+None of these is decided.
+
+1. Three levels or two. Two (today's 7.2) is simpler; three keeps Chief's context small and gives the owner one voice for each workspace.
+2. The name of the workspace agent: "Workspace agent", "Lead", or "Engineer" (the race engineer of 99.6).
+3. Does the owner talk to the workspace agent directly (the proposal in 99.2), or only through Chief, so that he keeps one voice?
+4. Does every workspace get one, or only the ones in 99.3?
+5. Which model it runs on, and whether it counts against the same 5-hour and weekly limits as the chats (37).
+6. Is it the same thing as a Chief thread pinned to a workspace (the proposal in 99.5), or its own role in 7.2 and 7.3 with its own column of permissions?
+7. With a workspace agent, does the level of 97 belong to it ("the workspace agent steers") rather than to Chief?
+
+### 99.8 Status
+
+Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+
+## 100. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8929,3 +9028,4 @@ Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), s
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
+- Idea added 23 Nov (asked 21 Nov), idea only and not started: 99, three levels of agent: the agent of a chat, an agent of each workspace over its chats, and Chief over everything, and talking to just one workspace. Not in PLAN.md. 98 was "Still to do for this list", so 99 was the next free number. 99 points at 5, 5.2, 5.3, 5.4, 5.5, 5.8.4, 5.8.5, 7.1, 7.2, 7.3, 30, 32, 35, 37, 45, 73, 93 and 97. One sentence in 7.2 and one in 97.7 point at 99. "Still to do for this list" moved from 98 to 100.
