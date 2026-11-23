@@ -601,6 +601,54 @@ async fn e1203_codex_auto_stops_when_a_server_off_in_bastion_starts() {
     c.w.engine.stop_agents().await;
 }
 
+/// Card E1203d (9.4 with CONTRACTS-5.md 5.10): a project config of Codex
+/// that the owner allowed turns on a server that he turned off in Bastion.
+/// The 5.10 warning is for his other servers only: this one stops the
+/// process as rule 5 says, once more, then the notice with `retry`, and no
+/// turn runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_codex_an_allowed_project_config_does_not_turn_on_a_server_off_in_bastion() {
+    let c = CodexWorld::new("text", &[]).await;
+    c.set("mode", "owner-server");
+    off_in_store(&c, "codex", "gitnexus");
+    write(
+        &c.folder().join(".codex/config.toml"),
+        "[mcp_servers.gitnexus]\ncommand = \"node\"\nenabled = true\n",
+    );
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    c.notice(&chat.chat_id, "This workspace has config of Codex").await;
+    let read = Body::ReadProjectConfig(pb::ReadProjectConfig {
+        workspace_id: c.workspace.workspace_id.clone(),
+        kind: pb::AgentKind::Codex as i32,
+    });
+    let Ok(Outcome::ProjectConfig(shown)) = c.run(read).await else {
+        panic!("read_project_config");
+    };
+    let allow = Body::AllowProjectConfig(pb::AllowProjectConfig {
+        workspace_id: c.workspace.workspace_id.clone(),
+        kind: pb::AgentKind::Codex as i32,
+        digest: shown.digest,
+    });
+    assert!(matches!(c.run(allow).await, Ok(Outcome::Done(_))));
+    c.retry(&chat.chat_id).await;
+
+    let notice = c
+        .notice(&chat.chat_id, "The MCP server gitnexus of Codex starts in this chat")
+        .await;
+    assert_eq!(notice.action, "retry");
+    assert_eq!(notice.level(), pb::NoticeLevel::Error);
+    assert_eq!(c.chat_starts().len(), 2, "one start more, then none");
+    assert_eq!(stops(&c, &chat.chat_id), 2);
+    assert!(c.sent_requests(&chat.chat_id, "turn/start").is_empty(), "a turn ran beside it");
+    let warned = notice_texts(&c, &chat.chat_id)
+        .await
+        .iter()
+        .any(|text| text.contains("of the project's Codex config started in this chat."));
+    assert!(!warned, "a warning in place of the stop");
+    c.w.engine.stop_agents().await;
+}
+
 /// `AUTO` (card E1203c, 9.6): the owner's own OpenCode server named
 /// `pitwall` is turned off beside the hub entry, as in `ASK`; his other
 /// servers stay on.

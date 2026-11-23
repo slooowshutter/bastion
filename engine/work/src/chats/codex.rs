@@ -733,10 +733,14 @@ impl Engine {
         // CONTRACTS-12.md 9.6: in `AUTO` the owner's own servers are on,
         // so one that starts is expected; one that he turned off in Bastion
         // (9.4) falls under rule 5 as in `ASK`.
-        if conversation.mode == pb::ApprovalMode::Auto && !conversation.bastion_off.contains(&name) {
+        let off_in_bastion = conversation.bastion_off.contains(&name);
+        if conversation.mode == pb::ApprovalMode::Auto && !off_in_bastion {
             return;
         }
-        if conversation.allowed_config {
+        // 5.10: an allowed project config makes a server that starts a
+        // warning, but never one turned off in Bastion (card E1203d): a file
+        // of the project must not turn on again what the owner turned off.
+        if conversation.allowed_config && !off_in_bastion {
             if conversation.warned.insert(name.clone()) {
                 let text = format!("The MCP server {name} of the project's Codex config started in this chat.");
                 self.notice(chat, st, pb::NoticeLevel::Warning, &text);
