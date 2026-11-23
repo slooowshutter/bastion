@@ -213,9 +213,9 @@ What `AgentInventory` holds, for each kind:
 
 ### 9.4 A server turned off in Bastion (E1202)
 
-Bastion keeps the owner's choice for each agent, account and server name (`agent_server_choice`, migration `0011_part12_servers.sql`). It wins in every Bastion chat of that agent and account, in every folder:
+Bastion keeps the owner's choice for each agent and server name, for every account of that agent: a chat can move to another account by itself (CONTRACTS-6.md 9.2), and a server turned off must stay off there (`agent_server_choice`, migration `0011_part12_servers.sql`; its `account` column is always written `""`). It wins in every Bastion chat of that agent, in every folder:
 
-- **Claude.** At each start, after the `control_response` to `initialize` and before the user frame, the engine sends `mcp_toggle` for each row: `enabled` false for `off`, true for a server turned back on. Rows of servers turned back on are kept, so a folder where Claude saved it off is turned on again. An error is logged with its cause; the start goes on.
+- **Claude.** At each start, after the `control_response` to `initialize` and before the user frame, the engine sends `mcp_toggle` for each row: `enabled` false for `off`, true for a server turned back on. Rows of servers turned back on are kept, so a folder where Claude saved it off is turned on again. The engine waits, within `AGENT_INIT_WAIT`, for an answer to each toggle before the user frame. In `AUTO`, a toggle that turns a server off and answers an error or no answer, or choices that cannot be read, fail the start with the action `retry`; in `ASK` the error is logged and the start goes on (a card still guards each tool).
 - **Codex.** `-c mcp_servers.<name>.enabled=false` for each `off` row (the form of CONTRACTS-5.md 5.8).
 - **OpenCode.** `{"enabled":false}` for each `off` row in `mcp` (CONTRACTS-5.md 7.1).
 - A change calls `Engine::tools_changed` (CONTRACTS-4.md 10.3 rule 2), so the processes of that agent restart at their next prompt.
@@ -263,12 +263,17 @@ CREATE TABLE agent_approval_mode (
 
 | Kind | `AUTO` | `ASK` (today's behavior) |
 |---|---|---|
-| `claude` | `--permission-mode auto` (after `--permission-prompt-tool stdio`, which stays: a question that Claude still asks is a card) | No `--permission-mode` |
-| `codex` | `approvalPolicy` `"never"` in `thread/start` and `thread/resume`; the owner's own servers are not turned off | `"on-request"`; own servers off (CONTRACTS-5.md 5.8) |
+| `claude` | `--permission-mode auto` (after `--permission-prompt-tool stdio`, which stays: a question that Claude still asks is a card) | `--permission-mode default`, so the owner's own `permissions.defaultMode` cannot make an Ask chat run unasked |
+| `codex` | `approvalPolicy` `"never"` in `thread/start` and `thread/resume`; the owner's own servers are not turned off, except those turned off in Bastion (9.4), and rule 5.8.5 of CONTRACTS-5.md still stops the process when one of those starts | `"on-request"`; own servers off (CONTRACTS-5.md 5.8) |
 | `acp` `opencode` | No forced `ask` for `bash` and `edit`; the owner's own servers are not turned off. A tool turned off in Bastion stays off: its `deny` rules are written as today, and the wildcard check of CONTRACTS-5.md 7.1 (`debug agent <name>`) still runs for each of them, so the last rule that matches an off tool must be `deny` | Today's 7.1: `ask` forced, own servers off |
-| a plain ACP agent | Unchanged | Unchanged |
+| a plain ACP agent | Unchanged: the engine asks for each outside hub tool as before; the hub rule below is for the three known families only | Unchanged |
 
 - **The hub.** In `AUTO`, an outside tool in state `ON` runs with no question of the engine (as `ALWAYS`, CONTRACTS-4.md section 9). A tool in state `OFF` stays off. `device_run` keeps the device's own card (CONTRACTS-4.md section 14): that is the phone's or Mac's safety, not the agent's.
+- **A nested chat** (`run_agent`, CONTRACTS-4.md section 13) runs in the stricter of the two modes: an `ASK` caller never starts an `AUTO` chat.
+- **The owner's own OpenCode server named `pitwall`** is turned off in both modes, beside the hub entry.
+- `list_chat_tools` reports `asks` false for an outside tool that runs unasked in `AUTO`.
+- **`set_approval_mode` answers only after** every live process whose digest changed is marked stale (`restart_for_tools` awaited), so a prompt sent right after it never runs in the old mode. Each start also compares the mode it was started in with the mode now, before it hands a prompt over. A digest that cannot be rebuilt marks the process stale (it stops when idle).
+- Under CONTRACTS-4.md section 15, a process of the host user (an `AUTO` agent too) can act as the owner on the host; the refusal from `cli` keeps an agent from changing a mode through Bastion's own paths only.
 - The mode is part of the digest of the process (CONTRACTS-4.md 10.3 rule 2) for every kind: a change restarts each live process at its next prompt (an `IDLE` one at once), so a process started in `AUTO` never keeps running after the owner chose `ASK`. A test proves it for each kind.
 - `SessionStarted.permission_mode` already shows the mode that the agent reports.
 
