@@ -4304,7 +4304,7 @@ A tab "Breakdown" in the Usage sheet of part 6, after "Overview" (36.5, question
 - **The account of a turn.** Known for the chats that Pitwall runs (`usage_turn.account`). For an imported Claude Code chat: each account folder has `session-env/<chat id>` for each chat that ran on that account (418 chats under `~/.claude-b`, 984 under `~/.claude`, 54 under both). A chat found under both is marked "a + b". Codex: the account in `session_meta` of the session file. OpenCode: its provider (OpenRouter, or OpenCode's own).
 - **The share of a weekly limit for a workspace.** The vendor gives one percent for each account, not for each chat. So: the worth of the workspace on that account in the week, divided by the worth of the whole account in the week, times the percent of the account. For the Fable limit, only the Fable rows count. It is marked "about". The rise of a limit across one turn (section 21) checks it.
 - **The week of a limit.** Its reset time minus 7 days. Each account has its own: b on Sunday at 23:00, a on Thursday at 23:00.
-- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it.
+- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it. The same events hold the credit balance and the context of each call: section 84 turns them into the curve of the context and the curve of the price of a chat.
 
 ### 37.5 What the import of 36.1 reads in addition
 
@@ -8250,7 +8250,174 @@ The thinking of Claude Code and Codex runs at Anthropic and OpenAI. The Mac runs
 
 Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done with the owner. Level 2 needs a contract first, then cards.
 
-## 81. Still to do for this list
+## 84. What a long chat costs: the curve of its context and the curve of its price across the messages sent, and a nudge to start a new chat (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in the owner's words (a voice transcription):
+
+> Oh, yeah, you know with with Codex there is I think the usage is with point. Maybe we can try to correlate the points to the the points of usage to the actual context of the user and try to show them a graph to where he becomes really, really bad. And and where because of the price of the conversation or the usage. Yeah it's becoming a lot, a lot, a lot compared to like the context and we should encourage the user to create new conversations. add this in the todo.md
+
+Then, in the same chat:
+
+> i didn't mean correlate but the curve of context x the curve of price
+
+> with message sendt
+
+**What he wants.** One graph for a chat. Across: the messages that he sent. On it, two curves: the context of the chat, and its price. Where the price climbs much faster than the context, the chat has become too expensive, and Bastion says to start a new one. "The points" are the unit of the price: the credits of Codex or the percent of its limits. 84.2 converts one into the other: 1 point of the 5-hour limit is about 2.7 credits. It belongs with the charts of section 36, the breakdown of section 37, the usage on the dashboard (67), and the handoff to a new chat (sections 20 and 59).
+
+### 84.1 Why each message of a long chat costs more
+
+Each step of the agent (one model call: an answer, or a tool call and its result) sends the whole chat again. The cache makes the old part cheaper, not free: GPT-6 Astra charges 25 credits for each million tokens of cached input, a tenth of new input. So a step at 200k of context pays about 5 credits only to read again what it already read, before it writes a word. The cost of one step grows with the context, and the cost of a whole chat grows faster than its length.
+
+OpenAI says it too, on its Codex pricing page: "extended sessions that require the agent to hold more context will use significantly more per message". Its advice to make a limit last longer is smaller prompts, a smaller `AGENTS.md` and fewer MCP servers. It does not say to start a new chat, and nothing in Codex shows what a message costs: `/status` shows only the context left.
+
+### 84.2 What Codex reports for each step
+
+Each `token_count` event of a Codex session file (`~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl`) holds the fields below. For a chat that Bastion runs, the `thread/tokenUsage/updated` and `account/rateLimits/updated` frames hold the same (CONTRACTS-5.md 12.1 and 12.2).
+
+| Field | What it is |
+|---|---|
+| `last_token_usage.input_tokens` | The context of this step: everything that was sent. `cached_input_tokens` is the cached part of it |
+| `last_token_usage.output_tokens` | What the step wrote, reasoning included |
+| `model_context_window` | The size of the window: 258,400 for GPT-6 Astra, 475,000 for GPT-6.1 Sol |
+| `rate_limits.primary.used_percent`, `rate_limits.secondary.used_percent` | The percent of the 5-hour limit and of the weekly limit |
+| `rate_limits.credits.balance` | The credits left. They are spent only while a limit is at 100 % |
+
+The engine reads the first four today. CONTRACTS-5.md 12.2 says "the credits are not kept".
+
+**The cost of one step, exactly.** OpenAI's Codex rate card gives credits for each million tokens, at Standard speed. Fast mode is 2 times. Codex charges no cache write.
+
+| Model | New input | Cached input | Output |
+|---|---|---|---|
+| GPT-6 Astra | 250 | 25 | 1,250 |
+| GPT-6.1 Sol | 50 | 2.5 | 250 |
+| GPT-6.1 Terra | 25 | 1.25 | 125 |
+| GPT-5.6 Sol | 100 | 10 | 500 |
+| GPT-5.6 Luna | 5 | 0.5 | 30 |
+
+Checked against the owner's balance. In the three long stretches at 100 % since 3 Nov, the balance fell by 960, 588 and 1,081 credits. For the same steps, the rate card gives 995, 585 and 1,092: within 4 %. So the cost of every step can be computed from its tokens, also under the limit, when no credit moves.
+
+**Credits and points of a limit.** Under the limit, the same steps raise the percent. Three windows of the owner's Plus plan (13, 15 and 22 Nov) give the same rate: 1 point of the 5-hour limit is 2.6 to 2.8 credits, and 1 point of the weekly limit is about 17 credits. So the whole 5-hour limit holds about 270 credits, and the week about 1,700. This counts the chats of this Mac only. Codex on another Mac with the same account would also raise the percent: not checked.
+
+OpenAI does not give the price of a credit in dollars. Two third-party sites say about 4 cents (morphllm.com, cloudzero.com). It is not used here.
+
+### 84.3 The owner's own numbers: Codex, Plus plan, 3 to 23 Nov
+
+From the session files of this Mac: 62 chats and 1,360 steps. The scripts are in `.context/codex-cost/` of this workspace, not in the repository.
+
+**One step of GPT-6 Astra, by its context.** Points are points of the 5-hour limit, at 2.7 credits a point.
+
+| Context | Steps | Credits per step | Points per step | Share spent reading the cached context again |
+|---|---|---|---|---|
+| 0 to 25k | 19 | 1.6 | 0.6 | 17 % |
+| 25k to 50k | 134 | 2.1 | 0.8 | 43 % |
+| 50k to 75k | 118 | 3.0 | 1.1 | 50 % |
+| 75k to 100k | 102 | 3.7 | 1.4 | 57 % |
+| 100k to 125k | 126 | 3.9 | 1.5 | 70 % |
+| 125k to 150k | 83 | 4.7 | 1.7 | 72 % |
+| 150k to 175k | 78 | 5.5 | 2.0 | 72 % |
+| 175k to 200k | 89 | 6.2 | 2.3 | 75 % |
+| 200k to 225k | 150 | 6.6 | 2.4 | 80 % |
+| 225k to 250k | 87 | 8.4 | 3.1 | 67 % |
+
+A step at 200k costs three times a step at 40k. At 200k, about 40 steps use the whole 5-hour limit. At 40k, about 125.
+
+**Where the credits go.**
+
+- 68 % of all credits (3,200 of 4,733) paid for reading a cached context again.
+- 39 % (1,825) paid for reading again the part of a context above 60k. That is the most that new chats could have saved: a new chat reads some files again.
+- 7 of the 62 chats went above 200k. They used 80 % of all the credits.
+- The balance went from 50,556 on 3 Nov to 44,723 on 23 Nov.
+
+**One chat, 22 Nov, 21:15 to 23:38.** 241 steps, on GPT-6.1 Sol and then GPT-6 Astra. 1,155 credits, about 430 points of the 5-hour limit: more than four full limits.
+
+| Step | Time | Context | Credits of this step | 5-hour limit | Weekly limit |
+|---|---|---|---|---|---|
+| 1 | 21:15 | 21k | 0.5 (Sol) | 0 % | 6 % |
+| 20 | 21:55 | 116k | 3.9 | 26 % | 10 % |
+| 30 | 22:13 | 160k | 5.2 | 45 % | 13 % |
+| 50 | 22:22 | 207k | 6.6 | 92 % | 20 % |
+| 60 | 22:25 | 221k | 6.3 | 100 %: credits from here on | 21 % |
+| 92 | 22:36 | 245k | 6.4 | 100 % | 21 % |
+| 93 | 22:38 | Codex compacts the chat by itself, at 95 % of the window | | | |
+| 100 | 22:39 | 49k | 1.6 | 100 % | 21 % |
+| 140 | 22:46 | 119k | 3.8 | 100 % | 21 % |
+| 200 | 23:03 | 195k | 5.6 | 100 % | 21 % |
+| 240 | 23:38 | 232k | 6.2 | 100 % | 21 % |
+
+- Steps 31 to 92 cost 6.3 credits each on average. Right after the compaction, steps 94 to 120 cost 2.3. The same chat and the same work, at a third of the price.
+- 589 of its 1,155 credits (51 %) paid for reading again the part of its context above 60k.
+- The 5-hour limit went from 0 to 100 % in 70 minutes. Four other Codex chats ran on this Mac in that time, so not all of it is this chat.
+
+**The same chat, message by message: the data of the graph.** The owner sent 7 messages. Each one ran several steps, so the price of a message is its steps times what each step costs at that context. Points are points of the 5-hour limit.
+
+| Message | Sent | Steps | Context at its end | Price of the message | Price of the chat so far | Price of one step |
+|---|---|---|---|---|---|---|
+| 1 | 21:15 | 3 | 28k | 0.4 points (Sol) | 0.4 points | 0.4 credits |
+| 2 | 21:16 | 6 | 69k | 1.2 points (Sol) | 2 points | 0.5 credits |
+| 3 | 21:45 | 4 | 83k | 0.7 points (Sol) | 2 points | 0.4 credits |
+| 4 | 21:53 | 11 | 130k | 24 points | 26 points | 5.9 credits |
+| 5 | 22:01 | 1 | 131k | 1.5 points | 28 points | 4.0 credits |
+| 6 | 22:11 | 203 | 215k, with a compaction | 371 points | 398 points | 4.9 credits |
+| 7 | 23:36 | 13 | 232k | 30 points | 428 points | 6.1 credits |
+
+- The context grew 8 times, from 28k to 232k. The price of one step grew 16 times, from 0.4 to 6.1 credits, and the chat reached 428 points. Two things make it: the switch from GPT-6.1 Sol to GPT-6 Astra at message 4, and each step reading the whole context again.
+- The smallest message shows the floor. Message 5 was one step: 1.5 points only to read 131k again. A second chat (15 Nov, 21:33) ends with three answers of one step each at 115k: 1.4 points each. In a new chat with 30k of context, each would cost about 0.5.
+- A long Codex message hides most of the price: message 6 ran 203 steps on its own. So the graph marks each message sent, and a click on one opens its steps.
+
+### 84.4 What others do
+
+| Who | What they show | What we take |
+|---|---|---|
+| Codex, CLI and app | `/status`: the model and the context left. When the window is full: "Codex ran out of room in the model's context window. Start a new thread or clear earlier history". The pricing page gives tips, not a new chat | The context and the limits it already reports. It never shows the price of a message |
+| Claude Code | "Context left until auto-compact" near the end of the window, `/context` for a breakdown, and a status line that can show the percent. Users ask for an earlier and more visible warning (issues 27937, 48956 and 63003, from use, not checked) | The warning comes late and speaks of space, not of cost |
+| Cursor | A bar of the context of the chat. By user reports its old "start a new chat" button for long chats is gone, and users ask for "a new thread with summary" from the gauge | The button: a new chat with a summary, from the meter |
+
+None of them shows what a message costs against the size of the context, or says that a new chat would cost a third. That is the new part.
+
+### 84.5 The proposal
+
+1. **The meter in the chat.** Under the text box: the context ("207k of 258k") and what the last answer cost ("41 credits, 15 % of the 5-hour limit"). It turns amber when one step costs twice what it cost at the start of this chat, and red at three times. "The start" is the median cost of the first 5 steps of the chat on the same model.
+2. **The graph: the curve of the context and the curve of the price, across the messages sent.** A click on the meter opens it, for this chat.
+   - Across: message 1, 2, 3 and so on, the messages that the owner sent.
+   - Two curves on one scale, in percent, so that no chart has two scales: the context as a percent of the window of the model, and the price of the chat so far as a percent of the 5-hour limit. The context stops under 100 %; the price passes 100 % and goes on. Where the two curves part is where the chat became too expensive.
+   - Each curve is named at its end ("Context, 90 % of the window", "Price, 428 % of the 5-hour limit"). A pointer on a message shows its steps, its context, its price, and its price for one step.
+   - Marks: each compaction (the context falls, the price goes on), the change of model, the moment a limit reached 100 % and credits began, and the message where one step passed 3 times the start (the nudge of point 3).
+   - The table of 84.3, "message by message", is its test case. Message 6 must stand out at a glance.
+3. **The nudge.** At 3 times the start: one line above the text box, never a dialog: "Each step reads 207k tokens again and now costs 3× the start of this chat. A new chat with a summary saves about a third of your 5-hour limit over the next 20 steps." Three buttons: "New chat with summary", "Compact now", "Not now". "Not now" hides it until the cost doubles again.
+   - The saving = (the context now − the context of a new chat) × the cached rate of the model × 20 steps. The context of a new chat = the first context of this chat, plus the summary.
+   - "New chat with summary": the agent writes the summary (the handoff of section 20; the chat notepad of 59: goal, what is done, what is next, the exact values), and a new chat opens in the same workspace, linked to the old one.
+4. **The Usage sheet.** One more chart for all chats, in the Overview of 36.5: the cost of a step by context size, for each model, as in the table of 84.3. Beside it, three numbers: the share of credits spent reading again context above 60k, the chats that passed 200k, and their share of the credits.
+5. **Claude Code too, second.** The same meter, graph and nudge: the context from `usage_updated` (CONTRACTS-3.md), the worth at API prices (37.4), and the points from the limit samples of section 21. Claude Code also charges cache writes (1.25 or 2 times the input price), which Codex does not. In the week of 37.1, reading the cache was 35 % of the worth of Claude Code.
+
+### 84.6 What the engine needs
+
+- Keep the credit balance of each `account/rateLimits/updated` as a sample. This changes CONTRACTS-5.md 12.2.
+- A table of credit rates for each model, with its date, next to the price table of 36.1. The rates and the thresholds of 84.5 (2 times, 3 times, 5 first steps, 20 steps) are numbers of CONTRACTS.md, not of the code.
+- The cost of each step, not only of each turn. `usage_turn` sums the steps of a turn (CONTRACTS-5.md 12.1), but the graph needs each step: its context, its cached part and its output. The journal keeps the frames, so they can be read again.
+
+### 84.7 First test, before any code
+
+1. For one week, each Codex chat: the credits of each step from the rate card, and the fall of the balance while at 100 %. Pass: within 5 % for each stretch, as in 84.2.
+2. On 5 long chats: at 3 times the start, a new chat with a summary does the next task. Compare its credits for 20 steps with the old chat at the same point. The compaction of 22 Nov is the first data point: 6.3 credits a step before, 2.3 after.
+3. Whether another Mac with the same Codex account moves the percent of this one.
+
+### 84.8 Open questions, each with a proposal
+
+1. Which unit on screen: credits or points of a limit? Proposed: points of the 5-hour limit while it is under 100 %, credits once it is at 100 %: what is spent at that moment. The graph shows both.
+2. The threshold of the nudge. Proposed: 3 times the start of the chat, checked by 84.7. For GPT-6 Astra that is about 175k.
+3. "The start": the first steps of this chat, or one fixed size? Proposed: the first steps, so that a project with a big `AGENTS.md` is not always red.
+4. Does Bastion start the new chat by itself? Proposed: never. One button.
+5. Codex alone first? Proposed: yes, since its rate card and its credits make the cost exact. Claude Code next.
+6. One chart in percent, or two charts one above the other with the same messages across? Proposed: one chart in percent, because the owner wants the two curves together. Two charts if the two percents confuse in the first test.
+7. The price curve: the chat so far, or each message? Proposed: the chat so far as the curve, and each message under the pointer. A curve of each message jumps with its number of steps (message 6 of 84.3).
+
+### 84.9 Status
+
+Idea only. Not started. Not in PLAN.md. The numbers were measured on this Mac on 23 Nov.
+
+Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-codex-rate-card); [OpenAI, Codex pricing](https://developers.openai.com/codex/pricing); [Cursor forum: the "start new chat" button replaced by a usage bar](https://forum.cursor.com/t/question-about-changes-to-long-conversation-handling-old-start-new-chat-button-is-gone-replaced-by-a-token-usage-bar-wondering-if-this-affects-speed-token-usage-or-context-continuity/129017); [Claude Code issue 63003: a context indicator and a warning before auto-compact](https://claudeissues.com/issue/63003-feature-add-context-window-usage-indicator-and-warning-before-auto-compaction); [Claude Code issue 48956: warn when the context is nearly full](https://claudeissues.com/issue/48956-feature-request-warn-user-when-context-window-is-nearly-full); [morphllm.com, Codex pricing](https://www.morphllm.com/codex-pricing); [CloudZero, OpenAI Codex pricing](https://www.cloudzero.com/blog/openai-codex-pricing/).
+
+## 85. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8268,3 +8435,4 @@ Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done wi
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
+- Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
