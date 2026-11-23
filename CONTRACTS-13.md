@@ -143,7 +143,7 @@ Runs the finder, keeps its answer for the workspace in the engine's memory (it r
 
 The engine reads the URL itself, in the finder (2.3 needs the host, port, database and user to merge and name a connection): the parser of `tokio-postgres` refuses unknown parameters (Prisma's `schema` and `pgbouncer`, Neon's `options`) and the `sslmode` values `verify-ca` and `verify-full`.
 
-- `postgres[ql][+driver]://[user[:password]@][host][:port][/database][?params]`, percent-decoded. A host in brackets is IPv6. Several hosts (`h1,h2`): the first. The `host` parameter, when it starts with `/`, is a Unix socket folder.
+- `postgres[ql][+driver]://[user[:password]@][host][:port][/database][?params]`, percent-decoded. The user and password part runs to the **last** `@` before the first `?` or `#`, and the password is everything after its first `:`, so a password written with a raw `/` or `@` is read whole and never shows in `address`, `name` or a log (lead, 23 Nov). A host in brackets is IPv6. Several hosts (`h1,h2`): the first. The `host` parameter, when it starts with `/`, is a Unix socket folder.
 - Defaults: port 5432; database: the user's name. No user: the connection is skipped by the finder (the log says why).
 - Parameters read: `sslmode`, `channel_binding`, `host`, `port`, `user`, `password`, `dbname`. Others are dropped. `sslcert`, `sslkey` or `sslrootcert` present: opening fails with `TOOL_FAILED` "This address needs a certificate file (sslcert, sslkey or sslrootcert), which Bastion cannot use yet."
 - **TLS**, as libpq does it:
