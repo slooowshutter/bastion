@@ -116,7 +116,7 @@ Pitwall's own settings. More rows come here as the owner asks for them.
 | Setting | What it does | Choices | Default | In Pitwall today |
 |---|---|---|---|---|
 | Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | No. The code has no power assertion (checked 12 Nov, 3.5) |
-| Agents (note 52) | One page for each agent: the settings of Claude Code, Codex and OpenCode, changed from Pitwall, written into the agent's own file | The agent's own settings | The agent's own defaults | No. Section 22 |
+| Agents (note 52, extended 22 Nov) | One page for each agent: all settings of Claude Code, Codex and OpenCode, including experimental settings and context controls, changed from Pitwall, written into the agent's own file | The agent's own settings, with availability for the installed version | The agent's own defaults | No. Section 22, including 22.10 |
 | Continue at the reset (note 53) | A chat that stops at a usage limit, with no other account that has usage, waits for the reset and then continues by itself | **On** or **Off**, and a longest wait: 5 hours, 24 hours or any | On, any | No. Section 23 |
 
 **The Mac still locks.** The line under the setting says: "Your screen still turns off and locks as usual. Only sleep is stopped, so your phone can reach this Mac while it is locked." A locked Mac keeps every program, the network and the logins running. Only sleep cuts the phone off, and the phone cannot wake a Mac that sleeps: Tailscale traffic does not wake it, and "Wake for network access" works only on the same home network, with an Apple TV or a HomePod.
@@ -2949,6 +2949,20 @@ One hour, on the pinned version of each agent: read the settings through its int
 | What settings can we change | 22.1 (what each agent allows) and 22.3 (the table) |
 | A new Pitwall with an old OpenCode | 22.4, the first row |
 | A new OpenCode with an old Pitwall | 22.4, the second row |
+
+### 22.10 All settings, including experimental controls (22 Nov)
+
+Asked again by the owner on 22 Nov: every setting that can be changed in Claude Code's or Codex's config should have a UI directly in the app's settings, including experimental settings. Extend this section rather than build a second settings page.
+
+- **Settings → Agents → Claude Code / Codex.** Cover every configurable setting the installed agent exposes, not only the main settings of 22.3. The schema-based controls and file editor remain the fallback for settings without a dedicated control. OpenCode keeps the same coverage already proposed here.
+- **Experiments are visible.** Show the setting's name, description, default, saved value, effective value when the agent reports it, and its stage: stable, experimental, under development, deprecated or removed. An unavailable feature says why; a saved switch alone is not proof that it works.
+- **Context and memory are explicit groups.** Include the agent's compaction controls, context limits, memory controls and experimental context features when that agent supports them. Keep Codex's local Memories separate from its experimental notes/history/context-window mechanism (59.9).
+- **Availability follows the actual runtime.** Check the agent version and, where reported, the selected model, provider and account eligibility. A config key that still exists but whose service is unavailable is shown as unavailable, not as a working switch. Do not enable experimental features by default.
+- **A change says when it applies.** Show its scope and whether it affects this chat, the next turn or new chats only, according to the agent's interface. Keep the source, override and write rules of 22.4 and 22.5.
+
+**Example checked on 22 Nov.** Codex still documents `features.context_management.experimental_mode`, but its current configuration reference says the feature is not currently available. The locally installed Codex 0.153.4 lists `context_management` as under development and off in a clean temporary config. Neither fact establishes the effective settings or service access of a running Conductor chat. The UI must make that distinction.
+
+Sources: [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference), [Codex activation checks](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/token_budget.rs), and [local Memories](https://learn.chatgpt.com/docs/customization/memories). Idea only; no settings UI is built by this addition.
 
 ## 23. Continue by itself when a usage limit resets
 
@@ -6866,7 +6880,7 @@ Checked on 16 Nov, from search results. Read each page again before the build.
 | Cursor `@Past Chats` | Adds a summary of an old chat to a new one. Users report that Cursor 2.0 removed it, and that it often found nothing | Search the words, not summaries. The summary already exists: the brief (5.2) and the card (44) |
 | Claude Code | After a compaction, the message that continues the chat points to the full `.jsonl` file, by user reports. The format is not documented, and the app's view hides the turns before the compaction | One search over the common history of section 20, the same for every agent, that includes the turns before each compaction |
 
-**What nobody does.** One notepad for a whole project that the owner and every agent write in, and one search of the exact words of every chat, for agents of every vendor.
+**What this proposal adds.** One notepad for a whole project that the owner and every agent write in, and one search of the exact words of every chat, for agents of every vendor. Codex also has an experimental native notes/history mechanism; its current availability is recorded in 59.9.
 
 Sources:
 
@@ -6917,6 +6931,20 @@ Sources:
 | And maybe conversation | 59.1, the chat notepad. Open question 2 |
 | A tool to grep previous messages | 59.2, `search_messages` with words or a regex |
 | From the previous turns | 59.2, the turns before each compaction, and the scope "this chat" by default. Open question 5 |
+
+### 59.9 Codex's experimental notes and searchable history (22 Nov)
+
+The owner remembers a Codex experiment from around Astra's release: working notes that survive a context-window change, and tools to retrieve earlier messages. This was a real feature, separate from ordinary summarizing compaction.
+
+**What it did.** The Codex release notes describe `features.context_management.experimental_mode`: for eligible sessions it enabled token-budget context, history notes and `new_context`. The model could save working state, move to a fresh context window and retrieve earlier details through notes and history. It was not a promise that a scratchpad was automatically updated after every message.
+
+**Current status, checked 22 Nov.** The current official configuration reference says this experimental feature is not currently available. The implementation and flag still exist. Activation checks also require model support, the Codex backend and eligible ChatGPT authentication; a saved `true` is not proof of service access. This chat exposes no native Codex notes/history tools. No authenticated end-to-end test of that experiment was run.
+
+**A separate feature still documented today.** Local Codex Memories, enabled with `features.memories`, extracts useful information from eligible earlier chats for future chats. It has its own generation and use controls. It is not the same feature as experimental notes/history and `new_context`.
+
+**For Pitwall.** Keep the project and chat notepads and common message search proposed here. Recheck the native Codex feature before building an integration with it; do not assume an experimental service is available to every agent or account. Show its availability accurately in the agent settings page (22.10).
+
+Sources: [Codex release notes around Astra](https://learn.chatgpt.com/docs/changelog?date=2026-09-03&index=2), [current configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference), [activation checks in Codex](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/token_budget.rs), and [local Memories](https://learn.chatgpt.com/docs/customization/memories).
 
 ## 60. A notebook for one workspace and one conversation
 
