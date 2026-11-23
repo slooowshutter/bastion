@@ -1945,6 +1945,8 @@ Asked by the owner on 12 Nov.
 
 **What it is.** Every panel of the app can move: the sidebar, the file panel, the terminal, and all the others. The owner drags a panel by its title and drops it at another place in the window, and the layout changes to fit, as in VS Code.
 
+A panel that an agent builds from a prompt (section 94) takes one of the same places.
+
 ## 15. Habits: agents that run every week by themselves
 
 Asked by the owner on 12 Nov (note 40 in `notes/2026-11-12-owner-notes.md`), in the owner's words:
@@ -8613,6 +8615,122 @@ Idea only. Not started. Not in PLAN.md. It needs Chief (5), which is not built. 
 
 Sources: [Claude Code docs: agent teams](https://code.claude.com/docs/en/agent-teams); [Claude Code `/batch`, a third-party guide](https://readysolutions.ai/blog/2026-05-04-claude-code-batch-when-to-use/); [Cognition: Devin can now manage Devins](https://cognition.ai/blog/devin-can-now-manage-devins); [Cursor docs: subagents](https://cursor.com/docs/agent/subagents); [Cursor Projects review: the coordinator agent](https://www.eesel.ai/blog/cursor-projects-review); [Cursor forum: the next batch waits for the whole previous batch](https://forum.cursor.com/t/parallel-subagents-next-batch-waits-for-entire-previous-batch-to-finish/152681); [GitHub: how to orchestrate agents using mission control](https://github.blog/ai-and-ml/github-copilot/how-to-orchestrate-agents-using-mission-control/); [GitHub: introducing Agent HQ](https://github.blog/news-insights/company-news/welcome-home-agents/).
 
+## 94. Make your own screen: a prompt that people give to their agent, and the agent builds a panel that plugs into Bastion (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in the owner's words:
+
+> add in the todo md we should give promtp for ppl to make their own ui with prompt for their agent for pluging could w edo wmothign like this or nah
+
+Idea only, no build. Not started. Not in PLAN.md.
+
+**What the owner asked.** Bastion gives people a ready prompt. A person gives it to their own agent (Claude Code, Codex, OpenCode) with what they want to see, for example "my open PRs with the state of CI" or "what each Claude account has left this week". The agent builds that screen, and the screen plugs into Bastion: it shows in the app next to the built-in screens, with live data from the engine. And the question: can we do it?
+
+**The answer: yes, as web panels.**
+
+- A native Swift screen cannot be added while the app runs. iOS loads no new code, and the Mac app would have to compile and sign it. So a person's own screen is a web page: one HTML file that Bastion shows in a web view (WKWebView) on the Mac and the iPhone, and as it is in the browser of section 77.
+- The agent already runs on the host and writes its files there. The engine sees the new file, and the panel appears in the app. Each save of the agent reloads it. That loop is the product: ask, and watch the screen appear.
+- The data comes from the engine, through a small library that Bastion adds to the page. The page can reach nothing else.
+- The prompt is a skill that every agent has (section 27), and a "Make a panel" button opens a chat with it (section 28).
+
+### 94.1 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor artifacts (read from its own skill file on 23 Nov) | An agent writes one HTML file, at most 2 MB, under `.context/artifacts/`. A skill gives the agent the rules. Templates (instructions plus an example page) belong to the user. The page runs in a sandbox: no `fetch`, no links, no forms. It reaches Conductor only through one library, `import { artifact } from "conductor"`, and gets Conductor's theme as CSS variables. The data is static: a `data.json` saved with the page. The skill says that live data "can't get it yet" | One HTML file, a skill, templates, the sandbox, one library, the theme as variables. Not the static data: Bastion's panels read live data, the one thing Conductor's pages do not do |
+| Claude Code mods (its `plugin-authoring` skill) | The agent makes "a change to Claude's own interface": a panel beside the chat that updates, a band, a status line, a toast, a slash command, a hook on tool calls | The places a panel can go: beside the chat, a band, the status line. Later, a panel that adds a slash command |
+| VS Code webviews | An extension draws HTML in a sandboxed frame and talks to the editor only by messages. The editor gives its theme to the page as `--vscode-*` CSS variables. The docs ask for a strict Content Security Policy | Messages only, the theme as variables, a strict policy |
+| Claude.ai artifacts | A page that the chat makes runs in a sandboxed frame. Since mid-2025 such a page can call Claude itself, and people publish and share them | Later: a panel that asks Chief. Later: sharing a panel |
+| Raycast | Extensions are React and TypeScript, drawn natively from a fixed set of components (List, Detail, Form). A review comes before the store | Not the fixed set for v1 (94.6). A review before a shared gallery, later |
+| Obsidian | Community plugins are JavaScript with full access to the computer. The owner turns off "Restricted mode" to use them | The warning: full access is the risk we avoid. A panel never gets the files or the network |
+| Home Assistant | A custom dashboard card is one web component file. People share cards through HACS | One file for one panel. A gallery, later |
+
+### 94.2 How a panel works
+
+- **The folder.** `index.html`, with its CSS and JavaScript inside, at most 2 MB, and `panel.json`: a name, an SF Symbol for the icon, where it shows, and the data it reads. Two places:
+  - In a project: `.pitwall/panels/<name>/`, committed with the code, so a team gets it too.
+  - For every project: `panels/<name>/` in the engine's root (`/opt/pitwall` on charlot).
+- **Where it shows.** In one of the places of section 14: the side bar, beside the chat, the bottom, or a whole page. On the iPhone, a whole page, from a list "Panels". On the web (77), the same page.
+- **The data.** The page imports one library, `import { bastion } from "bastion"`. Bastion adds it when it shows the page, as Conductor does. Version 1 has three things:
+  - `bastion.get(name, args)`: one read. Workspaces, chats, PRs and their checks, the usage of each account, machines, ideas, the "Needs you" items.
+  - `bastion.watch(name, args, onChange)`: the same read, kept fresh. The engine pushes each change, as it does for the app's own screens.
+  - `bastion.theme`: the colors and fonts of the app as CSS variables, in light and dark.
+
+  These are read commands that the engine has already, the ones the MCP server of section 38 opens. No new data.
+- **Actions, in version 2.** `bastion.run(command, args)`: start a workspace, send a message to a chat, ask Chief. Each one goes through the same ask as a tool of an agent (CONTRACTS-4.md section 9). The first time, the owner allows it for that panel, or not.
+- **Live reload.** The engine watches the panel folders. When the agent saves, the app reloads the panel. An error of the page shows in a bar at the bottom of the panel, with "Send to agent", which puts the error in the chat that made the panel, so the agent fixes its own page. `pitwall panel errors <name>` prints the last errors that the app saw, for an agent that checks its work.
+- **The sandbox.** The page has no network, no files, no cookies and no other page. A Content Security Policy and a WebKit content rule list block every load that is not the page itself. On the Mac and the iPhone, a `WKURLSchemeHandler` serves the folder and a `WKScriptMessageHandlerWithReply` carries the calls. On the web, a sandboxed frame and `postMessage`. The engine checks each call against `panel.json`: a panel reads only what it declared.
+
+### 94.3 The prompt
+
+The same text, in three places:
+
+1. A skill, `bastion-panel`, in every agent (section 27): the rules below, the reference of the library, and two templates (a list, and a chart).
+2. A "Make a panel" button: a "+" at the end of the list "Panels", and a command in the command bar (section 31). It opens a new chat in the project in front, or a chat with no project (section 69) for a panel of every project, with the prompt filled in and the cursor after "I want:".
+3. "Copy the prompt", for an agent outside Bastion. The panel shows once its folder reaches the host.
+
+The default text, changeable like every prompt of section 28:
+
+```
+Build a Bastion panel.
+
+I want: <what to show, and where: beside the chat, the side bar, the bottom, or a whole page>
+
+Rules:
+- Write one folder: .pitwall/panels/<short-name>/ in this project, or
+  /opt/pitwall/panels/<short-name>/ for every project. Put index.html and panel.json in it.
+- index.html is one file with its CSS and JavaScript inside, at most 2 MB. Nothing from the
+  web: no fetch, no outside script, no outside image. Images go in as data: URLs.
+- Read data only with the bastion library: import { bastion } from "bastion".
+  Use bastion.get for one read and bastion.watch for live data.
+  List each data name that you read in panel.json.
+- Style with the CSS variables of bastion.theme, so the panel follows the app in light and dark.
+- Draw a state for each case: loading, empty, error, and the data.
+- It must work at 320 points wide (the iPhone) and at full width.
+- Bastion reloads the panel each time you save. Run `pitwall panel errors <short-name>`
+  and fix every error before you stop.
+```
+
+### 94.4 Three panels to test the prompt with
+
+- My open PRs: the state of CI, and who must act (sections 8 and 30).
+- What each Claude account has left this week, as bars (sections 36 and 37).
+- Today's ideas from the voice agent, as a board (section 73).
+
+### 94.5 What it costs, and the risks
+
+| Part | Size |
+|---|---|
+| The panel in a web view on the Mac and the iPhone: the scheme handler, the message handler, the policy | Medium |
+| The library and its reads. They reuse the engine's read commands and its push of changes | Small to medium |
+| `panel.json` checked by the engine, the folder watch, the reload, `pitwall panel errors` | Small |
+| The skill, the prompt and two templates | Small |
+| Actions with the ask (version 2) | Medium |
+
+- **Security.** A panel is code that an agent wrote. The sandbox is the answer: no network, no files, only the reads it declared, and actions only through the ask. A panel made by someone else (a gallery) waits for a review step.
+- **App Store.** Guideline 4.7 lets an app run HTML5 mini apps that are not in its binary, if they reach no native API without Apple's permission and follow the privacy rules. A panel reaches only the engine's data, not the phone's APIs. The iPhone app is on TestFlight only today. To check again before the App Store.
+- **A contract that must last.** Every panel depends on the names that `bastion.get` takes. Once people have panels, a rename breaks them. So the library has a version, and its names go in a CONTRACTS file, like the protocol.
+- **The look.** A page made by an agent can look wrong next to the app. The theme variables and the templates keep it close, and the skill says to use them.
+
+### 94.6 Left out, and why
+
+- **Native Swift plugins.** iOS loads no new code, and a Mac plugin needs signing.
+- **A fixed set of native components, drawn from JSON** (the Raycast way). It looks native, but the Mac, the iPhone and the web each need their own renderer, and the agent can draw only what the set has. Maybe later, if web panels look wrong.
+- **Changing the built-in screens**, for example moving a button of the chat. That is section 14 (panels that move) and section 31 (styles), not this.
+- **A public gallery of panels.** After people make their own, and with a review step.
+
+### 94.7 First test, before any code
+
+Write the skill and the prompt only. Ask Claude Code on charlot for the PR panel of 94.4, with a `data.json` of real PRs in place of the library, and show the page as a Conductor artifact. If the page is good, the prompt works, and the build of 94.2 starts. If it is not, fix the prompt first. It costs one chat.
+
+### 94.8 Open questions, with defaults
+
+1. Who are "people": the owner only, or every user once Bastion ships to others? Default: the owner first. The same design works for others, and the gallery comes later.
+2. Read only in version 1? Default: yes.
+3. Panels in a project, committed, or only on the host? Default: both, the project first.
+4. Must every panel work on the iPhone? Default: yes. The prompt asks for 320 points.
+
+94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9.
+
 ## 95. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
@@ -8633,3 +8751,4 @@ Sources: [Claude Code docs: agent teams](https://code.claude.com/docs/en/agent-t
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
 - Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
 - Idea added 23 Nov, idea only and not started: 93, ten things at once: Chief splits a message or a voice talk into tasks, ideas and questions, groups small tasks into one queue, puts review steps and tests by the owner in the middle, and shows the plan as a graph that the owner changes by hand or by voice before one yes; the engine runs it with no model. Not in PLAN.md. PR #110 holds 85, PR #111 holds 88 to 91 and its list at 92, two PRs hold 86, and PR #116 holds 94. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3, 82.2, 88 and 89, and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93. "Still to do for this list" moved from 85 to 95.
+- Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
