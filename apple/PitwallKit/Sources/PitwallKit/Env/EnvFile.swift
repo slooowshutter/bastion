@@ -299,13 +299,18 @@ public enum EnvFile {
 
     /// The template next to an env file: `.env.example` beside `.env.local`.
     public static func templateOf(_ path: String, paths: [String]) -> String? {
-        guard !isEnvTemplate(path) else { return nil }
+        let known = Set(paths)
+        return templateCandidates(path).first { known.contains($0) }
+    }
+
+    /// The paths `templateOf` looks for, in its order: the first that exists is the template. None for a template.
+    public static func templateCandidates(_ path: String) -> [String] {
+        guard !isEnvTemplate(path) else { return [] }
         let slash = path.unicodeScalars.lastIndex(of: "/")
         let folder = slash.map { String(path.unicodeScalars[...$0]) } ?? ""
         let base = slash.map { String(path.unicodeScalars[path.unicodeScalars.index(after: $0)...]) } ?? path
         let names = ["\(base).example", ".env.example", ".env.sample", ".env.template", ".env.local.example", ".env.dist"]
-        let known = Set(paths)
-        return names.map { folder + $0 }.first { known.contains($0) }
+        return names.map { folder + $0 }
     }
 
     /// Keys the browser bundle gets: anyone who opens the site can read them.

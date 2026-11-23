@@ -37,6 +37,8 @@ final class DockReviewHost: ReviewHost {
     private var sheet: NSView?
     /// The editor on the screen and the path of its file: its tab is `file:<path>`.
     private var cover: (view: NSView, path: String)?
+    /// Card A1301. The `.env` view of the open file's tab, around its editor, when the file is an env file.
+    private var envTab: EnvTab?
     /// The drawers whose tab was in front at the last placing of the groups.
     private var front: [DrawerKind] = []
     /// Every body that a drawer showed and that lives still: each takes
@@ -222,10 +224,23 @@ final class DockReviewHost: ReviewHost {
         // An editor that waited with another workspace may have the colors of a theme before.
         (view as? EditorView)?.applyColors()
         cover = (view, path)
-        var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: view)
+        var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: tabView(view, path: path))
         panel.glyph = .file
         dock.open(panel, in: group ?? home())
         onShowFile?(path)
+    }
+
+    /// Card A1301. What a file's tab shows: an env file (`EnvFile.isEnvFile`) its `.env` view around the editor,
+    /// which shows the editor alone for a binary file; every other file its editor.
+    private func tabView(_ view: NSView, path: String) -> NSView {
+        guard let editor = view as? EditorView, EnvFile.isEnvFile(path) else {
+            envTab = nil
+            return view
+        }
+        if let envTab, envTab.editor === editor, envTab.path == path { return envTab }
+        let tab = EnvTab(editor: editor, path: path, review: review)
+        envTab = tab
+        return tab
     }
 
     func setSheet(_ view: NSView?) {
