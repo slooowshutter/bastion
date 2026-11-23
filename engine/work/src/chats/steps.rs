@@ -458,6 +458,35 @@ async fn remove_debug_files(folder: &Path) {
             tracing::warn!(%error, file = %file.display(), "a debug file of Claude could not be deleted");
         }
     }
+    // Claude 2.1.330 also makes a link `latest` to its newest debug file
+    // (seen on this Mac, 23 Nov): it goes with them. Only a link is removed.
+    let latest = folder.join("latest");
+    if let Ok(meta) = tokio::fs::symlink_metadata(&latest).await
+        && meta.file_type().is_symlink()
+        && let Err(error) = tokio::fs::remove_file(&latest).await
+    {
+        tracing::warn!(%error, file = %latest.display(), "the link latest of Claude's debug files could not be deleted");
+    }
+}
+
+#[cfg(test)]
+mod latest_tests {
+    #[tokio::test]
+    async fn e1200_an_archive_takes_claudes_latest_link_and_no_other_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path();
+        std::fs::write(folder.join("claude-1.txt"), b"x").expect("file");
+        std::fs::write(folder.join("000001.seg"), b"x").expect("journal");
+        std::os::unix::fs::symlink(folder.join("claude-1.txt"), folder.join("latest")).expect("link");
+        super::remove_debug_files(folder).await;
+        assert!(!folder.join("claude-1.txt").exists());
+        assert!(std::fs::symlink_metadata(folder.join("latest")).is_err(), "the link goes");
+        assert!(folder.join("000001.seg").exists(), "the journal stays");
+        // A plain file named latest is not Claude's link: it stays.
+        std::fs::write(folder.join("latest"), b"mine").expect("file");
+        super::remove_debug_files(folder).await;
+        assert!(folder.join("latest").exists());
+    }
 }
 
 impl Engine {

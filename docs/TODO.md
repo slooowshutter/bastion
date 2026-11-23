@@ -8405,6 +8405,16 @@ Before each part, measure on host 14 the way 81.1 does; after it, measure again 
 2. Lower `MCP_TIMEOUT` for a Bastion chat? Proposed: test on host 14 with part D first; if it cuts the wait, a value through `CONTRACTS.md`.
 3. A server both in Bastion and in Claude's own settings reaches Claude twice. Proposed: the page says so and offers to turn off Claude's copy.
 
+### 81.10b Measured with the new engine (23 Nov)
+
+This Mac, a scratch engine built from the branch, a real Claude Code 2.1.330 chat on Haiku, "Reply with the single word: ready" (`pitwall chat timings`):
+
+| Prepare | Start Claude | Hooks | Checkpoint | MCP servers | First reply | Total | MCP |
+|---|---|---|---|---|---|---|---|
+| 0.0 | 0.6 | 1.0 | 0.2 | 6.8 | 0.7 | 9.3 s | 5 connected, 4 need sign-in, 3 failed |
+
+The MCP step is most of the start here too. Host 14 is not measured yet: its Claude is logged out (`ssh charlot-ts`, then `claude /login`).
+
 ### 81.11 Status
 
 Agreed by the owner on 22 Nov (cs-4, cs-5). Being built as part 12 (`CONTRACTS-12.md`, cards E1201 to E1204 and A1201 to A1204) on the branch `yellowknife/claude-startup-delay-chat`. Not in PLAN.md.
