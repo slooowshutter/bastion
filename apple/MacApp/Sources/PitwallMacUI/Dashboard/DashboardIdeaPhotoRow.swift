@@ -62,7 +62,7 @@ private struct DashboardIdeaPhotoTile: View {
                         .aspectRatio(contentMode: .fill)
                         .frame(width: side, height: side)
                         .clipped()
-                    if hovering { shape.fill(Color.white.opacity(0.06)) }
+                    if hovering { shape.fill(look.wash) }
                 } else if case .failed? = state {
                     VStack(spacing: 7) {
                         Image(systemName: "photo").font(.system(size: 17, weight: .regular)).foregroundStyle(look.faint)
