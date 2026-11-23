@@ -3478,8 +3478,8 @@ message ApprovalModes {
 message LogFile {
   // The kind and the path under the root: stable across calls.
   string id = 1;
-  // "engine_log", "engine_err", "engine_out", "keeper_log", "claude_debug",
-  // "terminal_log", "chat_journal", "database".
+  // "engine_log", "engine_err", "engine_out", "keeper_log", "keeper_err",
+  // "keeper_out", "claude_debug", "terminal_log", "chat_journal", "database".
   string kind = 2;
   // Absolute, on the host.
   string path = 3;

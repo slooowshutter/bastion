@@ -11175,8 +11175,8 @@ public nonisolated struct PWLogFile: Sendable {
   /// The kind and the path under the root: stable across calls.
   public var id: String = String()
 
-  /// "engine_log", "engine_err", "engine_out", "keeper_log", "claude_debug",
-  /// "terminal_log", "chat_journal", "database".
+  /// "engine_log", "engine_err", "engine_out", "keeper_log", "keeper_err",
+  /// "keeper_out", "claude_debug", "terminal_log", "chat_journal", "database".
   public var kind: String = String()
 
   /// Absolute, on the host.
