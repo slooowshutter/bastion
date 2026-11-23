@@ -115,8 +115,17 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::SetVoiceKey(_)
                 | Body::StartVoice(_)
                 | Body::ReadIdea(_)
-                // Part 12 (CONTRACTS-12.md, "Protocol rules").
+                // Part 12 (CONTRACTS-12.md, "Protocol rules" and 10.6).
                 | Body::ListChatStarts(_)
+                | Body::ListAgentInventory(_)
+                | Body::AgentInventoryAction(_)
+                | Body::FinishAgentSignIn(_)
+                | Body::ListApprovalModes(_)
+                | Body::SetApprovalMode(_)
+                | Body::ListLogFiles(_)
+                | Body::LogFileAction(_)
+                | Body::SetLogSettings(_)
+                | Body::ReadLogFile(_)
         )
     );
     if version < 2 && new_in_2 {
@@ -319,6 +328,32 @@ mod tests {
         };
         assert_eq!(check_command(1, &list).expect_err("version 1").code, pb::ErrorCode::InvalidArgument);
         assert!(check_command(2, &list).is_ok());
+    }
+
+    #[test]
+    fn e1200_unit_the_commands_of_part_12_need_protocol_2() {
+        let bodies = [
+            Body::ListAgentInventory(pb::ListAgentInventory::default()),
+            Body::AgentInventoryAction(pb::AgentInventoryAction::default()),
+            Body::FinishAgentSignIn(pb::FinishAgentSignIn::default()),
+            Body::ListApprovalModes(pb::ListApprovalModes::default()),
+            Body::SetApprovalMode(pb::SetApprovalMode::default()),
+            Body::ListLogFiles(pb::ListLogFiles::default()),
+            Body::LogFileAction(pb::LogFileAction::default()),
+            Body::SetLogSettings(pb::SetLogSettings::default()),
+            Body::ReadLogFile(pb::ReadLogFile::default()),
+        ];
+        for body in bodies {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            assert_eq!(
+                check_command(1, &command).expect_err("version 1").code,
+                pb::ErrorCode::InvalidArgument
+            );
+            assert!(check_command(2, &command).is_ok());
+        }
     }
 
     #[test]
