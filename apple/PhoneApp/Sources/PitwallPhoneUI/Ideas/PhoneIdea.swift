@@ -84,7 +84,18 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
             createdMs: try fields.decode(Int64.self, forKey: .createdMs),
             url: try fields.decodeIfPresent(String.self, forKey: .url) ?? "",
             editedMs: try fields.decodeIfPresent(Int64.self, forKey: .editedMs) ?? 0,
-            photos: try fields.decodeIfPresent([PhoneIdeaPhoto].self, forKey: .photos) ?? [])
+            photos: Self.valid(try fields.decodeIfPresent([PhoneIdeaPhoto].self, forKey: .photos) ?? [], of: "the pending file"))
+    }
+
+    /// The photos whose ID is a lower-case UUID, as the host makes them: a
+    /// photo ID becomes the name of a file, so any other is dropped, and
+    /// the drop logged with where it came from.
+    static func valid(_ photos: [PhoneIdeaPhoto], of origin: String) -> [PhoneIdeaPhoto] {
+        let kept = photos.filter { PitwallID.isValid($0.photoID) }
+        if kept.count < photos.count {
+            ideasLog.error("\(photos.count - kept.count, privacy: .public) photo(s) from \(origin, privacy: .public) dropped: not a lower-case UUID")
+        }
+        return kept
     }
 
     /// The fields of part 15 only when they hold something: a file with
@@ -108,7 +119,7 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         self.init(
             ideaID: idea.ideaID, title: idea.title, body: idea.body, summary: idea.summary, transcript: idea.transcript,
             source: idea.source, createdMs: idea.createdMs, talkID: idea.talkID, url: idea.url, editedMs: idea.editedMs,
-            photos: idea.photos.map(PhoneIdeaPhoto.init))
+            photos: Self.valid(idea.photos.map(PhoneIdeaPhoto.init), of: "the host"))
     }
 
     /// Card A1501 (CONTRACTS-15.md 4.7): an idea that the share extension
@@ -117,7 +128,9 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         self.init(
             ideaID: item.ideaID, title: item.title, body: item.body, summary: "", transcript: "", source: Source.shared,
             createdMs: item.createdMs, url: item.url,
-            photos: item.photos.map { PhoneIdeaPhoto(photoID: $0.photoID, width: $0.width, height: $0.height, bytes: $0.bytes) })
+            photos: Self.valid(
+                item.photos.map { PhoneIdeaPhoto(photoID: $0.photoID, width: $0.width, height: $0.height, bytes: $0.bytes) },
+                of: "the share extension"))
     }
 
     /// The command that saves it.

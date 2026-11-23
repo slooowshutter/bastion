@@ -136,10 +136,12 @@ struct IdeaLinkCard: View {
             IdeaLinkMark()
             IdeaLinkText(link: link)
             Spacer(minLength: 0)
-            Image(systemName: "arrow.up.right")
-                .phoneFont(P.arrow, .semibold)
-                .foregroundStyle(C.mute)
-                .accessibilityHidden(true)
+            if link.opens != nil {
+                Image(systemName: "arrow.up.right")
+                    .phoneFont(P.arrow, .semibold)
+                    .foregroundStyle(C.mute)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, E.linkInside)
         .padding(.vertical, E.linkInside)

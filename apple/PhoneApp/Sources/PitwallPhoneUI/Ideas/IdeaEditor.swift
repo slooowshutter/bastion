@@ -387,10 +387,12 @@ struct IdeaLinkText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: E.linkLineGap) {
+            // A link that does not open is plain grey text.
             Text(verbatim: link.site)
-                .phoneFont(E.linkSiteSize, .medium)
-                .foregroundStyle(C.text)
+                .phoneFont(E.linkSiteSize, link.opens == nil ? .regular : .medium)
+                .foregroundStyle(link.opens == nil ? C.mute : C.text)
                 .lineLimit(1)
+                .truncationMode(.middle)
             if !link.path.isEmpty {
                 Text(verbatim: link.path)
                     .phoneFont(E.linkPathSize)

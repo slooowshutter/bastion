@@ -160,13 +160,16 @@ struct IdeaScreen: View {
                             .padding(.top, PhoneTheme.IdeaPhotos.top)
                     }
                     if let link = values.link {
-                        Button {
-                            if let url = URL(string: link.url) { openURL(url) }
-                        } label: {
-                            IdeaLinkCard(link: link)
+                        Group {
+                            if let opens = link.opens {
+                                Button { openURL(opens) } label: { IdeaLinkCard(link: link) }
+                                    .buttonStyle(PhonePlainStyle())
+                                    .accessibilityHint("Opens the link")
+                            } else {
+                                // Not a web link: its text only, with no tap.
+                                IdeaLinkCard(link: link)
+                            }
                         }
-                        .buttonStyle(PhonePlainStyle())
-                        .accessibilityHint("Opens the link")
                         .accessibilityIdentifier("idea.link")
                         .padding(.top, values.photos.isEmpty ? PhoneTheme.IdeaPhotos.top : PhoneTheme.IdeaPhotos.linkTop)
                     }

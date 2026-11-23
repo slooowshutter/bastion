@@ -150,7 +150,9 @@ func a1501_photo(in files: IdeaPhotoFiles, id: String = PitwallID.make()) throws
     stored.source = "shared"
     let editor = IdeaEditorModel(editing: stored, files: IdeaPhotoFiles(folder: temp.folder))
     #expect(editor.values.heading == "Edit idea" && !editor.values.focusTitle && !editor.values.hasChanges)
-    #expect(editor.values.link == IdeaLinkValues(url: stored.url, site: "x.com", path: "/fitfight/status/1859302214567890123"))
+    #expect(
+        editor.values.link
+            == IdeaLinkValues(url: stored.url, site: "x.com", path: "/fitfight/status/1859302214567890123", opens: URL(string: stored.url)))
     #expect(editor.values.voiceNote == nil)
 
     editor.body = "Leagues of eight."
@@ -196,7 +198,7 @@ func a1501_photo(in files: IdeaPhotoFiles, id: String = PitwallID.make()) throws
     let added = try #require(editor.photos.first)
     #expect(PitwallID.isValid(added.photoID) && added.width == 300 && added.height == 200)
     #expect(files.has(added.photoID), "written at once to idea-photos/")
-    #expect(files.file(added.photoID).path == temp.url.appendingPathComponent("idea-photos/\(added.photoID).jpg").path)
+    #expect(try files.file(added.photoID).path == temp.url.appendingPathComponent("idea-photos/\(added.photoID).jpg").path)
     #expect(editor.values.photos.first?.picture != nil && editor.values.photosLeft == Limits.ideaPhotosMax - 1)
 
     // A screenshot, drawn: at the end.
@@ -708,10 +710,85 @@ private func a1501_code<T>(_ result: Result<T, FixtureRefusal>) -> PWErrorCode? 
 }
 
 @Test func a1501_theLinkOfAnIdeaReadsAsSiteAndPath() {
-    #expect(IdeaLinkValues.of("https://www.github.com/openai/codex?tab=readme") == IdeaLinkValues(url: "https://www.github.com/openai/codex?tab=readme", site: "github.com", path: "/openai/codex"))
+    let github = "https://www.github.com/openai/codex?tab=readme"
+    #expect(IdeaLinkValues.of(github) == IdeaLinkValues(url: github, site: "github.com", path: "/openai/codex", opens: URL(string: github)))
     #expect(IdeaLinkValues.of("https://x.com/")?.path == "")
+    #expect(IdeaLinkValues.of("HTTP://example.com/a")?.opens != nil)
     #expect(IdeaLinkValues.of("") == nil)
     #expect(IdeaValues.sourceName("shared") == "Shared" && IdeaValues.sourceName("typed") == "Typed")
     #expect(IdeaValues.edited(0, now: Date()) == nil)
     #expect(IdeaValues.edited(1_000_000, now: Date(timeIntervalSince1970: 1_000 + 3 * 3_600)) == "edited\u{00A0}3h\u{00A0}ago")
+}
+
+// MARK: Defense in depth (the lead's security review)
+
+@Test func a1501_aPhotoIDThatIsNoUUIDNeverBecomesAPath() throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let files = IdeaPhotoFiles(folder: temp.folder)
+    // A file beside the folder that a path out of it would reach.
+    let outside = temp.url.appendingPathComponent("x.jpg")
+    try Data("keep".utf8).write(to: outside)
+    let bad = ["../x", "../../x", "a/b", "/tmp/x", "", "..", "8A0B2C4D-1E2F-4A3B-8C4D-5E6F7A8B9C0D", "8a0b2c4d-1e2f-4a3b-8c4d-5e6f7a8b9c0d.jpg"]
+    for photoID in bad {
+        #expect(throws: IdeaPhotoFilesError.invalidID, "\(photoID)") { try files.file(photoID) }
+        #expect(throws: IdeaPhotoFilesError.invalidID, "\(photoID)") { try files.read(photoID) }
+        #expect(throws: IdeaPhotoFilesError.invalidID, "\(photoID)") { try files.write(Data([0xFF, 0xD8, 0xFF]), photoID: photoID) }
+        #expect(throws: IdeaPhotoFilesError.invalidID, "\(photoID)") { try files.take(outside, photoID: photoID) }
+        #expect(!files.has(photoID))
+        files.remove(photoID)
+    }
+    #expect(try Data(contentsOf: outside) == Data("keep".utf8), "nothing outside idea-photos/ is touched")
+    let made = (try? FileManager.default.contentsOfDirectory(atPath: files.url.path)) ?? []
+    #expect(made.isEmpty, "no file was written: \(made)")
+
+    // Ideas that come in lose such photos, and keep the others.
+    let good = PitwallID.make()
+    var idea = PWIdea()
+    idea.ideaID = PitwallID.make()
+    idea.title = "T"
+    idea.photos = ["../../x", good, "a/b"].map { photoID in
+        var photo = PWIdeaPhoto()
+        photo.photoID = photoID
+        return photo
+    }
+    #expect(PhoneIdea(idea).photos.map(\.photoID) == [good])
+    let item = SharedItem(
+        ideaID: PitwallID.make(), title: "T", body: "", url: "", createdMs: 1,
+        photos: [SharedPhoto(photoID: "../x", width: 1, height: 1, bytes: 1), SharedPhoto(photoID: good, width: 1, height: 1, bytes: 1)])
+    #expect(PhoneIdea(shared: item).photos.map(\.photoID) == [good])
+    let file = PendingIdeasFile(folder: temp.folder)
+    let pending = #"{"ideas":[{"idea_id":"8a0b2c4d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","title":"T","body":"","summary":"","transcript":"","source":"typed","created_ms":42,"photos":[{"photo_id":"../x","width":1,"height":1,"bytes":1}]}]}"#
+    try Data(pending.utf8).write(to: file.url)
+    #expect(try file.load().first?.photos.isEmpty == true)
+}
+
+@MainActor @Test func a1501_aSharedItemWithABadPhotoIDMovesNoFileOutOfItsFolder() async throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    let shared = SharedFolder(url: temp.url.appendingPathComponent("group", isDirectory: true))
+    try FileManager.default.createDirectory(at: shared.url, withIntermediateDirectories: true)
+    let secret = temp.url.appendingPathComponent("secret.jpg")
+    try Data("secret".utf8).write(to: secret)
+    let item = SharedItem(
+        ideaID: PitwallID.make(), title: "Shared", body: "", url: "", createdMs: 1_795_000_000_000,
+        photos: [SharedPhoto(photoID: "../../secret", width: 1, height: 1, bytes: 6)])
+    try shared.inbox.add(item, photos: [:])
+    let host = A1501Host()
+    host.ready = false
+    host.answer = { _ in nil }
+    let store = IdeasStore(file: PendingIdeasFile(folder: temp.folder), host: host.seam, inbox: shared.inbox)
+    store.takeShared()
+    #expect(try Data(contentsOf: secret) == Data("secret".utf8))
+    #expect(store.pending.first?.photos.isEmpty == true, "the idea goes without the photo")
+}
+
+@Test func a1501_onlyAWebLinkOpens() {
+    for text in ["javascript:alert(1)", "file:///etc/passwd", "bastion://pair?code=1", "mailto:a@b.c", "https://", "https:///path", "x.com/a/status/1"] {
+        let link = IdeaLinkValues.of(text)
+        #expect(link?.opens == nil, "\(text) must not open")
+        #expect(link?.site == text && link?.path == "", "\(text) shows as its text")
+    }
+    #expect(IdeaLinkValues.of("https://x.com/a/status/1")?.opens == URL(string: "https://x.com/a/status/1"))
+    #expect(IdeaLinkValues.of("http://example.com")?.opens == URL(string: "http://example.com"))
 }

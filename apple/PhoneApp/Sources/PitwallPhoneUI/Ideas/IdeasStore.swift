@@ -501,7 +501,8 @@ final class IdeasStore {
         guard !items.isEmpty else { return }
         for item in items {
             var idea = PhoneIdea(shared: item)
-            for photo in item.photos {
+            // Only the photos whose ID is valid: no path is made from another.
+            for photo in idea.photos {
                 do {
                     try photos.take(inbox.photoURL(photo.photoID), photoID: photo.photoID)
                 } catch {

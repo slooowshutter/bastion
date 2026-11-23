@@ -11,20 +11,28 @@ import PitwallKit
 /// The link of an idea as a screen shows it: the site, then the path.
 struct IdeaLinkValues: Equatable, Sendable {
     var url: String
-    /// "x.com", "github.com": no scheme, no `www.`.
+    /// "x.com", "github.com": no scheme, no `www.`. For a link that does
+    /// not open, the text as it is.
     var site: String
     /// "/fitfight/status/1859302214567890123", or empty.
     var path: String
+    /// What a tap opens: only an `http` or `https` link with a host. Nil for
+    /// any other (`javascript:`, `file:`, an app's own scheme, no host),
+    /// which shows as plain grey text and does nothing on a tap.
+    var opens: URL?
 
-    /// The link of `url`, or nil for an empty one.
+    /// The link of `url`, or nil for an empty one. The one check of what
+    /// may open: the screens only follow `opens`.
     static func of(_ url: String) -> IdeaLinkValues? {
         guard !url.isEmpty else { return nil }
-        guard let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty else {
-            return IdeaLinkValues(url: url, site: url, path: "")
+        guard let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = parts.host, !host.isEmpty, let opens = parts.url
+        else {
+            return IdeaLinkValues(url: url, site: url, path: "", opens: nil)
         }
         let site = host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host.lowercased()
         let path = parts.percentEncodedPath == "/" ? "" : (parts.path.isEmpty ? parts.percentEncodedPath : parts.path)
-        return IdeaLinkValues(url: url, site: site, path: path)
+        return IdeaLinkValues(url: url, site: site, path: path, opens: opens)
     }
 }
 
