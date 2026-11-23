@@ -5,10 +5,17 @@
 //!
 //! Each is one short store call: none is stored as a command result, and
 //! none looks at the state of a workspace.
+//!
+//! Card E1501 (CONTRACTS-15.md section 3): `save_idea` takes an edit, a link
+//! and the IDs of its photos; `put_idea_photo` and `read_idea_photo` carry
+//! the photos.
 
 use pitwall_agent::hub::{self, CallOutcome, FEEDBACK_SAVED, FEEDBACK_TOO_MUCH};
 use pitwall_core::EngineError;
-use pitwall_core::limits::{IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, IDEA_TRANSCRIPT_MAX_BYTES};
+use pitwall_core::limits::{
+    IDEA_PHOTO_MAX_BYTES, IDEA_PHOTO_MAX_EDGE, IDEA_PHOTOS_MAX, IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, IDEA_TRANSCRIPT_MAX_BYTES,
+    IDEA_URL_MAX_BYTES,
+};
 use pitwall_protocol::ids::{is_lower_uuid, new_id};
 use pitwall_protocol::pb;
 use pitwall_term::registry::Caller;
@@ -19,7 +26,9 @@ use crate::engine::{Engine, now_ms};
 impl Engine {
     /// `save_idea` (2.2): the checks, then the idea with the trimmed title,
     /// the caller's device and the engine's clock. An `idea_id` that is
-    /// stored already changes nothing and answers the stored idea.
+    /// stored already changes nothing and answers the stored idea, unless
+    /// the save is a newer edit (CONTRACTS-15.md 2.2). A listed photo that is
+    /// not stored with this idea: `FAILED_PRECONDITION`, and nothing changes.
     pub(crate) fn save_idea(&self, save: pb::SaveIdea, caller: &Caller) -> Result<pb::Idea, EngineError> {
         let idea = checked_idea(save, &caller.device_id)?;
         self.store(|s| s.save_idea(&idea, now_ms()))
@@ -38,15 +47,15 @@ impl Engine {
     /// cleanup of unplaced photos (2.2). A stored `photo_id` of the same idea
     /// changes nothing and answers the stored photo.
     pub(crate) fn put_idea_photo(&self, put: pb::PutIdeaPhoto, caller: &Caller) -> Result<pb::IdeaPhoto, EngineError> {
-        let _ = (put, caller);
-        pitwall_protocol::not_built("E1501")
+        check_photo(&put)?;
+        self.store(|s| s.put_idea_photo(&put, &caller.device_id, now_ms()))
     }
 
     /// `read_idea_photo` (CONTRACTS-15.md section 3): the bytes of one stored
     /// photo, placed or not. `NOT_FOUND` for an unknown ID.
     pub(crate) fn read_idea_photo(&self, photo_id: &str) -> Result<pb::IdeaPhotoData, EngineError> {
-        let _ = photo_id;
-        pitwall_protocol::not_built("E1501")
+        self.store(|s| s.idea_photo_data(photo_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no photo {photo_id}")))
     }
 
     /// `read_idea` (2.2): the whole idea. `NOT_FOUND` for an unknown ID.
@@ -123,8 +132,10 @@ impl Engine {
 }
 
 /// The idea of a `save_idea` from the device `device_id`, or the
-/// `INVALID_ARGUMENT` of the first rule of 2.2 that it breaks. No error text
-/// holds a field of the idea.
+/// `INVALID_ARGUMENT` of the first rule of CONTRACTS-10.md 2.2 and
+/// CONTRACTS-15.md section 3 that it breaks. The photos are its
+/// `photo_ids`, in their order, with no size: the store knows them. No error
+/// text holds a field of the idea.
 fn checked_idea(save: pb::SaveIdea, device_id: &str) -> Result<pb::Idea, EngineError> {
     if !is_lower_uuid(&save.idea_id) {
         return Err(EngineError::invalid("idea_id must be a UUID in lower case"));
@@ -144,11 +155,30 @@ fn checked_idea(save: pb::SaveIdea, device_id: &str) -> Result<pb::Idea, EngineE
             "transcript must be at most {IDEA_TRANSCRIPT_MAX_BYTES} bytes"
         )));
     }
-    if save.source != "voice" && save.source != "typed" {
-        return Err(EngineError::invalid("source must be voice or typed"));
+    if !["voice", "typed", "shared"].contains(&save.source.as_str()) {
+        return Err(EngineError::invalid("source must be voice, typed or shared"));
     }
     if save.created_ms <= 0 {
         return Err(EngineError::invalid("created_ms must be above 0"));
+    }
+    if save.edited_ms < 0 {
+        return Err(EngineError::invalid("edited_ms must be 0 or above"));
+    }
+    if !is_link(&save.url) {
+        return Err(EngineError::invalid(format!(
+            "url must be empty, or http:// or https:// and a link with no space, at most {IDEA_URL_MAX_BYTES} bytes"
+        )));
+    }
+    if save.photo_ids.len() > IDEA_PHOTOS_MAX {
+        return Err(EngineError::invalid(format!(
+            "photo_ids must hold at most {IDEA_PHOTOS_MAX} photos"
+        )));
+    }
+    if !save.photo_ids.iter().all(|id| is_lower_uuid(id)) {
+        return Err(EngineError::invalid("photo_ids must be UUIDs in lower case"));
+    }
+    if save.photo_ids.iter().enumerate().any(|(n, id)| save.photo_ids[..n].contains(id)) {
+        return Err(EngineError::invalid("photo_ids must not hold a photo twice"));
     }
     Ok(pb::Idea {
         title: title.to_string(),
@@ -160,9 +190,57 @@ fn checked_idea(save: pb::SaveIdea, device_id: &str) -> Result<pb::Idea, EngineE
         created_ms: save.created_ms,
         device_id: device_id.to_string(),
         talk_id: String::new(),
-        // Part 15 (CONTRACTS-15.md section 3): E1501 checks and keeps them.
-        ..Default::default()
+        edited_ms: save.edited_ms,
+        url: save.url,
+        photos: save
+            .photo_ids
+            .into_iter()
+            .map(|photo_id| pb::IdeaPhoto {
+                photo_id,
+                ..Default::default()
+            })
+            .collect(),
     })
+}
+
+/// The rule of `url` (CONTRACTS-15.md section 3): empty, or `http://` or
+/// `https://` then at least one character, with no space and no control
+/// character, at most `IDEA_URL_MAX_BYTES`.
+fn is_link(url: &str) -> bool {
+    if url.is_empty() {
+        return true;
+    }
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    url.len() <= IDEA_URL_MAX_BYTES
+        && rest.is_some_and(|rest| !rest.is_empty())
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The `INVALID_ARGUMENT` of the first rule of `put_idea_photo`
+/// (CONTRACTS-15.md section 3) that `put` breaks, if any.
+fn check_photo(put: &pb::PutIdeaPhoto) -> Result<(), EngineError> {
+    if !is_lower_uuid(&put.photo_id) {
+        return Err(EngineError::invalid("photo_id must be a UUID in lower case"));
+    }
+    if !is_lower_uuid(&put.idea_id) {
+        return Err(EngineError::invalid("idea_id must be a UUID in lower case"));
+    }
+    if put.media_type != "image/jpeg" {
+        return Err(EngineError::invalid("media_type must be image/jpeg"));
+    }
+    if put.data.is_empty() || put.data.len() > IDEA_PHOTO_MAX_BYTES {
+        return Err(EngineError::invalid(format!("data must be 1 to {IDEA_PHOTO_MAX_BYTES} bytes")));
+    }
+    if !put.data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err(EngineError::invalid("data must be a JPEG: it starts with FF D8 FF"));
+    }
+    if !(1..=IDEA_PHOTO_MAX_EDGE).contains(&put.width) {
+        return Err(EngineError::invalid(format!("width must be 1 to {IDEA_PHOTO_MAX_EDGE} pixels")));
+    }
+    if !(1..=IDEA_PHOTO_MAX_EDGE).contains(&put.height) {
+        return Err(EngineError::invalid(format!("height must be 1 to {IDEA_PHOTO_MAX_EDGE} pixels")));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -219,5 +297,191 @@ mod tests {
         full.transcript = "t".repeat(IDEA_TRANSCRIPT_MAX_BYTES);
         full.source = "voice".into();
         assert!(checked_idea(full, "phone-1").is_ok());
+    }
+
+    // Part 15 (CONTRACTS-15.md section 3): the rules of `save_idea` and of
+    // `put_idea_photo`, one test each.
+
+    const PHOTO: &str = "0b6c3a52-9d4e-4f1a-8c2b-7e5d6f8a9b11";
+
+    fn photo_ids(count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("0b6c3a52-9d4e-4f1a-8c2b-7e5d6f8a9c{n:02}")).collect()
+    }
+
+    /// The message of the `INVALID_ARGUMENT` of a save, which starts with the field.
+    fn refused(asked: pb::SaveIdea) -> String {
+        let error = checked_idea(asked, "phone-1").expect_err("refused");
+        assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+        error.message
+    }
+
+    #[test]
+    fn e1501_an_edit_with_a_link_and_photos_keeps_them_in_their_order() {
+        let mut asked = save();
+        asked.source = "shared".into();
+        asked.edited_ms = 7;
+        asked.url = "https://x.com/owner/status/1?ref=a".into();
+        asked.photo_ids = photo_ids(IDEA_PHOTOS_MAX);
+        asked.photo_ids.reverse();
+        let idea = checked_idea(asked.clone(), "phone-1").expect("good");
+        assert_eq!(
+            (idea.source.as_str(), idea.edited_ms, idea.url.as_str()),
+            ("shared", 7, asked.url.as_str())
+        );
+        let ids: Vec<String> = idea.photos.iter().map(|photo| photo.photo_id.clone()).collect();
+        assert_eq!(ids, asked.photo_ids);
+        // No link and no photo is the save of part 10.
+        let plain = checked_idea(save(), "phone-1").expect("good");
+        assert_eq!((plain.edited_ms, plain.url.as_str(), plain.photos.len()), (0, "", 0));
+    }
+
+    #[test]
+    fn e1501_save_idea_refuses_another_source() {
+        for source in ["", "Shared", "link"] {
+            let mut asked = save();
+            asked.source = source.into();
+            assert_eq!(refused(asked), "source must be voice, typed or shared", "{source:?}");
+        }
+    }
+
+    #[test]
+    fn e1501_save_idea_refuses_an_edited_ms_below_0() {
+        let mut asked = save();
+        asked.edited_ms = -1;
+        assert!(refused(asked).starts_with("edited_ms"));
+    }
+
+    #[test]
+    fn e1501_save_idea_refuses_a_url_that_is_not_a_link() {
+        let long = format!("https://example.com/{}", "a".repeat(IDEA_URL_MAX_BYTES - 20 + 1));
+        for url in [
+            "ftp://example.com",
+            "example.com",
+            "http://",
+            "https://",
+            "https://example.com/a b",
+            "https://example.com/\u{7}",
+            "https://example.com/\n",
+            "https://example.com/\t",
+            " https://example.com",
+            long.as_str(),
+        ] {
+            let mut asked = save();
+            asked.url = url.into();
+            assert!(refused(asked).starts_with("url"), "{url:?}");
+        }
+        let at_the_limit = format!("https://example.com/{}", "a".repeat(IDEA_URL_MAX_BYTES - 20));
+        assert_eq!(at_the_limit.len(), IDEA_URL_MAX_BYTES);
+        for url in ["", "http://a", "https://x.com/a?b=c#d", "https://例え.jp/é", at_the_limit.as_str()] {
+            let mut asked = save();
+            asked.url = url.into();
+            assert!(checked_idea(asked, "phone-1").is_ok(), "{url:?}");
+        }
+    }
+
+    #[test]
+    fn e1501_save_idea_refuses_more_photos_than_its_max() {
+        let mut asked = save();
+        asked.photo_ids = photo_ids(IDEA_PHOTOS_MAX + 1);
+        assert!(refused(asked).starts_with("photo_ids"));
+    }
+
+    #[test]
+    fn e1501_save_idea_refuses_a_photo_id_that_is_not_a_lower_uuid() {
+        for bad in [PHOTO.to_uppercase(), "photo-1".to_string(), String::new()] {
+            let mut asked = save();
+            asked.photo_ids = vec![PHOTO.to_string(), bad.clone()];
+            assert_eq!(refused(asked), "photo_ids must be UUIDs in lower case", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn e1501_save_idea_refuses_a_photo_listed_twice() {
+        let mut asked = save();
+        asked.photo_ids = photo_ids(3);
+        asked.photo_ids.push(asked.photo_ids[1].clone());
+        assert_eq!(refused(asked), "photo_ids must not hold a photo twice");
+    }
+
+    fn put() -> pb::PutIdeaPhoto {
+        let mut data = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        data.resize(64, 0);
+        pb::PutIdeaPhoto {
+            photo_id: PHOTO.into(),
+            idea_id: save().idea_id,
+            media_type: "image/jpeg".into(),
+            width: 640,
+            height: 480,
+            data,
+        }
+    }
+
+    /// The field that `check_photo` names for `put`, after one change.
+    fn refused_photo(change: impl FnOnce(&mut pb::PutIdeaPhoto)) -> String {
+        let mut asked = put();
+        change(&mut asked);
+        let error = check_photo(&asked).expect_err("refused");
+        assert_eq!(error.code, pb::ErrorCode::InvalidArgument);
+        error.message
+    }
+
+    #[test]
+    fn e1501_a_good_photo_passes_at_its_limits() {
+        assert!(check_photo(&put()).is_ok());
+        let mut full = put();
+        full.data.resize(IDEA_PHOTO_MAX_BYTES, 7);
+        (full.width, full.height) = (IDEA_PHOTO_MAX_EDGE, IDEA_PHOTO_MAX_EDGE);
+        assert!(check_photo(&full).is_ok());
+        let mut small = put();
+        small.data = vec![0xFF, 0xD8, 0xFF];
+        (small.width, small.height) = (1, 1);
+        assert!(check_photo(&small).is_ok());
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_a_photo_id_that_is_not_a_lower_uuid() {
+        assert!(refused_photo(|p| p.photo_id = PHOTO.to_uppercase()).starts_with("photo_id"));
+        assert!(refused_photo(|p| p.photo_id = "photo-1".into()).starts_with("photo_id"));
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_an_idea_id_that_is_not_a_lower_uuid() {
+        assert!(refused_photo(|p| p.idea_id = p.idea_id.to_uppercase()).starts_with("idea_id"));
+        assert!(refused_photo(|p| p.idea_id = String::new()).starts_with("idea_id"));
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_another_media_type() {
+        for media_type in ["image/png", "image/JPEG", ""] {
+            assert!(
+                refused_photo(|p| p.media_type = media_type.into()).starts_with("media_type"),
+                "{media_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_no_data_and_too_much() {
+        assert!(refused_photo(|p| p.data.clear()).starts_with("data must be 1 to"));
+        assert!(refused_photo(|p| p.data.resize(IDEA_PHOTO_MAX_BYTES + 1, 7)).starts_with("data must be 1 to"));
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_data_that_is_not_a_jpeg() {
+        assert!(refused_photo(|p| p.data[2] = 0xFE).starts_with("data must be a JPEG"));
+        assert!(refused_photo(|p| p.data = b"\x89PNG\r\n\x1a\n".to_vec()).starts_with("data must be a JPEG"));
+        assert!(refused_photo(|p| p.data = vec![0xFF, 0xD8]).starts_with("data must be a JPEG"));
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_a_width_out_of_its_range() {
+        assert!(refused_photo(|p| p.width = 0).starts_with("width"));
+        assert!(refused_photo(|p| p.width = IDEA_PHOTO_MAX_EDGE + 1).starts_with("width"));
+    }
+
+    #[test]
+    fn e1501_put_idea_photo_refuses_a_height_out_of_its_range() {
+        assert!(refused_photo(|p| p.height = 0).starts_with("height"));
+        assert!(refused_photo(|p| p.height = IDEA_PHOTO_MAX_EDGE + 1).starts_with("height"));
     }
 }
