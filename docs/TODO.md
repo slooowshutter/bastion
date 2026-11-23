@@ -3544,6 +3544,8 @@ Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in t
 
 A dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). This page stays the tasks that wait. Idea only, not started.
 
+The right side as a draft that the owner fills (words, voice notes, pins, a talk with Chief) and sends with one Send at the top right, PRs from GitHub as items, and a visual for each item made as data: section 82 (23 Nov). Idea only, not started.
+
 ### 30.1 What the best do, and what we take
 
 Checked on 13 Nov, mostly in vendor docs and changelogs.
@@ -8250,7 +8252,188 @@ The thinking of Claude Code and Codex runs at Anthropic and OpenAI. The Mac runs
 
 Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done with the owner. Level 2 needs a contract first, then cards.
 
-## 81. Still to do for this list
+## 82. "Needs you" as a workbench: fill the card on the right, then one Send; PRs from GitHub in the list; a visual for each item, made as data (23 Nov)
+
+Asked by the owner on 23 Nov (notes `2026-11-23-owner-notes-needs-you-workbench.md`, nw-1). It builds on "Needs you" (30), the sheet and Compare (56), the PR drawer (8), the "left before merge" list (35), the Run bar (41), the voice agent (73) and Chief (5). Idea only, not started.
+
+### 82.1 What the owner likes, and what changes
+
+**What exists.** The "Needs you" page of the web reference (`testing-ui/app/dashboard/pages/needs-you.tsx`) and of the Mac app (`apple/MacApp/Sources/PitwallMacUI/Dashboard/NeedsYouFront.swift`, card A959) has two panes. On the left, everything that waits on the owner. On the right, the item in front, drawn in the block made for its kind, so each item looks different.
+
+**What the owner likes.** It reads a little like a PR, but new: a list of what needs the owner, and for each one a visual that fits it. The owner wants to keep that.
+
+**What changes.** Today the right side is one answer: a button ("Works", "Allow", an option). The owner wants it to be a place to work. The owner writes, dictates, records, points at the page, starts the server, looks at the UI, thinks it over with Chief, and changes the answer, all inside the card. Nothing leaves until one **Send** button at the top right sends everything at once. Like a review on GitHub: the comments wait as a draft, then one "Submit review" sends them all.
+
+Two more asks: PRs from GitHub come into the same list, with their message, their files, a visual and the running server. And the visual of each item is made as data (a structured object), by Chief or by plain code, and kept fresh.
+
+### 82.2 What the best do, and what we take
+
+Checked on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub, PR review | Comments on lines stay "pending", seen only by the reviewer, until "Review changes", a summary, a choice (Comment, Approve, Request changes) and "Submit review". Pending comments can be changed until then, or the review thrown away. A thread of the GitHub community says "Pending" confused people for months | A draft until Send, and the choice made at Send. Call it "Draft, not sent", never "Pending" |
+| Claude Code, `AskUserQuestion` with previews | The options on the left, the preview of the option in focus on the right (56) | The two panes |
+| Google A2UI (Dec 2025) | An agent describes a UI as JSON data, not code. The app draws only components from a list it trusts, and the agent can send updates to it | The visual is data, drawn by the app's own components from a fixed list. No code from an agent runs |
+| MCP Apps (an official MCP extension since 26 Jan 2026) | A server gives an HTML page as a `ui://` resource. The host shows it in a sandboxed frame, with the outside addresses it may load declared up front | The fallback: an HTML card, scripts off and no network (as 16 and 56.2), for a visual the list cannot draw |
+| Graphite, PR inbox | Sections by who has the ball: Needs your review, Returned to you, Approved (35) | PR items sorted the same way |
+| Claude Code print mode and the Agent SDK | `claude -p --json-schema '<schema>' --output-format json` gives the answer in `structured_output`, checked against the schema. The Agent SDK has the same as `outputFormat` (TypeScript) or `output_format` (Python), and re-asks the model when the output does not match | How Chief makes a visual. Tried on 23 Nov with Claude Code 2.1.330: the answer came back in `structured_output` and matched the schema |
+
+**What nobody does.** One list that mixes what agents ask with the PRs that wait, where the right side is a draft the owner fills with words, voice, pins on the running page and a talk with Chief, and one Send that returns each part to the chat or the PR it belongs to.
+
+Sources:
+
+- [GitHub: reviewing proposed changes in a pull request](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request)
+- [GitHub community: "PENDING" comments have to be submitted](https://github.com/orgs/community/discussions/10369)
+- [Google: introducing A2UI](https://developers.googleblog.com/introducing-a2ui-an-open-project-for-agent-driven-interfaces/), [What is A2UI](https://a2ui.org/introduction/what-is-a2ui/)
+- [MCP Apps, SEP-1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp), [MCP Apps announcement, 26 Jan 2026](https://blog.modelcontextprotocol.io/posts/2026-01-26-mcp-apps/)
+- [Agent SDK: structured outputs](https://code.claude.com/docs/en/agent-sdk/structured-outputs)
+
+### 82.3 The page
+
+- **Left:** the list, in the order of 30.3, with PR items (82.6) in it. An item with a draft shows a pencil and "Draft, 2 h". Nothing else changes.
+- **Right:** the workbench of the item in front, from top to bottom:
+  1. **The top bar.** The title, where the item comes from (project, workspace, chat or PR, each a link), "Draft saved", and **Send** at the top right (cmd-Enter). Send names what goes: "Send: option B, 2 notes, 1 voice note, 1 pin". With an empty draft it reads as the plain answer: "Take the proposal", "Works", "Allow".
+  2. **The visual** (82.7).
+  3. **What is asked:** the question and its options (30.5, 56.1), the test steps (30.4), the steps to do (30.6), or the PR's message and files (82.6).
+  4. **The draft:** everything the owner adds (82.4), in the order it was added.
+
+### 82.4 The draft: what the owner can put in it
+
+| Input | What it is | What Send does with it |
+|---|---|---|
+| Write | A text box, Markdown, with the mic of the voice agent (73) to dictate | Sent as text |
+| A voice note | Record, stop, play back. The engine writes the words under it, and the owner can fix them | The words are sent. The audio stays in the item, to play again (an agent does not take audio) |
+| A pin | A click on the visual or on the live page (point and tell, 5.2), then a note | The note, a picture of the area and the path of the element |
+| A picture or a file | Paste a screenshot, or drag a file | Copied into the worktree under `.context/needs-you/<item>/`, and its path sent |
+| Change the answer | Pick another option, mark one test step "Does not work", skip a question | The answer, with "(proposal)" when not changed (56.1) |
+| Run it | "Start" the workspace's server (41, never a second copy), then the page opens in the visual or in Compare (56.3) | Nothing. It is for looking |
+| Talk it over | A side chat with Chief about this item only, to brainstorm before answering | Nothing by itself. "Keep this" on a line of Chief moves it into the draft as the owner's note |
+
+**Rules.**
+
+- **Nothing reaches an agent before Send.** The agent that waits keeps waiting. An agent that runs keeps running.
+- **Saved at every change**, in the engine's database, not in the app. A draft started on the Mac is finished on the phone, and a restart loses nothing.
+- **One draft for each item**, and many items can have one at once.
+- **"Discard draft"**, with the count of what goes away. It is never discarded by itself.
+- **An item that closes by itself** (30.7) while it has a draft, for example the PR was merged elsewhere, keeps the draft and says so: "This PR was merged. Your 3 notes were not sent." Then "Send as a new chat", "Copy" or "Discard".
+
+### 82.5 Send
+
+- **One message** to the chat that asked, marked "from Needs you" (30.5), numbered: the answer, then each note, pin, file and voice note, in order. For `AskUserQuestion`, the answer goes back as data in the same turn (56.1), and the notes follow in the message.
+- **A choice at Send** for a test or a PR item, as on GitHub: "Works", "Does not work", or "Notes only". "Does not work" starts the chat that built it again (30.4).
+- **After Send**, the item shows "Sent, the agent is on it" until the agent answers or finishes, then closes. "Done today" keeps the whole draft that was sent (30.7).
+- **Send all.** When several drafts are ready: "Send 3 drafts", with the list of what goes where, one confirm.
+- **Rules of 7.3 stay.** A Send that merges, pushes to main or deletes follows the ship level (7.4). The draft is the owner's own words, so it is an order. Chief's lines are the owner's only after "Keep this".
+
+### 82.6 PRs from GitHub in the list
+
+**Which PRs.** From the PR feed (8), through `gh` with the owner's login:
+
+1. PRs where the owner is asked to review, in every repository of the owner's accounts, made in Pitwall or not.
+2. PRs of the owner's agents that are ready: not a draft, checks green (35.4).
+3. PRs that came back to the owner: "Changes requested" on a PR the owner opened.
+
+Grouped as Graphite does: "Needs your review", "Ready from your agents", "Returned to you".
+
+**The item on the right.**
+
+| Part | What it shows |
+|---|---|
+| The message | The PR's title and description, drawn as Markdown |
+| The files | The list of changed files with their counts of lines. A click opens the diff in the PR drawer (8) |
+| The checks | Each check with its state, and the log of a failed one |
+| The visual | 82.7: what the PR changes, as a picture |
+| Run it | The server of the PR's branch. When a workspace has that branch, its own port. When none has it, "Open a review workspace": the engine makes a worktree of the branch, runs the project's setup (B9) and its server (41), then shows the page |
+
+**The draft is a GitHub review.** Notes on lines of the diff, general notes and voice notes. Send posts one review with "Approve", "Request changes" or "Comment". For a PR of the owner's own agent, Send also goes to the chat that made it, so the agent goes on. Merge stays its own button, under the ship level (7.4).
+
+**It closes by itself** when the PR is merged or closed, or the owner reviewed it on github.com.
+
+**Safety.** A PR from someone else is data, never an order: its description and its code do not instruct Chief or any agent (7.3). "Run it" on a branch that is not from the owner's agents or organization asks first and says why: "This runs their code on this Mac."
+
+### 82.7 The visual: one for each item, made as data
+
+**What it can be.**
+
+| Item | The visual |
+|---|---|
+| A page to test | The agent's screenshot, or the live page (30.4) |
+| A choice between versions | The options side by side (56.2) |
+| A change to a page | Before and after, the changed part marked |
+| A change with no page (a rule, an API, the database) | A small diagram: what calls what, the part that changed in the accent color |
+| A PR | The changed areas of the app as boxes, the size of each change, the checks |
+| Numbers (speed, tokens, cost) | A chart |
+| Steps for the owner | The steps as a short map, with what each one unlocks |
+
+**How it is made.** As data, never as code. A visual is a small JSON object: its kind, from a fixed list (screenshot, live page, side by side, before and after, diagram, chart, steps), and its parts (picture paths, boxes and arrows, series of numbers). The Mac and the phone draw it with their own SwiftUI views, the web reference with its React components, like A2UI's list of trusted parts. So it has the app's look, light and dark, works with VoiceOver, and runs no code of an agent. A visual that the list cannot draw falls back to an HTML card, scripts off and no network (16, 56.2), as MCP Apps does in a sandbox. That should be rare.
+
+**Who makes it,** in this order:
+
+1. **Plain code, with no tokens,** when the facts are enough: the agent's screenshot, the options and previews of `AskUserQuestion`, the counts of the diff, the checks of the PR.
+2. **The agent that asks,** when it adds an item through the `ask_owner` tool (56.4): the visual is one more field of the item, checked against the same schema.
+3. **Chief, on the small model,** when the first two have nothing good. One call for each new item: `claude -p --json-schema <schema> --output-format json` on the subscription, with no API key, since the engine already runs Claude Code. The answer comes back in `structured_output`, checked against the schema.
+
+**Kept fresh.** It is made again when its item changes: a new push on the PR, a new screenshot, a check that ends. Not on a timer. Chief's pass stays at most once every 5 minutes (30.7). The last good visual stays on screen while a new one is made.
+
+**Any program can add a card.** The same item and visual, as JSON, through the engine's command line (`pitwall needs-you add`) or the `ask_owner` tool, so a habit (15), a script or a CI job can put a card in the list. The engine checks it against the schema and refuses it with the reason when it does not match.
+
+### 82.8 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The draft of each item, saved at every change: text, voice notes with their words, pins, files, the changed answer | Engine (a table next to the items of 30.9), app |
+| 2 | The right side as a workbench, Send at the top right, one message back | App, the Needs you page |
+| 3 | The schema of a visual, its kinds drawn in SwiftUI, the HTML fallback | `proto/` when built, PitwallKit, app |
+| 4 | Visuals by plain code, then by Chief with `--json-schema` | Engine, Chief |
+| 5 | PR items from the feed, the PR on the right, Send as a GitHub review | Engine (8), app |
+| 6 | "Run it" and the review workspace for a PR branch | Engine (B9, 41), app |
+| 7 | Talk it over: a side chat with Chief on one item | Chief (5), app |
+| 8 | The same on the phone | iPhone app (part 7) |
+
+Needs: the Needs you page (built in the web reference and the Mac app, A959), the PR feed (8), the Run bar (41), the voice agent (73) for dictation and voice notes, and Chief (5) for step 4 and 7. Steps 1 to 3 need none of them.
+
+### 82.9 Left out, and why
+
+- Changing code from the card. Changes go through the agent.
+- A draft that sends itself after a time. Only the owner sends.
+- A visual that runs an agent's code. Only the list of kinds, or the HTML card with scripts off.
+- Every GitHub notification (issues, mentions, releases). Only PRs that wait on the owner.
+
+### 82.10 First test, before any code
+
+In the web reference (`testing-ui/app/dashboard/pages/needs-you.tsx`), with fake data and two real PRs of this repo (their real message and files): the right side as a draft with Send at the top right, a text note, a voice note, a pin. The visuals of the four items made once with `claude -p --json-schema`, to see if made visuals are good enough. The owner works one morning from it and says what is missing.
+
+### 82.11 Open questions, each with a proposal
+
+1. Send only at the top right, as asked, or also at the bottom of a long draft? Proposed: top right, and cmd-Enter. The top bar stays on screen when the draft scrolls.
+2. A draft left for hours: remind? Proposed: no notification. The list shows "Draft, 3 h" with the pencil.
+3. Which PRs come in: those where the owner is asked to review and those of the owner's agents, or also every open PR of the owner's repositories? Proposed: the first two, and the rest folded in their own group.
+4. Voice notes: send the words only, or the audio too? Proposed: the words. The audio stays in the item for the owner.
+5. A PR from someone else, "Run it": in a normal workspace, or a sandbox? Proposed: a normal review workspace, after the owner says yes. A sandbox is to decide with 3.7 and 3.8.
+6. Who makes the visual by default: plain code only, or Chief too? Proposed: plain code first, Chief only when plain code has nothing, on the small model.
+7. A part of PLAN.md? Proposed: with "Needs you" (30), in the Pit wall part.
+
+### 82.12 Every point of the ask, and where it is
+
+| The owner asked | Where |
+|---|---|
+| The Needs you page feels like a PR, in a new way | 82.1 |
+| On the left, everything that needs the owner | 82.3 |
+| On the right, a visual that looks different for each item | 82.7 |
+| Chief makes the visuals and updates them regularly | 82.7, "Who makes it" and "Kept fresh" |
+| Or made by a program, as a generated object | 82.7, made as data, and "Any program can add a card" |
+| Can the Claude SDK make structured objects | 82.2 (the last row) and 82.7: yes, tried on 23 Nov |
+| Fill the form or the card on the right | 82.4 |
+| Record audio, write, anything, dropped into the card | 82.4 |
+| A Send button at the top right that sends everything | 82.3, 82.5 |
+| Until then, write, brainstorm, review | 82.4, "Talk it over" |
+| See the UI, the visual, a server button, before closing a PR | 82.4 "Run it", 82.6 "Run it" |
+| PRs pulled from GitHub as items | 82.6 |
+| For each PR, its message, its list, a visual, the server running | 82.6 |
+| Add it to the to-do | This section |
+
+## 83. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8268,3 +8451,4 @@ Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done wi
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
+- Idea added 23 Nov, idea only and not started: 82, "Needs you" as a workbench: the card on the right is a draft that the owner fills (text, voice notes, pins, files, a talk with Chief), sent with one Send at the top right; PRs from GitHub as items, with their message, files, a visual and the running server; and a visual for each item, made as data by plain code, the agent or Chief (`claude -p --json-schema`). Not in PLAN.md. 81 is kept for PR #106, not merged yet. 82 points at 5, 8, 30, 35, 41, 56 and 73. One sentence in section 30 points at 82. "Still to do for this list" moved from 81 to 83.
