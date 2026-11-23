@@ -29,30 +29,16 @@ The first five are written once in `engine/core/src/limits.rs` and once in `appl
 
 ### 2.1 Migration `engine/migrations/0014_part15.sql`
 
-Appended last to `MIGRATIONS` (its place is its version: after part 11's `0009_part11.sql`). The file name `0014` leaves 0010 to 0013 to part 12, which holds them in another workspace. SQLite cannot change a `CHECK` in place, so the table `idea` is made again with every row: `source` gets a third value, `shared`. No table points at `idea`.
+Appended last to `MIGRATIONS` (its place is its version: after part 11's `0009_part11.sql`). The file name `0014` leaves 0010 to 0013 to part 12, which holds them in another workspace. It only adds (`docs/TODO.md` 13.4 rule 4, `scripts/migrations-check.py`): the `CHECK` of `source` stays as it is, and a shared idea is stored as `typed` with `shared` 1, so a build of part 11 still reads every row.
 
 ```sql
--- Part 15 (CONTRACTS-15.md 2.1): ideas that change, their link, their photos.
-CREATE TABLE idea_new (
-  idea_id     TEXT PRIMARY KEY NOT NULL,
-  title       TEXT NOT NULL,
-  body        TEXT NOT NULL,
-  summary     TEXT NOT NULL,
-  transcript  TEXT NOT NULL,
-  source      TEXT NOT NULL CHECK (source IN ('voice', 'typed', 'shared')),
-  created_ms  INTEGER NOT NULL,
-  device_id   TEXT NOT NULL,
-  saved_ms    INTEGER NOT NULL,
-  talk_id     TEXT REFERENCES talk (talk_id),
-  edited_ms   INTEGER NOT NULL DEFAULT 0,
-  url         TEXT NOT NULL DEFAULT ''
-);
-INSERT INTO idea_new (idea_id, title, body, summary, transcript, source, created_ms, device_id, saved_ms, talk_id)
-  SELECT idea_id, title, body, summary, transcript, source, created_ms, device_id, saved_ms, talk_id FROM idea;
-DROP TABLE idea;
-ALTER TABLE idea_new RENAME TO idea;
-CREATE INDEX idea_by_created ON idea (created_ms DESC);
-CREATE INDEX idea_by_talk ON idea (talk_id);
+-- Part 15 (CONTRACTS-15.md 2.1). Additive: ideas that change, their link,
+-- the mark of a shared idea, and their photos.
+ALTER TABLE idea ADD COLUMN edited_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE idea ADD COLUMN url TEXT NOT NULL DEFAULT '';
+-- 1: the idea came from the share sheet. Its `source` is stored `typed` and
+-- read `shared` (2.2).
+ALTER TABLE idea ADD COLUMN shared INTEGER NOT NULL DEFAULT 0 CHECK (shared IN (0, 1));
 
 -- A photo is sent before the idea that lists it, so it has no foreign key.
 -- `place` is its position in the idea, NULL until a save lists it.
@@ -74,6 +60,7 @@ The photo bytes live in the database, in a table of their own, so a list never r
 
 ### 2.2 What the store keeps
 
+- **The source `shared`.** The protocol's `source` `shared` is stored as `source` `typed` with `shared` 1, and every read gives `shared` back for such a row. Nothing else of the engine sees the column.
 - **An edit.** `edited_ms` is when the owner last changed the idea on a device, 0 for an idea never changed. A save of a stored idea changes it only when its `edited_ms` is above the stored one: then `title`, `body`, `url`, `edited_ms` and the photos change, and nothing else (`summary`, `transcript`, `source`, `created_ms`, `device_id`, `saved_ms`, `talk_id` stay). Else nothing changes: a retry, or an older edit that came late.
 - **The photos of an idea.** The listed photos get `place` 0, 1, 2… in the order of the list. A photo of the idea that the list leaves out is deleted. Both in the transaction of the save.
 - **Unplaced photos.** A photo with `place` NULL and `saved_ms` older than `IDEA_PHOTO_UNPLACED` is deleted at each `put_idea_photo` (one `DELETE`, no timer).
@@ -83,13 +70,13 @@ The photo bytes live in the database, in a table of their own, so a list never r
 
 | Command | Result | Rules |
 |---|---|---|
-| `save_idea` (99, changed) | `idea` (66) | The rules of CONTRACTS-10.md 2.2, and: `source` is `voice`, `typed` or `shared`. `edited_ms` 0 or above. `url` empty, or `http://` or `https://` then at least one character, with no space and no control character, at most `IDEA_URL_MAX_BYTES`. `photo_ids`: at most `IDEA_PHOTOS_MAX`, each a UUID in lower case, none twice, else `INVALID_ARGUMENT`. Each must be a photo stored with this `idea_id`, else `FAILED_PRECONDITION` "Photo <photo_id> is not on this host. Send it first." and nothing changes. A new `idea_id`: stored as before, with `edited_ms`, `url` and the photos. A stored one: 2.2, "An edit". The answer is the idea as stored, with its photos |
+| `save_idea` (99, changed) | `idea` (66) | The rules of CONTRACTS-10.md 2.2, and: `source` is `voice`, `typed` or `shared`. `edited_ms` 0 or above. `url` empty, or `http://` or `https://` then at least one character, with no space and no control character, at most `IDEA_URL_MAX_BYTES`. `photo_ids`: at most `IDEA_PHOTOS_MAX`, each a UUID in lower case, none twice, else `INVALID_ARGUMENT`. A stored `idea_id` whose `edited_ms` is not below the one sent (a retry, or an older edit that came late): nothing changes and the answer is the stored idea, before any check of the photos. Else each listed photo must be stored with this `idea_id`, else `FAILED_PRECONDITION` "Photo <photo_id> is not on this host. Send it first." and nothing changes. A new `idea_id`: stored as before, with `edited_ms`, `url` and the photos. A stored one with an older `edited_ms`: 2.2, "An edit". The answer is the idea as stored, with its photos |
 | `put_idea_photo` (128) | `idea_photo` (85) | `photo_id` and `idea_id` UUIDs in lower case. `media_type` `image/jpeg`; `data` of 1 to `IDEA_PHOTO_MAX_BYTES` bytes that start with `FF D8 FF`; `width` and `height` 1 to `IDEA_PHOTO_MAX_EDGE`; else `INVALID_ARGUMENT`. A stored `photo_id` of the same idea: nothing changes, the answer is the stored photo (a retry). Of another idea: `INVALID_ARGUMENT`. When the idea holds `2 × IDEA_PHOTOS_MAX` photos already, placed or not: `LIMIT_EXCEEDED` "This idea has too many photos waiting." `device_id` is the caller's device, `saved_ms` the engine's clock. The idea itself need not exist yet |
 | `read_idea_photo` (129) | `idea_photo_data` (86) | The bytes of one stored photo, placed or not. Unknown: `NOT_FOUND` |
 | `list_ideas` (100, changed) | `ideas` (67) | Each idea also with `edited_ms`, `url` and `photos` (no bytes), in the order of `place`. `IDEA_LIST_BYTES` counts them |
 | `read_idea` (105, changed) | `idea` (66) | As `list_ideas`, with the transcript |
 
-None is stored as a command result for replay beyond the usual rules. Tests with the prefix `e1501_`: the migration of a store of part 11 with ideas of each kind (every row kept, the new columns empty, `shared` accepted after); a new idea with photos; an edit that changes the title, the body, the link and the photos (one removed, one added, the order changed); an older edit and a retry that change nothing; a photo not sent; each refusal of each rule above, one test each; the unplaced cleanup with a fake clock; the list and the read with photos and no bytes; `find_ideas` by link; `cli` refused for the two new commands; the two new arms refused on protocol 1.
+None is stored as a command result for replay beyond the usual rules. Tests with the prefix `e1501_`: the migration of a store of part 11 with ideas of each kind (every row kept, the new columns at their defaults, a `shared` idea saved after and read back as `shared`, and stored as `typed` with `shared` 1); a new idea with photos; an edit that changes the title, the body, the link and the photos (one removed, one added, the order changed); an older edit and a retry that change nothing; a photo not sent; each refusal of each rule above, one test each; the unplaced cleanup with a fake clock; the list and the read with photos and no bytes; `find_ideas` by link; `cli` refused for the two new commands; the two new arms refused on protocol 1.
 
 ## 4. The iPhone app (A1501)
 
@@ -163,7 +150,7 @@ In the dark look of the app (the extension shows the same `PhoneTheme`):
 - **Top:** Cancel on the left, "To charlot" in the middle (the name of the first host record; "To your Mac" with none), Save on the right.
 - **What came:** the photos as a row of thumbnails; or a link card (the title of the page and the site, the clean link in grey on one line); or the text, its first lines.
 - **Title:** a field, filled in this order: the title that the sharing app gave (`attributedTitle` or `attributedContentText`), else the page title from `LPMetadataProvider` within 3 s, else the first line of a text, else "Shared link: <site>" or "Shared photo". The owner can change it.
-- **Note:** "Add a note", several lines, optional: the body of the idea. The keyboard is not up at first.
+- **Note:** "Add a note", several lines, optional: the body of the idea. The keyboard is not up at first. A shared text goes into the body after the note (less the line that became the title), and a link longer than `IDEA_URL_MAX_BYTES` goes into the body too, so nothing shared is lost.
 - **Save:** the button becomes "Saving to charlot…", then "Saved to charlot" with a check, and the card closes 0.6 s later. After `SHARE_SEND_TIMEOUT` with no answer: "Saved on this iPhone. It goes to charlot when Bastion opens." and a Done button. With no host record: "Saved on this iPhone. Pair Bastion with your Mac to send it." The idea is never lost: it is in the shared inbox before anything is sent.
 
 **The clean link.** For `x.com` and `twitter.com`: the host becomes `x.com`, and the query keys `s`, `t` are removed. For every link: the query keys that start with `utm_` are removed. Nothing else changes.
@@ -173,7 +160,7 @@ In the dark look of the app (the extension shows the same `PhoneTheme`):
 ### 5.3 How it travels
 
 1. **Written first.** The idea and its photos go into the shared inbox (`SharedInbox.add`) before Save shows anything else.
-2. **Sent by the extension.** It reads `SharedHosts` and dials the first record as the app does (`Connection` with `KeyedCredentials`, the device key through `KeychainDeviceKeys(service: PhoneFolder.keychainService)`, `TailnetCheck`, `WebSocketDialer`), sends each photo then the idea (4.2), and on the answer marks the item `sent` with the stored idea (`SharedInbox.markSent`), then closes the connection. It asks for no stream. It keeps itself alive with `ProcessInfo.performExpiringActivity` while it sends.
+2. **Sent by the extension.** It reads `SharedHosts` and dials the first record as the app does (`Connection` with `KeyedCredentials`, the device key through `KeychainDeviceKeys(service: PhoneFolder.keychainService)`, `TailnetCheck`, `WebSocketDialer`), sends each photo then the idea (4.2), and on the answer marks the item `sent` with the stored idea (`SharedInbox.markSent`), then closes the connection. It reads only the answers of its commands: the `host` stream that `Connection` subscribes to after `welcome` is left unread, and the connection is short. It keeps itself alive with `ProcessInfo.performExpiringActivity` while it sends.
 3. **Or later by the app** (4.7), when no answer came in time.
 
 ### 5.4 The folder `Share/`
