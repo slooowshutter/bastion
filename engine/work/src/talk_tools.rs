@@ -13,11 +13,13 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pitwall_agent::hub;
 use pitwall_core::limits::{
-    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT, VOICE_WEB_SEARCH_TURNS,
+    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, TOOL_DRAIN, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT,
+    VOICE_WEB_SEARCH_TURNS,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -36,7 +38,7 @@ use crate::talk_todos::{self, Scratch};
 const FOUND_TEXT_MAX: usize = 200;
 
 /// The tools that run beside the reader of the talk (card EV1).
-const APART: [&str; 3] = ["web_search", "find_todos", "read_todo"];
+const APART: [&str; 3] = [WEB_SEARCH, "find_todos", "read_todo"];
 
 /// `agent` of a feedback of the voice agent.
 const FEEDBACK_AGENT: &str = "voice";
@@ -48,8 +50,16 @@ const FEEDBACK_MODEL: &str = "elevenlabs";
 /// The model of `web_search`: quick, and enough to read search results.
 const SEARCH_MODEL: &str = "haiku";
 
-/// The only tools of the run of `web_search`.
-const SEARCH_TOOLS: &str = "WebSearch,WebFetch";
+/// The only tool of the run of `web_search`. Not `WebFetch`: a page that
+/// a search found could steer a later search into fetching an address that
+/// carries what the agent heard (the to-do file), so the run only searches.
+const SEARCH_TOOLS: &str = "WebSearch";
+
+/// The tool that runs one at a time in a talk (`talk.rs`).
+pub(crate) const WEB_SEARCH: &str = "web_search";
+
+/// The answer to a `web_search` while another one runs.
+pub(crate) const SEARCH_RUNNING: &str = "A search is already running; wait for it.";
 
 /// What the agent hears when a search did not end well.
 const SEARCH_FAILED: &str = "The web search failed.";
@@ -96,7 +106,7 @@ impl Engine {
     /// own beside the reader of the talk.
     pub(crate) async fn talk_tool_apart(&self, name: &str, arguments: &Map<String, Value>) -> ToolAnswer {
         match name {
-            "web_search" => self.web_search(arguments).await,
+            WEB_SEARCH => self.web_search(arguments).await,
             "find_todos" => self.find_todos(arguments).await,
             "read_todo" => self.read_todo(arguments).await,
             _ => ToolAnswer::error(format!("The host has no tool named {name}.")),
@@ -136,8 +146,8 @@ impl Engine {
     }
 
     /// `web_search { query }`: one run of Claude Code on the host, on the
-    /// owner's subscription, in an empty folder of its own, with the web
-    /// tools only, killed after `VOICE_WEB_SEARCH_TIMEOUT`. The answer is
+    /// owner's subscription, in an empty folder of its own, with the tool
+    /// `WebSearch` only, killed after `VOICE_WEB_SEARCH_TIMEOUT`. The answer is
     /// made for the ear and cut at `VOICE_WEB_SEARCH_ANSWER_MAX_BYTES`.
     async fn web_search(&self, arguments: &Map<String, Value>) -> ToolAnswer {
         let query = match text(arguments, "query") {
@@ -356,10 +366,62 @@ fn search_prompt(query: &str) -> String {
     )
 }
 
+/// The process group of one run of `web_search`: killed when this drops,
+/// so a run whose task stops with its talk leaves nothing behind.
+struct Group(Option<rustix::process::Pid>);
+
+impl Group {
+    fn kill(&mut self) {
+        let Some(group) = self.0.take() else { return };
+        if let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::warn!(%error, "the processes of a web search could not be killed");
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// What a pipe gave: shared with its reader, so that a reader that is
+/// stopped loses nothing of what it read (as `tools::run`).
+type Kept = Arc<Mutex<Vec<u8>>>;
+
+/// Reads a pipe to its end into `kept`. A read that fails keeps what came,
+/// and its cause goes to the log.
+async fn read_into(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) {
+    let Some(mut pipe) = pipe else { return };
+    let mut buf = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(&buf[..n]),
+            Err(error) => {
+                tracing::warn!(%error, "the output of a web search could not be read to its end");
+                break;
+            }
+        }
+    }
+}
+
+fn taken(kept: &Kept) -> Vec<u8> {
+    std::mem::take(&mut *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
 /// One run of `program` (Claude Code) for `web_search`, in the new empty
 /// folder `folder`, as a chat runs it (`AgentProcess::start`): the engine's
 /// environment without the settings of an agent that started the engine,
-/// and the default account. Its own process group, killed at `wait`.
+/// and the default account. Its own process group, killed at `wait`, and
+/// when the task of the run stops. As `tools::run`, its pipes get
+/// `TOOL_DRAIN` after it ends: what it left behind that holds them open is
+/// killed then, and does not hold up the answer.
 async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) -> Searched {
     if let Err(error) = tokio::fs::create_dir_all(folder).await {
         return Searched::Failed(format!("its folder could not be made: {error}"));
@@ -391,28 +453,30 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
         Ok(child) => child,
         Err(error) => return Searched::Failed(format!("claude did not start: {error}")),
     };
-    let group = child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32));
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    // Dropped in the other order: the readers stop, then the group is
+    // killed while `child` is not reaped yet, so its ID is not taken again.
+    let mut group = Group(child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32)));
+    let (said, told) = (Kept::default(), Kept::default());
     // Both pipes are read while it runs: a full pipe would stop it.
-    let ran = tokio::time::timeout(wait, async {
-        let (said, told, status) = tokio::join!(read_all(stdout), read_all(stderr), child.wait());
-        status.map(|status| (status, said, told))
-    })
-    .await;
-    let (status, said, told) = match ran {
-        Ok(Ok(done)) => done,
+    let mut readers = tokio::task::JoinSet::new();
+    readers.spawn(read_into(child.stdout.take(), said.clone()));
+    readers.spawn(read_into(child.stderr.take(), told.clone()));
+    let status = match tokio::time::timeout(wait, child.wait()).await {
+        Ok(Ok(status)) => status,
         Ok(Err(error)) => return Searched::Failed(format!("claude could not be waited for: {error}")),
         Err(_) => {
-            // The group while its leader is not reaped yet: its ID cannot be taken again.
-            if let Some(group) = group
-                && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-                && error != rustix::io::Errno::SRCH
-            {
-                tracing::warn!(%error, "a web search could not be killed at its time limit");
-            }
+            group.kill();
             return Searched::TimedOut;
         }
     };
+    let drained = tokio::time::timeout(TOOL_DRAIN, async { while readers.join_next().await.is_some() {} }).await;
+    match drained {
+        // Nothing of the group holds the pipes: the group may be gone and its ID free.
+        Ok(()) => group.0 = None,
+        Err(_) => group.kill(),
+    }
+    readers.abort_all();
+    let (said, told) = (taken(&said), taken(&told));
     let said = String::from_utf8_lossy(&said);
     let said = said.trim();
     if !status.success() {
@@ -431,18 +495,6 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
                 .to_string(),
         ),
     }
-}
-
-/// What a pipe gave until its end. A read that fails keeps what came, and
-/// its cause goes to the log.
-async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if let Some(mut pipe) = pipe
-        && let Err(error) = pipe.read_to_end(&mut bytes).await
-    {
-        tracing::warn!(%error, "the output of a web search could not be read to its end");
-    }
-    bytes
 }
 
 /// An argument that may be missing: then it is empty.
@@ -662,7 +714,7 @@ mod tests {
         assert!(flags.contains("say its date"), "{flags}");
         assert!(
             flags.ends_with(
-                "--model haiku --tools WebSearch,WebFetch --allowedTools WebSearch,WebFetch --max-turns 4 \
+                "--model haiku --tools WebSearch --allowedTools WebSearch --max-turns 4 \
                  --output-format text --strict-mcp-config --setting-sources  --no-session-persistence"
             ),
             "{flags}"
@@ -675,22 +727,25 @@ mod tests {
         let folder = dir.path().join("search");
         // The time limit: the stand-in and the sleep that it started are killed.
         let pid = dir.path().join("pid");
-        let slow = script(dir.path(), "slow", &format!("sleep 30 & echo $! > {}; wait", pid.display()));
-        let started = std::time::Instant::now();
-        assert_eq!(
-            search_web(&slow, "q", &folder, Duration::from_millis(500)).await,
-            Searched::TimedOut
+        let slow = script(
+            dir.path(),
+            "slow",
+            &format!("sleep 30 & echo $! > {pid}.new && mv {pid}.new {pid}; wait", pid = pid.display()),
         );
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let child: i32 = std::fs::read_to_string(&pid).expect("pid").trim().parse().expect("a pid");
-        let gone = async {
-            while rustix::process::test_kill_process(rustix::process::Pid::from_raw(child).expect("pid")).is_ok() {
+        let started = std::time::Instant::now();
+        let into = folder.clone();
+        let run = tokio::spawn(async move { search_web(&slow, "q", &into, Duration::from_secs(3)).await });
+        let started_sleep = async {
+            while !pid.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(5), gone)
+        tokio::time::timeout(Duration::from_secs(5), started_sleep)
             .await
-            .expect("its group is killed");
+            .expect("the stand-in runs");
+        assert_eq!(run.await.expect("the search"), Searched::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        gone(pid_in(&pid), "the sleep that it started").await;
         // A failure: its cause for the log, never the answer.
         let failing = script(dir.path(), "failing", "echo 'half an answer'; echo 'Error: no login' >&2; exit 1");
         let Searched::Failed(cause) = search_web(&failing, "q", &folder, Duration::from_secs(20)).await else {
@@ -712,6 +767,66 @@ mod tests {
             panic!("an answer")
         };
         assert_eq!(answer, "é".repeat(VOICE_WEB_SEARCH_ANSWER_MAX_BYTES / 2));
+    }
+
+    /// True while the process `pid` is there.
+    fn alive(pid: i32) -> bool {
+        rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    }
+
+    async fn gone(pid: i32, what: &str) {
+        let wait = async {
+            while alive(pid) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .unwrap_or_else(|_| panic!("{what} is killed"));
+    }
+
+    fn pid_in(file: &Path) -> i32 {
+        std::fs::read_to_string(file).expect("pid").trim().parse().expect("a pid")
+    }
+
+    #[tokio::test]
+    async fn ev1_a_search_that_ended_does_not_wait_for_what_holds_its_pipes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pid = dir.path().join("pid");
+        // The answer, then a process left behind that holds stdout and stderr open.
+        let program = script(
+            dir.path(),
+            "claude",
+            &format!("echo 'Sunny.'; sleep 30 & echo $! > {}; exit 0", pid.display()),
+        );
+        let started = std::time::Instant::now();
+        let searched = search_web(&program, "q", &dir.path().join("search"), Duration::from_secs(20)).await;
+        assert_eq!(searched, Searched::Answer("Sunny.".into()));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        gone(pid_in(&pid), "what it left behind").await;
+    }
+
+    #[tokio::test]
+    async fn ev1_a_search_stopped_with_its_talk_kills_its_whole_group() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (leader, child) = (dir.path().join("leader"), dir.path().join("child"));
+        let program = script(
+            dir.path(),
+            "claude",
+            &format!("echo $$ > {}; sleep 30 & echo $! > {}; wait", leader.display(), child.display()),
+        );
+        let folder = dir.path().join("search");
+        let run = tokio::spawn(async move { search_web(&program, "q", &folder, Duration::from_secs(30)).await });
+        let wait = async {
+            while !(leader.exists() && child.exists() && std::fs::read_to_string(&child).is_ok_and(|text| text.ends_with('\n'))) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait).await.expect("the search runs");
+        run.abort();
+        assert!(run.await.expect_err("aborted").is_cancelled());
+        gone(pid_in(&leader), "the stand-in").await;
+        gone(pid_in(&child), "what it started").await;
     }
 
     /// An engine of a temp root with no network, as `push.rs` makes one, with

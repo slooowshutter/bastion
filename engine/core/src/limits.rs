@@ -1033,7 +1033,7 @@ pub const VOICE_CREDITS_LOW: i64 = 1_000;
 pub const VOICE_WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// The turns that the run of `web_search` may take (`--max-turns`): a
-/// search, a page or two, and the answer.
+/// search or two, and the answer.
 pub const VOICE_WEB_SEARCH_TURNS: u32 = 4;
 
 /// The answer of `web_search`, in UTF-8 bytes: more is cut at a character.

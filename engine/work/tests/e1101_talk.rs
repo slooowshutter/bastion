@@ -1293,8 +1293,9 @@ async fn e1101_the_log_of_a_talk_holds_no_line_of_it() {
 
 /// Card EV1: a tool that waits on a process runs beside the talk. While the
 /// stand-in of `claude` of a `web_search` runs, a ping is answered, a line
-/// is stored and sent, and a `save_feedback` is answered; the search
-/// answers when it ends. A search that still runs when the part ends is
+/// is stored and sent, a `save_feedback` is answered, and a second
+/// `web_search` is refused at once; the search answers when it ends, and
+/// the next one may run. A search that still runs when the part ends is
 /// killed with it.
 #[tokio::test(flavor = "multi_thread")]
 async fn ev1_a_web_search_runs_beside_the_talk_and_stops_with_it() {
@@ -1338,6 +1339,13 @@ async fn ev1_a_web_search_runs_beside_the_talk_and_stops_with_it() {
         ))
         .await;
     assert_eq!(agent.tool_result("call_feedback").await, ("Feedback saved.".to_string(), false));
+    // One search at a time: the second is answered at once, and starts nothing.
+    agent.send(&call("call_twice", "web_search", json!({"query": "rain again"}))).await;
+    assert_eq!(
+        agent.tool_result("call_twice").await,
+        ("A search is already running; wait for it.".to_string(), true)
+    );
+    assert_eq!(std::fs::read_to_string(&pids).expect("pids").lines().count(), 1);
     let feedback = t.w.stored(|s| s.list_feedback());
     assert_eq!(
         (feedback.len(), feedback[0].chat_id.as_str(), feedback[0].agent.as_str()),

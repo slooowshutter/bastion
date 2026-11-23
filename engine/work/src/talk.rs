@@ -17,14 +17,15 @@
 //!
 //! The tools that wait on a process or the network (`web_search`, the
 //! to-do file: card EV1) run beside the reader in a task each, and answer
-//! when they end; they stop with the part.
+//! when they end; they stop with the part. One `web_search` runs at a time
+//! in a part: another one while it runs is answered at once with an error.
 //!
 //! Nothing of a talk goes to the log: no audio, no line, no tool argument,
 //! no signed address, no key. The log says that a part started and ended,
 //! its `talk_id`, its reason, and the causes of errors.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pitwall_core::EngineError;
@@ -425,8 +426,9 @@ impl Engine {
             let (engine, part, phone, sender) = (self.clone(), part.clone(), phone.clone(), agent.sender());
             tokio::task::spawn_blocking(move || engine.store_work(&part, queue, &phone, &sender))
         };
-        // The tools that run beside the reader (card EV1).
+        // The tools that run beside the reader (card EV1), and whether a web search is one of them.
         let mut apart = tokio::task::JoinSet::new();
+        let searching = Arc::new(AtomicBool::new(false));
         let mut live = Live::default();
         let quiet = tokio::time::sleep(setup.no_audio_end);
         tokio::pin!(quiet);
@@ -445,9 +447,22 @@ impl Engine {
                 },
                 received = agent.next() => match received {
                     Received::Message(FromAgent::ToolCall { call_id, name, parameters }) if talk_tools::runs_apart(&name) => {
+                        let search = (name == talk_tools::WEB_SEARCH).then(|| searching.clone());
+                        if search.as_ref().is_some_and(|searching| searching.swap(true, Ordering::AcqRel)) {
+                            agent.send(ToAgent::ToolResult {
+                                call_id: &call_id,
+                                result: talk_tools::SEARCH_RUNNING,
+                                is_error: true,
+                            });
+                            continue;
+                        }
                         let (engine, sender) = (self.clone(), agent.sender());
+                        // Free again when the search ends, also by a panic.
+                        let searching = search.map(Searching);
                         apart.spawn(async move {
                             let answer = engine.talk_tool_apart(&name, &parameters).await;
+                            // Free before the answer: the agent's next search may come at once.
+                            drop(searching);
                             sender.send(ToAgent::ToolResult {
                                 call_id: &call_id,
                                 result: &answer.text,
@@ -682,6 +697,15 @@ impl Engine {
             )));
         }
         self.store(|s| s.set_voice_settings(&set.music, &set.voice_id, name, now()))
+    }
+}
+
+/// A web search that runs in a part: its flag is cleared when this drops.
+struct Searching(Arc<AtomicBool>);
+
+impl Drop for Searching {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
