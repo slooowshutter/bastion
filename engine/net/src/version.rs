@@ -13,7 +13,8 @@
 //! Search only adds to protocol 2 too (CONTRACTS-9.md section 3): a
 //! connection of version 1 gets no `search_files`, so no `search_results`.
 //! So do the ideas, the feedback and the voice of part 10 (CONTRACTS-10.md):
-//! commands 99 to 105, results 66 to 70.
+//! commands 99 to 105, results 66 to 70. And the database browser of part 13
+//! (CONTRACTS-13.md section 9): commands 121 to 127, results 81 to 84.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
@@ -112,6 +113,14 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::SetVoiceKey(_)
                 | Body::StartVoice(_)
                 | Body::ReadIdea(_)
+                // Part 13 (CONTRACTS-13.md section 9).
+                | Body::ListDataConnections(_)
+                | Body::ReadDataSchema(_)
+                | Body::ReadDataStructure(_)
+                | Body::ReadDataRows(_)
+                | Body::RunDataQuery(_)
+                | Body::ReadDataCell(_)
+                | Body::StopDataRun(_)
         )
     );
     if version < 2 && new_in_2 {
