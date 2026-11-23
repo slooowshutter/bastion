@@ -5,7 +5,10 @@ import PitwallKit
 // Card A1001 (CONTRACTS-10.md 5.1, 5.2). The ideas of the phone: those that
 // wait in `ideas-pending.json` and those that the host keeps. Every idea goes
 // to the first record of the phone, the Mac of the pill of the workspaces.
-// Card A1101 (CONTRACTS-11.md 7.7): the talks of that host too.
+// Card A1101 (CONTRACTS-11.md 7.7): the talks of that host too. Card A1501
+// (CONTRACTS-15.md 4.2, 4.3, 4.7): the photos of an idea go first, then the
+// idea; an edit waits in the file as a whole idea, and only the answer of
+// the version that waits takes it out; what the share extension left comes in.
 
 /// The host that keeps the ideas, as the store needs it. The app gives
 /// `IdeasHost.firstRecord(of:)`; tests give their own.
@@ -70,6 +73,8 @@ enum IdeasError: Error, Equatable, CustomStringConvertible {
     case refused(String)
     /// The host answered with another result.
     case unexpected
+    /// The phone has no file of a photo and the host does not have it either.
+    case photoGone
 
     var description: String {
         switch self {
@@ -77,6 +82,7 @@ enum IdeasError: Error, Equatable, CustomStringConvertible {
         case .notConnected(let host): "\(host.isEmpty ? "Your Mac" : host) is not connected."
         case .refused(let message): message
         case .unexpected: "Your Mac answered something else."
+        case .photoGone: "This photo is not on this iPhone or on your Mac."
         }
     }
 }
@@ -109,6 +115,17 @@ final class IdeasStore {
 
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let file: PendingIdeasFile
+    /// Card A1501: `idea-photos/`, next to the pending file.
+    @ObservationIgnored let photos: IdeaPhotoFiles
+    /// What the share extension left (4.7); nil where there is no App Group.
+    @ObservationIgnored private let inbox: SharedInbox?
+    /// The photos that this run sent with `put_idea_photo`.
+    @ObservationIgnored private var sentPhotos: Set<String> = []
+    /// The photos that an edit took out of an idea: their files go once the
+    /// host answered the edit.
+    @ObservationIgnored private var dropped: [String: Set<String>] = [:]
+    /// The reads of photos on their way: one for each photo.
+    @ObservationIgnored private var reads: [String: Task<Data, any Error>] = [:]
     /// The saves on their way: one at a time for each idea.
     @ObservationIgnored private var sending: Set<String> = []
     @ObservationIgnored private var listing = false
@@ -119,9 +136,13 @@ final class IdeasStore {
 
     /// Reads the pending file. A file that cannot be read is logged with its
     /// cause and set aside by `PendingIdeasFile.load`; the store starts empty.
-    init(file: PendingIdeasFile, host: IdeasHost) {
+    /// `photos` is `idea-photos/` next to the file unless a test gives
+    /// another; `inbox` is the shared inbox of the app (4.7).
+    init(file: PendingIdeasFile, host: IdeasHost, photos: IdeaPhotoFiles? = nil, inbox: SharedInbox? = nil) {
         self.file = file
         self.host = host
+        self.photos = photos ?? IdeaPhotoFiles(url: file.url.deletingLastPathComponent().appendingPathComponent("idea-photos", isDirectory: true))
+        self.inbox = inbox
         do {
             // A file of an older build may hold an idea over the limits.
             pending = try file.load().map(\.cutToLimits)
@@ -141,6 +162,12 @@ final class IdeasStore {
         pending.contains { $0.ideaID == ideaID }
     }
 
+    /// The idea as the phone has it now: the version that waits, else the
+    /// one of the host.
+    func version(_ ideaID: String) -> PhoneIdea? {
+        pending.first { $0.ideaID == ideaID } ?? saved.first { $0.ideaID == ideaID }
+    }
+
     var hostReady: Bool { host.isReady() }
     var hostName: String { host.name() }
 
@@ -152,6 +179,12 @@ final class IdeasStore {
     func save(_ new: PhoneIdea) {
         // Cut before the file: a host never refuses it for its size.
         let idea = new.cutToLimits
+        // An edit (CONTRACTS-15.md 4.3) takes the place of the version that
+        // waits; the photos it leaves out go once the host has it.
+        if let before = version(idea.ideaID) {
+            let kept = Set(idea.photos.map(\.photoID))
+            dropped[idea.ideaID, default: []].formUnion(before.photos.map(\.photoID).filter { !kept.contains($0) })
+        }
         pending.removeAll { $0.ideaID == idea.ideaID }
         pending.append(idea)
         writeFile()
@@ -281,14 +314,31 @@ final class IdeasStore {
         }
     }
 
-    /// One save on its way. Only an answer `idea` takes it out of the file.
+    /// One save on its way (CONTRACTS-15.md 4.2): the photos that this run
+    /// did not send yet, one at a time and in order, then `save_idea`. A
+    /// photo that the host does not have (`FAILED_PRECONDITION`) is sent
+    /// again once, then the save. Only an answer `idea` for the version that
+    /// waits takes it out of the file (4.3); a version that came while this
+    /// one was on its way goes next.
     private func send(_ idea: PhoneIdea) async {
-        defer { sending.remove(idea.ideaID) }
+        defer {
+            sending.remove(idea.ideaID)
+            if let waiting = pending.first(where: { $0.ideaID == idea.ideaID }), waiting != idea { send() }
+        }
         do {
-            let result = try await host.run(.saveIdea(idea.command))
+            guard try await sendPhotos(of: idea, onHost: Set(saved.first { $0.ideaID == idea.ideaID }?.photos.map(\.photoID) ?? [])) else {
+                return
+            }
+            var result = try await host.run(.saveIdea(idea.command))
+            if case .error(let error)? = result.result, error.code == .failedPrecondition, !idea.photos.isEmpty {
+                let named = idea.photos.filter { error.message.contains($0.photoID) }
+                ideasLog.notice("save_idea \(idea.ideaID, privacy: .public) lacks a photo: \(error.message, privacy: .public)")
+                guard try await sendPhotos(of: idea, again: named.isEmpty ? idea.photos : named) else { return }
+                result = try await host.run(.saveIdea(idea.command))
+            }
             switch result.result {
             case .idea(let stored)?:
-                keep(PhoneIdea(stored))
+                took(PhoneIdea(stored), for: idea)
             case .error(let error)?:
                 ideasLog.error("save_idea \(idea.ideaID, privacy: .public) refused: \(error.message, privacy: .public)")
                 refused[idea.ideaID] = error.message
@@ -301,11 +351,94 @@ final class IdeasStore {
         }
     }
 
+    /// The line of an idea that a host of part 11 cannot save: it knows no
+    /// photo and no edit (4.2, "An older host").
+    nonisolated static let olderHost = "Your Mac runs an older Bastion. Update it to save this change."
+
+    /// Sends the photos of `idea` with `put_idea_photo`: those this run has
+    /// not sent and the host did not list (`onHost`), or every one of
+    /// `again`. A photo with no file here is left to the host, which has it
+    /// when it listed it; sent again, it fails the save. False when the
+    /// host refused one: its reason is kept on the idea.
+    private func sendPhotos(of idea: PhoneIdea, onHost: Set<String> = [], again: [PhoneIdeaPhoto]? = nil) async throws -> Bool {
+        let wanted = again ?? idea.photos.filter { !sentPhotos.contains($0.photoID) && !onHost.contains($0.photoID) }
+        for photo in wanted {
+            guard let data = try photos.read(photo.photoID) else {
+                guard again != nil else { continue }
+                ideasLog.error("photo \(photo.photoID, privacy: .public) of idea \(idea.ideaID, privacy: .public) has no file")
+                refused[idea.ideaID] = IdeasError.photoGone.description
+                return false
+            }
+            var put = PWPutIdeaPhoto()
+            put.photoID = photo.photoID
+            put.ideaID = idea.ideaID
+            put.mediaType = "image/jpeg"
+            put.width = UInt32(clamping: photo.width)
+            put.height = UInt32(clamping: photo.height)
+            put.data = data
+            let result = try await host.run(.putIdeaPhoto(put))
+            switch result.result {
+            case .ideaPhoto?:
+                sentPhotos.insert(photo.photoID)
+            case .error(let error)?:
+                ideasLog.error("put_idea_photo \(photo.photoID, privacy: .public) refused: \(error.message, privacy: .public)")
+                refused[idea.ideaID] = Self.isOlderHost(error) ? Self.olderHost : error.message
+                return false
+            default:
+                ideasLog.error("put_idea_photo \(photo.photoID, privacy: .public) got another result")
+                refused[idea.ideaID] = IdeasError.unexpected.description
+                return false
+            }
+        }
+        return true
+    }
+
+    /// A host of part 11 answers a command it does not know with
+    /// `INVALID_ARGUMENT`: "the command has no body" on protocol 2, the
+    /// protocol error on 1.
+    nonisolated static func isOlderHost(_ error: PWError) -> Bool {
+        guard error.code == .invalidArgument else { return false }
+        let text = error.message.lowercased()
+        return text.contains("no body") || text.contains("unknown") || text.contains("protocol 2")
+    }
+
+    /// The host answered `stored` for the version `sent`. A host that kept
+    /// no edit time or no link is an older one: the idea stays, with its
+    /// reason. Else the list gets the stored idea, and the file loses the
+    /// version that waits only when it is the one answered (4.3), or older
+    /// than what the host holds.
+    private func took(_ stored: PhoneIdea, for sent: PhoneIdea) {
+        if stored.editedMs < sent.editedMs || (!sent.url.isEmpty && stored.url.isEmpty) {
+            ideasLog.error("idea \(sent.ideaID, privacy: .public) went to an older host: kept on the phone")
+            refused[sent.ideaID] = Self.olderHost
+            return
+        }
+        let waiting = pending.first { $0.ideaID == sent.ideaID }
+        if let waiting, waiting.editedMs <= stored.editedMs {
+            pending.removeAll { $0.ideaID == sent.ideaID }
+            writeFile()
+        }
+        refused[sent.ideaID] = nil
+        list(stored)
+        // The files of the photos that an edit took out, unless a version
+        // that still waits has them again.
+        let inUse = Set(stored.photos.map(\.photoID) + (pending.first { $0.ideaID == sent.ideaID }?.photos.map(\.photoID) ?? []))
+        if let gone = dropped[sent.ideaID] {
+            for photoID in gone where !inUse.contains(photoID) { photos.remove(photoID) }
+            dropped[sent.ideaID] = gone.intersection(inUse).isEmpty ? nil : gone.intersection(inUse)
+        }
+    }
+
     /// The host answered `idea`: out of the file, into the list.
     private func keep(_ idea: PhoneIdea) {
         pending.removeAll { $0.ideaID == idea.ideaID }
         refused[idea.ideaID] = nil
         writeFile()
+        list(idea)
+    }
+
+    /// Into the list as the host keeps it, newest first.
+    private func list(_ idea: PhoneIdea) {
         // The list does not hold transcripts: `read_idea` gives it.
         var listed = idea
         listed.transcript = ""
@@ -313,6 +446,85 @@ final class IdeasStore {
         saved.removeAll { $0.ideaID == idea.ideaID }
         saved.append(listed)
         saved.sort(by: Self.newestFirst)
+    }
+
+    // MARK: Photos (CONTRACTS-15.md 4.2)
+
+    /// The bytes of one photo: from `idea-photos/` when the phone has it,
+    /// else read from the host once (`read_idea_photo`) and kept there, so
+    /// that it is never read again. Throws `notConnected` at once when the
+    /// host is not ready.
+    func photoData(_ photoID: String) async throws -> Data {
+        if let data = try photos.read(photoID) { return data }
+        if let reading = reads[photoID] { return try await reading.value }
+        let reading = Task { [host, photos] () async throws -> Data in
+            guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+            var read = PWReadIdeaPhoto()
+            read.photoID = photoID
+            let result = try await host.run(.readIdeaPhoto(read))
+            switch result.result {
+            case .ideaPhotoData(let photo)?:
+                do {
+                    try photos.write(photo.data, photoID: photoID)
+                } catch {
+                    ideasLog.error("photo \(photoID, privacy: .public) cannot be kept: \(String(describing: error), privacy: .public)")
+                }
+                return photo.data
+            case .error(let error)?:
+                throw IdeasError.refused(error.message)
+            default:
+                throw IdeasError.unexpected
+            }
+        }
+        reads[photoID] = reading
+        defer { reads[photoID] = nil }
+        return try await reading.value
+    }
+
+    // MARK: The shared inbox (CONTRACTS-15.md 4.7)
+
+    /// Takes what the share extension left, in the order it came: the
+    /// photos move into `idea-photos/`, each idea into the pending file (or,
+    /// when the extension sent it already, into the list alone), and only
+    /// then are the items removed from the inbox, so that a crash loses
+    /// nothing. Then the file goes out. At each start and each time the app
+    /// comes to the front, before anything else of the Ideas tab.
+    func takeShared() {
+        guard let inbox else { return }
+        let items: [SharedItem]
+        do {
+            items = try inbox.items()
+        } catch {
+            ideasLog.error("the shared inbox cannot be read: \(String(describing: error), privacy: .public)")
+            return
+        }
+        guard !items.isEmpty else { return }
+        for item in items {
+            var idea = PhoneIdea(shared: item)
+            for photo in item.photos {
+                do {
+                    try photos.take(inbox.photoURL(photo.photoID), photoID: photo.photoID)
+                } catch {
+                    ideasLog.error("shared photo \(photo.photoID, privacy: .public) cannot be moved: \(String(describing: error), privacy: .public)")
+                }
+            }
+            if item.sent {
+                list(idea)
+            } else {
+                // A photo with no file anywhere cannot be sent: the idea goes without it.
+                idea.photos.removeAll { !photos.has($0.photoID) }
+                pending.removeAll { $0.ideaID == idea.ideaID }
+                pending.append(idea.cutToLimits)
+            }
+        }
+        do {
+            try file.write(pending)
+            try inbox.remove(Set(items.map(\.ideaID)))
+        } catch {
+            // The items stay in the inbox and come in again, in place, at the next start.
+            ideasLog.error("the shared inbox cannot be taken in: \(String(describing: error), privacy: .public)")
+        }
+        send()
     }
 
     private func writeFile() {

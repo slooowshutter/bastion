@@ -5,7 +5,9 @@ import os
 // Card A1001 (CONTRACTS-10.md 5.1, 5.2). One idea as the phone keeps it, and
 // the file that makes saving never fail: an idea is written to
 // `ideas-pending.json` first, then sent with `save_idea`, and it leaves the
-// file only when the host answers it with `idea`.
+// file only when the host answers it with `idea`. Card A1501 (CONTRACTS-15.md
+// 4.2, 4.3): an idea also has a link, the time of its last edit and photos,
+// whose bytes stay in `idea-photos/`.
 
 let ideasLog = Logger(subsystem: "dev.pitwall.phone", category: "ideas")
 
@@ -28,24 +30,36 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
     /// Card A1101 (CONTRACTS-11.md 2.2): the talk it was said in, or empty.
     /// Only the host sets it, so the pending file never holds it.
     var talkID = ""
+    /// Card A1501 (CONTRACTS-15.md 4.2): the link the idea is about, or empty.
+    var url = ""
+    /// When the owner last changed it on a device, in milliseconds since
+    /// 1970; 0 for an idea never changed.
+    var editedMs: Int64 = 0
+    /// The photos, the first one first. Their bytes are in `idea-photos/`.
+    var photos: [PhoneIdeaPhoto] = []
 
     var id: String { ideaID }
 
-    /// The two values of `source`.
+    /// The values of `source`.
     enum Source {
         static let voice = "voice"
         static let typed = "typed"
+        /// Card A1501: from the share sheet (CONTRACTS-15.md 5.2).
+        static let shared = "shared"
     }
 
     enum CodingKeys: String, CodingKey {
         case ideaID = "idea_id"
         case title, body, summary, transcript, source
         case createdMs = "created_ms"
+        case url
+        case editedMs = "edited_ms"
+        case photos
     }
 
     init(
         ideaID: String, title: String, body: String, summary: String, transcript: String, source: String, createdMs: Int64,
-        talkID: String = ""
+        talkID: String = "", url: String = "", editedMs: Int64 = 0, photos: [PhoneIdeaPhoto] = []
     ) {
         self.ideaID = ideaID
         self.title = title
@@ -55,13 +69,55 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         self.source = source
         self.createdMs = createdMs
         self.talkID = talkID
+        self.url = url
+        self.editedMs = editedMs
+        self.photos = photos
+    }
+
+    /// A file of an older build has no link, no edit and no photo.
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ideaID: try fields.decode(String.self, forKey: .ideaID), title: try fields.decode(String.self, forKey: .title),
+            body: try fields.decode(String.self, forKey: .body), summary: try fields.decode(String.self, forKey: .summary),
+            transcript: try fields.decode(String.self, forKey: .transcript), source: try fields.decode(String.self, forKey: .source),
+            createdMs: try fields.decode(Int64.self, forKey: .createdMs),
+            url: try fields.decodeIfPresent(String.self, forKey: .url) ?? "",
+            editedMs: try fields.decodeIfPresent(Int64.self, forKey: .editedMs) ?? 0,
+            photos: try fields.decodeIfPresent([PhoneIdeaPhoto].self, forKey: .photos) ?? [])
+    }
+
+    /// The fields of part 15 only when they hold something: a file with
+    /// none reads the same as before, in this build and in an older one.
+    func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(ideaID, forKey: .ideaID)
+        try fields.encode(title, forKey: .title)
+        try fields.encode(body, forKey: .body)
+        try fields.encode(summary, forKey: .summary)
+        try fields.encode(transcript, forKey: .transcript)
+        try fields.encode(source, forKey: .source)
+        try fields.encode(createdMs, forKey: .createdMs)
+        if !url.isEmpty { try fields.encode(url, forKey: .url) }
+        if editedMs > 0 { try fields.encode(editedMs, forKey: .editedMs) }
+        if !photos.isEmpty { try fields.encode(photos, forKey: .photos) }
     }
 
     /// The idea that a host answered.
     init(_ idea: PWIdea) {
         self.init(
             ideaID: idea.ideaID, title: idea.title, body: idea.body, summary: idea.summary, transcript: idea.transcript,
-            source: idea.source, createdMs: idea.createdMs, talkID: idea.talkID)
+            source: idea.source, createdMs: idea.createdMs, talkID: idea.talkID, url: idea.url, editedMs: idea.editedMs,
+            photos: idea.photos.map(PhoneIdeaPhoto.init))
+    }
+
+    /// Card A1501 (CONTRACTS-15.md 4.7): an idea that the share extension
+    /// left in the shared inbox.
+    init(shared item: SharedItem) {
+        self.init(
+            ideaID: item.ideaID, title: item.title, body: item.body, summary: "", transcript: "", source: Source.shared,
+            createdMs: item.createdMs, url: item.url,
+            photos: item.photos.map { PhoneIdeaPhoto(photoID: $0.photoID, width: $0.width, height: $0.height, bytes: $0.bytes) })
     }
 
     /// The command that saves it.
@@ -74,6 +130,9 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         save.transcript = transcript
         save.source = source
         save.createdMs = createdMs
+        save.editedMs = editedMs
+        save.url = url
+        save.photoIds = photos.map(\.photoID)
         return save
     }
 
@@ -119,6 +178,13 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
         idea.body = Self.start(of: body, maxBytes: Limits.ideaTextMaxBytes)
         idea.summary = Self.start(of: summary, maxBytes: Limits.ideaTextMaxBytes)
         idea.transcript = Self.end(of: transcript, maxBytes: Limits.ideaTranscriptMaxBytes)
+        // A link cannot be cut: one above the limit is dropped, so that the
+        // idea itself is saved. The editor never makes one.
+        if idea.url.utf8.count > Limits.ideaURLMaxBytes {
+            ideasLog.error("the link of idea \(idea.ideaID, privacy: .public) is above the limit and is dropped")
+            idea.url = ""
+        }
+        idea.photos = Array(idea.photos.prefix(Limits.ideaPhotosMax))
         return idea
     }
 
@@ -167,6 +233,36 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
             return String(kept[kept.index(after: newline)...])
         }
         return String(kept)
+    }
+}
+
+/// One photo of an idea, with no bytes: they are in
+/// `idea-photos/<photo_id>.jpg` (CONTRACTS-15.md 4.2).
+struct PhoneIdeaPhoto: Codable, Equatable, Hashable, Sendable, Identifiable {
+    /// A UUID in lower case.
+    var photoID: String
+    var width: Int
+    var height: Int
+    /// The size of the JPEG.
+    var bytes: Int
+
+    var id: String { photoID }
+
+    enum CodingKeys: String, CodingKey {
+        case photoID = "photo_id"
+        case width, height, bytes
+    }
+
+    init(photoID: String, width: Int, height: Int, bytes: Int) {
+        self.photoID = photoID
+        self.width = width
+        self.height = height
+        self.bytes = bytes
+    }
+
+    /// A photo as a host lists it.
+    init(_ photo: PWIdeaPhoto) {
+        self.init(photoID: photo.photoID, width: Int(photo.width), height: Int(photo.height), bytes: Int(photo.bytes))
     }
 }
 

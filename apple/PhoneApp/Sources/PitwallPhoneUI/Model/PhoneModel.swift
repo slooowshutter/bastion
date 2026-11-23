@@ -412,6 +412,10 @@ public final class PhoneModel {
     /// its connection becomes `ready`, after `connectionReady`. The ideas of
     /// the pending file go out at each connection.
     @ObservationIgnored var ideasReady: (@MainActor (_ recordID: String) -> Void)?
+    /// Card A1501 (CONTRACTS-15.md 4.7): called with every record each time
+    /// the records are read or one is added, so the share extension dials
+    /// the same host (`SharedHosts`).
+    @ObservationIgnored var recordsChanged: (@MainActor (_ records: [HostRecord]) -> Void)?
     /// The chats that the notifications subscribed (`watchForNotification`),
     /// by record: the chat on screen does not unwatch them, and a watch of
     /// the screen subscribes them again so that it gets its own reset.
@@ -493,6 +497,7 @@ extension PhoneModel {
             modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
         }
         hosts = list.map { PhoneHost(record: $0, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false) }
+        recordsChanged?(list)
         takeUpPairing()
         for record in list {
             // A connection that an action of a notification made before the
@@ -750,6 +755,7 @@ extension PhoneModel {
         } else {
             hosts.append(fresh)
         }
+        recordsChanged?(hosts.map(\.record))
         connect(record, start: true)
         // The chat and the terminal on screen follow the new connection.
         if chatRecordID == record.id, let chatID = chat?.chatID { watchChat(chatID, on: record.id) }
