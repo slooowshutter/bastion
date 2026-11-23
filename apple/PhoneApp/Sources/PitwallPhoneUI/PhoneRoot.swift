@@ -834,8 +834,9 @@ extension PhoneRoot {
         let machine = machine(of: host.record)
         let rows = ChatRows.make(chat.state, timeZone: .current, locale: .current)
         let blocks = chatBlocks(rows, state: chat.state, chatID: chat.chatID, machine: machine, answers: model.answersOnTheirWay, failed: model.failedAnswers)
-        // The card shows the model and the effort of the record of the host when the stream has none yet.
-        let source = record.model.isEmpty && record.effort.isEmpty ? (listed ?? record) : record
+        // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
+        // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
+        let source = listed ?? record
         let state = record.state
         return ChatValues(
             workspace: workspace(space, on: host, chats: chats, facts: facts, now: Date()),
