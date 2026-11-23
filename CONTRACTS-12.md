@@ -298,7 +298,7 @@ Cards **E1204** (engine: 10.1 to 10.4) and **A1204** (Mac: 10.5). Section 75 of 
 |---|---|---|---|---|
 | `engine_log` | `state/pitwalld.log` | No | Yes (emptied in place) | `keep_mb` (default `ENGINE_LOG_KEEP_MB`): above it, the oldest half is cut at a line end |
 | `engine_err`, `engine_out` | `state/pitwalld.err.log`, `state/pitwalld.out.log` (the service's raw output on a host), and `state/dev.pitwall.local.err.log`, `state/dev.pitwall.local.out.log` (the Mac's own engine, `LocalService.swift`) | No | Yes | as `engine_log` |
-| `keeper_err`, `keeper_out` | `state/keeper.err.log`, `state/keeper.out.log` (the Keeper service's raw output) | No | Yes | as `engine_log` |
+| `keeper_err`, `keeper_out` | `state/keeper.err.log`, `state/keeper.out.log` (the Keeper service's raw output on a host), and `state/dev.pitwall.local.keeper.err.log`, `.out.log` (the Mac's own Keeper) | No | Yes | the `keep_mb` of `engine_log`: no row of their own |
 | `keeper_log` | `state/keeper.log` | No | Yes | as `engine_log` |
 | `claude_debug` | `state/chats/<chat>/claude-<n>.txt` (section 3), one entry per chat | Yes | No | `DEBUG_FILES_KEPT` per chat, and `keep_days` (default `DEBUG_KEEP_DAYS`) |
 | `terminal_log` | `state/terminals/<id>/`, one entry per terminal | No: the terminal's history goes with its workspace | No | None |

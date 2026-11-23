@@ -319,7 +319,8 @@ async fn e1202_claude_lists_its_servers_plugins_skills_and_hooks() {
         ("mcp.context7.com", ["plugin".to_string()].as_slice())
     );
     assert_eq!(server(&inventory, "stripe").plugins, ["stripe@claude-plugins-official"]);
-    assert_eq!(server(&inventory, "gitnexus").error_code, "", "no code in Connection closed");
+    // The lead, 23 Nov: "Connection closed" has a fixed code (081cdecf).
+    assert_eq!(server(&inventory, "gitnexus").error_code, "CONNECTION_CLOSED");
     assert_eq!(server(&inventory, "notion").tool_count, 3);
     let docs = server(&inventory, "claude.ai Claude Docs");
     assert!(!docs.copyable && docs.sources == ["claudeai"]);
