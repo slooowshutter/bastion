@@ -2977,7 +2977,7 @@ Asked by the owner on 12 Nov (note 53), in the owner's words:
 ### 23.2 How it works
 
 1. **The stop.** The agent reports the limit in its own stream: Claude Code's `rate_limit_event` with the window and `resetsAt`, Codex's limit error and its `account/rateLimits` windows, which hold the reset time. This is the same signal as the failover (ARCHITECTURE.md section 8). The engine never guesses a reset from a clock.
-2. **The failover first.** When the automatic account change is on and the next account in the order has usage, the chat moves there, as today. The wait is only for when no account in the order has usage, or when the change is off. ARCHITECTURE.md section 8 already says "the chat waits for the first reset". This part says what the wait does. With the change on, at each reset the chat continues on the first account in the order that has usage at that time. Never the account with the most room (ARCHITECTURE.md section 15).
+2. **The failover first.** When the automatic account change is on and the next account in the order has usage, the chat moves there, as today. The wait is only for when no account in the order has usage, or when the change is off. ARCHITECTURE.md section 8 already says "the chat waits for the first reset". This part says what the wait does. With the change on, at each reset the chat continues on the first account in the order that has usage at that time. Never the account with the most room (ARCHITECTURE.md section 15). Section 96 adds the skip of a full account until its reset, and the move back to the first account after it. Built on 23 Nov (CONTRACTS-6.md 9.3).
 3. **The wait.** The engine writes one row: the chat, the account, the window, the reset time, who armed it (the setting or the owner) and the count of tries. The chat process may stop meanwhile (the idle stop of ARCHITECTURE.md 7.2). At the reset, the engine resumes the chat from its transcript.
 4. **The check at the reset.** One minute after the reset time, the engine asks the probe of ARCHITECTURE.md section 21: `/usage` for Claude Code, `account/rateLimits/read` for Codex. Neither one is a model request. If the window is still full, it asks again every 5 minutes, at most 6 times, then stops and tells the owner. It never sends a message to the model to see if the limit is gone.
 5. **The continue.** Messages that the owner queued during the wait (the composer's queue) go first, as written. With no queued message, the engine sends one fixed line, shown in the chat as from Pitwall, not from the owner: "The usage limit reset at 15:40. Continue the task from where you stopped." After a wait of more than 24 hours, the line adds: "You waited 3 days. Other work may have changed the main branch. Check before you go on."
@@ -8426,7 +8426,88 @@ Idea only. Not started. Not in PLAN.md. The numbers were measured on this Mac on
 
 Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-codex-rate-card); [OpenAI, Codex pricing](https://developers.openai.com/codex/pricing); [Cursor forum: the "start new chat" button replaced by a usage bar](https://forum.cursor.com/t/question-about-changes-to-long-conversation-handling-old-start-new-chat-button-is-gone-replaced-by-a-token-usage-bar-wondering-if-this-affects-speed-token-usage-or-context-continuity/129017); [Claude Code issue 63003: a context indicator and a warning before auto-compact](https://claudeissues.com/issue/63003-feature-add-context-window-usage-indicator-and-warning-before-auto-compaction); [Claude Code issue 48956: warn when the context is nearly full](https://claudeissues.com/issue/48956-feature-request-warn-user-when-context-window-is-nearly-full); [morphllm.com, Codex pricing](https://www.morphllm.com/codex-pricing); [CloudZero, OpenAI Codex pricing](https://www.cloudzero.com/blog/openai-codex-pricing/).
 
-## 85. Still to do for this list
+## 96. The order of the Claude accounts: use the first one until its limit, skip it while it is full, and come back to it at its reset (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in the owner's words:
+
+> Hey, is it possible to order the the choice of the token I should use for like the account I should use for Claude on the app? Because here for example right now I have like a hundred usage on both. But then one of the accounts has a five-hour limit because it hasn't been verified and the other one has not. So it would be nice if I put the five-hour limit first so I always use the five-hour limit. And then when it reaches the maximum, I use the other account. I don't know if it's possible to do something like this. The only thing is that then I guess if for example like the five-hour is not available for a couple of hours, every time we make a request we do we try to do it and reach an error and get the second account? Or would we have something that check the time if it's available or something like this? You know what I mean? We should add this inside the to-do.md
+
+Built on 23 Nov, the same day, at the owner's word ("we actually need to build it"): CONTRACTS-6.md 9.3. Not in PLAN.md. It builds on the automatic change of account (ARCHITECTURE.md section 8) and on section 23.
+
+**What the owner asked.** Two subscriptions. One has a 5-hour window, the other has not (the owner's words; not checked). The one with the 5-hour window goes first: its usage comes back every 5 hours, so what is not used is lost. The other is the reserve. Chats use the first until its limit, then the second. And while the first is full for a few hours, Bastion must not try it again and again only to get an error.
+
+**What was built before (read in the code on 23 Nov).**
+
+| Part | Today | Where |
+|---|---|---|
+| The order | Built. Settings → Account of an organization: the accounts in order, which the owner can move, and "Change account at a limit" on Automatic or Manual | `moveAccount` in the Mac app, `kind_accounts` in `engine/work/src/chats/accounts.rs` |
+| A new chat | Always starts on the first account of the list, also when that account is full | `account_of_new_chat` in `engine/work/src/chats.rs` |
+| A chat at a limit | Moves to the next account in the order that it did not try, at the end of the turn, in the same conversation | `at_limit` and `next_account` |
+| Memory of a full account | For each chat only, in memory: the accounts on which this chat hit a limit, forgotten at its next turn with no limit | The field `limited` of a chat |
+| Back to the first account | Never. A chat that moved stays on the reserve until the reserve is full too | None |
+| The reset time of each full window | Kept on disk: each limit event of Claude Code gives the window and its reset, stored as a limit sample | `LimitSampleRow`, `earliest_reset` |
+
+So the owner could do the first half: the account with the 5-hour window first, and Automatic. Two gaps stayed, and 9.3 closes both:
+
+1. **A full account is tried again by each new chat.** Chat 1 hits the limit of the first account at 13:00 and moves to the second. Chat 2, started at 13:30, still starts on the first account. Its first turn is refused at the limit, and only then it moves. Every new chat until the reset pays one refused turn, one more start of Claude (2 to 4 s on charlot, up to a minute when the Mac is slow, 79.1), and a line "Now on account a". This is what the owner feared, but for each chat, not for each request: a turn of Claude Code makes many requests, all on the account of its chat.
+2. **Nothing comes back.** After the reset at 15:40, every chat that moved stays on the reserve and spends it, while the first account has a full 5-hour window again.
+
+### 96.1 The answer: no try at each request, and no polling, because the reset time is known
+
+Claude Code's limit event says which window is full and when it resets (ARCHITECTURE.md section 21). The engine keeps that time. Until it, every chat skips the account. At the reset, the account is first in the order again. So a full account costs at most one refused turn for each reset, not one for each chat or each request.
+
+If the reset time was wrong (the window is still full at 15:40), the first chat that tries gets a new limit event with a new reset time, and moves on as today. One more refused turn, then the skip again.
+
+### 96.2 How it works
+
+1. **The skip.** An account is "full until T" when one of its windows is full in the latest limit sample from the agent's own stream (source `event`), and T, the reset of that window, is in the future. With two full windows (the 5-hour and the weekly), T is the later one. Every choice of an account skips it until T: a new chat, the change at a limit (`next_account`), and the continue of a waiting chat (23.2 point 2). It is the signal of the failover, kept beyond one chat.
+2. **A new chat** starts on the first account in the order that is not full. When every account is full, the chat waits for the first reset (section 23).
+3. **Back to the first account.** After T, a chat on a later account goes back to the first account before it that is not full, when a prompt starts a new process for it. A process stops after 1 hour with no turn (`AGENT_IDLE_STOP`), and Claude Code on the owner's subscription keeps its prompt cache 1 hour (its transcripts write only 1-hour cache, checked on 23 Nov). So the cache of the reserve is gone by then, and the move costs no cache, the main cost of a switch (ARCHITECTURE.md section 8). A chat that works with no pause stays where it is until it pauses for an hour or hits a limit. The chat shows one line: "Back on account b: its limit reset".
+4. **The owner's choice wins.** A chat that the owner put on an account by hand ("Continue on account a", or the account picker) stays there. It never moves back by itself.
+5. **Nothing reads a percent.** The skip uses only "full" and the reset time. Never the account with the most room, never a guess from a clock.
+6. **It survives a restart.** The samples are in the engine's database, so the skip is too. The per-chat memory `limited` stays as it is, and so does the owner's choice of point 4: in memory, so after a restart of the engine a chat that the owner put on a later account can go back once.
+7. **Known cost.** A process that ended for another reason than the idle stop (a stop by the owner, a restart of the engine) also moves the chat at the next prompt. Its first turn on the first account then reads the chat with no cache, on the account whose usage comes back every 5 hours.
+
+### 96.3 What the owner sees
+
+- Built: in a chat, one line at each change, as before, and the line of 96.2 point 3. The account chip of a new chat shows the account that the engine gave it.
+- Built: no new setting. "Automatic" means this. "Manual" keeps every chat where it is, as before.
+- Not built: on each account row of Settings → Account, a state "Full until 15:40 (5-hour)" or "Full until Monday 09:00 (weekly)". The page already shows the 5-hour share of each account.
+
+### 96.4 Terms
+
+It is still the sequential failover that the owner chose on 11 Nov (ARCHITECTURE.md sections 8 and 15): the owner's order decides, never the most room, and no rotation. Two things changed, by the owner's word of 23 Nov:
+
+- ARCHITECTURE.md section 21 says that the samples "never choose an account". Point 1 uses them to skip a full account: only the reset time from the agent's own limit event, which is the signal of the failover, never the `/usage` probe and never a percent. Sections 8 and 21 of ARCHITECTURE.md and CONTRACTS-6.md 9.1 say it now, and 9.3 is the rule.
+- The move back (point 3) makes more changes of account than today: two for each reset instead of one. It adds to the risk that the owner accepted on 11 Nov, the pattern of "a program whose purpose is to get past a limit". Without point 3, chats stay on the reserve until it is full too.
+
+### 96.5 What others do
+
+| Who | What they do | What we take |
+|---|---|---|
+| LiteLLM's router (its docs, not checked again on 23 Nov) | Fallbacks in order. A deployment that fails with a rate limit is put in a "cooldown" and skipped until the cooldown ends, then tried again | The skip that ends at a time |
+| Anthropic's API | A refusal at a rate limit says when to try again (`retry-after`, and the `anthropic-ratelimit-*-reset` headers) | The time comes from the vendor, never from a fixed wait |
+| `claude-lb auto` (the owner's script, ARCHITECTURE.md section 15) | Picks the account with the most room, read from a private endpoint | Nothing: both are on the "must not" list |
+
+Bastion's skip is a cooldown that ends at the vendor's own reset time.
+
+### 96.6 What was built
+
+Engine only, no change of the protocol or the app: `fresh_windows` and `earlier_account` in `engine/work/src/chats/accounts.rs`, `account_of_new_chat` and `back_to_first` in `engine/work/src/chats.rs`, the text of the `back` note in `engine/agent/src/notes_events.rs`. Tests: `e46_a_full_window_counts_until_its_reset` and `e46_a_chat_goes_back_to_the_first_account_before_its_own` (unit), and four in `engine/work/tests/e46_accounts.rs`: a new chat skips a full account, a chat goes back after the reset (with its transcript), a chat stays on the account that the owner chose, and with Manual nothing moves.
+
+### 96.7 Open questions, each with a proposal
+
+1. Move chats back to the first account (96.2 point 3), or only start new chats there? Decided on 23 Nov: move back, at the next start of a process.
+2. A chat that works with no pause for hours: move it back anyway after some time? Proposed: no. It moves back after its first pause of an hour. A read of the whole chat with no cache costs more than it saves.
+3. A setting to turn off the move back? Proposed: no. "Manual" covers it.
+4. The same rule for Codex accounts? Proposed: yes, from Codex's `account/rateLimits` windows, which also hold the reset time.
+5. A notification when the first account is back? Proposed: no. The line in each chat is enough.
+
+### 96.8 Status
+
+Built on 23 Nov in the engine (CONTRACTS-6.md 9.3). To use it: the account with the 5-hour window first in Settings → Account, with Automatic. It works on a Mac once its engine runs this build: for the phone, charlot's `/opt/pitwall`. Not built: the state on each account row (96.3), and 96.7 points 4 and 5 are as proposed (Codex has the same rule, no notification).
+
+## 97. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8445,3 +8526,4 @@ Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
 - Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
+- Added and built on 23 Nov: 96, the order of the Claude accounts: skip a full account until its reset, and move chats back to the first account after it. Not in PLAN.md; its rule is CONTRACTS-6.md 9.3. 96 points at 23, 79.1 and 79.8, at ARCHITECTURE.md 8, 15 and 21, and at CONTRACTS-6.md 9.1 and 9.2. One sentence in 23.2 point 2 points at 96. 85 to 95 are held by other sections and PRs (93 and 94 by PRs #117 and #116, 88 to 91 by PR #111, 86 twice). "Still to do for this list" moved from 85 to 97.
