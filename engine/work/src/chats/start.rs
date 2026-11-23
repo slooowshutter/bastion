@@ -49,6 +49,10 @@ pub(super) struct ToolStart {
     /// The offered hub names that say `readOnlyHint` (5.2): a mark that
     /// changes restarts the process too (10.6).
     read_only: Vec<String>,
+    /// Claude: the owner's server choices of the chat's agent and account
+    /// (CONTRACTS-12.md 9.4), which its start sends as `mcp_toggle`: a
+    /// change restarts the process too. Else empty.
+    server_choices: Vec<(String, bool)>,
 }
 
 impl ToolStart {
@@ -424,7 +428,17 @@ impl Engine {
     /// What the tools give the next start of the process of a chat.
     pub(super) async fn tool_start(&self, row: &ChatRow) -> Result<ToolStart, EngineError> {
         let facts = self.facts_of(row)?;
-        self.tool_start_of(&facts).await
+        self.tool_start_for(row, &facts).await
+    }
+
+    /// `tool_start_of`, with the server choices of the agent and account
+    /// of a Claude chat (CONTRACTS-12.md 9.4).
+    async fn tool_start_for(&self, row: &ChatRow, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
+        let mut tools = self.tool_start_of(facts).await?;
+        if facts.family == Some(Family::Claude) {
+            tools.server_choices = self.server_choices(&row.agent, &row.account)?;
+        }
+        Ok(tools)
     }
 
     /// What the tools give a start of the process of a chat with these
@@ -461,6 +475,7 @@ impl Engine {
             too_large,
             offered: memory.offered_names(facts),
             read_only: memory.read_only_names(facts),
+            server_choices: Vec::new(),
         })
     }
 
@@ -513,7 +528,7 @@ impl Engine {
             }
             let tools = match self.facts_of(&st.row) {
                 Ok(facts) if !organization_id.is_empty() && facts.organization_id != organization_id => continue,
-                Ok(facts) => self.tool_start_of(&facts).await,
+                Ok(facts) => self.tool_start_for(&st.row, &facts).await,
                 Err(error) => Err(error),
             };
             let digest = match tools {
@@ -698,6 +713,7 @@ mod tests {
             too_large: false,
             offered: offered.iter().map(|name| name.to_string()).collect(),
             read_only: Vec::new(),
+            server_choices: Vec::new(),
         };
         assert_eq!(start(&["workspace_info"]).digest(), start(&["workspace_info"]).digest());
         assert_ne!(
@@ -718,10 +734,30 @@ mod tests {
             too_large: false,
             offered: vec!["srv__x_y".to_string(), "workspace_info".to_string()],
             read_only: read_only.iter().map(|name| name.to_string()).collect(),
+            server_choices: Vec::new(),
         };
         let marked = start(&["srv__x_y", "workspace_info"]).digest();
         assert_eq!(marked, start(&["srv__x_y", "workspace_info"]).digest());
         assert_ne!(marked, start(&["workspace_info"]).digest());
+    }
+
+    /// CONTRACTS-12.md 9.4: a server turned off or back on in Bastion gives
+    /// another digest, so a live Claude process starts again and sends it.
+    #[test]
+    fn e1202_the_digest_follows_the_server_choices() {
+        let start = |choices: &[(&str, bool)]| ToolStart {
+            disallowed: Vec::new(),
+            agents_json: String::new(),
+            too_large: false,
+            offered: vec!["workspace_info".to_string()],
+            read_only: Vec::new(),
+            server_choices: choices.iter().map(|(name, off)| (name.to_string(), *off)).collect(),
+        };
+        let off = start(&[("pencil", true)]).digest();
+        assert_eq!(off, start(&[("pencil", true)]).digest());
+        assert_ne!(off, start(&[]).digest());
+        assert_ne!(off, start(&[("pencil", false)]).digest(), "turned back on");
+        assert_ne!(off, start(&[("notion", true), ("pencil", true)]).digest());
     }
 
     #[test]

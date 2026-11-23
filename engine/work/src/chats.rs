@@ -2527,6 +2527,8 @@ impl Engine {
     /// latest: a chat that is busy for longer must not hold the engine.
     pub async fn stop_agents(&self) {
         self.chats().stopping.store(true, Ordering::SeqCst);
+        // CONTRACTS-12.md 9.1: every inventory session of Claude ends too.
+        self.end_inventory_sessions(None);
         // The outside servers stop before the agents (CONTRACTS-4.md 21.4).
         self.stop_mcp_servers().await;
         let deadline = tokio::time::Instant::now() + AGENTS_STOP_MAX;
@@ -3491,6 +3493,16 @@ impl Engine {
     /// start beside the lock is gone with its group: no agent writes into
     /// the worktree after that.
     pub(crate) async fn stop_chats_of(&self, workspace_id: &str) {
+        // CONTRACTS-12.md 9.1: an inventory session of Claude in its folder ends too.
+        match self
+            .workspace(workspace_id)
+            .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)))
+        {
+            Ok(folder) => self.end_inventory_sessions(Some(&folder)),
+            Err(error) => {
+                tracing::warn!(%error, workspace = workspace_id, "the inventory sessions of a workspace that stops were not ended")
+            }
+        }
         let stops: Vec<_> = self
             .all_chats()
             .into_iter()

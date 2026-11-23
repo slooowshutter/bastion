@@ -8,18 +8,23 @@
 mod common;
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
+use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::agent_inventory_action::Action;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_term::registry::Upper;
+use pitwall_work::engine::Engine;
 use serde_json::{Value, json};
-use support::{P4World, PATIENCE, cli, log_capture, log_text};
+use support::{P4World, PATIENCE, app, cli, log_capture, log_text};
 
-use crate::common::write;
+use crate::common::engine_world::EngineWorld;
+use crate::common::{archive_world, write};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/claude-inventory");
 
@@ -384,11 +389,10 @@ async fn e1202_a_server_turned_off_in_bastion_is_kept_and_sent_to_claude() {
     let pencil = server(&off, "pencil");
     assert!(pencil.off && pencil.status == "off", "{pencil:?}");
     assert_eq!(w.w.stored(|s| s.server_choices("claude", "a")), [("pencil".to_string(), true)]);
-    let toggles = w.got("mcp_toggle");
-    assert_eq!(
-        toggles,
-        [json!({"subtype": "mcp_toggle", "serverName": "pencil", "enabled": false})]
-    );
+    // CONTRACTS-12.md 9.3 (c77e12c4): nothing goes to the inventory
+    // session, so Claude's own settings of the home folder stay as they are;
+    // each chat start sends the choices.
+    assert!(w.got("mcp_toggle").is_empty());
     // The kept inventory says it too.
     let kept = w.list(pb::ListAgentInventory::default()).await.expect("kept");
     assert!(server(&kept, "pencil").off);
@@ -397,7 +401,7 @@ async fn e1202_a_server_turned_off_in_bastion_is_kept_and_sent_to_claude() {
     assert_eq!(server(&on, "pencil").status, "failed");
     // The row stays, turned back on (9.4).
     assert_eq!(w.w.stored(|s| s.server_choices("claude", "a")), [("pencil".to_string(), false)]);
-    assert_eq!(w.got("mcp_toggle")[1]["enabled"], true);
+    assert!(w.got("mcp_toggle").is_empty());
 
     // A server of a plugin: every name that Claude gives it.
     w.inventory_after(Action::ServerOff("stripe".to_string())).await;
@@ -830,6 +834,353 @@ async fn e1202_codex_and_opencode_list_their_own_servers() {
             ["node".to_string(), "s.js".to_string()].as_slice(),
             ["PLAIN_KEY".to_string()].as_slice()
         )
+    );
+    w.w.stop().await;
+}
+
+/// The stand-in of `claude` for a chat and for the inventory session (card
+/// E1202b). It logs into `CONTROL/log.jsonl` how it was started, each line
+/// it read (`in`) and each control request it answered (`answered`), with
+/// its pid. `mcp_status` gives two servers, or no answer while the file
+/// `mute` is there; a user frame gets a turn of one text.
+const CHAT_CLAUDE: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+CTL = "CONTROL"
+def log(entry):
+    entry["pid"] = os.getpid()
+    with open(os.path.join(CTL, "log.jsonl"), "a") as f:
+        f.write(json.dumps(entry) + "\n")
+args = sys.argv[1:]
+if args[:2] == ["plugin", "list"]:
+    print("[]")
+    sys.exit(0)
+log({"argv": args, "cwd": os.getcwd()})
+SESSION = "5c7e2f0a-1111-4222-8333-444455556666"
+USAGE = {"input_tokens": 1, "output_tokens": 1}
+SERVERS = [
+    {"name": "notion", "status": "connected", "transport": "http", "scope": "user", "source": "user", "config": {"type": "http", "url": "https://mcp.notion.com/mcp"}},
+    {"name": "pencil", "status": "failed", "transport": "stdio", "scope": "user", "source": "user", "config": {"type": "stdio", "command": "/bin/cat"}},
+]
+def send(frame):
+    print(json.dumps(frame), flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    message = json.loads(line)
+    log({"in": message})
+    kind = message.get("type")
+    if kind == "control_request":
+        subtype = message["request"].get("subtype")
+        if subtype == "mcp_status" and os.path.exists(os.path.join(CTL, "mute")):
+            continue
+        body = {"subtype": "success", "request_id": message["request_id"]}
+        if subtype == "mcp_status":
+            body["response"] = {"mcpServers": SERVERS}
+        log({"answered": message["request_id"]})
+        send({"type": "control_response", "response": body})
+    elif kind == "user":
+        send({"type": "system", "subtype": "init", "session_id": SESSION, "claude_code_version": "0.0.1", "model": "script"})
+        send({"type": "assistant", "uuid": "a-text", "message": {"id": "msg_text", "model": "script", "content": [{"type": "text", "text": "ready"}], "usage": USAGE}})
+        send({"type": "result", "subtype": "success", "uuid": "r-turn", "duration_ms": 5, "num_turns": 1, "modelUsage": {"script": {"inputTokens": 1, "outputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0, "contextWindow": 1000}}})
+"#;
+
+/// The notice of CONTRACTS-4.md 10.6.
+const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
+
+/// Writes `CHAT_CLAUDE` at `path`, logging into `control`.
+fn chat_claude(path: &Path, control: &Path) {
+    std::fs::create_dir_all(control).expect("control");
+    write(path, &CHAT_CLAUDE.replace("CONTROL", &control.to_string_lossy()));
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+}
+
+/// A `World` whose `claude` is `CHAT_CLAUDE`.
+async fn chat_world() -> World {
+    log_capture();
+    let w = P4World::new().await;
+    let control = w.top.join("control");
+    chat_claude(&w.top.join("claude"), &control);
+    World { w, control }
+}
+
+/// What `CHAT_CLAUDE` logged in `control`, oldest first.
+fn logged(control: &Path) -> Vec<Value> {
+    std::fs::read_to_string(control.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect()
+}
+
+/// The pids of the processes that `claude` ran as a chat (with the hub) or
+/// as an inventory session (no hub, and not the limit probe `-p`), oldest
+/// first.
+fn pids(log: &[Value], chat: bool) -> Vec<i64> {
+    log.iter()
+        .filter(|entry| {
+            entry["argv"]
+                .as_array()
+                .is_some_and(|argv| argv.iter().any(|arg| arg == "--mcp-config") == chat && !argv.iter().any(|arg| arg == "-p"))
+        })
+        .map(|entry| entry["pid"].as_i64().expect("pid"))
+        .collect()
+}
+
+/// The `mcp_toggle` requests that one process read, each with its place
+/// among what that process read and answered.
+fn toggles(of: &[Value]) -> Vec<(usize, Value)> {
+    of.iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["in"]["request"]["subtype"] == "mcp_toggle")
+        .map(|(at, entry)| (at, entry["in"]["request"].clone()))
+        .collect()
+}
+
+fn toggle(server: &str, enabled: bool) -> Value {
+    json!({"subtype": "mcp_toggle", "serverName": server, "enabled": enabled})
+}
+
+/// CONTRACTS-12.md 9.4: the toggles of one start of a Claude chat, checked
+/// to come after the answer to `initialize` and before the user frame.
+fn start_toggles(log: &[Value], pid: i64) -> Vec<Value> {
+    let of: Vec<Value> = log.iter().filter(|entry| entry["pid"] == pid).cloned().collect();
+    let init = of
+        .iter()
+        .find(|entry| entry["in"]["request"]["subtype"] == "initialize")
+        .expect("initialize")["in"]["request_id"]
+        .clone();
+    let answered = of.iter().position(|entry| entry["answered"] == init).expect("its answer");
+    let user = of.iter().position(|entry| entry["in"]["type"] == "user").expect("the user frame");
+    let toggles = toggles(&of);
+    assert!(
+        toggles.iter().all(|(at, _)| answered < *at && *at < user),
+        "after the answer to initialize, before the user frame: {of:?}"
+    );
+    toggles.into_iter().map(|(_, request)| request).collect()
+}
+
+/// Waits until the stored events of a chat pass `done`, and gives them.
+async fn wait_events(w: &P4World, chat_id: &str, what: &str, done: impl Fn(&[pb::AgentEvent]) -> bool) -> Vec<pb::AgentEvent> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let events = w.events(chat_id).await;
+        if done(&events) {
+            return events;
+        }
+        assert!(Instant::now() < deadline, "never {what}: {events:?}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+fn completed(events: &[pb::AgentEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event.body, Some(EventBody::TurnCompleted(_))))
+        .count()
+}
+
+fn stops(events: &[pb::AgentEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(&event.body, Some(EventBody::SessionExited(exited)) if exited.reason == "stopped"))
+        .count()
+}
+
+/// One command as the app, sent by a task of its own.
+fn spawn_command(engine: &Engine, body: Body) -> tokio::task::JoinHandle<pb::CommandResult> {
+    let engine = engine.clone();
+    tokio::spawn(async move {
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(body),
+        };
+        engine.execute_from(command, &app()).await
+    })
+}
+
+/// The lead's wiring of 9.4 (e2d8774a) and the digest of 10.6: a Claude
+/// start sends one `mcp_toggle` for each choice of its agent and account,
+/// a server turned back on too, after the answer to `initialize` and
+/// before the user frame; the inventory session never gets one (9.3). A
+/// change of a choice stops the live process, and the next start sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e1202_a_claude_start_sends_the_choices_and_a_change_restarts_it() {
+    let w = chat_world().await;
+    w.inventory_after(Action::ServerOff("pencil".to_string())).await;
+    w.inventory_after(Action::ServerOn("notion".to_string())).await;
+    assert_eq!(
+        w.w.stored(|s| s.server_choices("claude", "a")),
+        [("notion".to_string(), false), ("pencil".to_string(), true)]
+    );
+    let workspace = w.w.workspace("alpha").await;
+    let chat = w.w.chat(&workspace.workspace_id).await;
+    w.w.send(&chat.chat_id, "first").await;
+    wait_events(&w.w, &chat.chat_id, "a turn", |events| completed(events) >= 1).await;
+    w.w.wait_state(&chat.chat_id, pb::SessionState::Idle).await;
+    let log = logged(&w.control);
+    let chats = pids(&log, true);
+    assert_eq!(chats.len(), 1, "{log:?}");
+    assert_eq!(start_toggles(&log, chats[0]), [toggle("notion", true), toggle("pencil", false)]);
+    let inventory = pids(&log, false);
+    assert_eq!(inventory.len(), 1);
+    let read: Vec<Value> = log.iter().filter(|entry| entry["pid"] == inventory[0]).cloned().collect();
+    assert!(toggles(&read).is_empty(), "the inventory session gets no toggle: {read:?}");
+
+    // A change: the live process is stale and, idle, stops with the notice.
+    w.inventory_after(Action::ServerOff("notion".to_string())).await;
+    let events = wait_events(&w.w, &chat.chat_id, "a stop", |events| stops(events) >= 1).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.body, Some(EventBody::Notice(notice)) if notice.text == TOOLS_CHANGED)),
+        "{events:?}"
+    );
+    w.w.send(&chat.chat_id, "second").await;
+    wait_events(&w.w, &chat.chat_id, "a second turn", |events| completed(events) >= 2).await;
+    let log = logged(&w.control);
+    let chats = pids(&log, true);
+    assert_eq!(chats.len(), 2);
+    assert_eq!(start_toggles(&log, chats[1]), [toggle("notion", false), toggle("pencil", false)]);
+    w.w.stop().await;
+}
+
+/// 9.1: the stop of the engine ends an inventory session at once, also
+/// while a command holds it and waits for Claude (no poll, no wait for that
+/// command), and nothing starts after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e1202_the_engine_stop_ends_a_session_whose_command_waits() {
+    let w = chat_world().await;
+    w.flag("mute", true);
+    let refresh = || {
+        Body::ListAgentInventory(pb::ListAgentInventory {
+            refresh: true,
+            ..Default::default()
+        })
+    };
+    let listing = spawn_command(&w.w.engine, refresh());
+    let deadline = Instant::now() + PATIENCE;
+    while w.got("mcp_status").is_empty() {
+        assert!(Instant::now() < deadline, "the session never asked mcp_status");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pid = w.sessions()[0]["pid"].as_i64().expect("pid");
+    let started = Instant::now();
+    w.w.engine.stop_agents().await;
+    let listed = tokio::time::timeout(Duration::from_secs(10), listing)
+        .await
+        .expect("the command ends at once")
+        .expect("the task");
+    wait_dead(pid).await;
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    match listed.result {
+        Some(Outcome::AgentInventory(inventory)) => {
+            assert!(
+                inventory.error.starts_with("Bastion could not read the MCP servers"),
+                "{inventory:?}"
+            )
+        }
+        other => panic!("an inventory: {other:?}"),
+    }
+    let after = w.list(pb::ListAgentInventory {
+        refresh: true,
+        ..Default::default()
+    });
+    let refused = after.await.expect_err("the engine stops");
+    assert_eq!(code(&refused), ErrorCode::ShuttingDown);
+    assert_eq!(w.sessions().len(), 1, "no session starts in the stop of the engine");
+    w.w.stop().await;
+}
+
+/// 9.1 and CONTRACTS-6.md 7.4: the archive of a workspace ends the
+/// inventory session in its folder (its first step), and only that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e1202_an_archive_ends_the_session_of_its_workspace() {
+    log_capture();
+    let w = EngineWorld::new("exit 1").await;
+    let control = w.top.join("control");
+    chat_claude(&w.top.join("claude"), &control);
+    write(
+        &w.top.join("root/state/settings.json"),
+        &json!({ "claude_path": w.top.join("claude") }).to_string(),
+    );
+    let project = archive_world::project(&w).await;
+    let workspace = w.workspace(&project.project_id).await;
+    for workspace_id in [workspace.workspace_id.as_str(), ""] {
+        let list = Body::ListAgentInventory(pb::ListAgentInventory {
+            workspace_id: workspace_id.to_string(),
+            refresh: true,
+            ..Default::default()
+        });
+        // What else it reads (`claude plugin list`) is not this test's.
+        match spawn_command(&w.engine, list).await.expect("the task").result {
+            Some(Outcome::AgentInventory(_)) => {}
+            other => panic!("an inventory: {other:?}"),
+        }
+    }
+    let sessions = pids(&logged(&control), false);
+    assert_eq!(sessions.len(), 2);
+    let (in_workspace, at_home) = (sessions[0], sessions[1]);
+    assert!(alive(in_workspace) && alive(at_home));
+    archive_world::archive_keeping_all(&w, &workspace.workspace_id).await;
+    wait_dead(in_workspace).await;
+    assert!(alive(at_home), "the session of another folder goes on");
+    w.engine.stop_agents().await;
+    w.registry.shutdown().await;
+    wait_dead(at_home).await;
+}
+
+/// 9.3: "Give to every agent" copies a server whole or not at all. One that
+/// Bastion cannot take whole (another header than `Authorization`, the old
+/// SSE transport) is not `copyable` and writes nothing; one whose values do
+/// not all reach the secret store is removed again; a copy that finishes is
+/// turned on with its values in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e1202_a_copy_is_made_whole_or_not_at_all() {
+    let w = World::new().await;
+    write(
+        &w.control.join("extra.json"),
+        &json!([
+            {"name": "local-tool", "status": "connected", "transport": "stdio", "scope": "user", "source": "user",
+             "config": {"type": "stdio", "command": "/bin/cat", "args": ["-u"], "env": {"TOOL_KEY": "s3cret-value"}}},
+            {"name": "keyed-tool", "status": "connected", "transport": "http", "scope": "user", "source": "user",
+             "config": {"type": "http", "url": "https://k.example.com/mcp", "headers": {"X-Api-Key": "k3y-value"}}},
+            {"name": "old-sse", "status": "connected", "transport": "sse", "scope": "user", "source": "user",
+             "config": {"type": "sse", "url": "https://s.example.com/sse"}}
+        ])
+        .to_string(),
+    );
+    let inventory = w.fresh().await;
+    assert!(server(&inventory, "local-tool").copyable);
+    assert!(!server(&inventory, "keyed-tool").copyable && !server(&inventory, "old-sse").copyable);
+    let give = |name: &str| Action::GiveToEveryAgent(name.to_string());
+    for name in ["keyed-tool", "old-sse"] {
+        let error = w.act("", give(name)).await.expect_err("not copyable");
+        assert_eq!(code(&error), ErrorCode::FailedPrecondition, "{name}");
+    }
+    assert!(w.w.stored(|s| s.mcp_servers()).is_empty(), "nothing was written");
+
+    // The secret store cannot write: a folder where its new file goes.
+    let blocker = w.w.root().join("state/secrets/secrets.json.new");
+    std::fs::create_dir_all(&blocker).expect("block the secret store");
+    w.act("", give("local-tool")).await.expect_err("the value was not copied");
+    assert!(w.w.stored(|s| s.mcp_servers()).is_empty(), "the server is removed again");
+
+    std::fs::remove_dir(&blocker).expect("unblock");
+    let Outcome::McpServer(made) = w.act("", give("local-tool")).await.expect("given") else {
+        panic!("mcp_server")
+    };
+    assert!(made.enabled, "on once its values are in");
+    let stored = w.w.stored(|s| s.mcp_servers());
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].enabled);
+    let secrets = std::fs::read_to_string(w.w.root().join("state/secrets/secrets.json")).expect("secrets");
+    let secrets: Value = serde_json::from_str(&secrets).expect("JSON");
+    assert_eq!(secrets["secrets"][format!("{}/env:TOOL_KEY", made.server_id)], "s3cret-value");
+    let log = log_text();
+    assert!(
+        !log.contains("s3cret-value") && !log.contains("k3y-value"),
+        "a value reached the log"
     );
     w.w.stop().await;
 }

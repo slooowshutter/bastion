@@ -19,12 +19,12 @@ mod others;
 mod session;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use pitwall_agent::claude::inventory::{PluginParts, ServerConfig, url_host_path};
-use pitwall_core::limits::{INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX};
+use pitwall_core::limits::{INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
 use pitwall_core::{EngineError, Secret};
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -36,16 +36,12 @@ use pitwall_store::{McpServerRow, ProjectRow};
 use crate::chats::Check;
 use crate::chats::accounts::{account_folder, kind_accounts};
 use crate::engine::{Engine, Inner, failed, now_ms, workspace_env, workspace_folder};
+use crate::mcp_servers::check_server;
 
-// The lead wires these in the start paths after E1101 and E1103 merge
+// The lead wires these in the start paths after E1203 merges
 // (CONTRACTS-12.md 9.4).
 #[allow(unused_imports)]
 pub(crate) use others::{codex_off_flags, opencode_off_mcp};
-
-/// How often an idle inventory session looks whether the engine stops.
-/// Not a limit of the contract: the period of a poll, so that a planned
-/// stop of the engine ends every session within it (9.1).
-const STOP_LOOK: Duration = Duration::from_secs(1);
 
 /// The four keys of 9.2, resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -88,9 +84,20 @@ struct Found {
     names: Vec<String>,
     /// The host and path of each URL of it, for `in_bastion`.
     urls: Vec<(String, String)>,
+    /// Its config with its values, for `copyable` and "Give to every
+    /// agent" only. `None`: the agent gave none.
+    config: Option<ServerConfig>,
+}
+
+/// A server of an agent as Bastion's own list takes it (9.3): the entry,
+/// made off, and the values to copy, each `(slot, value)`.
+struct Copy {
+    server: pb::McpServer,
+    secrets: Vec<(String, Secret)>,
 }
 
 /// A sign-in of 9.3 that waits for `finish_agent_sign_in`.
+#[derive(Clone)]
 struct Flow {
     keys: Keys,
     slot: Arc<session::Slot>,
@@ -99,6 +106,9 @@ struct Flow {
     /// The server as Claude names it.
     server: String,
     until: Instant,
+    /// The port of the app's catcher that the browser is sent back to.
+    /// `None`: Claude uses its own address, which the owner pastes.
+    port: Option<u16>,
 }
 
 /// What the engine keeps for this card (9.1 to 9.3).
@@ -197,22 +207,25 @@ impl Engine {
     pub(crate) async fn finish_agent_sign_in(&self, finish: pb::FinishAgentSignIn) -> Result<pb::AgentInventory, EngineError> {
         let state = self.inv_state();
         let gone = || EngineError::not_found("no sign-in with this ID is waiting: start it again");
+        // The flow stays until Claude takes the address: a refused one can
+        // be sent again.
         let flow = {
             let mut flows = lock(&state.flows);
             flows.retain(|_, flow| flow.until > Instant::now() && !flow.slot.is_ended());
-            if !flows.contains_key(&finish.flow_id) {
-                return Err(gone());
-            }
-            // The whole address the browser was sent to: a scheme and a host.
-            let whole = (finish.callback_url.starts_with("http://") || finish.callback_url.starts_with("https://"))
-                && url_host_path(&finish.callback_url).is_some_and(|(host, _)| !host.is_empty());
-            if !whole {
-                return Err(EngineError::invalid(
-                    "the callback is the whole address that the browser was sent to",
-                ));
-            }
-            flows.remove(&finish.flow_id).ok_or_else(gone)?
+            flows.get(&finish.flow_id).cloned().ok_or_else(gone)?
         };
+        // The whole address the browser was sent to: a scheme, a host, and
+        // the port of this sign-in.
+        let whole = (finish.callback_url.starts_with("http://") || finish.callback_url.starts_with("https://"))
+            && url_host_path(&finish.callback_url).is_some_and(|(host, _)| !host.is_empty());
+        if !whole {
+            return Err(EngineError::invalid(
+                "the callback is the whole address that the browser was sent to",
+            ));
+        }
+        if flow.port.is_some_and(|port| url_port(&finish.callback_url) != Some(port)) {
+            return Err(EngineError::invalid("the callback is not the address of this sign-in"));
+        }
         let target = self
             .inv_target(
                 &flow.keys.agent,
@@ -221,7 +234,17 @@ impl Engine {
                 &flow.keys.workspace_id,
             )
             .await?;
-        self.inv_claude_finish_sign_in(&target, &state, &flow, &finish.callback_url).await
+        self.inv_claude_finish_sign_in(&target, &state, &finish.flow_id, &flow, &finish.callback_url)
+            .await
+    }
+
+    /// Ends the inventory sessions in `folder` (none: every one) at once,
+    /// with their sign-ins (9.1): at the stop of the engine, and at the
+    /// archive or move of a workspace (CONTRACTS-6.md 7.4).
+    pub(crate) fn end_inventory_sessions(&self, folder: Option<&Path>) {
+        let state = self.inv_state();
+        state.sessions.end_where(|key| folder.is_none_or(|folder| key.folder == folder));
+        lock(&state.flows).retain(|_, flow| !flow.slot.is_ended());
     }
 
     /// The owner's choices of 9.4 for one agent entry and account: each
@@ -350,9 +373,14 @@ impl Engine {
             Kind::Claude => ("claude", kind_accounts(organization, "claude")),
             Kind::Codex => ("codex", kind_accounts(organization, "codex")),
         };
+        // Only an account of the organization; one with none of that kind
+        // has the default account `a`, as a new chat takes it.
+        let accounts = match accounts.is_empty() {
+            true => vec!["a".to_string()],
+            false => accounts,
+        };
         let account = match asked {
-            "" => accounts.first().cloned().unwrap_or_else(|| "a".to_string()),
-            "a" => "a".to_string(),
+            "" => accounts[0].clone(),
             named if accounts.iter().any(|account| account == named) => named.to_string(),
             named => {
                 return Err(EngineError::not_found(format!(
@@ -409,7 +437,7 @@ impl Engine {
         inventory.plugins.truncate(INVENTORY_ITEMS_MAX);
         inventory.skills.truncate(INVENTORY_ITEMS_MAX);
         inventory.hooks.truncate(INVENTORY_ITEMS_MAX);
-        lock(&state.kept).insert(target.keys.clone(), (Instant::now(), inventory.clone()));
+        keep(state, &target.keys, &inventory);
         Ok(inventory)
     }
 
@@ -425,20 +453,24 @@ impl Engine {
             .into_iter()
             .map(|found| {
                 let mut row = found.row;
+                row.copyable = found
+                    .config
+                    .as_ref()
+                    .is_some_and(|config| copy_of(&row.name, config, &row.status).is_some());
                 row.off = !found.names.is_empty() && found.names.iter().all(|name| choices.get(name) == Some(&true));
                 if row.off {
                     row.status = "off".to_string();
                 }
                 row.in_bastion = in_bastion(&row.name, &found.urls, &bastion);
-                row.copyable = matches!(row.transport.as_str(), "stdio" | "http" | "sse") && copy_name(&row.name).is_some();
                 row
             })
             .collect())
     }
 
-    /// `server_off` and `server_on` (9.4): the choice for each of the
-    /// agent's names of the row, `tools_changed` for every organization, and
-    /// for Claude `mcp_toggle` in the session too.
+    /// `server_off` and `server_on` (9.3, 9.4): the choice for each of the
+    /// agent's names of the row, and `tools_changed` for every organization.
+    /// Nothing is sent to the inventory session: Claude would save it in its
+    /// own settings of the home folder, the owner's terminal's.
     async fn inv_switch_server(
         &self,
         target: &Target,
@@ -478,19 +510,13 @@ impl Engine {
         // CONTRACTS-4.md 10.6 rule 2: the processes of that agent start
         // again at their next prompt.
         self.tools_changed("", "");
-        // The choice is stored, and each chat start sends it: a session
-        // that does not take it now is no failure of the action.
-        if target.kind == Kind::Claude
-            && let Err(error) = self.inv_claude_toggle(target, state, &names, !off).await
-        {
-            tracing::warn!(%error, agent = %target.keys.agent, server, "the inventory session of Claude did not take a server turned off or on");
-        }
         self.inv_read(target, state).await
     }
 
     /// `give_to_every_agent` (9.3): a new server in Bastion's own list from
-    /// the server's config, with its values copied into the secret store by
-    /// the engine itself.
+    /// the server's config, checked whole first (`copy_of`). It is made off,
+    /// its values go into the secret store (by the engine itself, never out
+    /// of it), then it is turned on; on any failure it is removed again.
     async fn inv_give(&self, target: &Target, state: &Arc<Inventories>, server: &str) -> Result<pb::McpServer, EngineError> {
         let (row, config) = match target.kind {
             Kind::Claude => self.inv_claude_config(target, state, server).await?,
@@ -498,22 +524,41 @@ impl Engine {
             Kind::OpenCode => self.inv_opencode_copy(target, server).await?,
             Kind::Acp => return Err(EngineError::not_found(format!("{} has no server {server}", target.entry.name))),
         };
-        let refused = || failed(ErrorCode::FailedPrecondition, format!("Bastion cannot copy the server {server}."));
-        let name = copy_name(&row.name).ok_or_else(refused)?;
-        let (made, secrets) = new_server(name, config, &row.status).ok_or_else(refused)?;
-        let made = self.upsert_mcp_server(pb::UpsertMcpServer { server: Some(made) }).await?;
-        for (slot, value) in secrets {
-            let set = pb::SetMcpSecret {
-                server_id: made.server_id.clone(),
-                slot: slot.clone(),
-                value: value.expose().to_string(),
+        let copy = copy_of(&row.name, &config, &row.status)
+            .ok_or_else(|| failed(ErrorCode::FailedPrecondition, format!("Bastion cannot copy the server {server}.")))?;
+        let made = self
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(copy.server.clone()),
+            })
+            .await?;
+        let filled = async {
+            for (slot, value) in &copy.secrets {
+                let set = pb::SetMcpSecret {
+                    server_id: made.server_id.clone(),
+                    slot: slot.clone(),
+                    value: value.expose().to_string(),
+                };
+                self.set_mcp_secret(set).await?;
+            }
+            let on = pb::McpServer {
+                enabled: true,
+                ..copy.server.clone()
             };
-            if let Err(error) = self.set_mcp_secret(set).await {
-                // The value never goes to the log: the slot and the cause only.
-                tracing::error!(%error, server = %made.name, slot = %slot, "a value of a server given to every agent was not copied");
+            self.upsert_mcp_server(pb::UpsertMcpServer { server: Some(on) }).await
+        };
+        let made = match filled.await {
+            Ok(made) => made,
+            Err(error) => {
+                // The value never goes to the log: the server and the cause only.
+                tracing::error!(%error, server = %made.name, "a server given to every agent was not made whole: it is removed");
+                if let Err(removed) = self.remove_mcp_server(&made.server_id).await {
+                    tracing::error!(error = %removed, server = %made.name, "a server given to every agent and not made whole was not removed");
+                }
                 return Err(error);
             }
-        }
+        };
+        // `in_bastion` changed for every agent.
+        lock(&state.kept).clear();
         tracing::info!(agent = %target.keys.agent, server = %made.name, "a server of an agent was given to every agent");
         Ok(self
             .mcp_server_snapshot()
@@ -522,21 +567,49 @@ impl Engine {
             .unwrap_or(made))
     }
 
-    /// The end of an inventory session, when it was idle for `INVENTORY_IDLE`
-    /// (or a sign-in held it longer), when the engine stops, or when another
-    /// took its place (9.1).
+    /// The end of an inventory session that was idle for `INVENTORY_IDLE`
+    /// (or longer while a sign-in held it) (9.1). The other ends (the stop
+    /// of the engine, an archive or a move, a newer session) end it from
+    /// outside: this watch then ends too.
     fn inv_watch(&self, state: &Arc<Inventories>, slot: &Arc<session::Slot>) {
-        let (engine, state, slot) = (Arc::downgrade(&self.inner), state.clone(), slot.clone());
+        let (state, slot) = (state.clone(), slot.clone());
         tokio::spawn(async move {
+            let mut ended = slot.ended();
             loop {
-                tokio::time::sleep(STOP_LOOK).await;
-                let stopping = engine.upgrade().is_none_or(|inner| Engine { inner }.chats_stopping());
-                if stopping || slot.is_ended() || slot.idle_until(INVENTORY_IDLE) <= Instant::now() {
-                    state.sessions.end(&slot).await;
+                let until = slot.idle_until(INVENTORY_IDLE);
+                if until <= Instant::now() {
+                    state.sessions.end(&slot);
                     return;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep_until(until.into()) => {}
+                    _ = ended.wait_for(|ended| *ended) => return,
                 }
             }
         });
+    }
+}
+
+/// Keeps an inventory for its keys (9.2). One older than `INVENTORY_FRESH`
+/// is never given again: it goes.
+fn keep(state: &Inventories, keys: &Keys, inventory: &pb::AgentInventory) {
+    let mut kept = lock(&state.kept);
+    kept.retain(|_, (read, _)| read.elapsed() < INVENTORY_FRESH);
+    kept.insert(keys.clone(), (Instant::now(), inventory.clone()));
+}
+
+/// The port of a URL: its own, else that of its scheme.
+fn url_port(url: &str) -> Option<u16> {
+    let (host, _) = url_host_path(url)?;
+    let after = match host.rfind(']') {
+        Some(end) => &host[end + 1..],
+        None => &host[host.find(':').unwrap_or(host.len())..],
+    };
+    match after.strip_prefix(':') {
+        Some(port) => port.parse().ok(),
+        None if url.starts_with("https://") => Some(443),
+        None if url.starts_with("http://") => Some(80),
+        None => None,
     }
 }
 
@@ -571,64 +644,83 @@ fn in_bastion(name: &str, urls: &[(String, String)], bastion: &[McpServerRow]) -
     })
 }
 
-/// The entry of Bastion's list for a server of an agent, and the secrets
-/// to copy (slot, value) (9.3): `stdio` keeps `command` and `args`, and
-/// each `env` name is a slot `env:<NAME>`; `http` and `sse` keep `url`, and
-/// an `Authorization` header is `auth` `HEADER`; with none, a server on
-/// this machine has no login and any other signs in with OAuth in Bastion
-/// (the agent's token stays the agent's). `None`: it cannot be copied.
-fn new_server(name: String, config: ServerConfig, status: &str) -> Option<(pb::McpServer, Vec<(String, Secret)>)> {
+/// A value that `set_mcp_secret` takes (CONTRACTS-4.md 7.2): not empty, at
+/// most `SECRET_MAX_BYTES`, no NUL.
+fn secret_ok(value: &str) -> bool {
+    !value.is_empty() && value.len() <= SECRET_MAX_BYTES && !value.contains('\0')
+}
+
+/// The host of a URL is this machine.
+fn local_host(url: &str) -> bool {
+    url_host_path(url).is_some_and(|(host, _)| {
+        let host = match host.rfind(']') {
+            Some(end) => &host[..=end],
+            None => host.split(':').next().unwrap_or_default(),
+        };
+        matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+    })
+}
+
+/// The copy of a server for "Give to every agent" (9.3), checked whole
+/// before anything is written: `stdio` keeps `command` and `args`, and each
+/// `env` name is a slot `env:<NAME>`; `http` keeps `url`, and an
+/// `Authorization` header is `auth` `HEADER`; with none, a server on this
+/// machine that does not ask to sign in has no login, and any other signs
+/// in with OAuth in Bastion (the agent's token stays the agent's). The
+/// entry passes `upsert_mcp_server`'s own checks (`check_server`) and each
+/// value is one `set_mcp_secret` takes. Nothing is dropped: another header,
+/// `sse` (Bastion speaks Streamable HTTP only) or another transport cannot
+/// be copied. `None`: not copyable.
+fn copy_of(name: &str, config: &ServerConfig, status: &str) -> Option<Copy> {
     let base = pb::McpServer {
         server_id: new_id(),
-        name,
-        enabled: true,
+        name: copy_name(name)?,
+        enabled: false,
         ..Default::default()
     };
-    match config {
+    let (server, secrets) = match config {
         ServerConfig::Stdio { command, args, env } => {
-            let mut argv = vec![command];
-            argv.extend(args);
-            let env_names = env.iter().map(|(name, _)| name.clone()).collect();
-            let secrets = env
-                .into_iter()
-                .filter(|(_, value)| !value.is_empty())
-                .map(|(name, value)| (format!("env:{name}"), Secret::new(value)))
+            let mut argv = vec![command.clone()];
+            argv.extend(args.iter().cloned());
+            let server = pb::McpServer {
+                transport: pb::McpTransport::Stdio as i32,
+                command: argv,
+                env_names: env.iter().map(|(name, _)| name.clone()).collect(),
+                auth: pb::McpAuth::None as i32,
+                ..base
+            };
+            let secrets: Vec<(String, Secret)> = env
+                .iter()
+                .map(|(name, value)| (format!("env:{name}"), Secret::new(value.clone())))
                 .collect();
-            Some((
-                pb::McpServer {
-                    transport: pb::McpTransport::Stdio as i32,
-                    command: argv,
-                    env_names,
-                    auth: pb::McpAuth::None as i32,
-                    ..base
-                },
-                secrets,
-            ))
+            (server, secrets)
         }
-        ServerConfig::Http { url, headers, .. } => {
-            let header = headers.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("authorization"));
-            let local = url_host_path(&url).is_some_and(|(host, _)| {
-                let host = host.rsplit_once(':').map_or(host.as_str(), |(host, _)| host).to_string();
-                matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]")
-            });
-            let (auth, header_name, secrets) = match header {
-                Some((name, value)) => (pb::McpAuth::Header, name, vec![("header".to_string(), Secret::new(value))]),
-                None if local && status != "needs_auth" => (pb::McpAuth::None, String::new(), Vec::new()),
+        ServerConfig::Http { sse: true, .. } | ServerConfig::Other => return None,
+        ServerConfig::Http { url, headers, sse: false } => {
+            if headers.len() > 1 || headers.iter().any(|(name, _)| !name.eq_ignore_ascii_case("authorization")) {
+                return None;
+            }
+            let (auth, header_name, secrets) = match headers.first() {
+                Some((name, value)) => (
+                    pb::McpAuth::Header,
+                    name.clone(),
+                    vec![("header".to_string(), Secret::new(value.clone()))],
+                ),
+                None if local_host(url) && status != "needs_auth" => (pb::McpAuth::None, String::new(), Vec::new()),
                 None => (pb::McpAuth::Oauth, String::new(), Vec::new()),
             };
-            Some((
-                pb::McpServer {
-                    transport: pb::McpTransport::Http as i32,
-                    url,
-                    auth: auth as i32,
-                    header_name,
-                    ..base
-                },
-                secrets,
-            ))
+            let server = pb::McpServer {
+                transport: pb::McpTransport::Http as i32,
+                url: url.clone(),
+                auth: auth as i32,
+                header_name,
+                ..base
+            };
+            (server, secrets)
         }
-        ServerConfig::Other => None,
-    }
+    };
+    let whole = check_server(&server).is_ok() && secrets.iter().all(|(_, value)| secret_ok(value.expose()));
+    whole.then_some(Copy { server, secrets })
 }
 
 #[cfg(test)]
@@ -678,47 +770,74 @@ mod tests {
         assert!(!in_bastion("posthog", &[], &list));
     }
 
-    #[test]
-    fn e1202_a_copy_keeps_values_in_slots_only() {
-        let stdio = ServerConfig::Stdio {
+    fn copied(config: ServerConfig) -> Option<Copy> {
+        copy_of("x-y", &config, "connected")
+    }
+
+    fn http(url: &str, headers: &[(&str, &str)], sse: bool) -> ServerConfig {
+        ServerConfig::Http {
+            url: url.to_string(),
+            headers: headers.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            sse,
+        }
+    }
+
+    fn stdio(env: &[(&str, &str)]) -> ServerConfig {
+        ServerConfig::Stdio {
             command: "npx".to_string(),
             args: vec!["-y".to_string(), "x".to_string()],
-            env: vec![("API_KEY".to_string(), "v1".to_string())],
-        };
-        let (server, secrets) = new_server("x".to_string(), stdio, "connected").expect("stdio");
-        assert_eq!(server.command, ["npx", "-y", "x"]);
-        assert_eq!(server.env_names, ["API_KEY"]);
-        assert_eq!(server.transport, pb::McpTransport::Stdio as i32);
-        assert_eq!(secrets.len(), 1);
-        assert_eq!((secrets[0].0.as_str(), secrets[0].1.expose()), ("env:API_KEY", "v1"));
-        let header = ServerConfig::Http {
-            url: "https://h.example/mcp".to_string(),
-            headers: vec![
-                ("X-Other".to_string(), "o".to_string()),
-                ("authorization".to_string(), "Bearer t".to_string()),
-            ],
-            sse: false,
-        };
-        let (server, secrets) = new_server("h".to_string(), header, "connected").expect("http");
+            env: env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn e1202_a_copy_keeps_values_in_slots_only() {
+        let copy = copied(stdio(&[("API_KEY", "v1")])).expect("stdio");
+        assert_eq!(copy.server.command, ["npx", "-y", "x"]);
+        assert_eq!(copy.server.env_names, ["API_KEY"]);
+        assert_eq!(copy.server.transport, pb::McpTransport::Stdio as i32);
+        assert!(!copy.server.enabled, "made off, turned on once its values are in");
+        assert_eq!(copy.secrets.len(), 1);
+        assert_eq!((copy.secrets[0].0.as_str(), copy.secrets[0].1.expose()), ("env:API_KEY", "v1"));
+        let copy = copied(http("https://h.example/mcp", &[("authorization", "Bearer t")], false)).expect("http");
         assert_eq!(
-            (server.auth, server.header_name.as_str()),
+            (copy.server.auth, copy.server.header_name.as_str()),
             (pb::McpAuth::Header as i32, "authorization")
         );
-        assert_eq!((secrets[0].0.as_str(), secrets[0].1.expose()), ("header", "Bearer t"));
-        let oauth = ServerConfig::Http {
-            url: "https://mcp.notion.com/mcp".to_string(),
-            headers: Vec::new(),
-            sse: false,
-        };
-        let (server, secrets) = new_server("n".to_string(), oauth, "connected").expect("oauth");
-        assert_eq!((server.auth, secrets.len()), (pb::McpAuth::Oauth as i32, 0));
-        let local = ServerConfig::Http {
-            url: "http://127.0.0.1:53076".to_string(),
-            headers: Vec::new(),
-            sse: false,
-        };
-        let (server, _) = new_server("b".to_string(), local, "connected").expect("local");
-        assert_eq!(server.auth, pb::McpAuth::None as i32);
-        assert!(new_server("c".to_string(), ServerConfig::Other, "connected").is_none());
+        assert_eq!((copy.secrets[0].0.as_str(), copy.secrets[0].1.expose()), ("header", "Bearer t"));
+        let copy = copied(http("https://mcp.notion.com/mcp", &[], false)).expect("oauth");
+        assert_eq!((copy.server.auth, copy.secrets.len()), (pb::McpAuth::Oauth as i32, 0));
+        let copy = copied(http("http://127.0.0.1:53076", &[], false)).expect("local");
+        assert_eq!(copy.server.auth, pb::McpAuth::None as i32);
+        let copy = copy_of("x", &http("http://[::1]:5/mcp", &[], false), "needs_auth").expect("local, sign-in");
+        assert_eq!(copy.server.auth, pb::McpAuth::Oauth as i32);
+    }
+
+    #[test]
+    fn e1202_a_server_that_cannot_be_copied_whole_is_not_copyable() {
+        assert!(copied(ServerConfig::Other).is_none());
+        // Nothing is dropped: another header, or the old SSE transport.
+        assert!(copied(http("https://h.example/mcp", &[("X-Api-Key", "k")], false)).is_none());
+        assert!(copied(http("https://h.example/mcp", &[("Authorization", "a"), ("X-Other", "o")], false)).is_none());
+        assert!(copied(http("https://h.example/sse", &[], true)).is_none());
+        // What `upsert_mcp_server` refuses: plain http to another machine,
+        // an environment name of another form.
+        assert!(copied(http("http://h.example/mcp", &[], false)).is_none());
+        assert!(copied(stdio(&[("api_key", "v")])).is_none());
+        // A value that `set_mcp_secret` refuses.
+        assert!(copied(stdio(&[("K", "")])).is_none());
+        assert!(copied(stdio(&[("K", "a\0b")])).is_none());
+        assert!(copied(stdio(&[("K", &"v".repeat(SECRET_MAX_BYTES + 1))])).is_none());
+        assert!(copied(http("https://h.example/mcp", &[("Authorization", "")], false)).is_none());
+        assert!(copy_of("1password", &stdio(&[]), "connected").is_none());
+    }
+
+    #[test]
+    fn e1202_the_port_of_a_callback() {
+        assert_eq!(url_port("http://127.0.0.1:52123/callback?code=x"), Some(52123));
+        assert_eq!(url_port("http://localhost/callback"), Some(80));
+        assert_eq!(url_port("https://h.example/x"), Some(443));
+        assert_eq!(url_port("http://[::1]:9/cb"), Some(9));
+        assert_eq!(url_port("no address"), None);
     }
 }

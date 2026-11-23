@@ -51,7 +51,13 @@ pub(super) fn skills(root: &Path, dirs: &[&str], source: &str, places: &Places) 
             }
         };
         let mut names: Vec<String> = entries
-            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                entry
+                    .inspect_err(
+                        |error| tracing::warn!(%error, folder = %folder.display(), "an entry of a folder of skills could not be read"),
+                    )
+                    .ok()
+            })
             .filter(|entry| entry.path().join("SKILL.md").is_file())
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
@@ -66,10 +72,16 @@ pub(super) fn skills(root: &Path, dirs: &[&str], source: &str, places: &Places) 
 }
 
 /// The keys of the `hooks` object of a settings file, as hooks of
-/// `source`. A file that is not there, or not JSON, gives none.
+/// `source`. A file that is not there, or not JSON, gives none; one that
+/// cannot be read gives none, with the cause in the log.
 pub(super) fn settings_hooks(file: &Path, source: &str) -> Vec<pb::AgentHook> {
-    let Ok(bytes) = std::fs::read(file) else {
-        return Vec::new();
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, file = %file.display(), "a settings file of an agent could not be read: its hooks are not listed");
+            return Vec::new();
+        }
     };
     let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
         tracing::warn!(file = %file.display(), "a settings file of an agent is not JSON: its hooks are not listed");
@@ -95,27 +107,52 @@ pub(super) fn settings_hooks(file: &Path, source: &str) -> Vec<pb::AgentHook> {
 /// `<name>@<marketplace>`.
 pub(super) fn synced_ids(config: &Path) -> HashSet<String> {
     let mut ids = HashSet::new();
-    let Ok(groups) = std::fs::read_dir(config.join("plugins/synced")) else {
-        return ids;
-    };
-    for group in groups.filter_map(Result::ok) {
-        let Ok(entries) = std::fs::read_dir(group.path()) else { continue };
-        for entry in entries.filter_map(Result::ok) {
-            let file = entry.file_name().to_string_lossy().into_owned();
+    for group in listed(&config.join("plugins/synced")).into_iter().filter(|group| group.is_dir()) {
+        for entry in listed(&group) {
+            let file = entry
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let Some(name) = file.strip_suffix(".meta.json") else { continue };
-            if !group.path().join(name).is_dir() {
+            if !group.join(name).is_dir() {
                 continue;
             }
-            let marketplace = std::fs::read(entry.path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|meta| meta["marketplace_name"].as_str().map(str::to_string));
-            if let Some(marketplace) = marketplace {
-                ids.insert(format!("{name}@{marketplace}"));
+            let meta = match std::fs::read(&entry) {
+                Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+                Err(error) => {
+                    tracing::warn!(%error, file = %entry.display(), "the file of a synced plugin could not be read");
+                    None
+                }
+            };
+            match meta.as_ref().and_then(|meta| meta["marketplace_name"].as_str()) {
+                Some(marketplace) => {
+                    ids.insert(format!("{name}@{marketplace}"));
+                }
+                None => tracing::warn!(file = %entry.display(), "the file of a synced plugin names no marketplace"),
             }
         }
     }
     ids
+}
+
+/// The entries of a folder. One that is not there has none; an error of
+/// another kind is logged with its cause.
+fn listed(folder: &Path) -> Vec<PathBuf> {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries
+            .filter_map(|entry| {
+                entry
+                    .inspect_err(|error| tracing::warn!(%error, folder = %folder.display(), "an entry of a folder could not be read"))
+                    .ok()
+            })
+            .map(|entry| entry.path())
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, folder = %folder.display(), "a folder of an agent could not be read");
+            Vec::new()
+        }
+    }
 }
 
 /// The same folder or file on the disk (after links).

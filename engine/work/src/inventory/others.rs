@@ -61,7 +61,10 @@ impl Engine {
         let mut inventory = pb::AgentInventory::default();
         match self.inv_codex_found(target).await {
             Ok(found) => inventory.servers = self.inv_finish_servers(target, found)?,
-            Err(_) => inventory.error = format!("Bastion could not read the MCP servers of {}.", target.entry.name),
+            Err(error) => {
+                tracing::warn!(%error, agent = %target.keys.agent, "the MCP servers of Codex are not listed");
+                inventory.error = format!("Bastion could not read the MCP servers of {}.", target.entry.name);
+            }
         }
         let home = self.inner.options.home.clone();
         let codex_home = codex_folder(&home, &target.keys.account).unwrap_or_else(|| home.join(".codex"));
@@ -80,7 +83,10 @@ impl Engine {
         match self.inv_opencode_found(target).await {
             Ok(found) => inventory.servers = self.inv_finish_servers(target, found)?,
             Err(error) if error.code == ErrorCode::FailedPrecondition => return Err(error),
-            Err(_) => inventory.error = format!("Bastion could not read the MCP servers of {}.", target.entry.name),
+            Err(error) => {
+                tracing::warn!(%error, agent = %target.keys.agent, "the MCP servers of OpenCode are not listed");
+                inventory.error = format!("Bastion could not read the MCP servers of {}.", target.entry.name);
+            }
         }
         let user = self.inner.options.home.join(".config/opencode");
         let project = target.folder.join(".opencode");
@@ -262,6 +268,7 @@ fn found(name: &str, source: &str, config: &ServerConfig) -> Found {
         },
         names: vec![name.to_string()],
         urls,
+        config: Some(config.clone()),
     }
 }
 

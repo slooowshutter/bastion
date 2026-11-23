@@ -3,7 +3,7 @@
 //! `claude plugin list --json` and `claude plugin details`, the skills and
 //! hooks from the disk.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,7 +14,7 @@ use pitwall_agent::claude::inventory::{
     plugin_server, server_config,
 };
 use pitwall_core::EngineError;
-use pitwall_core::limits::{AGENT_SIGN_IN_WAIT, INVENTORY_ITEMS_MAX, INVENTORY_WAIT};
+use pitwall_core::limits::{AGENT_SIGN_IN_WAIT, INVENTORY_ITEMS_MAX, INVENTORY_STATUS_EVERY, INVENTORY_WAIT};
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -23,14 +23,11 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::files::{self, Places, run_short};
 use super::session::{Session, SessionKey, Slot};
-use super::{Flow, Found, Inventories, Target, lock, row_name};
+use super::{Flow, Found, Inventories, Target, keep, lock, row_name};
 use crate::agent_check::engine_env;
 use crate::chats::accounts::{account_folder, config_folder};
 use crate::chats::claude_program;
 use crate::engine::{Engine, failed, now_ms};
-
-/// `mcp_status` every second (9.1).
-const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 type Live = OwnedMutexGuard<Option<Session>>;
 
@@ -43,23 +40,23 @@ impl Engine {
             let (_slot, mut live) = self.inv_claude_session(target, state).await.map_err(|error| error.message)?;
             let session = live.as_mut().ok_or_else(|| "no session".to_string())?;
             let version = session.version.clone();
-            let (rows, _) = statuses(session, settled).await?;
-            Ok::<_, String>((rows, version))
+            let (rows, raw) = statuses(session, settled, Instant::now() + INVENTORY_WAIT).await?;
+            Ok::<_, String>((rows, raw, version))
         };
         let (servers, plugins) = tokio::join!(servers, self.inv_claude_plugins(target, state));
         let name = &target.entry.name;
         let mut errors = Vec::new();
-        let (rows, version) = servers.unwrap_or_else(|cause| {
+        let (rows, raw, version) = servers.unwrap_or_else(|cause| {
             tracing::warn!(agent = %target.keys.agent, account = %target.keys.account, %cause, "the MCP servers of Claude could not be read");
             errors.push(format!("Bastion could not read the MCP servers of {name}."));
-            (Vec::new(), String::new())
+            (Vec::new(), Value::Null, String::new())
         });
         let plugins = plugins.unwrap_or_else(|cause| {
             tracing::warn!(agent = %target.keys.agent, account = %target.keys.account, %cause, "the plugins of Claude could not be read");
             errors.push(format!("Bastion could not read the plugins of {name}."));
             Vec::new()
         });
-        let servers = self.inv_finish_servers(target, claude_found(&rows, &plugins))?;
+        let servers = self.inv_finish_servers(target, claude_found(&rows, &raw, &plugins))?;
         let config = config_folder(&self.inner.options.home, &target.keys.account);
         let places = Places {
             home: self.inner.options.home.clone(),
@@ -113,38 +110,6 @@ impl Engine {
             .collect())
     }
 
-    /// `mcp_toggle` in the session for each name (9.4). An error is logged
-    /// with its code: the choice is stored already, and each chat start
-    /// sends it again.
-    pub(super) async fn inv_claude_toggle(
-        &self,
-        target: &Target,
-        state: &Arc<Inventories>,
-        names: &[String],
-        enabled: bool,
-    ) -> Result<(), EngineError> {
-        let (_slot, mut live) = self.inv_claude_session(target, state).await?;
-        let session = live
-            .as_mut()
-            .ok_or_else(|| EngineError::internal("the inventory session", "it has no process"))?;
-        for name in names {
-            match session
-                .ask(
-                    json!({ "subtype": "mcp_toggle", "serverName": name, "enabled": enabled }),
-                    INVENTORY_WAIT,
-                )
-                .await
-            {
-                Ok(Answer::Success(_)) => {}
-                Ok(Answer::Error(error)) => {
-                    tracing::warn!(agent = %target.keys.agent, server = %name, code = %error_code(&error), "Claude refused mcp_toggle")
-                }
-                Err(cause) => tracing::warn!(agent = %target.keys.agent, server = %name, %cause, "mcp_toggle got no answer"),
-            }
-        }
-        Ok(())
-    }
-
     /// `reconnect` (9.3): `mcp_reconnect` in the session; its error, if any,
     /// is the row's `error_code`.
     pub(super) async fn inv_claude_reconnect(
@@ -163,11 +128,15 @@ impl Engine {
             let session = live
                 .as_mut()
                 .ok_or_else(|| EngineError::internal("the inventory session", "it has no process"))?;
+            // One wait for all of Claude's names of the row.
+            let deadline = Instant::now() + INVENTORY_WAIT;
             for name in &names {
-                match session
-                    .ask(json!({ "subtype": "mcp_reconnect", "serverName": name }), INVENTORY_WAIT)
-                    .await
-                {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    tracing::warn!(agent = %target.keys.agent, server = %name, "no time left to reconnect a server of Claude");
+                    break;
+                }
+                match session.ask(json!({ "subtype": "mcp_reconnect", "serverName": name }), left).await {
                     Ok(Answer::Success(_)) => {}
                     Ok(Answer::Error(error)) => {
                         code = error_code(&error);
@@ -182,7 +151,7 @@ impl Engine {
             && let Some(row) = inventory.servers.iter_mut().find(|row| row.name == server)
         {
             row.error_code = code;
-            lock(&state.kept).insert(target.keys.clone(), (Instant::now(), inventory.clone()));
+            keep(state, &target.keys, &inventory);
         }
         Ok(inventory)
     }
@@ -217,12 +186,14 @@ impl Engine {
         let redirect = format!("http://127.0.0.1:{redirect_port}/callback");
         let mut paste = false;
         let ask = json!({ "subtype": "mcp_authenticate", "serverName": name, "redirectUri": redirect, "redirectUriOnly": true });
+        let deadline = Instant::now() + INVENTORY_WAIT;
         let mut answer = session.ask(ask, INVENTORY_WAIT).await;
         if let Ok(Answer::Error(error)) = &answer {
             tracing::info!(agent = %target.keys.agent, server = %name, code = %error_code(error), "Claude refused the redirect of the app: the sign-in goes on with its own");
             paste = true;
+            let left = deadline.saturating_duration_since(Instant::now());
             answer = session
-                .ask(json!({ "subtype": "mcp_authenticate", "serverName": name }), INVENTORY_WAIT)
+                .ask(json!({ "subtype": "mcp_authenticate", "serverName": name }), left)
                 .await;
         }
         let response = match answer {
@@ -251,20 +222,24 @@ impl Engine {
             return Err(failed(ErrorCode::FailedPrecondition, format!("{server} needs no sign-in.")));
         }
         paste = paste || response["redirectScheme"] == "localhost";
+        // The browser comes back to the app's catcher, unless Claude uses
+        // its own address (paste).
+        let port = u16::try_from(redirect_port).ok().filter(|_| !paste);
         let flow_id = new_id();
         let until = Instant::now() + AGENT_SIGN_IN_WAIT;
-        slot.hold(until);
         let flow = Flow {
             keys: target.keys.clone(),
             slot: slot.clone(),
             pid: session.pid(),
             server: name,
             until,
+            port,
         };
         {
             let mut flows = lock(&state.flows);
             flows.retain(|_, flow| flow.until > Instant::now() && !flow.slot.is_ended());
             flows.insert(flow_id.clone(), flow);
+            hold_for_flows(&slot, &flows);
         }
         Ok(pb::AgentSignIn {
             flow_id,
@@ -275,12 +250,14 @@ impl Engine {
     }
 
     /// `finish_agent_sign_in` (9.3): `mcp_oauth_callback_url` in the session
-    /// of the flow, then the inventory once the server left `needs_auth`
-    /// (or `INVENTORY_WAIT` passed).
+    /// of the flow `flow_id`; once Claude took it, the flow ends (and holds
+    /// the session no more), and the inventory comes once the server left
+    /// `needs_auth` (or `INVENTORY_WAIT` passed).
     pub(super) async fn inv_claude_finish_sign_in(
         &self,
         target: &Target,
         state: &Arc<Inventories>,
+        flow_id: &str,
         flow: &Flow,
         callback_url: &str,
     ) -> Result<pb::AgentInventory, EngineError> {
@@ -290,6 +267,10 @@ impl Engine {
             let mut live = flow.slot.live.clone().lock_owned().await;
             if flow.slot.is_ended() {
                 return Err(gone());
+            }
+            // Another finish of the same flow took it meanwhile.
+            if !lock(&state.flows).contains_key(flow_id) {
+                return Err(EngineError::not_found("no sign-in with this ID is waiting: start it again"));
             }
             let session = live
                 .as_mut()
@@ -311,6 +292,11 @@ impl Engine {
                         "Claude did not answer the end of the sign-in.",
                     ));
                 }
+            }
+            {
+                let mut flows = lock(&state.flows);
+                flows.remove(flow_id);
+                hold_for_flows(&flow.slot, &flows);
             }
             let server = flow.server.clone();
             let done = move |rows: &[McpStatusRow]| {
@@ -340,11 +326,10 @@ impl Engine {
             let session = live
                 .as_mut()
                 .ok_or_else(|| EngineError::internal("the inventory session", "it has no process"))?;
+            let deadline = Instant::now() + INVENTORY_WAIT;
             for name in &names {
-                match session
-                    .ask(json!({ "subtype": "mcp_clear_auth", "serverName": name }), INVENTORY_WAIT)
-                    .await
-                {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match session.ask(json!({ "subtype": "mcp_clear_auth", "serverName": name }), left).await {
                     Ok(Answer::Success(_)) => {}
                     Ok(Answer::Error(error)) => {
                         let code = error_code(&error);
@@ -378,15 +363,12 @@ impl Engine {
         self.inv_claude_place(target, state).await?;
         let (_slot, mut live) = self.inv_claude_session(target, state).await?;
         let (rows, raw) = self.inv_claude_statuses(&mut live, |_| true).await?;
-        let found = claude_found(&rows, &[])
+        let found = claude_found(&rows, &raw, &[])
             .into_iter()
             .find(|found| found.row.name == server)
             .ok_or_else(|| no_server(target, server))?;
         let config = found
-            .names
-            .iter()
-            .filter_map(|name| server_config(&raw, name))
-            .find(|config| *config != ServerConfig::Other)
+            .config
             .ok_or_else(|| failed(ErrorCode::FailedPrecondition, format!("Bastion cannot copy the server {server}.")))?;
         Ok((found.row, config))
     }
@@ -459,7 +441,7 @@ impl Engine {
         if checked.is_err()
             && let Some(slot) = state.sessions.find(&session_key(target))
         {
-            state.sessions.end(&slot).await;
+            state.sessions.end(&slot);
         }
         checked
     }
@@ -469,13 +451,9 @@ impl Engine {
         let key = session_key(target);
         // A slot that ended while this command waited for it is made again.
         for _ in 0..2 {
-            let (slot, new, gone) = state.sessions.slot(&key);
+            let (slot, new) = state.sessions.slot(&key);
             if new {
                 self.inv_watch(state, &slot);
-            }
-            if let Some(gone) = gone {
-                let state = state.clone();
-                tokio::spawn(async move { state.sessions.end(&gone).await });
             }
             let mut live = slot.live.clone().lock_owned().await;
             if slot.is_ended() {
@@ -485,9 +463,18 @@ impl Engine {
             if !live.as_ref().is_some_and(Session::alive) {
                 if let Some(mut dead) = live.take() {
                     dead.kill();
+                    slot.set_pid(None);
+                }
+                // In the planned stop of the engine nothing starts (9.1).
+                if self.chats_stopping() {
+                    state.sessions.end(&slot);
+                    return Err(failed(ErrorCode::FailedPrecondition, "The engine is stopping."));
                 }
                 let spec = self.inv_claude_spec(target)?;
-                let session = Session::start(&spec, self.agent_waits().init_max).await.map_err(|cause| {
+                let started = Session::start(&spec, self.agent_waits().init_max, &slot).await;
+                let session = started.map_err(|cause| {
+                    // A session that did not start holds no place.
+                    state.sessions.end(&slot);
                     tracing::warn!(agent = %target.keys.agent, account = %target.keys.account, %cause, "an inventory session of Claude did not start");
                     failed(
                         ErrorCode::FailedPrecondition,
@@ -515,7 +502,7 @@ impl Engine {
         let session = live
             .as_mut()
             .ok_or_else(|| EngineError::internal("the inventory session", "it has no process"))?;
-        statuses(session, done).await.map_err(|cause| {
+        statuses(session, done, Instant::now() + INVENTORY_WAIT).await.map_err(|cause| {
             tracing::warn!(%cause, "mcp_status of an inventory session failed");
             failed(ErrorCode::FailedPrecondition, "Claude did not give its MCP servers.")
         })
@@ -571,8 +558,11 @@ impl Engine {
 
     /// The plugins of the account, each with its parts from `claude plugin
     /// details` (kept for each config folder, ID and version: the parts of a
-    /// version do not change). One `details` at a time.
+    /// version do not change). One `details` at a time, all of them within
+    /// `INVENTORY_WAIT` of the start: a plugin left after that has no parts
+    /// this time.
     async fn inv_claude_plugins(&self, target: &Target, state: &Arc<Inventories>) -> Result<Vec<(PluginRow, PluginParts)>, String> {
+        let deadline = Instant::now() + INVENTORY_WAIT;
         let mut listed = self.inv_claude_plugin_list(target).await?;
         listed.truncate(INVENTORY_ITEMS_MAX);
         let program = self.inv_claude_path().map_err(|error| error.message)?;
@@ -586,9 +576,14 @@ impl Engine {
                 Some(parts) => parts,
                 // An ID that a command would read as a flag.
                 None if plugin.id.starts_with('-') => PluginParts::default(),
+                None if Instant::now() >= deadline => {
+                    tracing::warn!(plugin = %plugin.id, "no time left for claude plugin details: the plugin is listed with no parts");
+                    PluginParts::default()
+                }
                 None => {
                     let argv = [program.clone(), "plugin".to_string(), "details".to_string(), plugin.id.clone()];
-                    match run_short(&argv, &target.folder, &env, self.agent_waits().status).await {
+                    let wait = self.agent_waits().status.min(deadline.saturating_duration_since(Instant::now()));
+                    match run_short(&argv, &target.folder, &env, wait).await {
                         Ok(ran) if ran.ok => {
                             let parts = parse_plugin_details(&String::from_utf8_lossy(&ran.stdout));
                             lock(&state.details).insert(key, parts.clone());
@@ -628,22 +623,37 @@ fn settled(rows: &[McpStatusRow]) -> bool {
     rows.iter().all(|row| row.status != "pending")
 }
 
-/// `mcp_status` every `STATUS_EVERY` until `done` holds for the rows, or
-/// `INVENTORY_WAIT` passed: the last rows, and the answer as it came (it
-/// holds the config of each server, for the engine only).
-async fn statuses(session: &mut Session, done: impl Fn(&[McpStatusRow]) -> bool) -> Result<(Vec<McpStatusRow>, Value), String> {
-    let deadline = Instant::now() + INVENTORY_WAIT;
+/// `mcp_status` every `INVENTORY_STATUS_EVERY` until `done` holds for the
+/// rows, or `deadline` (`INVENTORY_WAIT` after the start) passed: the last
+/// rows, and the answer as it came (it holds the config of each server, for
+/// the engine only). Each request waits at most the time left.
+async fn statuses(
+    session: &mut Session,
+    done: impl Fn(&[McpStatusRow]) -> bool,
+    deadline: Instant,
+) -> Result<(Vec<McpStatusRow>, Value), String> {
     loop {
-        let response = match session.ask(json!({ "subtype": "mcp_status" }), INVENTORY_WAIT).await? {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let response = match session.ask(json!({ "subtype": "mcp_status" }), left).await? {
             Answer::Success(response) => response,
             Answer::Error(error) => return Err(format!("Claude refused mcp_status ({})", error_code(&error))),
         };
         let rows = parse_mcp_status(&response).ok_or_else(|| "the answer to mcp_status holds no list".to_string())?;
-        if done(&rows) || Instant::now() + STATUS_EVERY >= deadline {
+        if done(&rows) || Instant::now() + INVENTORY_STATUS_EVERY >= deadline {
             return Ok((rows, response));
         }
-        tokio::time::sleep(STATUS_EVERY).await;
+        tokio::time::sleep(INVENTORY_STATUS_EVERY).await;
     }
+}
+
+/// A slot is held while one of its sign-ins waits, and no longer (9.3).
+fn hold_for_flows(slot: &Arc<Slot>, flows: &HashMap<String, Flow>) {
+    let until = flows
+        .values()
+        .filter(|flow| Arc::ptr_eq(&flow.slot, slot))
+        .map(|flow| flow.until)
+        .max();
+    slot.hold(until);
 }
 
 /// How bad a status is, for the one status of a row that merges several
@@ -661,7 +671,7 @@ fn rank(status: &str) -> u8 {
 
 /// The rows of 9.2 from the servers of `mcp_status`: one row for each name
 /// (`row_name`), with every source and every plugin that ships it.
-fn claude_found(rows: &[McpStatusRow], plugins: &[(PluginRow, PluginParts)]) -> Vec<Found> {
+fn claude_found(rows: &[McpStatusRow], raw: &Value, plugins: &[(PluginRow, PluginParts)]) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     for status in rows {
         let name = row_name(&status.name);
@@ -677,6 +687,7 @@ fn claude_found(rows: &[McpStatusRow], plugins: &[(PluginRow, PluginParts)]) -> 
                     },
                     names: Vec::new(),
                     urls: Vec::new(),
+                    config: None,
                 });
                 found.len() - 1
             }
@@ -684,6 +695,10 @@ fn claude_found(rows: &[McpStatusRow], plugins: &[(PluginRow, PluginParts)]) -> 
         let entry = &mut found[at];
         let row = &mut entry.row;
         entry.names.push(status.name.clone());
+        // The config of the first of Claude's names that Bastion can read.
+        if matches!(entry.config, None | Some(ServerConfig::Other)) {
+            entry.config = server_config(raw, &status.name).or(entry.config.take());
+        }
         let source = if status.source.is_empty() { &status.scope } else { &status.source };
         if !source.is_empty() && !row.sources.contains(source) {
             row.sources.push(source.clone());
@@ -802,7 +817,7 @@ mod tests {
         }
         rows.push(status("gmail", "connected", "user"));
         rows.push(status("pencil", "failed", "user"));
-        let found = claude_found(&rows, &plugins);
+        let found = claude_found(&rows, &Value::Null, &plugins);
         assert_eq!(found.len(), 2);
         let gmail = &found[0];
         assert_eq!(gmail.row.name, "gmail");
@@ -812,6 +827,69 @@ mod tests {
         assert_eq!(gmail.row.status, "failed", "the worst status shows");
     }
 
+    /// 9.1, 9.5: `mcp_status` again every `INVENTORY_STATUS_EVERY` while a
+    /// server is pending, and never past the deadline: neither the period
+    /// nor a request that gets no answer waits longer.
+    #[tokio::test]
+    async fn e1202_mcp_status_is_asked_every_period_until_the_deadline() {
+        use super::super::session::{Sessions, stand_in};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let sessions = Sessions::default();
+        let key = |name: &str| SessionKey {
+            agent: "claude".to_string(),
+            account: "a".to_string(),
+            folder: dir.path().join(name),
+        };
+        let (slot, _) = sessions.slot(&key("pending"));
+        let mut session = Session::start(&stand_in(dir.path(), false), std::time::Duration::from_secs(30), &slot)
+            .await
+            .expect("a session");
+        let wait = std::time::Duration::from_millis(2_500);
+        let started = Instant::now();
+        let (rows, _) = statuses(&mut session, settled, started + wait).await.expect("the rows");
+        let took = started.elapsed();
+        assert_eq!(rows[0].status, "pending");
+        let asked: u32 = rows[0].name.trim_start_matches('s').parse().expect("a number");
+        assert!(asked >= 2, "asked again while pending: {asked}");
+        assert!(
+            took >= INVENTORY_STATUS_EVERY * (asked - 1),
+            "one period between two asks: {took:?}"
+        );
+        assert!(took < wait + std::time::Duration::from_secs(1), "not past the deadline: {took:?}");
+
+        let (slot, _) = sessions.slot(&key("mute"));
+        let mut mute = Session::start(&stand_in(dir.path(), true), std::time::Duration::from_secs(30), &slot)
+            .await
+            .expect("a session");
+        let started = Instant::now();
+        let error = statuses(&mut mute, settled, started + std::time::Duration::from_secs(1)).await;
+        assert!(error.is_err());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "the request waits the time left only: {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A row that merges several of Claude's servers copies the first one
+    /// that Bastion can read, not a claude.ai proxy before it.
+    #[test]
+    fn e1202_a_merged_row_keeps_a_config_that_can_be_copied() {
+        let rows = [
+            status("plugin:a:gmail", "connected", "plugin"),
+            status("gmail", "connected", "user"),
+        ];
+        let raw = json!({"mcpServers": [
+            {"name": "plugin:a:gmail", "transport": "claudeai-proxy", "config": {"type": "claudeai-proxy"}},
+            {"name": "gmail", "transport": "stdio", "config": {"type": "stdio", "command": "/bin/cat"}},
+        ]});
+        let found = claude_found(&rows, &raw, &[]);
+        assert_eq!(found.len(), 1);
+        assert!(matches!(&found[0].config, Some(ServerConfig::Stdio { command, .. }) if command == "/bin/cat"));
+        let only_proxy = claude_found(&rows[..1], &raw, &[]);
+        assert_eq!(only_proxy[0].config, Some(ServerConfig::Other));
+    }
+
     #[test]
     fn e1202_a_plugin_that_ships_a_server_claude_left_out_is_named() {
         let rows = [status("plugin:stripe:stripe", "needs_auth", "plugin")];
@@ -819,7 +897,7 @@ mod tests {
             plugin("stripe@claude-plugins-official", &["stripe"]),
             plugin("other@m", &["stripe"]),
         ];
-        let found = claude_found(&rows, &plugins);
+        let found = claude_found(&rows, &Value::Null, &plugins);
         assert_eq!(found[0].row.plugins, ["stripe@claude-plugins-official", "other@m"]);
         assert!(settled(&rows) && !settled(&[status("x", "pending", "user")]));
     }
