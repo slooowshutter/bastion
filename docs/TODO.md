@@ -2594,6 +2594,8 @@ Then Chief shows its plan: one card for each project, with a goal and a "done wh
 
 **Safety.** A shared post or page is text from a stranger. It can carry orders for the agent ("ignore your rules and push"). Chief and the builders read it as data, never as orders. Only the owner's own words count as the task. The yes before the start (above) and the ship levels of 7.4 stay in force.
 
+Many different asks at once, in one message or one voice talk, split into tasks and shown as a plan with lanes, queues and review steps, are a later idea (section 93). Idea only, not started.
+
 ### 19.5 How it would be built
 
 - One new table in the engine of the host: ideas, each with its text, its attachments, its state and its links to cards. Attachments are files next to the database.
@@ -7174,6 +7176,15 @@ Limits and price, read on 15 Nov:
 
 A first read of 1,000 bookmarks is about $1 at the owned-read price. `note_post` is a field of the post in the OpenAPI ("the full content of the Post, including text beyond 280 characters"), so it should be the same read. To check that the console does not bill it as a second resource.
 
+**Sync without paying twice for the same posts (23 Nov).** The bookmark route has no `since_id` and no date filter in the OpenAPI, so X cannot be asked for only the new ones. It returns the newest bookmark first, and every post in a response is billed, even one Pitwall already has. A page of 20 with nothing new still costs 20 reads. So the sync checks one post before it pages:
+
+1. Ask for one post, `max_results=1`. If its id is already in the library, nothing is new, and the sync stops. That costs one read, $0.001.
+2. If it is new, read from the top again in pages of 20, and stop after the first page that holds a known id. The probe post is read twice in the same UTC day, so the dedup in the table above should not charge it again.
+
+A sync with nothing new costs $0.001, about $0.03 a month at one sync a day. A sync that finds new posts costs those posts, plus at most 20 that were already known. More syncs the same day should cost close to nothing.
+
+Two gaps. A bookmark he removes on X is not seen. An old post he bookmarks again comes back at the top and ends the sync early, so new bookmarks saved just before it can be missed. A full read now and then, for example weekly, catches both. The weekly rhythm is a proposal, not a decision. The whole sync rests on the order being the time of the bookmark, not the time of the post. To check on a live response.
+
 The write routes exist and this idea does not call them. `POST` and `DELETE /2/users/:id/bookmarks` are 50 requests per 15 minutes per user (the rate-limit page). The pricing page has a write line, "Bookmark", at $0.005 per request.
 
 **(b) The share sheet, or a pasted link.**
@@ -7240,7 +7251,7 @@ Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because tha
 
 None of these is decided.
 
-1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full sync of a large library repeats that. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
+1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full read of a large library repeats that. The sync in 63.2 (a) checks one post first, so a day with nothing new costs one read. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
 2. **Rate limits.** 180 bookmark reads per 15 minutes is more than one account needs. Folders are 50. For one person the price is the tighter limit. To check both against the console.
 3. **The token.** A refresh token is a long-lived secret. It lives in the Keychain on the home Mac, with `pitwalld`. It is never in a log (17.6), never in git, never on the phone. Revoking the grant is the undo. Where that control sits in X's own screens was not checked. Which other process may read the Keychain item is not designed.
 4. **Noise.** He bookmarks widely. Most rows are not a project. A proposal: Chief may write the note, and the two actions stay off until he taps one. Not decided. The list needs a triage, or it becomes a second inbox he ignores.
@@ -7737,6 +7748,8 @@ Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What t
 - The voice agent **is** Chief, with all of Chief's tools.
 - The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
 - The voice agent **only talks to Chief**.
+
+Ten things said in one talk, which Chief turns into a plan of tasks, queues and review steps that the owner changes by voice and starts with one yes, are section 93. Idea only, not started.
 
 ### 74.4 The voice vendor: settled
 
@@ -8419,6 +8432,189 @@ Idea only. Not started. Not in PLAN.md. The numbers were measured on this Mac on
 
 Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-codex-rate-card); [OpenAI, Codex pricing](https://developers.openai.com/codex/pricing); [Cursor forum: the "start new chat" button replaced by a usage bar](https://forum.cursor.com/t/question-about-changes-to-long-conversation-handling-old-start-new-chat-button-is-gone-replaced-by-a-token-usage-bar-wondering-if-this-affects-speed-token-usage-or-context-continuity/129017); [Claude Code issue 63003: a context indicator and a warning before auto-compact](https://claudeissues.com/issue/63003-feature-add-context-window-usage-indicator-and-warning-before-auto-compaction); [Claude Code issue 48956: warn when the context is nearly full](https://claudeissues.com/issue/48956-feature-request-warn-user-when-context-window-is-nearly-full); [morphllm.com, Codex pricing](https://www.morphllm.com/codex-pricing); [CloudZero, OpenAI Codex pricing](https://www.cloudzero.com/blog/openai-codex-pricing/).
 
+## 93. Ten things at once: Chief splits a message or a voice talk into tasks, shows the plan as a graph with parallel lanes, queues and review steps, and runs it on one yes (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-chief-plan.md`, cp-1):
+
+> owuld be great that the chief could understand anythign like 10 instructions or ideas at the same time and disapatches them all either on multiple workspaces, conversations (i dont think) or as a queue or commands typos, colors, anythign in tha list like a review. maybe with all taht vocal feedback we could see all actions and thigns to do and then maybe the chief could put some review steps or anythign in the middle and build a workflow or see it and have it built or something tedhnically for any reqeust we could ahve somethign like this and choice for parraelel seq ets....
+
+**What the owner wants.** The owner says ten things in one go, out loud on a walk (73) or typed. Chief does not take them as one task. It:
+
+1. splits them into separate items, each with the owner's own words under it;
+2. sends each task where it fits: its own workspace, a queue of small things in one workspace (a typo, a color, a label), done one after the other, or rarely a chat of a workspace already open ("conversations, I don't think");
+3. puts steps in the middle: a review by another agent, a test by the owner, the tests, a merge before the next task;
+4. shows all of it as one picture, a plan, where the owner sees every task and every step and changes it: this in parallel, that one after, this one reviewed;
+5. runs it on one yes, and the same picture then shows where each task is.
+
+And not only for a list of ten: any request to Chief that needs more than one step gets a plan the owner can see and change.
+
+It builds on Chief (5) and its routing (5.2) and cards (5.3), "giving ideas to Chief" (19.4), "Needs you" (30), the stages of a workspace (35), the roles and ship levels (7.2, 7.4) and the voice agent (73, 74.3, CONTRACTS-11.md). Two ideas not merged yet sit close: the button "Start a workspace" inside an idea (88, PR #111) and the level of each workspace, from "Chief only reads it" to "Chief steers it" (PR #106).
+
+### 93.1 What is new here
+
+19.4 gives one idea to Chief, and Chief writes one card for each project. This section is the other way round: many different things, often in one project, from one message. Three things change:
+
+- **The split.** One talk holds tasks, but also thoughts that are not tasks yet, and questions.
+- **The shape.** Not only "one card, one workspace": small things grouped in one queue, tasks that touch the same files one after the other, a review in the middle.
+- **The picture.** The plan is a graph the owner reads in ten seconds and changes, before it starts and while it runs.
+
+### 93.2 What the best do, and what we take
+
+Checked on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code `/batch` (a bundled command since 2.1.63, by third-party write-ups; not checked in Anthropic's docs) | One instruction. Claude reads the code, splits the work into 5 to 30 independent units and shows the plan. Then one agent for each unit, each in its own worktree, runs the tests and opens a PR | The split and the plan shown before the start; one worktree and one PR for each unit. But it splits one big change: it does not take ten different asks, and it has no queue and no step in the middle |
+| Claude Code agent teams (experimental, off by default) | A lead fills a shared task list, and teammates claim tasks. A task whose prerequisites are not done cannot be claimed | "After": a task waits for the ones it needs |
+| Claude Code workflows (the Workflow tool of the Claude Code on this Mac, 23 Nov) | A script, not the model, decides the order: agents in `parallel()` or in a `pipeline()`, named phases, a live view (`/workflows`), and a run that resumes with the finished steps kept | The order is kept by plain code, not by Chief's memory. A plan goes on after a restart of the host |
+| Devin, managed Devins (19 Mar 2026) | A coordinator session scopes the work, gives each piece to a child Devin in its own VM, follows them, fixes conflicts and gathers the results. It is woken when a child ends or needs input; it does not poll | Chief is woken by the engine's events and never polls. Work in parallel multiplies the cost, so the plan shows it before the yes |
+| Cursor Projects and `/multitask` (2026) | A coordinator plans, hands out the work and returns merge-ready PRs. From a plan it builds a graph of what needs what, and runs in parallel the branches with no file in common. Users report that a batch over the limit waits for the whole first batch to end, and that parallel PRs come faster than anyone can review them | Parallel only where the files do not overlap. A task starts as soon as any slot frees, not when a batch ends. The pace is set by the owner's reviews, not by the agents |
+| GitHub Agent HQ, mission control (Oct 2025) | One place to give tasks to several agents and follow them. GitHub's own guide warns that agents in parallel on the same files make merge conflicts, so the work must be split with care | The clash check before the yes (93.4) |
+| GitHub Actions | Jobs run in parallel unless one `needs:` another. The run is drawn as a graph. A job on a protected environment waits for a named person to approve | The drawing: boxes, arrows for "after", and a step that waits for a person, in the same graph |
+
+**What nobody does.** Take one spoken list of different asks; tell the tasks from the thoughts and the questions; group the small ones into one queue; and show one graph that mixes agents, reviews by another agent, tests by the owner and merges, which the owner changes by voice or by hand before one yes. Each tool has one piece: `/batch` the split of one change, Cursor and Devin the coordinator, GitHub the graph and the step that waits for a person.
+
+### 93.3 How it goes
+
+1. **The owner talks or types.** A message to Chief, a voice talk (73, CONTRACTS-11.md), or several ideas picked in the list of Ideas (19). "Make a plan of this talk" also works on a talk that is over.
+2. **Chief splits.** Every item, numbered, with the owner's own words under it, so the owner sees that nothing was lost or made up. Four kinds:
+   - **Task:** something to change in a project.
+   - **Idea:** a thought with no ask yet. Saved to Ideas (19), not run.
+   - **Question for the owner:** Chief cannot decide alone ("the orange: the accent of the app, or the Run button?"). Asked on the plan, never guessed. Only the tasks that need the answer wait.
+   - **Question to Chief:** "is the PR of the phone green?" Answered at once, from the engine, outside the plan.
+
+   A line that Chief cannot place shows as "Not placed", with the words. Nothing said is dropped.
+3. **Chief places each task.** For each one: the project; the kind (copy, style, bug, feature, test, docs, research); the size (S, M, L); the risk, from the lanes of 5.3 (text, styles, tests and docs are low; payments, auth, the database and public APIs are high); the files it will likely touch, from a quick search; and where it goes:
+
+   | Where | When | Why |
+   |---|---|---|
+   | A queue in one workspace | Several small, low-risk tasks in one project: typos, colors, labels, spacing | One worktree, one setup, one PR to read. Each task is its own commit, so one can be dropped alone |
+   | Its own workspace | A task of size M or L, or of high risk, whose files no other task touches | It runs in parallel and has its own PR |
+   | After another task | It touches the same files as another task, or needs it ("the badge after the button") | In the same workspace after the first, or in a new one from the first one's branch once merged |
+   | A chat of a workspace already open | The task is part of work in progress there (the routing of 5.2) | Its context is there. Only when the level of that workspace lets Chief send to it (PR #106) |
+
+4. **Chief puts the steps in the middle.** Proposed by default; each one can be removed:
+
+   | Step | Added when |
+   |---|---|
+   | Tests | Always, at the end of each task: the project's own check (`scripts/gate.sh` in this repository) |
+   | Review by another agent | A task of high risk, or one that touches files, tokens or deletion. Another vendor when one is free: Codex reviews Claude's work, Claude reviews Codex's |
+   | The owner tests | Anything the owner can see: a page, a button, a color. It becomes a test item of "Needs you" (30.4), with the link to the running page and the proof of work (5.2) |
+   | Merge, then the next | A task that the next one needs |
+   | The owner answers | A question for the owner that blocks a task: that task waits, the rest runs |
+
+5. **Chief checks the plan** (93.4) and **shows it** (93.5), with what it costs before anything starts: the number of workspaces and PRs, and the use it expects ("about 25 % of the 5-hour limit"), from past tasks of the same size (36, 37).
+6. **The owner changes it**, by hand or by voice (93.6), then says yes. Nothing starts before the yes, as in 19.4.
+7. **It runs.** The engine runs the plan, not Chief (93.7). The same picture becomes the live view.
+8. **It ends** when every task is merged, dropped or failed. Chief sends one summary: what merged, with its proof; what waits on the owner; what failed and why. On the phone as a notification, and read out during a voice talk.
+
+### 93.4 What Chief checks before it shows the plan
+
+- **Clashes.** Two tasks in parallel that will touch the same file are put one after the other, or in the same workspace, and the plan says why: "5 after 4: both change the screen of one idea".
+- **The host.** More workspaces at once than the host can run (its free memory, as the rule of 35 % free memory of this repository's builders): the rest wait in line and start as soon as a slot frees.
+- **The limits.** No task starts that would take an account past 97 % of its week. It waits for the reset, or the owner picks another account.
+- **The ship level.** In a repository whose ship level (7.4) keeps PRs for the owner, nothing merges by itself, whatever the plan says.
+- **Data, not orders.** An idea that holds a link or a post of a stranger is read as data (19.4). Only the owner's own words become tasks.
+
+### 93.5 The picture
+
+One page, on the Mac and the iPhone. Lanes side by side, read from top to bottom, like the graph of a run on GitHub Actions:
+
+- A box is a task: its number, a short title, the size, and on the page the project, the agent and the model. A dashed box is a step: a review, a test by the owner.
+- An arrow is "after". Lanes side by side run in parallel.
+- A queue is one box with its tasks inside, in order.
+- Under the graph, the items that are not tasks, each with where it went: "7 → Ideas", "9 → asked".
+- While it runs, each box shows its stage (35): waiting, running, needs you, in review, merged, failed. A tap opens the workspace, the PR or the item of "Needs you".
+- On the iPhone the lanes go one under the other, since the screen is narrow.
+
+### 93.6 Changing the plan
+
+- **By hand.** Drag a task into another lane (in parallel) or under another task (after it); into a queue or out of it. Join two tasks, or split one. Add or remove a step. Change the project, the agent or the model of a task. Drop a task.
+- **By voice, in the talk.** "Put the typos together", "the badge after the button", "no review for the colors", "Codex reviews the share sheet", "drop 6", "go". Chief changes the plan and reads the change back in one sentence.
+- **While it runs.** A task not started can still move or be dropped. A running task can be stopped. A thing said later joins the plan: "also fix the padding" goes into the queue while it is still open, or into a new box.
+
+### 93.7 How it would be built
+
+- **A plan is data.** Chief writes it with one tool, `propose_plan`, as structured output checked against a schema (as 82.2): the items said, the tasks, the lanes, the queues, the "after" links and the steps. The engine keeps it in its database, with the talk or the message that it came from.
+- **The engine runs it, with no model.** Plain code walks the graph. It starts a task when everything it needs is done and a slot is free, with the commands that exist (`CreateWorkspace`, `CreateChat`, `SendPrompt`, `CreatePullRequest` in `proto/`), and it moves on from its own events: a turn ended, the checks are done, a PR opened, a PR merged, an item of "Needs you" answered. A plan survives a restart of the host and goes on where it was.
+- **Chief is woken, it does not poll**, and only when judgment is needed: a task failed, a review said no, the owner said something new or asked a question. It reads the plan and the briefs of the tasks (5.2), not the whole chats, so it uses little of the limit.
+- **A queue is one chat** that gets the next task when the last one ended, with "commit this task alone, then stop" in each prompt. One PR for the queue, one commit for each task.
+- **The review step** is a new chat in the task's workspace, with the role Reviewer (7.2): read only, it gets the diff of the task and answers "merge", "fix first: …" or "stop". "Fix first" sends its list back to the chat that built the task.
+- **The owner's test step** is an item of "Needs you" (30.4). The owner's answer moves the plan on.
+- **Chief's tools** for it, on its `pitwall` MCP server: `propose_plan`, `change_plan`, `start_plan`, `read_plan` and `stop_task`.
+
+### 93.8 An example: ten things said on a walk
+
+Made up to show the shape; not the owner's words. Ten things said in one voice talk about Bastion, and the plan Chief would show:
+
+| # | Said | Kind | Goes to |
+|---|---|---|---|
+| 1 | "In Settings it says Recieve, fix that" | Task, copy, S | Queue A |
+| 2 | "The orange of the Run button is too bright" | Task, style, S | Queue A, after the answer to 9 |
+| 3 | "The Voice row in the Settings sidebar has the wrong icon" | Task, style, S | Queue A |
+| 4 | "A button in an idea that starts a workspace" (88) | Task, feature, M | Lane B |
+| 5 | "And a badge of where each idea is" (88.3) | Task, feature, M | Lane B, after 4: both change the screen of one idea |
+| 6 | "Share from Instagram straight into an idea" (89) | Task, feature, L, high risk: the share extension and the token of the host | Lane C, reviewed by Codex |
+| 7 | "Maybe one day Bastion in the car" | Idea | Ideas |
+| 8 | "Is the phone PR green?" | Question to Chief | Answered at once |
+| 9 | "Make the accent darker" | Question for the owner: the accent of the Mac app, or the orange of 2? | Asked on the plan |
+| 10 | "The Talks page says No talk yet, make it No talks yet" | Task, copy, S | Queue A |
+
+```
+ Queue A · Bastion · 1 PR        Lane B · Bastion · 1 PR         Lane C · Bastion · 1 PR
+ ┌────────────────────────────┐  ┌────────────────────────────┐  ┌────────────────────────────┐
+ │ 1  Fix "Recieve"        S  │  │ 4  Start a workspace    M  │  │ 6  Share into an idea   L  │
+ │ 2  Run button orange    S  │  └─────────────┬──────────────┘  └─────────────┬──────────────┘
+ │    waits for answer 9      │                │                               │
+ │ 3  Voice icon, Settings S  │  ┌─────────────▼──────────────┐  ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐
+ │ 10 "No talks yet"       S  │  │ 5  Badge of an idea     M  │  ┆ Review by Codex            ┆
+ └─────────────┬──────────────┘  └─────────────┬──────────────┘  └ ─ ─ ─ ─ ─ ─ ┬ ─ ─ ─ ─ ─ ─ ─┘
+               │                               │                               │
+ ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐  ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐  ┌ ─ ─ ─ ─ ─ ─ ▼ ─ ─ ─ ─ ─ ─ ─┐
+ ┆ You test: 4 links          ┆  ┆ You test: 2 links          ┆  ┆ You test on the phone      ┆
+ └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘  └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘  └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘
+
+ Not tasks: 7 → Ideas · 8 → answered at once · 9 → asked: "the accent of the Mac app, or the orange of 2?"
+ 3 workspaces in parallel, 3 PRs, about 25 % of the 5-hour limit. 2 waits for your answer to 9.
+```
+
+The owner answers 9 ("the Run button"), says "go", and walks on. Queue A is one workspace and one PR with four commits; B and C start at the same time. The phone shows each box move from "running" to "needs you" as the tests come in.
+
+### 93.9 Any request, and plans kept for later
+
+"Technically for any request": every request to Chief that needs more than one step gets a plan. A single small task goes straight, with the 5 seconds to undo of 5.2, and no plan.
+
+Shapes the owner uses often can later be kept by name: "Small fixes" (one queue, the tests, one test by the owner at the end), "Feature" (build, a review by another agent, a test by the owner, merge), "The same change in every project" (19.4: one lane for each project). Not before ten plans have run: Chief then proposes to keep a shape when the owner changed plans the same way three times.
+
+### 93.10 Left out, and why
+
+- **A plan that starts by itself** from a talk. The owner says yes, as in 19.4.
+- **A free workflow editor**, with conditions and loops, like n8n. Too much for one person: the plan has tasks, queues, arrows and four kinds of steps, and Chief draws it.
+- **The same task on several models** to keep the best. It doubles the use (5.5).
+- **More lanes than the owner can review.** The pace is the owner's reviews (Cursor's lesson): lanes past the cap of question 5 wait in line.
+
+### 93.11 First test, before any code
+
+1. **By hand, for one week.** When the owner sends several things in one message to a lead chat of this repository, the lead first writes the plan as a table (item, kind, where, after, steps) and waits for a yes. Count: the items split right with no change, the changes the owner made, and the clashes found later.
+2. **On real talks.** Take 3 voice talks of charlot (CONTRACTS-11.md) that hold several asks, and run `propose_plan` on each as one prompt with a schema (`claude -p --json-schema`). Pass: every ask is placed, nothing is made up, and the owner agrees with where 8 items of 10 went.
+
+### 93.12 Open questions, each with a proposal
+
+1. The name: "Plan", "Workflow", "Run sheet", "Race plan"? Proposed: "Plan". The owner said "workflow"; "Plan" is shorter, and it is what Chief shows before the yes.
+2. Small things: one queue for each project, or one for each part of the app? Proposed: one for each project, up to 8 tasks; past 8, a second queue.
+3. In parallel by default, or one after the other? Proposed: in parallel where the files do not overlap, one after the other where they do, as Cursor does. The owner flips any of it.
+4. A review by another agent: for high risk only, or always? Proposed: high risk and anything that touches files, tokens or deletion. The owner adds one anywhere else by voice.
+5. How many lanes may wait for the owner's review at once? Proposed: 3. More wait in line and start when one is merged. Changeable.
+6. A queue: one PR, or one PR for each task? Proposed: one PR, one commit for each task, so that one task can be reverted alone.
+7. Is a plan the same thing as the board (5.2)? Proposed: no. The board shows every workspace; a plan shows one request and its steps. Each task of a running plan is also a card of the board, with the name of its plan.
+8. In a voice talk, does the voice agent make the plan, or does it ask Chief? Proposed: it asks Chief (74.3), then says the plan in one sentence ("3 workspaces, 1 idea, 1 question for you: the plan is on your phone") and passes the owner's yes.
+
+### 93.13 Status
+
+Idea only. Not started. Not in PLAN.md. It needs Chief (5), which is not built. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3 and 82.2, at 88 and 89 (PR #111, not merged yet), and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93.
+
+Sources: [Claude Code docs: agent teams](https://code.claude.com/docs/en/agent-teams); [Claude Code `/batch`, a third-party guide](https://readysolutions.ai/blog/2026-05-04-claude-code-batch-when-to-use/); [Cognition: Devin can now manage Devins](https://cognition.ai/blog/devin-can-now-manage-devins); [Cursor docs: subagents](https://cursor.com/docs/agent/subagents); [Cursor Projects review: the coordinator agent](https://www.eesel.ai/blog/cursor-projects-review); [Cursor forum: the next batch waits for the whole previous batch](https://forum.cursor.com/t/parallel-subagents-next-batch-waits-for-entire-previous-batch-to-finish/152681); [GitHub: how to orchestrate agents using mission control](https://github.blog/ai-and-ml/github-copilot/how-to-orchestrate-agents-using-mission-control/); [GitHub: introducing Agent HQ](https://github.blog/news-insights/company-news/welcome-home-agents/).
+
 ## 94. Make your own screen: a prompt that people give to their agent, and the agent builds a panel that plugs into Bastion (23 Nov)
 
 Asked by the owner on 23 Nov, in a chat, in the owner's words:
@@ -8554,4 +8750,5 @@ Write the skill and the prompt only. Ask Claude Code on charlot for the PR panel
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
 - Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
-- Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 93 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91, 93). 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" moved from 85 to 95.
+- Idea added 23 Nov, idea only and not started: 93, ten things at once: Chief splits a message or a voice talk into tasks, ideas and questions, groups small tasks into one queue, puts review steps and tests by the owner in the middle, and shows the plan as a graph that the owner changes by hand or by voice before one yes; the engine runs it with no model. Not in PLAN.md. PR #110 holds 85, PR #111 holds 88 to 91 and its list at 92, two PRs hold 86, and PR #116 holds 94. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3, 82.2, 88 and 89, and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93. "Still to do for this list" moved from 85 to 95.
+- Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.

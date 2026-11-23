@@ -253,9 +253,17 @@ on_target chmod 0700 "$root/state"
 run cp "$repo/engine/target/release/pitwalld" "$root/bin/pitwalld.new"
 run cp "$repo/engine/target/release/pitwall" "$root/bin/pitwall.new"
 
-# 4. Sign each new file. The lead puts the real identity in later.
-on_target codesign --force --sign - "$root/bin/pitwalld.new"
-on_target codesign --force --sign - "$root/bin/pitwall.new"
+# 4. Sign each new file: with the certificate of deploy/signing-keychain.sh
+# when this Mac has it, so that macOS keeps its privacy grants; else ad-hoc.
+keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
+for program in pitwalld pitwall; do
+    if [ -f "$keychain" ]; then
+        run security unlock-keychain -p "" "$keychain"
+        run codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$program" --timestamp=none "$root/bin/$program.new"
+    else
+        run codesign --force --sign - "$root/bin/$program.new"
+    fi
+done
 
 # 4b. A turn of a chat that runs ends first (PLAN.md part 3): the stop of the
 # engine would fail it (CONTRACTS-3.md decision 6). At most 10 minutes. A chat
