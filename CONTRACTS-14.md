@@ -1,12 +1,12 @@
 # Pitwall: contract of part 14, the agent of a chat changes in the middle
 
-Date: 23 Nov 2026. **Second version**: the fixes for the 21 findings of the first check (4 blockers, 10 major, 7 minor), each listed in section 13. By the lead of part 14. The owner's ask is `docs/TODO.md` section 85, his words in `notes/2026-11-23-owner-notes-agent-swap.md` (swap-1 to swap-5). No answer came on the five questions of 85.7, so their proposed answers hold. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 14") are the contract. They rank as `CONTRACTS.md` to `CONTRACTS-13.md` do, and every rule of those files still holds, except the rules that section 0 names. Only the lead changes this file. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
+Date: 23 Nov 2026. **Third version**: the fixes for the 10 findings of the second check (1 blocker, 5 major, 4 minor), after those of the first check (21 findings, 4 blockers); section 13 lists both. By the lead of part 14. The owner's ask is `docs/TODO.md` section 85, his words in `notes/2026-11-23-owner-notes-agent-swap.md` (swap-1 to swap-5). No answer came on the five questions of 85.7, so their proposed answers hold. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 14") are the contract. They rank as `CONTRACTS.md` to `CONTRACTS-13.md` do, and every rule of those files still holds, except the rules that section 0 names. Only the lead changes this file. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
 
 **What it builds.** In a chat, the owner picks another agent in the model menu of the composer. From the next turn the chat runs on that agent, in the same folder, with the same journal, checkpoints, queue and tool hub. An agent that is new to the chat gets a text of the chat that the engine writes from the journal, with no model call. An agent that was in the chat before continues its own native session and gets only the turns that it missed. Claude Code, Codex, OpenCode, Codex, Claude Code in one chat: the second Codex and the last Claude Code each pick up where they left. Only text crosses between vendors: no frame, thinking block or tool call of one agent ever goes into the session of another (`docs/TODO.md` 85.5).
 
 **Order.** Part 14 is built after part 12 (workspace yellowknife) merges into develop, and its skeleton is written on develop after that merge. Part 12 changes the same seams (`engine/work/src/chats.rs`: `State`, `begin_start`, `deliver`, `on_exit`; `engine/agent/src/notes.rs`, `notes_events.rs`, `claude/decode.rs`; the start row of a chat in the Mac app) and sets Claude's `DECODER_VERSION` to 5. A change of agent changes nothing in part 12's start rows and start steps: the next start is a start of the new agent like any other, with the steps that part 12 gives its kind. Part 14 owns none of part 12's files (`chats/steps.rs`, `starts.rs`, `store/chat_start.rs` and the others of its diff).
 
-**Cards.** S14 (lead: the skeleton), E1401 (engine, pure: sections 3 and 4.2 to 4.3), E1402 (lead: sections 2, 4.1, 4.4, 5), E1403 (lead: section 10.3), E1404 (moves: section 6), A1401 (PitwallKit: 8.1), A1402 (Mac: 8.2), A1403 (iPhone: section 9). No two cards change the same file. Section 11 lists the files of each card.
+**Cards.** S14 (lead: the skeleton), E1401 (engine, pure: sections 3 and 4.2 to 4.3), E1402 (lead: sections 2, 4.1, 4.4, 5, 6), E1403 (lead: section 10.3), A1401 (PitwallKit: 8.1), A1402 (Mac: 8.2), A1403 (iPhone: section 9). No two cards change the same file. Section 11 lists the files of each card.
 
 **Protocol rules** (as parts 9 to 13). Part 14 adds no arm. It adds two fields and one value of a text field:
 
@@ -27,7 +27,7 @@ A client of protocol 1 never sends `agent`, ignores `next_agent`, and shows the 
 | CONTRACTS-3.md 6.5 step 3: the reread takes `native_session_id` from every `session_started` | Only from the stretch of the agent of now (3.3 rule 4) |
 | CONTRACTS-3.md section 9 rule 3, and `pitwall chat rebuild-usage`: the agent, kind and account of a usage row | Those of the turn (3.5). Today the fold at the end of a turn and the rebuild take them from the chat row |
 | CONTRACTS-6.md 9.2: the automatic change of account at a limit | Skipped while a change of agent waits (2.4) |
-| CONTRACTS-8.md 7: a move carries one agent per chat | Section 6 |
+| CONTRACTS-8.md 7: a move | Its package does not change. The journal travels, and the open on the target finds the agents in it (section 6) |
 | CONTRACTS-5.md 18.1: the chip of the agent is a label | There is no chip since card A912. The menu of 8.2 changes the agent |
 
 ## 1. Limits and the store (S14)
@@ -69,15 +69,19 @@ UPDATE chat_turn SET agent = (SELECT c.agent FROM chat c WHERE c.chat_id = chat_
 
 ```
 Store::chat_agents(chat_id) -> Result<ChatAgents>            ChatAgents { first_agent, next_agent }
-Store::set_first_agent(chat_id, agent) -> Result<()>          by create_chat and a move in
+Store::set_first_agent(chat_id, agent) -> Result<()>          by create_chat, and by the open of section 6
 Store::set_next_agent(chat_id, agent) -> Result<()>           '' clears it
-Store::set_turn_agent(chat_id, turn_id, agent) -> Result<()>
+Store::insert_chat_turn_of(turn: &ChatTurnRow, agent: &str) -> Result<()>
+                                                              insert_chat_turn and its agent, in one transaction
 Store::turn_agents(chat_id) -> Result<Vec<(String, String)>>  (turn_id, agent), in the order of the turns
 Store::chat_sessions(chat_id) -> Result<Vec<ChatSessionRow>>
 Store::put_chat_session(row: &ChatSessionRow) -> Result<()>   insert or replace
+Store::change_agent(row: &ChatRow, left: &ChatSessionRow, capabilities: &[String]) -> Result<()>
+                                                              2.2 step 4 in one transaction: the chat row, the row of
+                                                              the agent that leaves, the capabilities, next_agent cleared
 ```
 
-An empty `chat_turn.agent` (a row that a part-14 engine has not stamped yet) reads as `first_agent`. An empty `first_agent` (a row that a move from an older engine made) reads as `agent`.
+`Store` has no public transaction, so every write that 2.2 and 3.3 need together is one of these functions. An empty `chat_turn.agent` reads as `first_agent`. An empty `first_agent` (a chat that a move brought in) is found at its open (section 6).
 
 ## 2. The command (E1402)
 
@@ -91,41 +95,41 @@ In this order:
 4. The same command also sets `model`, `effort`, `account` or `new_session`: `INVALID_ARGUMENT` "Change the agent alone. Choose its model after.". `title` may come with it.
 5. `agent` is `Chat.agent`: `next_agent` becomes empty (a change that waited is called off). Nothing else changes.
 6. Else a change of account that waits (`next_account`) is dropped, and:
-   - **No process lives** (`EXITED`, or `LIMIT_WAIT` with no process): the change of 2.2 runs now, before the answer. The answered `Chat` has the new agent and an empty `next_agent`.
+   - **No process lives** (`EXITED`, or `LIMIT_WAIT` with no process): a start beside the lock that has not launched its process yet (`State::starting`) is taken back first, as `owner_stop` does. Then the change of 2.2 runs now, before the answer. The answered `Chat` has the new agent and an empty `next_agent`.
    - **A process lives**, idle or in a turn: `Chat.next_agent` = `agent`, stored, sent as `chat_upserted`, and answered. An idle process is stopped now (reason `stopped`); a process in a turn at the end of that turn, after its `TURN_END` checkpoint and its usage rows, before the next prompt of the queue. The change of 2.2 runs when the process has ended (`on_exit`, the seam of `apply_account`). `next_agent` stays set until the change is done. A second command before then replaces it.
 
 `update_chat` with `account` while `next_agent` is set: `FAILED_PRECONDITION` "Change the account after the agent changes.".
 
 ### 2.2 The change
 
-1. **Read and write nothing of the chat yet.** The values of the new agent (2.3). The range and the text of the handoff (section 4). The handoff file is written now (4.4 rule 1); a file that cannot be written is not a failure.
-2. **A chat in `LIMIT_WAIT`** (its decoder's `limit_turn` has a wait): the prompt that `retry_chat` would start there (`again_of`: the blocks of the same prompt when the turn made no item of the agent, else `Continue.`, CONTRACTS-6.md 9.2) is accepted at the head of the queue, with its note `prompt` and its row of `chat_prompt` (CONTRACTS-3.md 7.3). So the wait, which lives in the old decoder, survives the change and a restart.
-3. **The note `agent`** (3.1) is written. From here the journal says that the chat is on the new agent.
-4. **One transaction**: the row of `chat_session` of the old agent (its `account`, `model`, `effort` and `native_session_id` from the `chat` row, `last_turn_id` the newest turn of the chat, `left_ms` now); the `chat` row (`agent`, `account`, `model`, `effort`, `native_session_id` from 2.3, `capabilities` the column "from the start" of the new kind, CONTRACTS-5.md 3.6); `next_agent` empty. One `chat_upserted`.
-5. **The memory of the chat** (`State` in `chats.rs`). What a kind or a process owns starts again as for a new chat of the new agent: `codex` and `acp` (none), `agent_version` (empty until the handshake), `had_process` (false), `model_provider` (that of the new entry), `limited` (false), `came_from` (none), `forget_session` (false), `capabilities` (step 4). What the chat owns stays: the queue, the subscribers, the checkpoints, the hub, `parent_chat_id`.
-6. **Then.** After step 2, the engine starts that turn at once, on the new agent (a moment of start, as the automatic change of account in CONTRACTS-6.md 9.2). Else the queue goes on as CONTRACTS-3.md 7.4 says.
+1. **Read and write nothing of the chat yet.** The values of the new agent (2.3). The range and the text of the handoff (section 4). For a chat in `LIMIT_WAIT` (its decoder's `limit_turn` has a wait), the blocks of the prompt that `retry_chat` would start there (`again_of`: the blocks of the same prompt when the turn made no item of the agent, else `Continue.`, CONTRACTS-6.md 9.2). The handoff file is written now (4.4 rule 1); a file that cannot be written is not a failure.
+2. **The note `agent`** (3.1) is written. From here the journal says that the chat is on the new agent, and its state is `EXITED`.
+3. **A chat that was in `LIMIT_WAIT`**: the prompt of step 1 is accepted at the head of the queue, with its note `prompt` and its row of `chat_prompt` (CONTRACTS-3.md 7.3). So the wait, which lived in the old decoder, goes on as a queued prompt. A crash between steps 2 and 3 loses it: the chat is then `EXITED` on the new agent, and the owner sends his next prompt. It never runs twice.
+4. **One transaction**, `Store::change_agent`: the row of `chat_session` of the old agent (its `account`, `model`, `effort` and `native_session_id` from the `chat` row, `last_turn_id` the newest turn of the chat, `left_ms` now); the `chat` row (`agent`, `account`, `model`, `effort`, `native_session_id` from 2.3, `resets_at_ms` 0); `capabilities` the column "from the start" of the new kind (CONTRACTS-5.md 3.6); `next_agent` empty. One `chat_upserted`.
+5. **The memory of the chat** (`State` in `chats.rs`). What a kind, a process or the old wait owns starts again as for a new chat of the new agent: `codex` and `acp` (none), `agent_version` (empty until the handshake), `had_process` (false), `model_provider` (that of the new entry), `limited` (false), `came_from` (none), `forget_session` (false), `gone_back` (none), `again` and `again_id` (the prompt of step 3, else none), `want_start` (step 6), `capabilities` (step 4). What the chat owns stays: the queue, the subscribers, the checkpoints, the hub, `parent_chat_id`.
+6. **Then.** After step 3, the engine starts that turn at once, on the new agent (a moment of start, as the automatic change of account in CONTRACTS-6.md 9.2). Else the queue goes on as CONTRACTS-3.md 7.4 says.
 
-**A failure before step 3**: the chat keeps its old agent, `next_agent` becomes empty, and the engine writes a note `notice` with the level `warning`, "Bastion could not change the agent: <cause>. Choose it again.", with no action. A prompt accepted in step 2 stays in the queue.
+**A failure before step 2**: the chat keeps its old agent, `next_agent` becomes empty, and the engine writes a note `notice` with the level `warning`, "Bastion could not change the agent: <cause>. Choose it again.", with no action. Nothing was queued.
 
-**A failure at step 4**: the journal already says the new agent. The engine logs it, writes a note `notice` with the level `error`, "Bastion could not finish the change of agent: <cause>.", with the action `retry`, and the chat is `EXITED`. `retry_chat` first finishes the change by 2.5, then goes on.
+**A failure at step 3 or 4**: the journal already says the new agent. The engine logs it, writes a note `notice` with the level `error`, "Bastion could not finish the change of agent: <cause>.", with the action `retry`, and the chat is `EXITED`. **Every start of a process of the chat** (`retry_chat`, `send_prompt`, a prompt of the queue) first finishes the change by 2.5 rule 1, so the old agent never runs under the new decoder.
 
 ### 2.3 The values of the new agent
 
 - **With a row of `chat_session`** (it was in this chat before): its `model`, `effort` and `native_session_id`; its `account` when that is still an account of the organization for its kind, else the account of the next point.
-- **Else**: the account of CONTRACTS-5.md 13.1 (the first account of the organization for its kind; `provider:<provider>` for an entry with a model provider); `model` and `effort` those of the newest other chat of the same workspace with this agent (by `active_ms`), else empty, except that an entry with a model provider takes the first model of its entry when this gives empty (CONTRACTS-5.md 17); `native_session_id` empty.
+- **Else**: the account of CONTRACTS-5.md 13.1: the first account of the organization for its kind, or, for an entry with a model provider, the account that `create_chat` gives it (`provider:<provider>`, the row of `codex` with a model provider in the table of 13.1); `model` and `effort` those of the newest other chat of the same workspace with this agent (by `active_ms`), else empty, except that an entry with a model provider takes the first model of its entry when this gives empty (CONTRACTS-5.md 17); `native_session_id` empty.
 
 ### 2.4 The end of a turn
 
 At the end of a turn, when `next_agent` is set:
 
 1. The automatic change of account of CONTRACTS-6.md 9.2 is skipped: the owner chose another agent. A turn that ended at a limit gets its note `limit_wait`, as with `account_change` `manual`.
-2. The process is stopped, and the change of 2.2 runs in `on_exit`. After a limit, step 2 of 2.2 applies, so the turn continues on the new agent at once.
+2. The process is stopped, and the change of 2.2 runs in `on_exit`, **last**: after `gone_back`, which writes the note `limit_wait`. After a limit, step 3 of 2.2 applies, so the turn continues on the new agent at once.
 
 ### 2.5 A restart of the engine
 
 At the open of a chat (CONTRACTS-3.md 6.5), after its step 5:
 
-1. The newest note `agent` of the journal has a `to` that is not `chat.agent` (the engine died between steps 3 and 4 of 2.2, or step 4 failed): the engine does step 4 from the note (the old agent's values from the `chat` row as it is, the new agent's by 2.3) and writes no second note.
+1. The newest note `agent` of the journal has a `to` that is not `chat.agent` (the engine died between steps 2 and 4 of 2.2, or step 3 or 4 failed): the engine does step 4 from the note (the old agent's values from the `chat` row, which the reread left as they were, 3.3 rule 4; the new agent's by 2.3). It writes no second note and accepts no prompt of step 3.
 2. `next_agent` is set: no process lives after a restart, so the change of 2.2 runs now.
 3. A prompt that step 2 of 2.2 accepted waits in the queue, as every queue after a start (CONTRACTS-3.md 7.4).
 
@@ -141,7 +145,7 @@ At the open of a chat (CONTRACTS-3.md 6.5), after its step 5:
 - `turns` and `handoff`: the count of turns of the handoff, and the path of its file relative to the folder of the workspace; 0 and empty when there is no handoff or no file (4.1, 4.4).
 - `processes`: `AnyDecoder::processes()` of the decoder of now (3.2 rule 2).
 
-It gives one event `notice` with the level `info`, the action `agent_changed`, the subject `handoff`, and the text of section 7. It does not change `SessionState`. The writer is `notes::agent(...)` in `engine/agent/src/notes.rs`, and the event comes from the common note code (`notes_events.rs`), as every note.
+It gives one event `notice` with the level `info`, the action `agent_changed`, the subject `handoff`, and the text of section 7, then `session_state` `EXITED`: no process lives at the note (2.2), and a wait of `LIMIT_WAIT` ends there. The writer is `notes::agent(...)` in `engine/agent/src/notes.rs`, and the event comes from the common note code (`notes_events.rs`), as every note.
 
 ### 3.2 A decoder that changes kind
 
@@ -161,10 +165,15 @@ AnyDecoder::processes(&self) -> u32
 
 ### 3.3 `chat_turn` and the read of a journal
 
-1. A row of `chat_turn` gets `agent` = `AnyDecoder::agent()` at its `turn` note (`set_turn_agent`, in the same transaction as the row).
+1. A row of `chat_turn` gets `agent` = `AnyDecoder::agent()` at its `turn` note (`insert_chat_turn_of`: the row and its agent in one transaction, live and at a reread).
 2. The read of a journal from its start (CONTRACTS-3.md 6.5) begins with `AnyDecoder::new(first_agent, <kind of first_agent>)`. The read from a row begins with `from_state(row.agent, <kind of row.agent>, row.decoder_state)`. The kind of an agent ID comes from the registry; section 0 keeps every entry that a chat used.
 3. At the start of the engine, step 2 of CONTRACTS-3.md 6.5 checks **every** row of `chat_turn` of the chat: a row whose `decoder_version` is not `decoder_version(<kind of its agent>)` makes every row of the chat go, and the journal is read from its start.
-4. **The native session at a reread** (`count`, `chats/start.rs`): `native_session_id` and `agent_version` are taken from a `session_started` only after the newest note `agent` of the journal (from the start when there is none). That note sets them to the `native_session_id` of the row of `chat_session` of `to` (the row as it was before the change), or to empty.
+4. **The native session at a reread** (`count`, `chats/start.rs`) takes `native_session_id` and `agent_version` by the newest note `agent` that the read meets:
+   - No such note: from every `session_started`, as today.
+   - Its `to` is `chat.agent`: from a `session_started` after it only. With none, the `native_session_id` of the row of `chat_session` of `to`, or empty.
+   - Its `to` is not `chat.agent` (a change that did not finish, 2.5 rule 1): the read changes neither, so the row keeps the old agent's session for 2.5.
+
+   A read from a row of `chat_turn` that meets no note keeps the rule of the first point for what it reads.
 
 ### 3.4 The epoch of a `session:` stream
 
@@ -256,7 +265,7 @@ Reasoning, the output of tools, pictures, `raw` events and every other event are
 ### 4.4 Where it goes (E1402)
 
 1. **The file**: `<folder of the workspace>/.context/handoff/<chat_id>-<n>.md`, where `<n>` is the count of `agent` notes of the chat with this one (1 for the first change). The agent can write in `.context`, and the engine is not in a sandbox, so: the engine refuses the write when `.context` or `.context/handoff` is a link or not a folder (it reads them with `symlink_metadata`; `attachment_file` guards `.context/attachments` the same way, by `canonicalize` and a check that the path stays inside); it makes `.context/handoff` with mode 0700 when it is missing; it writes a new file beside the target, opened with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode 0600, and renames it over the target. A refusal or an error is the `warning` of 2.2 ("The handoff file could not be written: <cause>."), and the note then has an empty `handoff`. Every agent learns about `.context` at its start (CONTRACTS-3.md 13). Bastion never reads these files back and never deletes them; the owner may.
-2. **The prompt is not stored.** The first turn after a note `agent` whose `turns` is above 0, with no note `turn` since, builds the prompt text again from the journal by 4.1 to 4.3 (the range comes from the note's `resume` and the row of `chat_session` of the agent of now, which is still as it was at the change). So a restart between the change and the turn needs no rule.
+2. **The prompt is not stored.** It goes with the first turn after a note `agent` whose `turns` is above 0, among the turns whose line the engine writes (not a turn that started by itself) and whose first text block does not start with `/` (rule 4). That turn builds the prompt text again from the journal by 4.1 to 4.3: the range comes from the note's `resume` and the row of `chat_session` of the agent of now, which is still as it was at the change. So a restart between the change and the turn needs no rule. A turn whose process ended after its note `turn` and before its line was written (CONTRACTS-3.md 6.4 step 3) uses up the handoff; that window is two writes long, and it is accepted.
 3. **The line.** That turn's line to the agent begins with one text block that holds the prompt text, then the blocks of the prompt: for kind `CLAUDE` the first block of `content` of the user frame (CONTRACTS-3.md 6.3), for `CODEX` the first item of `input` of `turn/start`, for `ACP` the first block of `prompt` of `session/prompt` (after the start instruction that a plain ACP agent gets in its first prompt, CONTRACTS-5.md 7.3).
 4. **A prompt that starts with `/`** (its first text block, after spaces): the handoff waits for the next turn, so that the agent still reads the prompt as its own command.
 5. **What the chat shows.** The `turn` note holds the blocks of the owner only, so the chat shows his message as he wrote it. The handoff is only in the `sent` record of that line. No decoder makes an event of a sent user line (Claude: a `sent` `user` frame gives none; Codex and ACP: a sent request gives none), and that stays so.
@@ -265,17 +274,16 @@ Reasoning, the output of tools, pictures, `raw` events and every other event are
 ## 5. An agent that comes back (E1402)
 
 1. Its process starts with its native session and the resume of its kind: `--resume` (CONTRACTS-3.md 6.2), `thread/resume` (CONTRACTS-5.md 5.5), `session/resume` or `session/load` (CONTRACTS-5.md 7.5), on the account of 2.3. A later change of account is the change of CONTRACTS-6.md 9.1 and CONTRACTS-5.md 13.2, with its copy of the session file.
-2. **A resume that the agent refuses**, in a chat that has a note `agent`: the engine does not write the notice with the action `new_session`. It empties `native_session_id`, writes a note `notice` with the level `warning`, "<name> could not find its session of this chat. It starts a new one, with the whole chat as text.", and starts the turn again with a new session and the handoff of every turn of the chat (4.1, as for an agent new to the chat). The rule "never a new session by itself" of CONTRACTS-5.md 5.5 is there because the agent would not know the chat; here it does. A chat with no note `agent` keeps the rule of 5.5.
+2. **A resume that the agent refuses**, in a chat that has a note `agent`: the engine does not write the notice with the action `new_session`. It empties `native_session_id`, writes a note `notice` with the level `warning`, "<name> could not find its session of this chat. It starts a new one, with the whole chat as text.", then a note `agent` with `from` and `to` both this agent, `resume` false, and the handoff of every turn of the chat (4.1, as for an agent new to the chat, with a new file), and starts the turn again with a new session. So 4.4 rule 2 gives that turn the whole chat, also after a restart. The rule "never a new session by itself" of CONTRACTS-5.md 5.5 is there because the agent would not know the chat; here it does. A chat with no note `agent` keeps the rule of 5.5.
 3. The check of the project's config of the new agent (CONTRACTS-5.md 5.10) runs at its start, as at every start.
 
-## 6. A move of a workspace (E1404)
+## 6. A move of a workspace (E1402)
 
-Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). `MANIFEST_VERSION` becomes 2.
+Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). **Its package does not change**: `MoveChatRow`, `MoveRows` and `MANIFEST_VERSION` stay as they are. The journal travels, and it holds every change of agent.
 
-1. `MoveChatRow` gets `first_agent` and `next_agent` (`#[serde(default)]`, so a package of version 1 still reads: `first_agent` empty reads as `agent`, section 1). The package gets the rows of `chat_session` of its chats, as a new list beside the chat rows.
-2. **On the target**: the rows of `chat_session` are inserted with `native_session_id` empty, because only the session files of the agent of now travel (CONTRACTS-8.md 7). An agent that comes back after a move is therefore new to the chat (4.1). `next_agent` is empty (a move stops every chat). The reread that makes `chat_turn` again starts with `first_agent` (3.3 rule 2).
-3. `needs` stays the agent of now and its account, for each chat. An agent of a row of `chat_session` that the target lacks is found when the owner chooses it (CONTRACTS-5.md 18.1, its blocked line).
-4. A target before part 14 refuses a manifest of version 2 by its version check. A source before part 14 sends version 1.
+1. On the target, the chat row has an empty `first_agent` and no row of `chat_session`. Its open (`Engine::load_one_chat`, which is the open of CONTRACTS-3.md 6.5 and of 2.5) finds them **before** it reads the journal: it reads the records of the source 3 only, and takes `first_agent` = the `from` of the first note `agent`, else `agent`; each agent that a note names, other than `agent`, with no row of `chat_session`, gets one with every value empty, `last_turn_id` empty and `left_ms` 0.
+2. So an agent that comes back after a move is new to the chat (4.1): only the session files of the agent of now travel (CONTRACTS-8.md 7).
+3. `next_agent` is empty on the target (a move stops every chat). `needs` stays the agent of now and its account, for each chat; an agent that the target lacks is found when the owner chooses it (CONTRACTS-5.md 18.1, its blocked line).
 
 ## 7. Texts
 
@@ -322,9 +330,8 @@ Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). `MANIFEST_VERSION` b
 ## 10. Tests
 
 1. **E1401** (`e1401_`, from the recordings of `tests/chat/`): a journal made of a Claude recording, a note `agent`, a Codex recording with an approval, a note `agent`, an OpenCode recording, a note `agent` back to Codex with an approval, and a note `agent` back to Claude, gives the same events read live record by record, read from its start, and read from each row of `chat_turn`; every approval ID is unique; a stored Claude state with no count gives the same events after the note as a read from the start. The writer: golden files for one turn, a tool call of each kind, a denied approval, a restore, a nested run, a limit turn, a turn that started by itself, an agent that comes back, a text with a line `## Turn 9: the user` (quoted), the cuts of 4.3 at the file limit and at the prompt limit (with a newest turn larger than the limit), and a range larger than `HANDOFF_FILE_MAX_BYTES` pushed event by event.
-2. **E1402** (`e1402_`, with the fake agents of the engine tests): 2.1 rules 1 to 6, each error, and `account` while `next_agent` is set; the change of a chat with no process, of an idle process, and of a turn that runs (`next_agent`, then the change at the end of the turn, before a queued prompt); a turn that ends at a limit with `next_agent` set (no change of account, the turn continues on the new agent); a chat in `LIMIT_WAIT` changed from the menu (the again-prompt runs on the new agent); the rows of `chat_session`; the handoff block in the sent line of each kind, and the `turn` note with the owner's blocks only; a prompt that starts with `/`; a return that resumes; a refused resume that starts a new session with the whole chat; a restart between the note and the rows (2.5 rule 1), with `next_agent` set (rule 2), and between the change and the next turn (the handoff still goes); a failure at step 4 and `retry_chat`; the native session after a reread of Claude, Codex, Claude with no turn between (3.3 rule 4); the epoch of 3.4; usage after `rebuild-usage` with two agents and two accounts; `remove_agent` of an agent that a chat used, and of one whose only chat was deleted with its workspace; a `.context/handoff` that is a link (no write, the warning); a client of protocol 1 that gets the notice as text.
+2. **E1402** (`e1402_`, with the fake agents of the engine tests): 2.1 rules 1 to 6, each error, and `account` while `next_agent` is set; the change of a chat with no process, of an idle process, and of a turn that runs (`next_agent`, then the change at the end of the turn, before a queued prompt); a turn that ends at a limit with `next_agent` set (no change of account, the turn continues on the new agent); a chat in `LIMIT_WAIT` changed from the menu (the again-prompt runs on the new agent); the rows of `chat_session`; the handoff block in the sent line of each kind, and the `turn` note with the owner's blocks only; a prompt that starts with `/`; a return that resumes; a refused resume that starts a new session with the whole chat; a restart between the note and the rows (2.5 rule 1), with `next_agent` set (rule 2), and between the change and the next turn (the handoff still goes); a failure at step 4 and `retry_chat`; the native session after a reread of Claude, Codex, Claude with no turn between (3.3 rule 4); the epoch of 3.4; usage after `rebuild-usage` with two agents and two accounts; `remove_agent` of an agent that a chat used, and of one whose only chat was deleted with its workspace; a `.context/handoff` that is a link (no write, the warning); a client of protocol 1 that gets the notice as text; a failure before the note and a crash between the note and the queued prompt of a chat in `LIMIT_WAIT` (the limit turn never runs twice); a crash between the note and the rows that keeps the old agent's session in its row of `chat_session`; `send_prompt` after a failure at step 4 (the change is finished first); a prompt that starts with `/`, then the next turn (it gets the handoff); a refused resume, then a restart before the turn (the whole chat still goes); a move of a workspace whose chat used three agents, out and in with today's package: `first_agent` and the rows of `chat_session` found at the open, the same events on the target.
 3. **E1403, test 11 on the real agents** (`tests/chat/test11.sh`, run on charlot as the other runs of test 11): one chat, five turns. Claude Code is told a word and answers OK; Codex is asked the word and told a second; OpenCode is asked both and told a third; Codex (it comes back) is asked the third; Claude Code (it comes back) is asked the second and the third. Each answer must hold the words. The last Claude Code turn runs with the native session of the first.
-4. **E1404** (`e1404_`): a move of a workspace with a chat that used three agents, out and in: `first_agent`, the rows of `chat_session` with empty sessions, the same events after the reread on the target, and a package of version 1 read by the new engine.
 
 ## 11. Cards and their files
 
@@ -334,12 +341,11 @@ Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). `MANIFEST_VERSION` b
 | E1401 | Builder | `engine/agent/src/decode.rs`, `notes.rs`, `notes_events.rs`, `handoff.rs` (new), `lib.rs` (its `mod` line), `claude/decode.rs`, `codex/decode.rs`, `acp/decode.rs`; `engine/agent/tests/e1401_*.rs` and their golden files |
 | E1402 | Lead | `engine/work/src/chats.rs`, `chats/read.rs`, `chats/start.rs`, `chats/codex.rs`, `chats/acp.rs`, `agents.rs`; `engine/store/src/agents.rs`; `engine/work/tests/e1402_*.rs` |
 | E1403 | Lead | `tests/chat/test11.sh` |
-| E1404 | Builder | `engine/work/src/move_package.rs`, `move_chats_out.rs`, `move_chats_in.rs`; `engine/work/tests/e1404_*.rs` |
 | A1401 | Builder | `apple/PitwallKit/Sources/PitwallKit/Connection/ChatCommands.swift`, `Chat/AgentChoices.swift`, `Chat/NoticeActions.swift`, `Stores/ChatStore.swift`; `apple/PitwallKit/Tests/PitwallKitTests/A1401*.swift` |
 | A1402 | Builder | `apple/MacApp/Sources/PitwallMacUI/Chat/ComposerView.swift`, `Chat/ChatController.swift`, `Chat/ChatAgents.swift`, `Chat/ChatListView.swift`, `Chat/AccountViews.swift`, `Chat/ChatPane.swift`, `AppModel.swift`, `Fixture/Fixture.swift`; `apple/MacApp/Tests/PitwallMacUITests/A1402*.swift` |
 | A1403 | Builder | `apple/PhoneApp/Sources/PitwallPhoneUI/Model/PhoneChoices.swift`, `Model/PhoneModel.swift`, `Model/FixtureHost.swift`, `ChatScreen.swift`, `PhoneRoot.swift`; `apple/PhoneApp/Tests/PitwallPhoneUITests/A1403*.swift` |
 
-E1401, A1401 and E1404 start when S14 is merged (E1404 uses the signatures of 3.2 through S14's stubs). E1402 needs E1401. A1402 and A1403 need A1401. Before a card goes out, the lead checks its file list against the code of develop of that day: a file that a card needs and that is not in its list is added here first, never taken by the builder.
+E1401 and A1401 start when S14 is merged. E1402 needs E1401. A1402 and A1403 need A1401. Before a card goes out, the lead checks its file list against the code of develop of that day: a file that a card needs and that is not in its list is added here first, never taken by the builder.
 
 ## 12. Not in part 14
 
@@ -347,18 +353,35 @@ E1401, A1401 and E1404 start when S14 is merged (E1404 uses the signatures of 3.
 - A summary written by a model, and a handoff that the owner edits before it goes.
 - The fallback of section 5 rule 2 for a chat that never changed agent (it keeps the notice `new_session`).
 - A nested chat that changes agent.
-- The session files of the other agents of a chat in a move (section 6 rule 2).
+- The session files of the other agents of a chat in a move (section 6 point 2).
 - The plan or to-do list of an agent (Claude Code's `TodoWrite`, Codex's plan) as such: the handoff holds its tool line only.
 - The limit card and a file viewer on the iPhone.
 - A command of the CLI for the change.
 
-## 13. The first check and its fixes
+## 13. The checks and their fixes
+
+**The second check** (of the second version):
+
+| # | Finding | Fix |
+|---|---|---|
+| N1 | The limit turn could run twice after a failure or a crash between the queued prompt and the note | 2.2: the blocks are read in step 1, the note is step 2, the prompt is queued after it in step 3 |
+| N2 | The note left the state `LIMIT_WAIT` with no wait behind it | 3.1: the note gives `session_state` `EXITED` |
+| N3 | The reread gave the old agent's row the new agent's session before 2.5 could save it | 3.3 rule 4: an unfinished change leaves the row alone |
+| N4 | Blocker: `MANIFEST_VERSION` 2 broke `move_in.rs`, the tests of part 8 and the structs written out in full | Section 6: the package does not change; the open finds the agents in the journal. Card E1404 is gone |
+| N5 | No transaction was possible with the functions of section 1 | `Store::change_agent`, `Store::insert_chat_turn_of` |
+| N6 | The handoff of a prompt that starts with `/` was lost | 4.4 rule 2 skips such a turn |
+| N7 | After a refused resume, the rebuilt range was the missed turns only | Section 5 rule 2: a second note `agent` with `resume` false |
+| N8 | Starts that slipped through: a start beside the lock, `send_prompt` after a failure at step 4, the order with `gone_back` | 2.1 rule 6, 2.2 "every start of a process", 2.4 point 2 |
+| N9 | A turn whose line never reached the agent used up the handoff | 4.4 rule 2: accepted, and said |
+| N10 | The account of an entry with a model provider | 2.3 cites the row of CONTRACTS-5.md 13.1 |
+
+**The first check** (of the first version):
 
 | # | Finding | Fix |
 |---|---|---|
 | 1 | Blocker: the wait of `LIMIT_WAIT` lives in the old decoder, so `retry_chat` on the new agent had nothing to start | 2.2 step 2: the again-prompt is accepted into the queue before the note; step 6 starts it |
 | 2 | Blocker: the note came before the rows, so a failure or a crash between them left a new decoder under the old row | 2.2 steps 1 to 4 in this order, the failure rules, and 2.5 rule 1 |
-| 3 | Blocker: a move of a workspace carried one agent per chat and reread with the wrong kind | Section 6 and card E1404 |
+| 3 | Blocker: a move of a workspace carried one agent per chat and reread with the wrong kind | Section 6 (card E1404 in the second version; removed by N4) |
 | 4 | Blocker: new fields in `ChatRow` and `ChatTurnRow` would break files and tests that no card owns | Section 1: the structs keep their fields; the columns have their own functions |
 | 5 | The reread took any agent's native session | 3.3 rule 4 |
 | 6 | The Claude count of processes differed between read paths | 3.1 `processes`, 3.2 rule 2: the new decoder starts from the note |
