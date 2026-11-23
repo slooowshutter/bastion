@@ -109,9 +109,21 @@ public struct SharedInbox: Sendable {
         self.folder = folder
     }
 
-    /// Where the bytes of `photoID` are.
+    /// Where the bytes of `photoID` are. A photo ID that is not a UUID in
+    /// lower case (an inbox that someone wrote by hand: "../../x") gives
+    /// `shared-photos/.refused`, a file that nothing writes: no path is ever
+    /// built from such an ID.
     public func photoURL(_ photoID: String) -> URL {
-        photosFolder.appendingPathComponent("\(photoID).jpg")
+        guard Self.isPhotoID(photoID) else {
+            shareLog.error("a shared photo ID that is not a UUID in lower case was refused")
+            return photosFolder.appendingPathComponent(".refused")
+        }
+        return photosFolder.appendingPathComponent("\(photoID).jpg")
+    }
+
+    /// A UUID in lower case, as the host takes it (CONTRACTS-15.md 3).
+    static func isPhotoID(_ photoID: String) -> Bool {
+        photoID.utf8.count == 36 && photoID == photoID.lowercased() && UUID(uuidString: photoID) != nil
     }
 
     /// `shared-photos/`.
@@ -133,6 +145,10 @@ public struct SharedInbox: Sendable {
     public func add(_ item: SharedItem, photos: [String: Data]) throws {
         try SharedFile.coordinated(writing: fileURL, options: .forMerging) { url in
             for (photoID, data) in photos.sorted(by: { $0.key < $1.key }) {
+                guard Self.isPhotoID(photoID) else {
+                    shareLog.error("a shared photo with an ID that is not a UUID in lower case was not written")
+                    continue
+                }
                 try SharedFile.write(data, to: photoURL(photoID))
             }
             var items: [SharedItem]
@@ -176,13 +192,15 @@ public struct SharedInbox: Sendable {
             if kept.count < items.count { try save(kept, to: url) }
             // After the items: a crash between the two leaves a file with no
             // item, which the next sweep takes, never an item with no file.
-            let listed = Set(kept.flatMap { $0.photos.map { "\($0.photoID).jpg" } })
+            // Names only, compared with the names in the folder: no path is built from an ID.
+            let listed = Set(kept.flatMap { $0.photos.map(\.photoID) }.filter(Self.isPhotoID).map { "\($0).jpg" })
             let files: [String]
             do {
                 files = try FileManager.default.contentsOfDirectory(atPath: photosFolder.path)
             } catch CocoaError.fileReadNoSuchFile {
                 return
             }
+            // Each name comes from the folder itself, so each path stays in it.
             for file in files where file.hasSuffix(".jpg") && !listed.contains(file) {
                 do {
                     try FileManager.default.removeItem(at: photosFolder.appendingPathComponent(file))

@@ -237,3 +237,32 @@ private struct A1502ReviewTransport: Transport {
         #expect(try hosts.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 }
+
+// MARK: Photo IDs that are not IDs
+
+@Test func a1502_photoIDThatIsAPathTouchesNothingOutside() throws {
+    let temp = try PhoneTempFolder().make()
+    defer { temp.remove() }
+    // The group folder one level down, so "../../x" points at `<temp>/x.jpg`.
+    let inbox = SharedFolder(url: temp.url.appendingPathComponent("group", isDirectory: true)).inbox
+    let outside = temp.url.appendingPathComponent("x.jpg")
+    try Data("keep me".utf8).write(to: outside)
+
+    // `shared-photos/` exists, with a photo of a real item.
+    let (photo, bytes) = a1502_photo()
+    try inbox.add(a1502_item("Real", photos: [photo]), photos: [photo.photoID: bytes])
+
+    let bad = SharedPhoto(photoID: "../../x", width: 1, height: 1, bytes: 3)
+    #expect(!inbox.photoURL(bad.photoID).standardizedFileURL.path.hasSuffix("/x.jpg"))
+    #expect(inbox.photoURL(bad.photoID).deletingLastPathComponent().lastPathComponent == "shared-photos")
+    #expect(!inbox.photoURL("ABCDEF00-0000-4000-8000-000000000000").path.hasSuffix("ABCDEF00-0000-4000-8000-000000000000.jpg"))
+
+    // Written by an add, then listed and removed: the file outside never changes.
+    let item = a1502_item("Bad", photos: [bad])
+    try inbox.add(item, photos: [bad.photoID: Data([0xFF, 0xD8, 0xFF])])
+    #expect(try Data(contentsOf: outside) == Data("keep me".utf8))
+    try inbox.remove([item.ideaID])
+    try inbox.remove([])
+    #expect(try Data(contentsOf: outside) == Data("keep me".utf8))
+    #expect(FileManager.default.fileExists(atPath: inbox.photoURL(photo.photoID).path))
+}
