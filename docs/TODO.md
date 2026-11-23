@@ -7583,6 +7583,7 @@ A short lesson on the stack picked, built from this project, not from a generic 
 - **Try it.** On a switch: one small piece to write by hand in each step, as the Learning style of Claude Code, which leaves one `TODO(human)` for the person to write.
 - **Check yourself.** One question at the end of a step, on a button, never in the way.
 - **Kept.** The lesson is kept on the project's page in Bastion and opens again from the map (72.5).
+- **Drawn and animated.** Section 100 turns this lesson into explainers: pictures, a request that travels on the drawing, and four levels of understanding.
 
 ### 72.5 The map of the app
 
@@ -7591,6 +7592,7 @@ Once the project exists, the same drawings stay as its map: what runs where, the
 - **True to the code, not to the plan.** The map is drawn again from the code when a PR merges into the base branch, for the parts that changed only, with a cheap model. It says "as of" a commit. When the code left the plan, it says so: "The plan had no queue. The code has one since PR #12."
 - **Each box opens.** A file opens in the viewer (16). A server opens its bar of what runs (41).
 - **One drawing for every project.** It works the same for a project made before this section: "Draw the map" reads the code.
+- **Explained.** Section 100 adds explainers on top of the map: one for each topic (front, back, data, auth), animated, at the owner's level, with comments.
 
 ### 72.6 What goes into the repo
 
@@ -7700,7 +7702,7 @@ vercel.json       the daily cron
 4. Where is the lesson kept? Proposed: in Bastion, on the project's page. Only the decision (`docs/STACK.md`) goes into the repo.
 5. Which model? Proposed: the owner's default model for the options, once for each project. A cheap model to keep the map true.
 6. Web apps only, or native apps and command-line tools too? Proposed: web first, the owner's most common kind (70). The data shape already has the places "phone" and "desktop".
-7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later.
+7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later. Section 100.6 draws the "what if" in pictures.
 
 ### 72.11 Status
 
@@ -8906,7 +8908,214 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
 
-## 98. Still to do for this list
+## 100. See how the app works, at your own level: the stack and the architecture explained in pictures and animations, not in a chat, in a file the owner comments on (21 Nov, hyper important)
+
+Asked by the owner on 21 Nov, by voice, in the same message as the levels of agents (99). Written on 23 Nov. **Hyper important**: the owner, "this is mega important". In the owner's words:
+
+> make a new PR after that, just about the learning about, like, when you start a new project, they should have like visual recommendation of like why they choose which language and system and architecture for this app that they want to build. And if they don't care, they just don't care, whatever. If they care, they can have like some tutorial […] because technically also you need to make like an agent empty, or like maybe like a new file with the what we call in front of the chart. You know, the chart of the thing, because we try to move away from chat UI. So we need to have dashboard, so we need to have explainer diagram, like in a nice UI, very pretty UI with like shape and illustration. How code and how one, for example, like changing one backend architecture versus another one with the backend, and then having visuals rather than text. Also, maybe we can comment and refine and give more knowledge to refine those things, but maybe we can have some sort of animation explaining us the architecture, the front end, the back end, the authentication, what documents we do for like a normal user level, you know. Maybe that doesn't understand, maybe we can make different level of understanding.
+
+Idea only, no build. Not started. Not in PLAN.md. It builds on 72 (choose the stack by seeing it), and on the viewer (16), the memory of the owner (32), the MCP server (38), the canvas of agents (42), the workspace card (44), the sheet and the Compare page (56), the user dashboard (66), the profile of how the owner builds (70), the voice agent (73), the plan as a graph (93) and the screens people make (94).
+
+**What the owner asked.**
+
+- When a project starts, a recommendation in pictures: why this language, this system, this architecture.
+- Skip it when you do not care. A tutorial when you do.
+- Away from chat: a dashboard, and explainer diagrams in a pretty UI, with shapes and illustrations.
+- How the code works, and what changes from one backend architecture to another, shown, not written.
+- Animations of the architecture: the front, the back, the authentication.
+- Levels of understanding, down to a person who has never built an app.
+- Comments on an explainer, to refine it and to give it more knowledge.
+- An agent, or a new file, that holds these drawings.
+
+**What 72 already covers, and what this section adds.** Section 72 chooses the stack of a new project: options side by side, a short lesson, and a map of the app. It has no animation, no level, no comment, and it ends once the stack is picked. This section turns those drawings into explainers that last for the whole life of the project.
+
+| Asked on 21 Nov | In 72 | Added here |
+|---|---|---|
+| A recommendation, and why | Yes: options, "Why?" and the proposal (72.1 to 72.3) | Nothing |
+| Skip it when you do not care | "I know my stack" | "Just pick for me": no option shown, no lesson. The explainers can still open later (100.11) |
+| A tutorial | A lesson in text, on the project's files (72.4) | The lesson drawn and animated, at a level (100.4, 100.7) |
+| Away from chat | Cards and columns | An explainer is a file and a screen, never a chat message (100.2) |
+| Shapes and illustrations | Lanes and boxes | One visual language for all of Bastion (100.3) |
+| Animation | None | A request that travels on the drawing, step by step (100.4) |
+| Front, back, auth | "What runs where" and one request | A set of topics, auth included (100.5) |
+| One architecture against another | For a new project only | Also for a project that exists: "What if" (100.6) |
+| Levels of understanding | Skips what the owner knows | Four levels on a slider (100.7) |
+| Comment and refine | None | Comments on any shape, and a new version after each one (100.8) |
+| An agent or a new file | None | The explainer file, and an Explainer role that returns data (100.9) |
+
+**The problem today.** An agent explains the architecture in a chat, in paragraphs. The paragraphs scroll away and nobody keeps them. They have one level, the agent's. Nothing can be pointed at or commented. A person who did not study software reads "the JWT is checked by the middleware before the route handler" and learns nothing. The diagrams that exist (72, and DeepWiki or Codemaps for other tools) are still pictures: they show the boxes, not what moves between them.
+
+### 100.1 The flow
+
+1. **At the start of a project.** After "What are you building?" (72.1), three buttons: "Help me choose" (72), "I know my stack" (72 and 70), and "Just pick for me". The last one shows nothing and builds with the proposal.
+2. **After the pick.** With "Help me choose", the lesson of 72.4 is now an explainer: the Overview and the topic the owner asks for, at the owner's level (100.7).
+3. **For the life of the project.** A tab "How it works" on the project's page. Each topic is one explainer. They are drawn again from the code when a PR merges, as the map of 72.5.
+4. **Any time.** "Explain this" on a file, a folder, a route or a box of the map opens the explainer of the topic it belongs to, at that place.
+
+### 100.2 An explainer is a file, not a message
+
+The owner: "a new file". An explainer is a kind of document in Bastion, like a notebook (51, 60), not a chat.
+
+- **What it holds.** One topic, a set of scenes, and the flows that animate them. A scene is one drawing and one or two sentences. A flow is a list of steps over the drawing (100.4).
+- **Where it opens.** In the viewer (16), full screen, on the project's page, on the workspace card (44) and on the dashboard (66). On the phone, one scene at a time, swiped.
+- **Where it is kept.** In Bastion, for each project, as data, as the map of 72.5. A chat can link to an explainer, never hold it.
+- **Export.** On ask: a Markdown page with pictures into `docs/explain/`, for people who do not use Bastion. Not by default: pictures in git age (72.6).
+
+### 100.3 One visual language: shapes, colors and illustrations
+
+The owner asked for "a very pretty UI with shape and illustration". Pretty here means the same shapes everywhere, so a person learns them once.
+
+| Kind | Shape | Example |
+|---|---|---|
+| A device of the user | A phone or a browser window | The member's phone |
+| A server or functions | A rounded box with the language's color | Next.js on Vercel |
+| A database | A cylinder | Postgres |
+| A queue or a scheduled job | A pipe, or a box with a clock | The reminder of the day before |
+| An outside service | A cloud with a plain icon and the name, no logo | Payments (Stripe), Email |
+| Auth | A key for a secret, a badge for a session, a lock on a route | The session cookie |
+| Data that moves | A small card that travels on an arrow | The booking form, a token |
+
+- **Colors by place.** The lanes of 72.2: the user's device, the edge, the server, the data, the outside. The same colors in light and dark mode.
+- **Illustrations.** A small drawn set made for Bastion, one for each topic and each kind, plus SF Symbols on the Apple apps. Fixed, not generated: a generated image changes each time, invents text, and cannot be checked against the code.
+- **One grammar.** The same shapes in 72, in this section, in the plan as a graph (93) and on the canvas of agents (42).
+
+### 100.4 Animations: watch a request travel
+
+- **A dot that travels.** "Play" moves a dot along the arrows, one hop at a time: from the phone to the server, to the database, and back. Each hop lights up its box and shows its caption: "The server asks the database for the free courts of Tuesday."
+- **What it carries.** The data rides on the arrow as a small card: the form, the cookie, the row. A card that changes on the way changes in front of the person: the password becomes a hash before it reaches the database.
+- **Controls.** Play, pause, one step forward, one step back, and the speed. The arrow keys step, as the Compare page (56.3).
+- **Branches.** A step can fork: "The password is right" and "The password is wrong". The person picks the branch, or plays both, one after the other.
+- **Time.** When 72.3 measured the route, each hop shows its time in milliseconds, solid. Otherwise none, or an estimate drawn grey with its reason.
+- **Reduce Motion.** With the system setting on, the steps change with no movement.
+- **Made from data.** A flow is a list of steps: from, to, what it carries, the caption, the branch. The app animates it natively. The agent never makes a video.
+
+### 100.5 The topics
+
+For a web app, one explainer for each topic. Each one has one drawing and one flow of its main path. A topic the project does not have is not shown.
+
+| Topic | The drawing | The flow that plays |
+|---|---|---|
+| Overview | What runs where (72.2) | The main action, end to end |
+| Frontend | The pages, the shared parts, where state lives | A tap that changes the page |
+| Backend | The routes and the jobs | One route, from the request to the answer |
+| Data | The tables and their links | A row written, then read |
+| Authentication | The sign-up, the login, the session, who may do what | A login, then a call that needs it |
+| Outside services | Payments, email, files | A payment, with its webhook |
+| Deploy | From `git push` to the live app | A push that goes live |
+| Errors and logs | Where an error goes and who sees it | A request that fails |
+
+**Authentication, for the padel club of 72.9.**
+
+1. The member types an email on the phone. The card "email" travels to the server.
+2. The server sends a link by email (Email service). The arrow goes out, then comes back when the member taps the link.
+3. The server checks the link, then gives the phone a badge: a session cookie. The badge travels back and stays on the phone.
+4. The member books a court. The badge travels with the booking. The lock on `POST /api/bookings` opens.
+5. Branch: no badge, or an old one. The lock stays shut and the phone goes back to the login page.
+
+### 100.6 One architecture against another, in pictures
+
+- **Side by side, played at once.** Two drawings, and the same request plays in both at the same time. The one that takes more hops is seen to take more hops. What one adds is in the accent color, with its cost in one line, as 72.3: "B adds a Python server: one more deploy, one more language."
+- **For a project that exists: "What if".** Today's drawing, from the code (72.5), next to the one proposed. For example, "the API as functions" next to "one server that runs all the time", or "sessions in a cookie" next to "tokens in the app". It shows what changes: the boxes, the files touched (a count, with the list), one more deploy or one less, the cost of hosting (72.2). This brings forward question 7 of 72.10.
+- **Nothing changes by itself.** "Make this change" starts a workspace with the plan, on the owner's click only.
+
+### 100.7 Levels of understanding
+
+A slider on every explainer, four steps. The drawing and the words change together.
+
+| Level | For | The drawing | The words |
+|---|---|---|---|
+| 1. Everyone | A person who uses apps and has never built one | Few boxes: "the phone", "the server", "the booking book" | Pictures from daily life, no jargon |
+| 2. Builder | A person who builds with agents and reads a little code | The real boxes, named | The real names, each new word explained once |
+| 3. Developer | A person who writes code | The files and the routes on each box | Libraries, trade-offs, where each thing lives |
+| 4. Expert | A person who runs it in production | Every box split: the edge, the functions, the pool of connections | Times, limits, how it fails, with sources |
+
+- **The same step at two levels.** Step 3 of the login above. Level 1: "The server checks the link and gives the phone a pass, like a wristband at a festival. The phone shows it each time." Level 3: "`app/api/auth/callback/route.ts` checks the token of the link, makes a session row, and sets an `HttpOnly` cookie. `middleware.ts` reads it on each request."
+- **A word, tapped.** Any word of the field opens its meaning at the current level, in one or two sentences.
+- **The default level.** From the memory of the owner (32), for each topic. A person can be level 4 in data and level 2 in auth. Bastion asks once, at the first explainer, and then learns from the slider.
+- **Kept the same.** Only the level changes. The facts under it come from the same data, so level 1 never says something that level 4 contradicts.
+
+### 100.8 Comment and refine
+
+- **A comment on anything.** On a shape, an arrow, a step, a caption, as on a design file. Typed, or spoken (73).
+- **Three kinds, each answered differently.**
+  - *A question*: "Why is this here?" The answer goes under the comment. If the question comes back, it becomes a scene.
+  - *A correction*: "We use Resend, not SendGrid." The agent checks the code first. If the code agrees with the owner, the explainer is drawn again. If not, it says so: "The code still calls SendGrid in `lib/email.ts`."
+  - *Knowledge*: "Our members are often offline at the club." It is kept as a note of the project (59), and the explainers it changes are drawn again, for example a scene on what happens with no network.
+- **A new version each time.** The old one stays. "What changed" shows the drawing with the boxes added in green and the boxes removed struck out.
+
+### 100.9 Who makes them: an Explainer role, not a chat
+
+The owner asked for "an agent" or "a new file". Both: the file of 100.2, made by one role.
+
+- **One role, its own prompt.** The Explainer reads the code, `docs/STACK.md` (72.6) and the map (72.5). Its prompt is one of the prompts that the owner can change (28).
+- **It returns data, never a picture.** As 72.7: one fixed shape for the nodes, the arrows, the scenes, the captions at each level and the flows. A tool of the MCP server (38), `propose_explainer`, takes it.
+- **True to the code.** Each box points at a file or a source. A box with no file yet is marked "planned". After a merge, only the topics whose files changed are drawn again, with a cheap model (72.5).
+- **It never writes code.** "Make this change" (100.6) goes to a workspace.
+- **Only when opened.** An explainer is made the first time someone opens it, then kept fresh. A project where nobody opens one costs nothing.
+
+### 100.10 Where it shows
+
+- The start of a new project (72), with the three buttons of 100.1.
+- A tab "How it works" on the project's page, with one card for each topic.
+- The workspace card (44): the topics that the workspace changed, before and after.
+- The dashboard (66): "How it works" for each project, at a glance.
+- The phone: one scene at a time, swiped, with Play.
+
+### 100.11 Skip it
+
+The owner: "if they don't care, they just don't care". "Just pick for me" shows nothing and asks nothing. No nudge, no badge, no "you have not read". The tab stays, empty until opened.
+
+### 100.12 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The data shape: nodes, arrows, scenes, captions at four levels, flows | Engine, MCP server (38) |
+| 2 | The shapes of 100.3 and the drawing of a scene, shared with 72 and 93 | App |
+| 3 | The flows: Play, steps, branches, Reduce Motion | App |
+| 4 | The Explainer role and its prompt; the topics of 100.5 | Engine, prompt (28) |
+| 5 | The slider of levels and the words to tap | App, engine |
+| 6 | Comments and versions | App, engine |
+| 7 | "What if": two drawings played at once | App, engine |
+
+Native in SwiftUI on the Mac and the phone, as 72.7. No web view, no Mermaid, no video.
+
+### 100.13 What others do
+
+Checked on 23 Nov. The tools of 72.8 (DeepWiki, Code Wiki, Codemaps, Kiro, the C4 model) still apply.
+
+| Who | What they do | What we take |
+|---|---|---|
+| IcePanel, Flows | Steps of messages over a C4 diagram, played with a button, Back and Next, or the arrow keys. Steps can branch (one path or another) or run in parallel. A step can go to a flow at another C4 level | Flows played step by step over the drawing, with branches (100.4). IcePanel moves step to step; Bastion also moves the data on the arrow |
+| Eraser, AI diagrams | A diagram from a prompt or a code snippet, edited by hand or by another prompt. Comments on a diagram or a shape, which move with it, with @-mentions | Comments pinned to a shape (100.8), and a new version from a prompt |
+| NotebookLM, Video Overviews (29 July 2025) | Narrated slides made from the person's own documents, with visuals pulled from them. The person sets the topic, the goals and the audience | Explaining from the person's own material, steered by who reads. Not a video: Bastion stays live and checked against the code |
+| Google, Learn Your Way (16 Sep 2025) | A textbook re-leveled to the learner's grade, with examples from their interests, as text, slides, audio, mind maps and quizzes. In Google's study of 60 students, 78 % against 67 % on a test 3 to 5 days later | Levels (100.7), and examples from the person's own world: here, their own project |
+| Claude Code, output styles | "Explanatory" adds insights on choices. "Learning" leaves one `TODO(human)` | Already in 72.4 |
+
+**What nobody does.** Explainers of one project's own architecture that are animated (the data travels on the drawing), at four levels with the same facts under each, with comments that the agent checks against the code before it redraws, and kept true after each merge. And the same request played on two architectures at once, for a project that already exists.
+
+Sources:
+
+- [IcePanel: Flows](https://docs.icepanel.io/features/flows)
+- [Eraser: AI diagrams](https://docs.eraser.io/ai-diagrams), [Eraser: comments](https://docs.eraser.io/comments)
+- [Google: NotebookLM Video Overviews](https://blog.google/technology/google-labs/notebooklm-video-overviews-studio-upgrades/)
+- [Google Research: Learn Your Way](https://research.google/blog/learn-your-way-reimagining-textbooks-with-generative-ai/)
+- [Claude Code: output styles](https://code.claude.com/docs/en/output-styles)
+
+### 100.14 Open questions, each with a proposal
+
+1. One section with 72, or two? Proposed: two. 72 chooses the stack once. 100 explains the app for its whole life. 72.4 and 72.5 point here.
+2. How many levels? Proposed: four, on a slider. Fewer cannot reach both a person who never built an app and an expert.
+3. Who decides the level? Proposed: the owner's memory (32) for each topic, asked once, then learned from the slider.
+4. Kept in Bastion or in the repo? Proposed: in Bastion, with a Markdown export on ask (100.2).
+5. Drawn by the app or by a library in a web view? Proposed: by the app, natively, as 72.7, so the Mac and the phone match and no web dependency comes in.
+6. Made up front or when opened? Proposed: when opened, then kept fresh after each merge. It saves the model's cost on projects nobody looks at.
+7. For other people too, not only the owner? Proposed: yes. Every user of Bastion who builds with agents and is not an engineer is who this is for, as the voice agent (73).
+
+### 100.15 Status
+
+Idea only. Not started. Not in PLAN.md. No explainer, no animation, no level slider and no comments exist yet. Hyper important, by the owner's word.
+
+## 101. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8929,3 +9138,4 @@ Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), s
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
+- Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is left for the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" moved from 98 to 101.
