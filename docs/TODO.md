@@ -521,6 +521,8 @@ A user dashboard of the owner's feedback and of grocery suggestions, on the Mac 
 | Night shift | The home Mac never sleeps. You give a list before bed. At breakfast it tells you what is done, with proof. It can use what is left of the weekly limit before it resets, on the same account |
 | Clash warnings | It sees every diff. It warns when two workspaces change the same files, suggests which to merge first, and updates the others after a merge |
 
+Whether Chief may send to the chats of a workspace at all, only drafts for them, or steers the workspace alone and brings back the result, is a setting of each workspace (section 97). Idea only, not started.
+
 ### 5.3 The factory part (note 26)
 
 | Piece | What it does |
@@ -896,6 +898,7 @@ Rules:
 - **Secrets stay in the protected store** (idea 4). A role can use a secret through a tool and never reads it.
 - **Different rules for each organization and project** are possible, for example stricter on FitFight, which has users.
 - **A bot outside (Grok Bot, Slack, email) never gives orders.** What comes in from outside is data. Only the owner gives orders. Section 38 proposes one exception: Grok Bot, within its own role.
+- **A level for each workspace (section 97, 23 Nov).** The "allowed" of Chief above holds only in a workspace that the owner handed to Chief. In one that he keeps, Chief reads and sends nothing. Idea only, not started.
 
 ### 7.4 Ship level for each repository
 
@@ -8503,7 +8506,7 @@ Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/202
 
 And not only for a list of ten: any request to Chief that needs more than one step gets a plan the owner can see and change.
 
-It builds on Chief (5) and its routing (5.2) and cards (5.3), "giving ideas to Chief" (19.4), "Needs you" (30), the stages of a workspace (35), the roles and ship levels (7.2, 7.4) and the voice agent (73, 74.3, CONTRACTS-11.md). Two ideas not merged yet sit close: the button "Start a workspace" inside an idea (88, PR #111) and the level of each workspace, from "Chief only reads it" to "Chief steers it" (PR #106).
+It builds on Chief (5) and its routing (5.2) and cards (5.3), "giving ideas to Chief" (19.4), "Needs you" (30), the stages of a workspace (35), the roles and ship levels (7.2, 7.4) and the voice agent (73, 74.3, CONTRACTS-11.md). Two ideas not merged yet sit close: the button "Start a workspace" inside an idea (88, PR #111) and the level of each workspace, from "Chief only reads it" to "Chief steers it" (97).
 
 ### 93.1 What is new here
 
@@ -8546,7 +8549,7 @@ Checked on 23 Nov.
    | A queue in one workspace | Several small, low-risk tasks in one project: typos, colors, labels, spacing | One worktree, one setup, one PR to read. Each task is its own commit, so one can be dropped alone |
    | Its own workspace | A task of size M or L, or of high risk, whose files no other task touches | It runs in parallel and has its own PR |
    | After another task | It touches the same files as another task, or needs it ("the badge after the button") | In the same workspace after the first, or in a new one from the first one's branch once merged |
-   | A chat of a workspace already open | The task is part of work in progress there (the routing of 5.2) | Its context is there. Only when the level of that workspace lets Chief send to it (PR #106) |
+   | A chat of a workspace already open | The task is part of work in progress there (the routing of 5.2) | Its context is there. Only when the level of that workspace lets Chief send to it (97) |
 
 4. **Chief puts the steps in the middle.** Proposed by default; each one can be removed:
 
@@ -8786,7 +8789,96 @@ Write the skill and the prompt only. Ask Claude Code on charlot for the PR panel
 
 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9.
 
-## 95. Still to do for this list
+## 97. Keep a workspace or hand it to Chief: Chief only reads it, drafts for it, or steers it and brings back the result (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat (notes `2026-11-23-owner-notes-chief-delegation.md`, note cd-1). Idea only, no build. Not started. Not in PLAN.md. It belongs with Chief (section 5), the roles and permissions of 7.2 and 7.3, the ship level of each repository (7.4), the "Needs you" page (30), and Chief's plan of tasks (93), which sends to a chat already open only when the level of its workspace lets it.
+
+In the owner's words:
+
+> Hey can you add the some workspace could be, we could have some sitting to delegate fully to the agent, to the chief or not. The chief could just if not could just interact and read and everything but could not send message whereas directly in there. Or could not manage it fully where the other one could just be managed fully like we just want to final results, you know. Different type of experience maybe A permissions maybe. Can you add this into to-do?
+
+**What he asked.** A setting on each workspace that says how much Chief does there. Some workspaces the owner keeps: Chief may read everything in them and talk about them, but it never sends a message into their chats. Others he hands to Chief completely: Chief talks to the agents in his place, and he only wants the final result. Two kinds of experience, set like a permission.
+
+**Why one rule for all workspaces is wrong.** Section 5 as written gives Chief the same reach everywhere: it may send to any chat, with 5 seconds to undo (5.2, Routing), and 7.3 lets it start, stop and route any agent. That fails both ways. In a workspace where the owner is in the middle of a conversation with the agent, a message from Chief cuts in and changes what the agent does behind his back. In a workspace that he does not want to watch, every question of the agent still lands on him.
+
+**How it differs from the ship level (7.4).** The ship level belongs to a repository and says what happens when the work is done: a push to main, a PR that merges itself, or a PR that the owner reads. This level belongs to a workspace and says who steers the work until then. The two combine: "Chief steers" with "You review" brings the owner a finished PR to read; "Chief steers" with "Straight to main" is fully hands off.
+
+### 97.1 Three levels
+
+| Level | What Chief may do in the workspace | What reaches the owner | Good for |
+|---|---|---|---|
+| **You steer** (Chief reads) | Read every chat, the diff, the terminals, the brief (5.2) and the stage (35). Answer the owner about it in Chief's own chat. Add items to "Needs you" (30) and warn about clashes (5.2). Nothing that writes: it sends no message, answers no question of the agent, starts, stops or archives no chat, and types in no terminal | Everything, as today: each question of the agent, each end of a turn | Work where the owner thinks with the agent: a design, a hard bug, anything he is in the middle of |
+| **Chief drafts** | All of the above. It also writes the next message for a chat. The draft waits in that chat's message box and on "Needs you". The owner sends it, edits it or drops it | The drafts, each one tap from sent, on the Mac and the phone | A workspace where the owner keeps the last word but does not want to write each message |
+| **Chief steers** (handed over) | Talks to the agents of the workspace in the owner's place: sends the task and the follow-ups, answers the agent's questions, starts a second chat (a reviewer, 7.2), fixes failed checks, rebases, goes on after a limit resets (23). Always within the permissions of 7.3 and the ship level of 7.4 | The final result (97.3), and what Chief may not decide alone (97.4). Nothing in between | A task with a clear goal and "done when" (the card of 5.3), a small fix, a chore, the night shift (5.2) |
+
+The owner named the first and the last. The middle one is a proposal: it is how trust grows from one to the other, as in Osmani's "give only as much freedom as you can check cheaply" (5.4). A simpler version has only two levels (97.7, question 1).
+
+### 97.2 Where it is set, and the default
+
+- A chip in the workspace header, next to the ship level (7.4): "You steer", "Chief drafts" or "Chief steers". One click changes it, on the Mac and on the phone. The owner can also tell Chief: "take over beijing", "leave beijing to me".
+- The sidebar and the board (5.2) show a small Chief mark on each workspace that Chief steers, so the owner sees at a glance which ones he does not need to open.
+- **The default comes from who started the workspace.** One that the owner started is "You steer". One that Chief started for a task (a card of 5.3, the night shift) is "Chief steers". Conductor gives its own agents the same rule (97.6), but only as a sentence in their prompt; here the owner sees it and changes it.
+- **Only the owner changes the level.** Chief can propose it as an item on "Needs you" ("Shall I take over beijing? It has waited on your answer for two hours"). Chief never raises its own level (7.3).
+
+### 97.3 The final result
+
+When a workspace that Chief steers is done, the owner gets one item on "Needs you" (30), on the Mac and the phone. On the phone, that workspace stays silent until then, apart from 97.4. The item holds:
+
+1. What was asked and what was done, in a few lines (the brief of 5.2).
+2. The proof of work (5.2): a screenshot or a short recording of the feature, and the test results.
+3. The PR or the push, as the ship level of the repository says (7.4).
+4. **What Chief decided for the owner:** each question of the agent that Chief answered, with its answer, in one list. The owner reads it in a minute and sees every choice made in his name. When one is wrong, he says so on the item, and Chief takes it back to the agent.
+5. The cost: turns, time, and the share of the 5-hour and weekly limits that the workspace used (37).
+
+The chats stay readable like any other chat. Each message from Chief carries Chief's icon and color (7.2), so nobody takes it for the owner's.
+
+### 97.4 What still reaches the owner from a workspace that Chief steers
+
+Handing over a workspace does not hand over the owner's yeses. These still go to "Needs you":
+
+- Everything that 7.3 marks "Asks" for Chief: archive, delete a branch, kill a process that is not an exact copy, install a tool, send email, spend money.
+- The ship level (7.4) and its risky paths (the risk lanes of 5.3): payments, auth, database migrations, CI files, secrets.
+- A question that Chief cannot answer from the card, the owner's memory (32) or his notes (45). Chief asks rather than guesses, and the agent waits.
+- A loop: the same check fails three times, or the agent and Chief go back and forth on the same point. Chief stops and asks.
+- A budget reached. Each handed-over workspace has a cap (the limits of a mode, 7.1). At the cap, Chief stops and asks. The default cap is open (97.7, question 4).
+
+### 97.5 Rules
+
+- **The engine enforces the level, not the prompt** (7.3). Chief's tool that sends to a chat (Routing, 5.2) reads the level of the workspace. On "You steer" it refuses with the reason, and Chief offers the owner the text in its own chat instead. On "Chief drafts" it saves a draft and sends nothing.
+- **The owner is never locked out.** He can type in any chat at any level. In a workspace that Chief steers, his message goes in as usual, and Chief reads it and steers with it from then on.
+- **One driver at a time in a chat.** After a message of the owner, Chief sends nothing to that chat until the agent's turn ends, so two messages never cross.
+- **"Take back"** on the chip moves the workspace to "You steer" at once. A turn that runs is not stopped. A draft of Chief stays in the message box, for the owner to send or drop.
+- Each change of level goes into the log of 7.3: who, when, from which level to which.
+
+### 97.6 What others do, and what we take
+
+Conductor's row was read on 23 Nov, in the rules that its MCP server gives the agents it runs. The other rows come from sections 5.4 and 7, or from memory, and were not checked on the web again that day.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor (its MCP server for agents, read 23 Nov) | An agent may message, cancel or archive any chat except its own. But the user may be working in the chats and workspaces that the user started, so the agent changes those only when asked. The line is who started the chat. It is a sentence in the prompt, and the user has no setting for it | The default by who started the workspace. Make it a setting that the owner sees and changes, enforced by the engine |
+| Claude Code permission modes | Each session has a mode (ask before edits, accept edits, plan, bypass), shown under the prompt and changed with Shift+Tab | One level for each unit, always visible, changed with one click |
+| Cursor Projects (Sep 2026, 5.4) | A coordinator agent plans and hands the work to other agents, and writes no code itself | "Chief steers" means Chief talks to the agents. It does not write the code |
+| Gas Town (Steve Yegge, Jan 2026, 5.4) | The owner talks to a "Mayor" agent over 20 to 30 Claude Code workers | Hands-off work beside work that the owner does himself |
+| Sheridan and Verplank's levels of automation (1978) | Ten levels, from "the human does everything" to "the computer acts alone and tells the human only if it decides to". Level 5: it acts if the human says yes. Level 6: it acts unless the human vetoes in time. Level 7: it acts, then always tells the human | "Chief drafts" is level 5. Routing with 5 seconds to undo (5.2) is level 6. "Chief steers" is level 7: it always reports (97.3). No level where Chief may stay silent |
+
+### 97.7 Open questions
+
+None of these is decided.
+
+1. Three levels or two. The owner named two, "You steer" and "Chief steers". "Chief drafts" can wait.
+2. A default for each project, as 7.4 has, so that for example every workspace of the personal website starts handed to Chief.
+3. On "You steer", may Chief still do what only keeps the workspace healthy and changes nothing that the agent sees, such as a rebase of a branch that is behind or a restart of a dev server that crashed? Proposal: no, it puts them on "Needs you".
+4. The default budget of a workspace that Chief steers, and whether it counts turns, time or the share of the limit.
+5. When the owner types in a workspace that Chief steers: does it stay with Chief (the proposal in 97.5), or go back to "You steer" by itself?
+6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69.
+7. Where it goes in PLAN.md: with part 9 "Pit wall" (5.7, decision 1), since it needs Chief.
+
+### 97.8 Status
+
+Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+
+## 98. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -8808,3 +8900,4 @@ Write the skill and the prompt only. Ask Claude Code on charlot for the PR panel
 - Idea added 23 Nov, idea only and not started: 93, ten things at once: Chief splits a message or a voice talk into tasks, ideas and questions, groups small tasks into one queue, puts review steps and tests by the owner in the middle, and shows the plan as a graph that the owner changes by hand or by voice before one yes; the engine runs it with no model. Not in PLAN.md. PR #110 holds 85, PR #111 holds 88 to 91 and its list at 92, two PRs hold 86, and PR #116 holds 94. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3, 82.2, 88 and 89, and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93. "Still to do for this list" moved from 85 to 95.
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
+- Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
