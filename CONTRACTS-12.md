@@ -1,12 +1,12 @@
 # Pitwall: contract of part 12, the start of a chat shown step by step and fully logged
 
-Date: 22 Nov 2026, first version, by the lead of part 12. (First written as part 11; renamed the same day because the voice agent version 2 of another workspace took part 11, its card IDs, its protocol numbers and migration 0009.) The owner's ask is `docs/TODO.md` section 76, the owner's words in `notes/2026-11-22-owner-notes-claude-start.md` (cs-1 to cs-6). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 12") are the contract. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
+Date: 22 Nov 2026, first version, by the lead of part 12. (First written as part 11; renamed the same day because the voice agent version 2 of another workspace took part 11, its card IDs, its protocol numbers and migration 0009.) The owner's ask is `docs/TODO.md` section 81, the owner's words in `notes/2026-11-22-owner-notes-claude-start.md` (cs-1 to cs-6). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 12") are the contract. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
 
 **What it builds.** When the first prompt of a chat starts the agent, the chat shows the steps of the start live, with the time of each, instead of a spinner: prepare the workspace, start Claude, its startup hooks, the checkpoint, its MCP servers, the first reply. The engine times each step, keeps Claude's own debug file of the start, stores one row per start, logs one line per start, and the CLI prints them. A login that expired is an error with a "Log in" button, not a turn that completed.
 
 **Cards of wave 1.** E1201 (engine: sections 2 to 7), A1201 (Mac app: section 8). No two cards change the same file. The lead wrote the limits (section 1, both files) and the protocol block before the cards; a card does not change them.
 
-**Waves 2 and 3** (sections 9 and 10): what each agent loads (76.4), the approval mode of each agent (76.6), and the logs in the Files page (76.5 with section 75). Cards E1202, E1203, A1202, A1203 (wave 2), E1204, A1204 (wave 3). The lead wrote their protocol block, limits, migrations and stubs too.
+**Waves 2 and 3** (sections 9 and 10): what each agent loads (81.4), the approval mode of each agent (81.6), and the logs in the Files page (81.5 with section 75). Cards E1202, E1203, A1202, A1203 (wave 2), E1204, A1204 (wave 3). The lead wrote their protocol block, limits, migrations and stubs too.
 
 **Protocol rules** (as parts 9 and 10): the new arms (`Command` 111, `CommandResult` 75, `AgentEvent` 28) are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (CONTRACTS-7.md 2.4, `engine/net/src/version.rs`). A connection of version 1 never gets a transient `start_steps` (the `rewrite_` of the `session:` stream drops it); the stored one reaches it as a `raw` event with `native_type` `start_steps`, so its `seq` has no gap (an old app hides `raw`). The new commands answer `INVALID_ARGUMENT` "This command needs protocol 2." there.
 
@@ -356,4 +356,4 @@ A Settings page "Files and logs" (a new page of the Settings window, after Machi
 
 ## 11. Not in part 12
 
-Steps for Codex and ACP chats (they have no debug file; their row stays). The steps on the iPhone (the phone keeps its working row; the stored event is skipped there). A lower `MCP_TIMEOUT` (76.10 question 2: tested on host 14 with the data of this part first).
+Steps for Codex and ACP chats (they have no debug file; their row stays). The steps on the iPhone (the phone keeps its working row; the stored event is skipped there). A lower `MCP_TIMEOUT` (81.10 question 2: tested on host 14 with the data of this part first).

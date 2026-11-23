@@ -36,10 +36,10 @@ Answer: Codex's and OpenCode's own servers are off for one reason (CONTRACTS-5.m
 >
 > great add those in there pls Oh yeah, I like the the idea for button like if it's in bastion too, it's one or give it to other agent could use it into bastion. I think that's that's great, that's a great idea. Can you we have talked about so many things in this conversation. That we need to put our thought down or we need to do something. Do we need to work on some stuff? What do we need to do the next?
 
-Answer: written as `docs/TODO.md` section 76 (71 at first, renumbered after develop added 72 to 75); "Still to do for this list" became 77. Today Bastion starts every agent in a mode that asks (Claude `--permission-prompt-tool stdio`, Codex `approvalPolicy` `on-request`, OpenCode `ask` for commands and edits); all three agents have their own auto setting. The owner's choice: auto for every agent by default, with a setting for each agent to make it ask (76.6, and the row of item 2). Next: the owner logs in again on host 14; then A, D and E are built first, then B with 71.6, then C.
+Answer: written as `docs/TODO.md` section 81 (71 at first, renumbered after develop added 72 to 75); "Still to do for this list" became 77. Today Bastion starts every agent in a mode that asks (Claude `--permission-prompt-tool stdio`, Codex `approvalPolicy` `on-request`, OpenCode `ask` for commands and edits); all three agents have their own auto setting. The owner's choice: auto for every agent by default, with a setting for each agent to make it ask (81.6, and the row of item 2). Next: the owner logs in again on host 14; then A, D and E are built first, then B with 71.6, then C.
 
 ## cs-6, 22 Nov 2026: build it all
 
 > sick cna you build it all now?
 
-Answer: yes. Section 76 is built as a wave of cards, in the order of 76.9: the experiments that decide the contract first, then A, D and E, then B with 76.6, then C with section 75.
+Answer: yes. Section 81 is built as a wave of cards, in the order of 81.9: the experiments that decide the contract first, then A, D and E, then B with 81.6, then C with section 75.

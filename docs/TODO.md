@@ -101,7 +101,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 | Fast mode for reviews (not in the reference) | The same, for the review action | Set to off | No | With the review action |
 | Personality, for Claude Code (not in the reference) and for Codex | The tone of the answers | Yes: "concise" for Claude Code | No | Add: it is an option that the app passes to the agent |
 | Visible models for each provider (not in the reference) | Which models the picker lists | Yes, for OpenCode | No | Add: hide and show models in the picker |
-| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent. The owner's choice of 22 Nov: auto for every agent by default, a setting for each agent to make it ask (76.6) |
+| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent. The owner's choice of 22 Nov: auto for every agent by default, a setting for each agent to make it ask (81.6) |
 
 ### Managed settings
 
@@ -171,6 +171,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 A macOS guest for computer use, or a remote sandbox, is a later idea (3.7). It is not a device row yet. Idea only, not started.
 A Linux computer is a later idea (3.8): the persistent VM that Grok Bot keeps. Idea only, not started.
 A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). The devices page stays the list of Macs and phones. Idea only, not started.
+The uptime and the health of each Mac, and "Restart this Mac", are a later idea (section 79). Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
 
@@ -195,6 +196,7 @@ Nothing else on the network is scanned.
 - One rule stays: a workspace runs on one machine at a time (ARCHITECTURE.md section 22.10). After "Continue here", the 16-inch owns the workspace.
 - When the 14-inch comes back, it stops the agents of that workspace and keeps its own last state as a checkpoint that the owner can look at. It does not continue by itself.
 - This needs a design. It belongs to part 8, with the move of a workspace.
+- Section 80 makes this a plan for the owner's Mac mini in the US as the spare of charlot. Idea only, not started.
 
 ### 3.3 "Set up this Mac" (the owner's "synchronize CLI")
 
@@ -243,6 +245,8 @@ Asked by the owner on 12 Nov, in his words:
 - The engine asks for nothing in the middle of work. A command that needs a missing permission fails at once with the name of the permission.
 - The app never clicks a macOS question by itself.
 
+**After the permissions.** The same screen proposes the steps that keep a server Mac working and bring it back after a cut: the Claude subscriptions, the health of the Mac, the automatic login with a locked screen, the backup and one test restart (section 79.8). Idea only, not started.
+
 **What was not a permission.** The app could not reach the 14 on 12 Nov because of App Transport Security, a setting inside the app. It is fixed in the code and no user will meet it. "Local Network" was not the cause.
 
 ### 3.5 One Mac only, and the phone while away (note 48)
@@ -268,8 +272,9 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 2. A menu bar item "Keep this Mac awake while I'm away": a shortcut to the setting "Keep this Mac awake" (section 2, "Settings that Conductor does not have"). Once a phone is paired, the app proposes "Always" with one button.
 3. A notice on the phone when the Mac's battery falls under 15%, and when the Mac goes to sleep with work still running.
 4. The setup screen (3.4) says it in one line for a person with one Mac: "Leave the lid open and plug in when you leave."
+5. A server Mac also comes back by itself after a power cut or a restart: a start after a power failure and a login by itself (section 79). Idea only, not started.
 
-**Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Pitwall today. To decide later, with part 8.
+**Not covered: Windows.** The app is Swift, for the Mac only. The engine builds for Linux. A person whose one computer is a Windows PC cannot use Pitwall today. To decide later, with part 8. A web page (section 77) would let a Windows PC be the screen; the host stays a Mac or Linux.
 
 **Every point of note 48, and where it is.**
 
@@ -4383,6 +4388,8 @@ Sources: [Grok Bot wiki, plugins, connectors and MCP](https://www.grokbotwiki.co
 2. **Else, one public path.** Tailscale Funnel publishes `https://<host>.<tailnet>.ts.net/mcp` and the OAuth paths of 38.3, with a certificate that Tailscale makes. Every other path of the host stays on the tailnet only, as today (CONTRACTS.md 11.1). Pitwall already depends on Tailscale, so this adds no vendor.
 3. **Not a relay of ours.** A server of our own between Grok Bot and the host would see every call. Not needed with 1 or 2.
 
+Section 77, Bastion in a web browser, uses the same Funnel door and the same "yes in Bastion" card.
+
 The MCP listener is a new listener of the host engine, apart from the socket of the app and devices. Its requests go through the same commands, with the checks of the role "Grok Bot" (38.4).
 
 ### 38.3 The server
@@ -4877,6 +4884,8 @@ Three ways to see a browser, from the best:
 #### 42.4.2 A window of the Mac
 
 For an app that an agent drives on the host (the Simulator, Xcode, an app through `agent-desktop`): the engine captures that one window with ScreenCaptureKit, 2 frames a second, only while a client watches. Never the whole screen. It needs the Screen Recording permission for the engine on the host; whether a background process of `launchd` can get it is to check.
+
+To drive the Simulator, not only watch it, with touch and keys from the Mac and the iPhone, see section 76.
 
 ### 42.5 Scripts: how long, and how far
 
@@ -5551,7 +5560,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 **How.**
 
 - Swift: `OSSignposter` marks the start and the end of each moment. It is in the OS, so no new dependency, and Instruments shows the same marks for free. Key to screen: the key's own time (`NSEvent.timestamp`), to the next display frame after the text changes.
-- Rust: `tracing` spans. The engine has none on the start of a chat yet (checked 22 Nov); section 76 part D adds them, and its timings of a start are part of this log.
+- Rust: `tracing` spans. The engine had none on the start of a chat (checked 22 Nov); section 81 part D adds them, and its timings of a start are part of this log.
 - Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
 - Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
 - A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
@@ -6537,7 +6546,7 @@ Code, git objects, builds and the agents stay on the host. Only what the window 
 | Files, diffs, git state | `fs:`, `git:`, commands | On demand. The path list of the fuzzy finder: 2 to 3 MB once for each workspace (50,000 paths), then changes |
 | Host status: workspaces, agent status, ports, usage | `host` | About 0 |
 | Dev server preview | The port forward, one WebSocket for each TCP connection (ARCHITECTURE.md 22.8) | Like a website. A first load of a dev build: 5 to 20 MB (estimated). The largest kind |
-| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9) | 1 to 10 Mbit/s while it is watched (estimated) |
+| The iOS Simulator | macOS Screen Sharing, outside Pitwall (22.9). Inside Pitwall, a stream, is section 76 | 1 to 10 Mbit/s while it is watched (estimated) |
 
 **Bandwidth needed.** 1 Mbit/s is enough for chats and terminals. 5 to 10 Mbit/s is comfortable for everything, preview and Simulator included. For typing in a terminal, the round trip matters more than the bandwidth: a direct Tailscale link is fast, its relay (DERP) adds time.
 
@@ -7785,7 +7794,7 @@ From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's ro
 
 To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
 
-The logs of this page (their size, level and how long they are kept) are part C of section 76, built with this page.
+The logs of this page (their size, level and how long they are kept) are part C of section 81, built with this page.
 
 ### 75.2 The Files page
 
@@ -7797,13 +7806,459 @@ The logs of this page (their size, level and how long they are kept) are part C 
 
 The list is written once, in the engine, beside `paths.rs`, and the app reads it from there. A test fails when `paths.rs` gains a path that the list does not have, so a new file cannot ship without its line.
 
-## 76. A Claude start that is fast, shown step by step, and fully logged (22 Nov)
+## 76. The iOS Simulator inside Pitwall: a live stream that the owner drives by touch and keys (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words:
+
+> We localize on the computer at home the dimension and where the screen is the simulator. And we stream the UI, the screen to the app on the computer of the user. And then on their it can actually click and it would fake a click, you know, on the screen app. It would send the click at this localization to the computer at home. And then it would click, it would simulate the everything. And it would also do it for the keyboard.
+
+> Can we do it from the phone too? Would that work well? Would it work with Slides or only click? Like for example if I slide on my screen […] put down or something like that.
+
+Idea only, no build. Not started. Not in PLAN.md. If the owner takes it, it replaces the Screen Sharing button of PLAN.md B14. It goes further than 42.4.2, a window of the host at 2 frames a second that the owner only watches. Section 57.2 lists what it costs on the network.
+
+**What the owner asked.** The Simulator runs on a Mac host, for example charlot. Pitwall streams the Simulator's screen into the app on the owner's other Mac and into the iPhone app. A tap, a swipe or a key on that client goes back to the host and acts in the Simulator, as if the owner sat at the host. No outside service: the owner does not want Appetize.io.
+
+**The problem today.** To see the Simulator from away, the owner opens macOS Screen Sharing to the host (B14, 57.2). It shows the whole screen of the host, takes the host's mouse, sits outside Pitwall, and is not in the iPhone app.
+
+### 76.1 Where it works
+
+| Where the Simulator runs | Works? |
+|---|---|
+| The home Mac (charlot) | Yes |
+| A Mac rented in a cloud (AWS EC2 Mac, MacStadium) | Yes, the same way. Where the Mac sits does not matter |
+| The Mac in front of the owner | Nothing to stream: the Simulator is already on its screen |
+| A Linux host | No. The Simulator runs only on macOS (3.6) |
+
+The host needs a user logged in, because the Simulator runs in a user session, and Tailscale connected, because the role `host` listens on the tailnet only.
+
+### 76.2 How the picture and the input travel
+
+Two ways to build it:
+
+| | A. The window and the real mouse | B. The Simulator itself (proposed) |
+|---|---|---|
+| Picture | ScreenCaptureKit captures the Simulator window (as 42.4.2) | Frames straight from the screen of the simulated device, as the video stream of Meta's idb |
+| Touch and keys | Mouse and key events posted at screen positions on the host | Touches and keys sent straight into the simulated device, as `idb ui tap`, `swipe` and `text` |
+| The host's mouse | Taken over. Nobody can use the host meanwhile | Not touched. Someone can use the host |
+| The Simulator window | Must stay visible, on top | Can be hidden |
+| Apple interfaces | Public | Private Apple frameworks: an Xcode update can break it |
+| macOS permissions | Screen Recording and Accessibility, for the engine | None expected. To check in 76.6 |
+
+**Proposed: B.** A is the way out if an Xcode update breaks B and no fix exists yet.
+
+The picture is encoded as H.264 by the Mac's hardware encoder (VideoToolbox, part of macOS), and sent only while a client watches. It travels on the engine's connection over the tailnet, like the terminals (57.2).
+
+### 76.3 Touches: each movement is sent as it happens
+
+Nothing is saved up. The client reads the finger 60 to 120 times a second, and sends each reading to the host at once:
+
+```
+{ "phase": "down", "x": 0.50, "y": 0.80, "t": 0 }
+{ "phase": "move", "x": 0.50, "y": 0.77, "t": 8 }
+{ "phase": "move", "x": 0.50, "y": 0.71, "t": 16 }
+… one every 8 to 16 ms while the finger moves
+{ "phase": "up",   "x": 0.50, "y": 0.30, "t": 240 }
+```
+
+The host plays each one into the Simulator at once: `down` puts a finger on the simulated screen, `move` moves it, `up` lifts it. The app inside sees a real finger, so scrolling and its momentum come out right.
+
+| Rule | Why |
+|---|---|
+| Positions go from 0 to 1, not in pixels | The client and the Simulator differ in size. The host multiplies by its own screen size |
+| Each event carries the time it was made (`t`) | The network sometimes delivers several moves at once. The host plays them with their first spacing, so a fast swipe stays fast |
+| Events travel in order, on one connection | A `move` never arrives after its `up` |
+| The connection drops during a swipe: the host lifts the finger itself after a short time | The simulated finger never stays down. The time goes into CONTRACTS.md with the card |
+
+| Gesture | |
+|---|---|
+| Tap, long press | Yes: `down` and `up`, with a wait between them for the long press |
+| Swipe, scroll, drag, pull to refresh | Yes: `down`, many `move`, `up` |
+| Two fingers (pinch, rotate) | To check (76.6) |
+| A swipe from the top or bottom edge, on the iPhone client | The iPhone's own system takes it first. The stream keeps a small margin from the edges, and a Home button acts for the Simulator |
+
+**Keys.** On the Mac client, the real keyboard. On the iPhone client, the phone's keyboard opens and the text goes to the Simulator.
+
+**Time and bandwidth.** About 50 to 150 ms from a touch to its picture on a direct Tailscale link, more on 4G (estimated). The owner said a little lag is fine. 1 to 10 Mbit/s while it is watched, as in 57.2.
+
+### 76.4 What others do
+
+| Tool | How | What to take |
+|---|---|---|
+| Appetize.io | A paid service. The app is uploaded, its Simulator runs there and streams into a browser, with clicks and keys sent back | Proof that it works and feels right. Not the service: the owner wants it inside Pitwall, on his own Mac |
+| idb (Meta) | A program beside the Simulator that streams its screen and sends taps, swipes and text into it, through private Apple frameworks | Way B: no window, no mouse of the host |
+| macOS Screen Sharing | The whole screen of the host, through VNC | What B14 does today |
+| 42.4.2 | One window of the host at 2 frames a second, watch only | The capture of way A |
+
+### 76.5 Beside the agent
+
+An agent can drive the same Simulator (`agent-desktop`, or the verify skill of 52.3). While the owner touches the stream, the agent's Simulator actions wait, with a reason it reads, as in "Take over" of 42.4.1. When the owner stops, one line goes to the chat.
+
+### 76.6 First step: a proof on charlot
+
+charlot had Xcode 26.6 on macOS 26.5 on 22 Nov.
+
+1. Boot a Simulator on charlot, and read frames of its screen from a background process, with the Simulator window hidden.
+2. Send a tap, a swipe and text into it. The mouse of charlot does not move.
+3. Show the stream in a test view of the iPhone app, over Tailscale, with touch.
+4. The same with charlot's screen locked.
+5. A two-finger pinch.
+6. Measure the time from touch to picture, on Wi-Fi and on 4G.
+
+### 76.7 Open questions, each with a proposal
+
+1. Way B with private frameworks, or way A with public ones only? Proposed: B. The proof of 76.6 runs again at each Xcode update, and A stays the way out.
+2. The iPhone client or the Mac client first? Proposed: the iPhone first: a finger on glass is a finger on the simulated iPhone. The Mac next.
+3. Several Simulators at once, one for each workspace? Proposed: one stream for each Simulator, and the client picks which.
+4. Where in the app? Proposed: a pane of the workspace beside the chat, with "Open large".
+5. Which PLAN.md part? Proposed: B14, in place of the Screen Sharing button. Screen Sharing stays a button in the devices page (3.1) for everything else on the host.
+
+### 76.8 Status
+
+Idea only. Not started. Not in PLAN.md. No stream, no touch, and no proof yet.
+
+## 77. Bastion in a web browser: log in on a web page and use the host, with no app to install (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words:
+
+> But the UI, the sorry but we should be able to access the mac like the remote computer from web page not just from an app. We shouldn't necessarily have to install the app. We could have just like a web page to which we need to log in, which I don't know exactly how we'll do this. But yeah, this is just an idea. So we don't need an app. We may just need a login, you know, and we can have everything directly inside the navigator UI web page. Is that possible? Or is that too hard to do, you think?
+
+Idea only, no build. Not started. Not in PLAN.md.
+
+**What the owner asked.** A web page that reaches the host, for example charlot, from any browser. The owner logs in, then sees the workspaces, the chats, the terminals and the files in the browser. Nothing to install on that computer.
+
+**The problem today.** Bastion has two screens: the Mac app and the iPhone app. Both are native Swift, and both need Tailscale on the device, because the engine listens on the tailnet only (ARCHITECTURE.md 11). So a borrowed laptop, a work PC where the owner cannot install anything, a Windows or Linux computer (3.5, "Not covered: Windows") and an iPad cannot reach the host.
+
+**Not this: the whole screen of the Mac in a browser.** That exists already, free (Chrome Remote Desktop, for example). It shows the host's desktop, takes its mouse, and is small on a phone, like Screen Sharing in B14. This section is Bastion's own screens in a browser.
+
+### 77.1 Possible? Yes. How hard: the door and the login are medium, the screens are the real cost
+
+| Part | What it takes | Size |
+|---|---|---|
+| The protocol in a browser | A browser opens a WebSocket, and binary protobuf works in JavaScript: the TypeScript types are generated from `proto/`. Nothing in the protocol changes | Small |
+| The page | The engine serves the built page itself (`axum` is already a dependency of the engine). The page and the engine are then always the same build (ARCHITECTURE.md 5.2) | Small |
+| The door from the internet, with no Tailscale on the computer | Tailscale Funnel (77.2). It is the engine's first public door: today the internet reaches nothing (ARCHITECTURE.md 11) | Medium. The security review is the larger half |
+| The login | A passkey, approved once from a paired device (77.3). No password | Medium |
+| The screens | A third client: workspaces, chat, approvals, terminal, files, diffs. No Swift code runs in a browser, so each screen is built again | Large. Most of the work |
+
+**The answer to "too hard?": no.** The door and the login are about one train of builder cards. With the first cut of 77.4, the iPhone app's reach, the whole is about the size of part 7, the iPhone app. Matching the Mac app screen for screen is not the goal: the web page is for when the app is not there.
+
+### 77.2 The door: how a browser reaches the host
+
+| | A. Tailscale Funnel (proposed) | B. A relay server of ours | C. Tailscale on the computer |
+|---|---|---|---|
+| To install on the computer | Nothing | Nothing | The Tailscale app. The owner wants nothing |
+| Address | `https://charlot.<tailnet>.ts.net` | Our own domain | The tailnet address, as today |
+| Who sees the traffic | Only the host. Funnel passes the encrypted connection, and TLS ends on the host (from memory, to check in 77.7) | Our server, unless every frame is encrypted end to end | Only the host |
+| Cost | Free, and no new vendor: Bastion depends on Tailscale already (38.2) | A server to run, the "relay" that part 8 left waiting (CONTRACTS-8.md section 2) | Free |
+| Limits | Only ports 443, 8443 and 10000 (from memory, not checked). Funnel must be allowed in the tailnet's policy | Our uptime | Not the owner's ask |
+
+**Proposed: A.** Through Funnel, only two things answer before a login: the page and the login calls. The WebSocket answers only with a valid session.
+
+**Where Tailscale is still needed (asked by the owner on 22 Nov).** With A, Tailscale runs on the host only, as today. The computer with the browser needs nothing. To have no Tailscale anywhere:
+
+| Way | How | The catch |
+|---|---|---|
+| B. A relay server of ours (the way for other users) | The host dials out to our server, and the browser connects to it. The server passes the encrypted connection through by its name, as Funnel does, and the host holds its own certificate, so the server never reads a frame | A server to run and keep up. The protocol of the apps also has to cross it, so the Mac app and the iPhone app stop needing Tailscale too |
+| Cloudflare Tunnel | The host runs Cloudflare's program, which dials out to Cloudflare | Cloudflare ends the encryption, so it can read every frame. A new vendor and a domain at Cloudflare. From memory, not checked |
+| A port opened on the home router | Port forwarding, a name that follows the home address, and a free certificate | Breaks behind many internet boxes that share one public address. It shows the home address to the world. Not proposed |
+
+Proposed: A for the owner now, because Tailscale is already on charlot. B when Bastion is for other people, who should not have to install Tailscale. B is the "relay" that part 8 left waiting.
+
+**The `Origin` rule changes, and stays strict.** Today the engine rejects every request with an `Origin` header (ARCHITECTURE.md 11), so no web page can talk to it. With web access, it accepts exactly one origin, the host's own `https://<host>.<tailnet>.ts.net`, and still rejects every other one. A page in another tab of the same browser is still refused.
+
+**Off by default.** Settings, "Web access", one switch. On turns Funnel on for the host, and the phone gets a notice. Off closes the door at once, from the Mac or from the phone.
+
+### 77.3 The login: a passkey, never a password
+
+A passkey is a key pair that the browser makes for one website. The private half stays in the owner's iCloud Keychain (or 1Password), behind Face ID or Touch ID. The host keeps only the public half. Nothing is typed, so nothing can be guessed, and a key logger on a borrowed computer catches nothing. A passkey signs only for the host's real address, so a copy of the login page on another address gets nothing.
+
+1. **Once, to set it up.** On the owner's own Mac, the owner opens the host's address in Safari. The page shows "Waiting for your yes in Bastion" and 4 words, as the login of 38.3. A card in "Needs you", on the Mac app and the iPhone, shows the same 4 words, the browser and its network, with "Allow" and "Deny". After "Allow", the browser makes the passkey. iCloud Keychain syncs it to the iPhone.
+2. **On the owner's own computer.** "Log in", then Touch ID. No words, no card.
+3. **On a borrowed computer.** "Log in" shows a QR code. The owner scans it with the iPhone and confirms with Face ID. The passkey never leaves the phone, so nothing stays on that computer. The computer needs Bluetooth on: the phone proves it is near (from memory, to check in 77.7).
+4. **The session.** A cookie that scripts cannot read and that no other site can send (`Secure`, `HttpOnly`, `SameSite=Strict`). It also opens the WebSocket, because a browser sends the cookie with it. A box "This is not my computer" ends the session when the tab closes. Session times go into CONTRACTS.md with the card.
+5. **The list.** Settings, "Web sessions": each browser, its last use, and "Log out". The phone gets a notice at each new web login.
+
+For the engine, a web session is a new kind of device, beside the Mac's token and the phone's key (CONTRACTS-7.md). The check of a passkey is a P-256 signature, and `ring`, already a dependency of the engine, verifies it. So no new dependency is expected; to confirm with the card.
+
+### 77.4 What the page shows first
+
+**The first cut: the iPhone app's reach** (part 7, the first paragraph of CONTRACTS-7.md): the workspaces and their state, read a chat, send a message, answer an approval, a terminal. Then files and diffs, read only. Then each screen of the Mac app that the owner misses from the browser, one at a time.
+
+| Piece | Proposed | Why |
+|---|---|---|
+| Look | Design 15, "Focus", the same as the Mac app (ARCHITECTURE.md 10) | One product. The owner learns one layout |
+| Starting point | `testing-ui/`, the React mock of that design | Its layout and styles exist. Its data is fake, so the data layer is new, on the generated protobuf types |
+| Terminal | xterm.js (MIT), the terminal of VS Code and of most web terminals | It reads the same raw bytes as SwiftTerm. Nothing changes on the host (ARCHITECTURE.md 6) |
+| Code and diffs | Shiki, already in `testing-ui/` | Read only first |
+| On a phone's browser | The same page, laid out for a narrow screen | For a phone that has no Bastion app |
+
+### 77.5 Security: what changes
+
+| Attacker | Today | With web access on |
+|---|---|---|
+| The internet | Reaches nothing | Reaches the page and the login calls. Nothing else without a passkey of the owner |
+| A web page in another tab | Refused by the `Origin` rule | Still refused: only the host's own origin passes, and the cookie is never sent by another site |
+| A copy of the login page on another address | Not possible | Gets nothing: the passkey signs only for the real address |
+| Many login tries | Not possible | A rate limit on the login calls. The owner can close the door from the phone |
+| Malware on a borrowed computer | Not possible | Sees and acts while the owner is logged in, as on any website. Cannot log in again later: no passkey stays there |
+
+**The address becomes public.** Funnel's certificates show in public certificate logs, so the world can learn the host's address (from memory, to check). The login must hold on its own, and it does with a passkey only.
+
+### 77.6 What others do
+
+| Who | How | What to take |
+|---|---|---|
+| VS Code Remote Tunnels | `code tunnel` runs on the machine and prints `https://vscode.dev/tunnel/<machine>/<folder>`. The first time on a browser, the owner logs in with GitHub or Microsoft. Microsoft's tunnel service sits in the middle | Proof that "a web page, no install" works for coding on a far machine. Not a login through another company's account, and not a service in the middle |
+| code-server (Coder) | The machine serves VS Code to a browser by itself, behind a password. From memory, not checked | The host serves its own page (77.1). Not the password |
+| Tailscale Funnel | Public HTTPS to one node of the tailnet, with a certificate that Tailscale makes. From use, not checked here (38.5) | The door, 77.2 |
+| Chrome Remote Desktop | The whole screen of a computer in a browser. From memory | Not this idea (see the top of 77) |
+
+Sources: [VS Code Remote Tunnels](https://code.visualstudio.com/docs/remote/tunnels), [VS Code blog, "Remote Development Even Better", 7 Dec 2022](https://code.visualstudio.com/blogs/2022/12/07/remote-even-better).
+
+### 77.7 First step: a proof on charlot
+
+1. Turn Funnel on for charlot, on one test port. Open the address from the 16-inch with Tailscale off, and from Safari on the phone on 4G. Check that TLS ends on charlot.
+2. A test page, served by the engine, that makes a passkey after the 4-word yes, then opens the WebSocket and shows the workspace list live.
+3. The same login from a Windows computer, with the QR code and the iPhone.
+4. One terminal in the page, with xterm.js. Measure the time from a key to its echo, on Wi-Fi and on 4G, against the numbers of 57.1.
+5. A page on another address tries the WebSocket: refused.
+
+### 77.8 Open questions, each with a proposal
+
+1. Funnel, or a relay server of ours? Proposed: Funnel. No server of ours, and no vendor added (38.2).
+2. Everything at once, or the iPhone app's reach first? Proposed: the iPhone app's reach (77.4), then what the owner misses.
+3. Start from `testing-ui/`? Proposed: yes for the layout and the styles. The data layer is new.
+4. One host or several on one page? Proposed: one page for each host, at its own address, first. A list of hosts later.
+5. Can a web session answer approvals and type in terminals? Proposed: yes. The passkey proves the owner as well as a paired device does.
+6. Off by default? Proposed: yes, with a switch on the Mac and on the phone that closes the door at once.
+7. Which PLAN.md part? Proposed: a part after part 8. It reuses the pairing of part 7 and the yes card of 38.3.
+
+### 77.9 Status
+
+Idea only. Not started. Not in PLAN.md. No door, no login, no page, and no proof yet.
+
+## 79. A server Mac that comes back by itself: its uptime, a start after a power cut, a login by itself, and "Restart this Mac" (22 Nov)
+
+Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78, PR #103, not merged yet), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
+
+### 79.1 Why: what happened on charlot on 22 Nov
+
+The 14-inch (charlot) was up for 130 days. Its `fseventsd`, the macOS service that tells programs when files change, ran at 99% CPU and had used 706 hours of CPU. Claude Code asks it to watch a few folders when it starts, and each request blocked Claude for about 20 seconds. A start took 26 s on account `a` and 41 s to 67 s on account `b`. The engine stops a start after 60 s, so a chat on `b` failed with "The agent did not answer the start request in 60 seconds". In a 5-second sample, Google Drive wrote the most files on charlot by far.
+
+Nothing in Bastion showed it. The owner saw a failed chat, not a sick Mac. And charlot cannot simply restart: it has no automatic login (checked: `autoLoginUser` is not set), so after a restart the engine waits at the login window until someone logs in.
+
+### 79.2 The uptime, and the health of a Mac
+
+- Where the owner sees a machine (the chip of the machine in the header, Settings → Machines, the devices page of 3.1), its uptime: "Up 130 days". One more column of 3.1.
+- A health line, from what the engine can read without a password (it can sit on the Activity page of section 78, PR #103): a process of the system above 90% CPU for more than an hour (`fseventsd` above), the free disk, the memory pressure, and the start time of the agent ("Claude starts in 41 s"). When one is wrong, the row says it in words, with the fix: "fseventsd has used all of one CPU for weeks. Restart this Mac."
+- The start time of the agent comes from the starts that the engine already does. A start near the limit of 60 s is a warning before it becomes a failure.
+
+### 79.3 Come back after a power cut
+
+A Mac that serves the phone must come back by itself after a power cut, a restart for an update or a crash. Three settings of macOS make that happen. The owner's Mac mini in the US does it already (the owner's words; its exact setup is not checked, it was offline).
+
+| Setting | Where in macOS | What it does | Charlot on 22 Nov |
+|---|---|---|---|
+| Start after a power failure | System Settings → Energy, "Start up automatically after a power failure" (`pmset autorestart 1`) | The Mac starts when the power comes back | Not offered: a MacBook has no such setting (`pmset -g` lists none). Its battery covers a short cut. What it does after a full drain is to check |
+| Log in by itself | System Settings → Users & Groups, "Automatically log in as" | The engine and the keeper are LaunchAgents of the login session (`LimitLoadToSessionType` `Aqua`). With no login, nothing of Bastion runs | Off. FileVault is off, so it can be turned on |
+| Never sleep while work runs | `pmset`, or the engine itself (3.5 point 1) | The phone keeps the Mac | Sleep is 0 now, held by `caffeinate` |
+
+**The proposal.** When a Mac becomes a server (3.2), and in the setup of 3.4, Bastion shows these three settings, which of them are on, and one button for each that opens the right page of System Settings. It says the cost in plain words: with an automatic login, a person in front of the Mac gets in without a password. Bastion can lock the screen right after the login, so the session runs and the screen stays locked (to check that macOS allows it without a password prompt).
+
+**Logged in, but locked (the owner's wish, 22 Nov).** The owner wants every app and Bastion to start by themselves, with the screen still locked, in case the Mac is stolen. macOS has no single setting for it. Two settings together give it:
+
+1. Lock Screen → "Require password after screen saver begins or display is turned off": "Immediately".
+2. A login item that turns the display off right after the automatic login (`pmset displaysleepnow`). The session keeps running, and the screen asks for the password a few seconds after the start.
+
+Not tested yet: it needs a restart of the Mac to prove. The limit, in plain words: the automatic login needs FileVault off. The lock screen stops a person who opens the lid; FileVault is what protects the files of a Mac that someone takes away. Without FileVault, the files are less protected, with or without the automatic login. With FileVault on, there is no automatic login, so after a power cut or a restart for an update, nothing of Bastion runs until the owner types the password. The setup shows this choice with both sides.
+
+### 79.4 "Restart this Mac"
+
+A button on the row of a Mac (3.1, 3.6) and in the menu of its chip.
+
+1. It says what stops: the turns that run, the terminals (they survive a restart of the engine, not of the Mac), the apps of that Mac. It waits for running turns first, as `deploy/deploy-host.sh` does, or stops them on "Restart now".
+2. It refuses when the Mac does not log in by itself (79.3), with the reason and the button that opens that setting. Without it, the Mac would stay at the login window.
+3. The Mac restarts. The phone and the other Macs show "Restarting charlot", then the time since it went away.
+4. When the engine is back, Bastion runs its checks and shows them as one list: the engine runs, each account of each agent is logged in, the agent starts and how long it takes, the health line of 79.2. Then "charlot is back, all good", or what is not.
+
+### 79.5 Open questions
+
+- How Bastion restarts the Mac. The engine runs as the owner, not as root. An Apple event to `System Events` asks each app to quit, and an app with an unsaved document can stop it. `shutdown -r` needs an administrator.
+- What a MacBook does when its battery runs out during a long cut and the power comes back.
+- Whether Bastion should also offer to restart only `fseventsd`, which fixed 79.1 without a restart (79.7). It needs root: the engine would ask for the administrator's password, or the setup would install a narrow rule for it.
+- Google Drive on a server Mac: whether to warn when it writes this many files.
+
+### 79.6 What `fseventsd` is, and what to watch for
+
+`fseventsd` is the service of macOS that writes down every change of a file on the disk and tells the programs that ask which folders changed. Spotlight, Time Machine, Google Drive, the editors and Claude Code use it, so that they do not scan the disk again and again.
+
+When it is stuck, every program that asks it to watch a folder waits. On charlot that made each start of Claude Code wait about 20 s, three times, so chats failed with "The agent did not answer the start request in 60 seconds". Spotlight, Google Drive and the file watchers of the editors were slow too, and one CPU was always busy.
+
+It can come back: a Mac that runs for months, with a program that writes thousands of files (Google Drive on charlot), fills its queue again. The signs:
+
+- A chat fails with "The agent did not answer the start request in 60 seconds", or Claude takes more than a few seconds to start.
+- In Activity Monitor, `fseventsd` near 100% CPU for a long time.
+
+The fix is the same as on 22 Nov (79.7), or a restart of the Mac once it logs in by itself. The health line of 79.2 would show it before a chat fails.
+
+### 79.7 Charlot on 22 Nov: what was found and what was done
+
+| Check or step | Result |
+|---|---|
+| Uptime | 130 days |
+| `fseventsd` | 99% to 100% CPU, 706 hours of CPU used, at 19:54 and again at 21:25 |
+| Who writes the most files | Google Drive, by far, in a 5-second sample of `fs_usage`. Its event store `/System/Volumes/Data/.fseventsd` is 588 MB |
+| Keychain and network | Not the cause: the keychain read of account `b` takes 0 s, `mcp.context7.com` answers in 0.3 s |
+| Start of Claude Code, from the engine's terminal, before | Account `a` 26 s. Account `b` 67 s (first run), then 41 s |
+| `sudo killall fseventsd` | No effect: the same process (PID 94) stayed |
+| `sudo kill -9 94` | It stopped. launchd started a new `fseventsd` at once. Google Drive and Spotlight scanned for a while after, as expected |
+| Start of Claude Code, after | Account `b` 2 s. Account `a` 4 s |
+| Automatic login | Off (`autoLoginUser` not set). After a restart, nothing of Bastion runs until someone logs in. To turn on by the owner in System Settings → Users & Groups → "Automatically log in as": it needs the password |
+| FileVault | Off, so the automatic login can be turned on |
+| Start after a power failure | Not offered on a MacBook. The battery covers a short cut |
+| Sleep | 0, held by `caffeinate`; the display sleeps after 10 minutes |
+| The Mac mini in the US | Not checked: it was offline |
+
+**Google Drive on charlot.** It is the only backup of this Mac: Time Machine has no destination (`tmutil destinationinfo`). It backs up four folders, as a copy that follows the Mac (a file deleted on the Mac goes to the Drive's trash too):
+
+| Folder | Size | Files | Changed in 10 minutes | What fills it |
+|---|---|---|---|---|
+| `~/.hermes` | 4.1 GB | 136,475 | 27 | `hermes-agent` (126,118 files: the program of the Hermes agent and its packages), `node` (4,729), then the owner's `profiles` (3,150), `skills` (509) and `logs`. Logs and cron files change all the time |
+| `~/Desktop` | 4.3 GB | 147,994 | 0 | `charlot` (96,693 files) and `FitFight Benchmark` (50,245), likely code with its packages (not opened) |
+| `~/Documents` | 1.2 GB | 10,026 | 1 | `Code/ide`, `Code/cooking`, `Code/blendai`: git repositories, also on GitHub |
+| `~/Downloads` | 946 MB | 68 | 0 | Files |
+
+The proposal: keep Google Drive, since it is the only backup, but back up `~/.hermes/profiles` and `~/.hermes/skills` (and its settings files) in place of all of `~/.hermes`. The program and its packages can be installed again, and its logs change every minute. Code that is on GitHub does not need the Drive. To check with the owner: what in `Desktop/charlot` and `Desktop/FitFight Benchmark` is not elsewhere. A real backup with versions (Time Machine on a disk) is to decide.
+
+To do on charlot, by the owner: turn on "Automatically log in as" before the next restart, and the two lock settings above. To decide: the folders that Google Drive backs up.
+
+### 79.8 The onboarding: every step done by hand on charlot, proposed to each user
+
+Asked by the owner on 22 Nov: every step done by hand on charlot that day becomes a step that the setup proposes to each user, on each Mac that runs work. It comes after the permissions of 3.4, on the same "Set up this Mac" screen, one row per step. Each row shows done or not, says why in one line, and has one button. The user may skip a row; the row stays on the devices page (3.1) as "not done".
+
+| # | Step | Why, in one line | What the setup does or proposes | Done on charlot on 22 Nov, by hand |
+|---|---|---|---|---|
+| 1 | Log in each Claude subscription | A chat at a limit goes on with the next account only if that account is logged in on this Mac | "Add a subscription": a new letter (`b`, `c`…), its folder linked to the first one (settings, skills, plugins, `CLAUDE.md`, as `claude-lb new` does), then the browser login in a terminal of the app | `CLAUDE_CONFIG_DIR=~/.claude-b claude auth login` in charlot's terminal; the folder was already linked |
+| 2 | Put the accounts in order | The list decides which subscription a chat uses first | Settings → Account of that Mac's organization: each account with its letter, in order; "Change account at a limit" on Automatic | `b` first, `a` second, Automatic, in Settings → Account on "Personal on 14" |
+| 3 | Check that each account works where chats run | A login in a terminal of the owner is not proof for the engine | For each account: `claude auth status` and one short answer, both in the engine's own context, with the time each start took | `claude auth status` and `claude -p` for `a` and `b` through `pitwall term`: logged in, 2 s and 4 s after step 4 |
+| 4 | The health of the Mac | A stuck service of the system makes every start of the agent slow, and chats fail | The uptime, a process of the system above 90% CPU for more than an hour, the free disk, the memory, the start time of the agent (79.2). For a stuck `fseventsd`, "Fix it" restarts it (needs the administrator's password) | `fseventsd` at 100% for weeks; `sudo killall fseventsd` did nothing; `sudo kill -9` of its PID worked; starts went from 26–67 s to 2–4 s |
+| 5 | Start after a power failure | The Mac must come back alone after a cut | On a Mac mini, Studio or iMac: the button opens System Settings → Energy. On a MacBook: "Not offered; the battery covers a short cut" | Not offered (MacBook) |
+| 6 | Log in by itself | Without a login, nothing of Bastion runs after a restart | The button opens Users & Groups → "Automatically log in as", with the cost of 79.3 in plain words. Only possible with FileVault off; the row says which way this Mac is | Not done yet: needs the owner's password. FileVault is off |
+| 7 | Lock the screen right after that login | Apps run, the screen stays locked in case of theft | "Require password … Immediately" in Lock Screen, and a login item that turns the display off right after the login (79.3) | Not done yet; needs a restart to test |
+| 8 | Never sleep while work runs | The phone needs the Mac awake | The engine holds the Mac awake while work runs (3.5 point 1); the row shows the sleep settings | Sleep 0, held by `caffeinate` |
+| 9 | The backup | A server Mac holds work that is not pushed yet | Which backup runs (Time Machine, Google Drive, other), and which of its folders change all the time. Proposes to leave out what can be installed again or is on GitHub, and Time Machine if there is no backup with versions | Only Google Drive; `~/.hermes` (136,475 files, mostly the agent's program) changes every minute; to trim by the owner |
+| 10 | Restart once, and check | Proves steps 5 to 7 before a real cut does | "Restart this Mac" (79.4), then the checks of step 3 and step 4 again, shown as one list | Not done yet |
+
+The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Mac come back, 9 keeps the work, 10 proves it.
+
+### 79.9 Status
+
+Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
+
+## 80. A second Mac as a spare: the Mac mini in the US takes over when charlot is down (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat, in his words:
+
+> Hey, can you add inside to do that would be nice to add another Mac  another piece, another Computer, as we redundancy For example, I have another one that is in the U.S. much less powerful so I couldn't do as much but at least I could still save me. Um, How much work, how much would we need to do for this to work? Like would we need to do constant synchronization between both computers? Like all the database and everything? Or like how would that work? You think?
+
+It is the "standby copy" of 3.2, which part 8 left out (CONTRACTS-8.md section 2), on top of the move of part 8, which is built. It goes with the devices page (3.1) and a server Mac that comes back by itself (79).
+
+### 80.1 The short answer
+
+No constant sync of the database. Two engines that run the same workspace give two agents that push the same branch. And a cut network looks like a dead Mac, so both Macs can believe they are the server. The rule stays: a workspace lives on one host at a time (ARCHITECTURE.md 22.10).
+
+In its place, a copy that goes one way. After each turn, charlot sends what changed in each open workspace to the Mac mini. The Mac mini keeps it, read only, and runs nothing. When charlot is down, the owner taps "Continue on the Mac mini", and the Mac mini takes the workspace, as at the end of a move. When charlot comes back, it gives that workspace up.
+
+### 80.2 What exists already (checked 23 Nov)
+
+| Piece | State |
+|---|---|
+| The Mac mini on the tailnet | Yes: `squires-mac-mini-1`, online, direct link. SSH from this Mac was refused (no key), so its chip, memory, disk, macOS and setup are not checked |
+| Install the engine on another Mac | Built in part 8: `pitwall machine` (CONTRACTS-8.md sections 4 to 6) |
+| The phone and the Mac app on two hosts | Yes: a client connects to several hosts (ARCHITECTURE.md 1), with one device key for each host (CONTRACTS-7.md D5) |
+| Move a workspace with its checkpoints, chats and `.context` | Built in part 8, 17 to 19 Nov: the package, the pack, the manifest, the chats in and out, the old copy (CONTRACTS-8.md 7) |
+| A copy kept up to date on another Mac | Not built. CONTRACTS-8.md section 2: "A standby copy: waits" |
+
+### 80.3 Three levels
+
+| Level | What the owner gets | What is lost when charlot dies | Work |
+|---|---|---|---|
+| 1. A cold spare | The Mac mini is a second host. When charlot is down, the owner starts new workspaces there from GitHub, from the phone | All that is only on charlot: code not pushed, the chats, the ideas and feedback in its database | No code. The owner's setup, one time (80.4) |
+| 2. A warm spare (proposed) | Level 1, and each open workspace continues on the Mac mini: its code at the last turn, its chats, its `.context` | At most the turn that ran when charlot died | About half of part 8 (80.5) |
+| 3. Both live, synced all the time | Either Mac runs any workspace at any time | Nothing, in theory | Not proposed: the risks of 80.1, for a case that level 2 covers |
+
+### 80.4 Level 1: possible now, with the owner
+
+1. Install the engine on the Mac mini with `pitwall machine`, from this Mac.
+2. On the Mac mini, the steps of 79.8: log in Claude `a` and `b`, put them in order, check them, the health, start after a power failure (a Mac mini has the setting), log in by itself with the screen locked.
+3. `gh auth login` for each organization. Logins are never copied (3.3): each Mac logs in with the vendor's own flow.
+4. Pair the phone with the Mac mini as a second host.
+5. Test one time: from the phone, a new workspace on the Mac mini, one message, one answer.
+
+### 80.5 Level 2: the warm spare
+
+**What travels after each turn.** Only what is new since the last copy.
+
+| What | How | Size |
+|---|---|---|
+| The code | The new checkpoint (ARCHITECTURE.md 22.4), as a thin `git bundle` of the objects that the Mac mini does not have | The files that changed, compressed |
+| The chats | The new bytes of each journal (`state/chats/<id>/`) and of the agent's transcript file | The new messages |
+| `.context` and the copy list (`.env*`) | The files that changed | Small |
+| The rows of the workspace and its chats | `rows.json`, as a move writes it | Small |
+
+**What does not travel.** The logins (3.3). The terminals and dev servers that run: the setup command starts them again. Ignored folders (`node_modules`, `target`): the setup command builds them again. The usage rows: each host keeps its own, as after a move.
+
+**The rest of the database.** Ideas (73), feedback (40), settings, organizations: not live. Every hour, charlot writes a copy with SQLite's backup (`VACUUM INTO`, 75.1) and sends it to the Mac mini, which keeps the last few, read only. If charlot is lost for good, "Restore from the copy" puts them on another host.
+
+**When charlot is down.**
+
+1. The phone says: "charlot is offline since 14:02. 6 workspaces have a copy on the Mac mini, the last one at 13:58."
+2. The owner taps "Continue on the Mac mini", for one workspace or for all. Never by itself (80.6).
+3. The Mac mini does the end of a move-in from its copy: the worktree, the files of the checkpoint, the setup command, the chats. The workspace is now on the Mac mini. Its chats go on with the agent's resume, on the Mac mini's own logins.
+
+**When charlot comes back.**
+
+1. Before it runs an agent of a workspace that has a copy, it asks the Mac mini who holds it. A workspace that the Mac mini took becomes `MOVED` on charlot (the old copy of part 8), and charlot does not run it. Each take-over adds one to a number of the workspace, and an engine with an older number refuses to run it.
+2. If charlot holds a turn that never reached the Mac mini (it died during the copy), it keeps it as a checkpoint. The app says: "charlot has 1 turn that the Mac mini does not have: Look, Drop". Nothing merges by itself.
+3. "Send back" (part 8) moves the workspace to charlot when the owner wants.
+
+**The work.** Part 8 was 31 cards, built from 17 to 19 Nov. Level 2 is about half: 12 to 16 cards and one contract, because the package, the chats in and out and the old copy exist. What is new:
+
+1. A copy that adds to the last one, in place of one full package.
+2. A `STANDBY` state on the Mac mini: a read-only workspace, with the time of its last copy.
+3. "Continue here": a move-in that ends with no source.
+4. The return of charlot, and the number of each take-over (above).
+5. The hourly copy of the database, and "Restore from the copy".
+6. The screens: a column "Spare" on the devices page (3.1), the time of the last copy on each workspace, the notice on the phone.
+
+### 80.6 Why the owner taps, and nothing takes over by itself
+
+Seen from the Mac mini, a charlot with no power and a charlot with no internet look the same. If the Mac mini took over by itself while charlot was only cut off for a minute, both would run the same workspace, and both agents would push the same branch. The owner, on the phone, knows which it is. The tap takes a few seconds.
+
+### 80.7 A smaller Mac
+
+The thinking of Claude Code and Codex runs at Anthropic and OpenAI. The Mac runs the agent's program, git, the builds and the tests. A smaller Mac runs fewer chats at once and builds more slowly, Xcode most of all. As a spare, it runs the few workspaces that the owner needs that day. The open row of the devices page (3.6) shows its chip, memory and free disk.
+
+**The disk.** ARCHITECTURE.md 4.5 estimates 220 to 300 GB a year, mostly chats and `.context`. So the Mac mini keeps a copy of open workspaces only, and drops it when the workspace is archived or deleted on charlot.
+
+### 80.8 Open questions
+
+1. Copy every open workspace, or only the ones that the owner marks? Proposed: every open one, with the size on the devices page.
+2. The Mac mini as the spare of charlot only, or each host the spare of the other (a workspace made on the Mac mini copied to charlot)? Proposed: one way first.
+3. How often the database copy runs. Proposed: every hour, and the last 24 kept.
+4. Which device is the Mac mini in the US: `squires-mac-mini-1` (online on 23 Nov) or `squires-mac-mini` (offline since 22 Nov)? And its chip, memory, disk, macOS and Xcode, and whether it logs in by itself (79.7 did not check it).
+
+### 80.9 Status
+
+Idea only. Not started. Not in PLAN.md. Level 1 needs no code and can be done with the owner. Level 2 needs a contract first, then cards.
+
+## 81. A Claude start that is fast, shown step by step, and fully logged (22 Nov)
 
 Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `notes/2026-11-22-owner-notes-claude-start.md`). The brief came from a chat in the workspace `guangzhou/claude-startup-delay`. Agreed, not started. Not in PLAN.md. Part D extends section 48: one log system, not two.
 
 **What the owner asked.** At the first prompt of a new chat, the app shows "Starting Claude" with a spinner for 15 to 80 seconds, and nothing says what happens. In the owner's words: "I want to see the steps. I want to see more, more visibility into what's happening rather than just see loading."
 
-### 76.1 What was measured
+### 81.1 What was measured
 
 **Host 14 (`ssh charlot-ts`, root `/opt/pitwall`), 21 Nov.** From the `ts_ms` of each record in `state/chats/<chat>/000001.seg` (a record: `u32` length, `u8` source (1 agent stdout, 2 sent to stdin, 3 engine note), `u64` time in ms, `u32` CRC, the payload). Seconds per phase:
 
@@ -7834,7 +8289,7 @@ Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `
 - `MCP_CONNECTION_NONBLOCKING` made no clear change here, where the servers answer fast. To test on host 14. The binary also has `MCP_TIMEOUT`, `MCP_TIMEOUT_MS` and `MCP_CONNECT_TIMEOUT_MS`.
 - `--debug-file <path>` exists, and `--debug` takes categories (`--debug=hooks,mcp`).
 
-### 76.2 How the pieces fit (the owner asked for this plainly)
+### 81.2 How the pieces fit (the owner asked for this plainly)
 
 - **An MCP server** is a connection to one tool (Gmail, Notion, Linear). It gives the agent actions there.
 - **A connector** is an MCP server turned on at claude.ai ("claude.ai Gmail"). The same thing, managed on claude.ai.
@@ -7845,7 +8300,7 @@ Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `
 - **Bastion's own servers.** The servers of Settings → Agents → MCP servers live in the engine. The engine signs in once and gives their tools to Claude, Codex and OpenCode through one server named `pitwall` (the hub, CONTRACTS-3.md 16). Add Gmail once, every agent has it.
 - **Each agent's own servers today** (CONTRACTS-5.md section 14): Claude's stay on (no `--strict-mcp-config`). Codex's and OpenCode's are off, for safety only: in the recordings of mid-November their tools ran with no question to Bastion, even in a mode that asks, so Bastion could not show the approval card. Claude's tools go through the card (`--permission-prompt-tool stdio`).
 
-### 76.3 Part A: the steps of a start, live in the chat
+### 81.3 Part A: the steps of a start, live in the chat
 
 The working row becomes a live list of steps.
 
@@ -7885,7 +8340,7 @@ Errors and retries show live as children: `Retry 2 of 10 · 401 authentication_f
 - Look at how GitHub Actions, Vercel build logs and Xcode's build timeline show steps. Take the best, not the look.
 - **Data.** The engine sends the steps as a transient chat event (seq 0, not journaled, as the transient path of `chats.rs`), a new message in `proto/`. At the end of the start it journals one engine note with the final timeline, so history, the CLI and the logs read the same data. The names and times of hooks and servers come from Claude's debug file (part D), read live, line by line; a line that does not match is skipped, and a step whose lines all fail shows with no children, never an error. The `mcp_servers` of `system/init` is the stable source for the final counts.
 
-### 76.4 Part B: what each agent loads, in one page
+### 81.4 Part B: what each agent loads, in one page
 
 The "MCP servers" section of Settings → Agents (card A948) grows into one page of everything each agent loads, for each machine and account:
 
@@ -7897,9 +8352,9 @@ The "MCP servers" section of Settings → Agents (card A948) grows into one page
 - **How, for Claude.** The CLI 2.1.322 takes control requests on the channel that carries `initialize`: `mcp_status`, `mcp_toggle {serverName, enabled}`, `mcp_reconnect`, `mcp_authenticate {serverName, redirectUri, redirectUriOnly}` then `mcp_oauth_callback_url`, `mcp_clear_auth`, `claude_authenticate {loginWithClaudeAi}`, `reload_plugins`. A plugin: `claude plugin disable|enable <plugin>` on that machine, then `reload_plugins`. These are internal calls of the Agent SDK, not in the public docs: test each one before building on it. A sign-in on a remote host: the host gives the link, the app opens it in the browser of the Mac in front, then sends the final redirect URL back.
 - What stays on claude.ai: its connectors and the list of plugins the organization offers. Bastion shows their status and opens the right claude.ai page.
 - To check and write here: does a synced plugin turned off stay off after the next sync?
-- **The same rule for the three agents** (the owner's ask: "They should not be any difference"). Test Codex and OpenCode again: does each now ask Bastion before a tool of its own servers? One that asks gets its own servers back on, as Claude. One that does not ask keeps them off only in a mode that asks before tools (76.6); in auto mode they are on, since nothing asks anyway.
+- **The same rule for the three agents** (the owner's ask: "They should not be any difference"). Test Codex and OpenCode again: does each now ask Bastion before a tool of its own servers? One that asks gets its own servers back on, as Claude. One that does not ask keeps them off only in a mode that asks before tools (81.6); in auto mode they are on, since nothing asks anyway.
 
-### 76.5 Part C: the logs, in the Files page of section 75
+### 81.5 Part C: the logs, in the Files page of section 75
 
 Not a page of its own: section 75 (22 Nov, from another chat) is a Files page of every file Bastion keeps. Part C is its logs, built as one page with it. It lists every log and data file that Bastion and the agents write, for each machine:
 
@@ -7915,46 +8370,46 @@ Not a page of its own: section 75 (22 Nov, from another chat) is a Files page of
 
 For each file or group: the path, the size, the last write, and whether it is being written. Actions: open, show in Finder (local) or copy the path, delete or clear, the engine log level (`PITWALL_LOG`) of a machine, and a limit per kind in days and MB. At the top, the disk use of each machine. A remote host sends the list over the protocol.
 
-### 76.6 The approval mode of each agent
+### 81.6 The approval mode of each agent
 
 - **Today** every agent asks: Claude with `--permission-prompt-tool stdio`, Codex with `approvalPolicy` `on-request`, OpenCode with `ask` forced for commands and edits (CONTRACTS-5.md 7.1). Each agent has its own modes: Claude default, accept edits, plan, auto and bypass; Codex `untrusted`, `on-request` and `never`; OpenCode `allow`, `ask` and `deny` for each tool.
 - **The owner's choice:** "I want to keep everything in auto mode. I don't want the agent to ask me any questions." Auto for every agent by default, and a setting for each agent (and for each machine) to make it ask. A smaller model on OpenCode may need a stricter mode: the setting is per agent for that reason. The row of section 2 points here.
 - This changes the rules of CONTRACTS-5.md 7.1 and section 14. A contract change, decided before any card.
 
-### 76.7 Part D: the data behind the steps (extends section 48)
+### 81.7 Part D: the data behind the steps (extends section 48)
 
 1. **Claude's debug file.** Every Claude process starts with `--debug-file <root>/state/chats/<chat>/claude-<n>.txt`. One file per process start, not per message. Claude writes it, as plain text on the machine that runs the chat. Not in `pitwall.db`, not in the app: the app asks the engine for it ("Full log" in the panel, or part C). The last 3 files of a chat are kept; all go when the chat is archived. The files hold MCP HTTP headers: mode 0600, and never in a report or a log line without redaction. Whether to keep only `--debug=hooks,mcp,api`: decided after a test shows the filtered file still has the `[STARTUP]` lines.
 2. **Engine `tracing` spans**: `chat.start{chat, workspace, account, host}`, one child per step, and the pre-spawn steps that write nothing today: both `claude_below` runs, both `claude_checked` runs, the checkpoint lock wait, each checkpoint git command. One INFO line per start with every time and the MCP counts. One WARN line past 15 s, naming the slowest step (15 s through `CONTRACTS.md` and `limits.rs`).
 3. **One `chat_start` row per start** in `pitwall.db`, as `usage_turn`: ms per step, hook ms, MCP counts by status, Claude version, host, account.
-4. **CLI.** `pitwall chat timings <chat>`: the table of 76.1 for each start of a chat. `pitwall starts --last 20`: the slowest recent starts. `pitwall chat raw` prints the time of each record.
+4. **CLI.** `pitwall chat timings <chat>`: the table of 81.1 for each start of a chat. `pitwall starts --last 20`: the slowest recent starts. `pitwall chat raw` prints the time of each record.
 5. **The app.** `OSSignposter` from Send to the first row, as section 48 says.
 
-### 76.8 Part E: fixes
+### 81.8 Part E: fixes
 
-1. An auth failure is an error, in red, with "Log in again on <machine>" (the browser flow of 76.4, so no `ssh`). The turn is not "completed". If possible, a warning before the start: check whether the `/usage` probe ("the limit probe gives no window", logged several times on host 14 on 21 Nov) saw the expired login first.
+1. An auth failure is an error, in red, with "Log in again on <machine>" (the browser flow of 81.4, so no `ssh`). The turn is not "completed". If possible, a warning before the start: check whether the `/usage` probe ("the limit probe gives no window", logged several times on host 14 on 21 Nov) saw the expired login first.
 2. The pre-spawn phase shows "Prepare workspace" (part A). The app never shows a blank chat while the engine works.
 3. The cause of the 20 to 60 s on host 14, found with part D, written here with numbers.
 
-### 76.9 Order
+### 81.9 Order
 
 1. **The owner, now, no code:** log in again on host 14: `ssh charlot-ts`, then `claude /login` (account `a`, the default `~/.claude`).
 2. **A, D and E** first: the steps need the data of D, and E is small.
-3. **B, with 76.6** (one contract change for the servers and the modes of the three agents).
+3. **B, with 81.6** (one contract change for the servers and the modes of the three agents).
 4. **C.**
 
-Before each part, measure on host 14 the way 76.1 does; after it, measure again with the same kind of chat. UI: `--fixture --screenshot` for each state of the panel (collapsed, expanded while connecting, finished, auth error, pre-spawn) and for the pages of B and C, checked before they are shown.
+Before each part, measure on host 14 the way 81.1 does; after it, measure again with the same kind of chat. UI: `--fixture --screenshot` for each state of the panel (collapsed, expanded while connecting, finished, auth error, pre-spawn) and for the pages of B and C, checked before they are shown.
 
-### 76.10 Open questions, each with a proposal
+### 81.10 Open questions, each with a proposal
 
 1. Turn off the nine synced plugins on host 14? Proposed: no; part B shows them, and the owner decides with the numbers on the screen.
 2. Lower `MCP_TIMEOUT` for a Bastion chat? Proposed: test on host 14 with part D first; if it cuts the wait, a value through `CONTRACTS.md`.
 3. A server both in Bastion and in Claude's own settings reaches Claude twice. Proposed: the page says so and offers to turn off Claude's copy.
 
-### 76.11 Status
+### 81.11 Status
 
-Agreed by the owner on 22 Nov (cs-4, cs-5). Not started. Not in PLAN.md. No card yet.
+Agreed by the owner on 22 Nov (cs-4, cs-5). Being built as part 12 (`CONTRACTS-12.md`, cards E1201 to E1204 and A1201 to A1204) on the branch `yellowknife/claude-startup-delay-chat`. Not in PLAN.md.
 
-## 77. Still to do for this list
+## 82. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -7968,4 +8423,8 @@ Agreed by the owner on 22 Nov (cs-4, cs-5). Not started. Not in PLAN.md. No card
 - Idea added 22 Nov, idea only and not started: 69, a chat with no project. It is not in PLAN.md. It points at 19 and at 68. "Still to do for this list" moved from 69 to 70.
 - Idea added 22 Nov, idea only and not started: 70, one profile of how the owner builds, applied to every new project. Not in PLAN.md. 70 points at 27, 28.6 and 32. One sentence in 28.6 and one in 32 point at 70. "Still to do for this list" moved from 70 to 71.
 - Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
-- Idea added 22 Nov, agreed and not started: 76, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 76.6). Not in PLAN.md. 76 extends 48, its part C is the logs of 75's Files page, and 2 points at 76.6. "Still to do for this list" moved from 76 to 77.
+- Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
+- Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
+- Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
+- Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
+- Idea added 22 Nov, agreed and being built (part 12): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6. 78 is taken by PR #103. "Still to do for this list" moved from 81 to 82.
