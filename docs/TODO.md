@@ -7363,3 +7363,13 @@ Idea only. Not started. Not in PLAN.md. No chat on the dashboard, and no link fr
 - Ideas added 20 Nov, all idea only and not started: 67 and 68. They are not in PLAN.md. Section 67 is usage and conversations on the dashboard of section 66. Section 68 is a general chat with Chief on that dashboard. 67 points at 25 and at part 6. 68 points at 5 and at 5.8. One sentence in section 25 points at 67. One sentence in 5.8 points at 68. Section 66 points at both.
 - On 21 Nov, in the merge with main (PR #63), the sections added from 13 to 20 Nov moved after main's 59, in the same order: 33 became 60, 34 became 61, 35 became 62, 36 became 63, 38 became 64, 39 became 65, 40 became 66, 41 became 67 and 42 became 68. Main's own 3.6 (open a device) kept its number, so the guest idea became 3.7 and the Grok Bot VM 3.8. The answers in the owner notes keep the numbers of their day.
 - Seven of those ideas are also in a section of main, and each says so in its first line: 3.8 and 38, 15.12 and 54, 26.2 and 33, 60 and 59 (and 44), 62 and 56, 65 and 40, 67 and 36 and 37. To decide for each pair: one section, or both.
+
+## 105. Voice Test (24 Nov)
+
+Asked by the owner by voice on 24 Nov, in a talk with his voice agent (talk 1070d3a5-dbff-4e26-9c2a-f2171ef8b635). Not a real idea. Not in PLAN.md.
+
+**What he said.** "This is a test from the voice agent. Please ignore it."
+
+### 105.1 Status
+
+A test of the voice route to this file. Nothing to build and nothing to decide. Not started. Not in PLAN.md.
