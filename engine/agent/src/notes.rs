@@ -147,7 +147,12 @@ pub fn agent_of(note: &Value) -> Option<AgentNote> {
         return None;
     }
     let text = |key: &str| note.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let number = |key: &str| note.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let number = |key: &str| {
+        note.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+    };
     Some(AgentNote {
         from: text("from"),
         from_kind: text("from_kind"),

@@ -206,6 +206,11 @@ struct State {
     /// it. A `limit_wait` note after a turn that ended at no limit waits
     /// for this one.
     last: Option<(String, bool)>,
+    /// The count of `process` notes of the chat so far (CONTRACTS-14.md 3.2
+    /// rule 2). A state stored before part 14 has none: it reads as 0, and
+    /// `DECODER_VERSION` stays (3.2 rule 4).
+    #[serde(default)]
+    process_count: u32,
 }
 
 /// The block that a `stream_event` started.
@@ -242,6 +247,13 @@ pub struct Decoder {
 impl Decoder {
     /// A decoder at the start of a chat: no session, no turn, totals of zero.
     pub fn new() -> Decoder {
+        Decoder::after(0)
+    }
+
+    /// A decoder at the start of a stretch of the chat that follows a note
+    /// `agent` (CONTRACTS-14.md 3.2 rule 2): as `new`, with a count of
+    /// `processes` `process` notes so far.
+    pub fn after(processes: u32) -> Decoder {
         Decoder {
             state: State {
                 decoder_version: DECODER_VERSION,
@@ -250,9 +262,15 @@ impl Decoder {
                 totals: BTreeMap::new(),
                 limit: None,
                 last: None,
+                process_count: processes,
             },
             stream: Stream::default(),
         }
+    }
+
+    /// The count of `process` notes of the chat so far.
+    pub fn processes(&self) -> u32 {
+        self.state.process_count
     }
 
     /// A decoder from the text that `state` gave. It then behaves as the
@@ -291,7 +309,8 @@ impl Decoder {
     /// turn that have no result yet (ID, name, title, parent, if it was
     /// denied) and the pending approvals (request ID and item ID), and of
     /// a newest turn that ended at a usage limit its ID, whether the agent
-    /// worked in it, and the reset that the chat waits for. No
+    /// worked in it, and the reset that the chat waits for, and the count
+    /// of `process` notes (CONTRACTS-14.md 3.2 rule 2). No
     /// prompt text, no answer text, no tool input and no tool output.
     /// Nothing that only a record with no place gave. What belongs to a
     /// turn is dropped when the turn closes, so the text stays small.
@@ -1197,6 +1216,7 @@ impl NoteState for State {
 
     /// The totals of 5.7 go back to zero.
     fn process_started(&mut self) {
+        self.process_count = self.process_count.saturating_add(1);
         self.totals.clear();
         self.turn = None;
     }
