@@ -1,3 +1,7 @@
+# TESTFLIGHT-ONLY BRANCH, never merged: the share extension and its App
+# Group are left out, because the App Group group.com.marclamy.bastion is
+# not registered on the team yet and Xcode cannot register it with an API
+# key (24 Nov 2026).
 # XcodeGen file of the iPhone app (part 7). The code is in the Swift package
 # beside it. This file only wraps `App/` in an app bundle for iOS.
 #   xcodegen generate && xcodebuild -scheme PitwallPhone -destination "generic/platform=iOS Simulator" build
@@ -45,7 +49,6 @@ targets:
     dependencies:
       - package: PhoneApp
         product: PitwallPhoneUI
-      - target: PitwallShare
     info:
       path: Info.plist
       properties:
@@ -86,9 +89,6 @@ targets:
       properties:
         # An App Store export turns this into production.
         aps-environment: development
-        # Part 15: the folder that the share extension writes into (5.4).
-        com.apple.security.application-groups:
-          - group.com.marclamy.bastion
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion
@@ -96,55 +96,6 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        TARGETED_DEVICE_FAMILY: "1"
-  # Card A1502 (CONTRACTS-15.md 5.1): the share extension. It takes one web
-  # link, up to IDEA_PHOTOS_MAX (10) images, or a text. The share sheet shows
-  # the icon of the app that holds it.
-  PitwallShare:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: ShareExtension
-    dependencies:
-      - package: PhoneApp
-        product: PitwallPhoneUI
-    info:
-      path: ShareExtension/Info.plist
-      properties:
-        CFBundleName: Bastion
-        CFBundleDisplayName: Bastion
-        # The same version and build as the app, as the App Store asks.
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UIUserInterfaceStyle: Dark
-        # As the app: WebSocketDialer.isPlainAllowed, TailnetCheck and the
-        # address rule are the checks that hold.
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.share-services
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
-          NSExtensionAttributes:
-            NSExtensionActivationRule:
-              NSExtensionActivationSupportsWebURLWithMaxCount: 1
-              NSExtensionActivationSupportsImageWithMaxCount: 10
-              NSExtensionActivationSupportsText: true
-    entitlements:
-      path: ShareExtension/ShareExtension.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.marclamy.bastion
-        # The group where the app keeps its device keys today (its App ID,
-        # the default group): the extension reads them with no new pairing.
-        keychain-access-groups:
-          - $(AppIdentifierPrefix)com.marclamy.bastion
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.share
-        PRODUCT_NAME: PitwallShare
-        # The signing of the app.
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_IDENTITY: Apple Development
         TARGETED_DEVICE_FAMILY: "1"
   # Taps in the Simulator (xcodebuild test).
   PitwallPhoneUITests:
