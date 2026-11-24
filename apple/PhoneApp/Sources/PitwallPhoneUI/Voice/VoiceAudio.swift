@@ -1,10 +1,11 @@
 import AVFoundation
 import Foundation
 
-// Card A1001 (CONTRACTS-10.md 5.3 to 5.5). The sound of a talk: the mic,
-// resampled to the format that the agent asked for and sent in pieces, and
-// the agent's speech played as it comes. The music of another app keeps
-// playing, the talk goes on with the screen off, and a call ends it.
+// Card A1001 (CONTRACTS-10.md 5.3 to 5.5), kept by card A1101
+// (CONTRACTS-11.md 7.1). The sound of a talk: the mic, resampled to 16 kHz
+// and sent in pieces of 100 ms, and the agent's speech played as it comes.
+// The music of another app keeps playing, the talk goes on with the screen
+// off, and a call ends it.
 
 /// The audio session of a talk (5.4), as values that a test on the Mac can
 /// read. `VoiceAudio` applies it on the phone.
@@ -75,17 +76,15 @@ struct VoiceSessionPlan: Equatable, Sendable {
 }
 
 /// How far the music of other apps goes down while the agent or the owner
-/// speaks. iOS gives three steps, not a volume.
+/// speaks. iOS gives three steps, not a volume. The step is a setting of the
+/// host (CONTRACTS-11.md 7.5); its raw value is the `music` of the settings.
 enum MusicDuck: String, CaseIterable, Sendable {
     case keep, little, more, most
 
+    /// Where version 1 kept the step on the phone. Read once, to move it to
+    /// the host, then removed.
     static let key = "voice.music"
     static let standard: MusicDuck = .more
-
-    /// The owner's choice, kept on the phone.
-    static var saved: MusicDuck {
-        UserDefaults.standard.string(forKey: key).flatMap(MusicDuck.init(rawValue:)) ?? standard
-    }
 
     var title: String {
         switch self {
@@ -146,7 +145,7 @@ final class VoiceAudio: VoiceSound {
     private var observers: [any NSObjectProtocol] = []
     private var running = false
 
-    init(plan: VoiceSessionPlan = .talk(.saved)) {
+    init(plan: VoiceSessionPlan = .talk(.standard)) {
         self.plan = plan
     }
 

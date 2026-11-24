@@ -84,6 +84,38 @@ enum AgentSheet {
 }
 
 extension ChatController {
+    func askFreshModels(inWorkspace workspaceID: String, onHost hostID: String) {
+        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        for agent in agents(onHost: hostID) where agent.kind == .codex {
+            let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
+            guard let chat = chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
+            if let known = part5.modelLists[chat.chatID] {
+                switch known.state {
+                case .loading, .loaded: continue
+                case .failed: break
+                }
+            }
+            askModels(ShownChat(hostID: hostID, workspaceID: chat.workspaceID, chatID: chat.chatID), model: chat.model)
+        }
+    }
+
+    /// Fresh-chat choices use lists from the same host and account as the new chat.
+    func freshModelChoices(inWorkspace workspaceID: String, onHost hostID: String) -> [NewChatModel] {
+        let registry = agents(onHost: hostID)
+        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        var lists: [String: PWModelList] = [:]
+        for agent in registry where agent.kind != .claude {
+            let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
+            for chat in chats where chat.agent == agent.agentID && chat.account == account {
+                if case .loaded(let list)? = part5.modelLists[chat.chatID]?.state {
+                    lists[agent.agentID] = list
+                    break
+                }
+            }
+        }
+        return NewChatModel.choices(agents: registry, lists: lists)
+    }
+
     // MARK: - The registry
 
     /// The registry of agents of a host. Empty for a host of an older part.
@@ -579,11 +611,12 @@ extension ChatController {
                 state = .loaded(try await list.value)
             } catch {
                 state = .failed(Self.text(of: error))
+                if self.shown != chat { self.notice("The model list did not load: \(Self.text(of: error))") }
             }
             // A newer question of the same chat wins.
             guard self.part5.modelLists[chat.chatID]?.model == model, self.part5.modelLists[chat.chatID]?.state == .loading else { return }
             self.part5.modelLists[chat.chatID] = (state, model)
-            self.renderPane(of: chat)
+            self.render()
         }
     }
 

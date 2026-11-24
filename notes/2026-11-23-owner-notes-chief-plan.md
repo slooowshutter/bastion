@@ -1,0 +1,9 @@
+# Owner notes, ten things at once: Chief's plan, from 23 Nov 2026
+
+Word for word, as PLAN.md section 7 asks. Numbered cp-1, so that they do not collide with the notes of other workspaces. The design is in `docs/TODO.md` section 93.
+
+## cp-1, 23 Nov 2026: Chief takes ten things at once and shows the plan
+
+> owuld be great that the chief could understand anythign like 10 instructions or ideas at the same time and disapatches them all either on multiple workspaces, conversations (i dont think) or as a queue or commands typos, colors, anythign in tha list like a review. maybe with all taht vocal feedback we could see all actions and thigns to do and then maybe the chief could put some review steps or anythign in the middle and build a workflow or see it and have it built or something tedhnically for any reqeust we could ahve somethign like this and choice for parraelel seq ets....
+
+Answer: added as `docs/TODO.md` section 93, before "Still to do for this list", which became 95. Numbers 85 to 92 and 94 are held by PRs not merged yet. Chief splits a message, a voice talk or several ideas into numbered items, each with the owner's own words: tasks, ideas (to Ideas, 19), questions for the owner, questions to Chief. Each task goes to a queue of small things in one workspace (typos, colors, labels: one PR, one commit each), to its own workspace, after another task, or to a chat already open. Chief adds the steps between (tests, a review by another agent, a test by the owner, a merge before the next), checks clashes and limits, and shows one graph with lanes, arrows for "after" and dashed steps. The owner changes it by hand or by voice, says yes, and the engine runs it with no model; the same graph shows where each task is. A worked example of ten things said on a walk is in 93.8. Idea only, not started.

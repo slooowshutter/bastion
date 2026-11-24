@@ -90,7 +90,7 @@ private actor ScriptedHost {
         case .unsubscribe(let unsubscribe):
             unsubscribes.append(unsubscribe.handle)
             return
-        case .command, .pairRequest, .keyProof, .pairCancel, nil:
+        case .command, .pairRequest, .keyProof, .pairCancel, .talkAudio, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }

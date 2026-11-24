@@ -65,10 +65,19 @@ targets:
           # case, the tool `pitwall` would replace the program `Pitwall`.
           dest="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
           mkdir -p "$dest"
+          # The certificate of deploy/signing-keychain.sh, when this Mac has
+          # it, keeps macOS's privacy grants of the local engine from one
+          # build to the next. Else (CI) ad-hoc.
+          keychain="$HOME/Library/Keychains/pitwall-signing.keychain-db"
           for program in pitwalld pitwall; do
             if [ -x "$bin/$program" ]; then
               cp -f "$bin/$program" "$dest/$program"
-              codesign --force --sign - "$dest/$program"
+              if [ -f "$keychain" ]; then
+                security unlock-keychain -p "" "$keychain"
+                codesign --force --sign "Pitwall Engine Signing" --identifier "dev.pitwall.$program" --timestamp=none "$dest/$program"
+              else
+                codesign --force --sign - "$dest/$program"
+              fi
             else
               echo "warning: $bin/$program is not built. Local terminals need it: cargo build --release"
             fi

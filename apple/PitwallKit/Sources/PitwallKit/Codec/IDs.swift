@@ -39,6 +39,9 @@ public enum StreamName: Equatable, Hashable, Sendable {
     /// "device" (part 4): the requests of the device tool for the device of
     /// this connection (CONTRACTS-4.md section 2).
     case device
+    /// "talk:<talk_id>" (part 11): one part of a talk with the voice agent
+    /// (CONTRACTS-11.md 3.1). It has no position.
+    case talk(String)
 
     /// Reads a stream name. `nil` for any other text, and for an ID that
     /// `PitwallID.isValid` refuses.
@@ -56,6 +59,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         switch parts[0] {
         case "term": self = .terminal(String(parts[1]))
         case "session": self = .session(String(parts[1]))
+        case "talk": self = .talk(String(parts[1]))
         default: return nil
         }
     }
@@ -67,6 +71,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         case .terminal(let id): return "term:\(id)"
         case .session(let id): return "session:\(id)"
         case .device: return "device"
+        case .talk(let id): return "talk:\(id)"
         }
     }
 }
