@@ -2,6 +2,39 @@
 
 Date: 11 Nov 2026. Each idea stays here until the owner puts it in a part of PLAN.md. Nothing here is designed in ARCHITECTURE.md yet, and no review agent checked this file.
 
+## The order: every idea ranked (24 Nov)
+
+Ranked by the planning chat on 21 Nov and again on 24 Nov, with 54 to 68 added. The ranking is a proposal: the owner moves any idea up or down. The order follows four rules:
+
+1. Keep the chats and the daily loop working while Conductor shuts down.
+2. Save the owner's attention across about 20 workspaces.
+3. Check the work of the agents.
+4. Everything else.
+
+| Tier | Ideas, most important first |
+|---|---|
+| 1. Next | 20, 23, 18, 35, 30, 5 (with 68), 24, 34, 2, 13 |
+| 2. Big multipliers | 51, 52, 49, 56, 58, 37 (with 36 and 67), 15, 53, 42, 41, 44, 33, 8, 11, 28, 40 (with 65) |
+| 3. Useful, later | 17, 59 (with 60), 27, 1, 22, 54 (with 15.12 and 55), 19, 32, 45, 61, 26, 47, 7, 3, 21, 4, 43, 31, 16 |
+| 4. Extras | 12, 46, 14, 50, 25, 48, 57, 62, 6, 9, 10, 29, 38, 63, 39, 64, 66 |
+
+**Why tier 1, and its size.** On 24 Nov, none of the ten ideas below is in the code. The phone shows "needs you" as the state of a chat, but the page of section 30 does not exist.
+
+| # | Why it comes first | Size |
+|---|---|---|
+| 20 | Conductor deletes its data in early 2027, and about 14 GB of chats live only in the agents' own folders. The copy of Claude's sessions can come before part 5 | Medium. The change of agent waits for part 5 |
+| 23 | A chat stuck at a limit waits for the owner to press Retry. The engine already has the reset time (card E46) | Small to medium |
+| 18 | The owner called his first try "horrendous". 6 of the 10 problems he hit are still open, and he planned this pass for the end of the build, which is close | Medium |
+| 35 | "I never know when a workspace is ready for a PR." Plain code with no tokens: the stage, who it waits on, and what is left before merge | Medium |
+| 30 | One list of what waits on the owner, from every workspace, with a link that opens each new page | Medium. Needs 35 |
+| 5 | Chief, the main agent. It reads the screens of 35 and 30, so it comes after them | Large: part 9 |
+| 24 | Claude Code already sends each retry. The engine stores the frame and the app shows nothing | About a day |
+| 34 | A new workspace shows one amber line. Each step goes to the Setup terminal | Small |
+| 2 | 18 small settings that Conductor has, for example auto-archive: the owner archived 1,210 of his 1,262 workspaces by hand | Small each |
+| 13 | The database has had 7 migrations since 13.4 was written, and none can be undone. Its rules apply from the next migration on | Small now, larger with each migration |
+
+**Sections that say the same thing.** Each group could become one section: 36, 37 and 67 · 30, 35 and 44 · 5 and 68 · 29, 38, 43 and 63 · 17, 42 and 48 · 47, 49 and 52 · 45, 59 and 60 · 15.12, 54 and 55 · 40 and 65 · 56 and 62.
+
 ## 1. An MCP page in the settings
 
 Asked by the owner on 11 Nov (notes, note 24).
