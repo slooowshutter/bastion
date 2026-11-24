@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::claude::decode::LimitTurn;
 use crate::journal::{RecordRef, Source};
-use crate::{acp, claude, codex};
+use crate::{acp, claude, codex, notes};
 
 /// The kind of an agent: it chooses the driver and the decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -248,7 +248,11 @@ impl ChatDecoder {
 
     /// The count of `process` notes of the chat so far (3.2 rule 2).
     pub fn processes(&self) -> u32 {
-        pitwall_protocol::not_built("E1401")
+        match &self.decoder {
+            AnyDecoder::Claude(decoder) => decoder.processes(),
+            AnyDecoder::Codex(decoder) => decoder.processes(),
+            AnyDecoder::Acp(decoder) => decoder.processes(),
+        }
     }
 
     /// The state of the decoder of now. The agent is not in it: the row of
@@ -257,10 +261,34 @@ impl ChatDecoder {
         self.decoder.state()
     }
 
-    /// Takes one record and returns its events. A note `agent` changes the
-    /// decoder after its own events (3.2 rule 1): card E1401.
+    /// Takes one record and returns its events. A note `agent` whose `kind`
+    /// is one of the three gives its events from the decoder of now, then
+    /// makes the decoder a new one of that kind, whose count of `process`
+    /// notes starts at the note's `processes`, and `agent` its `to` (3.2
+    /// rule 1). Nothing else of the state passes: the note comes after the
+    /// end of a process, so nothing is open.
     pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
-        self.decoder.push(source, ts_ms, payload, at)
+        let events = self.decoder.push(source, ts_ms, payload, at);
+        // The first event of a note `agent` is its notice: no other note is
+        // read a second time.
+        let changed = matches!(
+            events.first().and_then(|event| event.body.as_ref()),
+            Some(pb::agent_event::Body::Notice(notice)) if notice.action == "agent_changed"
+        );
+        if source == Source::Engine
+            && changed
+            && let Ok(note) = serde_json::from_slice::<Value>(payload)
+            && let Some(note) = notes::agent_of(&note)
+            && let Some(kind) = AgentKind::from_name(&note.kind)
+        {
+            self.decoder = match kind {
+                AgentKind::Claude => AnyDecoder::Claude(claude::decode::Decoder::after(note.processes)),
+                AgentKind::Codex => AnyDecoder::Codex(codex::decode::Decoder::after(note.processes)),
+                AgentKind::Acp => AnyDecoder::Acp(acp::decode::Decoder::after(note.processes)),
+            };
+            self.agent = note.to;
+        }
+        events
     }
 
     /// As `AnyDecoder::limit_turn`, for the stretch of now.
