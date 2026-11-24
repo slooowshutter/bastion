@@ -31,7 +31,9 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     }
 
     /// The same for the whole life of the row: the ID of the item,
-    /// `turn-<turn_id>`, `notice-<seq>` or `checkpoint-<seq>`.
+    /// `turn-<turn_id>`, `notice-<seq>` or `checkpoint-<seq>`. Part 14
+    /// (CONTRACTS-14.md 8.1 point 4): an item whose ID already names an
+    /// entry of another turn is `<turn_id>/<item_id>`.
     public var id: String
     public var turnID: String
     /// The time of the first stored event of the row, on the clock of the
@@ -166,6 +168,11 @@ public enum ChatStore {
     ///   dropped else. `item_updated` and `item_completed` replace the item,
     ///   or add it. The `input_json` that is held stays when the new item
     ///   has none.
+    /// - Part 14 (CONTRACTS-14.md 8.1 point 4): two agents, or two sessions
+    ///   of one agent, can give the same item ID in one chat. An item event
+    ///   matches only the entry of an item of its own `turn_id`. A new item
+    ///   whose ID already names an entry of another turn gets the entry ID
+    ///   `<turn_id>/<item_id>`; every other entry keeps the item's ID.
     /// - `turn_completed` drops every item that is known only from transient
     ///   events, and adds the row of the turn with its status and its usage.
     /// - `prompt`: `ACCEPTED` puts the prompt in the queue, `DELIVERED` and
@@ -211,7 +218,12 @@ public enum ChatStore {
         // A row that both parts hold keeps the place of the older part.
         var entries = older.entries
         let places = Dictionary(entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for entry in state.entries {
+        for var entry in state.entries {
+            // Part 14: an item ID that the older part has in another turn
+            // is a repeated ID, as `apply` of all the events would make it.
+            if let place = places[entry.id], entries[place].turnID != entry.turnID, case .item(let item) = entry.body {
+                entry.id = repeatedID(turnID: entry.turnID, itemID: item.itemID)
+            }
             if let place = places[entry.id] {
                 entries[place] = joined(entries[place], entry)
             } else {
@@ -274,9 +286,9 @@ public enum ChatStore {
         case .itemStarted(let started)?:
             put(&state, started.item, event)
         case .itemDelta(let delta)? where delta.channel == .output:
-            output(&state, delta, to: event.itemID)
+            output(&state, delta, to: event.itemID, turnID: event.turnID)
         case .itemDelta(let delta)?:
-            append(&state, delta, to: event.itemID)
+            append(&state, delta, to: event.itemID, turnID: event.turnID)
         case .itemUpdated(let updated)? where stored:
             put(&state, updated.item, event)
         case .itemCompleted(let completed)? where stored:
@@ -345,15 +357,33 @@ public enum ChatStore {
         state.entries.lastIndex { $0.id == id }
     }
 
+    /// The place of the row of the item `itemID` of the turn `turnID`
+    /// (CONTRACTS-14.md 8.1 point 4): an entry of an item of that turn,
+    /// by the ID of the item or by the one that a repeated ID got.
+    private static func itemIndex(_ state: ChatState, turnID: String, itemID: String) -> Int? {
+        let repeated = repeatedID(turnID: turnID, itemID: itemID)
+        return state.entries.lastIndex { entry in
+            guard entry.turnID == turnID, case .item = entry.body else { return false }
+            return entry.id == itemID || entry.id == repeated
+        }
+    }
+
+    /// The entry ID of an item whose ID names an entry of another turn.
+    private static func repeatedID(turnID: String, itemID: String) -> String {
+        "\(turnID)/\(itemID)"
+    }
+
     /// `item_started`, `item_updated` or `item_completed`.
     private static func put(_ state: inout ChatState, _ item: PWItem, _ event: PWAgentEvent) {
         var entry = ChatEntry(id: item.itemID, turnID: event.turnID, tsMs: event.tsMs, body: .item(item))
         entry.isStreaming = event.seq == 0
-        guard let index = index(state, entry.id) else {
+        guard let index = itemIndex(state, turnID: event.turnID, itemID: item.itemID) else {
+            if index(state, entry.id) != nil { entry.id = repeatedID(turnID: event.turnID, itemID: item.itemID) }
             state.entries.append(entry)
             return
         }
         let old = state.entries[index]
+        entry.id = old.id
         // Rule 3 of `output(_:_:to:)`: an item with no output does not wipe
         // what streamed. `item_completed` replaces it.
         if !entry.isStreaming, !isCompleted(event), item.kind == .toolCall, item.output.isEmpty, case .item(let held) = old.body,
@@ -396,7 +426,8 @@ public enum ChatStore {
     /// Card A38. An `item_delta` of the channel `OUTPUT`, stored or
     /// transient (Codex sends it transient: CONTRACTS-5.md 4.2).
     ///
-    /// 1. It is for the row with the ID `itemID` when that row holds an
+    /// 1. It is for the row of the item `itemID` of the turn `turnID`
+    ///    (part 14: an ID can repeat in another turn) when that row holds an
     ///    item of the kind `toolCall` whose status is not final: not
     ///    `COMPLETED`, `FAILED`, `DECLINED` or `CANCELLED`. The row may be
     ///    stored (its `item_started` was stored, as Codex does) or known
@@ -425,8 +456,9 @@ public enum ChatStore {
     ///
     /// So at the end of a call, a client that saw the transient deltas and
     /// one that did not hold the same output: the one of `item_completed`.
-    static func output(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
-        guard let index = index(state, itemID), case .item(var item) = state.entries[index].body, item.kind == .toolCall else { return }
+    static func output(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String, turnID: String) {
+        guard let index = itemIndex(state, turnID: turnID, itemID: itemID), case .item(var item) = state.entries[index].body, item.kind == .toolCall
+        else { return }
         switch item.status {
         case .completed, .failed, .declined, .cancelled: return
         default: break
@@ -459,8 +491,10 @@ public enum ChatStore {
         return String(decoding: bytes[..<end], as: UTF8.self)
     }
 
-    private static func append(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
-        guard let index = index(state, itemID), state.entries[index].isStreaming, case .item(var item) = state.entries[index].body else { return }
+    private static func append(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String, turnID: String) {
+        guard let index = itemIndex(state, turnID: turnID, itemID: itemID), state.entries[index].isStreaming,
+            case .item(var item) = state.entries[index].body
+        else { return }
         // The row lets go of the item, so that the text grows in place and
         // is not copied for each delta.
         state.entries[index].body = .item(PWItem())
