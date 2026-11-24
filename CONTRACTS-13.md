@@ -151,7 +151,7 @@ The engine reads the URL itself, in the finder (2.3 needs the host, port, databa
 | `sslmode` | The engine |
 |---|---|
 | `disable` | No TLS |
-| `allow`, `prefer`, or none | TLS when the server offers it, else none; the certificate not checked |
+| `allow`, `prefer`, or none | TLS when the server offers it, else none; the certificate not checked; a TLS handshake that fails is tried once more without TLS, as libpq does |
 | `require` | TLS; the certificate not checked |
 | `verify-ca` | TLS; the chain checked against the system's roots (`rustls-native-certs`) |
 | `verify-full` | TLS; the chain and the host name checked |
@@ -204,12 +204,12 @@ The object and every column named must be in the kept schema (else `NOT_FOUND` a
 | `IS_NULL`, `NOT_NULL` | `<col> IS NULL`, `IS NOT NULL` | Same |
 
 4. **Names** come from the kept schema only, each in `"…"` with every `"` doubled.
-5. **Postgres literals** are `'…'` with every `'` doubled. This is safe only because the same transaction set `standard_conforming_strings` to `on` (3.3), so a `\` is a plain character. The test of E1302 proves it with a value that holds `'`, `\`, `\'` and `'; DROP TABLE x; --`.
-6. Answer: `columns` (name and type from the schema), at most `DATA_PAGE_ROWS` rows, `more` true when the extra row came, `elapsed_ms`. The engine stops adding rows at the first that would take the encoded rows above `DATA_RESULT_BYTES` (200 rows of 4 KB cells would) and then sets `more`; so a page can hold fewer than `DATA_PAGE_ROWS` rows, and the next page starts at `offset` plus the rows received, never plus 200.
+5. **Postgres literals** are `E'…'` with every `\` and every `'` doubled. An `E` string reads `\` as an escape whatever `standard_conforming_strings` says, so the literal is safe on every server. (Not `'…'` relying on the `SET LOCAL` of 3.3: Postgres lexes the whole text of a simple query before it runs its first statement, so that `SET` cannot change how the same text is read; on a server, database or role with `standard_conforming_strings = off`, `\'` would end the literal early. Review of E1302, 24 Nov.) The test of E1302 proves it on a database with `standard_conforming_strings = off`, with a value that holds `'`, `\`, `\'`, `\'; COMMIT; DELETE FROM t; --` and `'; DROP TABLE x; --`.
+6. Answer: `columns` (name and type from the schema), at most `DATA_PAGE_ROWS` rows, `more` true when the extra row came, `elapsed_ms`. A first row that alone passes `DATA_RESULT_BYTES` is `INTERNAL` (3.1 rule 7), never an empty page with `more`, which the app would ask again forever. The engine stops adding rows at the first that would take the encoded rows above `DATA_RESULT_BYTES` (200 rows of 4 KB cells would) and then sets `more`; so a page can hold fewer than `DATA_PAGE_ROWS` rows, and the next page starts at `offset` plus the rows received, never plus 200.
 
 ### 3.8 `run_data_query { workspace_id, connection_id, run_id, sql }` (the console)
 
-- `sql`: 1 to `DATA_SQL_MAX_BYTES` bytes after trimming, no NUL, else `INVALID_ARGUMENT`.
+- `sql`: 1 to `DATA_SQL_MAX_BYTES` bytes after trimming, no NUL, else `INVALID_ARGUMENT`. In both drivers an `offset` above `i64::MAX` in 3.7 is `INVALID_ARGUMENT`.
 - **Postgres:** the text goes as it is inside the transaction of 3.3, on the console session. Rows are read as they come (`simple_query_raw`), at most `DATA_QUERY_ROWS_MAX` and `DATA_RESULT_BYTES`; at the cap the engine stops reading, sets `more`, sends a cancel request (`cancel_token`, with the session's TLS mode), and closes the session (the rest of the result cannot be skipped), so the next run opens a new one. When the text holds several statements, the answer is the first that gives rows (or the last command's tag when none does), and `notice` says "Only the first result is shown." `columns` have names only: the simple protocol gives no type through the driver (decision 1). `tag` is the first keyword of the statement that gave the answer, in capitals, with the row count after it when it gave rows (`SELECT 200`, `EXPLAIN 12`): the driver's simple protocol gives the count, not the server's tag text.
 - **SQLite:** one statement: a text with more than one (more than spaces and comments after the first) is `INVALID_ARGUMENT` "Run one statement at a time." `columns` carry the declared type when SQLite knows it. `tag` is `SELECT <n>` or the first word of the statement.
 - **Read only is a guard against mistakes, not a wall.** A write fails in the read-only transaction (Postgres: SQLSTATE `25006`; SQLite: "attempt to write a readonly database"), and the console shows it as a statement error. A deliberate `COMMIT` followed by a write in the same text, or a `SET`, can pass it on Postgres; the real wall is a role with read rights only, which comes with edits (decision 4).
@@ -225,7 +225,7 @@ A run of `read_data_rows`, `run_data_query` or `read_data_cell` with that ID: Po
 ### 3.11 Values and statement errors
 
 - A cell is `{ text, is_null, cut, bytes }`. `text` is cut at a character boundary to `DATA_CELL_MAX_BYTES` (`DATA_CELL_FULL_MAX_BYTES` for `read_data_cell`), `cut` then true, and `bytes` is always the full length. `NULL` is `is_null` true and `text` empty, so an empty string and `NULL` differ.
-- **Postgres:** the server's text form of every type (`bytea` as `\x…`, JSON as written, times as the session's `DateStyle`).
+- **Postgres:** the server's text form of every type (`bytea` as `\x…`, JSON as written, times as the session's `DateStyle`); bytes that are not UTF-8 (a `SQL_ASCII` database) become U+FFFD, as on SQLite, and never end the session.
 - **SQLite:** `INTEGER` as decimal; `REAL` as Rust's shortest form of the `f64`; `TEXT` as it is (bytes that are not UTF-8 become U+FFFD); `BLOB` as `x'<hex>'` of its first `DATA_CELL_MAX_BYTES / 2` bytes, `cut` when longer.
 - **A statement that fails** answers `data_result` with `error { message, detail, hint, position, code }`: Postgres's fields (`position`: 1-based character in the statement, 0 when none; `code`: the SQLSTATE); SQLite's message and its extended code in `code`. The timeout: Postgres's own `57014` "canceling statement due to statement timeout"; SQLite "The statement ran longer than 30 seconds and was stopped." A stop: Postgres's `57014` "canceling statement due to user request"; SQLite "Stopped."
 
