@@ -4421,9 +4421,6 @@ impl Engine {
             }
             Err(error) => tracing::error!(%error, chat = %chat.chat_id, "the note of a new session could not be written"),
         }
-        st.had_process = false;
-        st.codex = codex::CodexState::default();
-        st.acp = acp::AcpState::default();
     }
 
     /// CONTRACTS-14.md 2.5 rules 1 and 2, at the open of a chat after step
@@ -5337,6 +5334,28 @@ mod e1402_tests {
             assert_eq!(w.session_of(&chat.chat_id, "claude").expect("its row").native_session_id, session);
             assert_eq!(w.agents(&chat.chat_id).next_agent, "");
         }
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.1 rule 6: a change with no process takes back a start of the old
+    /// agent that runs beside the lock (as `owner_stop` does): that agent
+    /// never starts, and the prompt waits for the new one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_change_takes_back_a_start_beside_the_lock() {
+        let w = SwapWorld::new().await;
+        let chat = w.chat("codex").await;
+        pause_at(&w.c.w.engine, "codex:tools");
+        w.send(&chat.chat_id, &["one"]).await;
+        paused(&w.c.w.engine, "codex:tools").await;
+        let now = w.change(&chat.chat_id, "claude", None).await.expect("a change");
+        assert_eq!((now.agent.as_str(), now.next_agent.as_str()), ("claude", ""));
+        go_on(&w.c.w.engine);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(w.c.chat_starts().is_empty(), "Codex never started: {:?}", w.c.chat_starts());
+        assert_eq!(w.c.listed(&chat.chat_id).queued, 1);
+        w.c.retry(&chat.chat_id).await;
+        w.c.turns(&chat.chat_id, 1).await;
+        assert_eq!(claude_texts(&w.claude_prompts()[0]), ["one"]);
         w.c.w.engine.stop_agents().await;
     }
 
