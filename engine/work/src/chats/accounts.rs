@@ -165,15 +165,15 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
 }
 
 /// Of the samples of one account: for each standard window, its newest
-/// samples that are newer than `LIMIT_SAMPLE_FRESH`, of any source. Two
-/// samples of one window at the same moment both stay.
+/// samples, of any source, when they are newer than `LIMIT_SAMPLE_FRESH`,
+/// or when they say that the window is full until a reset still ahead
+/// (9.3): a full window counts until its reset, so no chat tries the
+/// account again before it. Two samples of one window at the same moment
+/// both stay.
 pub(super) fn fresh_windows(samples: Vec<LimitSampleRow>, now_ms: u64) -> Vec<LimitSampleRow> {
     let fresh_ms = u64::try_from(LIMIT_SAMPLE_FRESH.as_millis()).unwrap_or(u64::MAX);
     let mut newest: HashMap<String, Vec<LimitSampleRow>> = HashMap::new();
     for sample in samples {
-        if sample.ts_ms.saturating_add(fresh_ms) <= now_ms {
-            continue;
-        }
         let window = newest.entry(standard_window(&sample.window)).or_default();
         match window.first().map(|kept| kept.ts_ms.cmp(&sample.ts_ms)) {
             Some(std::cmp::Ordering::Greater) => {}
@@ -181,7 +181,10 @@ pub(super) fn fresh_windows(samples: Vec<LimitSampleRow>, now_ms: u64) -> Vec<Li
             _ => *window = vec![sample],
         }
     }
-    newest.into_values().flatten().collect()
+    let counts = |sample: &LimitSampleRow| {
+        sample.ts_ms.saturating_add(fresh_ms) > now_ms || (is_full(sample) && sample.resets_at_ms.is_some_and(|at| at > now_ms))
+    };
+    newest.into_values().flatten().filter(counts).collect()
 }
 
 /// A sample says that its window is used up: a known percent of 100 or
@@ -190,8 +193,8 @@ fn is_full(sample: &LimitSampleRow) -> bool {
     sample.used_percent.is_some_and(|percent| percent >= 100.0) || matches!(sample.status.as_str(), "rejected" | "limited")
 }
 
-/// An account can take a chat at a limit when no fresh window of it is
-/// full. An account with no fresh sample at all qualifies (9.2).
+/// An account can take a chat when no fresh window of it is full (9.2,
+/// 9.3). An account with no fresh sample at all qualifies.
 pub(super) fn qualifies(fresh: &[LimitSampleRow]) -> bool {
     !fresh.iter().any(is_full)
 }
@@ -224,6 +227,24 @@ pub(super) fn next_account(
         .cloned()
 }
 
+/// The account that a chat on `current` goes back to (9.3): the first one
+/// of the order before `current` that is not one of `tried` and that
+/// `qualifies`. `None` when there is none, or when `current` is not in
+/// the list (the owner's alias `a` of an organization that does not name
+/// it): then no account comes before it.
+pub(super) fn earlier_account(
+    accounts: &[String],
+    current: &str,
+    tried: &HashSet<String>,
+    qualifies: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let place = accounts.iter().position(|account| account == current)?;
+    accounts[..place]
+        .iter()
+        .find(|account| !tried.contains(*account) && qualifies(account))
+        .cloned()
+}
+
 /// Card E64. The names of the accounts of `organization` whose `agent` is
 /// `kind` (`claude`, `codex` or `acp`: the kind of 13.1, never the ID of an
 /// agent entry), in their order. An account of another kind is never in
@@ -238,7 +259,7 @@ pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &s
 }
 
 /// Card E64. The fresh samples of one account of one kind (12.3,
-/// CONTRACTS-6.md 9.2): of `samples`, those whose `agent` is `kind` and
+/// CONTRACTS-6.md 9.2 and 9.3): of `samples`, those whose `agent` is `kind` and
 /// whose `account` is `account` (both compared exactly), then
 /// `fresh_windows` of them at `now_ms`. So a full window of Claude `a`
 /// never counts against Codex `a`. The windows of Codex are grouped by
@@ -507,6 +528,61 @@ mod tests {
         assert_eq!(earliest_reset(&[sample("five_hour", NOW, Some(100.0), "rejected", None)]), 0);
         assert_eq!(earliest_reset(&[sample("five_hour", NOW, Some(100.0), "rejected", Some(0))]), 0);
         assert_eq!(earliest_reset(&[]), 0);
+    }
+
+    #[test]
+    fn e46_a_full_window_counts_until_its_reset() {
+        let fresh = |samples: Vec<LimitSampleRow>| fresh_windows(samples, NOW);
+        let old = NOW - fresh_ms() * 2;
+        // Full with a reset ahead: the account is skipped, however old the sample.
+        assert!(!qualifies(&fresh(vec![sample(
+            "five_hour",
+            old,
+            Some(100.0),
+            "rejected",
+            Some(NOW + 1)
+        )])));
+        assert!(!qualifies(&fresh(vec![sample("seven_day", old, None, "limited", Some(NOW + 1))])));
+        // At the reset, or with no reset known, an old sample says nothing.
+        assert!(qualifies(&fresh(vec![sample(
+            "five_hour",
+            old,
+            Some(100.0),
+            "rejected",
+            Some(NOW)
+        )])));
+        assert!(qualifies(&fresh(vec![sample("five_hour", old, Some(100.0), "rejected", None)])));
+        // An old sample with room says nothing either.
+        assert!(fresh(vec![sample("five_hour", old, Some(40.0), "allowed", Some(NOW + 1))]).is_empty());
+        // A newer sample of the window wins over an older full one.
+        let newer = vec![
+            sample("five_hour", old, Some(100.0), "rejected", Some(NOW + 1)),
+            sample("Current session", old + 1, Some(2.0), "ok", Some(NOW + 1)),
+        ];
+        assert!(qualifies(&fresh(newer)));
+        // The wait of a chat gets the reset of an old full window.
+        assert_eq!(
+            earliest_reset(&fresh(vec![sample("five_hour", old, Some(100.0), "rejected", Some(NOW + 9))])),
+            NOW + 9
+        );
+    }
+
+    #[test]
+    fn e46_a_chat_goes_back_to_the_first_account_before_its_own() {
+        let accounts: Vec<String> = ["a", "b", "c"].iter().map(|name| name.to_string()).collect();
+        let tried = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<HashSet<String>>();
+        let all = |_: &str| true;
+        assert_eq!(earlier_account(&accounts, "c", &tried(&[]), all), Some("a".to_string()));
+        assert_eq!(earlier_account(&accounts, "c", &tried(&["a"]), all), Some("b".to_string()));
+        assert_eq!(
+            earlier_account(&accounts, "c", &tried(&[]), |name| name != "a"),
+            Some("b".to_string())
+        );
+        // Never to an account after its own, nor to its own.
+        assert_eq!(earlier_account(&accounts, "a", &tried(&[]), all), None);
+        assert_eq!(earlier_account(&accounts, "b", &tried(&[]), |name| name != "a"), None);
+        // An account that is not in the list has none before it.
+        assert_eq!(earlier_account(&accounts, "x", &tried(&[]), all), None);
     }
 
     #[test]
