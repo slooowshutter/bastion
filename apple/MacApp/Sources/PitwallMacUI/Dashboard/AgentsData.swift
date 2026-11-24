@@ -70,6 +70,7 @@ struct AgentsRequest: Equatable, Sendable {
         var notes: [String] = []
         if summary.hasHiddenSpace { notes.append("This command holds long runs of spaces.") }
         if summary.inputCut { notes.append("The host cut this input: it is too long to show whole.") }
+        if summary.needsNewerApp { notes.append(ChatBlockViews.needsNewerApp) }
         let size = summary.box.count + (summary.body?.count ?? 0) + (summary.detail?.count ?? 0)
         requestID = row.requestID
         self.summary = summary

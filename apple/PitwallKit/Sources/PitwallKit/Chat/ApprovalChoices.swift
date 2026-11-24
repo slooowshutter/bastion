@@ -92,6 +92,15 @@ public enum ApprovalChoices {
         return buttons
     }
 
+    /// Card A725. True when a value of `options` or the `kind` of a choice is
+    /// one that this build does not know (CONTRACTS-7.md 2.6): a newer host
+    /// offers an answer that this app cannot show.
+    public static func needsNewerApp(_ request: PWApprovalRequested) -> Bool {
+        (request.options + request.choices.map(\.kind)).contains {
+            if case .UNRECOGNIZED = $0 { true } else { false }
+        }
+    }
+
     /// The small line under the buttons of the card of an ACP agent: "This
     /// agent ends its turn after a deny." (CONTRACTS-5.md 8.4 and 18.3).
     /// The request is of an ACP agent when it has `choices`, or when its
