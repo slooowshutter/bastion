@@ -1039,6 +1039,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 effort: None,
                 account: None,
                 new_session: None,
+                agent: None,
             });
             tool::command(&mut client, body).await?;
         }

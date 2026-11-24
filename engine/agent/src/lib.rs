@@ -21,6 +21,7 @@ pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod decode;
+pub mod handoff;
 pub mod hub;
 pub mod journal;
 pub mod mcp_client;

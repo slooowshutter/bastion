@@ -101,6 +101,67 @@ pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
     bytes(json!({ "pitwall": "account", "from": from, "to": to, "by": by }))
 }
 
+/// The note `agent` of CONTRACTS-14.md 3.1: the chat goes on with another
+/// agent from here. The kinds are `claude`, `codex` or `acp`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct AgentNote {
+    pub from: String,
+    pub from_kind: String,
+    pub to: String,
+    /// The kind of `to`.
+    pub kind: String,
+    /// The name of the entry of `to`.
+    pub name: String,
+    pub model: String,
+    /// The new agent continues its own native session.
+    pub resume: bool,
+    /// The turns of the handoff; 0 with none.
+    pub turns: u32,
+    /// The handoff file, relative to the folder of the workspace; empty with none.
+    pub handoff: String,
+    /// The count of `process` notes of the chat so far (3.2 rule 2).
+    pub processes: u32,
+}
+
+/// Writes the note `agent` (CONTRACTS-14.md 3.1).
+pub fn agent(note: &AgentNote) -> Vec<u8> {
+    bytes(json!({
+        "pitwall": "agent",
+        "from": note.from,
+        "from_kind": note.from_kind,
+        "to": note.to,
+        "kind": note.kind,
+        "name": note.name,
+        "model": note.model,
+        "resume": note.resume,
+        "turns": note.turns,
+        "handoff": note.handoff,
+        "processes": note.processes,
+    }))
+}
+
+/// Reads a note `agent`; `None` for another note or a note whose keys do
+/// not read. A key that is missing reads as its empty value.
+pub fn agent_of(note: &Value) -> Option<AgentNote> {
+    if note.get("pitwall").and_then(Value::as_str) != Some("agent") {
+        return None;
+    }
+    let text = |key: &str| note.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let number = |key: &str| note.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    Some(AgentNote {
+        from: text("from"),
+        from_kind: text("from_kind"),
+        to: text("to"),
+        kind: text("kind"),
+        name: text("name"),
+        model: text("model"),
+        resume: note.get("resume").and_then(Value::as_bool).unwrap_or(false),
+        turns: number("turns"),
+        handoff: text("handoff"),
+        processes: number("processes"),
+    })
+}
+
 /// A turn ended at a usage limit and the chat waits (CONTRACTS-6.md 9.2).
 /// `resets_at_ms`: the earliest reset of a full window of the account of
 /// the chat, or 0 when it is not known.

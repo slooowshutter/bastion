@@ -1046,3 +1046,17 @@ pub const IDEA_PHOTO_UNPLACED_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
 /// `url` of an idea, in UTF-8 bytes.
 pub const IDEA_URL_MAX_BYTES: usize = 2_048;
+
+// The agent of a chat changes in the middle: CONTRACTS-14.md section 1. Each
+// is also in `Limits.swift`.
+
+/// The handoff text in the first prompt of an agent that comes into a chat
+/// (64 KiB, about 16,000 tokens).
+pub const HANDOFF_PROMPT_MAX_BYTES: usize = 65_536;
+
+/// The first prompt of the range of a handoff, when the handoff is cut.
+pub const HANDOFF_FIRST_PROMPT_MAX_BYTES: usize = 16_384;
+
+/// The handoff file in `.context/handoff/`, and what its writer keeps in
+/// memory (16 MiB).
+pub const HANDOFF_FILE_MAX_BYTES: usize = 16_777_216;

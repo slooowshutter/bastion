@@ -989,6 +989,8 @@ impl State {
             },
             capabilities: self.capabilities.clone(),
             parent_chat_id: self.parent_chat_id.clone(),
+            // Card E1402 (CONTRACTS-14.md 2.1 rule 6).
+            next_agent: String::new(),
         }
     }
 

@@ -1133,6 +1133,9 @@ message Chat {
   // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
   // section 13). Empty: a chat of the owner. Number 16 is part 5.
   string parent_chat_id = 17;
+  // Part 14: the agent that this chat changes to at the end of the turn that
+  // runs. Empty: none (CONTRACTS-14.md 2.1 rule 6).
+  string next_agent = 18;
 }
 
 // The place of a record in the journal of its chat.
@@ -1453,6 +1456,8 @@ message Notice {
   string text = 2;
   // Part 5: the button that the app shows under this notice: "install", "login",
   // "new_session", "choose_model", "manage_agents", "retry", "project_config", "nested_repo", "fix_on_host", or empty (CONTRACTS-5.md 18.6).
+  // Part 14: "agent_changed", the line of a change of agent; its `subject` is
+  // the handoff file, or empty (CONTRACTS-14.md 3.1).
   string action = 3;
   // Part 5: what the action is about: a path relative to the folder of the
   // workspace ("project_config", "nested_repo"). Else empty.
@@ -1583,6 +1588,10 @@ message UpdateChat {
   // Part 5: true forgets the session of the agent. The next process starts
   // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
   optional bool new_session = 6;
+  // Part 14: the ID of another agent entry. The chat goes on with that agent
+  // from the next turn; `model` and `effort` then are the new agent's
+  // (CONTRACTS-14.md 2.1).
+  optional string agent = 7;
 }
 
 message SendPrompt {

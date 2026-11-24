@@ -36,6 +36,45 @@ pub struct ChatRow {
     pub active_ms: u64,
 }
 
+/// Part 14 (CONTRACTS-14.md section 1): the columns of `chat` that
+/// `ChatRow` does not hold, so that every struct literal of a `ChatRow` stays
+/// as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatAgents {
+    /// The agent of the first stretch of the journal. Empty for a chat that
+    /// a move brought in: its open finds it (section 6).
+    pub first_agent: String,
+    /// The agent that the chat changes to at the end of the turn that runs.
+    /// Empty: none.
+    pub next_agent: String,
+}
+
+/// One row of `chat_session`: what an agent that left a chat, or that a pick
+/// waits for, needs to come back (CONTRACTS-14.md 2.1 rule 6, 2.2 step 4).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatSessionRow {
+    pub chat_id: String,
+    pub agent: String,
+    pub account: String,
+    pub model: String,
+    pub effort: String,
+    pub native_session_id: String,
+    /// The newest turn of the chat when this agent left it. Empty: none.
+    pub last_turn_id: String,
+    pub left_ms: u64,
+}
+
+/// The agent of one turn and its kind (`chat_turn.agent`, `agent_kind`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnAgent {
+    pub turn_id: String,
+    /// Empty for a row that no part-14 engine stamped: read it as
+    /// `first_agent` (CONTRACTS-14.md section 1).
+    pub agent: String,
+    /// `None` for such a row.
+    pub kind: Option<pb::AgentKind>,
+}
+
 /// One row of `chat_turn`: where a turn starts in the journal of its chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatTurnRow {
@@ -121,6 +160,25 @@ fn i64_of(value: u64, what: &str) -> Result<i64> {
 
 /// `Exists` for a primary key that is taken, `NotFound` for a row that the
 /// new one points at and that is not there.
+fn put_session(conn: &rusqlite::Connection, row: &ChatSessionRow) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO chat_session (chat_id, agent, account, model, effort, native_session_id, \
+         last_turn_id, left_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            row.chat_id,
+            row.agent,
+            row.account,
+            row.model,
+            row.effort,
+            row.native_session_id,
+            row.last_turn_id,
+            i64_of(row.left_ms, "left_ms")?,
+        ],
+    )
+    .map_err(|error| write_error(error, &format!("the session of {} in chat {}", row.agent, row.chat_id), &row.chat_id))?;
+    Ok(())
+}
+
 fn write_error(error: rusqlite::Error, taken: &str, parent: &str) -> StoreError {
     match &error {
         rusqlite::Error::SqliteFailure(code, _)
@@ -362,6 +420,121 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound(chat_id.to_string()));
         }
+        Ok(())
+    }
+
+    /// `first_agent` and `next_agent` of a chat. `NotFound` for no such chat.
+    pub fn chat_agents(&self, chat_id: &str) -> Result<ChatAgents> {
+        self.conn()
+            .query_row("SELECT first_agent, next_agent FROM chat WHERE chat_id = ?1", params![chat_id], |row| {
+                Ok(ChatAgents {
+                    first_agent: row.get(0)?,
+                    next_agent: row.get(1)?,
+                })
+            })
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(chat_id.to_string()))
+    }
+
+    /// Sets `first_agent`: by `create_chat`, and by the open of a chat that a
+    /// move brought in (CONTRACTS-14.md section 6). `NotFound` for no such chat.
+    pub fn set_first_agent(&self, chat_id: &str, agent: &str) -> Result<()> {
+        self.set_chat_text(chat_id, "first_agent", agent)
+    }
+
+    /// Sets `next_agent`; empty clears it. `NotFound` for no such chat.
+    pub fn set_next_agent(&self, chat_id: &str, agent: &str) -> Result<()> {
+        self.set_chat_text(chat_id, "next_agent", agent)
+    }
+
+    fn set_chat_text(&self, chat_id: &str, column: &'static str, value: &str) -> Result<()> {
+        let changed = self
+            .conn()
+            .execute(&format!("UPDATE chat SET {column} = ?1 WHERE chat_id = ?2"), params![value, chat_id])?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(chat_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// `insert_chat_turn`, and the agent and the kind of that turn, in one
+    /// transaction (CONTRACTS-14.md 3.3 rule 1). The errors of
+    /// `insert_chat_turn`.
+    pub fn insert_chat_turn_of(&self, turn: &ChatTurnRow, agent: &str, kind: pb::AgentKind) -> Result<()> {
+        let transaction = self.conn().unchecked_transaction()?;
+        self.insert_chat_turn(turn)?;
+        transaction.execute(
+            "UPDATE chat_turn SET agent = ?1, agent_kind = ?2 WHERE chat_id = ?3 AND turn_no = ?4",
+            params![agent, crate::agents::kind_text(kind), turn.chat_id, i64::from(turn.turn_no)],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The agent and the kind of every turn of a chat, in the order of the
+    /// turns. Empty for no such chat.
+    pub fn turn_agents(&self, chat_id: &str) -> Result<Vec<TurnAgent>> {
+        let mut statement = self
+            .conn()
+            .prepare("SELECT turn_id, agent, agent_kind FROM chat_turn WHERE chat_id = ?1 ORDER BY turn_no")?;
+        let rows = statement.query_map(params![chat_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?;
+        let mut turns = Vec::new();
+        for row in rows {
+            let (turn_id, agent, kind) = row?;
+            let kind = if kind.is_empty() { None } else { Some(crate::agents::kind_from_text(&kind)?) };
+            turns.push(TurnAgent { turn_id, agent, kind });
+        }
+        Ok(turns)
+    }
+
+    /// The rows of `chat_session` of a chat, by agent.
+    pub fn chat_sessions(&self, chat_id: &str) -> Result<Vec<ChatSessionRow>> {
+        let mut statement = self.conn().prepare(
+            "SELECT chat_id, agent, account, model, effort, native_session_id, last_turn_id, left_ms \
+             FROM chat_session WHERE chat_id = ?1 ORDER BY agent",
+        )?;
+        let rows = statement.query_map(params![chat_id], |row| {
+            Ok((
+                ChatSessionRow {
+                    chat_id: row.get(0)?,
+                    agent: row.get(1)?,
+                    account: row.get(2)?,
+                    model: row.get(3)?,
+                    effort: row.get(4)?,
+                    native_session_id: row.get(5)?,
+                    last_turn_id: row.get(6)?,
+                    left_ms: 0,
+                },
+                row.get::<_, i64>(7)?,
+            ))
+        })?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            let (mut session, left_ms) = row?;
+            session.left_ms = u64_of(left_ms, "left_ms")?;
+            sessions.push(session);
+        }
+        Ok(sessions)
+    }
+
+    /// Inserts or replaces the row of `chat_session` of its chat and agent.
+    /// `NotFound` for no such chat.
+    pub fn put_chat_session(&self, row: &ChatSessionRow) -> Result<()> {
+        put_session(self.conn(), row)
+    }
+
+    /// 2.2 step 4 of CONTRACTS-14.md, in one transaction: the `chat` row
+    /// (`update_chat`), the row of `chat_session` of the agent that leaves,
+    /// the capabilities, and `next_agent` cleared. `NotFound` for no such chat.
+    pub fn change_agent(&self, row: &ChatRow, left: &ChatSessionRow, capabilities: &[String]) -> Result<()> {
+        let transaction = self.conn().unchecked_transaction()?;
+        self.update_chat(row)?;
+        put_session(&transaction, left)?;
+        self.set_chat_capabilities(&row.chat_id, capabilities)?;
+        self.set_next_agent(&row.chat_id, "")?;
+        transaction.commit()?;
         Ok(())
     }
 

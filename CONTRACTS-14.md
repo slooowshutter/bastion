@@ -1,10 +1,10 @@
 # Pitwall: contract of part 14, the agent of a chat changes in the middle
 
-Date: 23 Nov 2026. **Fourth version**: the fixes for the 4 findings of the third check (no blocker, 4 major), after those of the second (10 findings, 1 blocker) and the first (21 findings, 4 blockers); section 13 lists all three. By the lead of part 14. The owner's ask is `docs/TODO.md` section 85, his words in `notes/2026-11-23-owner-notes-agent-swap.md` (swap-1 to swap-5). No answer came on the five questions of 85.7, so their proposed answers hold. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 14") are the contract. They rank as `CONTRACTS.md` to `CONTRACTS-13.md` do, and every rule of those files still holds, except the rules that section 0 names. Only the lead changes this file. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
+Date: 24 Nov 2026. **Fifth version**: on develop of 24 Nov. PR #120 put the models of the other agents into the model menu of a chat, under "New <agent> chat" (Mac and iPhone); part 14 makes those rows change the agent of this chat (8.2, section 9), and `update_chat` takes the model of the new agent with it (2.1). Part 15 took migration 0014, so part 14's is 0015. Before that, the fourth version: the fixes for the 4 findings of the third check (no blocker, 4 major), after those of the second (10 findings, 1 blocker) and the first (21 findings, 4 blockers); section 13 lists all three. By the lead of part 14. The owner's ask is `docs/TODO.md` section 85, his words in `notes/2026-11-23-owner-notes-agent-swap.md` (swap-1 to swap-5). No answer came on the five questions of 85.7, so their proposed answers hold. This file and `proto/pitwall/v1/pitwall.proto` (the block "part 14") are the contract. They rank as `CONTRACTS.md` to `CONTRACTS-13.md` do, and every rule of those files still holds, except the rules that section 0 names. Only the lead changes this file. The visible texts say Bastion; the code, the paths and the wire keep the name Pitwall.
 
 **What it builds.** In a chat, the owner picks another agent in the model menu of the composer. From the next turn the chat runs on that agent, in the same folder, with the same journal, checkpoints, queue and tool hub. An agent that is new to the chat gets a text of the chat that the engine writes from the journal, with no model call. An agent that was in the chat before continues its own native session and gets only the turns that it missed. Claude Code, Codex, OpenCode, Codex, Claude Code in one chat: the second Codex and the last Claude Code each pick up where they left. Only text crosses between vendors: no frame, thinking block or tool call of one agent ever goes into the session of another (`docs/TODO.md` 85.5).
 
-**Order.** Part 14 is built after part 12 (workspace yellowknife) merges into develop, and its skeleton is written on develop after that merge. Part 12 changes the same seams (`engine/work/src/chats.rs`: `State`, `begin_start`, `deliver`, `on_exit`; `engine/agent/src/notes.rs`, `notes_events.rs`, `claude/decode.rs`; the start row of a chat in the Mac app) and sets Claude's `DECODER_VERSION` to 5. A change of agent changes nothing in part 12's start rows and start steps: the next start is a start of the new agent like any other, with the steps that part 12 gives its kind. Part 14 owns none of part 12's files (`chats/steps.rs`, `starts.rs`, `store/chat_start.rs` and the others of its diff).
+**Order.** Part 14 is built on develop of 24 Nov, while part 12 (workspace yellowknife, PR #129) is still open: whichever of the two merges second resolves the conflicts. Part 12 changes the same seams (`engine/work/src/chats.rs`: `State`, `begin_start`, `deliver`, `on_exit`; `engine/agent/src/notes.rs`, `notes_events.rs`, `claude/decode.rs`; the start row of a chat in the Mac app) and sets Claude's `DECODER_VERSION` to 5. A change of agent changes nothing in part 12's start rows and start steps: the next start is a start of the new agent like any other, with the steps that part 12 gives its kind. Part 14 owns none of part 12's files (`chats/steps.rs`, `starts.rs`, `store/chat_start.rs` and the others of its diff).
 
 **Cards.** S14 (lead: the skeleton), E1401 (engine, pure: sections 3 and 4.2 to 4.3), E1402 (lead: sections 2, 4.1, 4.4, 5, 6), E1403 (lead: section 10.3), A1401 (PitwallKit: 8.1), A1402 (Mac: 8.2), A1403 (iPhone: section 9). No two cards change the same file. Section 11 lists the files of each card.
 
@@ -40,7 +40,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 | `HANDOFF_FIRST_PROMPT_MAX_BYTES` | 16384 | The first prompt of the range, when the handoff is cut (4.3) |
 | `HANDOFF_FILE_MAX_BYTES` | 16777216 | The handoff file, and what the writer of 4.2 keeps in memory |
 
-Migration `engine/migrations/0014_part14.sql`, appended last to `MIGRATIONS` (its place is its version; part 12 holds 0010 to 0013, part 13 none):
+Migration `engine/migrations/0015_part14.sql`, appended last to `MIGRATIONS` (its place is its version; part 12 holds 0010 to 0013, part 15 holds 0014):
 
 ```sql
 -- One row for each agent that left a chat: what it needs to come back.
@@ -94,17 +94,17 @@ In this order:
 1. The chat does not exist: `NOT_FOUND`, the text that `update_chat` gives today.
 2. `agent` is not an entry of the registry: `NOT_FOUND` "No agent <agent>.".
 3. A nested chat (`parent_chat_id` not empty): `FAILED_PRECONDITION` "A nested chat keeps its agent.".
-4. The same command also sets `model`, `effort`, `account` or `new_session`: `INVALID_ARGUMENT` "Change the agent alone. Choose its model after.". `title` may come with it.
+4. The same command also sets `account` or `new_session`: `INVALID_ARGUMENT` "Change the account after the agent changes.". `title` may come with it. **`model` and `effort` may come with it: they are those of the new agent** (the model menu picks an agent and its model in one click, 8.2). They are not checked against the agent's list here: a model that the agent does not have fails its turn as CONTRACTS-5.md 5.6 and 7.2 say, with the action `choose_model`.
 5. `agent` is `Chat.agent`: `next_agent` becomes empty (a change that waited is called off). Nothing else changes.
 6. Else a change of account that waits (`next_account`) is dropped, and:
    - **No process lives** (`EXITED`, or `LIMIT_WAIT` with no process): a start beside the lock that has not launched its process yet (`State::starting`) is taken back first, as `owner_stop` does. Then the change of 2.2 runs now, before the answer. The answered `Chat` has the new agent and an empty `next_agent`.
-   - **A process lives**, idle or in a turn: `Chat.next_agent` = `agent`, stored, sent as `chat_upserted`, and answered. An idle process is stopped now (reason `stopped`); a process in a turn at the end of that turn, after its `TURN_END` checkpoint and its usage rows, before the next prompt of the queue. The change of 2.2 runs when the process has ended (`on_exit`, the seam of `apply_account`). `next_agent` stays set until the change is done. A second command before then replaces it.
+   - **A process lives**, idle or in a turn: `Chat.next_agent` = `agent`, stored, sent as `chat_upserted`, and answered. A `model` or `effort` of the command is written into the row of `chat_session` of `agent` (made, with every other value empty, when it has none; its `native_session_id` stays), so it holds across a restart; 2.3 then reads it. An idle process is stopped now (reason `stopped`); a process in a turn at the end of that turn, after its `TURN_END` checkpoint and its usage rows, before the next prompt of the queue. The change of 2.2 runs when the process has ended (`on_exit`, the seam of `apply_account`). `next_agent` stays set until the change is done. A second command before then replaces it.
 
 `update_chat` with `account` while `next_agent` is set: `FAILED_PRECONDITION` "Change the account after the agent changes.".
 
 ### 2.2 The change
 
-1. **Read and write nothing of the chat yet.** The values of the new agent (2.3). The range and the text of the handoff (section 4). For a chat in `LIMIT_WAIT` (its decoder's `limit_turn` has a wait), the blocks of the prompt that `retry_chat` would start there (`again_of`: the blocks of the same prompt when the turn made no item of the agent, else `Continue.`, CONTRACTS-6.md 9.2). The handoff file is written now (4.4 rule 1); a file that cannot be written is not a failure.
+1. **Read and write nothing of the chat yet.** The values of the new agent (2.3; a `model` and an `effort` of the command take the place of those of 2.3). The range and the text of the handoff (section 4). For a chat in `LIMIT_WAIT` (its decoder's `limit_turn` has a wait), the blocks of the prompt that `retry_chat` would start there (`again_of`: the blocks of the same prompt when the turn made no item of the agent, else `Continue.`, CONTRACTS-6.md 9.2). The handoff file is written now (4.4 rule 1); a file that cannot be written is not a failure.
 2. **The note `agent`** (3.1) is written. From here the journal says that the chat is on the new agent, and its state is `EXITED`.
 3. **A chat that was in `LIMIT_WAIT`**: the prompt of step 1 is accepted at the head of the queue, with its note `prompt` and its row of `chat_prompt` (CONTRACTS-3.md 7.3). So the wait, which lived in the old decoder, goes on as a queued prompt. A crash between steps 2 and 3 loses it: the chat is then `EXITED` on the new agent, and the owner sends his next prompt. It never runs twice.
 4. **One transaction**, `Store::change_agent`: the row of `chat_session` of the old agent (its `account`, `model`, `effort` and `native_session_id` from the `chat` row, `last_turn_id` the newest turn of the chat, `left_ms` now); the `chat` row (`agent`, `account`, `model`, `effort`, `native_session_id` from 2.3; `resets_at_ms` is not a column, it comes from the decoder, which the note made new); `capabilities` the column "from the start" of the new kind (CONTRACTS-5.md 3.6); `next_agent` empty. One `chat_upserted`.
@@ -117,7 +117,7 @@ In this order:
 
 ### 2.3 The values of the new agent
 
-- **With a row of `chat_session`** (it was in this chat before): its `model`, `effort` and `native_session_id`; its `account` when that is still an account of the organization for its kind, else the account of the next point.
+- **With a row of `chat_session`** (it was in this chat before, or a pick waited, 2.1 rule 6): its `native_session_id`; its `model` and `effort` when not empty, else those of the next point; its `account` when that is still an account of the organization for its kind, else the account of the next point.
 - **Else**: the account of CONTRACTS-5.md 13.1: the first account of the organization for its kind, or, for an entry with a model provider, the account that `create_chat` gives it (`provider:<provider>`, the row of `codex` with a model provider in the table of 13.1); `model` and `effort` those of the newest other chat of the same workspace with this agent (by `active_ms`), else empty, except that an entry with a model provider takes the first model of its entry when this gives empty (CONTRACTS-5.md 17); `native_session_id` empty.
 
 ### 2.4 The end of a turn
@@ -151,14 +151,20 @@ It gives one event `notice` with the level `info`, the action `agent_changed`, t
 
 ### 3.2 A decoder that changes kind
 
-`AnyDecoder` keeps, beside its decoder, the ID of the agent whose records it reads. The signatures become:
+`AnyDecoder` and its tests stay as they are. A new type in `decode.rs` wraps it, with the ID of the agent whose records it reads (S14 wrote it, with its delegations; E1401 writes `processes` and the change at the note):
 
 ```
-AnyDecoder::new(agent: &str, kind: AgentKind) -> AnyDecoder
-AnyDecoder::from_state(agent: &str, kind: AgentKind, state: &str) -> Result<AnyDecoder, DecodeError>
-AnyDecoder::agent(&self) -> &str
-AnyDecoder::processes(&self) -> u32
+ChatDecoder::new(agent: &str, kind: AgentKind) -> ChatDecoder
+ChatDecoder::from_state(agent: &str, kind: AgentKind, state: &str) -> Result<ChatDecoder, DecodeError>
+ChatDecoder::agent(&self) -> &str
+ChatDecoder::kind(&self) -> AgentKind
+ChatDecoder::processes(&self) -> u32
+ChatDecoder::state(&self) -> String
+ChatDecoder::push(&mut self, source, ts_ms, payload, at) -> Vec<pb::AgentEvent>
+ChatDecoder::limit_turn(&self) -> Option<LimitTurn>
 ```
+
+The session manager (E1402) uses `ChatDecoder` everywhere it uses `AnyDecoder` today. The note is written by `notes::agent(&AgentNote)` and read by `notes::agent_of` (S14). In the rest of this file, `AnyDecoder::agent()`, `processes()` and `kind()` mean those of `ChatDecoder`.
 
 1. `push` of a record of the source 3 whose `pitwall` is `agent` and whose `kind` is one of the three: the events of the note come out first, from the decoder of now. Then the decoder becomes a new decoder of `kind` whose count of `process` notes starts at `processes` of the note, and `agent()` becomes `to`. A note with another `kind` gives its notice and changes nothing.
 2. **The count of `process` notes.** Each of the three decoders gives `fn processes(&self) -> u32` and has `fn after(processes: u32) -> Self`. The Claude decoder keeps the count too, as a new key of its state (0 when a stored state has none). The new decoder takes its start from the note, never from the decoder before it, so a read from the start and a read from a stored state give the same count after the note, and the request ID of an approval, `<n>:<id>` (CONTRACTS-5.md 4.4 rule 4), stays unique in a chat that returns to Codex or to an ACP agent. Nothing else of the state passes: the note comes after the end of a process, so no turn, approval, request or tool call is open.
@@ -294,6 +300,7 @@ Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). **Its package does n
 | The notice of the note `agent`, an agent new to the chat | "<name> · <model> from here. It has this chat as text (<turns> turns)." Without a model: "<name> from here. It has this chat as text (<turns> turns)." With 0 turns: "<name> from here." |
 | The same, an agent that comes back | "<name> from here. It continues its own session, with the <turns> turns since it left." With 0 turns: "<name> from here. It continues its own session." |
 | The button of the action `agent_changed`, when `subject` is not empty | "Show what it got" |
+| The heading of the group of another agent in the model menu | "Continue with <name>" |
 | The model menu, while `next_agent` is set | "<name of next_agent> after this turn" |
 | The limit card | "Continue on <name>" |
 | Errors and notices | Sections 2.1, 2.2, 4.4 and 5 |
@@ -304,25 +311,24 @@ Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). **Its package does n
 
 ### 8.1 PitwallKit (A1401)
 
-1. `Connection.updateChat(_:agent:)`: a new function in `Connection/ChatCommands.swift` that sends `update_chat` with `agent` alone (2.1 rule 4) and answers the `PWChat`.
-2. `AgentChoices.lines(agents:statuses:hostName:current:next:)`: the lines of CONTRACTS-5.md 18.1 for a chat, with `AgentMenuLine.isCurrent` (the agent of the chat) and `isNext` (`next_agent`). The line of the agent of now is never blocked. The function for a new chat keeps its signature and its result.
-3. `AgentChoices.limitAgents(agents:statuses:current:) -> [AgentMenuLine]`: the agents other than `current` whose status is `found` and whose `login` is not `LOGGED_OUT`, built-in ones first.
-4. `NoticeActions.buttons` for `agent_changed`: with a `subject`, one button "Show what it got" that opens the file at `subject`; without one, none.
-5. **Item IDs that repeat.** Two agents, or two sessions of one agent, can give the same item ID in one chat. In `ChatStore`, an item event matches only an entry of its own `turn_id`. An item whose ID already names an entry of another turn gets the entry ID `<turn_id>/<item_id>`; every other entry keeps the ID that it has today.
-6. Tests with the prefix `a1401_`.
+1. `Connection.updateChat(_ chatID: String, agent: String, model: String? = nil, effort: String? = nil) async throws -> PWChat`: a new function in `Connection/ChatCommands.swift` that sends `update_chat` with `agent` and, when given, the model and the effort of the new agent (2.1 rule 4).
+2. `AgentChoices.limitAgents(agents: [PWAgent], statuses: [String: PWAgentStatus], current: String) -> [PWAgent]`: the agents other than `current`, in the order of `AgentChoices.ordered`, whose status is not known yet or is `found` with a `login` that is not `LOGGED_OUT`.
+3. `NoticeActions.buttons` for `agent_changed`: with a `subject`, one button "Show what it got" that opens the file at `subject` (the action `.openFile`); without one, none.
+4. **Item IDs that repeat.** Two agents, or two sessions of one agent, can give the same item ID in one chat. In `ChatStore`, an item event matches only an entry of its own `turn_id`. An item whose ID already names an entry of another turn gets the entry ID `<turn_id>/<item_id>`; every other entry keeps the ID that it has today.
+5. Tests with the prefix `a1401_`.
 
 ### 8.2 The Mac app (A1402)
 
-1. **The menu.** The model menu of the composer, whose head today is the name of the agent (`ComposerView.swift`, card A912), gets an "Agent" part at its top: the lines of 8.1 point 2, with a check mark on the agent of now and, when `next_agent` is set, a check mark on it with the text of section 7 under it. The blocked lines keep their buttons (CONTRACTS-5.md 18.1). A choice sends `updateChat(_:agent:)`. The menu asks `check_agent` for each agent when it opens, as the new-chat menu does (`ChatAgents.swift`). A nested chat has no "Agent" part. While the workspace moves, the lines are off, as in the new-chat menu.
+1. **The menu.** The model menu of the composer lists today, under the models of the agent of the chat, one group for each other agent with the heading "New <name> chat" (PR #120, `appendNewChatModels` in `ComposerView.swift`); a row starts a new chat. Now the heading is "Continue with <name>" and a row changes the agent of this chat: `updateChat(_:agent:model:)` with the agent and the model of the row (`.switchAgent(NewChatModel)`, in place of `.newChatModel`). A new chat of another agent stays the new-chat button. While `next_agent` is set, the first line of the menu is the text of section 7 ("Codex after this turn"), off, and the row of that agent's model has a check mark. A nested chat has no such groups. A start that then fails (the agent is not installed, not logged in) gives its notice with its button (CONTRACTS-5.md 18.6), so nothing is a dead end.
 2. **The line in the chat.** `ChatListView` draws a notice with the action `agent_changed` as one line across the list, not as a bubble: its text, and the button of 8.1 point 4, which opens the file as the action `project_config` does ("Open the file").
-3. **The limit card** (`LimitWaitView` in `AccountViews.swift`, placed by `ChatPane.swift`) gets one button for each line of 8.1 point 3, after the accounts: "Continue on <name>". A click sends `updateChat(_:agent:)` alone: the engine starts the turn on the new agent itself (2.2 step 6). The card asks `check_agent` for each agent when it appears.
+3. **The limit card** (`LimitWaitView` in `AccountViews.swift`, placed by `ChatPane.swift`) gets one button for each agent of 8.1 point 2, after the accounts: "Continue on <name>". A click sends `updateChat(_:agent:)` with no model (2.3 gives it): the engine starts the turn on the new agent itself (2.2 step 6). The card asks `check_agent` for each agent when it appears.
 4. **What a change of agent resets.** Every cache of the app that is keyed by the chat and holds what an agent gave is keyed by the chat and the agent, or dropped when `Chat.agent` changes: the model lists (`part5.modelLists`, `knownModelLists`), the account at a limit (`limitAccounts`), and the tools panel (`toolsAsked`, `chatTools`).
 5. The fixture host of the app (`Fixture/Fixture.swift`) answers `update_chat` with `agent` by section 2.1 and 2.2, with a fixed handoff, so the tests and `--fixture` screenshots can show the change.
 6. Tests with the prefix `a1402_`.
 
 ## 9. The iPhone app (A1403)
 
-1. The model menu of the chat (`Model/PhoneChoices.swift`) gets the same "Agent" part as 8.2 point 1, with the lines of 8.1 point 2. A choice sends `updateChat(_:agent:)` (`Model/PhoneModel.swift`).
+1. The model menu of the chat (`ChatScreen.swift`) has, since PR #120, a section "New <name> chat" for each other agent. Now the section is "Continue with <name>" and a row changes the agent of this chat with that model (`updateChat(_:agent:model:)` through the actions of `Model/PhoneModel.swift`), as 8.2 point 1. While `next_agent` is set, the menu says "<name> after this turn".
 2. The composer's choices load again when the agent changes (today `chatID|modelID` only, `ChatScreen.swift`).
 3. A notice with the action `agent_changed` is drawn as one line across the chat, with its text (`PhoneRoot.swift`). The phone has no file viewer: no button.
 4. The fixture host (`Model/FixtureHost.swift`) answers `update_chat` with `agent` as 8.2 point 5.
@@ -339,13 +345,13 @@ Part 8 moves a workspace with its chats (CONTRACTS-8.md 7). **Its package does n
 
 | Card | Writer | You may change |
 |---|---|---|
-| S14 | Lead | The proto block "part 14" and the generated `pitwall.pb.swift` and Rust code; `engine/core/src/limits.rs`, `Limits.swift`; `engine/migrations/0014_part14.sql` and `MIGRATIONS`; the store functions of section 1 (`engine/store/src/chats.rs`, `engine/store/src/lib.rs`); the stubs and the failing tests of every card |
+| S14 | Lead | The proto block "part 14" and the generated `pitwall.pb.swift` and Rust code; `engine/core/src/limits.rs`, `Limits.swift`; `engine/migrations/0015_part14.sql` and `MIGRATIONS`; the store functions of section 1 (`engine/store/src/chats.rs`, `engine/store/src/lib.rs`); the new signatures of 3.2 in `decode.rs` and their call sites (stubs), the stubs and the failing tests of every card |
 | E1401 | Builder | `engine/agent/src/decode.rs`, `notes.rs`, `notes_events.rs`, `handoff.rs` (new), `lib.rs` (its `mod` line), `claude/decode.rs`, `codex/decode.rs`, `acp/decode.rs`; `engine/agent/tests/e1401_*.rs` and their golden files |
 | E1402 | Lead | `engine/work/src/chats.rs`, `chats/read.rs`, `chats/start.rs`, `chats/codex.rs`, `chats/acp.rs`, `agents.rs`; `engine/store/src/agents.rs`; `engine/work/tests/e1402_*.rs` |
 | E1403 | Lead | `tests/chat/test11.sh` |
-| A1401 | Builder | `apple/PitwallKit/Sources/PitwallKit/Connection/ChatCommands.swift`, `Chat/AgentChoices.swift`, `Chat/NoticeActions.swift`, `Stores/ChatStore.swift`; `apple/PitwallKit/Tests/PitwallKitTests/A1401*.swift` |
+| A1401 | Builder | `apple/PitwallKit/Sources/PitwallKit/Connection/ChatCommands.swift`, `Chat/AgentChoices.swift`, `Chat/NoticeActions.swift`, `Stores/ChatStore.swift`, `Chat/ChatRows.swift` (the line of a notice `agent_changed`, 8.2 point 2); `apple/PitwallKit/Tests/PitwallKitTests/A1401*.swift` |
 | A1402 | Builder | `apple/MacApp/Sources/PitwallMacUI/Chat/ComposerView.swift`, `Chat/ChatController.swift`, `Chat/ChatAgents.swift`, `Chat/ChatListView.swift`, `Chat/AccountViews.swift`, `Chat/ChatPane.swift`, `AppModel.swift`, `Fixture/Fixture.swift`; `apple/MacApp/Tests/PitwallMacUITests/A1402*.swift` |
-| A1403 | Builder | `apple/PhoneApp/Sources/PitwallPhoneUI/Model/PhoneChoices.swift`, `Model/PhoneModel.swift`, `Model/FixtureHost.swift`, `ChatScreen.swift`, `PhoneRoot.swift`; `apple/PhoneApp/Tests/PitwallPhoneUITests/A1403*.swift` |
+| A1403 | Builder | `apple/PhoneApp/Sources/PitwallPhoneUI/Model/PhoneChoices.swift`, `Model/PhoneModel.swift`, `Model/FixtureHost.swift`, `ChatScreen.swift`, `PhoneRoot.swift`, `PhoneParts.swift`; `apple/PhoneApp/Tests/PitwallPhoneUITests/A1403*.swift` |
 
 E1401 and A1401 start when S14 is merged. E1402 needs E1401. A1402 and A1403 need A1401. Before a card goes out, the lead checks its file list against the code of develop of that day: a file that a card needs and that is not in its list is added here first, never taken by the builder.
 

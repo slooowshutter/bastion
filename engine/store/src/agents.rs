@@ -60,7 +60,7 @@ pub fn built_in_agents() -> Vec<pb::Agent> {
 }
 
 /// The text of the `kind` column (section 21): `claude`, `codex` or `acp`.
-fn kind_text(kind: pb::AgentKind) -> &'static str {
+pub(crate) fn kind_text(kind: pb::AgentKind) -> &'static str {
     match kind {
         pb::AgentKind::Claude => "claude",
         pb::AgentKind::Codex => "codex",
@@ -79,7 +79,7 @@ fn kind_of(kind: i32) -> Result<pb::AgentKind> {
 
 /// The kind of a stored text. Another text is a value that the schema does
 /// not allow: `store.agents()` refuses it as `Corrupt`.
-fn kind_from_text(text: &str) -> Result<pb::AgentKind> {
+pub(crate) fn kind_from_text(text: &str) -> Result<pb::AgentKind> {
     match text {
         "claude" => Ok(pb::AgentKind::Claude),
         "codex" => Ok(pb::AgentKind::Codex),
@@ -493,7 +493,9 @@ impl Store {
 
     /// `remove_agent` (section 2). `StoreError::NotFound` for an ID that the
     /// registry does not hold. `StoreError::Refused` for a built-in entry,
-    /// and for an entry that a chat names (`chat.agent` of any row of `chat`): its text then says "used by <n> chats".
+    /// and for an entry that a chat has used (CONTRACTS-14.md section 0: its
+    /// `agent`, its `first_agent`, or a row of `chat_session`): its text then
+    /// says "used by <n> chats".
     pub fn remove_agent(&self, agent_id: &str) -> Result<()> {
         let stored = self
             .agent(agent_id)?
@@ -503,7 +505,12 @@ impl Store {
         }
         let used: i64 = self
             .conn()
-            .query_row("SELECT COUNT(*) FROM chat WHERE agent = ?1", [agent_id], |row| row.get(0))?;
+            .query_row(
+                "SELECT COUNT(*) FROM chat WHERE agent = ?1 OR first_agent = ?1 \
+                 OR chat_id IN (SELECT chat_id FROM chat_session WHERE agent = ?1)",
+                [agent_id],
+                |row| row.get(0),
+            )?;
         if used > 0 {
             return Err(StoreError::Refused(format!("used by {used} chats")));
         }

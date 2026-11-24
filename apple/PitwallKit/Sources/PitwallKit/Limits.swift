@@ -397,4 +397,13 @@ public enum Limits {
     /// The screenshot card of the app hides by itself after this, unless
     /// touched, in seconds (`SCREENSHOT_CARD_SHOWN`).
     public static let screenshotCardShown: TimeInterval = 8
+
+    // The agent of a chat changes in the middle: CONTRACTS-14.md section 1.
+    // Each is also in `limits.rs`.
+    /// The handoff text in the first prompt of an agent, in bytes (`HANDOFF_PROMPT_MAX_BYTES`).
+    public static let handoffPromptMaxBytes = 65_536
+    /// The first prompt of the range of a cut handoff (`HANDOFF_FIRST_PROMPT_MAX_BYTES`).
+    public static let handoffFirstPromptMaxBytes = 16_384
+    /// The handoff file in `.context/handoff/` (16 MiB, `HANDOFF_FILE_MAX_BYTES`).
+    public static let handoffFileMaxBytes = 16_777_216
 }

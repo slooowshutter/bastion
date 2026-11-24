@@ -211,6 +211,64 @@ impl AnyDecoder {
     }
 }
 
+/// Part 14 (CONTRACTS-14.md 3.2): the decoder of a chat whose agent can
+/// change. It holds the decoder of the stretch of now and the ID of its
+/// agent; at a note `agent` it becomes a decoder of the new kind.
+#[derive(Debug)]
+pub struct ChatDecoder {
+    agent: String,
+    decoder: AnyDecoder,
+}
+
+impl ChatDecoder {
+    /// A decoder at the start of a chat whose first agent is `agent`.
+    pub fn new(agent: &str, kind: AgentKind) -> ChatDecoder {
+        ChatDecoder {
+            agent: agent.to_string(),
+            decoder: AnyDecoder::new(kind),
+        }
+    }
+
+    /// A decoder of a stretch of `agent` from the text that `state` gave.
+    pub fn from_state(agent: &str, kind: AgentKind, state: &str) -> Result<ChatDecoder, DecodeError> {
+        Ok(ChatDecoder {
+            agent: agent.to_string(),
+            decoder: AnyDecoder::from_state(kind, state)?,
+        })
+    }
+
+    /// The agent whose records the decoder reads now.
+    pub fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    pub fn kind(&self) -> AgentKind {
+        self.decoder.kind()
+    }
+
+    /// The count of `process` notes of the chat so far (3.2 rule 2).
+    pub fn processes(&self) -> u32 {
+        pitwall_protocol::not_built("E1401")
+    }
+
+    /// The state of the decoder of now. The agent is not in it: the row of
+    /// `chat_turn` holds it (3.2 rule 3).
+    pub fn state(&self) -> String {
+        self.decoder.state()
+    }
+
+    /// Takes one record and returns its events. A note `agent` changes the
+    /// decoder after its own events (3.2 rule 1): card E1401.
+    pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.decoder.push(source, ts_ms, payload, at)
+    }
+
+    /// As `AnyDecoder::limit_turn`, for the stretch of now.
+    pub fn limit_turn(&self) -> Option<LimitTurn> {
+        self.decoder.limit_turn()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

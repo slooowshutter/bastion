@@ -50,6 +50,19 @@ extension Connection {
         return chat
     }
 
+    /// Part 14: the chat goes on with the agent `agent` from its next turn;
+    /// `model` and `effort`, when given, are those of the new agent
+    /// (CONTRACTS-14.md 2.1). While a turn runs the answer has `nextAgent`.
+    public func updateChat(_ chatID: String, agent: String, model: String? = nil, effort: String? = nil) async throws -> PWChat {
+        var update = PWUpdateChat()
+        update.chatID = chatID
+        update.agent = agent
+        if let model { update.model = model }
+        if let effort { update.effort = effort }
+        guard case .chat(let chat) = try await result(of: .updateChat(update)) else { throw Self.otherKind }
+        return chat
+    }
+
     /// `promptID` is made here, by the client. The same ID sent again
     /// changes nothing and answers with the state of that prompt
     /// (CONTRACTS-3.md 7.3 rule 1).

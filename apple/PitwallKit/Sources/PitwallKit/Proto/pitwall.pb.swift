@@ -6369,6 +6369,13 @@ public nonisolated struct PWChat: @unchecked Sendable {
     set {_uniqueStorage()._parentChatID = newValue}
   }
 
+  /// Part 14: the agent that this chat changes to at the end of the turn that
+  /// runs. Empty: none (CONTRACTS-14.md 2.1 rule 6).
+  public var nextAgent: String {
+    get {_storage._nextAgent}
+    set {_uniqueStorage()._nextAgent = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -7050,6 +7057,8 @@ public nonisolated struct PWNotice: Sendable {
 
   /// Part 5: the button that the app shows under this notice: "install", "login",
   /// "new_session", "choose_model", "manage_agents", "retry", "project_config", "nested_repo", "fix_on_host", or empty (CONTRACTS-5.md 18.6).
+  /// Part 14: "agent_changed", the line of a change of agent; its `subject` is
+  /// the handoff file, or empty (CONTRACTS-14.md 3.1).
   public var action: String = String()
 
   /// Part 5: what the action is about: a path relative to the folder of the
@@ -7494,6 +7503,18 @@ public nonisolated struct PWUpdateChat: Sendable {
   /// Clears the value of `newSession`. Subsequent reads from it will return its default value.
   public mutating func clearNewSession() {self._newSession = nil}
 
+  /// Part 14: the ID of another agent entry. The chat goes on with that agent
+  /// from the next turn; `model` and `effort` then are the new agent's
+  /// (CONTRACTS-14.md 2.1).
+  public var agent: String {
+    get {_agent ?? String()}
+    set {_agent = newValue}
+  }
+  /// Returns true if `agent` has been explicitly set.
+  public var hasAgent: Bool {self._agent != nil}
+  /// Clears the value of `agent`. Subsequent reads from it will return its default value.
+  public mutating func clearAgent() {self._agent = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -7503,6 +7524,7 @@ public nonisolated struct PWUpdateChat: Sendable {
   fileprivate var _effort: String? = nil
   fileprivate var _account: String? = nil
   fileprivate var _newSession: Bool? = nil
+  fileprivate var _agent: String? = nil
 }
 
 public nonisolated struct PWSendPrompt: Sendable {
@@ -17781,7 +17803,7 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{3}next_agent\0")
 
   fileprivate class _StorageClass {
     var _chatID: String = String()
@@ -17801,6 +17823,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     var _resetsAtMs: UInt64 = 0
     var _capabilities: [String] = []
     var _parentChatID: String = String()
+    var _nextAgent: String = String()
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -17828,6 +17851,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       _resetsAtMs = source._resetsAtMs
       _capabilities = source._capabilities
       _parentChatID = source._parentChatID
+      _nextAgent = source._nextAgent
     }
   }
 
@@ -17863,6 +17887,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         case 15: try { try decoder.decodeSingularUInt64Field(value: &_storage._resetsAtMs) }()
         case 16: try { try decoder.decodeRepeatedStringField(value: &_storage._capabilities) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._parentChatID) }()
+        case 18: try { try decoder.decodeSingularStringField(value: &_storage._nextAgent) }()
         default: break
         }
       }
@@ -17922,6 +17947,9 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       if !_storage._parentChatID.isEmpty {
         try visitor.visitSingularStringField(value: _storage._parentChatID, fieldNumber: 17)
       }
+      if !_storage._nextAgent.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._nextAgent, fieldNumber: 18)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -17948,6 +17976,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         if _storage._resetsAtMs != rhs_storage._resetsAtMs {return false}
         if _storage._capabilities != rhs_storage._capabilities {return false}
         if _storage._parentChatID != rhs_storage._parentChatID {return false}
+        if _storage._nextAgent != rhs_storage._nextAgent {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -19883,7 +19912,7 @@ nonisolated extension PWCreateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UpdateChat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{1}account\0\u{3}new_session\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{1}account\0\u{3}new_session\0\u{1}agent\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -19897,6 +19926,7 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
       case 4: try { try decoder.decodeSingularStringField(value: &self._effort) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self._account) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self._newSession) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self._agent) }()
       default: break
       }
     }
@@ -19925,6 +19955,9 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
     try { if let v = self._newSession {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
     } }()
+    try { if let v = self._agent {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -19935,6 +19968,7 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if lhs._effort != rhs._effort {return false}
     if lhs._account != rhs._account {return false}
     if lhs._newSession != rhs._newSession {return false}
+    if lhs._agent != rhs._agent {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
