@@ -1,3 +1,4 @@
+import ImageIO
 import PitwallKit
 import SwiftUI
 import os
@@ -647,5 +648,147 @@ enum PhoneVoicesSample {
         VoiceSheetValues(
             music: .more, voiceID: Limits.voiceDefaultID, voiceName: Limits.voiceDefaultName, voices: voices, list: .loaded, ready: true,
             host: PhoneSample.host.name, failure: nil)
+    }
+}
+
+// MARK: Photos and links (card A1501)
+
+/// The ideas with photos and a link, of the pictures and of the fixture
+/// host (CONTRACTS-15.md 4.4 to 4.6): an X post shared with a note, then
+/// edited with a screenshot, a whiteboard and a chart; a link shared alone;
+/// and an idea that holds as many photos as it can.
+enum PhoneIdeaPhotosSample {
+    static let tvID = "e7a1c3d5-2b4f-4c6e-9a8b-1d3f5e7a9c2b"
+    static let streakID = "c4e8a2b6-0d1f-4e3a-8b5c-7d9e1f3a5b7c"
+    static let fullID = "b2d4f6a8-1c3e-4a5b-9d7f-0e2a4c6e8a1b"
+
+    /// The three pictures, by the place of a photo in an idea.
+    static let images: [CGImage?] = [IdeaSampleImages.league, IdeaSampleImages.whiteboard, IdeaSampleImages.chart]
+
+    /// The size of the JPEG of each picture.
+    private static let sizes: [Int] = jpegs.map { $0?.count ?? 0 }
+
+    /// The photo `index` of an idea: its ID, and the shape of its picture.
+    private static func photo(_ index: Int, of idea: String) -> PhoneIdeaPhoto {
+        let image = images[index % images.count]
+        return PhoneIdeaPhoto(
+            photoID: photoID(index, of: idea), width: image?.width ?? 1, height: image?.height ?? 1, bytes: sizes[index % sizes.count])
+    }
+
+    /// A lower-case UUID made from the idea and the place.
+    static func photoID(_ index: Int, of idea: String) -> String {
+        String(idea.dropLast(4)) + String(format: "%04x", index + 1)
+    }
+
+    /// The picture of a sample photo ID, or nil for another ID.
+    static func image(of photoID: String) -> CGImage? {
+        for idea in [tvID, fullID] {
+            for index in 0..<Limits.ideaPhotosMax where photoID == self.photoID(index, of: idea) {
+                return images[index % images.count]
+            }
+        }
+        return nil
+    }
+
+    private static func at(minutesAgo: Double) -> Int64 {
+        PhoneIdea.milliseconds(PhoneIdeasSample.now.addingTimeInterval(-minutesAgo * 60))
+    }
+
+    static let tv = PhoneIdea(
+        ideaID: tvID, title: "League table on the gym TV",
+        body: "Show this week's league on the screen by the front desk.\nMembers see their name move up during the class.\nA QR code under the table joins the league.",
+        summary: "", transcript: "", source: PhoneIdea.Source.shared, createdMs: at(minutesAgo: 2 * 60 + 20), talkID: "",
+        url: "https://x.com/fitfight/status/1859302214567890123", editedMs: at(minutesAgo: 25),
+        photos: (0..<3).map { photo($0, of: tvID) })
+
+    static let streak = PhoneIdea(
+        ideaID: streakID, title: "Streak freeze, as Duolingo does",
+        body: "Members keep their streak when they miss one day a week. Sell extra freezes in the shop.", summary: "", transcript: "",
+        source: PhoneIdea.Source.shared, createdMs: at(minutesAgo: 3 * 60 + 40), url: "https://x.com/gymgrowth/status/1858411099123456789")
+
+    static let full = PhoneIdea(
+        ideaID: fullID, title: "Front desks of the ten gyms", body: "Where a screen fits, and who looks at it.", summary: "", transcript: "",
+        source: PhoneIdea.Source.typed, createdMs: at(minutesAgo: 27 * 60), photos: (0..<Limits.ideaPhotosMax).map { photo($0, of: fullID) })
+
+    /// The ideas of the list with photos and links: the sample ideas and these three.
+    static var ideas: [PhoneIdea] { [tv, streak, full] + PhoneIdeasSample.ideas }
+
+    /// The JPEG of each picture, drawn once.
+    private static let jpegs: [Data?] = images.map(IdeaSampleImages.jpeg)
+
+    /// The JPEG of a sample photo ID, as the fixture host sends it.
+    static func jpeg(of photoID: String) -> Data? {
+        for idea in [tvID, fullID] {
+            for index in 0..<Limits.ideaPhotosMax where photoID == self.photoID(index, of: idea) {
+                return jpegs[index % jpegs.count]
+            }
+        }
+        return nil
+    }
+
+    /// The tile of a sample photo with its picture.
+    static func tile(_ photo: PhoneIdeaPhoto) -> IdeaPhotoTile {
+        IdeaPhotoTile(
+            id: photo.photoID, width: photo.width, height: photo.height, picture: image(of: photo.photoID).map(PhotoPicture.init))
+    }
+
+    /// A cache that holds the sample pictures, for the editor.
+    @MainActor static func cache() -> IdeaPhotoCache {
+        let cache = IdeaPhotoCache(bytes: { photoID in
+            guard let data = IdeaSampleImages.jpeg(image(of: photoID)) else { throw IdeaPhotoError.unreadable }
+            return data
+        })
+        for idea in [tv, full] {
+            for photo in idea.photos {
+                if let image = image(of: photo.photoID) {
+                    cache.keep(PhotoPicture(image: image), photo.photoID, .thumb)
+                    cache.keep(PhotoPicture(image: image), photo.photoID, .full)
+                }
+            }
+        }
+        return cache
+    }
+
+    /// The folder of the pictures' editors: nothing is written to it.
+    static var files: IdeaPhotoFiles {
+        IdeaPhotoFiles(url: FileManager.default.temporaryDirectory.appendingPathComponent("bastion-sample-photos", isDirectory: true))
+    }
+
+    /// The Ideas tab with photos and links (4.5).
+    static var list: IdeasValues {
+        var values = PhoneIdeasSample.values()
+        values.sections = IdeasScreen.sections(ideas, pending: [PhoneIdeasSample.pendingID], now: PhoneIdeasSample.now, tile: tile)
+        return values
+    }
+
+    /// The screen of the idea with photos and a link (4.4).
+    static var idea: IdeaValues {
+        IdeaValues.of(tv, pending: false, refused: nil, transcript: .lines([]), now: PhoneIdeasSample.now, photos: tv.photos.map(tile))
+    }
+
+    /// The viewer on the first photo of that idea.
+    static var viewer: IdeaPhotoViewerValues {
+        IdeaPhotoViewerValues(photos: tv.photos.map(tile), start: 0)
+    }
+
+    /// The screenshot of the card: the Ideas tab, as the owner saw it (on
+    /// the Mac, drawn as the pictures draw it; else the league).
+    @MainActor static let screenshot: PhotoPicture? = {
+        #if os(macOS)
+        do {
+            let png = try PhoneSnapshot.png(drawing: IdeasScreen(values: PhoneIdeasSample.values()).phoneTabBar(.ideas))
+            if let source = CGImageSourceCreateWithData(png as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                return PhotoPicture(image: image)
+            }
+        } catch {
+            ideasLog.error("the sample screenshot did not draw: \(String(describing: error), privacy: .public)")
+        }
+        #endif
+        return IdeaSampleImages.league.map(PhotoPicture.init)
+    }()
+
+    /// The Add to an idea sheet over the Ideas tab.
+    @MainActor static var addToIdea: AddToIdeaValues {
+        AddToIdeaValues.of(ideas, now: PhoneIdeasSample.now, shot: screenshot, tile: tile)
     }
 }

@@ -4,7 +4,9 @@ import SwiftUI
 // the last two lines of the talk under it, the field "Type an idea", then
 // every idea, newest first. Card A1101 (CONTRACTS-11.md 7.2 to 7.7): the end
 // of a talk with Resume, a Talk that waits for its host, the row of the
-// voice settings, and the switch Ideas | Talks.
+// voice settings, and the switch Ideas | Talks. Card A1501 (CONTRACTS-15.md
+// 4.1, 4.5): the button that opens the editor beside the field, and a row
+// with the first photo of its idea, or the mark and site of its link.
 
 private typealias C = PhoneTheme.Color
 private typealias W = PhoneTheme.Workspaces
@@ -21,8 +23,15 @@ struct IdeaRow: Identifiable, Equatable, Sendable {
     var age: String
     /// Still in the pending file: "Not sent yet".
     var pending: Bool
-    /// "Voice" or "Typed": the second line of an idea with no summary and no body.
+    /// "Voice", "Typed" or "Shared": the second line of an idea with no
+    /// summary and no body.
     var source: String
+    /// Card A1501: the first photo, as a square at the right of the row.
+    var thumb: IdeaPhotoTile? = nil
+    /// The site of the link of an idea with no photo: "x.com".
+    var site: String? = nil
+    /// How many photos the idea has.
+    var photoCount = 0
 }
 
 /// The rows of one day or span, under its head.
@@ -164,6 +173,11 @@ struct IdeasActions: Sendable {
     var openTalk: @MainActor @Sendable (_ talkID: String) -> Void = { _ in }
     /// The row of the voice settings opens the Voice sheet.
     var voice: @MainActor @Sendable () -> Void = {}
+    /// Card A1501: the button beside the field opens the editor with the
+    /// text of the field as the title (4.1).
+    var compose: @MainActor @Sendable (String) -> Void = { _ in }
+    /// The first photo of a row on screen that the phone does not have yet.
+    var loadPhoto: @MainActor @Sendable (_ photoID: String) async -> Void = { _ in }
 
     static let none = IdeasActions(talk: {}, stop: {}, save: { _ in false }, open: { _ in }, refresh: {})
 }
@@ -198,7 +212,7 @@ struct IdeasScreen: View {
                         .padding(.top, T.switchTop)
                     switch page {
                     case .ideas:
-                        IdeaField(draft: draft, save: actions.save)
+                        IdeaField(draft: draft, save: actions.save, compose: actions.compose)
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.top, T.fieldTop)
                         list
@@ -235,19 +249,24 @@ struct IdeasScreen: View {
         if values.sections.isEmpty, values.note == nil {
             EmptyIdeas()
         }
-        ForEach(Array(values.sections.enumerated()), id: \.element.id) { index, section in
-            WorkspaceGroupHead(title: section.title, count: section.rows.count, first: index == 0)
-            ForEach(section.rows) { row in
-                Button { actions.open(row.id) } label: { IdeaRowView(row: row) }
-                    .buttonStyle(WorkspaceRowStyle())
-                    .accessibilityLabel(Self.spoken(row))
-                    .accessibilityIdentifier("idea.\(row.id)")
+        // Lazy: the photo of a row is read only once the row comes on screen (4.5).
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(values.sections.enumerated()), id: \.element.id) { index, section in
+                WorkspaceGroupHead(title: section.title, count: section.rows.count, first: index == 0)
+                ForEach(section.rows) { row in
+                    Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
+                        .buttonStyle(WorkspaceRowStyle())
+                        .accessibilityLabel(Self.spoken(row))
+                        .accessibilityIdentifier("idea.\(row.id)")
+                }
             }
         }
     }
 
     nonisolated static func spoken(_ row: IdeaRow) -> String {
-        [row.title, row.line, row.age, row.pending ? IdeaRowView.pendingText : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let photos = row.photoCount == 0 ? "" : row.photoCount == 1 ? "1 photo" : "\(row.photoCount) photos"
+        return [row.title, row.line, row.site.map { "link to \($0)" } ?? "", photos, row.age, row.pending ? IdeaRowView.pendingText : ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// One line of a transcript as who said it and what: "Owner: …" is the
@@ -531,13 +550,16 @@ private struct TalkLine: View {
 
 private struct IdeaField: View {
     var save: @MainActor @Sendable (String) -> Bool
+    /// Card A1501: the editor, with the text of the field as the title.
+    var compose: @MainActor @Sendable (String) -> Void
 
     @State private var text: String
     @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var setting
 
-    init(draft: String, save: @escaping @MainActor @Sendable (String) -> Bool) {
+    init(draft: String, save: @escaping @MainActor @Sendable (String) -> Bool, compose: @escaping @MainActor @Sendable (String) -> Void) {
         self.save = save
+        self.compose = compose
         _text = State(initialValue: draft)
     }
 
@@ -571,6 +593,25 @@ private struct IdeaField: View {
                     .accessibilityIdentifier("ideas.field")
             }
             .padding(.leading, I.fieldSide)
+            // The whole editor: a title, details and photos. The text moves into it.
+            Button {
+                let moved = text
+                text = ""
+                focused = false
+                compose(moved)
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .phoneFont(PhoneTheme.Editor.composeIcon, .medium)
+                    .foregroundStyle(C.soft)
+                    .frame(width: side, height: side)
+                    .tapTarget(width: side, height: side)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .padding(.leading, I.fieldButtonSide)
+            .padding(.trailing, empty ? I.fieldButtonSide : 0)
+            .accessibilityLabel("Write an idea")
+            .accessibilityHint("Opens the editor, with a title, details and photos")
+            .accessibilityIdentifier("ideas.compose")
             if !empty {
                 Button(action: submit) {
                     Image(systemName: "arrow.up")
@@ -584,9 +625,6 @@ private struct IdeaField: View {
                 .padding(.horizontal, I.fieldButtonSide)
                 .accessibilityLabel("Save the idea")
                 .accessibilityIdentifier("ideas.save")
-            } else {
-                Spacer(minLength: I.fieldSide)
-                    .frame(maxWidth: I.fieldSide)
             }
         }
         .phoneMinHeight(I.fieldHeight, text: I.fieldSize)
@@ -641,10 +679,27 @@ private struct EmptyIdeas: View {
 
 struct IdeaRowView: View {
     var row: IdeaRow
+    /// Card A1501: reads the first photo when the row comes on screen.
+    var load: @MainActor @Sendable (_ photoID: String) async -> Void = { _ in }
 
     nonisolated static let pendingText = "Not sent yet"
 
     var body: some View {
+        HStack(alignment: .center, spacing: PhoneTheme.Editor.thumbGap) {
+            lines
+            if let thumb = row.thumb {
+                IdeaPhotoSquare(tile: thumb, side: PhoneTheme.Editor.thumb, radius: PhoneTheme.Editor.thumbRadius)
+                    .task(id: thumb.id) {
+                        if thumb.picture == nil { await load(thumb.id) }
+                    }
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, W.rowVertical)
+        .frame(maxWidth: .infinity, minHeight: W.rowMinHeight, alignment: .leading)
+    }
+
+    private var lines: some View {
         VStack(alignment: .leading, spacing: W.rowLineGap) {
             HStack(alignment: .firstTextBaseline, spacing: W.detailGap) {
                 Text(verbatim: row.title)
@@ -661,9 +716,8 @@ struct IdeaRowView: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: W.detailGap) {
                 // An idea of one line says where it came from, so every row has two lines.
-                Text(verbatim: row.line.isEmpty ? row.source : row.line)
+                secondLine
                     .phoneFont(W.detailSize)
-                    .foregroundStyle(row.line.isEmpty ? C.mute : C.soft)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
@@ -677,8 +731,16 @@ struct IdeaRowView: View {
                 }
             }
         }
-        .padding(.vertical, W.rowVertical)
-        .frame(maxWidth: .infinity, minHeight: W.rowMinHeight, alignment: .leading)
+    }
+
+    /// The first line of the idea, else its source; with the mark and site
+    /// of its link first, for an idea with a link and no photo.
+    private var secondLine: Text {
+        let said = row.line.isEmpty
+            ? Text(verbatim: row.source).foregroundColor(C.mute) : Text(verbatim: row.line).foregroundColor(C.soft)
+        guard let site = row.site else { return said }
+        let link = Text(Image(systemName: "link")).foregroundColor(C.mute) + Text(verbatim: " \(site)").foregroundColor(C.mute)
+        return row.line.isEmpty ? link : link + Text("  ·  ").foregroundColor(C.faint) + said
     }
 }
 
@@ -687,14 +749,20 @@ struct IdeaRowView: View {
 extension IdeasScreen {
     /// The sections of the list: Today, Yesterday, Previous 7 days and
     /// Earlier, each newest first, with the age of each idea at `now`.
-    nonisolated static func sections(_ ideas: [PhoneIdea], pending: Set<String>, now: Date, calendar: Calendar = .current) -> [IdeaSection] {
+    /// `tile` gives the first photo of an idea as the phone has it (card
+    /// A1501): the root fills it from the cache, a picture from the sample.
+    nonisolated static func sections(
+        _ ideas: [PhoneIdea], pending: Set<String>, now: Date, calendar: Calendar = .current,
+        tile: (PhoneIdeaPhoto) -> IdeaPhotoTile = { IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height) }
+    ) -> [IdeaSection] {
         var sections: [IdeaSection] = []
         for idea in ideas.sorted(by: IdeasStore.newestFirst) {
             let title = sectionTitle(idea.created, now: now, calendar: calendar)
             let row = IdeaRow(
                 id: idea.ideaID, title: idea.title, line: idea.firstLine,
                 age: PhoneFormat.age(seconds: max(0, Int(now.timeIntervalSince(idea.created)))), pending: pending.contains(idea.ideaID),
-                source: idea.source == PhoneIdea.Source.voice ? "Voice" : "Typed")
+                source: IdeaValues.sourceName(idea.source), thumb: idea.photos.first.map(tile),
+                site: idea.photos.isEmpty ? IdeaLinkValues.of(idea.url)?.site : nil, photoCount: idea.photos.count)
             if sections.last?.title == title {
                 sections[sections.count - 1].rows.append(row)
             } else {

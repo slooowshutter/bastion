@@ -183,6 +183,20 @@ struct FixtureChange: Sendable {
     var hostSeq: UInt64 = 0
 }
 
+/// Card A1501: a refusal of the fixture host, with the code of a host.
+struct FixtureRefusal: Error, Equatable {
+    var code: PWErrorCode
+    var message: String
+}
+
+/// Card A1501: one photo that the fixture host keeps. A sample photo has
+/// no bytes here: they are drawn when read.
+struct FixturePhoto: Sendable {
+    var ideaID: String
+    var listed: PWIdeaPhoto
+    var data: Data?
+}
+
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     /// The epoch of every stream.
@@ -196,6 +210,9 @@ actor FixtureWorld {
     private var echoed: [String: Data] = [:]
     /// Card A1001: the ideas of the host, by ID.
     private var ideas: [String: PWIdea] = [:]
+    /// Card A1501: the photos of the ideas, by photo ID, with their bytes.
+    /// The sample ones read their bytes from the drawn pictures.
+    private var photos: [String: FixturePhoto] = [:]
     /// Card A1101: the talks of the host, newest first by their last part,
     /// and its voice settings (none stored at first, as a new host).
     private var talks: [PWTalk] = []
@@ -234,6 +251,7 @@ actor FixtureWorld {
                 }
             }
             ideas = FixtureContent.ideas(now: now)
+            photos = FixtureContent.photos()
             talks = FixtureContent.talks(now: now)
             failure = nil
         } catch {
@@ -384,14 +402,34 @@ actor FixtureWorld {
         return UInt64(before.count)
     }
 
-    /// `save_idea` (CONTRACTS-10.md 2.2): a stored ID answers the stored
-    /// idea; else the idea is kept. Nil for an ID that is not a lower-case
-    /// UUID or an empty title: `INVALID_ARGUMENT`.
-    func save(_ save: PWSaveIdea, now: Date) -> PWIdea? {
-        if let stored = ideas[save.ideaID] { return stored }
+    /// `save_idea` (CONTRACTS-10.md 2.2, CONTRACTS-15.md 3): a stored ID
+    /// answers the stored idea, unless `edited_ms` is above the stored one,
+    /// which saves the edit (title, body, link, photos); else the idea is
+    /// kept. Every photo must be on the host with this idea first.
+    func save(_ save: PWSaveIdea, now: Date) -> Result<PWIdea, FixtureRefusal> {
         let title = save.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PitwallID.isValid(save.ideaID), !title.isEmpty, save.createdMs > 0, save.source == "voice" || save.source == "typed" else {
-            return nil
+        guard PitwallID.isValid(save.ideaID), !title.isEmpty, save.createdMs > 0, save.editedMs >= 0,
+            [PhoneIdea.Source.voice, PhoneIdea.Source.typed, PhoneIdea.Source.shared].contains(save.source),
+            save.photoIds.count <= Limits.ideaPhotosMax, Set(save.photoIds).count == save.photoIds.count,
+            save.url.utf8.count <= Limits.ideaURLMaxBytes
+        else {
+            return .failure(FixtureRefusal(code: .invalidArgument, message: "The fixture host keeps an idea with a UUID, a title and a source."))
+        }
+        // A retry or an older edit changes nothing, whatever photos it lists (CONTRACTS-15.md 3).
+        if let stored = ideas[save.ideaID], save.editedMs <= stored.editedMs {
+            return .success(stored)
+        }
+        if let missing = save.photoIds.first(where: { photos[$0]?.ideaID != save.ideaID }) {
+            return .failure(FixtureRefusal(code: .failedPrecondition, message: "Photo \(missing) is not on this host. Send it first."))
+        }
+        if var stored = ideas[save.ideaID] {
+            stored.title = title
+            stored.body = save.body
+            stored.url = save.url
+            stored.editedMs = save.editedMs
+            place(save.photoIds, of: &stored)
+            ideas[stored.ideaID] = stored
+            return .success(stored)
         }
         var idea = PWIdea()
         idea.ideaID = save.ideaID
@@ -402,8 +440,58 @@ actor FixtureWorld {
         idea.source = save.source
         idea.createdMs = save.createdMs
         idea.deviceID = FixtureHost.deviceID
+        idea.editedMs = save.editedMs
+        idea.url = save.url
+        place(save.photoIds, of: &idea)
         ideas[idea.ideaID] = idea
-        return idea
+        return .success(idea)
+    }
+
+    /// The photos of `idea` become `photoIDs`, in that order; the others of
+    /// the idea go.
+    private func place(_ photoIDs: [String], of idea: inout PWIdea) {
+        let kept = Set(photoIDs)
+        for (photoID, photo) in photos where photo.ideaID == idea.ideaID && !kept.contains(photoID) { photos[photoID] = nil }
+        idea.photos = photoIDs.compactMap { photos[$0]?.listed }
+    }
+
+    /// `put_idea_photo` (CONTRACTS-15.md 3): the checks of the contract; a
+    /// retry answers the stored photo.
+    func putPhoto(_ put: PWPutIdeaPhoto) -> Result<PWIdeaPhoto, FixtureRefusal> {
+        let edge = UInt32(Limits.ideaPhotoMaxEdge)
+        guard PitwallID.isValid(put.photoID), PitwallID.isValid(put.ideaID), put.mediaType == "image/jpeg", !put.data.isEmpty,
+            put.data.count <= Limits.ideaPhotoMaxBytes, put.data.prefix(3) == Data([0xFF, 0xD8, 0xFF]), (1...edge).contains(put.width),
+            (1...edge).contains(put.height)
+        else {
+            return .failure(FixtureRefusal(code: .invalidArgument, message: "The fixture host keeps a JPEG photo of an idea."))
+        }
+        if let stored = photos[put.photoID] {
+            guard stored.ideaID == put.ideaID else {
+                return .failure(FixtureRefusal(code: .invalidArgument, message: "This photo belongs to another idea."))
+            }
+            return .success(stored.listed)
+        }
+        guard photos.values.filter({ $0.ideaID == put.ideaID }).count < 2 * Limits.ideaPhotosMax else {
+            return .failure(FixtureRefusal(code: .limitExceeded, message: "This idea has too many photos waiting."))
+        }
+        var listed = PWIdeaPhoto()
+        listed.photoID = put.photoID
+        listed.mediaType = put.mediaType
+        listed.width = put.width
+        listed.height = put.height
+        listed.bytes = UInt32(put.data.count)
+        photos[put.photoID] = FixturePhoto(ideaID: put.ideaID, listed: listed, data: put.data)
+        return .success(listed)
+    }
+
+    /// `read_idea_photo`: the bytes of a stored photo.
+    func readPhoto(_ photoID: String) -> PWIdeaPhotoData? {
+        guard let photo = photos[photoID], let data = photo.data ?? PhoneIdeaPhotosSample.jpeg(of: photoID) else { return nil }
+        var read = PWIdeaPhotoData()
+        read.photoID = photoID
+        read.mediaType = photo.listed.mediaType
+        read.data = data
+        return read
     }
 
     /// `list_ideas`: newest first, each without its transcript.
@@ -501,7 +589,8 @@ enum FixtureContent {
     static func ideas(now: Date) -> [String: PWIdea] {
         let shift = now.timeIntervalSince(PhoneIdeasSample.now)
         var kept: [String: PWIdea] = [:]
-        for sample in PhoneIdeasSample.ideas where sample.ideaID != PhoneIdeasSample.pendingID {
+        // Card A1501: with the ideas of photos and links.
+        for sample in PhoneIdeaPhotosSample.ideas where sample.ideaID != PhoneIdeasSample.pendingID {
             var idea = PWIdea()
             idea.ideaID = sample.ideaID
             idea.title = sample.title
@@ -512,9 +601,32 @@ enum FixtureContent {
             idea.createdMs = sample.createdMs + Int64(shift * 1000)
             idea.deviceID = FixtureHost.deviceID
             idea.talkID = sample.talkID
+            idea.url = sample.url
+            idea.editedMs = sample.editedMs == 0 ? 0 : sample.editedMs + Int64(shift * 1000)
+            idea.photos = sample.photos.map(listed)
             kept[idea.ideaID] = idea
         }
         return kept
+    }
+
+    /// Card A1501: the photos of the sample ideas; their bytes are drawn
+    /// when they are first read.
+    static func photos() -> [String: FixturePhoto] {
+        var kept: [String: FixturePhoto] = [:]
+        for idea in PhoneIdeaPhotosSample.ideas {
+            for photo in idea.photos { kept[photo.photoID] = FixturePhoto(ideaID: idea.ideaID, listed: listed(photo), data: nil) }
+        }
+        return kept
+    }
+
+    private static func listed(_ photo: PhoneIdeaPhoto) -> PWIdeaPhoto {
+        var listed = PWIdeaPhoto()
+        listed.photoID = photo.photoID
+        listed.mediaType = "image/jpeg"
+        listed.width = UInt32(photo.width)
+        listed.height = UInt32(photo.height)
+        listed.bytes = UInt32(photo.bytes)
+        return listed
     }
     /// Card A1101: the voice settings of a host that has none stored
     /// (CONTRACTS-11.md 1).
@@ -1075,10 +1187,20 @@ actor FixtureTransport: Transport {
             reply.commandResult.done = PWDone()
             return [.message(reply)] + told(change)
         case .saveIdea(let save):
-            guard let idea = await world.save(save, now: Date()) else {
-                return failed(command, .invalidArgument, "The fixture host keeps an idea with a UUID, a title and a source.")
+            switch await world.save(save, now: Date()) {
+            case .success(let idea): reply.commandResult.idea = idea
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
             }
-            reply.commandResult.idea = idea
+            return [.message(reply)]
+        case .putIdeaPhoto(let put):
+            switch await world.putPhoto(put) {
+            case .success(let photo): reply.commandResult.ideaPhoto = photo
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)]
+        case .readIdeaPhoto(let read):
+            guard let photo = await world.readPhoto(read.photoID) else { return failed(command, .notFound, "The fixture host holds no such photo.") }
+            reply.commandResult.ideaPhotoData = photo
             return [.message(reply)]
         case .listIdeas:
             reply.commandResult.ideas.ideas = await world.listIdeas()

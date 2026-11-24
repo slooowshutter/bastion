@@ -39,6 +39,20 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     case talk
     /// The Voice sheet over the Ideas tab.
     case voice
+    /// Card A1501 (CONTRACTS-15.md 4.1): the editor of a new idea.
+    case editorNew = "editor-new"
+    /// The editor of an idea with three photos and a link.
+    case editorPhotos = "editor-photos"
+    /// The screen of an idea with photos and a link (4.4).
+    case ideaPhotos = "idea-photos"
+    /// A photo of an idea full screen (4.4).
+    case photoViewer = "photo-viewer"
+    /// The Ideas tab with the first photo of each row, and a link (4.5).
+    case ideasPhotos = "ideas-photos"
+    /// The card of a screenshot over the Ideas tab (4.6).
+    case screenshotCard = "screenshot-card"
+    /// The Add to an idea sheet (4.6).
+    case addToIdea = "add-to-idea"
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -49,9 +63,15 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasTalking: PhoneIdeasSample.talking
         case .ideasTalks: PhoneIdeasSample.talksPage
         case .ideasOffline: PhoneIdeasSample.offline
-        case .workspaces, .chat, .terminal, .idea, .talk, .voice: nil
+        case .ideasPhotos: PhoneIdeaPhotosSample.list
+        case .workspaces, .chat, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard,
+            .addToIdea:
+            nil
         }
     }
+
+    /// The screens over the Ideas tab that `--screen` opens with no tab.
+    static let overIdeas: [PhoneScreen] = [.idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea]
 }
 
 extension PhoneScreen {
@@ -62,12 +82,81 @@ extension PhoneScreen {
         case .workspaces: WorkspacesScreen().phoneTabBar(.workspaces)
         case .chat: ChatScreen()
         case .terminal: TerminalScreen()
-        case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline:
+        case .ideas, .ideasEmpty, .ideasTalking, .ideasTalks, .ideasOffline, .ideasPhotos:
             IdeasScreen(values: ideasSample ?? PhoneIdeasSample.empty).phoneTabBar(.ideas, talking: self == .ideasTalking)
-        case .idea: IdeaScreen(values: PhoneIdeasSample.idea)
+        case .idea: IdeaScreen(values: PhoneIdeasSample.idea, edit: {})
         case .talk: TalkScreen(values: PhoneTalksSample.talkValues)
         case .voice: PhoneVoiceSheetPicture()
+        case .editorNew:
+            PhoneSheetPicture {
+                IdeasScreen(values: PhoneIdeasSample.values()).phoneTabBar(.ideas)
+            } sheet: {
+                IdeaEditor(model: IdeaEditorModel(files: PhoneIdeaPhotosSample.files))
+            }
+        case .editorPhotos:
+            PhoneSheetPicture {
+                IdeaScreen(values: PhoneIdeaPhotosSample.idea, edit: {})
+            } sheet: {
+                IdeaEditor(
+                    model: IdeaEditorModel(
+                        editing: PhoneIdeaPhotosSample.tv, files: PhoneIdeaPhotosSample.files, cache: PhoneIdeaPhotosSample.cache()))
+            }
+        case .ideaPhotos: IdeaScreen(values: PhoneIdeaPhotosSample.idea, edit: {})
+        case .photoViewer: IdeaPhotoViewer(values: PhoneIdeaPhotosSample.viewer)
+        case .screenshotCard:
+            IdeasScreen(values: PhoneIdeasSample.values())
+                .phoneTabBar(.ideas)
+                .overlay(alignment: .bottom) {
+                    if let shot = PhoneIdeaPhotosSample.screenshot {
+                        PhoneScreenshotCardPlace(shot: Screenshot(id: 1, picture: shot), aboveTabBar: true)
+                    }
+                }
+        case .addToIdea:
+            PhoneSheetPicture {
+                IdeasScreen(values: PhoneIdeasSample.values()).phoneTabBar(.ideas)
+            } sheet: {
+                AddToIdeaSheet(values: PhoneIdeaPhotosSample.addToIdea)
+            }
         }
+    }
+}
+
+/// A sheet as the pictures draw it (card A1501): over the screen it opens
+/// from, which darkens behind it, as iOS presents a sheet at full height.
+struct PhoneSheetPicture<Behind: View, Sheet: View>: View {
+    @ViewBuilder var behind: Behind
+    @ViewBuilder var sheet: Sheet
+
+    private static var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: PhoneTheme.NewWorkspace.radius, topTrailingRadius: PhoneTheme.NewWorkspace.radius, style: .continuous)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            behind
+            Color.black.opacity(0.6).ignoresSafeArea()
+            // The surface goes down under the home indicator, as a sheet does.
+            sheet
+                .clipShape(Self.shape)
+                .background(alignment: .top) { Self.shape.fill(PhoneTheme.Color.surface).ignoresSafeArea(edges: .bottom) }
+                .padding(.top, PhoneTheme.NewWorkspace.headTop)
+        }
+    }
+}
+
+/// The card of a screenshot at its place: above the tab bar when one shows,
+/// else above the bottom of the screen (card A1501).
+struct PhoneScreenshotCardPlace: View {
+    var shot: Screenshot
+    var aboveTabBar: Bool
+    var actions = ScreenshotCardActions()
+
+    var body: some View {
+        ScreenshotCard(shot: shot, actions: actions)
+            .padding(.horizontal, PhoneTheme.Screenshot.side)
+            .padding(.bottom, (aboveTabBar ? PhoneTheme.TabBar.height : 0) + PhoneTheme.Screenshot.bottom)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
 
@@ -158,7 +247,9 @@ public struct PhoneRoot: View {
         case .chat: return [.chat(id)]
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
-        case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice: return []
+        case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
+            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea:
+            return []
         }
     }
 
@@ -167,7 +258,7 @@ public struct PhoneRoot: View {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return [.idea, .talk, .voice].contains(screen) || screen.ideasSample != nil ? screen : nil
+        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil ? screen : nil
     }
 
     public var body: some View {
@@ -275,6 +366,19 @@ struct PhoneLiveRoot: View {
     /// The Ideas tab (card A1001): the ideas and the talk.
     let ideas: IdeasStore
     let talk: VoiceTalk
+    /// Card A1501: the editor, the viewer, the screenshot card and the
+    /// pictures of the photos.
+    @State private var ideaFlow: IdeaFlow
+
+    init(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk) {
+        self.model = model
+        self.life = life
+        self.flow = flow
+        self.notifier = notifier
+        self.ideas = ideas
+        self.talk = talk
+        _ideaFlow = State(initialValue: IdeaFlow(ideas: ideas, talking: { talk.phase != .idle }))
+    }
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [PhoneLiveRoute] = []
@@ -342,6 +446,56 @@ struct PhoneLiveRoot: View {
             if kept != path { path = kept }
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
+        // Card A1501 (CONTRACTS-15.md 4.7): what the share extension left comes in each time the app comes to the front.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { ideas.takeShared() }
+        }
+        .overlay(alignment: .bottom) { screenshotCard }
+        .animation(.spring(duration: 0.35), value: ideaFlow.screenshots.shown?.id)
+        .sheet(item: Binding(get: { ideaFlow.sheet }, set: { ideaFlow.sheet = $0 })) { sheet in
+            ideaSheet(sheet)
+        }
+        #if os(iOS)
+        .fullScreenCover(item: Binding(get: { ideaFlow.viewing }, set: { ideaFlow.viewing = $0 })) { viewing in
+            IdeaPhotoViewer(
+                values: IdeaPhotoViewerValues(photos: viewing.photos.map { ideaFlow.pictures.tile($0, .full) }, start: viewing.start),
+                close: { [ideaFlow] in ideaFlow.viewing = nil }, load: { [ideaFlow] in await ideaFlow.pictures.load($0, .full) })
+        }
+        .task { await ideaFlow.screenshots.watch() }
+        #endif
+    }
+
+    /// The card of a screenshot (CONTRACTS-15.md 4.6), above the tab bar
+    /// while one shows.
+    @ViewBuilder private var screenshotCard: some View {
+        if let shot = ideaFlow.screenshots.shown, ideaFlow.sheet == nil {
+            let watch = ideaFlow.screenshots
+            PhoneScreenshotCardPlace(
+                shot: shot, aboveTabBar: tab == .workspaces ? path.isEmpty : ideaPath.isEmpty,
+                actions: ScreenshotCardActions(
+                    newIdea: { [ideaFlow] in ideaFlow.newIdea(with: shot.picture) },
+                    addToIdea: { [ideaFlow] in ideaFlow.addTo(with: shot.picture) }, touch: { watch.touch() }, close: { watch.close() }))
+        }
+    }
+
+    /// The editor, or the Add to an idea sheet (card A1501).
+    @ViewBuilder private func ideaSheet(_ sheet: IdeaSheet) -> some View {
+        let pictures = ideaFlow.pictures
+        switch sheet {
+        case .editor(let model):
+            IdeaEditor(
+                model: model, save: { [ideas] in ideas.save($0) }, close: { [ideaFlow] in ideaFlow.closeSheet() },
+                fullTile: { pictures.tile($0, .full) }, loadPhoto: { await pictures.load($0, $1) })
+        case .addTo(let shot):
+            AddToIdeaSheet(
+                values: AddToIdeaValues.of(
+                    ideas.all, now: Date(), shot: shot,
+                    tile: { [tiles = PhoneRoot.thumbs(of: ideas.all, pictures: pictures)] in
+                        tiles[$0.photoID] ?? IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height)
+                    }),
+                pick: { [ideaFlow] in ideaFlow.picked($0) }, cancel: { [ideaFlow] in ideaFlow.closeSheet() },
+                loadPhoto: { await pictures.load($0, .thumb) })
+        }
     }
 
     /// The two tabs. Both stay alive, so that each keeps its place and its
@@ -360,7 +514,8 @@ struct PhoneLiveRoot: View {
             .phoneTab(shown: tab == .workspaces)
             NavigationStack(path: $ideaPath) {
                 PhoneIdeasLive(
-                    model: model, ideas: ideas, talk: talk, open: { ideaPath.append(.idea($0)) }, openTalk: { ideaPath.append(.talk($0)) }
+                    model: model, ideas: ideas, talk: talk, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
+                    openTalk: { ideaPath.append(.talk($0)) }
                 )
                 .phoneTabBar(.ideas, talking: talk.phase != .idle, select: select)
                 .phoneHidesNavigationBar()
@@ -383,7 +538,8 @@ struct PhoneLiveRoot: View {
         }
         switch route {
         case .idea(let ideaID):
-            PhoneIdeaLive(ideas: ideas, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) })
+            PhoneIdeaLive(
+                ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) })
         case .talk(let talkID):
             PhoneTalkLive(
                 ideas: ideas, talk: talk, talkID: talkID, back: back, openIdea: { [$ideaPath] in $ideaPath.wrappedValue.append(.idea($0)) },
@@ -451,6 +607,8 @@ private struct PhoneIdeasLive: View {
     let model: PhoneModel
     let ideas: IdeasStore
     let talk: VoiceTalk
+    /// Card A1501: the editor, and the photos of the rows.
+    let flow: IdeaFlow
     let open: @MainActor @Sendable (String) -> Void
     let openTalk: @MainActor @Sendable (String) -> Void
 
@@ -458,8 +616,10 @@ private struct PhoneIdeasLive: View {
 
     var body: some View {
         IdeasScreen(
-            values: PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date()),
-            actions: PhoneRoot.ideasActions(ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true }))
+            values: PhoneRoot.ideasValues(ideas: ideas, talk: talk, hosts: model.hosts, now: Date(), pictures: flow.pictures),
+            actions: PhoneRoot.ideasActions(
+                ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true },
+                compose: { [flow] in flow.compose($0) }, loadPhoto: { [flow] in await flow.pictures.load($0, .thumb) }))
             .task { await ideas.refreshAll() }
             .sheet(isPresented: $voiceOpen) {
                 VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
@@ -521,6 +681,8 @@ private struct PhoneTalkLive: View {
 /// transcript (`IdeasStore.read`), asked again when the host becomes ready.
 private struct PhoneIdeaLive: View {
     let ideas: IdeasStore
+    /// Card A1501: Edit, the photos and their viewer.
+    let flow: IdeaFlow
     let ideaID: String
     let back: @MainActor @Sendable () -> Void
     /// Card A1101: "From the talk of <date>" opens the talk.
@@ -537,12 +699,17 @@ private struct PhoneIdeaLive: View {
 
     var body: some View {
         Group {
-            if let idea = full ?? ideas.all.first(where: { $0.ideaID == ideaID }) {
+            // The version that waits, or the newest of the list and the whole idea read (CONTRACTS-15.md 4.3).
+            if let idea = IdeaFlow.newest(ideas.version(ideaID), full) {
                 IdeaScreen(
                     values: IdeaValues.of(
                         idea, pending: ideas.isPending(ideaID), refused: ideas.refused[ideaID], transcript: transcript(of: idea), now: Date(),
-                        talkStarted: ideas.talks.first { $0.talkID == idea.talkID }?.started),
-                    back: back, retry: { attempt += 1 }, openTalk: openTalk)
+                        talkStarted: ideas.talks.first { $0.talkID == idea.talkID }?.started,
+                        photos: idea.photos.map { flow.pictures.tile($0, .large) }),
+                    back: back, retry: { attempt += 1 }, openTalk: openTalk,
+                    edit: { [flow, full] in flow.edit(ideaID, base: full) },
+                    openPhoto: { [flow] index in flow.open(idea.photos, at: index) },
+                    loadPhoto: { [flow] in await flow.pictures.load($0, .large) })
             } else {
                 PhoneNothingToShow(text: PhoneRoot.ideaGone, back: back)
             }
@@ -561,8 +728,8 @@ private struct PhoneIdeaLive: View {
 
     private func transcript(of idea: PhoneIdea) -> IdeaTranscript {
         if let full { return .lines(IdeaValues.lines(of: full.transcript)) }
-        // A typed idea has no talk: nothing to wait for.
-        if idea.source == PhoneIdea.Source.typed { return .lines([]) }
+        // A typed or shared idea has no talk: nothing to wait for.
+        if idea.source != PhoneIdea.Source.voice { return .lines([]) }
         return failure.map(IdeaTranscript.failed) ?? .loading
     }
 }
