@@ -20,7 +20,7 @@ use pitwall_store::ProjectRow;
 use tracing::warn;
 
 use super::address::{self, PgUrl};
-use super::env_file;
+use super::env_file::EnvFile;
 use crate::files;
 
 /// The first 16 bytes of every SQLite file (2.1 rule 3).
@@ -136,9 +136,9 @@ fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
     let mut candidates = Vec::new();
     let mut sqlite_files = Vec::new();
     let mut env_files = 0;
-    // The bytes of each folder's `.env`, for `${NAME}` (2.2 rule 5). It
-    // comes before the other `.env.*` of its folder in byte order.
-    let mut dot_envs: HashMap<&str, Vec<u8>> = HashMap::new();
+    // Each folder's `.env`, read once, for the `${NAME}` of every `.env.*`
+    // of that folder (2.2 rule 5). It comes before them in byte order.
+    let mut dot_envs: HashMap<&str, EnvFile> = HashMap::new();
     for (order, path) in paths.iter().enumerate() {
         let (folder_part, name) = path.rsplit_once('/').unwrap_or(("", path));
         if is_env_file(name) {
@@ -151,10 +151,10 @@ fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
             };
             env_files += 1;
             let beside = if name == ".env" { None } else { dot_envs.get(folder_part) };
-            let values = env_file::parse(&bytes, beside.map(Vec::as_slice));
-            candidates.extend(postgres_of(path, order, &values));
+            let file = EnvFile::read(&bytes, beside);
+            candidates.extend(postgres_of(path, order, file.values()));
             if name == ".env" {
-                dot_envs.insert(folder_part, bytes);
+                dot_envs.insert(folder_part, file);
             }
         } else if path == "supabase/config.toml" || path.ends_with("/supabase/config.toml") {
             if let Some(bytes) = read_small(folder, project, path) {
@@ -580,6 +580,44 @@ mod tests {
         // The walk stops at its cap too.
         let walked = find_within(&top, &project(&top), Caps { walk: 1, ..caps() });
         assert_eq!(walked.connections.len(), 1, "{:?}", addresses(&walked));
+    }
+
+    #[test]
+    fn e1301_unit_a_folders_dot_env_is_read_once_for_all_its_env_files() {
+        let (_dir, top) = folder();
+        write(&top.join(".env"), "HOST=db.example.com\n");
+        for index in 0..50 {
+            write(
+                &top.join(format!(".env.{index:02}")),
+                &format!("URL=postgres://u{index:02}@${{HOST}}/d\n"),
+            );
+        }
+        // Another folder's `.env` is read once too, and its names stay there.
+        write(&top.join("api/.env"), "HOST=api.example.com\n");
+        write(&top.join("api/.env.local"), "URL=postgres://api@${HOST}/d\n");
+        super::super::env_file::READS.with(|reads| reads.set(0));
+        let caps = Caps {
+            env_files: 60,
+            connections: 60,
+            ..caps()
+        };
+        let found = find_within(&top, &project(&top), caps);
+        // 53 files, each read once: `.env` is not read again for each of
+        // its 50 others (that was 103 reads).
+        assert_eq!(super::super::env_file::READS.with(std::cell::Cell::get), 53);
+        let found = found.answer();
+        assert_eq!(found.connections.len(), 51, "{:?}", addresses_of(&found));
+        // `.env.*` comes before `api/` in byte order.
+        assert_eq!(found.connections[50].address, "postgres://api@api.example.com:5432/d");
+        assert!(
+            found.connections[..50]
+                .iter()
+                .all(|c| c.address.ends_with("@db.example.com:5432/d"))
+        );
+    }
+
+    fn addresses_of(list: &pb::DataConnectionList) -> Vec<&str> {
+        list.connections.iter().map(|c| c.address.as_str()).collect()
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use common::engine_world::EngineWorld;
 use common::write;
-use pitwall_core::limits::{DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_SQL_MAX_BYTES, FILE_READ_MAX_BYTES};
+use pitwall_core::limits::{DATA_ENV_FILES_MAX, DATA_FILTER_VALUE_MAX_BYTES, DATA_FILTERS_MAX, DATA_SQL_MAX_BYTES, FILE_READ_MAX_BYTES};
 use pitwall_net::devices::CLI_DEVICE_ID;
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -180,6 +180,27 @@ fn e1301_sqlite_files_are_kept_by_their_first_bytes() {
         assert_eq!(sources(connection), [format!("{path}:")]);
         assert_eq!(connection.connection_id, id_of(&["sqlite", path]));
     }
+}
+
+#[test]
+fn e1301_a_hostile_dot_env_beside_its_env_files_costs_one_quick_read() {
+    // A `.env` of the read limit whose one value is `${` again and again,
+    // beside the most env files that the finder reads: each `${` once cost a
+    // search to the end of the value, and `.env` was read again for each
+    // `.env.*` (minutes; now one pass).
+    let f = Folder::new();
+    f.write(".env", &format!("A={}\n", "${".repeat((FILE_READ_MAX_BYTES as usize - 3) / 2)));
+    for index in 1..DATA_ENV_FILES_MAX {
+        f.write(
+            &format!(".env.{index:02}"),
+            &format!("URL=postgres://u{index:02}@h.example.com/d\n"),
+        );
+    }
+    let started = std::time::Instant::now();
+    let found = f.find();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    assert_eq!(found.connections.len(), DATA_ENV_FILES_MAX - 1);
 }
 
 // ------------------------------------------------- 2.3 Postgres connections

@@ -8,16 +8,41 @@ use std::collections::HashMap;
 
 use pitwall_core::limits::FILE_READ_MAX_BYTES;
 
-/// The keys and values of an env file by the rules of 2.2, in the order in
-/// which each key first appears; a key given twice has its later value
-/// (rule 6).
-///
-/// `beside` is the bytes of the file `.env` of the same folder, read for
-/// `${NAME}` (rule 5): `None` for `.env` itself, and when the folder has
-/// none. Bytes that are not UTF-8 read as U+FFFD.
-pub(crate) fn parse(bytes: &[u8], beside: Option<&[u8]>) -> Vec<(String, String)> {
-    let beside = beside.map(|beside| Values::read(beside, &Values::default())).unwrap_or_default();
-    Values::read(bytes, &beside).list
+/// One env file, read by the rules of 2.2. Reading is linear in the size of
+/// the file: a hostile file of a cloned project costs one pass.
+pub(crate) struct EnvFile(Values);
+
+impl EnvFile {
+    /// Reads the bytes of an env file. `beside` is the file `.env` of the
+    /// same folder, read before, for `${NAME}` (rule 5): `None` for `.env`
+    /// itself, and when the folder has none. The finder reads each folder's
+    /// `.env` once and gives it to every `.env.*` of that folder. Bytes that
+    /// are not UTF-8 read as U+FFFD.
+    pub(crate) fn read(bytes: &[u8], beside: Option<&EnvFile>) -> EnvFile {
+        let none = Values::default();
+        EnvFile(Values::read(bytes, beside.map_or(&none, |beside| &beside.0)))
+    }
+
+    /// The keys and values, in the order in which each key first appears; a
+    /// key given twice has its later value (rule 6).
+    pub(crate) fn values(&self) -> &[(String, String)] {
+        &self.0.list
+    }
+}
+
+/// `EnvFile::read` with the bytes of the `.env` beside, as the tests below
+/// write it.
+#[cfg(test)]
+fn parse(bytes: &[u8], beside: Option<&[u8]>) -> Vec<(String, String)> {
+    let beside = beside.map(|beside| EnvFile::read(beside, None));
+    EnvFile::read(bytes, beside.as_ref()).0.list
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files that `Values::read` read on this thread: a test of the
+    /// finder counts the reads of a folder's `.env`.
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The keys and values read so far, each key once.
@@ -51,6 +76,8 @@ impl Values {
     /// Reads a whole file. Lines end at `\n`, and a `\r` before it is
     /// removed; a quoted value can go on over several lines.
     fn read(bytes: &[u8], beside: &Values) -> Values {
+        #[cfg(test)]
+        READS.with(|reads| reads.set(reads.get() + 1));
         let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
         let mut values = Values::default();
         let mut at = 0;
@@ -104,19 +131,24 @@ impl Values {
         while let Some(open) = rest.find("${") {
             out.push_str(&rest[..open]);
             let after = &rest[open + 2..];
-            match after.find('}') {
-                Some(close) if is_key(&after[..close]) => {
-                    let name = &after[..close];
-                    out.push_str(self.get(name).or_else(|| beside.get(name)).unwrap_or_default());
-                    if out.len() > room {
-                        return None;
-                    }
-                    rest = &after[close + 1..];
+            // The name runs over the characters of a key only, so a `${`
+            // that holds none is passed in one step: a search for the next
+            // `}` from each `${` of a long value would cost its length again
+            // for each one.
+            let length = after
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+                .count();
+            let name = &after[..length];
+            if after[length..].starts_with('}') && is_key(name) {
+                out.push_str(self.get(name).or_else(|| beside.get(name)).unwrap_or_default());
+                if out.len() > room {
+                    return None;
                 }
-                _ => {
-                    out.push_str("${");
-                    rest = after;
-                }
+                rest = &after[length + 1..];
+            } else {
+                out.push_str("${");
+                rest = after;
             }
         }
         out.push_str(rest);
@@ -203,6 +235,63 @@ mod tests {
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// Reads `file` and says how long it took.
+    fn timed(file: &str) -> (Vec<(String, String)>, std::time::Duration) {
+        let started = std::time::Instant::now();
+        let values = parse(file.as_bytes(), None);
+        (values, started.elapsed())
+    }
+
+    const SECOND: std::time::Duration = std::time::Duration::from_secs(1);
+
+    #[test]
+    fn e1301_unit_a_file_of_unclosed_quotes_reads_within_a_second() {
+        // The largest file the finder reads. By rule 4 each opening quote
+        // closes at the quote of the next line (an opener can find no
+        // closing quote only when no quote of its kind follows, so at most
+        // once for each kind in a file): one key, `A`.
+        let n = FILE_READ_MAX_BYTES as usize;
+        for line in ["A=\"\n", "A='\n"] {
+            let (values, took) = timed(&line.repeat(n / line.len()));
+            assert!(took < SECOND, "{line:?}: {took:?}");
+            assert_eq!(values, pairs(&[("A", "\nA=")]), "{line:?}");
+        }
+        let (both, took) = timed(&"A=\"\nB='\n".repeat(n / 8));
+        assert!(took < SECOND, "both kinds: {took:?}");
+        assert_eq!(both, pairs(&[("A", "\nB='\nA="), ("B", "\nA=\"\nB=")]));
+        // One quote of each kind that never closes, at the end of a big file.
+        let (last, took) = timed(&format!("{}A=\"x\nB='y\n", "C=1\n".repeat(n / 4 - 4)));
+        assert!(took < SECOND, "unclosed at the end: {took:?}");
+        assert_eq!(last, pairs(&[("C", "1")]));
+    }
+
+    #[test]
+    fn e1301_unit_a_value_full_of_dollar_braces_expands_within_a_second() {
+        // Each `${` holds no name: the value stays as it is.
+        let n = FILE_READ_MAX_BYTES as usize;
+        let braces = |count: usize| "${".repeat(count);
+        for (what, file, value) in [
+            ("no }", format!("A={}\n", braces((n - 3) / 2)), braces((n - 3) / 2)),
+            (
+                "a } at the end",
+                format!("A={}}}\n", braces((n - 4) / 2)),
+                format!("{}}}", braces((n - 4) / 2)),
+            ),
+            ("in quotes", format!("A=\"{}\"\n", braces((n - 5) / 2)), braces((n - 5) / 2)),
+        ] {
+            let (values, took) = timed(&file);
+            assert!(took < SECOND, "{what}: {took:?}");
+            assert_eq!(values.len(), 1, "{what}");
+            assert!(values[0].1 == value, "{what}: the value changed");
+        }
+    }
+
+    #[test]
+    fn e1301_unit_what_a_name_in_braces_is() {
+        let text = "A=1\nB=${A}|${A }|${ A}|${}|${1A}|${_A}|${A.b-c}|${A|${${A}}|$${A}|${A}}\n";
+        assert_eq!(read(text)[1].1, "1|${A }|${ A}|${}|${1A}|||${A|${1}|$1|1}");
     }
 
     #[test]
