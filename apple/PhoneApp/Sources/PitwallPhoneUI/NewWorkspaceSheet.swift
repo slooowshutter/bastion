@@ -145,8 +145,8 @@ struct NewWorkspaceSheet: View {
     }
 }
 
-/// The wash under the finger, as the rows of the list.
-private struct NewWorkspaceRowStyle: ButtonStyle {
+/// The wash under the finger, as the rows of the list. Also the rows of `PhoneChatSettings`.
+struct NewWorkspaceRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(
