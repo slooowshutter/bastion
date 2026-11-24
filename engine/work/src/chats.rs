@@ -350,6 +350,13 @@ pub(crate) struct State {
     /// the last turn that ended without one: none of them is tried again
     /// (9.2). In memory only: it survives no restart, and that is accepted.
     limited: HashSet<String>,
+    /// The owner chose the account of now: by `update_chat`, or by name at
+    /// `create_chat`. Such a chat never goes back to the first account by
+    /// itself (9.3).
+    // ponytail: in memory only, as `limited`. After a restart of the engine
+    // a chat that the owner put on a later account can go back once; read
+    // the `by` of its newest `account` note at the load if that matters.
+    owner_account: bool,
     /// The prompt that the engine starts itself after a limit, before the
     /// queue (9.2): it is accepted and delivered at once, to the next
     /// process that is ready.
@@ -2731,7 +2738,10 @@ impl Engine {
             (None, _) if self.start_runs(chat, st) => {}
             // Every kind starts beside the lock: Codex and ACP run their
             // side commands there, Claude Code its listings (card E66c).
-            (None, _) => self.begin_start(chat, st),
+            (None, _) => {
+                self.back_to_first(chat, st);
+                self.begin_start(chat, st);
+            }
             // CONTRACTS-12.md 9.4: the answers to the server choices of a
             // Claude start come here again (`claude_toggled`, `toggle_timer`).
             (Some(run), true) if run.ready && !run.toggles.is_empty() => {}
@@ -3072,6 +3082,7 @@ impl Engine {
         self.store(|s| s.insert_chat_with(&row, parent_chat_id, &capabilities))?;
         let mut state = State::new(row, journal, kind);
         state.capabilities = capabilities;
+        state.owner_account = !create.account.is_empty();
         state.parent_chat_id = parent_chat_id.to_string();
         state.model_provider = agent.model_provider.is_some();
         let chat = self.add_chat(state)?;
@@ -3082,7 +3093,8 @@ impl Engine {
 
     /// The account of a new chat (13.1, CONTRACTS-3.md 3.2, CONTRACTS-6.md
     /// 9.1): for `claude` and `codex`, empty is the organization's first
-    /// account of that kind, else `a`; `a` or the name of an account of the
+    /// account of that kind that is not full (9.3), or its first one when
+    /// all are, else `a`; `a` or the name of an account of the
     /// organization of that kind (another one: `NOT_FOUND`). A Codex entry
     /// with a model provider: `provider:<provider>`, and an `account` in
     /// the command is `INVALID_ARGUMENT`. `acp`: always `a` (another:
@@ -3105,7 +3117,14 @@ impl Engine {
         }
         let (accounts, _) = self.kind_accounts_of(workspace_id, kind)?;
         match asked {
-            "" => Ok(accounts.first().cloned().unwrap_or_else(|| "a".to_string())),
+            // The first account that is not full (CONTRACTS-6.md 9.3), so a
+            // new chat does not hit a limit that is known. All full: the first.
+            "" => Ok(accounts
+                .iter()
+                .find(|account| accounts::qualifies(&self.fresh_limits(kind, account)))
+                .or(accounts.first())
+                .cloned()
+                .unwrap_or_else(|| "a".to_string())),
             "a" => Ok("a".to_string()),
             named if accounts.iter().any(|account| account == named) => Ok(named.to_string()),
             named => Err(EngineError::not_found(format!(
@@ -3790,6 +3809,43 @@ impl Engine {
         }
     }
 
+    /// CONTRACTS-6.md 9.3: a prompt starts a process for a chat on a later
+    /// account of the order. When an account before it can take the chat
+    /// again (its full window reset), the chat goes back to the first such
+    /// one before the start, with the note `account` `by` `back`. Only with
+    /// the automatic change, never for a chat whose account the owner
+    /// chose, and never in the middle of the work of a limit: the prompt
+    /// of the engine, a wait, or the first turn on a new account.
+    ///
+    /// A chat has no process here mostly after the idle stop
+    /// (`AGENT_IDLE_STOP`, 1 hour), which is as long as the prompt cache of
+    /// Claude Code: the move then costs no cache.
+    // ponytail: a start for another reason (a stop by the owner, a restart
+    // of the engine) moves the chat too, and its first turn on the first
+    // account reads the chat with no cache. Compare the end of its last
+    // turn with the cache's life if that cost shows.
+    fn back_to_first(&self, chat: &Chat, st: &mut State) {
+        let busy = st.next_account.is_some() || st.again.is_some() || st.again_accepted() || st.limit_wait().is_some();
+        if st.owner_account || busy || st.came_from.is_some() || st.gone_back.is_some() || !self.limit_rule(st) {
+            return;
+        }
+        let kind = st.decoder.kind();
+        let (accounts, automatic) = match self.kind_accounts_of(&chat.workspace_id, kind) {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the accounts of a chat could not be read; it stays on its account");
+                return;
+            }
+        };
+        if !automatic {
+            return;
+        }
+        if let Some(to) = accounts::earlier_account(&accounts, &st.row.account, &st.limited, |account| self.can_take(kind, account)) {
+            st.next_account = Some((to, "back"));
+            self.apply_account(chat, st);
+        }
+    }
+
     /// Writes the note `limit_wait` for the account of now: the chat is in
     /// `LIMIT_WAIT`, with the earliest reset of a full window of that
     /// account, or 0 when its samples name none.
@@ -3842,6 +3898,7 @@ impl Engine {
         if by == "limit" && st.gone_back.is_none() {
             st.came_from = Some(from);
         }
+        st.owner_account = by == "user";
         st.row.account = to;
         self.save_row(st);
         // A chat that waits shows the reset of the account that it has now.
@@ -3968,6 +4025,7 @@ impl State {
             want_start: false,
             next_account: None,
             limited: HashSet::new(),
+            owner_account: false,
             again: None,
             again_id: None,
             came_from: None,

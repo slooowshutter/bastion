@@ -109,7 +109,8 @@ pub fn notice_action(level: pb::NoticeLevel, text: &str, action: &str, subject: 
 }
 
 /// The chat goes on under another account, before the next start of a
-/// process (CONTRACTS-6.md 9.1). `by` is `user` or `limit`.
+/// process (CONTRACTS-6.md 9.1). `by` is `user`, `limit`, or `back` when
+/// the chat goes back to the first account after its reset (9.3).
 pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
     bytes(json!({ "pitwall": "account", "from": from, "to": to, "by": by }))
 }
