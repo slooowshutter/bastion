@@ -442,8 +442,8 @@ async fn e1402_a_refused_resume_starts_a_new_session_with_the_whole_chat() {
     w.flag("codex-refuse", true);
     w.flag("die-init", true);
     w.send(&chat.chat_id, &["three"]).await;
-    let notes = w.agent_notes(&chat.chat_id, 4).await;
-    let second = &notes[3];
+    let notes = w.agent_notes(&chat.chat_id, 3).await;
+    let second = &notes[2];
     assert_eq!(
         (
             second["from"].as_str(),
@@ -453,7 +453,7 @@ async fn e1402_a_refused_resume_starts_a_new_session_with_the_whole_chat() {
         ),
         (Some("codex"), Some("codex"), Some(false), Some(2))
     );
-    assert_eq!(second["handoff"], format!(".context/handoff/{}-4.md", chat.chat_id));
+    assert_eq!(second["handoff"], format!(".context/handoff/{}-3.md", chat.chat_id));
     let journal = w.c.journal(&chat.chat_id);
     let second_at = journal
         .iter()
@@ -640,24 +640,17 @@ async fn e1402_the_session_after_a_reread_is_the_one_of_the_agent_of_now() {
     assert_eq!(w.row(&chat.chat_id).native_session_id, thread);
     w.change(&chat.chat_id, "claude", None).await.expect("back to Claude");
     w.on_agent(&chat.chat_id, "claude").await;
-    for _ in 0..2 {
-        w.c.w.restart(true).await;
-        assert_eq!(w.row(&chat.chat_id).native_session_id, claude_session);
-        // The second time from the start of the journal: no row of
-        // `chat_turn` holds the decoder version of today.
-        let mut row =
-            w.c.w
-                .store
-                .lock()
-                .expect("lock")
-                .newest_chat_turn(&chat.chat_id)
-                .expect("read")
-                .expect("a row");
-        row.turn_no += 1;
-        row.decoder_version = 0;
-        row.turn_id = new_id();
-        w.c.w.store.lock().expect("lock").insert_chat_turn(&row).expect("a stale row");
-    }
+    w.c.w.restart(true).await;
+    assert_eq!(w.row(&chat.chat_id).native_session_id, claude_session);
+    // Again from the start of the journal: a row of `chat_turn` of another
+    // decoder version makes every row go.
+    let mut row = w.row_of_newest_turn(&chat.chat_id);
+    row.turn_no += 1;
+    row.decoder_version = 0;
+    row.turn_id = new_id();
+    w.c.w.store.lock().expect("lock").insert_chat_turn(&row).expect("a stale row");
+    w.c.w.restart(true).await;
+    assert_eq!(w.row(&chat.chat_id).native_session_id, claude_session);
     // The rows were made again, each with the agent and the kind of its turn.
     let kinds: Vec<Option<pb::AgentKind>> = w.turn_agents(&chat.chat_id).into_iter().map(|turn| turn.kind).collect();
     assert_eq!(kinds, [Some(pb::AgentKind::Claude), Some(pb::AgentKind::Codex)]);

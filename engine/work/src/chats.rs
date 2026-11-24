@@ -5193,3 +5193,209 @@ mod e417_tests {
         c.w.engine.stop_agents().await;
     }
 }
+
+// The world of the tests of card E1402, as the acceptance tests load it: it
+// names the helpers of `world` as `common`.
+#[cfg(test)]
+use world as common;
+#[cfg(test)]
+#[path = "../tests/common/e1402_world.rs"]
+mod e1402_world;
+
+/// Card E1402 (CONTRACTS-14.md 2.2, 2.5 and 10.2): a failure or a crash at
+/// a moment inside a change of agent, which a test outside the crate cannot
+/// reach. A test holds the change at a pause point, then poisons the lock
+/// of the store (every write of the next step fails) or kills the engine
+/// (`EngineWorld::restart(false)`: the change never goes on).
+#[cfg(test)]
+mod e1402_tests {
+    use std::time::Duration;
+
+    use super::e1402_world::{SwapWorld, claude_texts, codex_texts};
+    use super::world::codex_world::notices;
+    use super::*;
+
+    fn pause_at(engine: &Engine, name: &'static str) {
+        *engine.chats().pause.at.lock().expect("the hook") = Some(name);
+    }
+
+    async fn paused(engine: &Engine, name: &str) {
+        tokio::time::timeout(Duration::from_secs(60), engine.chats().pause.reached.notified())
+            .await
+            .unwrap_or_else(|_| panic!("no change came to {name}"));
+    }
+
+    fn go_on(engine: &Engine) {
+        engine.chats().pause.go.notify_one();
+    }
+
+    /// The lock of the store is poisoned: every call of the store fails.
+    fn poison(w: &SwapWorld) {
+        let store = w.c.w.store.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _held = store.lock();
+            panic!("a test poisons the lock of the store");
+        });
+        assert!(poisoned.join().is_err());
+    }
+
+    /// `update_chat` with `agent` in a task: it waits at a pause point.
+    fn change_in_task(w: &SwapWorld, chat_id: &str, agent: &str) -> tokio::task::JoinHandle<Result<pb::Chat, EngineError>> {
+        let (engine, update) = (
+            w.c.w.engine.clone(),
+            pb::UpdateChat {
+                chat_id: chat_id.to_string(),
+                agent: Some(agent.to_string()),
+                ..Default::default()
+            },
+        );
+        tokio::spawn(async move { engine.update_chat(update).await })
+    }
+
+    /// A chat of Claude with one turn, and no process.
+    async fn claude_chat(w: &SwapWorld) -> pb::Chat {
+        let chat = w.chat("claude").await;
+        w.turn(&chat.chat_id, "one", 1).await;
+        w.c.stop_chat(&chat.chat_id).await;
+        chat
+    }
+
+    /// 2.2: a failure before step 2 keeps the old agent, with the warning
+    /// and no action; nothing is written of the change.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_failure_before_the_note_keeps_the_old_agent() {
+        let w = SwapWorld::new().await;
+        let chat = claude_chat(&w).await;
+        pause_at(&w.c.w.engine, "agent:change");
+        let change = change_in_task(&w, &chat.chat_id, "codex");
+        paused(&w.c.w.engine, "agent:change").await;
+        poison(&w);
+        go_on(&w.c.w.engine);
+        let answered = change.await.expect("the task").expect("an answer");
+        w.c.w.store.clear_poison();
+        assert_eq!((answered.agent.as_str(), answered.next_agent.as_str()), ("claude", ""));
+        assert_eq!(w.row(&chat.chat_id).agent, "claude");
+        assert!(w.c.notes(&chat.chat_id, "agent").is_empty());
+        let warning = notices(&w.c.events(&chat.chat_id).await).pop().expect("the warning");
+        assert_eq!((warning.level(), warning.action.as_str()), (pb::NoticeLevel::Warning, ""));
+        assert!(
+            warning.text.starts_with("Bastion could not change the agent: ") && warning.text.ends_with(". Choose it again."),
+            "{}",
+            warning.text
+        );
+        // The chat goes on with its agent.
+        w.turn(&chat.chat_id, "two", 2).await;
+        assert_eq!(w.claude_prompts().len(), 2);
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.2: a failure at step 4 is an error with `retry`; `retry_chat`
+    /// finishes the change (no second note). In another chat `send_prompt`
+    /// finishes it before its start, and the turn runs on the new agent with
+    /// the handoff.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_failure_at_step_4_is_finished_by_the_next_start() {
+        let w = SwapWorld::new().await;
+        for by_retry in [true, false] {
+            let chat = claude_chat(&w).await;
+            pause_at(&w.c.w.engine, "agent:rows");
+            let change = change_in_task(&w, &chat.chat_id, "codex");
+            paused(&w.c.w.engine, "agent:rows").await;
+            poison(&w);
+            go_on(&w.c.w.engine);
+            let answered = change.await.expect("the task").expect("an answer");
+            w.c.w.store.clear_poison();
+            assert_eq!(answered.state(), pb::SessionState::Exited);
+            assert_eq!(w.row(&chat.chat_id).agent, "claude", "step 4 did not run");
+            assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1, "the journal says the new agent");
+            let error = notices(&w.c.events(&chat.chat_id).await).pop().expect("the notice");
+            assert_eq!((error.level(), error.action.as_str()), (pb::NoticeLevel::Error, "retry"));
+            assert!(
+                error.text.starts_with("Bastion could not finish the change of agent: "),
+                "{}",
+                error.text
+            );
+            let session = w.row(&chat.chat_id).native_session_id;
+            match by_retry {
+                true => {
+                    w.c.retry(&chat.chat_id).await;
+                    assert_eq!(w.row(&chat.chat_id).agent, "codex");
+                }
+                false => {
+                    let before = w.codex_turns().len();
+                    w.turn(&chat.chat_id, "two", 2).await;
+                    let turns = w.codex_turns();
+                    assert_eq!(turns.len(), before + 1);
+                    assert!(codex_texts(&turns[before])[0].starts_with("# The chat so far"));
+                    assert_eq!(
+                        w.claude_prompts().iter().filter(|prompt| claude_texts(prompt) == ["two"]).count(),
+                        0
+                    );
+                }
+            }
+            assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1, "no second note");
+            assert_eq!(w.session_of(&chat.chat_id, "claude").expect("its row").native_session_id, session);
+            assert_eq!(w.agents(&chat.chat_id).next_agent, "");
+        }
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.5 rule 1: the engine dies between the note and the rows. The open
+    /// does step 4 from the note, with no second note; the old agent's
+    /// session is kept in its row of `chat_session` (3.3 rule 4), and the
+    /// handoff goes with the next turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_crash_between_the_note_and_the_rows_keeps_the_old_session() {
+        let mut w = SwapWorld::new().await;
+        let chat = claude_chat(&w).await;
+        let session = w.row(&chat.chat_id).native_session_id;
+        pause_at(&w.c.w.engine, "agent:rows");
+        let _never = change_in_task(&w, &chat.chat_id, "codex");
+        paused(&w.c.w.engine, "agent:rows").await;
+        w.c.w.restart(false).await;
+        let row = w.row(&chat.chat_id);
+        assert_eq!((row.agent.as_str(), row.native_session_id.as_str()), ("codex", ""));
+        assert_eq!(w.session_of(&chat.chat_id, "claude").expect("its row").native_session_id, session);
+        assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1);
+        assert_eq!(w.c.listed(&chat.chat_id).agent, "codex");
+        w.turn(&chat.chat_id, "two", 2).await;
+        let texts = codex_texts(&w.codex_turns()[0]);
+        assert!(
+            texts[0].starts_with("# The chat so far") && texts[0].contains("> one"),
+            "{}",
+            texts[0]
+        );
+        assert_eq!(texts[1], "two");
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.2 step 3 and 2.5 rule 1: a chat in `LIMIT_WAIT` whose engine dies
+    /// between the note and the prompt of step 3. The limit turn never runs
+    /// twice: the chat is `EXITED` on the new agent, and the owner's next
+    /// prompt runs once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_crash_before_the_prompt_of_a_wait_never_runs_the_turn_twice() {
+        let mut w = SwapWorld::new().await;
+        let chat = w.chat("codex").await;
+        w.flag("limit", true);
+        w.turn(&chat.chat_id, "one", 1).await;
+        w.c.wait_listed(&chat.chat_id, "the wait", |listed| listed.state() == pb::SessionState::LimitWait)
+            .await;
+        w.c.stop_chat(&chat.chat_id).await;
+        pause_at(&w.c.w.engine, "agent:again");
+        let _never = change_in_task(&w, &chat.chat_id, "claude");
+        paused(&w.c.w.engine, "agent:again").await;
+        w.c.w.restart(false).await;
+        assert_eq!(w.row(&chat.chat_id).agent, "claude");
+        let listed = w.c.listed(&chat.chat_id);
+        assert_eq!((listed.state(), listed.queued), (pb::SessionState::Exited, 0));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(w.claude_prompts().is_empty(), "the limit turn did not run again");
+        w.turn(&chat.chat_id, "two", 2).await;
+        let prompts = w.claude_prompts();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(claude_texts(&prompts[0]).last().map(String::as_str), Some("two"));
+        assert_eq!(w.c.notes(&chat.chat_id, "turn").len(), 2);
+        w.c.w.engine.stop_agents().await;
+    }
+}

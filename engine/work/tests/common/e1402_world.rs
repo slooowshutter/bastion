@@ -335,6 +335,11 @@ impl SwapWorld {
         self.c.w.store.lock().expect("lock").chat(chat_id).expect("read").expect("the chat")
     }
 
+    pub fn row_of_newest_turn(&self, chat_id: &str) -> pitwall_store::ChatTurnRow {
+        let store = self.c.w.store.lock().expect("lock");
+        store.newest_chat_turn(chat_id).expect("read").expect("a row")
+    }
+
     pub fn agents(&self, chat_id: &str) -> ChatAgents {
         self.c.w.store.lock().expect("lock").chat_agents(chat_id).expect("read")
     }
