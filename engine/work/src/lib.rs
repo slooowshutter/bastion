@@ -69,6 +69,10 @@ mod review;
 pub mod search;
 pub mod secrets;
 pub mod shared;
+// Part 11 (CONTRACTS-11.md sections 3 to 5), card E1101: the talk that the
+// host runs, and the tools of the voice agent.
+pub mod talk;
+mod talk_tools;
 pub mod tool_memory;
 mod tool_profile;
 pub mod tools;

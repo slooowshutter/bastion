@@ -76,7 +76,7 @@ private actor SearchHost {
             commands.append(command)
             reply.commandResult.commandID = command.commandID
             reply.commandResult.result = answer(command) ?? .done(PWDone())
-        case .unsubscribe, .pairRequest, .keyProof, .pairCancel, nil:
+        case .unsubscribe, .pairRequest, .keyProof, .pairCancel, .talkAudio, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }
