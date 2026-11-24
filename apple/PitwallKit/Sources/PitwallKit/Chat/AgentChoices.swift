@@ -117,12 +117,16 @@ public enum AgentChoices {
         return AgentMenuLine(id: agent.agentID, name: name)
     }
 
-    /// Card A1401 (CONTRACTS-14.md 8.1 point 2): the agents that the limit
+    /// Part 14 (CONTRACTS-14.md 8.1 point 2): the agents that the limit
     /// card offers, "Continue on <name>": every agent other than `current`,
     /// in the order of `ordered`, whose status is not known yet or is found
     /// with a login that is not `LOGGED_OUT`.
     public static func limitAgents(agents: [PWAgent], statuses: [String: PWAgentStatus], current: String) -> [PWAgent] {
-        notBuilt("A1401")
+        ordered(agents).filter { agent in
+            guard agent.agentID != current else { return false }
+            guard let status = statuses[agent.agentID] else { return true }
+            return status.found && status.login != .loggedOut
+        }
     }
 
     /// One line for each agent of `ordered(agents)`, in that order, with the
