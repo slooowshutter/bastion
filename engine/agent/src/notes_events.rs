@@ -200,11 +200,17 @@ fn note_notice(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<
     vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Notice(notice))]
 }
 
-/// The chat goes on under another account (CONTRACTS-6.md 9.1).
+/// The chat goes on under another account (CONTRACTS-6.md 9.1), or goes
+/// back to an account whose limit reset (9.3).
 fn note_account(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+    let to = get_str(obj, "to");
+    let text = match get_str(obj, "by") {
+        "back" => format!("Back on account {to}: its limit reset"),
+        _ => format!("Now on account {to}"),
+    };
     let notice = pb::Notice {
         level: pb::NoticeLevel::Info as i32,
-        text: format!("Now on account {}", get_str(obj, "to")),
+        text,
         ..Default::default()
     };
     vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Notice(notice))]
