@@ -190,6 +190,8 @@ struct Batch {
     more: bool,
     /// The reading stopped at the cap: the session is closed (3.8).
     cut_short: bool,
+    /// The first row kept passes the limit alone.
+    too_big: bool,
     /// The `ROLLBACK` failed: the session is closed.
     broken: bool,
     elapsed_ms: u32,
@@ -262,11 +264,13 @@ impl Sessions {
     /// `read_data_rows` (3.7) for `run`, on the browse session: the object
     /// and every column named must be in the kept schema (`NOT_FOUND` as
     /// 3.6, `INVALID_ARGUMENT` for a column); the one `SELECT` of 3.7, names
-    /// from the kept schema in `"…"` and values as `'…'` literals (rules 4
+    /// from the kept schema in `"…"` and values as `E'…'` literals (rules 4
     /// and 5), `LIMIT DATA_PAGE_ROWS + 1`; the answer with the columns of the
     /// schema, at most `DATA_PAGE_ROWS` rows and `DATA_RESULT_BYTES`,
     /// `more`, `elapsed_ms`. A failed statement, a timeout and a stop are
-    /// `DataResult.error` (3.11).
+    /// `DataResult.error` (3.11). An `offset` above `i64::MAX` is
+    /// `INVALID_ARGUMENT`; a first row that alone passes `DATA_RESULT_BYTES`
+    /// is `INTERNAL`.
     pub(crate) async fn read_data_rows(
         &self,
         target: &Target<'_>,
@@ -284,7 +288,10 @@ impl Sessions {
             first_only: false,
             stop: false,
         };
-        let batch = self.command(&kept, Role::Browse, target, Some(run), &sql, &limits).await?;
+        let batch = fits(
+            "read_data_rows",
+            self.command(&kept, Role::Browse, target, Some(run), &sql, &limits).await?,
+        )?;
         checked("read_data_rows", page(columns, batch))
     }
 
@@ -292,7 +299,8 @@ impl Sessions {
     /// as it is inside the transaction of 3.3, the rows read as they come
     /// (`simple_query_raw`), at most `DATA_QUERY_ROWS_MAX` and
     /// `DATA_RESULT_BYTES` (then `more`, a cancel request, and the session
-    /// closed); the first result that gives rows, `notice` when the text held
+    /// closed); the first statement that gives rows, else the last one,
+    /// `notice` when the text held
     /// several statements, `tag` the first keyword of the statement that gave
     /// the answer and its row count. Columns have names only.
     pub(crate) async fn run_data_query(
@@ -309,7 +317,10 @@ impl Sessions {
             first_only: true,
             stop: true,
         };
-        let batch = self.command(&kept, Role::Console, target, Some(run), &query.sql, &limits).await?;
+        let batch = fits(
+            "run_data_query",
+            self.command(&kept, Role::Console, target, Some(run), &query.sql, &limits).await?,
+        )?;
         checked("run_data_query", console_answer(&query.sql, batch))
     }
 
@@ -336,7 +347,10 @@ impl Sessions {
             first_only: false,
             stop: false,
         };
-        let batch = self.command(&kept, Role::Browse, target, Some(run), &sql, &limits).await?;
+        let batch = fits(
+            "read_data_cell",
+            self.command(&kept, Role::Browse, target, Some(run), &sql, &limits).await?,
+        )?;
         let mut answer = page(columns, batch);
         // One row at most: `more` would only say the key was not unique.
         answer.more = false;
@@ -487,10 +501,19 @@ async fn connect(target: &Target<'_>) -> Result<Session, EngineError> {
         config.password(password.expose());
     }
     let tls = Tls::new(ssl, modes.check).await.map_err(failed)?;
-    let (client, connection) = match tokio::time::timeout(DATA_CONNECT_TIMEOUT, config.connect(tls.clone())).await {
-        Ok(Ok(opened)) => opened,
-        Ok(Err(error)) => return Err(failed(reason(&error))),
-        Err(_) => return Err(failed(format!("no answer within {} seconds", DATA_CONNECT_TIMEOUT.as_secs()))),
+    let deadline = tokio::time::Instant::now() + DATA_CONNECT_TIMEOUT;
+    let (client, connection) = match open(&config, &tls, deadline).await {
+        Ok(opened) => opened,
+        // As libpq (3.4): with `prefer`, a TLS handshake that fails is
+        // tried once more without TLS.
+        Err(Some(error)) if ssl == SslMode::Prefer && postgres_tls::handshake_failed(&error) => {
+            config.ssl_mode(SslMode::Disable);
+            match open(&config, &tls, deadline).await {
+                Ok(opened) => opened,
+                Err(again) => return Err(failed(format!("{}; without TLS: {}", reason(&error), open_failure(again.as_ref())))),
+            }
+        }
+        Err(error) => return Err(failed(open_failure(error.as_ref()))),
     };
     let number = SESSION_NUMBERS.fetch_add(1, Ordering::Relaxed);
     let connection = tokio::spawn(async move {
@@ -506,6 +529,29 @@ async fn connect(target: &Target<'_>) -> Result<Session, EngineError> {
         used: Instant::now(),
         number,
     })
+}
+
+/// What a session's connection task drives.
+type Opened = (
+    Client,
+    tokio_postgres::Connection<tokio_postgres::Socket, postgres_tls::Stream<tokio_postgres::Socket>>,
+);
+
+/// One try to open a session by `deadline`. `Err(None)`: no answer in
+/// time.
+async fn open(config: &tokio_postgres::Config, tls: &Tls, deadline: tokio::time::Instant) -> Result<Opened, Option<tokio_postgres::Error>> {
+    match tokio::time::timeout_at(deadline, config.connect(tls.clone())).await {
+        Ok(opened) => opened.map_err(Some),
+        Err(_) => Err(None),
+    }
+}
+
+/// The `<reason>` of a try of `open`.
+fn open_failure(error: Option<&tokio_postgres::Error>) -> String {
+    match error {
+        Some(error) => reason(error),
+        None => format!("no answer within {} seconds", DATA_CONNECT_TIMEOUT.as_secs()),
+    }
 }
 
 /// What stops the statement of a session: a cancel request on a new
@@ -534,11 +580,13 @@ fn prefix(timeout: Duration) -> String {
 /// back. An `Err` is a session that broke.
 async fn send(session: &Session, run: Option<&Run>, sql: &str, limits: &Limits) -> Result<Batch, tokio_postgres::Error> {
     if let Some(run) = run {
-        run.set_stop(stopper(session));
-        // A stop between the check before the turn and now.
+        // A stop that came while the run waited for its turn: nothing is
+        // sent, and no cancel goes to the session, where it could stop the
+        // next command.
         if run.stopped() {
             return Ok(Batch::stopped());
         }
+        run.set_stop(stopper(session));
     }
     let started = Instant::now();
     let read = read_answer(&session.client, sql, limits).await;
@@ -571,20 +619,24 @@ async fn read_answer(client: &Client, sql: &str, limits: &Limits) -> Result<Batc
         let index = done.checked_sub(PREFIX_STATEMENTS);
         match message {
             Ok(SimpleQueryMessage::RowDescription(columns)) => {
-                if index.is_some() && (!limits.first_only || shown.is_none()) {
-                    shown = shown.or(index);
+                if index.is_some() && shown.is_none() {
                     let names: Vec<String> = columns.iter().map(|column| column.name().to_string()).collect();
                     current.bytes = result_columns_len(&names);
                     current.columns = Some(names);
                 }
             }
             Ok(SimpleQueryMessage::Row(row)) => {
-                if index.is_none() || (limits.first_only && index != shown) || batch.more {
+                let Some(index) = index else { continue };
+                // The console keeps the first statement that gives rows (3.8).
+                if (limits.first_only && *shown.get_or_insert(index) != index) || batch.more {
                     continue;
                 }
-                let row = data_row(&row, limits.cell)?;
+                let row = data_row(&row, limits.cell);
                 let cost = field_len(row.encoded_len());
                 if current.rows.len() >= limits.rows || current.bytes.saturating_add(cost) > limits.bytes {
+                    // A first row that alone passes the limit can never be
+                    // answered: `INTERNAL`, not an empty page (3.7 rule 6).
+                    batch.too_big = current.rows.is_empty();
                     batch.more = true;
                     if limits.stop {
                         batch.cut_short = true;
@@ -675,6 +727,15 @@ fn no_table(namespace: &str, name: &str) -> EngineError {
     EngineError::not_found(format!("No table {namespace}.{name}. Refresh the schema."))
 }
 
+/// A first row that alone passes `DATA_RESULT_BYTES` can never be
+/// answered: `INTERNAL` (3.7 rule 6), unless a statement error came.
+fn fits(what: &str, batch: Batch) -> Result<Batch, EngineError> {
+    if batch.too_big && batch.error.is_none() {
+        return Err(EngineError::internal(what, "one row alone is above DATA_RESULT_BYTES"));
+    }
+    Ok(batch)
+}
+
 /// An answer above `DATA_RESULT_BYTES` is `INTERNAL` (3.1 rule 7).
 fn checked<T: Message>(what: &str, answer: T) -> Result<T, EngineError> {
     let bytes = answer.encoded_len();
@@ -713,11 +774,24 @@ fn result_columns<'a>(columns: impl Iterator<Item = &'a pb::DataColumn>) -> Vec<
 }
 
 /// A row of Postgres's text values, each cut at `max` bytes (3.11).
-fn data_row(row: &SimpleQueryRow, max: usize) -> Result<pb::DataRow, tokio_postgres::Error> {
+fn data_row(row: &SimpleQueryRow, max: usize) -> pb::DataRow {
     let cells = (0..row.len())
-        .map(|index| row.try_get(index).map(|value| cell(value, max)))
-        .collect::<Result<_, _>>()?;
-    Ok(pb::DataRow { cells })
+        .map(|index| match row.try_get(index) {
+            Ok(value) => cell(value, max),
+            // Not UTF-8 (a `SQL_ASCII` database): the driver gives no
+            // bytes of such a value, so it shows as one U+FFFD, cut, and
+            // the session goes on (3.11).
+            Err(error) => {
+                tracing::debug!(error = %reason(&error), "a postgres value is not UTF-8");
+                pb::DataCell {
+                    text: char::REPLACEMENT_CHARACTER.to_string(),
+                    cut: true,
+                    ..Default::default()
+                }
+            }
+        })
+        .collect();
+    pb::DataRow { cells }
 }
 
 /// A cell of 3.11: `NULL` apart from an empty text; the text cut at a
@@ -743,11 +817,13 @@ fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// A Postgres literal (3.7 rule 5): in `'…'`, every `'` doubled. Safe only
-/// because `prefix` sets `standard_conforming_strings` in the same
-/// transaction, so a `\` is a plain character.
+/// A Postgres literal (3.7 rule 5): `E'…'`, every `\` and every `'`
+/// doubled. An `E` string reads `\` as an escape whatever
+/// `standard_conforming_strings` says; the `SET LOCAL` of `prefix` cannot
+/// help, as Postgres reads the whole text before it runs its first
+/// statement.
 fn literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 // ----------------------------------------------------- the kept schema
@@ -858,6 +934,9 @@ fn structure_sql(namespace: &str, name: &str) -> String {
 
 /// The `SELECT` of 3.7.
 fn rows_sql(namespace: &str, object: &pb::DataObject, read: &pb::ReadDataRows) -> Result<String, EngineError> {
+    if i64::try_from(read.offset).is_err() {
+        return Err(EngineError::invalid(format!("offset must be at most {}", i64::MAX)));
+    }
     let names: Vec<String> = object.columns.iter().map(|column| ident(&column.name)).collect();
     let mut sql = format!("SELECT {} FROM {}.{}", names.join(", "), ident(namespace), ident(&object.name));
     let conditions = read
@@ -1181,23 +1260,25 @@ fn console_answer(sql: &str, batch: Batch) -> pb::DataResult {
     let words = keywords(sql);
     let word = |index: usize| words.get(index).map_or("", String::as_str);
     let mut results = batch.results;
-    match results.iter().position(|output| output.columns.is_some()) {
-        Some(at) => {
-            let output = results.swap_remove(at);
-            answer.tag = format!("{} {}", word(at), output.rows.len()).trim_start().to_string();
-            answer.columns = output
-                .columns
-                .unwrap_or_default()
-                .into_iter()
-                .map(|name| pb::DataResultColumn {
-                    name,
-                    r#type: String::new(),
-                })
-                .collect();
-            answer.rows = output.rows;
-            answer.more = batch.more;
-        }
-        None => answer.tag = words.last().cloned().unwrap_or_default(),
+    // The first statement that gives rows, else the last one (3.8).
+    let given = results.iter().position(|output| !output.rows.is_empty());
+    if let Some(at) = given.or_else(|| results.len().checked_sub(1)) {
+        let output = results.swap_remove(at);
+        answer.tag = match output.columns {
+            Some(_) => format!("{} {}", word(at), output.rows.len()).trim_start().to_string(),
+            None => word(at).to_string(),
+        };
+        answer.columns = output
+            .columns
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| pb::DataResultColumn {
+                name,
+                r#type: String::new(),
+            })
+            .collect();
+        answer.rows = output.rows;
+        answer.more = batch.more;
     }
     if words.len() > 1 {
         answer.notice = ONLY_FIRST.to_string();
@@ -1335,10 +1416,13 @@ mod tests {
     fn e1302_unit_names_and_literals() {
         assert_eq!(ident("users"), "\"users\"");
         assert_eq!(ident("we\"ird \"\"name"), "\"we\"\"ird \"\"\"\"name\"");
-        assert_eq!(literal("plain"), "'plain'");
-        assert_eq!(literal("it's"), "'it''s'");
-        assert_eq!(literal("\\'; DROP TABLE t; --"), "'\\''; DROP TABLE t; --'");
-        assert_eq!(literal(""), "''");
+        assert_eq!(literal("plain"), "E'plain'");
+        assert_eq!(literal("it's"), "E'it''s'");
+        assert_eq!(literal("\\"), "E'\\\\'");
+        // `\'` cannot end the literal early, whatever the server's setting.
+        assert_eq!(literal("\\'; COMMIT; DELETE FROM t; --"), "E'\\\\''; COMMIT; DELETE FROM t; --'");
+        assert_eq!(literal("café ☕"), "E'café ☕'");
+        assert_eq!(literal(""), "E''");
     }
 
     #[test]
@@ -1411,6 +1495,23 @@ mod tests {
         );
         let none = console_answer("set x = 1; set y = 2", batch(vec![output(None, 0), output(None, 0)]));
         assert_eq!((none.tag.as_str(), none.columns.len()), ("SET", 0));
+        // A result with no rows is not the answer when a later one has rows.
+        let later = console_answer(
+            "select 1 where false; select 2",
+            batch(vec![output(Some(&["a"]), 0), output(Some(&["b"]), 1)]),
+        );
+        assert_eq!((later.tag.as_str(), later.columns[0].name.as_str()), ("SELECT 1", "b"));
+        // None gives rows: the last statement, with its columns if it has some.
+        let empty = console_answer(
+            "set x = 1; select 1 where false",
+            batch(vec![output(None, 0), output(Some(&["a"]), 0)]),
+        );
+        assert_eq!((empty.tag.as_str(), empty.columns.len(), empty.rows.len()), ("SELECT 0", 1, 0));
+        let last = console_answer(
+            "select 1 where false; reset x",
+            batch(vec![output(Some(&["a"]), 0), output(None, 0)]),
+        );
+        assert_eq!((last.tag.as_str(), last.columns.len()), ("RESET", 0));
         let failed = console_answer("select x", Batch::stopped());
         assert_eq!(
             failed.error.map(|error| (error.code, error.message)),
@@ -1512,13 +1613,16 @@ mod tests {
         assert_eq!(
             filtered.ok(),
             Some(
-                "SELECT \"b\", \"a\", \"c\" FROM \"s\".\"t\"\"x\" WHERE pg_catalog.left(\"c\"::text, pg_catalog.char_length('x''y')) = 'x''y' \
+                "SELECT \"b\", \"a\", \"c\" FROM \"s\".\"t\"\"x\" WHERE pg_catalog.left(\"c\"::text, pg_catalog.char_length(E'x''y')) = E'x''y' \
                  AND \"a\" IS NULL ORDER BY \"a\", \"b\" LIMIT 201 OFFSET 0"
                     .into()
             )
         );
         let code = |result: Result<String, EngineError>| result.err().map(|error| error.code);
         assert_eq!(code(read(&|r| r.sort_column = "nope".into())), Some(ErrorCode::InvalidArgument));
+        assert_eq!(code(read(&|r| r.offset = i64::MAX as u64)), None);
+        assert_eq!(code(read(&|r| r.offset = i64::MAX as u64 + 1)), Some(ErrorCode::InvalidArgument));
+        assert_eq!(code(read(&|r| r.offset = u64::MAX)), Some(ErrorCode::InvalidArgument));
         let unknown = read(&|r| {
             r.filters = vec![pb::DataFilter {
                 column: "c\"; DROP TABLE t; --".into(),

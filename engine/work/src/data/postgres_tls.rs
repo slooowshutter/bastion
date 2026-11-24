@@ -63,6 +63,17 @@ pub(crate) fn modes(sslmode: &str, channel_binding: &str) -> Result<Modes, Strin
     Ok(Modes { ssl, check, binding })
 }
 
+/// A TLS handshake that failed, told apart from every other failure of a
+/// connect: with `prefer`, it is tried once more without TLS (3.4).
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct Handshake(#[from] io::Error);
+
+/// True when opening a session failed in its TLS handshake.
+pub(crate) fn handshake_failed(error: &tokio_postgres::Error) -> bool {
+    std::error::Error::source(error).is_some_and(|cause| cause.is::<Handshake>())
+}
+
 /// The TLS of one session and of its cancel requests. `None`: no TLS
 /// (`disable`, or a Unix socket).
 #[derive(Clone)]
@@ -247,8 +258,8 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     type Stream = Stream<S>;
-    type Error = io::Error;
-    type Future = Pin<Box<dyn Future<Output = io::Result<Stream<S>>> + Send>>;
+    type Error = Handshake;
+    type Future = Pin<Box<dyn Future<Output = Result<Stream<S>, Handshake>> + Send>>;
 
     fn connect(self, stream: S) -> Self::Future {
         Box::pin(async move {

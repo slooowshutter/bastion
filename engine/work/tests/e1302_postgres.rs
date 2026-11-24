@@ -42,20 +42,39 @@ struct Server {
     port: u16,
 }
 
+/// The servers of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A Unix socket only.
+    Plain,
+    /// Also `127.0.0.1` with `ssl=on` and a self-signed certificate,
+    /// `hostssl` only.
+    Tls,
+    /// Also `127.0.0.1` with `ssl=on`, but only a TLS 1.2 cipher with RSA
+    /// key exchange, which `rustls` does not offer: every handshake fails.
+    /// `host` takes TCP with or without TLS.
+    BrokenTls,
+}
+
 static PLAIN: Mutex<Weak<Server>> = Mutex::new(Weak::new());
 static WITH_TLS: Mutex<Weak<Server>> = Mutex::new(Weak::new());
+static BROKEN_TLS: Mutex<Weak<Server>> = Mutex::new(Weak::new());
 /// `CREATE DATABASE` one at a time: each copies `template1`.
 static CREATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The server of the file, started now when no test holds it.
-async fn server(tls: bool) -> Arc<Server> {
+async fn server(kind: Kind) -> Arc<Server> {
     tokio::task::spawn_blocking(move || {
-        let slot = if tls { &WITH_TLS } else { &PLAIN };
+        let slot = match kind {
+            Kind::Plain => &PLAIN,
+            Kind::Tls => &WITH_TLS,
+            Kind::BrokenTls => &BROKEN_TLS,
+        };
         let mut shared = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(server) = shared.upgrade() {
             return server;
         }
-        let server = Arc::new(Server::start(tls));
+        let server = Arc::new(Server::start(kind));
         *shared = Arc::downgrade(&server);
         server
     })
@@ -64,11 +83,9 @@ async fn server(tls: bool) -> Arc<Server> {
 }
 
 impl Server {
-    /// `initdb`, then `pg_ctl start`: a Unix socket only, or with `tls`
-    /// also `127.0.0.1` with `ssl=on`, a self-signed certificate, and
-    /// `hostssl` only for TCP. The role `app` logs in with a password
-    /// (SCRAM); `postgres` is trusted on the socket.
-    fn start(tls: bool) -> Server {
+    /// `initdb`, then `pg_ctl start` as `kind` says. The role `app` logs in
+    /// with a password (SCRAM); `postgres` is trusted on the socket.
+    fn start(kind: Kind) -> Server {
         // On `PATH`, else Homebrew's (section 6).
         let bin = std::env::var_os("PATH")
             .iter()
@@ -100,7 +117,7 @@ impl Server {
         );
         let folder = server.socket();
         let mut settings = format!("unix_socket_directories = '{folder}'\nport = {port}\nfsync = off\nautovacuum = off\n");
-        let hba = if tls {
+        let hba = if kind != Kind::Plain {
             let (key, certificate) = (format!("{folder}/server.key"), format!("{folder}/server.crt"));
             let made = Command::new("/usr/bin/openssl")
                 .args([
@@ -129,7 +146,12 @@ impl Server {
             settings.push_str(&format!(
                 "listen_addresses = '127.0.0.1'\nssl = on\nssl_cert_file = '{certificate}'\nssl_key_file = '{key}'\n"
             ));
-            "local all all trust\nhostssl all all 127.0.0.1/32 scram-sha-256\n"
+            if kind == Kind::BrokenTls {
+                settings.push_str("ssl_max_protocol_version = 'TLSv1.2'\nssl_ciphers = 'AES256-GCM-SHA384'\n");
+                "local all all trust\nhost all all 127.0.0.1/32 scram-sha-256\n"
+            } else {
+                "local all all trust\nhostssl all all 127.0.0.1/32 scram-sha-256\n"
+            }
         } else {
             settings.push_str("listen_addresses = ''\n");
             "local all app scram-sha-256\nlocal all all trust\n"
@@ -194,11 +216,20 @@ impl Server {
 
     /// A new database made by `setup`.
     async fn database(&self, setup: &str) -> String {
+        self.database_with("", setup).await
+    }
+
+    /// A new database with the `options` of `CREATE DATABASE`, made by
+    /// `setup`.
+    async fn database_with(&self, options: &str, setup: &str) -> String {
         let name = format!("t_{}", &new_id().replace('-', "")[..16]);
         {
             let _one = CREATING.lock().await;
             let admin = self.admin("postgres").await;
-            admin.batch_execute(&format!("CREATE DATABASE {name}")).await.expect("a database");
+            admin
+                .batch_execute(&format!("CREATE DATABASE {name} {options}"))
+                .await
+                .expect("a database");
         }
         if !setup.is_empty() {
             self.admin(&name).await.batch_execute(setup).await.expect("the setup");
@@ -448,7 +479,7 @@ const SCHEMA: &str = "
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_the_schema_of_a_database() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database(SCHEMA).await;
     // A temporary table makes `pg_temp_N` and `pg_toast_temp_N`.
     let admin = server.admin(&database).await;
@@ -533,7 +564,7 @@ async fn e1302_the_schema_of_a_database() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_kept_schema_answers_with_no_query_until_refresh() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("CREATE TABLE stays (x int); CREATE TABLE leaves (y int);").await;
     let admin = server.admin(&database).await;
     let w = EngineWorld::new("exit 1").await;
@@ -561,7 +592,7 @@ async fn e1302_a_kept_schema_answers_with_no_query_until_refresh() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_the_structure_of_a_table_and_of_a_view() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database(
             "CREATE TABLE teams (id int PRIMARY KEY, name text CONSTRAINT teams_name_key UNIQUE);
@@ -679,7 +710,7 @@ async fn e1302_the_structure_of_a_table_and_of_a_view() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_rows_come_in_pages_in_key_order_with_their_values() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database(
             "CREATE TABLE items (id int PRIMARY KEY, name text, grp int, data bytea, big text);
@@ -758,6 +789,12 @@ async fn e1302_rows_come_in_pages_in_key_order_with_their_values() {
     ascending.descending = true;
     assert_eq!(column(&db.rows(ascending).await.expect("by id"), 0)[0], "450");
 
+    // An `offset` that no `bigint` holds: refused before any SQL.
+    let mut far = db.page("items");
+    far.offset = u64::MAX;
+    let error = db.rows(far).await.expect_err("too far");
+    assert_eq!(error.code, ErrorCode::InvalidArgument as i32, "{}", error.message);
+
     // A column that is not in the schema.
     let mut wrong = db.page("items");
     wrong.sort_column = "nope".into();
@@ -776,7 +813,7 @@ async fn e1302_rows_come_in_pages_in_key_order_with_their_values() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_every_filter_op() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database(
             "CREATE TABLE people (id int PRIMARY KEY, name text, n int);
@@ -820,7 +857,7 @@ async fn e1302_every_filter_op() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_the_literal_rule_finds_exactly_the_rows_and_drops_nothing() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database(
             "CREATE TABLE t (id int PRIMARY KEY, v text);
@@ -859,9 +896,157 @@ async fn e1302_the_literal_rule_finds_exactly_the_rows_and_drops_nothing() {
     w.registry.shutdown().await;
 }
 
+/// The values of the literal rule (3.7 rule 5), with their `id`.
+const TRICKY: [(&str, &str); 7] = [
+    ("1", "'"),
+    ("2", "\\"),
+    ("3", "\\'"),
+    ("4", "\\'; COMMIT; DELETE FROM t; --"),
+    ("5", "'; DROP TABLE x; --"),
+    ("6", "café ☕ 日本"),
+    ("7", "plain"),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1302_the_literal_rule_holds_with_standard_conforming_strings_off() {
+    let server = server(Kind::Plain).await;
+    let database = server
+        .database(
+            r#"CREATE TABLE t (id int PRIMARY KEY, v text);
+               INSERT INTO t VALUES (1, $v$'$v$), (2, $v$\$v$), (3, $v$\'$v$), (4, $v$\'; COMMIT; DELETE FROM t; --$v$),
+                   (5, $v$'; DROP TABLE x; --$v$), (6, 'café ☕ 日本'), (7, 'plain');
+               CREATE TABLE x (y int); INSERT INTO x VALUES (1);
+               CREATE TABLE k (id text PRIMARY KEY, v int); INSERT INTO k SELECT v, id FROM t;
+               CREATE TABLE "it's \ odd" (id int PRIMARY KEY, "na'me\" text); INSERT INTO "it's \ odd" VALUES (1, 'one');"#,
+        )
+        .await;
+    let admin = server.admin("postgres").await;
+    admin
+        .batch_execute(&format!("ALTER DATABASE {database} SET standard_conforming_strings = off"))
+        .await
+        .expect("off");
+    let w = EngineWorld::new("exit 1").await;
+    let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
+    // The engine's sessions start with the setting off.
+    let setting = db
+        .query("SELECT reset_val FROM pg_settings WHERE name = 'standard_conforming_strings'")
+        .await
+        .expect("the setting");
+    assert_eq!(column(&setting, 0), ["off"]);
+    let schema = db.schema(false).await.expect("the schema");
+    assert_eq!(object(&schema, "public", "it's \\ odd").columns[1].name, "na'me\\");
+
+    use DataFilterOp::*;
+    for (id, value) in TRICKY {
+        assert_eq!(db.filtered("t", &[("v", Equal, value)]).await, [id], "{value}");
+        assert_eq!(
+            db.filtered("t", &[("v", StartsWith, value)]).await.first().map(String::as_str),
+            Some(id),
+            "{value}"
+        );
+        assert_eq!(
+            db.filtered("t", &[("v", Contains, value)]).await.first().map(String::as_str),
+            Some(id),
+            "{value}"
+        );
+        let cell = db.cell("k", "v", &[value]).await.expect("a cell");
+        assert_eq!(cell.error, None, "{value}");
+        assert_eq!(column(&cell, 0), [id], "{value}");
+    }
+    assert_eq!(db.filtered("t", &[("v", Contains, "\\")]).await, ["2", "3", "4"]);
+    assert_eq!(
+        db.filtered("t", &[("v", NotEqual, "\\'; COMMIT; DELETE FROM t; --")]).await.len(),
+        6
+    );
+    // A name with `'` and `\` in a structure read, a page and a cell.
+    let odd = db.structure("it's \\ odd").await.expect("the structure");
+    assert_eq!(odd.primary_key_name, "it's \\ odd_pkey");
+    assert!(odd.has_size && odd.indexes.len() == 1);
+    assert_eq!(db.filtered("it's \\ odd", &[("na'me\\", Equal, "one")]).await, ["1"]);
+    let named = db.cell("it's \\ odd", "na'me\\", &["1"]).await.expect("a cell");
+    assert_eq!(column(&named, 0), ["one"]);
+    // Nothing ran: every table and row is there.
+    let checks = server.admin(&database).await;
+    assert_eq!(one(&checks, "SELECT count(*) FROM t").await, "7");
+    assert_eq!(one(&checks, "SELECT count(*) FROM x").await, "1");
+    assert_eq!(one(&checks, "SELECT count(*) FROM k").await, "7");
+    w.registry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1302_a_first_row_above_the_result_limit_is_internal() {
+    let server = server(Kind::Plain).await;
+    let columns: Vec<String> = (1..=200).map(|n| format!("c{n} text")).collect();
+    let values: Vec<String> = (1..=200).map(|_| "repeat('a', 5000)".to_string()).collect();
+    let database = server
+        .database(&format!(
+            "CREATE TABLE fat (id int PRIMARY KEY, {}); INSERT INTO fat SELECT 1, {};",
+            columns.join(", "),
+            values.join(", ")
+        ))
+        .await;
+    let w = EngineWorld::new("exit 1").await;
+    let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
+    db.schema(false).await.expect("the schema");
+    // 200 cells of 4 KB: one row alone passes `DATA_RESULT_BYTES`.
+    let error = db.rows(db.page("fat")).await.expect_err("too big");
+    assert_eq!(error.code, ErrorCode::Internal as i32, "{}", error.message);
+    let console = db.query("SELECT * FROM fat").await.expect_err("too big");
+    assert_eq!(console.code, ErrorCode::Internal as i32, "{}", console.message);
+    // Both sessions go on.
+    assert_eq!(column(&db.query("SELECT 5").await.expect("again"), 0), ["5"]);
+    let mut narrow = db.page("fat");
+    narrow.filters = vec![pb::DataFilter {
+        column: "id".into(),
+        op: DataFilterOp::Equal as i32,
+        value: "2".into(),
+    }];
+    let none = db.rows(narrow).await.expect("no rows");
+    assert!(none.rows.is_empty() && !none.more);
+    w.registry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1302_bytes_that_are_not_utf8_show_as_a_replacement_and_keep_the_session() {
+    let server = server(Kind::Plain).await;
+    let database = server
+        .database_with(
+            "ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0",
+            "CREATE TABLE latin (id int PRIMARY KEY, v text); INSERT INTO latin VALUES (1, E'caf\\xe9'), (2, 'plain');",
+        )
+        .await;
+    let w = EngineWorld::new("exit 1").await;
+    let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
+    db.schema(false).await.expect("the schema");
+    let replaced = pb::DataCell {
+        text: "\u{FFFD}".into(),
+        cut: true,
+        ..Default::default()
+    };
+    // Postgres itself refuses to send them as UTF-8: a statement error.
+    let page = db.rows(db.page("latin")).await.expect("a page");
+    assert_eq!(statement_error(&page).code, "22021");
+    let pid = |result: pb::DataResult| column(&result, 0)[0].clone();
+    let before = pid(db.query("SELECT pg_backend_pid()").await.expect("a pid"));
+    // With the client's encoding changed, they reach the driver: one
+    // U+FFFD, and the session goes on.
+    let console = db
+        .query("SET LOCAL client_encoding = 'SQL_ASCII'; SELECT v FROM latin ORDER BY id")
+        .await
+        .expect("the console");
+    assert_eq!(console.error, None);
+    assert_eq!(console.rows[0].cells[0], replaced);
+    assert_eq!(console.rows[1].cells[0].text, "plain");
+    assert_eq!(pid(db.query("SELECT pg_backend_pid()").await.expect("the same session")), before);
+    let mut plain = db.page("latin");
+    plain.offset = 1;
+    assert_eq!(column(&db.rows(plain).await.expect("the browse session goes on"), 1), ["plain"]);
+    w.registry.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_page_of_wide_rows_stops_before_the_result_limit() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database(
             "CREATE TABLE wide (id int PRIMARY KEY, body text);
@@ -906,7 +1091,7 @@ async fn e1302_a_page_of_wide_rows_stops_before_the_result_limit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_the_console_gives_rows_and_the_tag_in_a_read_only_transaction() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database("CREATE TABLE people (id int PRIMARY KEY, name text); INSERT INTO people VALUES (1, 'a'), (2, 'b'), (3, NULL), (4, 'd');")
         .await;
@@ -965,7 +1150,7 @@ async fn e1302_the_console_gives_rows_and_the_tag_in_a_read_only_transaction() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_the_console_cap_sets_more_and_the_next_run_opens_a_new_session() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("").await;
     let admin = server.admin(&database).await;
     let w = EngineWorld::new("exit 1").await;
@@ -1001,7 +1186,7 @@ async fn e1302_the_console_cap_sets_more_and_the_next_run_opens_a_new_session() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_several_statements_give_the_first_result_and_the_notice() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("").await;
     let w = EngineWorld::new("exit 1").await;
     let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
@@ -1024,12 +1209,26 @@ async fn e1302_several_statements_give_the_first_result_and_the_notice() {
     let none = db.query("SET LOCAL work_mem = '8MB'; RESET work_mem;").await.expect("no rows");
     assert_eq!((none.tag.as_str(), none.columns.len()), ("RESET", 0));
     assert_eq!(none.notice, "Only the first result is shown.");
+    // The first statement that gives rows, not the first result.
+    let later = db.query("SELECT 1 AS a WHERE false; SELECT 2 AS b").await.expect("rows later");
+    let names: Vec<&str> = later.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        (names, column(&later, 0), later.tag.as_str()),
+        (vec!["b"], vec!["2".to_string()], "SELECT 1")
+    );
+    assert_eq!(later.notice, "Only the first result is shown.");
+    // None gives rows: the last statement.
+    let empty = db
+        .query("SET LOCAL work_mem = '8MB'; SELECT 1 AS a WHERE false")
+        .await
+        .expect("no rows");
+    assert_eq!((empty.tag.as_str(), empty.columns.len(), empty.rows.len()), ("SELECT 0", 1, 0));
     w.registry.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_syntax_error_gives_its_position_and_sqlstate() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("").await;
     let w = EngineWorld::new("exit 1").await;
     let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
@@ -1050,7 +1249,7 @@ async fn e1302_a_syntax_error_gives_its_position_and_sqlstate() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_write_fails_with_25006_and_changes_nothing() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database("CREATE TABLE people (id int PRIMARY KEY, name text); INSERT INTO people VALUES (1, 'a'), (2, 'b');")
         .await;
@@ -1082,7 +1281,7 @@ async fn e1302_a_write_fails_with_25006_and_changes_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_statement_past_its_timeout_gives_57014() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("").await;
     let w = EngineWorld::new("exit 1").await;
     let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
@@ -1138,7 +1337,7 @@ async fn stop_a_sleep(db: &Db<'_>, admin: &Client) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_stop_data_run_cancels_a_running_statement() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("").await;
     let admin = server.admin(&database).await;
     let w = EngineWorld::new("exit 1").await;
@@ -1149,11 +1348,65 @@ async fn e1302_stop_data_run_cancels_a_running_statement() {
     w.registry.shutdown().await;
 }
 
+/// Runs `read` in the engine apart, for a test that stops it.
+fn spawn_rows(db: &Db<'_>, read: pb::ReadDataRows) -> tokio::task::JoinHandle<pb::CommandResult> {
+    let engine = db.w.engine.clone();
+    let command = pb::Command {
+        command_id: new_id(),
+        body: Some(Body::ReadDataRows(read)),
+    };
+    tokio::spawn(async move { engine.execute(command, true).await })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1302_a_run_stopped_while_it_waits_sends_nothing_and_cancels_nothing() {
+    let server = server(Kind::Plain).await;
+    let database = server
+        .database("CREATE VIEW slow AS SELECT 1 AS s FROM pg_sleep(1.5); CREATE TABLE t (id int PRIMARY KEY); INSERT INTO t VALUES (1);")
+        .await;
+    let admin = server.admin(&database).await;
+    let w = EngineWorld::new("exit 1").await;
+    let db = browse(&w, "shop", &server.url("postgres", &database, "")).await;
+    db.schema(false).await.expect("the schema");
+    // A holds the browse session; B and C wait their turn behind it.
+    let first = spawn_rows(&db, db.page("slow"));
+    wait_for(
+        &admin,
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bastion' AND state = 'active' AND query LIKE '%\"slow\"%'",
+        "1",
+    )
+    .await;
+    let waiting = db.page("t");
+    let stopped_id = waiting.run_id.clone();
+    let second = spawn_rows(&db, waiting);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let third = spawn_rows(&db, db.page("slow"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stopped = db.w.run(Body::StopDataRun(pb::StopDataRun { run_id: stopped_id })).await;
+    assert!(matches!(stopped, Ok(Outcome::Done(_))), "{stopped:?}");
+    let answer = |result: pb::CommandResult| match result.result {
+        Some(Outcome::DataResult(result)) => result,
+        other => panic!("not data_result: {other:?}"),
+    };
+    let first = answer(first.await.expect("A ends"));
+    assert_eq!((first.error.as_ref(), first.rows.len()), (None, 1), "A ran whole");
+    let second = answer(second.await.expect("B ends"));
+    let error = statement_error(&second);
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        ("57014", "canceling statement due to user request")
+    );
+    // No cancel went to the session: C, sent after B, runs whole.
+    let third = answer(third.await.expect("C ends"));
+    assert_eq!((third.error.as_ref(), third.rows.len()), (None, 1), "C was cancelled");
+    w.registry.shutdown().await;
+}
+
 // ------------------------------------------------------------ 3.9 cell
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_the_full_value_of_a_cell() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server
         .database(
             "CREATE TABLE docs (id int PRIMARY KEY, body text);
@@ -1211,7 +1464,7 @@ async fn e1302_the_full_value_of_a_cell() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_wrong_password_names_the_reason_and_not_the_password() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("CREATE TABLE x (y int);").await;
     let w = EngineWorld::new("exit 1").await;
     let wrong = browse(&w, "wrong", &server.url("app:made-up-wrong-9", &database, "")).await;
@@ -1254,7 +1507,7 @@ async fn e1302_a_certificate_file_or_an_unknown_mode_is_refused_before_connectin
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e1302_tls_by_sslmode_with_channel_binding_and_a_cancel() {
-    let server = server(true).await;
+    let server = server(Kind::Tls).await;
     let database = server.database("CREATE TABLE x (y int);").await;
     let admin = server.admin(&database).await;
     let w = EngineWorld::new("exit 1").await;
@@ -1297,8 +1550,28 @@ async fn e1302_tls_by_sslmode_with_channel_binding_and_a_cancel() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn e1302_prefer_tries_once_more_without_tls_when_the_handshake_fails() {
+    let server = server(Kind::BrokenTls).await;
+    let database = server.database("CREATE TABLE x (y int);").await;
+    let w = EngineWorld::new("exit 1").await;
+    let on_tls = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
+    for (name, parameters) in [("prefer", ""), ("allow", "sslmode=allow"), ("explicit", "sslmode=prefer")] {
+        let db = browse(&w, name, &server.tcp_url(&database, parameters)).await;
+        let schema = db.schema(false).await.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(schema.namespaces[0].objects[0].name, "x");
+        assert_eq!(column(&db.query(on_tls).await.expect("pg_stat_ssl"), 0), ["f"], "{name}");
+    }
+    // `require` does not fall back.
+    let required = browse(&w, "require", &server.tcp_url(&database, "sslmode=require")).await;
+    let error = required.schema(false).await.expect_err("refused");
+    assert_eq!(error.code, ErrorCode::ToolFailed as i32);
+    assert!(error.message.contains("error performing TLS handshake"), "{}", error.message);
+    w.registry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn e1302_a_connection_that_leaves_the_list_closes_its_sessions() {
-    let server = server(false).await;
+    let server = server(Kind::Plain).await;
     let database = server.database("CREATE TABLE x (y int);").await;
     let admin = server.admin(&database).await;
     let w = EngineWorld::new("exit 1").await;
