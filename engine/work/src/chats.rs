@@ -3843,63 +3843,62 @@ fn cause_of(error: &EngineError) -> &str {
 }
 
 /// The handoff file of CONTRACTS-14.md 4.4 rule 1, `file` relative to the
-/// workspace `folder`: never through a link. `.context` and
-/// `.context/handoff` must be folders and no links (`symlink_metadata`);
-/// `.context/handoff` is made with mode 0700 when it is missing. The text
-/// goes into a new file beside the target, made with `O_CREAT | O_EXCL |
-/// O_NOFOLLOW` and mode 0600, which is then renamed over the target. The
+/// workspace `folder` (`.context/handoff/<name>`): never through a link.
+/// Every step after the open of the workspace folder goes by a folder
+/// descriptor, so no path is resolved again after a check: `.context` and
+/// `.context/handoff` are opened with `O_DIRECTORY | O_NOFOLLOW` (a link or
+/// a file there is refused; one that is missing is made with mode 0700 and
+/// opened again the same way); the text goes into a new file beside the
+/// target, made in that folder with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode
+/// 0600, which is then renamed over the target in that same folder. The
 /// error is a text with no path of the host. Blocking.
 fn write_handoff(folder: &std::path::Path, file: &str, text: &str) -> Result<(), String> {
+    use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, mkdirat, openat, renameat, statat, unlinkat};
+    use rustix::io::Errno;
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let is_folder = |path: &std::path::Path, name: &str| match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(format!("{name} is a link")),
-        Ok(meta) if !meta.is_dir() => Err(format!("{name} is not a folder")),
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("{name} cannot be read: {error}")),
+    let in_folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let workspace =
+        openat(CWD, folder, in_folder, Mode::empty()).map_err(|error| format!("the workspace folder cannot be opened: {error}"))?;
+    // A folder below, never a link: what is there is told apart for the text only.
+    let below = |parent: &rustix::fd::OwnedFd, name: &str, label: &str| -> Result<rustix::fd::OwnedFd, String> {
+        let open = || openat(parent, name, in_folder | OFlags::NOFOLLOW, Mode::empty());
+        let refused = |error: Errno| match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => format!("{label} is a link"),
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::Directory => format!("{label} is not a folder"),
+            _ => format!("{label} cannot be opened: {error}"),
+        };
+        match open() {
+            Ok(opened) => Ok(opened),
+            Err(Errno::NOENT) => {
+                match mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => return Err(format!("{label} could not be made: {error}")),
+                }
+                open().map_err(refused)
+            }
+            Err(error) => Err(refused(error)),
+        }
     };
-    let made = |error: std::io::Error, name: &str| match error.kind() {
-        std::io::ErrorKind::AlreadyExists => Ok(()),
-        _ => Err(format!("{name} could not be made: {error}")),
-    };
-    let context = folder.join(".context");
-    if !is_folder(&context, ".context")? {
-        std::fs::create_dir(&context).or_else(|error| made(error, ".context"))?;
-    }
-    let handoff = context.join("handoff");
-    if !is_folder(&context, ".context")? || !is_folder(&handoff, ".context/handoff")? {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&handoff)
-            .or_else(|error| made(error, ".context/handoff"))?;
-    }
-    // Looked at again: a link made meanwhile is refused too.
-    if !is_folder(&context, ".context")? || !is_folder(&handoff, ".context/handoff")? {
-        return Err(".context/handoff is not a folder".to_string());
-    }
-    let target = folder.join(file);
-    let name = target
+    let context = below(&workspace, ".context", ".context")?;
+    let handoff = below(&context, "handoff", ".context/handoff")?;
+    let name = std::path::Path::new(file)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let beside = handoff.join(format!(".{name}.{}", new_id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&beside)
-        .and_then(|mut out| {
+        .ok_or_else(|| "the handoff file has no name".to_string())?;
+    let beside = format!(".{name}.{}", new_id());
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let written = openat(&handoff, beside.as_str(), flags, Mode::from_raw_mode(0o600))
+        .map_err(std::io::Error::from)
+        .and_then(|made| {
+            let mut out = std::fs::File::from(made);
             out.write_all(text.as_bytes())?;
             out.sync_all()
         })
-        .and_then(|()| std::fs::rename(&beside, &target));
+        .and_then(|()| renameat(&handoff, beside.as_str(), &handoff, name.as_str()).map_err(std::io::Error::from));
     if let Err(error) = written {
-        if let Err(left) = std::fs::remove_file(&beside)
-            && left.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(error = %left, "a part of a handoff file could not be removed");
+        match unlinkat(&handoff, beside.as_str(), AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(left) => tracing::warn!(error = %left, "a part of a handoff file could not be removed"),
         }
         return Err(error.to_string());
     }
@@ -4646,6 +4645,60 @@ mod tests {
         );
         let note: Value = serde_json::from_slice(&approval_note("r2", pb::ApprovalOutcome::AllowSession, "always")).expect("JSON");
         assert_eq!(note["choice"], "always");
+    }
+
+    /// CONTRACTS-14.md 4.4 rule 1: the handoff file is made through folder
+    /// descriptors, never through a link, with the modes of the rule.
+    #[test]
+    fn e1402_the_handoff_file_is_never_written_through_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().expect("temp dir");
+        let mode = |path: &std::path::Path| std::fs::symlink_metadata(path).expect("there").permissions().mode() & 0o777;
+        let workspace = temp.path().join("w");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&workspace).expect("w");
+        std::fs::create_dir_all(&outside).expect("outside");
+
+        // Made with its folders, then written again over itself.
+        let file = ".context/handoff/c-1.md";
+        write_handoff(&workspace, file, "one").expect("written");
+        write_handoff(&workspace, file, "two").expect("written again");
+        assert_eq!(std::fs::read_to_string(workspace.join(file)).expect("read"), "two");
+        assert_eq!(mode(&workspace.join(file)), 0o600);
+        assert_eq!(mode(&workspace.join(".context/handoff")), 0o700);
+        let names: Vec<_> = std::fs::read_dir(workspace.join(".context/handoff")).expect("read").collect();
+        assert_eq!(names.len(), 1, "no part is left beside it");
+
+        // A target that is a link is replaced, never followed.
+        std::fs::write(outside.join("theirs"), "theirs").expect("a file");
+        symlink(outside.join("theirs"), workspace.join(".context/handoff/c-2.md")).expect("a link");
+        write_handoff(&workspace, ".context/handoff/c-2.md", "mine").expect("written");
+        assert_eq!(std::fs::read_to_string(outside.join("theirs")).expect("read"), "theirs");
+        assert!(
+            std::fs::symlink_metadata(workspace.join(".context/handoff/c-2.md"))
+                .expect("there")
+                .is_file()
+        );
+
+        // `.context/handoff` a link, or a file; `.context` a link.
+        std::fs::remove_dir_all(workspace.join(".context/handoff")).expect("remove");
+        symlink(&outside, workspace.join(".context/handoff")).expect("a link");
+        assert_eq!(write_handoff(&workspace, file, "x"), Err(".context/handoff is a link".to_string()));
+        std::fs::remove_file(workspace.join(".context/handoff")).expect("remove");
+        std::fs::write(workspace.join(".context/handoff"), "").expect("a file");
+        assert_eq!(
+            write_handoff(&workspace, file, "x"),
+            Err(".context/handoff is not a folder".to_string())
+        );
+        std::fs::remove_dir_all(workspace.join(".context")).expect("remove");
+        symlink(&outside, workspace.join(".context")).expect("a link");
+        assert_eq!(write_handoff(&workspace, file, "x"), Err(".context is a link".to_string()));
+        let left: Vec<_> = std::fs::read_dir(&outside)
+            .expect("read")
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from("theirs")], "nothing was written outside");
     }
 
     #[test]
