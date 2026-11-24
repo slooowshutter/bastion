@@ -503,14 +503,12 @@ impl Store {
         if stored.built_in {
             return Err(StoreError::Refused(format!("the built-in entry {agent_id} cannot be removed")));
         }
-        let used: i64 = self
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM chat WHERE agent = ?1 OR first_agent = ?1 \
+        let used: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM chat WHERE agent = ?1 OR first_agent = ?1 \
                  OR chat_id IN (SELECT chat_id FROM chat_session WHERE agent = ?1)",
-                [agent_id],
-                |row| row.get(0),
-            )?;
+            [agent_id],
+            |row| row.get(0),
+        )?;
         if used > 0 {
             return Err(StoreError::Refused(format!("used by {used} chats")));
         }
