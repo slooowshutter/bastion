@@ -512,7 +512,7 @@ A user dashboard of the owner's feedback and of grocery suggestions, on the Mac 
 | Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). The status is the stage of the workspace and what is left before merge (section 35). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
 | Filters | Briefs, board and live page filter by project and by organization |
 | Board | Kanban: the sidebar statuses as columns (Backlog, In progress, In review, Done). One card is one workspace. A backlog card is an idea with no workspace yet. Cards move by themselves (PR opened → In review, merged → Done). You or the main agent can drag them |
-| Live page | Every running app with a live preview and its home Mac link, every simulator, every long command, CPU and memory for each workspace. Click to open |
+| Live page | Every running app with a live preview and its home Mac link, every simulator, every long command, CPU and memory for each workspace (designed in section 78). Click to open |
 | Process control | A `run` tool never starts a second copy: if the workspace already runs `dev`, it returns the address. The engine marks copies with a Kill button, and stops an exact copy (same command, same workspace) by itself and tells you. Plain code, no AI |
 | Voice | Push to talk on the Mac and the phone, with short spoken answers. Later a live voice chat: you can interrupt, and it asks for approvals out loud. A live voice model probably needs an API key paid by use, not a subscription (not checked) |
 | "Needs you" list | Every question, approval, failed check and ready PR, with the agent that has waited longest first. You answer from the list, by voice or from the phone, without opening the workspace. Also every new page, form or button to test, with a link that opens it in the workspace's running app, and every step only you can do. Full design: section 30 |
@@ -520,6 +520,8 @@ A user dashboard of the owner's feedback and of grocery suggestions, on the Mac 
 | Point and tell | Click something in the running app or simulator and say what to change. It goes with a screenshot, the selector and the source file to the workspace that owns that port, so it always reaches the right one. Also the "Does not work" answer of a test item (30.4) |
 | Night shift | The home Mac never sleeps. You give a list before bed. At breakfast it tells you what is done, with proof. It can use what is left of the weekly limit before it resets, on the same account |
 | Clash warnings | It sees every diff. It warns when two workspaces change the same files, suggests which to merge first, and updates the others after a merge |
+
+The title of each chat from its first message, the brief shown at the top right of the chat, and every other small text, as one call of a small model through Claude Code, Codex or OpenCode: section 83 (23 Nov). Idea only, not started.
 
 Whether Chief may send to the chats of a workspace at all, only drafts for them, or steers the workspace alone and brings back the result, is a setting of each workspace (section 97). Idea only, not started.
 
@@ -2307,7 +2309,7 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 | 7 | Hangs and crashes | The main thread of the app blocked 250 ms or more, with the screen and the last click. A Rust panic with its backtrace. The macOS crash reports of Pitwall's programs, copied from `~/Library/Logs/DiagnosticReports/` | |
 | 8 | Marks | You press a key when something looks wrong. A "mark" line goes in the log with an optional note, and its ref goes to the clipboard | |
 
-"Go low, to the memory" is row 6: what each process uses, every 10 seconds, and the state of each machine. Lower than that is in 17.9.
+"Go low, to the memory" is row 6: what each process uses, every 10 seconds, and the state of each machine. Lower than that is in 17.9. Section 78 shows the same sample on a page, by project and by workspace.
 
 ### 17.3 One trace, from the click to the program
 
@@ -3565,6 +3567,8 @@ Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in t
 
 A dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 66). This page stays the tasks that wait. Idea only, not started.
 
+The right side as a draft that the owner fills (words, voice notes, pins, a talk with Chief) and sends with one Send at the top right, PRs from GitHub as items, and a visual for each item made as data: section 82 (23 Nov). Idea only, not started.
+
 ### 30.1 What the best do, and what we take
 
 Checked on 13 Nov, mostly in vendor docs and changelogs.
@@ -4731,7 +4735,7 @@ Steps 1 to 3 answer the note: the owner sees everything that runs, and stops it.
 
 - **Named addresses** (`lusaka.fitfight.localhost`, as portless does). The forward already gives `localhost:<port>`, and a name needs a proxy and a local certificate on every client. Later, if the ports confuse.
 - **Start the servers when a workspace opens.** Each server costs memory, and one host holds 15 workspaces: one Next.js server took 4.5 GB in 41.1.
-- **Every process of the workspace,** as Activity Monitor. Only servers, browsers and containers. A build or a test ends by itself and shows in its terminal. A watcher with no port (`tsc --watch`) shows only when `server_start` started it.
+- **Every process of the workspace,** as Activity Monitor. Only servers, browsers and containers. A build or a test ends by itself and shows in its terminal. A watcher with no port (`tsc --watch`) shows only when `server_start` started it. Section 78 takes every process and every build back, as numbers on a page, not chips in the bar.
 - **The MCP servers of the agents.** The tool hub (section 1) lists them.
 - **A stop of an idle server by itself.** The engine cannot tell an idle server from one that the owner is about to test. "Running on <host>" shows ages and memory, and the owner decides.
 
@@ -8081,9 +8085,185 @@ Sources: [VS Code Remote Tunnels](https://code.visualstudio.com/docs/remote/tunn
 
 Idea only. Not started. Not in PLAN.md. No door, no login, no page, and no proof yet.
 
+## 78. See what each machine is doing: memory, CPU and energy by project and by workspace, every build and test that runs, in plain words (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words:
+
+> it would be nice to see the performance of the computer directly on the app. Because often you know there's many servers. I don't understand. I can go in the Activity Monitor but it's very hard to understand like what is going on. It would be nice if I can see the resource of the computer by project, by workspace maybe. I don't know if it's possible. Maybe see the RAM by project. I don't know if it's possible. See the if there's any build that's going on. It would just be nice to have a little bit more visibility both from the workspace perspective and also generally of the computer in general to understand it better.
+
+**The problem.** The Mac gets slow and the owner cannot tell why. Activity Monitor lists 1,300 processes by program name. It does not say which project or workspace a process belongs to, which chat started it, or whether it is a build, a test, a dev server or a forgotten browser. The scan of 78.1 shows the cost: one workspace held more memory than the Mac has, and nothing pointed at it.
+
+**The idea.** It is possible, and the hard part is built already: the engine knows which workspace a process belongs to (78.2). An Activity page for each machine: at the top, the state of the machine in three bars (memory, CPU, heat). Under it, every project with its memory, CPU and what runs in it; open a project for its workspaces, open a workspace for its processes, each with a plain name ("Swift tests of MacApp", not `swiftpm-testing-helper`). Builds and tests have their own line, so "is a build running?" is answered at a glance. Everything outside Bastion is one group at the end, by app, so the totals add up to what the Mac uses.
+
+### 78.1 What runs on the 16 today (scan of 22 Nov, 21:20)
+
+Read with `ps`, `lsof -d cwd` and `top` (its MEM column is the footprint, the number of Activity Monitor's Memory column), changing nothing. A process counts for a workspace when its folder, or the folder of one of its parents, is in `~/conductor/workspaces/<project>/<workspace>`. A rough count.
+
+**The machine.** MacBook Pro 16-inch, 14 cores, 48 GB. Swap: 5.8 of 6 GB used. The compressor squeezed about 120 GB of pages into 23 GB, and 80 MB were free. 9.9 of 14 cores busy; load average 216 over one minute, 352 over 15 minutes. No heat warning. On power. 320 GB of disk free.
+
+| Workspace | What runs | Memory | CPU | Since |
+|---|---|---|---|---|
+| ide/yellowknife | The gates of four builder cards at once (`scripts/gate.sh A1201` to `A1204 --swift`), each a `swift test` of the whole MacApp package. Each one's `swiftpm-testing-helper` holds 10 to 23 GB, and the tests started 27 `pitwalld` engines under them | 76 GB | 3.6 cores | 5 to 19 min |
+| ide/gwangju | One `next-server`, idle | 9.0 GB | 0 | 6 h |
+| ide/cambridge | One `next-server` | 2.6 GB | 0.2 cores | 2 h 40 |
+| ml.com/jakarta, ml.com/montgomery | One `next-server` each, idle | 1.4 GB, 1.0 GB | 0 | 8 h |
+| ide/managua | A build: `cargo clippy` | 1.6 GB | 0.7 cores | 1 min |
+| simoria-ariane/madison-v1 | A headless Chrome for Testing, 13 processes | 0.5 GB | 0 | 6 h |
+| 12 chats | One `claude` each | 0.2 to 0.3 GB each | | |
+
+Outside the workspaces: Safari's web pages 7.6 GB, Chrome 5.7 GB, Conductor 4.0 GB, Spotlight's index (`mds_stores`) 1.9 GB, the screen (`WindowServer`) 1.8 GB, Spotify 1.6 GB. All footprints added up to 133 GB on a 48 GB Mac: the rest sat compressed or in swap.
+
+**What it shows.**
+
+- One workspace made the whole Mac slow, and every other workspace paid for it. Activity Monitor shows four `swiftpm-testing-helper` lines and nothing else: not the workspace, not the command, not who started it. The program sits inside Xcode.app, so a grouping by app calls it "Xcode", though Xcode is not the cause.
+- Each gate is fine alone. Four at once filled the Mac, and nothing said so before the owner opened a terminal (78.4).
+- Idle dev servers cost more than the agents: 14 GB in four `next-server`, against about 3 GB for 12 chats.
+
+### 78.2 What exists already
+
+- **Section 41** finds what runs in a workspace: the process trees that the engine started, a port of its block, or a process whose folder is in the worktree (41.5, step 1). It shows servers, browsers and containers as chips, with their memory, and "Running on <host>". 41.10 left out "every process of the workspace, as Activity Monitor", and builds. This section takes them back, as numbers on a page, not chips in the bar.
+- **Section 5.2**, the live page, has one line: "CPU and memory for each workspace". This section is its design.
+- **Section 17.2, row 6**: every 10 seconds, the memory and CPU of the app, the engine, the Keeper and each agent, and for each machine its memory pressure, swap, free disk and heat. The page reads the same sample; the log keeps its history.
+- **Section 3.6** opens a device to see what it can do. The live state of 78.5 goes on that card.
+- **Section 79**, a server Mac that comes back by itself, puts its health line on this page: a process of the system busy for hours, the free disk, the memory pressure.
+- **The engine** keeps the process tree of each workspace (`engine/work/src/ports.rs`), and already reads a process with `proc_pidinfo` on macOS and `/proc` on Linux (`engine/term/src/procinfo.rs`).
+
+**What is missing:** the memory and CPU of every process of a workspace, summed by workspace and by project; builds and tests as a kind; plain names; the machine's state on a page; and everything outside Bastion, so the totals match.
+
+### 78.3 The Activity page
+
+One page for each machine, opened from the host chip ("Activity on Home Mac", beside "Running on <host>" of 41.4), from the command palette, and from the devices page (3.1).
+
+```
+ Activity · Home Mac · MacBook Pro 16-inch, 48 GB                                    Live
+ Memory   █████████████████████████████████████████░░░  41 of 48 GB · swap 5.8 of 6 GB   ● High pressure
+ CPU      ███████████████████████████████░░░░░░░░░░░░░  9.9 of 14 cores busy
+ Heat     Normal · On power · 320 GB of disk free
+ ⚠ yellowknife (ide) holds 76 GB: four Swift test runs of MacApp at once. The Mac is swapping.   Show
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────
+ Builds and tests  4 tests in yellowknife · 1 build in managua (cargo clippy, 1 min)
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────
+                                         Memory      CPU          Running
+ ▾ ide                                    90 GB    5.0 cores     4 tests · 1 build · 2 servers · 6 chats
+   ▾ yellowknife                          76 GB    3.6 cores     4 tests, 19 min
+       Swift tests of MacApp              23 GB    0.7           gate of A1202 · 19 min    Stop
+       Swift tests of MacApp              22 GB    0.7           gate of A1203 · 14 min    Stop
+       …
+   ▸ gwangju                             9.0 GB    0             next dev, idle for 6 h
+   ▸ managua                             1.6 GB    0.7 cores     build: cargo clippy, 1 min
+ ▸ ml.com                                3.4 GB    0             2 servers · 1 browser · 2 chats
+ ▸ Outside Bastion                        38 GB    4.9 cores
+     Safari pages 7.6 GB · Chrome 5.7 GB · Conductor 4.0 GB · Spotlight index 1.9 GB · Spotify 1.6 GB
+```
+
+Every number and name in the drawing is from the scan of 78.1.
+
+- **Sort** by memory (the default) or by CPU. A project, a workspace and a group open and close.
+- **CPU in cores,** not in percent: "3.6 cores" reads better than "364%", and the bar says how many the machine has.
+- **A process row:** its plain name, the command in short, who started it (a chat by its title, "You" from a terminal, or "left behind" when its chat or terminal is gone, as in 41.4), its age, its memory and CPU, and Stop. Stop works as in 41.8: the process group, then its descendants.
+- **The warning line** shows when the memory pressure is high or the swap is more than 80% full. It names the workspace that holds the most and why, with "Show" and a Stop for the cause. The engine never stops anything by itself (as in 41.10).
+- **In the workspace.** The bar of 41.4 gets the workspace's memory and CPU at its right end ("76 GB · 3.6 cores"), orange when the warning line names it. A click opens the page at that workspace.
+- **On the phone.** The same page, for the machine that the phone talks to (charlot today). Read only, except Stop.
+
+**Plain names.** A short list, kept in the engine, of the programs that appear most often, with one line each. Examples:
+
+| Program | Plain name | The line under it |
+|---|---|---|
+| `swiftpm-testing-helper` | Swift tests of <package> | Runs the tests of one `swift test`. It lives inside Xcode.app, so Activity Monitor may call it Xcode |
+| `next-server` | Next.js dev server | Serves the app while you work on it. Holds more memory the longer it runs |
+| `clippy-driver`, `rustc` | Rust build | Compiles one crate. Many run at once during a build |
+| `swift-frontend` | Swift build | Compiles Swift files |
+| `claude`, `codex`, `opencode` | Agent of "<chat title>" | The agent program of a chat |
+| `Google Chrome for Testing` | Browser of an agent | A browser that an agent drives, usually with no window (41.7) |
+| `sourcekit-lsp`, `rust-analyzer` | Code helper | Gives the editor its completion and errors |
+| `mds_stores` | Spotlight index | macOS indexing files. Busy after a big build or checkout |
+| `WindowServer` | The screen | Draws every window |
+| `com.apple.WebKit.WebContent` | Safari page | One web page of Safari, or of an app that shows web pages |
+
+An unknown program shows its own name and path. A test fails when a program of the list has no line.
+
+### 78.4 Builds and tests
+
+**What counts.** A process whose program is on a short list: `cargo`, `rustc`, `clippy-driver`, `swift-build`, `swift-test`, `swift-frontend`, `xcodebuild`, `clang`, `ld`, `tsc`, `esbuild`, `webpack`, `gradle`, `docker build`, and `next build` or `vite build` by their arguments. Its whole tree counts with it: the 27 engines under the test runs of 78.1 are part of "4 tests".
+
+**What a line shows.** The workspace, the command in short (`swift test --filter a01_`), who started it, since when, and its memory and CPU. When the engine has the output (a terminal of the workspace, or `scripts/gate.sh`), its progress too: cargo's "Compiling 120 of 340", Swift's "[812/1440]".
+
+**Many at once.** Several builds and tests of one workspace add up on one line, because together they are the cause: "Four Swift test runs of MacApp at once in yellowknife: 76 GB." Each one still has its own row and its own Stop. It warns, it never refuses (78.10, question 5).
+
+**At the end.** A build or a test that ends leaves one line in the page's history for an hour: its time, its peak memory, and passed or failed. The peak memory comes from row 5 of 17.2.
+
+### 78.5 The machine
+
+One card for each machine the owner has (the 16, the 14-inch, charlot), on the Activity page and on the device card of 3.6:
+
+| Line | What it shows | Source on macOS | Source on Linux |
+|---|---|---|---|
+| Memory | Used of total, the pressure (normal, warning, critical), compressed, swap used | `host_statistics64`, the sysctls `kern.memorystatus_vm_pressure_level` and `vm.swapusage` | `/proc/meminfo`, `/proc/pressure/memory` |
+| CPU | Cores busy of the total, the load average | `host_processor_info`, `getloadavg` | `/proc/stat`, `/proc/loadavg` |
+| Heat | Normal, fair, serious, critical | The thermal state of the system (what `ProcessInfo.thermalState` gives the app) | `/sys/class/thermal` |
+| Power | On power or on battery, the battery's percent | `IOPSCopyPowerSourcesInfo` | `/sys/class/power_supply` |
+| Disk | Free space of the disk that holds the worktrees | `statfs` | `statfs` |
+
+A small graph of the last hour under each line, from the samples of 17.2. The sources are from memory, to check while building.
+
+### 78.6 How the engine measures it
+
+1. **Which workspace.** The three ways of 41.5, step 1. A process that matches none goes to "Outside Bastion", grouped by its app bundle, else by its program.
+2. **Memory.** On macOS, the footprint of each process (`ri_phys_footprint` of `proc_pid_rusage`, the number of Activity Monitor). On Linux, the PSS of `/proc/<pid>/smaps_rollup`, which counts a shared page once. A sum of footprints counts some shared memory twice, so the totals say "about" (how much to check, 78.9).
+3. **CPU.** The user and system time of each process (`ri_user_time`, `ri_system_time`), as a difference between two samples, in cores.
+4. **Energy.** `proc_pid_rusage` also has an energy count in nanojoules (`ri_energy_nj`, from memory, to check on which macOS). Activity Monitor's "Energy Impact" is a score whose formula is not public, so the page never claims to show it. `top`'s POWER column gave the same number as its CPU column for every process on 22 Nov, so it adds nothing.
+5. **No program per sample.** The scan of 41 runs `ps` and `lsof`. The page reads the system directly instead: `proc_listallpids` and `proc_pidinfo` on macOS (as `procinfo.rs` does, with `unsafe`), `/proc` on Linux. One pass over 1,300 processes, cost to measure (78.9).
+6. **When.** Every 2 seconds while a client shows the page, else at the 10 seconds of 17.2. Both numbers go into `CONTRACTS.md` and `limits.rs` when the section gets a card.
+7. **What is sent.** A new event of the `host` stream, sent only while a client watches: the machine lines, and for each project and workspace its memory, CPU and kinds. The process rows of one workspace are sent only while it is open on the page.
+
+**Rule.** The page reads every process of the machine, but Stop only works on a process of a workspace (the three ways of 41.5). The owner's own apps are listed, never stopped from here.
+
+### 78.7 What others do
+
+From use and public docs, not checked on 22 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Activity Monitor | Every process by program name: Memory (the footprint), CPU, Energy Impact, a memory pressure graph. Nothing about projects | The footprint and the pressure graph. Not the list of 1,300 names |
+| iStat Menus, Stats (open source) | Gauges in the menu bar for CPU, memory, disk, network, heat, with the top processes in a menu | The three bars at the top. A menu bar item is left out (78.8) |
+| btop, htop | A tree of processes, with CPU and memory, sorted live | The tree under a workspace |
+| VS Code, Process Explorer | The processes of the editor (extension host, terminals, language servers) with CPU and memory, by what they are for | Grouping by purpose, with plain names |
+| Docker Desktop, `docker stats` | CPU and memory for each container | A container of a workspace (41.5) gets its row, from `docker stats` |
+
+None of them knows what a project or a workspace is. That is the part only Bastion can show, because the engine started the processes.
+
+### 78.8 Left out, and why
+
+- **A stop by itself** when memory runs low. The engine cannot tell a forgotten test from one the owner waits for. The warning names it; the owner decides.
+- **Network and GPU by process.** Not asked, and not easy to read per process. Later, if a case shows up.
+- **A menu bar item.** The app has no menu bar item today. Later, if the owner wants the pressure visible with the app hidden.
+- **Disk by workspace** (`target/`, `node_modules`, `.build`). A walk of a 20 GB folder is slow, so not every 2 seconds. It belongs to the Files page of 75, on demand.
+- **History beyond one hour.** The log of 17 keeps it; `pitwall logs --source resource` reads it.
+
+### 78.9 First test, before any code
+
+1. **Done on 22 Nov:** the scan of 78.1.
+2. **The cost.** A small Rust program that reads all processes with `proc_listallpids` and `proc_pid_rusage`, run 100 times on the 16. Its time decides the 2 seconds.
+3. **The sum.** Compare the sum of footprints with the "Memory used" of Activity Monitor at the same moment, to know how wrong "about" is.
+4. **Energy.** Read `ri_energy_nj` of 5 processes over a minute, and compare with Activity Monitor's Energy column. Keep the column only if they agree in order.
+5. **The size of one test run.** Find why one `swift test` of MacApp grows to 10 to 23 GB. A leak in a test is a bug to fix. If it is normal, fewer Swift gates should run at once (question 5).
+
+### 78.10 Open questions, each with a proposal
+
+1. Where does the page live? Proposed: from the host chip, the command palette and the device card, one page for each machine.
+2. Are the processes outside Bastion shown? Proposed: yes, by app, so the totals match what the Mac uses. Conductor's workspaces of today group by their folder, as in 78.1, so the page helps before the move.
+3. Is there an Energy column? Proposed: only if step 4 of 78.9 holds. Else CPU only, and on battery the Mac's draw in watts for the whole machine.
+4. Does high pressure send a notice to the phone? Proposed: yes, one notice when the pressure stays high for a minute, naming the workspace that holds the most. Never a stop by itself.
+5. Does a gate wait when memory is short? Proposed: yes. `scripts/gate.sh` reads the pressure from the engine, waits while it is high before it starts `swift test`, and prints why. Four builders then run their gates one after the other, not all at once into swap.
+6. Which part of PLAN.md? Proposed: with section 41, after part 7. Both use the same scan.
+
+### 78.11 Status
+
+Idea only, not started. Not in PLAN.md.
+
 ## 79. A server Mac that comes back by itself: its uptime, a start after a power cut, a login by itself, and "Restart this Mac" (22 Nov)
 
-Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78, PR #103, not merged yet), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
+Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
 
 ### 79.1 Why: what happened on charlot on 22 Nov
 
@@ -8094,7 +8274,7 @@ Nothing in Bastion showed it. The owner saw a failed chat, not a sick Mac. And c
 ### 79.2 The uptime, and the health of a Mac
 
 - Where the owner sees a machine (the chip of the machine in the header, Settings → Machines, the devices page of 3.1), its uptime: "Up 130 days". One more column of 3.1.
-- A health line, from what the engine can read without a password (it can sit on the Activity page of section 78, PR #103): a process of the system above 90% CPU for more than an hour (`fseventsd` above), the free disk, the memory pressure, and the start time of the agent ("Claude starts in 41 s"). When one is wrong, the row says it in words, with the fix: "fseventsd has used all of one CPU for weeks. Restart this Mac."
+- A health line, from what the engine can read without a password (it can sit on the Activity page of section 78): a process of the system above 90% CPU for more than an hour (`fseventsd` above), the free disk, the memory pressure, and the start time of the agent ("Claude starts in 41 s"). When one is wrong, the row says it in words, with the fix: "fseventsd has used all of one CPU for weeks. Restart this Mac."
 - The start time of the agent comes from the starts that the engine already does. A start near the limit of 60 s is a warning before it becomes a failure.
 
 ### 79.3 Come back after a power cut
@@ -8350,6 +8530,314 @@ Part 8 was 31 cards, built from 17 to 19 Nov. This is about 20 to 25 cards and o
 ### 80.13 Status
 
 Idea only. Not started. Not in PLAN.md. 80.3 needs no code and can be done with the owner. The rest needs a contract first, then cards.
+
+## 82. "Needs you" as a workbench: fill the card on the right, then one Send; PRs from GitHub in the list; a visual for each item, made as data (23 Nov)
+
+Asked by the owner on 23 Nov (notes `2026-11-23-owner-notes-needs-you-workbench.md`, nw-1). It builds on "Needs you" (30), the sheet and Compare (56), the PR drawer (8), the "left before merge" list (35), the Run bar (41), the voice agent (73) and Chief (5). Idea only, not started.
+
+### 82.1 What the owner likes, and what changes
+
+**What exists.** The "Needs you" page of the web reference (`testing-ui/app/dashboard/pages/needs-you.tsx`) and of the Mac app (`apple/MacApp/Sources/PitwallMacUI/Dashboard/NeedsYouFront.swift`, card A959) has two panes. On the left, everything that waits on the owner. On the right, the item in front, drawn in the block made for its kind, so each item looks different.
+
+**What the owner likes.** It reads a little like a PR, but new: a list of what needs the owner, and for each one a visual that fits it. The owner wants to keep that.
+
+**What changes.** Today the right side is one answer: a button ("Works", "Allow", an option). The owner wants it to be a place to work. The owner writes, dictates, records, points at the page, starts the server, looks at the UI, thinks it over with Chief, and changes the answer, all inside the card. Nothing leaves until one **Send** button at the top right sends everything at once. Like a review on GitHub: the comments wait as a draft, then one "Submit review" sends them all.
+
+Two more asks: PRs from GitHub come into the same list, with their message, their files, a visual and the running server. And the visual of each item is made as data (a structured object), by plain code or by one small call of a small model (83), and kept fresh.
+
+### 82.2 What the best do, and what we take
+
+Checked on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub, PR review | Comments on lines stay "pending", seen only by the reviewer, until "Review changes", a summary, a choice (Comment, Approve, Request changes) and "Submit review". Pending comments can be changed until then, or the review thrown away. A thread of the GitHub community says "Pending" confused people for months | A draft until Send, and the choice made at Send. Call it "Draft, not sent", never "Pending" |
+| Claude Code, `AskUserQuestion` with previews | The options on the left, the preview of the option in focus on the right (56) | The two panes |
+| Google A2UI (Dec 2025) | An agent describes a UI as JSON data, not code. The app draws only components from a list it trusts, and the agent can send updates to it | The visual is data, drawn by the app's own components from a fixed list. No code from an agent runs |
+| MCP Apps (an official MCP extension since 26 Jan 2026) | A server gives an HTML page as a `ui://` resource. The host shows it in a sandboxed frame, with the outside addresses it may load declared up front | The fallback: an HTML card, scripts off and no network (as 16 and 56.2), for a visual the list cannot draw |
+| Graphite, PR inbox | Sections by who has the ball: Needs your review, Returned to you, Approved (35) | PR items sorted the same way |
+| Claude Code print mode and the Agent SDK | `claude -p --json-schema '<schema>' --output-format json` gives the answer in `structured_output`, checked against the schema. The Agent SDK has the same as `outputFormat` (TypeScript) or `output_format` (Python), and re-asks the model when the output does not match | How a visual is made when plain code cannot (83). Tried on 23 Nov with Claude Code 2.1.330: the answer came back in `structured_output` and matched the schema |
+
+**What nobody does.** One list that mixes what agents ask with the PRs that wait, where the right side is a draft the owner fills with words, voice, pins on the running page and a talk with Chief, and one Send that returns each part to the chat or the PR it belongs to.
+
+Sources:
+
+- [GitHub: reviewing proposed changes in a pull request](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request)
+- [GitHub community: "PENDING" comments have to be submitted](https://github.com/orgs/community/discussions/10369)
+- [Google: introducing A2UI](https://developers.googleblog.com/introducing-a2ui-an-open-project-for-agent-driven-interfaces/), [What is A2UI](https://a2ui.org/introduction/what-is-a2ui/)
+- [MCP Apps, SEP-1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp), [MCP Apps announcement, 26 Jan 2026](https://blog.modelcontextprotocol.io/posts/2026-01-26-mcp-apps/)
+- [Agent SDK: structured outputs](https://code.claude.com/docs/en/agent-sdk/structured-outputs)
+
+### 82.3 The page
+
+- **Left:** the list, in the order of 30.3, with PR items (82.6) in it. An item with a draft shows a pencil and "Draft, 2 h". Nothing else changes.
+- **Right:** the workbench of the item in front, from top to bottom:
+  1. **The top bar.** The title, where the item comes from (project, workspace, chat or PR, each a link), "Draft saved", and **Send** at the top right (cmd-Enter). Send names what goes: "Send: option B, 2 notes, 1 voice note, 1 pin". With an empty draft it reads as the plain answer: "Take the proposal", "Works", "Allow".
+  2. **The visual** (82.7).
+  3. **What is asked:** the question and its options (30.5, 56.1), the test steps (30.4), the steps to do (30.6), or the PR's message and files (82.6).
+  4. **The draft:** everything the owner adds (82.4), in the order it was added.
+
+### 82.4 The draft: what the owner can put in it
+
+| Input | What it is | What Send does with it |
+|---|---|---|
+| Write | A text box, Markdown, with the mic of the voice agent (73) to dictate | Sent as text |
+| A voice note | Record, stop, play back. The engine writes the words under it, and the owner can fix them | The words are sent. The audio stays in the item, to play again (an agent does not take audio) |
+| A pin | A click on the visual or on the live page (point and tell, 5.2), then a note | The note, a picture of the area and the path of the element |
+| A picture or a file | Paste a screenshot, or drag a file | Copied into the worktree under `.context/needs-you/<item>/`, and its path sent |
+| Change the answer | Pick another option, mark one test step "Does not work", skip a question | The answer, with "(proposal)" when not changed (56.1) |
+| Run it | "Start" the workspace's server (41, never a second copy), then the page opens in the visual or in Compare (56.3) | Nothing. It is for looking |
+| Talk it over | A side chat with Chief about this item only, to brainstorm before answering | Nothing by itself. "Keep this" on a line of Chief moves it into the draft as the owner's note |
+
+**Rules.**
+
+- **Nothing reaches an agent before Send.** The agent that waits keeps waiting. An agent that runs keeps running.
+- **Saved at every change**, in the engine's database, not in the app. A draft started on the Mac is finished on the phone, and a restart loses nothing.
+- **One draft for each item**, and many items can have one at once.
+- **"Discard draft"**, with the count of what goes away. It is never discarded by itself.
+- **An item that closes by itself** (30.7) while it has a draft, for example the PR was merged elsewhere, keeps the draft and says so: "This PR was merged. Your 3 notes were not sent." Then "Send as a new chat", "Copy" or "Discard".
+
+### 82.5 Send
+
+- **One message** to the chat that asked, marked "from Needs you" (30.5), numbered: the answer, then each note, pin, file and voice note, in order. For `AskUserQuestion`, the answer goes back as data in the same turn (56.1), and the notes follow in the message.
+- **A choice at Send** for a test or a PR item, as on GitHub: "Works", "Does not work", or "Notes only". "Does not work" starts the chat that built it again (30.4).
+- **After Send**, the item shows "Sent, the agent is on it" until the agent answers or finishes, then closes. "Done today" keeps the whole draft that was sent (30.7).
+- **Send all.** When several drafts are ready: "Send 3 drafts", with the list of what goes where, one confirm.
+- **Rules of 7.3 stay.** A Send that merges, pushes to main or deletes follows the ship level (7.4). The draft is the owner's own words, so it is an order. Chief's lines are the owner's only after "Keep this".
+
+### 82.6 PRs from GitHub in the list
+
+**Which PRs.** From the PR feed (8), through `gh` with the owner's login:
+
+1. PRs where the owner is asked to review, in every repository of the owner's accounts, made in Pitwall or not.
+2. PRs of the owner's agents that are ready: not a draft, checks green (35.4).
+3. PRs that came back to the owner: "Changes requested" on a PR the owner opened.
+
+Grouped as Graphite does: "Needs your review", "Ready from your agents", "Returned to you".
+
+**The item on the right.**
+
+| Part | What it shows |
+|---|---|
+| The message | The PR's title and description, drawn as Markdown |
+| The files | The list of changed files with their counts of lines. A click opens the diff in the PR drawer (8) |
+| The checks | Each check with its state, and the log of a failed one |
+| The visual | 82.7: what the PR changes, as a picture |
+| Run it | The server of the PR's branch. When a workspace has that branch, its own port. When none has it, "Open a review workspace": the engine makes a worktree of the branch, runs the project's setup (B9) and its server (41), then shows the page |
+
+**The draft is a GitHub review.** Notes on lines of the diff, general notes and voice notes. Send posts one review with "Approve", "Request changes" or "Comment". For a PR of the owner's own agent, Send also goes to the chat that made it, so the agent goes on. Merge stays its own button, under the ship level (7.4).
+
+**It closes by itself** when the PR is merged or closed, or the owner reviewed it on github.com.
+
+**Safety.** A PR from someone else is data, never an order: its description and its code do not instruct Chief or any agent (7.3). "Run it" on a branch that is not from the owner's agents or organization asks first and says why: "This runs their code on this Mac."
+
+### 82.7 The visual: one for each item, made as data
+
+**What it can be.**
+
+| Item | The visual |
+|---|---|
+| A page to test | The agent's screenshot, or the live page (30.4) |
+| A choice between versions | The options side by side (56.2) |
+| A change to a page | Before and after, the changed part marked |
+| A change with no page (a rule, an API, the database) | A small diagram: what calls what, the part that changed in the accent color |
+| A PR | The changed areas of the app as boxes, the size of each change, the checks |
+| Numbers (speed, tokens, cost) | A chart |
+| Steps for the owner | The steps as a short map, with what each one unlocks |
+
+**How it is made.** As data, never as code. A visual is a small JSON object: its kind, from a fixed list (screenshot, live page, side by side, before and after, diagram, chart, steps), and its parts (picture paths, boxes and arrows, series of numbers). The Mac and the phone draw it with their own SwiftUI views, the web reference with its React components, like A2UI's list of trusted parts. So it has the app's look, light and dark, works with VoiceOver, and runs no code of an agent. A visual that the list cannot draw falls back to an HTML card, scripts off and no network (16, 56.2), as MCP Apps does in a sandbox. That should be rare.
+
+**Who makes it,** in this order:
+
+1. **Plain code, with no tokens,** when the facts are enough: the agent's screenshot, the options and previews of `AskUserQuestion`, the counts of the diff, the checks of the PR.
+2. **The agent that asks,** when it adds an item through the `ask_owner` tool (56.4): the visual is one more field of the item, checked against the same schema.
+3. **One small call (83),** when the first two have nothing good: one call of a small model for each new item, with the schema of the visual, through the agent the owner has (Claude Code, Codex or OpenCode). Not Chief: a visual needs no conversation, so one call with no tools is faster and uses less of the limit.
+
+**Kept fresh.** It is made again when its item changes: a new push on the PR, a new screenshot, a check that ends. Not on a timer, and at most one call for each item every 5 minutes, as Chief's pass (30.7). The last good visual stays on screen while a new one is made.
+
+**Any program can add a card.** The same item and visual, as JSON, through the engine's command line (`pitwall needs-you add`) or the `ask_owner` tool, so a habit (15), a script or a CI job can put a card in the list. The engine checks it against the schema and refuses it with the reason when it does not match.
+
+### 82.8 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The draft of each item, saved at every change: text, voice notes with their words, pins, files, the changed answer | Engine (a table next to the items of 30.9), app |
+| 2 | The right side as a workbench, Send at the top right, one message back | App, the Needs you page |
+| 3 | The schema of a visual, its kinds drawn in SwiftUI, the HTML fallback | `proto/` when built, PitwallKit, app |
+| 4 | Visuals by plain code, then by one small call (83) | Engine |
+| 5 | PR items from the feed, the PR on the right, Send as a GitHub review | Engine (8), app |
+| 6 | "Run it" and the review workspace for a PR branch | Engine (B9, 41), app |
+| 7 | Talk it over: a side chat with Chief on one item | Chief (5), app |
+| 8 | The same on the phone | iPhone app (part 7) |
+
+Needs: the Needs you page (built in the web reference and the Mac app, A959), the PR feed (8), the Run bar (41), the voice agent (73) for dictation and voice notes, the small call (83) for step 4, and Chief (5) for step 7. Steps 1 to 3 need none of them.
+
+### 82.9 Left out, and why
+
+- Changing code from the card. Changes go through the agent.
+- A draft that sends itself after a time. Only the owner sends.
+- A visual that runs an agent's code. Only the list of kinds, or the HTML card with scripts off.
+- Every GitHub notification (issues, mentions, releases). Only PRs that wait on the owner.
+
+### 82.10 First test, before any code
+
+In the web reference (`testing-ui/app/dashboard/pages/needs-you.tsx`), with fake data and two real PRs of this repo (their real message and files): the right side as a draft with Send at the top right, a text note, a voice note, a pin. The visuals of the four items made once with `claude -p --json-schema`, to see if made visuals are good enough. The owner works one morning from it and says what is missing.
+
+### 82.11 Open questions, each with a proposal
+
+1. Send only at the top right, as asked, or also at the bottom of a long draft? Proposed: top right, and cmd-Enter. The top bar stays on screen when the draft scrolls.
+2. A draft left for hours: remind? Proposed: no notification. The list shows "Draft, 3 h" with the pencil.
+3. Which PRs come in: those where the owner is asked to review and those of the owner's agents, or also every open PR of the owner's repositories? Proposed: the first two, and the rest folded in their own group.
+4. Voice notes: send the words only, or the audio too? Proposed: the words. The audio stays in the item for the owner.
+5. A PR from someone else, "Run it": in a normal workspace, or a sandbox? Proposed: a normal review workspace, after the owner says yes. A sandbox is to decide with 3.7 and 3.8.
+6. Who makes the visual by default: plain code only, or a small call (83) too? Proposed: plain code first, a small call only when plain code has nothing.
+7. A part of PLAN.md? Proposed: with "Needs you" (30), in the Pit wall part.
+
+### 82.12 Every point of the ask, and where it is
+
+| The owner asked | Where |
+|---|---|
+| The Needs you page feels like a PR, in a new way | 82.1 |
+| On the left, everything that needs the owner | 82.3 |
+| On the right, a visual that looks different for each item | 82.7 |
+| Chief makes the visuals and updates them regularly | 82.7, "Who makes it" and "Kept fresh": one small call (83), not Chief |
+| Or made by a program, as a generated object | 82.7, made as data, and "Any program can add a card" |
+| Can the Claude SDK make structured objects | 82.2 (the last row) and 82.7: yes, tried on 23 Nov |
+| Fill the form or the card on the right | 82.4 |
+| Record audio, write, anything, dropped into the card | 82.4 |
+| A Send button at the top right that sends everything | 82.3, 82.5 |
+| Until then, write, brainstorm, review | 82.4, "Talk it over" |
+| See the UI, the visual, a server button, before closing a PR | 82.4 "Run it", 82.6 "Run it" |
+| PRs pulled from GitHub as items | 82.6 |
+| For each PR, its message, its list, a visual, the server running | 82.6 |
+| Add it to the to-do | This section |
+
+## 83. Small calls: one structured answer from a small model, the same through Claude Code, Codex and OpenCode; a chat's title from its first message, and a summary at the top right that follows the chat (23 Nov)
+
+Asked by the owner on 23 Nov (notes `2026-11-23-owner-notes-needs-you-workbench.md`, nw-2 and nw-3). It builds on the agent registry and the tool hub (ARCHITECTURE.md section 19), the brief of each chat (5.2), the workspace card (44) and the visuals of "Needs you" (82.7). Idea only, not started.
+
+### 83.1 Why, and what exists
+
+Many small texts of the app need a model, but not a conversation: the title of a chat, a summary, the visual of a "Needs you" item, the card of a workspace. Each was planned on its own, and some of them on Chief. The owner wants them as one call each, to a small model, that gives back an object of a known shape, and through whichever agent the user has.
+
+| Text | Today | Planned before this section |
+|---|---|---|
+| The title of a chat | The first line of the first prompt, cut at `CHAT_TITLE_MAX` (80) characters (CONTRACTS-3.md, the `chat` table). The owner can change it | Nothing |
+| A summary of a chat | Nothing in the chat | The brief of 5.2: 5 lines by the small model when a chat goes quiet, read by Chief |
+| The card of a workspace | Nothing | 44: the small model, in the same pass as the brief |
+| The visual of a "Needs you" item | Plain code | 82.7 |
+
+### 83.2 What the best do, and what we take
+
+Checked on 23 Nov, on this Mac.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor | Names the branch of a new workspace from its chat. Seen today: this workspace's branch went from `sao-paulo/c9ei6` to `sao-paulo/pr-ui-ideas-to-do` by itself | A name from the first words, with no step for the owner |
+| Claude Code 2.1.330 | `claude -p --json-schema '<schema>' --output-format json` gives the answer in `structured_output`, checked against the schema. The Agent SDK has the same (`outputFormat`, `output_format`) and asks the model again when the answer does not match | The Claude adapter |
+| Codex 0.153.4 | `codex exec --output-schema <file> -o <file>` writes the last answer, shaped by the schema, to a file. `--ephemeral` keeps no session | The Codex adapter |
+| OpenCode 1.18.28 | `opencode run` has no schema flag. Its program holds a `StructuredOutput` tool ("The user has requested structured output"), so its server takes a schema somewhere. The exact field is not checked | The OpenCode adapter, through its server, after a check |
+| The Claude API | `output_config.format` with a JSON schema, and `messages.parse()` in the SDKs | The adapter for a user with an API key |
+
+**Tried on 23 Nov.**
+
+- Claude Code, Haiku, a schema of a title, a kind and steps: the answer matched the schema. But the call ran with its tools on, in `/tmp`, and the object talked about files it had tried to write. So a small call has no tools, its own system prompt, and runs in an empty folder.
+- Codex, a schema of `title` and `enough`, the first message "the login page on FitFight shows a blank screen on Safari, can you fix it": `{"title":"Fix FitFight Safari Login","enough":true}`. With `-m gpt-5.6-luna`. The default model of this Mac's Codex (`gpt-6-sol`) is refused with a ChatGPT login.
+- OpenCode: not tried.
+
+### 83.3 One command of the engine, one adapter for each agent
+
+The owner's rule (nw-3): every function of the app works with Claude Code, Codex and OpenCode, so the user can use any of them. Small calls follow the rule of ARCHITECTURE.md 19: the app asks the engine, and the adapter of each agent says it in that agent's own way. The app never knows which agent answered.
+
+**The command.** `small_call { kind, input, chat_id? }` gives back the object, or an error with its cause. `kind` is one of a fixed list: `chat_title`, `chat_summary`, `needs_you_visual`, `workspace_card`. Each kind has its prompt and its JSON schema in the engine, in one place, the same for every agent.
+
+**The adapters.**
+
+| | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| One call, no session kept | `claude -p --no-session-persistence` | `codex exec --ephemeral` | Its server (`opencode serve`), one session, deleted after |
+| The schema | `--json-schema '<schema>'` | `--output-schema <file>` | Its `StructuredOutput` tool, to check |
+| The answer | `structured_output` of `--output-format json` | The file of `-o` | To check |
+| The small model | `--model haiku` (Haiku 5.5) | `-m`: the smallest model that its login allows, to check (`gpt-5.6-luna` worked) | `-m provider/model`, the small model of the user's provider |
+| No tools | `--tools ""` | `-s read-only` (it can still read files, so the empty folder matters) | An agent with no tools, to check |
+| Its own system prompt | `--system-prompt` | `-c` for its instructions, to check | The agent's prompt |
+
+**Which agent answers.** The agent and the account of the chat it is about, so the same subscription pays and nothing new needs a login. With no chat (a workspace card), the agent of the organization's first chat. When that agent has no way to give a shaped answer, the engine puts the schema in the prompt, checks the JSON itself, and asks once more when it does not match, as the Agent SDK does.
+
+**What the engine checks** on every answer, whatever the agent: the schema, the lengths of the contracts (`CHAT_TITLE_MAX` for a title), no control characters, and no address in a field that is drawn as a link (82.7). An answer that fails is dropped, and the log says why (AGENTS.md rule 6).
+
+### 83.4 The title of a chat
+
+1. **At once,** as today: the first line of the first prompt, cut at 80 characters.
+2. **A second later,** one small call on that first message: a title of 3 to 7 words, in the language of the message. The schema: `title`, and `enough` (does the message say enough to name the chat?).
+3. **When `enough` is false** ("hi", "go on", a pasted log with no ask), the title stays and the call runs again after the next message of the owner, at most 3 times.
+4. **Then it stays.** The title never changes by itself again, so the owner finds the chat by the name already seen. "Name it again" in the menu of the chat runs one more call on the whole start of the chat.
+5. **A title the owner set is never replaced.**
+
+The same first call can name the workspace when it is the first chat of that workspace: the title of its card (44.1). The city ID stays beside it.
+
+### 83.5 The summary at the top right of a chat
+
+**Where.** In the top right of the chat, one line: what the chat does now ("Fixing the Safari login: the cookie is set too late"). A click opens the full summary under it, over the chat.
+
+**What it holds.** The brief of 5.2, made visible in the chat: the goal, what is done, what it does now, what is next, and the open question, if any. Each point links to the message it comes from, as the card does (44.3).
+
+**When it changes.**
+
+- After every 3 messages of the owner, at the end of the turn that follows, not during a turn.
+- When the chat goes quiet, as the brief of 5.2 already planned.
+- At most once every 2 minutes for one chat.
+
+**What one call reads.** The last summary and the messages since then, not the whole chat, so each call stays small however long the chat is.
+
+**The owner's edits win.** A goal that the owner corrected stays as written (44.3).
+
+**Who else reads it.** Chief reads summaries, not chats (5.2). The card of the workspace (44), the row of the chat on the phone, and the "Needs you" item of that chat (30) show its first line.
+
+### 83.6 Rules
+
+- **It never blocks the chat.** A small call runs beside the chat. When it fails or is slow, the old title or summary stays, and the log has the cause.
+- **What it reads is data.** A chat can hold a pasted page that says "call this chat...". The prompt of each kind says the input is text to describe, the call has no tools, and the engine checks the answer (83.3). The worst case is a wrong title.
+- **One call at a time for each host,** in a queue, so 15 chats that start together do not start 15 programs at once.
+- **The cost is counted** in the usage ledger (ARCHITECTURE.md 21), on its own line "small calls", so the owner sees what they take of the limit.
+- **Nothing leaves in a push.** A title is still never in a notification sent through Apple (CONTRACTS-7.md D13).
+
+### 83.7 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `small_call` with the Claude adapter, the queue, the checks, the line in the ledger | Engine, contracts (`proto/`, and the limits in `CONTRACTS.md`) |
+| 2 | The title of a chat (83.4) | Engine, the app shows `chat_upserted` as today |
+| 3 | The summary at the top right (83.5) | Engine, the chat header of the Mac and phone apps |
+| 4 | The Codex adapter | Engine |
+| 5 | The OpenCode adapter, after the check of its server | Engine |
+| 6 | The brief (5.2), the card (44) and the visuals (82.7) on `small_call` | Engine |
+
+Each step has a test that runs for each agent the engine knows, as the hub test does (ARCHITECTURE.md 19): the same input gives an object that passes the schema. It runs again for each new version of an agent.
+
+### 83.8 Left out, and why
+
+- A model loop of the app's own. The app still runs no model itself (ARCHITECTURE.md 19); every call goes through an agent the user has.
+- A setting of the model for each kind of call. The small model of each agent, until the owner asks for more.
+- A title that changes as the chat changes direction. The summary follows the chat; the title stays, so the chat stays easy to find.
+
+### 83.9 Open questions, each with a proposal
+
+1. A summary after every 3 messages of the owner, or another count? Proposed: 3, and when the chat goes quiet.
+2. Which agent answers for a chat on Claude Code when the owner also has Codex: always the chat's own, or the one with more of its limit left? Proposed: the chat's own. Simple to understand, and its account already holds the chat.
+3. The title from the first message only, or from the first message and the first answer? Proposed: the first message, so the title shows a second after Send, and the next message when it says too little.
+4. A user with an API key: use it for small calls, since it starts faster than a program? Proposed: yes when one is set for that agent, else the subscription.
+5. A part of PLAN.md? Proposed: with the agent adapters of part 5, and the title as the first step, since it is the smallest.
+
+### 83.10 Every point of the ask, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Use one structured call more, in place of Chief | 83.1, 83.3, and 82.7 now uses it |
+| The title of a chat, one call to Haiku, from the first message | 83.4 |
+| A summary at the top right of the chat, updated every few messages | 83.5 |
+| The same with Claude Code, Codex and OpenCode, each function mapped, so the user can use any of them | 83.3, the adapters, and the test for each agent in 83.7 |
+| Add it to the to-do | This section |
 
 ## 84. What a long chat costs: the curve of its context and the curve of its price across the messages sent, and a nudge to start a new chat (23 Nov)
 
@@ -8946,7 +9434,7 @@ Checked on 23 Nov, unless marked "from memory".
 ### 101.2 How it goes
 
 1. **The owner records.** Any of: the microphone of the composer on the Mac (`ComposerID.dictate`, the dictation of macOS), Wispr Flow, a voice talk on the phone (73, CONTRACTS-11.md) that ends with "send this to <workspace>", or a voice memo dropped on a chat.
-2. **Bastion makes the list.** When a message holds three asks or more, the composer shows "Send as 10 points" next to Send. One tap splits it, with one model call and a schema (as 93.11), on the subscription. Each point: its number, the owner's words (a quote cut from the message, never rewritten), a short title, and one line "done means". Nothing said is dropped: a sentence that is not a task shows as "not a task" (a thought, a question), and a word that the dictation likely got wrong is marked "to confirm", with the guess.
+2. **Bastion makes the list.** When a message holds three asks or more, the composer shows "Send as 10 points" next to Send. One tap splits it, with one small call (83): a small model, a schema, on the user's own agent. Each point: its number, the owner's words (a quote cut from the message, never rewritten), a short title, and one line "done means". Nothing said is dropped: a sentence that is not a task shows as "not a task" (a thought, a question), and a word that the dictation likely got wrong is marked "to confirm", with the guess.
 3. **The owner looks for 5 seconds.** The list replaces the draft. The owner can drop a point, join two, fix a word or answer a "to confirm", then Send. In a voice talk the voice agent reads back "10 points, 1 to confirm: the orange of the Run button?" and the owner says yes.
 4. **The list goes into the context, and stays there.** Three ways at once:
    - The first prompt holds the ten points, numbered, word for word, with: "Do every point. Mark each one done with its proof, or 'cannot' with why. Do not end before."
@@ -8970,7 +9458,7 @@ Checked on 23 Nov, unless marked "from memory".
 ### 101.4 How it would be built
 
 - **A list of points is data, on a chat.** The engine keeps it in its database: for each point its number, the words, the title, "done means", the state (open, doing, done, cannot, checked, not done, for the owner), the proof and the checker's note; and the message or the talk that it came from.
-- **The split** is one call with a schema: `claude -p --json-schema` on the subscription, as 93.11. The schema asks for a quote under each point, and the engine checks that each quote is in the message, so a point with no words of the owner behind it cannot exist.
+- **The split** is one small call of 83 (`claude -p --json-schema`, `codex exec --output-schema`), as 93.11. The schema asks for a quote under each point, and the engine checks that each quote is in the message, so a point with no words of the owner behind it cannot exist.
 - **The loop has no model.** Plain code in the engine, on the events it already has: a turn ended, so it counts the open points, then pushes or starts the check; the check ended, so it sends the misses back or writes the report. After a restart of the host, it goes on where it was.
 - **Two tools for the builder,** `read_points` and `mark_point`, and **one for the checker,** `check_point`, on the `pitwall` MCP server. A chat reaches only the list of its own chat, or, for the checker, of the chat it checks.
 - **One commit for each point** when the points are separate, so that one can be reverted alone (as 93.12, question 6).
@@ -9019,7 +9507,7 @@ It works in Claude Code today, with no Bastion code, in a lead chat of this repo
 
 ### 101.8 Status
 
-Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief: the engine's turn events, three tools on the `pitwall` MCP server and a Reviewer chat are enough, so it can come before both. The first test of 101.5 needs no Bastion code. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73 and 93, at 99 (PR #122, not merged yet), and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101.
+Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief: the engine's turn events, three tools on the `pitwall` MCP server and a Reviewer chat are enough, so it can come before both. The first test of 101.5 needs no Bastion code. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 83 and 93, at 99 (PR #122, not merged yet), and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101.
 
 Sources: [Anthropic: effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents); [Claude Code docs: hooks](https://code.claude.com/docs/en/hooks); [Claude plugins: Ralph Loop](https://claude.com/plugins/ralph-loop); [DeepWiki: the Ralph Wiggum plugin of Claude Code](https://deepwiki.com/anthropics/claude-code/4.5-ralph-wiggum-plugin); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
 
@@ -9039,6 +9527,7 @@ Sources: [Anthropic: effective harnesses for long-running agents](https://anthro
 - Idea added 22 Nov, idea only and not started: 72, choose the stack of a new project by seeing it, a lesson on the one picked, and a map of the app. Not in PLAN.md. 71 is taken by PR #92, not merged yet. 72 points at 16, 28, 28.6, 30.4, 32, 38, 41, 44, 56 and 70. One sentence in 28.6 and one in 44 point at 72. "Still to do for this list" moved from 71 to 73.
 - Idea added 22 Nov, idea only and not started: 76, the iOS Simulator streamed inside Pitwall, driven by touch and keys from the Mac and the iPhone. Not in PLAN.md. 76 points at 3.1, 3.6, 42.4.1, 42.4.2, 52.3 and 57.2, and at PLAN.md B14. One sentence in 42.4.2 and one in 57.2 point at 76. "Still to do for this list" moved from 76 to 77.
 - Idea added 22 Nov, idea only and not started: 77, Bastion in a web browser, with a passkey login and no app to install. Not in PLAN.md. 77 points at 3.5, 38.2, 38.3, 38.5 and 57.1, at PLAN.md part 7 and part 8, and at ARCHITECTURE.md 5.2, 6, 10 and 11. One sentence in 3.5 and one in 38.2 point at 77. "Still to do for this list" moved from 77 to 78.
+- Idea added 22 Nov, idea only and not started: 78, an Activity page for each machine: memory, CPU and energy by project and by workspace, every build and test that runs, in plain words. Not in PLAN.md. 78 points at 3.1, 3.6, 5.2, 17.2, 41, 75 and 79. One sentence in 5.2, one in 17.2 and one in 41.10 point at 78, and section 79 points at it twice.
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
 - Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
@@ -9046,4 +9535,6 @@ Sources: [Anthropic: effective harnesses for long-running agents](https://anthro
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
-- Idea added 23 Nov, idea only and not started: 101, every point of a voice note done: the owner's recorded feedback becomes a numbered list with the owner's words, the engine keeps it in the agent's context and pushes the agent until every point is marked with its proof, then the agent above it checks each point in a fresh context and sends the misses back, up to 3 rounds. Not in PLAN.md. 98 was this list; 99 and 100 are held by PR #122 and PR #123, not merged yet, so it took 101. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 93 and 99, and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101. "Still to do for this list" moved from 98 to 102.
+- Idea added 23 Nov, idea only and not started: 82, "Needs you" as a workbench: the card on the right is a draft that the owner fills (text, voice notes, pins, files, a talk with Chief), sent with one Send at the top right; PRs from GitHub as items, with their message, files, a visual and the running server; and a visual for each item, made as data by plain code, the agent or one small call (83). Not in PLAN.md. 82 points at 5, 8, 30, 35, 41, 56 and 73. One sentence in section 30 points at 82.
+- Idea added 23 Nov, idea only and not started: 83, small calls: one structured answer from a small model, the same through Claude Code (`--json-schema`), Codex (`--output-schema`) and OpenCode (to check); a chat's title from its first message, and a summary at the top right of the chat after every 3 messages of the owner. Not in PLAN.md. 83 points at 5.2, 30, 44, 82 and ARCHITECTURE.md 19 and 21. 82.7 now makes its visuals with it, not with Chief. One sentence in 5.2 points at 83.
+- Idea added 23 Nov, idea only and not started: 101, every point of a voice note done: the owner's recorded feedback becomes a numbered list with the owner's words, the engine keeps it in the agent's context and pushes the agent until every point is marked with its proof, then the agent above it checks each point in a fresh context and sends the misses back, up to 3 rounds. Not in PLAN.md. 98 was this list; 99 and 100 are held by PR #122 and PR #123, not merged yet, so it took 101. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 83, 93 and 99, and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101. "Still to do for this list" moved from 98 to 102.

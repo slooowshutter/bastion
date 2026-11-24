@@ -88,6 +88,8 @@ impl Engine {
             created_ms: i64::try_from(now).unwrap_or(i64::MAX),
             device_id: device_id.to_string(),
             talk_id: talk_id.to_string(),
+            // Part 15: a voice idea has no edit, no link and no photo yet.
+            ..Default::default()
         };
         match self.store(|s| s.save_idea(&idea, now)) {
             Ok(mut saved) => {

@@ -374,4 +374,27 @@ public enum Limits {
     /// What is kept of the output of a tool, in bytes: the line limit of the
     /// machine tool (`TOOL_OUTPUT_MAX_BYTES`).
     public static let toolOutputMaxBytes = 65_536
+
+    // Ideas on the iPhone, version 2: CONTRACTS-15.md section 1. The first
+    // five are also in `limits.rs`; the last three are of the phone only.
+    /// `data` of one `put_idea_photo`, in bytes (896 KiB, `IDEA_PHOTO_MAX_BYTES`).
+    public static let ideaPhotoMaxBytes = 917_504
+    /// The photos of one idea (`IDEA_PHOTOS_MAX`).
+    public static let ideaPhotosMax = 10
+    /// `width` and `height` of a photo, each, in pixels (`IDEA_PHOTO_MAX_EDGE`).
+    public static let ideaPhotoMaxEdge = 4_096
+    /// A photo that no saved idea lists is removed by the host after this,
+    /// in seconds (7 days, `IDEA_PHOTO_UNPLACED`).
+    public static let ideaPhotoUnplaced: TimeInterval = 7 * 24 * 60 * 60
+    /// `url` of an idea, in UTF-8 bytes (`IDEA_URL_MAX_BYTES`).
+    public static let ideaURLMaxBytes = 2_048
+    /// The phone scales the long edge of a photo down to this, in pixels
+    /// (`IDEA_PHOTO_EDGE`).
+    public static let ideaPhotoEdge = 2_560
+    /// The share extension waits this long for the host, from Save to the
+    /// answer of `save_idea`, in seconds (`SHARE_SEND_TIMEOUT`).
+    public static let shareSendTimeout: TimeInterval = 20
+    /// The screenshot card of the app hides by itself after this, unless
+    /// touched, in seconds (`SCREENSHOT_CARD_SHOWN`).
+    public static let screenshotCardShown: TimeInterval = 8
 }
