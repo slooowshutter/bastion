@@ -154,9 +154,18 @@ impl std::fmt::Debug for FromAgent {
 
 /// One message of the host's side, but the mic (`Agent::audio`).
 pub enum ToAgent<'a> {
-    /// The first message (3.2 step 5): the voice of the stored settings.
+    /// The first message (3.2 step 5): the voice of the stored settings,
+    /// and the two dynamic variables of `deploy/voice-agent/agent.json`
+    /// (card EV2). ElevenLabs puts them in the agent's first line and in its
+    /// prompt; a variable needs no override that the agent allows, which
+    /// `first_message` did not get on 22 Nov (CONTRACTS-11.md 3.7). The
+    /// earlier talk of a resume comes here: no `contextual_update` follows.
     Start {
         voice_id: &'a str,
+        /// `{{opening}}`: the agent's first line.
+        opening: &'a str,
+        /// `{{resume}}`: the earlier talk on a resume, empty on a first part.
+        resume: &'a str,
     },
     Pong {
         event_id: u64,
@@ -166,23 +175,21 @@ pub enum ToAgent<'a> {
         result: &'a str,
         is_error: bool,
     },
-    /// What the agent gets as context and does not answer (3.7).
-    Context(&'a str),
 }
 
 impl ToAgent<'_> {
     /// The text frame of this message.
     pub fn json(&self) -> String {
         match self {
-            ToAgent::Start { voice_id } => json!({
+            ToAgent::Start { voice_id, opening, resume } => json!({
                 "type": "conversation_initiation_client_data",
                 "conversation_config_override": {"tts": {"voice_id": voice_id}},
+                "dynamic_variables": {"opening": opening, "resume": resume},
             }),
             ToAgent::Pong { event_id } => json!({"type": "pong", "event_id": event_id}),
             ToAgent::ToolResult { call_id, result, is_error } => {
                 json!({"type": "client_tool_result", "tool_call_id": call_id, "result": result, "is_error": is_error})
             }
-            ToAgent::Context(text) => json!({"type": "contextual_update", "text": text}),
         }
         .to_string()
     }
@@ -514,8 +521,16 @@ mod tests {
     fn e1101_each_message_of_the_host_is_written() {
         let value = |message: ToAgent<'_>| serde_json::from_str::<Value>(&message.json()).expect("JSON");
         assert_eq!(
-            value(ToAgent::Start { voice_id: "voice_a" }),
-            json!({"type": "conversation_initiation_client_data", "conversation_config_override": {"tts": {"voice_id": "voice_a"}}})
+            value(ToAgent::Start {
+                voice_id: "voice_a",
+                opening: "Hi.",
+                resume: ""
+            }),
+            json!({
+                "type": "conversation_initiation_client_data",
+                "conversation_config_override": {"tts": {"voice_id": "voice_a"}},
+                "dynamic_variables": {"opening": "Hi.", "resume": ""}
+            })
         );
         assert_eq!(value(ToAgent::Pong { event_id: 4 }), json!({"type": "pong", "event_id": 4}));
         assert_eq!(
@@ -526,7 +541,6 @@ mod tests {
             }),
             json!({"type": "client_tool_result", "tool_call_id": "c", "result": "Saved.", "is_error": false})
         );
-        assert_eq!(value(ToAgent::Context("x")), json!({"type": "contextual_update", "text": "x"}));
     }
 
     /// A socket of a test server on this Mac: what it reads, and its close.
@@ -555,7 +569,11 @@ mod tests {
         });
         let address = format!("ws://127.0.0.1:{port}/v1/convai/conversation?agent_id=a&conversation_signature=s");
         let mut agent = connect(&address, true, WAIT).await.expect("open");
-        agent.send(ToAgent::Start { voice_id: "v" });
+        agent.send(ToAgent::Start {
+            voice_id: "v",
+            opening: "Hi.",
+            resume: "",
+        });
         assert!(agent.audio(&[1, 2, 3]));
         assert_eq!(agent.next().await, Received::Message(FromAgent::Ping { event_id: 1 }));
         assert_eq!(agent.next().await, Received::Lost("a frame that is not JSON".into()));
