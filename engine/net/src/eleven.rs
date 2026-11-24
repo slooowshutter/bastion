@@ -158,7 +158,8 @@ pub enum ToAgent<'a> {
     /// and the two dynamic variables of `deploy/voice-agent/agent.json`
     /// (card EV2). ElevenLabs puts them in the agent's first line and in its
     /// prompt; a variable needs no override that the agent allows, which
-    /// `first_message` did not get on 22 Nov (CONTRACTS-11.md 3.7).
+    /// `first_message` did not get on 22 Nov (CONTRACTS-11.md 3.7). The
+    /// earlier talk of a resume comes here: no `contextual_update` follows.
     Start {
         voice_id: &'a str,
         /// `{{opening}}`: the agent's first line.
@@ -174,9 +175,6 @@ pub enum ToAgent<'a> {
         result: &'a str,
         is_error: bool,
     },
-    /// What the agent gets as context and does not answer (3.7). Since
-    /// card EV2 a resume gives the earlier talk in `Start`, from the start.
-    Context(&'a str),
 }
 
 impl ToAgent<'_> {
@@ -192,7 +190,6 @@ impl ToAgent<'_> {
             ToAgent::ToolResult { call_id, result, is_error } => {
                 json!({"type": "client_tool_result", "tool_call_id": call_id, "result": result, "is_error": is_error})
             }
-            ToAgent::Context(text) => json!({"type": "contextual_update", "text": text}),
         }
         .to_string()
     }
@@ -544,7 +541,6 @@ mod tests {
             }),
             json!({"type": "client_tool_result", "tool_call_id": "c", "result": "Saved.", "is_error": false})
         );
-        assert_eq!(value(ToAgent::Context("x")), json!({"type": "contextual_update", "text": "x"}));
     }
 
     /// A socket of a test server on this Mac: what it reads, and its close.

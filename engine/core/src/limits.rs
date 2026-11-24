@@ -1060,8 +1060,15 @@ pub const VOICE_TODO_READ_MAX_BYTES: usize = 6_000;
 
 /// `add_todo` and `change_todo` (card EV2): the workspaces, each with a chat
 /// that opens a pull request of the to-do file, that one talk may start in
-/// an hour.
+/// `VOICE_TODO_STARTS_WINDOW`.
 pub const VOICE_TODO_STARTS_PER_HOUR: usize = 5;
+
+/// The window that `VOICE_TODO_STARTS_PER_HOUR` counts in: an hour.
+pub const VOICE_TODO_STARTS_WINDOW: Duration = Duration::from_secs(3_600);
+
+/// The owner's yes that `add_todo` and `change_todo` need (card EV2): his
+/// newest line of the talk, after the agent's, of at most this many words.
+pub const VOICE_TODO_YES_MAX_WORDS: usize = 6;
 
 /// How long `add_todo` and `change_todo` wait for the name of the new
 /// workspace; past it they answer without the name.

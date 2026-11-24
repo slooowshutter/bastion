@@ -14,7 +14,8 @@
 //! Card EV2: `find_todos` becomes `list_todos` (every title, for the agent
 //! to pick by meaning), and `add_todo` and `change_todo` change the to-do
 //! file through a pull request that a chat on the host opens
-//! (`talk_todo_pr.rs`). They run beside the reader too.
+//! (`talk_todo_pr.rs`), only right after the owner's yes. They run beside
+//! the reader too.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -37,7 +38,7 @@ use tokio::io::AsyncReadExt;
 use crate::chats::claude_program;
 use crate::engine::{Engine, now_ms};
 use crate::push::{Dot, host_dot};
-use crate::talk_todo_pr::{self, TodoChange};
+use crate::talk_todo_pr::{self, NEED_YES, TodoChange};
 use crate::talk_todos::{self, Scratch, base_branch};
 
 /// `find_ideas` gives the first this many characters of the summary or
@@ -113,13 +114,21 @@ impl Engine {
 
     /// One `client_tool_call` of a tool that `runs_apart`, of the talk
     /// `talk_id`: in a task of its own beside the reader of the talk.
-    pub(crate) async fn talk_tool_apart(&self, name: &str, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
+    /// `reply`: the owner's newest line when it is the newest line of the
+    /// part, as the reader had it when the call came.
+    pub(crate) async fn talk_tool_apart(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+        talk_id: &str,
+        reply: Option<&str>,
+    ) -> ToolAnswer {
         match name {
             WEB_SEARCH => self.web_search(arguments).await,
             "list_todos" => self.list_todos(arguments).await,
             "read_todo" => self.read_todo(arguments).await,
-            "add_todo" => self.add_todo(arguments, talk_id).await,
-            "change_todo" => self.change_todo(arguments, talk_id).await,
+            "add_todo" => self.add_todo(arguments, talk_id, reply).await,
+            "change_todo" => self.change_todo(arguments, talk_id, reply).await,
             _ => ToolAnswer::error(format!("The host has no tool named {name}.")),
         }
     }
@@ -133,19 +142,7 @@ impl Engine {
             Ok(asked) => asked,
             Err(reason) => return ToolAnswer::error(reason),
         };
-        let feedback = pb::Feedback {
-            feedback_id: new_id(),
-            kind: asked.kind as i32,
-            title: asked.title,
-            details: asked.details,
-            state: pb::FeedbackState::New as i32,
-            chat_id: talk_id.to_string(),
-            workspace_id: String::new(),
-            project_id: String::new(),
-            agent: FEEDBACK_AGENT.to_string(),
-            model: FEEDBACK_MODEL.to_string(),
-            created_ms: i64::try_from(now_ms()).unwrap_or(i64::MAX),
-        };
+        let feedback = voice_feedback(talk_id, asked.kind, asked.title, asked.details);
         match self.store(|s| s.add_feedback(&feedback)) {
             Ok(true) => ToolAnswer::text("Feedback saved."),
             Ok(false) => ToolAnswer::error("Too much feedback from this talk. Try again in an hour."),
@@ -244,9 +241,13 @@ impl Engine {
 
     /// `add_todo { project, title, what }` (card EV2): a new section of the
     /// project's to-do file, through a pull request that a new workspace and
-    /// its chat open on the host (`talk_todo_pr.rs`). The project is named
-    /// as for the other to-do tools, and must have the file.
-    async fn add_todo(&self, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
+    /// its chat open on the host (`talk_todo_pr.rs`). Only when `reply`, the
+    /// owner's newest line, is his yes (`talk_todo_pr::is_yes`). The project
+    /// is named as for the other to-do tools, and must have the file.
+    async fn add_todo(&self, arguments: &Map<String, Value>, talk_id: &str, reply: Option<&str>) -> ToolAnswer {
+        let Some(reply) = reply.filter(|reply| talk_todo_pr::is_yes(reply)) else {
+            return ToolAnswer::error(NEED_YES);
+        };
         let asked = (
             optional_text(arguments, "project"),
             text(arguments, "title"),
@@ -260,15 +261,18 @@ impl Engine {
             return ToolAnswer::error("Say the title of the to-do and what it is.");
         }
         match self.todo_file(project).await {
-            Ok((project, _)) => self.todo_change(&project, &TodoChange::Add { title, what }, talk_id).await,
+            Ok((project, _)) => self.todo_change(&project, &TodoChange::Add { title, what }, talk_id, reply).await,
             Err(answer) => ToolAnswer::error(answer),
         }
     }
 
     /// `change_todo { project, section, change }` (card EV2): a change of
     /// one section (or part) of the project's to-do file, which it must
-    /// have, through a pull request as `add_todo`.
-    async fn change_todo(&self, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
+    /// have, through a pull request as `add_todo`, also only after his yes.
+    async fn change_todo(&self, arguments: &Map<String, Value>, talk_id: &str, reply: Option<&str>) -> ToolAnswer {
+        let Some(reply) = reply.filter(|reply| talk_todo_pr::is_yes(reply)) else {
+            return ToolAnswer::error(NEED_YES);
+        };
         let asked = (
             optional_text(arguments, "project"),
             section_argument(arguments),
@@ -294,17 +298,18 @@ impl Engine {
             }
         };
         let change = TodoChange::Change { section: &number, change };
-        self.todo_change(&project, &change, talk_id).await
+        self.todo_change(&project, &change, talk_id, reply).await
     }
 
     /// The start of a change of `add_todo` or `change_todo`: its chat's
-    /// first message, then the workspace (`Engine::start_todo_change`).
-    async fn todo_change(&self, project: &ProjectRow, change: &TodoChange<'_>, talk_id: &str) -> ToolAnswer {
-        let prompt = talk_todo_pr::chat_prompt(change, talk_id, &base_branch(project));
+    /// first message, with the owner's `reply`, then the workspace
+    /// (`Engine::start_todo_change`).
+    async fn todo_change(&self, project: &ProjectRow, change: &TodoChange<'_>, talk_id: &str, reply: &str) -> ToolAnswer {
+        let prompt = talk_todo_pr::chat_prompt(change, talk_id, &base_branch(project), reply);
         if prompt.len() > PROMPT_TEXT_MAX_BYTES {
             return ToolAnswer::error("That is too long for one to-do. Say it in fewer words.");
         }
-        match self.start_todo_change(project, prompt, talk_id).await {
+        match self.start_todo_change(project, change.subject(), prompt, talk_id).await {
             Ok(started) => ToolAnswer::text(started),
             Err(answer) => ToolAnswer::error(answer),
         }
@@ -408,6 +413,24 @@ impl Engine {
             true => "No workspaces.".to_string(),
             false => lines.join("\n"),
         }
+    }
+}
+
+/// A row of `feedback` of the voice agent in the talk `talk_id`: state
+/// `new`, the talk as its chat, no workspace and no project.
+pub(crate) fn voice_feedback(talk_id: &str, kind: pb::FeedbackKind, title: String, details: String) -> pb::Feedback {
+    pb::Feedback {
+        feedback_id: new_id(),
+        kind: kind as i32,
+        title,
+        details,
+        state: pb::FeedbackState::New as i32,
+        chat_id: talk_id.to_string(),
+        workspace_id: String::new(),
+        project_id: String::new(),
+        agent: FEEDBACK_AGENT.to_string(),
+        model: FEEDBACK_MODEL.to_string(),
+        created_ms: i64::try_from(now_ms()).unwrap_or(i64::MAX),
     }
 }
 
@@ -951,14 +974,14 @@ mod tests {
     async fn ev1_web_search_of_the_engine_runs_the_named_claude_and_leaves_no_folder() {
         let (dir, engine) = test_engine().await;
         let none = engine
-            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": " "})), "talk-1")
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": " "})), "talk-1", None)
             .await;
         assert!(none.is_error && none.text == "Say what to search for.");
         let program = script(dir.path(), "claude", "echo 'Meta bought it on 3 November.'");
         let settings = serde_json::json!({"claude_path": program.to_string_lossy()});
         std::fs::write(engine.paths().settings_file(), settings.to_string()).expect("settings");
         let answer = engine
-            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})), "talk-1")
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})), "talk-1", None)
             .await;
         assert!(
             !answer.is_error && answer.text == "Meta bought it on 3 November.",
@@ -970,7 +993,7 @@ mod tests {
         let gone = serde_json::json!({"claude_path": dir.path().join("no-claude").to_string_lossy()});
         std::fs::write(engine.paths().settings_file(), gone.to_string()).expect("settings");
         let failed = engine
-            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})), "talk-1")
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})), "talk-1", None)
             .await;
         assert!(failed.is_error && failed.text == SEARCH_FAILED, "{}", failed.text);
     }
@@ -1096,7 +1119,7 @@ mod tests {
         add_project(&engine, "Pitwall", &main, &origin);
         let call = |name: &'static str, json: Value| {
             let engine = engine.clone();
-            async move { engine.talk_tool_apart(name, &arguments(json), "talk-1").await }
+            async move { engine.talk_tool_apart(name, &arguments(json), "talk-1", None).await }
         };
 
         let listed = call("list_todos", serde_json::json!({})).await;
@@ -1248,7 +1271,11 @@ mod tests {
         );
         let call = |name: &'static str, json: Value| {
             let engine = engine.clone();
-            async move { engine.talk_tool_apart(name, &arguments(json), "talk-ev2").await }
+            async move {
+                engine
+                    .talk_tool_apart(name, &arguments(json), "talk-ev2", Some("Yes, go ahead."))
+                    .await
+            }
         };
 
         let words = "A mode for walks: ev2-walk-words, with `ticks` and \"quotes\".";
@@ -1256,11 +1283,10 @@ mod tests {
         let (space, chat) = started(&engine, &added).await;
         // A workspace of its own on the base branch, and a chat of the default agent.
         assert_eq!((space.start_ref.as_str(), chat.agent.as_str()), ("origin/develop", "claude"));
-        assert_eq!(chat.title, "Voice to-do: add a new section to docs/TODO.md");
-        assert!(
-            holds(&engine.paths().chat(&chat.chat_id), "ev2-walk-words"),
-            "the first message holds his words"
-        );
+        assert_eq!(chat.title, "Voice to-do: add \u{2014} Walk mode");
+        let folder = engine.paths().chat(&chat.chat_id);
+        assert!(holds(&folder, "ev2-walk-words"), "the first message holds his words");
+        assert!(holds(&folder, "Yes, go ahead."), "and his reply");
 
         // A part given as a number, and the change in his words.
         let changed = call(
@@ -1270,8 +1296,18 @@ mod tests {
         .await;
         let (other, chat) = started(&engine, &changed).await;
         assert_ne!(other.workspace_id, space.workspace_id);
-        assert_eq!(chat.title, "Voice to-do: change section 2.1 of docs/TODO.md");
+        assert_eq!(chat.title, "Voice to-do: change \u{2014} section 2.1");
         assert!(holds(&engine.paths().chat(&chat.chat_id), "ev2-change-words"));
+
+        // With no yes just before it, nothing starts.
+        for reply in [None, Some("No."), Some("Add walk mode to my list and the music thing too.")] {
+            let words = serde_json::json!({"title": "Walk mode", "what": "x"});
+            let refused = engine.talk_tool_apart("add_todo", &arguments(words), "talk-ev2", reply).await;
+            assert_eq!((refused.is_error, refused.text.as_str()), (true, NEED_YES), "{reply:?}");
+        }
+        let change = serde_json::json!({"section": "1", "change": "x"});
+        let unchanged = engine.talk_tool_apart("change_todo", &arguments(change), "talk-ev2", None).await;
+        assert_eq!((unchanged.is_error, unchanged.text.as_str()), (true, NEED_YES));
 
         // Errors in plain words, and no workspace for them.
         let answers = [
@@ -1303,5 +1339,75 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ev2_a_change_that_fails_after_its_answer_is_on_the_feedback_page() {
+        use pitwall_protocol::pb::host_event::Event;
+        let (_dir, engine) = test_engine().await;
+        let pending = |subject: &str| talk_todo_pr::Pending {
+            workspace_id: "ws-1".into(),
+            project_id: "project-1".into(),
+            talk_id: "talk-9".into(),
+            subject: subject.into(),
+            prompt: "Voice to-do: add".into(),
+        };
+        let workspace = |state: WorkspaceState, error: &str| pb::Workspace {
+            workspace_id: "ws-1".into(),
+            name: "lima".into(),
+            state: state as i32,
+            error: (!error.is_empty()).then(|| pb::Error {
+                code: 0,
+                message: error.into(),
+            }),
+            ..Default::default()
+        };
+        // The workspace gets its name (the tool says "Started"), then fails.
+        let (events, seen) = tokio::sync::broadcast::channel(16);
+        let (named, name) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(engine.clone().chat_when_ready(pending("Walk mode"), seen, named));
+        let other = pb::Workspace {
+            workspace_id: "ws-other".into(),
+            ..Default::default()
+        };
+        events.send((1, Event::WorkspaceUpserted(other))).expect("sent");
+        events
+            .send((2, Event::WorkspaceUpserted(workspace(WorkspaceState::Creating, ""))))
+            .expect("sent");
+        assert_eq!(name.await.expect("a name"), Ok("lima".to_string()));
+        let failed = workspace(WorkspaceState::Failed, "git worktree add failed");
+        events.send((3, Event::WorkspaceUpserted(failed))).expect("sent");
+        task.await.expect("the task");
+        // Ready, but its chat cannot start: the store has no such workspace.
+        let (events, seen) = tokio::sync::broadcast::channel(16);
+        let (named, _name) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(engine.clone().chat_when_ready(pending("section 2.1"), seen, named));
+        events
+            .send((1, Event::WorkspaceUpserted(workspace(WorkspaceState::Ready, ""))))
+            .expect("sent");
+        task.await.expect("the task");
+
+        let mut rows = engine.list_feedback().expect("the feedback").feedback;
+        rows.sort_by_key(|row| row.title.clone());
+        let seen: Vec<(pb::FeedbackKind, &str, &str, &str, &str, &str)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.kind(),
+                    row.title.as_str(),
+                    row.chat_id.as_str(),
+                    row.agent.as_str(),
+                    row.workspace_id.as_str(),
+                    row.project_id.as_str(),
+                )
+            })
+            .collect();
+        let row = |title| (pb::FeedbackKind::Error, title, "talk-9", "voice", "ws-1", "project-1");
+        assert_eq!(
+            seen,
+            [row("To-do PR not started: Walk mode"), row("To-do PR not started: section 2.1")]
+        );
+        assert_eq!(rows[0].details, "its workspace lima failed to set up: git worktree add failed");
+        assert!(rows[1].details.starts_with("its chat did not start: "), "{}", rows[1].details);
     }
 }
