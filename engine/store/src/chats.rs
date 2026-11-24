@@ -175,7 +175,13 @@ fn put_session(conn: &rusqlite::Connection, row: &ChatSessionRow) -> Result<()> 
             i64_of(row.left_ms, "left_ms")?,
         ],
     )
-    .map_err(|error| write_error(error, &format!("the session of {} in chat {}", row.agent, row.chat_id), &row.chat_id))?;
+    .map_err(|error| {
+        write_error(
+            error,
+            &format!("the session of {} in chat {}", row.agent, row.chat_id),
+            &row.chat_id,
+        )
+    })?;
     Ok(())
 }
 
@@ -426,12 +432,16 @@ impl Store {
     /// `first_agent` and `next_agent` of a chat. `NotFound` for no such chat.
     pub fn chat_agents(&self, chat_id: &str) -> Result<ChatAgents> {
         self.conn()
-            .query_row("SELECT first_agent, next_agent FROM chat WHERE chat_id = ?1", params![chat_id], |row| {
-                Ok(ChatAgents {
-                    first_agent: row.get(0)?,
-                    next_agent: row.get(1)?,
-                })
-            })
+            .query_row(
+                "SELECT first_agent, next_agent FROM chat WHERE chat_id = ?1",
+                params![chat_id],
+                |row| {
+                    Ok(ChatAgents {
+                        first_agent: row.get(0)?,
+                        next_agent: row.get(1)?,
+                    })
+                },
+            )
             .optional()?
             .ok_or_else(|| StoreError::NotFound(chat_id.to_string()))
     }
@@ -448,9 +458,10 @@ impl Store {
     }
 
     fn set_chat_text(&self, chat_id: &str, column: &'static str, value: &str) -> Result<()> {
-        let changed = self
-            .conn()
-            .execute(&format!("UPDATE chat SET {column} = ?1 WHERE chat_id = ?2"), params![value, chat_id])?;
+        let changed = self.conn().execute(
+            &format!("UPDATE chat SET {column} = ?1 WHERE chat_id = ?2"),
+            params![value, chat_id],
+        )?;
         if changed == 0 {
             return Err(StoreError::NotFound(chat_id.to_string()));
         }
@@ -483,7 +494,11 @@ impl Store {
         let mut turns = Vec::new();
         for row in rows {
             let (turn_id, agent, kind) = row?;
-            let kind = if kind.is_empty() { None } else { Some(crate::agents::kind_from_text(&kind)?) };
+            let kind = if kind.is_empty() {
+                None
+            } else {
+                Some(crate::agents::kind_from_text(&kind)?)
+            };
             turns.push(TurnAgent { turn_id, agent, kind });
         }
         Ok(turns)
