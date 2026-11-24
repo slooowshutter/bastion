@@ -420,6 +420,16 @@ struct ChatValues: Equatable, Sendable {
     /// Card A725. The banner of the host of this chat when it is newer than
     /// this app, at the top of the chat.
     var newerHost: NewerHostBanner? = nil
+    /// Part 14. The agent of the chat now (`PWChat.agent`): its menus load
+    /// again when it changes.
+    var agentID = ""
+    /// The name of the agent that the chat changes to at the end of the turn
+    /// that runs (`PWChat.next_agent`), or empty: the model menu says
+    /// "<name> after this turn" (CONTRACTS-14.md section 7).
+    var nextAgentName = ""
+    /// A nested chat (`PWChat.parent_chat_id`) keeps its agent: its model
+    /// menu has no "Continue with" sections.
+    var nested = false
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -460,8 +470,12 @@ struct ChatActions: Sendable {
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }
-    /// Choosing another agent always creates a fresh conversation.
+    /// A new chat with that agent and model (`PhoneModel.newChat`).
     var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
+    /// Part 14. A row "Continue with <name>": this chat goes on with the
+    /// agent and the model of the row (`PhoneModel.switchAgent`). Throws a
+    /// `PhoneCreateError`.
+    var switchAgent: @MainActor @Sendable (_ chatID: String, NewChatModel) async throws -> Void = { _, _ in }
     var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
     var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
 

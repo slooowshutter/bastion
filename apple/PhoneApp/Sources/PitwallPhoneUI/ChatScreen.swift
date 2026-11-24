@@ -133,6 +133,41 @@ extension ChatScreen {
         "The \(model ? "model" : "effort") was not changed: \(reason)."
     }
 
+    // Part 14: the agent of the chat changes from its model menu
+    // (CONTRACTS-14.md section 9, the texts of section 7).
+
+    /// The heading of the models of another agent in the model menu.
+    static func continueHeading(_ agentName: String) -> String {
+        "Continue with \(agentName)"
+    }
+
+    /// The line at the top of the model menu while `next_agent` is set.
+    static func nextAgentLine(_ agentName: String) -> String {
+        "\(agentName) after this turn"
+    }
+
+    /// The line in the composer when a row "Continue with" did not reach the host.
+    static func switchFailedLine(_ reason: String) -> String {
+        "The agent was not changed: \(reason)."
+    }
+
+    /// The sections "Continue with <name>" of the model menu: the models of
+    /// each agent other than the chat's, one group for each agent. None for
+    /// a nested chat, which keeps its agent.
+    static func continueGroups(_ choices: PhoneChoices, values: ChatValues) -> [[NewChatModel]] {
+        guard !values.nested else { return [] }
+        // A chat of before part 5 has no agent: it is Claude Code's.
+        let current = choices.currentAgent.isEmpty ? "claude" : choices.currentAgent
+        return NewChatModel.byAgent(choices.newChatModels.filter { $0.agent != current })
+    }
+
+    /// What the menus of the composer are loaded for: the chat, its agent
+    /// and its model. The host's lists are those of the agent of now, and
+    /// the efforts those of its model, so a change of either loads them again.
+    static func choicesKey(_ values: ChatValues) -> String {
+        values.chatID + "|" + values.agentID + "|" + values.modelID
+    }
+
     /// The chat of a host (9.1, 9.3): the same views as the sample, from
     /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
     /// composer while `values.catchingUp`; Send and the buttons of an
@@ -582,13 +617,17 @@ private struct ChatList: View {
         }
     }
 
-    /// 28 above a message of the owner and above the answer after it, 14
-    /// between the blocks of one answer.
+    /// 28 above a message of the owner and above the answer after it, and
+    /// around the line of a change of agent; 14 between the blocks of one answer.
     private func gap(before index: Int) -> CGFloat {
         guard index > 0 else { return 0 }
-        if case .owner = blocks[index].block { return K.turnGap }
-        if case .owner = blocks[index - 1].block { return K.turnGap }
-        return K.blockGap
+        func breaks(_ block: PhoneBlock) -> Bool {
+            switch block {
+            case .owner, .agentChanged: true
+            default: false
+            }
+        }
+        return breaks(blocks[index].block) || breaks(blocks[index - 1].block) ? K.turnGap : K.blockGap
     }
 }
 
@@ -689,7 +728,56 @@ private struct BlockRow: View, Equatable {
             OwnerMessage(time: time, text: text)
         case .approval(let approval):
             ApprovalCard(approval: approval, chatID: chatID, catchingUp: waiting, answer: answer)
+        case .agentChanged(let text):
+            AgentChangedLine(text: text)
         }
+    }
+}
+
+/// Part 14: the notice of a change of agent, as one line across the chat, a
+/// break between two stretches of the chat: its text in the middle of a
+/// hairline when it fits on one line; else the hairline with the mark in its
+/// middle, and the text centred under it. No button: the phone has no file
+/// viewer (CONTRACTS-14.md 9).
+private struct AgentChangedLine: View {
+    var text: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: K.endGap) {
+                rule
+                (Text(mark).foregroundStyle(C.mute) + Text(verbatim: "  ") + Text(verbatim: text).foregroundStyle(C.soft))
+                    .phoneFont(K.endSize, .medium)
+                    .lineLimit(1)
+                    .fixedSize()
+                rule
+            }
+            VStack(spacing: K.ownerHeadToText) {
+                HStack(spacing: K.endGap) {
+                    rule
+                    Text(mark)
+                        .phoneFont(K.endSize, .medium)
+                        .foregroundStyle(C.mute)
+                    rule
+                }
+                Text(verbatim: text)
+                    .phoneFont(K.endSize, .medium)
+                    .foregroundStyle(C.soft)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: text))
+        .accessibilityIdentifier("chat.agentChanged")
+    }
+
+    private var mark: Image { Image(systemName: "arrow.left.arrow.right") }
+
+    /// One side of the line: never shorter than a gap, so it always shows.
+    private var rule: some View {
+        PhoneHairline(color: C.lineStrong).frame(minWidth: K.blockGap)
     }
 }
 
@@ -953,7 +1041,8 @@ private struct Composer: View {
     @State private var pickedEffort: String?
     /// Why the last pick did not reach the host.
     @State private var pickFailure: String?
-    @State private var startingChat = false
+    /// A row "Continue with" is on its way to the host.
+    @State private var switching = false
     @State private var showingSettings = false
     @State private var preferredModel: NewChatModel?
     @Environment(\.dynamicTypeSize) private var setting
@@ -972,7 +1061,7 @@ private struct Composer: View {
     private var empty: Bool { text.isEmpty }
     private var canSend: Bool {
         guard let live else { return false }
-        return !startingChat && composer.canSend(chat: chat, values: live.values)
+        return !switching && composer.canSend(chat: chat, values: live.values)
     }
     private var factor: CGFloat { PhoneTheme.factor(setting) }
 
@@ -1028,8 +1117,8 @@ private struct Composer: View {
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
         .onChange(of: focusRequests) { focused = true }
-        // The host's efforts are those of the model the chat has now: asked again when it changes.
-        .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
+        // The host's lists are those of the agent and the model the chat has now: asked again when either changes.
+        .task(id: live.map { ChatScreen.choicesKey($0.values) }) { await loadChoices() }
         .onChange(of: chat) { pickFailure = nil }
         .sheet(isPresented: $showingSettings) {
             PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
@@ -1051,14 +1140,17 @@ private struct Composer: View {
         }
     }
 
-    private func startChat(_ choice: NewChatModel) {
-        guard let live, !startingChat else { return }
-        startingChat = true
+    /// A row "Continue with": this chat goes on with that agent and model.
+    /// The menus load again when the host tells the new agent.
+    private func switchAgent(_ choice: NewChatModel) {
+        guard let live, !switching else { return }
+        let chatID = live.values.chatID
+        switching = true
         pickFailure = nil
         Task {
-            do { try await live.actions.startModelChat(choice) }
-            catch { pickFailure = ChatScreen.newChatFailedLine(PhoneCreateError.of(error).message) }
-            startingChat = false
+            do { try await live.actions.switchAgent(chatID, choice) }
+            catch { pickFailure = ChatScreen.switchFailedLine(PhoneCreateError.of(error).message) }
+            switching = false
         }
     }
 
@@ -1183,7 +1275,9 @@ private struct Composer: View {
     /// A menu of the composer: the list of the host with a check mark on
     /// `selected`; "Loading…" until the list comes; the reason and "Try
     /// again" when it does not. With no list (the sample, or an agent that
-    /// offers no choice) it only shows.
+    /// offers no choice) it only shows. The model menu also has, first, the
+    /// line "<name> after this turn" while `next_agent` is set, and after the
+    /// list a section "Continue with <name>" for each other agent (part 14).
     @ViewBuilder
     private func menu(
         _ title: String, name: String, weight: Font.Weight, color: Color, shrinks: Bool = false, list: [PhoneChoice]?, selected: String,
@@ -1195,6 +1289,13 @@ private struct Composer: View {
                 .accessibilityLabel(Text(verbatim: name + ", " + title))
         } else {
             Menu {
+                if name == "Model", let next = live?.values.nextAgentName, !next.isEmpty {
+                    // A change that waits for the end of the turn; a row below replaces it.
+                    Section {
+                        Label(ChatScreen.nextAgentLine(next), systemImage: "arrow.left.arrow.right")
+                            .accessibilityIdentifier("composer.nextAgent")
+                    }
+                }
                 if let list {
                     Picker(name, selection: Binding(get: { selected }, set: { if $0 != selected { pick($0) } })) {
                         ForEach(list) { Text($0.name).tag($0.id) }
@@ -1206,14 +1307,14 @@ private struct Composer: View {
                 } else {
                     Text("Loading…")
                 }
-                if name == "Model", let choices {
-                    // Another agent's model starts a fresh chat; this chat keeps its agent.
-                    ForEach(NewChatModel.byAgent(choices.newChatModels.filter { $0.agent != choices.currentAgent }), id: \.first?.agent) { group in
-                        Section("New \(group.first?.agentName ?? "") chat") {
+                if name == "Model", let choices, let live {
+                    // Another agent's model: this chat goes on with that agent (part 14). "+" makes new chats.
+                    ForEach(ChatScreen.continueGroups(choices, values: live.values), id: \.first?.agent) { group in
+                        Section(ChatScreen.continueHeading(group.first?.agentName ?? "")) {
                             ForEach(group) { choice in
-                                Button(choice.name) { startChat(choice) }
-                                    .disabled(startingChat || live.map { ChatScreen.isWaiting($0.values) } == true)
-                                    .accessibilityIdentifier("composer.newChat.\(choice.id)")
+                                Button(choice.name) { switchAgent(choice) }
+                                    .disabled(switching || ChatScreen.isWaiting(live.values))
+                                    .accessibilityIdentifier("composer.continue.\(choice.id)")
                             }
                         }
                     }
@@ -1221,7 +1322,7 @@ private struct Composer: View {
                     if !choices.notices.isEmpty { Button("Try again") { Task { await loadChoices() } } }
                     Section {
                         Button {
-                            preferredModel = live?.actions.defaultModel()
+                            preferredModel = live.actions.defaultModel()
                             showingSettings = true
                         } label: {
                             Label("Default model…", systemImage: "slider.horizontal.3")
