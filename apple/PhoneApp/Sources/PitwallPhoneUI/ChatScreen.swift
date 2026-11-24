@@ -45,6 +45,9 @@ struct ChatScreen: View {
             if let row = live?.values.hostRow {
                 HostRowSlot { PairedHostRowView(row: row, actions: hostActions) }
             }
+            if let banner = live?.values.newerHost {
+                HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
+            }
             ChatTabs(
                 tabs: tabs, select: selectTab, add: addChat, adding: making,
                 addOff: live.map { ChatScreen.isWaiting($0.values) } ?? false)

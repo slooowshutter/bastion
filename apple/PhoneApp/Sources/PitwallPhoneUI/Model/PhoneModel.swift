@@ -339,6 +339,11 @@ public final class PhoneModel {
     /// The terminal on screen, from `watchTerminal` until `unwatchTerminal`.
     private(set) var terminal: PhoneTerminalModel?
 
+    /// Card A725. The hosts that sent something this build does not know
+    /// (CONTRACTS-7.md 2.6): each shows the banner "Bastion on <host> is newer
+    /// than this app." until the owner closes it (`closeNewerBanner`).
+    public private(set) var newerHosts: NewerHosts
+
     /// The presence that `setActive` set last (7.4, card A721). When a
     /// connection becomes `ready` while it is active, the event reader of
     /// this card calls `sendPresence(on:)` for that connection: a presence
@@ -433,13 +438,15 @@ public final class PhoneModel {
     ///   each pairing.
     /// - `makeTerminalSurface`: the terminal object of each watched terminal
     ///   (the SwiftTerm surface of card A717; tests give a recorder).
+    /// - `defaults`: where the closed banners of newer hosts are kept (A725).
     init(
         records: HostRecordFile, pairing: PairingFile, keys: any DeviceKeys, life: any PhoneLife, names: any DeviceName,
         colorFor: @escaping @Sendable ([HostRecord]) -> String, build: String,
         makeDialer: @escaping @Sendable (URL) -> any TransportDialer = { WebSocketDialer(url: $0) },
         hasTailnet: @escaping @Sendable () -> Bool = TailnetCheck.hasTailnetAddress, timing: ConnectionTiming = .standard,
         pairingTiming: PairingTiming = .standard,
-        makeTerminalSurface: @escaping @MainActor () -> any PhoneTerminalSink = PhoneTerminalModel.makeSurface
+        makeTerminalSurface: @escaping @MainActor () -> any PhoneTerminalSink = PhoneTerminalModel.makeSurface,
+        defaults: UserDefaults = .standard
     ) {
         self.records = records
         self.pairingFile = pairing
@@ -448,6 +455,7 @@ public final class PhoneModel {
         self.names = names
         self.colorFor = colorFor
         self.build = build
+        self.newerHosts = NewerHosts(build: build, defaults: defaults)
         self.makeDialer = makeDialer
         self.hasTailnet = hasTailnet
         self.timing = timing
@@ -877,6 +885,7 @@ extension PhoneModel {
         case .welcome:
             break
         case .host(let message):
+            noticeNewer(message, recordID: recordID)
             folded(message, recordID: recordID)
             if onTerminal { terminal?.receive(message) }
         case .terminalStreamFailed(let terminalID, let code, let message):
@@ -885,6 +894,25 @@ extension PhoneModel {
         case .terminalReset, .terminalOutput, .terminalCatchingUp, .terminalClosed, .notice:
             if onTerminal { terminal?.receive(event) }
         }
+    }
+
+    /// Card A725. Shows the banner of a newer host when `message` holds
+    /// what this build does not know. The model changes only then, so the
+    /// screens do not draw again for each event.
+    private func noticeNewer(_ message: PWHostMessage, recordID: String) {
+        var banners = newerHosts
+        if banners.received(message, from: recordID) { newerHosts = banners }
+    }
+
+    private func noticeNewer(_ event: ChatEvent, recordID: String) {
+        var banners = newerHosts
+        if banners.received(event, from: recordID) { newerHosts = banners }
+    }
+
+    /// Card A725. The owner closed the banner of `recordID`: not shown again
+    /// for this build of the app.
+    func closeNewerBanner(_ recordID: String) {
+        newerHosts.close(recordID)
     }
 
     /// One message of the `host` stream of a record.
@@ -946,6 +974,7 @@ extension PhoneModel {
     /// screen is watched, and only events of its own watch count.
     private func received(_ event: ChatEvent, recordID: String, connection: Connection) {
         guard current(connection, recordID) else { return }
+        noticeNewer(event, recordID: recordID)
         notifyChatEvent?(recordID, event)
         guard chatRecordID == recordID, let chat else { return }
         let chatID = chat.chatID

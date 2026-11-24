@@ -33,6 +33,8 @@ public enum ChatBlockID {
     public static func approvalSpaceNote(_ requestID: String) -> String { "chat.approvalSpaceNote.\(requestID)" }
     /// The note "The host cut this input: it is too long to show whole." of an approval card.
     public static func approvalCutNote(_ requestID: String) -> String { "chat.approvalCutNote.\(requestID)" }
+    /// Card A725.
+    public static func approvalNewerNote(_ requestID: String) -> String { "chat.approvalNewerNote.\(requestID)" }
     /// Card A38. A button of a card of part 5 (`ApprovalButton.id`).
     public static func choice(_ requestID: String, _ buttonID: String) -> String { "chat.choice.\(requestID).\(buttonID)" }
     /// Card A38. The deny note of a card of part 5: a label.
@@ -189,6 +191,10 @@ public enum ChatBlockID {
 ///    - `summary.inputCut`: "The host cut this input: it is too long to
 ///      show whole." in `orange`, with the identifier
 ///      `approvalCutNote(requestID)`.
+///    - `summary.needsNewerApp` (card A725, CONTRACTS-7.md 2.6):
+///      `needsNewerApp` in `orange`, with the identifier
+///      `approvalNewerNote(requestID)`. The buttons that this build knows
+///      still answer.
 /// 5. `approvalButtonsTop`, then the buttons, `approvalButtonHeight` high,
 ///    with corners of `approvalButtonRadius`: "Allow" at the left (the
 ///    identifier `allow(requestID)`, `Theme.Color.text` behind, the word in
@@ -260,6 +266,10 @@ public enum ChatBlockID {
 /// the height of its `EngineQuestionButtons`).
 @MainActor
 public enum ChatBlockViews {
+    /// Card A725. The note of a request with an option that this build does
+    /// not know (CONTRACTS-7.md 2.6).
+    public static let needsNewerApp = "This request needs a newer Bastion. Update Bastion on this Mac to answer it."
+
     /// The view of a `.tools`, `.reasoning` or `.approval` row, with the
     /// frame `(0, 0, width, height(for: row, width: width, expanded:
     /// expanded))` and its parts laid out in it. It does not need a window.
@@ -827,6 +837,9 @@ public enum ChatBlockViews {
             if summary.inputCut {
                 y = addNote(card, at: y, text: "The host cut this input: it is too long to show whole.", color: Theme.Color.orange, id: ChatBlockID.approvalCutNote(approval.requestID))
             }
+            if summary.needsNewerApp {
+                y = addNote(card, at: y, text: needsNewerApp, color: Theme.Color.orange, id: ChatBlockID.approvalNewerNote(approval.requestID))
+            }
         }
 
         if !approval.buttons.isEmpty {
@@ -1043,6 +1056,7 @@ public enum ChatBlockViews {
         if approvalLaidOutLines(summary, boxTextWidth: boxTextWidth) > Theme.Chat.approvalBoxMaxLines { count += 1 }
         if summary.hasHiddenSpace { count += 1 }
         if summary.inputCut { count += 1 }
+        if summary.needsNewerApp { count += 1 }
         return count
     }
 

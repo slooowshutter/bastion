@@ -396,7 +396,8 @@ struct PhoneLiveRoot: View {
     }
 
     private var values: WorkspacesValues {
-        PhoneRoot.workspacesValues(hosts: model.hosts, facts: model.chatFacts, notificationsOff: notifier.notificationsOff, now: Date())
+        PhoneRoot.workspacesValues(
+            hosts: model.hosts, facts: model.chatFacts, notificationsOff: notifier.notificationsOff, now: Date(), newer: model.newerHosts.shown)
     }
 
     private var actions: WorkspacesActions {
@@ -416,7 +417,8 @@ struct PhoneLiveRoot: View {
                 let route = PhoneLiveRoute.chat(recordID: project.recordID, workspaceID: workspaceID)
                 madeHere.insert(route)
                 path = [route]
-            })
+            },
+            closeNewer: { [model] in model.closeNewerBanner($0) })
     }
 
     @ViewBuilder private func destination(_ route: PhoneLiveRoute) -> some View {
@@ -793,9 +795,14 @@ extension PhoneRoot {
         case .fixture:
             #if DEBUG || targetEnvironment(simulator)
             let fixture = try FixtureHost.folder(in: folder.url)
+            // Card A725: `--newer-host` makes the fixture a host newer than this app.
+            let newer = ProcessInfo.processInfo.arguments.contains("--newer-host")
+            // The fixture forgets the banners closed in a run before: each start shows them.
+            UserDefaults.standard.removePersistentDomain(forName: FixtureHost.defaultsSuite)
             return PhoneModel(
                 records: fixture.records, pairing: fixture.pairing, keys: try FixtureHost.keys(), life: life, names: names,
-                colorFor: PhoneTheme.nextFreeColor, build: appBuild, makeDialer: { _ in FixtureDialer() }, hasTailnet: { true })
+                colorFor: PhoneTheme.nextFreeColor, build: appBuild, makeDialer: { _ in FixtureDialer(world: FixtureWorld(newer: newer)) }, hasTailnet: { true },
+                defaults: UserDefaults(suiteName: FixtureHost.defaultsSuite) ?? .standard)
             #else
             throw PhoneStartError.noFixture
             #endif
@@ -841,7 +848,7 @@ extension PhoneRoot {
     /// The pill of the first record has no color (`hostMuted`) while that host
     /// shows a row; the machine of a workspace keeps its own.
     static func workspacesValues(
-        hosts: [PhoneHost], facts: [String: PhoneChatFacts], notificationsOff: Bool, now: Date
+        hosts: [PhoneHost], facts: [String: PhoneChatFacts], notificationsOff: Bool, now: Date, newer: Set<String> = []
     ) -> WorkspacesValues {
         let first = hosts.first
         let organization = first?.work.organizations.first
@@ -866,7 +873,13 @@ extension PhoneRoot {
             // A host that shows its row shows that, not the bar: its model keeps it catching up.
             catchingUp: hosts.contains { $0.catchingUp && $0.row == nil },
             hostRows: hosts.compactMap { host in host.row.map { PairedHostRow(recordID: host.id, name: host.record.name, row: $0) } },
-            notificationsOff: notificationsOff, projects: projects(of: hosts))
+            notificationsOff: notificationsOff, projects: projects(of: hosts),
+            newerHosts: hosts.filter { newer.contains($0.id) }.map(newerBanner))
+    }
+
+    /// Card A725. The banner of `host`, newer than this app.
+    static func newerBanner(_ host: PhoneHost) -> NewerHostBanner {
+        NewerHostBanner(recordID: host.id, name: NewerHosts.shownName(host.record.name))
     }
 
     /// What "New workspace" offers: the git projects of each host that is
@@ -947,7 +960,7 @@ extension PhoneRoot {
             blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
-            effortID: source.effort)
+            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil)
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from
