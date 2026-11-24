@@ -28,15 +28,16 @@ struct PhoneCreateError: Error, Equatable, Sendable {
 
 extension PhoneModel {
     /// "+" of the chat tabs: `create_chat` in `workspaceID` on `recordID`, then
-    /// that chat is watched (on screen). The agent is the one of the newest chat
-    /// of the workspace, as the Mac's "+" does (CONTRACTS-5.md 18.1); none, the
-    /// host's default. Throws a `PhoneCreateError`.
-    func newChat(inWorkspace workspaceID: String, on recordID: String) async throws {
+    /// that chat is watched (on screen). Uses an explicit model, then the saved
+    /// default, then the workspace's latest agent (CONTRACTS-5.md 18.1).
+    /// No history is copied. Throws a `PhoneCreateError`.
+    func newChat(inWorkspace workspaceID: String, on recordID: String, choosing choice: NewChatModel? = nil) async throws {
         guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
         let chats = hosts.first { $0.id == recordID }?.work.chats(ofWorkspace: workspaceID) ?? []
-        let agent = chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
+        let selected = choice ?? defaultNewChatModel
+        let agent = selected?.agent ?? chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
         do {
-            let chat = try await connection.createChat(workspaceID: workspaceID, agent: agent)
+            let chat = try await connection.createChat(workspaceID: workspaceID, model: selected?.model ?? "", agent: agent)
             watchChat(chat.chatID, on: recordID)
         } catch {
             createLog.error("create_chat failed: \(String(describing: error), privacy: .public)")

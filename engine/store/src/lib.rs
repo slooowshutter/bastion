@@ -5,8 +5,8 @@
 //! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
 //! `usage.rs` (E35), `usage_query.rs` (E47), `agents.rs` (E56), `tools.rs`
 //! (E401), `subagents.rs` (E402), `push.rs` (E707b), `ideas.rs` and
-//! `feedback.rs` (E1001), `talks.rs` and `voice_settings.rs` (E1101).
-//! `chats.rs` is the lead's
+//! `feedback.rs` (E1001), `talks.rs` and `voice_settings.rs` (E1101), the
+//! photos of `ideas.rs` (E1501). `chats.rs` is the lead's
 //! (CONTRACTS-3.md section 9).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
@@ -55,7 +55,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -71,6 +71,9 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("../../migrations/0008_part10.sql"),
     // Part 11 (CONTRACTS-11.md 2.1): the talks and the voice settings.
     include_str!("../../migrations/0009_part11.sql"),
+    // Part 15 (CONTRACTS-15.md 2.1): ideas that change, their link and
+    // their photos. 0010 to 0013 are part 12's, in another workspace.
+    include_str!("../../migrations/0014_part15.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -282,8 +285,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 9);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 10);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -316,7 +319,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 9 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 10 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -387,7 +390,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -475,8 +478,8 @@ mod tests {
         drop(old);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 9);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 10);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.
@@ -517,7 +520,7 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 9);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
     }
 
@@ -543,7 +546,7 @@ mod tests {
         drop(conn);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 9);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
         let mut workspace = store.workspace("w").expect("read").expect("the workspace");
         assert_eq!(
             (
@@ -578,7 +581,7 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 9);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
         assert_eq!(store.workspace("w").expect("read").expect("it"), workspace);
     }
 

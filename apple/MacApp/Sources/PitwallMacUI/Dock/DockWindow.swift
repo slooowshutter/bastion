@@ -28,6 +28,9 @@ final class DockRootView: NSView {
     private(set) var headerRight: NSView?
     /// Card A932. The status bar under the dock, while a source feeds it.
     private(set) var statusBar: StatusBarView?
+    /// Card A725. The banner of a host newer than this app, under the title
+    /// bar, while the window shows such a host.
+    private(set) var newerHost: DockNewerHostView?
     private var headerRightWidth: CGFloat = 0
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
@@ -120,6 +123,27 @@ final class DockRootView: NSView {
         needsLayout = true
     }
 
+    /// Card A725. Shows the banner with `text` under the title bar; `nil`
+    /// removes it, and the dock goes up again. `onClose`: its close button.
+    func setNewerHost(_ text: String?, onClose: @escaping @MainActor () -> Void) {
+        guard let text else {
+            guard let banner = newerHost else { return }
+            banner.removeFromSuperview()
+            newerHost = nil
+            needsLayout = true
+            return
+        }
+        let banner = newerHost ?? DockNewerHostView(style: style)
+        if newerHost == nil {
+            newerHost = banner
+            // Under the dock's sheets and the command bar, which go on top of every view.
+            addSubview(banner, positioned: .above, relativeTo: dock)
+            needsLayout = true
+        }
+        banner.text = text
+        banner.onClose = onClose
+    }
+
     /// Card A922. True while a sheet covers the window (a sheet is put over
     /// the whole content): the command bar does not open over it.
     var hasSheet: Bool {
@@ -134,7 +158,10 @@ final class DockRootView: NSView {
     override func layout() {
         super.layout()
         let bar = statusBar == nil ? 0 : StatusBarLook.height
-        dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar - bar))
+        let banner = newerHost == nil ? 0 : DockNewerHostView.height
+        newerHost?.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: banner)
+        let top = DockMetrics.titleBar + banner
+        dock.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - bar))
         statusBar?.frame = CGRect(x: 0, y: dock.frame.maxY, width: bounds.width, height: bar)
         // Card A922. The command bar and its confirmation place themselves over everything.
         for case let overlay as any DockRootOverlay in subviews { overlay.place(in: bounds) }

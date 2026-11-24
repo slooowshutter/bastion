@@ -11,7 +11,12 @@ import SwiftUI
 // on Refresh (`DashboardIdeasData.swift`). Card A1102: an idea said in a talk
 // says "From the talk of <date>" beside its transcript, which opens that talk
 // on the Talks page (CONTRACTS-11.md 8.2); the Talks page draws its summaries
-// and turns with the views of this page.
+// and turns with the views of this page. Card A1503 (CONTRACTS-15.md 6): an
+// idea sent from the phone's share sheet says "Shared"; a row with photos has
+// a photo mark with their count; the idea in front shows its photos under its
+// title, as a row of thumbnails that a click opens large in a sheet, then its
+// link, which a click opens in the browser; an edited idea says when, in the
+// line over its title.
 
 extension DashboardPage {
     static let ideas = DashboardPage(id: .ideas, title: "Ideas") { model in AnyView(DashboardIdeasPage(model: model)) }
@@ -27,19 +32,57 @@ enum DashboardIdeasID {
     static let transcript = "ideas.transcript"
     /// Card A1102. "From the talk of <date>".
     static let talk = "ideas.talk"
+    /// Card A1503. The photos of the idea in front, each one, its link, "edited <date>", the sheet of a photo.
+    static let photos = "ideas.photos"
+    static func photo(_ index: Int) -> String { "ideas.photo.\(index)" }
+    static let link = "ideas.link"
+    static let edited = "ideas.edited"
+    static let photoSheet = "ideas.photoSheet"
     static func row(_ key: DashboardRowKey) -> String { "ideas.row.\(key.hostID).\(key.id)" }
 }
 
 /// The page's words.
 enum DashboardIdeasWords {
     static func count(_ n: Int) -> String { n == 1 ? "1 idea" : "\(n) ideas" }
-    static let from = "Said to your voice agent or typed on your iPhone"
+    static let from = "Said to your voice agent, typed or shared on your iPhone"
     static let emptyTitle = "No ideas yet"
-    static let emptyText = "Talk to your voice agent on your iPhone, or type an idea in its Ideas tab. Every idea it saves shows here."
+    static let emptyText =
+        "Talk to your voice agent on your iPhone, type an idea in its Ideas tab, or share a link or a photo to Bastion from any app. Every idea it saves shows here."
     static let reading = "Reading your ideas…"
 
     static func source(_ row: DashboardIdeaRow) -> (glyph: String, word: String) {
-        row.isVoice ? ("waveform", "Voice") : ("keyboard", "Typed")
+        row.isVoice ? ("waveform", "Voice") : row.isShared ? ("square.and.arrow.up", "Shared") : ("keyboard", "Typed")
+    }
+
+    /// Card A1503. How the idea came, in the line over its title.
+    static func came(_ row: DashboardIdeaRow) -> String {
+        row.isVoice ? "Said by voice" : row.isShared ? "Shared from the phone" : "Typed on the phone"
+    }
+
+    /// Card A1503. "edited 12m ago", "edited yesterday"; nil for an idea never changed.
+    @MainActor
+    static func edited(_ ms: Int64, in model: DashboardModel) -> String? {
+        guard ms > 0 else { return nil }
+        let ago = DashboardDates.ago(ms, in: model)
+        return "edited \(ago.prefix(1).lowercased())\(ago.dropFirst())"
+    }
+
+    /// Card A1503. The photo mark of a row, as VoiceOver says it.
+    static func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n) photos" }
+
+    /// Card A1503. A photo whose bytes did not come.
+    static let couldNotLoad = "Could not load"
+
+    /// Card A1503. "Photo 2 of 3", then its size when the host gave it.
+    static func photoPlace(_ index: Int, of count: Int, _ photo: PWIdeaPhoto?) -> String {
+        let place = "Photo \(index + 1) of \(count)"
+        guard let photo, photo.width > 0, photo.height > 0 else { return place }
+        return "\(place) · \(photo.width) × \(photo.height)"
+    }
+
+    /// What the transcript says of an idea that has none.
+    static func noTranscript(_ row: DashboardIdeaRow) -> String {
+        row.isVoice ? "No transcript was saved with this idea." : row.isShared ? "No transcript: this idea was shared." : "No transcript: this idea was typed."
     }
 
     /// Card A1102. "From the talk of Thursday 12 November" (its year when not this year): the day the idea was said,
@@ -74,6 +117,8 @@ struct DashboardIdeasPage: View {
 private struct DashboardIdeasBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
+    /// Card A1503. The page's size: a photo opens as large as the window lets it.
+    @State private var room = CGSize(width: 1280, height: 800)
 
     var body: some View {
         let look = model.look
@@ -85,13 +130,19 @@ private struct DashboardIdeasBody: View {
             IdeasList(model: model, ideas: ideas, rows: rows, front: front?.id)
         } front: {
             if let front {
-                IdeaFront(model: model, ideas: ideas, row: front)
+                IdeaFront(model: model, ideas: ideas, row: front, room: room)
                     .id(front.id)
                     .accessibilityIdentifier(DashboardIdeasID.front)
             }
         } empty: {
             IdeasEmpty(model: model, ideas: ideas)
         }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { room = proxy.size }
+                    .onChange(of: proxy.size) { _, size in room = size }
+            })
         // Read each time the page comes forward: shown, its tab in front again, the app there at last.
         .onAppear { ideas.refresh() }
         .onChange(of: model.forward) { _, _ in ideas.refresh() }
@@ -200,9 +251,20 @@ private struct IdeaRowView: View {
                     Text(row.firstLine.isEmpty ? " " : row.firstLine)
                         .font(look.ui(12.5)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        Image(systemName: source.glyph).font(.system(size: 9.5, weight: .semibold))
-                        Text(source.word).font(look.ui(11.5))
+                    HStack(spacing: 10) {
+                        // Card A1503. The photos it holds, counted.
+                        if !row.idea.photos.isEmpty {
+                            HStack(spacing: 3) {
+                                Image(systemName: "photo").font(.system(size: 10, weight: .medium))
+                                Text("\(row.idea.photos.count)").font(look.ui(11.5)).monospacedDigit()
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(DashboardIdeasWords.photos(row.idea.photos.count))
+                        }
+                        HStack(spacing: 4) {
+                            Image(systemName: source.glyph).font(.system(size: 9.5, weight: .semibold))
+                            Text(source.word).font(look.ui(11.5))
+                        }
                     }
                     .foregroundStyle(look.muted)
                     .fixedSize()
@@ -227,31 +289,55 @@ private struct IdeaFront: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
     let row: DashboardIdeaRow
+    /// Card A1503. The page's size, for the sheet of a photo.
+    let room: CGSize
+    /// Card A1503. The photo open in its sheet.
+    @State private var opened: DashboardIdeaPhotoPick?
 
     var body: some View {
         let look = model.look
-        let whole = ideas.wholes[row.id]
+        // The whole idea once read, unless the list holds a later edit; the list's until then (the same words,
+        // without the talk).
+        let whole = ideas.current(row)
+        let idea = ideas.shown(row)
         let source = DashboardIdeasWords.source(row)
-        // The whole idea once read; the list's until then (the same words, without the talk).
         let body = whole?.body ?? ChatRows.mark(row.idea.body.trimmingCharacters(in: .whitespacesAndNewlines))
         let summary = whole?.summary ?? ChatRows.mark(row.idea.summary.trimmingCharacters(in: .whitespacesAndNewlines))
+        let photos = ideas.photoKeys(of: row)
+        let link = DashboardIdeaLink(idea.url)
         DashboardFrontColumn {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
                     Image(systemName: source.glyph).font(.system(size: 11, weight: .semibold))
-                    Text("\(row.isVoice ? "Said by voice" : "Typed on the phone"), \(DashboardDates.long(row.idea.createdMs, in: model))")
+                    Text("\(DashboardIdeasWords.came(row)), \(DashboardDates.long(row.idea.createdMs, in: model))")
                         .lineLimit(1).truncationMode(.tail)
+                    // Card A1503. When the owner last changed it on the phone.
+                    if let edited = DashboardIdeasWords.edited(idea.editedMs, in: model) {
+                        Text("·").foregroundStyle(look.faint)
+                        Text(edited)
+                            .lineLimit(1).fixedSize().layoutPriority(1)
+                            .help("Edited \(DashboardDates.long(idea.editedMs, in: model))")
+                            .accessibilityIdentifier(DashboardIdeasID.edited)
+                    }
                 }
                 .font(look.ui(12.5))
                 .foregroundStyle(look.soft)
-                Text(row.title)
+                Text(DashboardIdeaRow(id: row.id, idea: idea).title)
                     .font(look.ui(18, .medium)).foregroundStyle(look.strong)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .padding(.top, 8)
+                // Card A1503. Its photos under its title, then its link.
+                if !photos.isEmpty {
+                    DashboardIdeaPhotoRow(look: look, keys: photos, states: ideas.photos) { opened = DashboardIdeaPhotoPick(index: $0) }
+                        .padding(.top, 16)
+                }
+                if let link {
+                    IdeaLinkRow(link: link, look: look).padding(.top, photos.isEmpty ? 16 : 12)
+                }
                 if !body.isEmpty {
-                    IdeaText(text: body, look: look).padding(.top, 14)
+                    IdeaText(text: body, look: look).padding(.top, photos.isEmpty && link == nil ? 14 : 20)
                 }
                 if !summary.isEmpty {
                     DashboardFrontSection(title: "Summary", look: look) {
@@ -275,6 +361,57 @@ private struct IdeaFront: View {
         }
         .onAppear { ideas.frontShown(row.id) }
         .onChange(of: row.id) { _, key in ideas.frontShown(key) }
+        // Card A1503. A refresh brought a later edit: the idea is read again, and its new photos.
+        .onChange(of: row.idea.editedMs) { _, _ in ideas.frontShown(row.id) }
+        .sheet(item: $opened) { pick in
+            DashboardIdeaPhotoSheet(
+                ideas: ideas, look: look, title: DashboardIdeaRow(id: row.id, idea: idea).title, photos: idea.photos, keys: photos, room: room,
+                index: pick.index)
+        }
+    }
+}
+
+/// Card A1503. The link of the idea in front: its site, its path in grey, and an arrow. A click opens it in the
+/// browser.
+private struct IdeaLinkRow: View {
+    let link: DashboardIdeaLink
+    let look: DashboardLook
+    @Environment(\.openURL) private var openURL
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous)
+        Button {
+            openURL(link.url)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "link")
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(look.body)
+                    .frame(width: 26, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(look.wash))
+                HStack(spacing: 6) {
+                    Text(link.site).font(look.ui(13, .medium)).foregroundStyle(look.strong).fixedSize()
+                    if !link.path.isEmpty {
+                        Text(link.path).font(look.ui(12.5)).foregroundStyle(look.soft).truncationMode(.middle)
+                    }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(hovering ? look.body : look.muted)
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, 12)
+            .frame(height: 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(hovering ? look.tint : Color.clear))
+            .overlay(shape.strokeBorder(hovering ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Open \(link.url.absoluteString) in your browser")
+        .accessibilityLabel("Open \(link.site) in your browser")
+        .accessibilityIdentifier(DashboardIdeasID.link)
     }
 }
 
@@ -403,7 +540,7 @@ private struct IdeaTranscript: View {
         Group {
             if let whole {
                 if whole.turns.isEmpty {
-                    Text(row.isVoice ? "No transcript was saved with this idea." : "No transcript: this idea was typed.")
+                    Text(DashboardIdeasWords.noTranscript(row))
                         .font(look.ui(13)).foregroundStyle(look.soft)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 10) {

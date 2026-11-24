@@ -1,6 +1,7 @@
 // PhoneShots <folder>: writes workspaces.png, chat.png and terminal.png, each
 // screen of the iPhone app with the sample data, drawn on the Mac with
 // `PhoneSnapshot`. For a builder in the sandbox, which has no Simulator.
+// Card A1502: and the card of the share extension, share-*.png.
 import Foundation
 import PitwallPhoneUI
 
@@ -12,6 +13,11 @@ do {
         let png = try PhoneSnapshot.png(of: screen)
         let path = (folder as NSString).appendingPathComponent("\(screen.rawValue).png")
         try png.write(to: URL(fileURLWithPath: path))
+        print(path)
+    }
+    for shot in ShareCardShot.allCases {
+        let path = (folder as NSString).appendingPathComponent("\(shot.rawValue).png")
+        try shot.png().write(to: URL(fileURLWithPath: path))
         print(path)
     }
 } catch {

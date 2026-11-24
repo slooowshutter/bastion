@@ -4,6 +4,8 @@ import SwiftUI
 // Card A1001. What the root builds for the Ideas tab: its parts at the
 // launch, its values from the store and the talk, and its actions. Card
 // A1101: the talks, the voice settings, and a Talk that waits for its host.
+// Card A1501 (CONTRACTS-15.md 4.5, 4.7): the shared inbox at the start, the
+// host records for the share extension, and the photos of the rows.
 
 extension PhoneRoot {
     /// An idea that is in no list any more.
@@ -13,9 +15,24 @@ extension PhoneRoot {
     /// first record of `model`, and the talk on it with the voice settings
     /// of that host. Each time the connection of that record becomes ready,
     /// the pending file goes out, the lists are asked again and the
-    /// settings are read (CONTRACTS-11.md 7.5).
-    static func ideasParts(model: PhoneModel, folder: PhoneFolder) -> (IdeasStore, VoiceTalk) {
-        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: .firstRecord(of: model))
+    /// settings are read (CONTRACTS-11.md 7.5). Card A1501: the store
+    /// takes what the share extension left before anything else (4.7), and
+    /// each change of the host records is copied for the extension
+    /// (`SharedHosts`), in the shared folder of `shared` (the App Group).
+    static func ideasParts(
+        model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard()
+    ) -> (IdeasStore, VoiceTalk) {
+        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: .firstRecord(of: model), inbox: shared?.inbox)
+        ideas.takeShared()
+        if let hosts = shared?.hosts {
+            model.recordsChanged = { records in
+                do {
+                    try hosts.write(records)
+                } catch {
+                    ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
         let talk = VoiceTalk(store: ideas)
         model.ideasReady = { [weak model, weak ideas, weak talk] recordID in
             guard recordID == model?.hosts.first?.id else { return }
@@ -28,14 +45,19 @@ extension PhoneRoot {
     /// The values of the Ideas tab: every idea, newest first, in its
     /// section, the talks, the pill of the first record (no color while it
     /// shows a row), the notes of the lists, the talk and the voice settings.
-    static func ideasValues(ideas: IdeasStore, talk: VoiceTalk, hosts: [PhoneHost], now: Date) -> IdeasValues {
+    /// Card A1501: the first photo of each row, from `pictures` when given.
+    static func ideasValues(ideas: IdeasStore, talk: VoiceTalk, hosts: [PhoneHost], now: Date, pictures: IdeaPhotoCache? = nil) -> IdeasValues {
         let first = hosts.first
         let ready = ideas.hostReady
         let settings = talk.settings.settings
+        let all = ideas.all
+        let tiles = thumbs(of: all, pictures: pictures)
         return IdeasValues(
             host: first.map { machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: PhoneTheme.Color.mute),
             hostMuted: first?.row != nil,
-            sections: IdeasScreen.sections(ideas.all, pending: Set(ideas.pending.map(\.ideaID)), now: now),
+            sections: IdeasScreen.sections(
+                all, pending: Set(ideas.pending.map(\.ideaID)), now: now,
+                tile: { tiles[$0.photoID] ?? IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height) }),
             note: IdeasScreen.note(list: ideas.list, hostReady: ready, hostName: ideas.hostName),
             talk: IdeasTalkValues(
                 phase: talk.phase, lines: talk.transcript, end: talk.end, title: talk.phase == .idle ? nil : talk.title,
@@ -44,6 +66,14 @@ extension PhoneRoot {
             talks: TalksPage.sections(ideas.talks, now: now),
             talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
             stale: !ready && (ideas.list == .loaded || ideas.talksList == .loaded))
+    }
+
+    /// The first photo of each idea at the size of a row, as `pictures` has it.
+    static func thumbs(of ideas: [PhoneIdea], pictures: IdeaPhotoCache?) -> [String: IdeaPhotoTile] {
+        guard let pictures else { return [:] }
+        var tiles: [String: IdeaPhotoTile] = [:]
+        for photo in ideas.compactMap(\.photos.first) { tiles[photo.photoID] = pictures.tile(photo, .thumb) }
+        return tiles
     }
 
     /// "Talk needs charlot. <the line of the Workspaces tab for it>" while
@@ -68,7 +98,9 @@ extension PhoneRoot {
     /// talk, the row of the voice settings opens the sheet.
     static func ideasActions(
         ideas: IdeasStore, talk: VoiceTalk, open: @escaping @MainActor @Sendable (String) -> Void,
-        openTalk: @escaping @MainActor @Sendable (String) -> Void = { _ in }, voice: @escaping @MainActor @Sendable () -> Void = {}
+        openTalk: @escaping @MainActor @Sendable (String) -> Void = { _ in }, voice: @escaping @MainActor @Sendable () -> Void = {},
+        compose: @escaping @MainActor @Sendable (String) -> Void = { _ in },
+        loadPhoto: @escaping @MainActor @Sendable (String) async -> Void = { _ in }
     ) -> IdeasActions {
         IdeasActions(
             talk: { talk.start() },
@@ -82,7 +114,9 @@ extension PhoneRoot {
             refresh: { await ideas.refreshAll() },
             resume: { resumeLast(talk: talk, ideas: ideas) },
             openTalk: openTalk,
-            voice: voice)
+            voice: voice,
+            compose: compose,
+            loadPhoto: loadPhoto)
     }
 
     /// Resume under the end line: the talk that just ended, with its title
