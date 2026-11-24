@@ -1077,3 +1077,23 @@ pub const VOICE_TODO_NAME_WAIT: Duration = Duration::from_secs(10);
 /// How long the new workspace of `add_todo` and `change_todo` may take to be
 /// ready; past it, its chat is not started and the log says why.
 pub const VOICE_TODO_READY_WAIT: Duration = Duration::from_secs(600);
+
+// Ideas on the iPhone, version 2: CONTRACTS-15.md section 1. Each is also in
+// `Limits.swift`.
+
+/// `data` of one `put_idea_photo` (896 KiB): one photo is one command, below
+/// `MAX_MESSAGE_FRAME` with room for the rest of the frame.
+pub const IDEA_PHOTO_MAX_BYTES: usize = 917_504;
+
+/// The photos of one idea.
+pub const IDEA_PHOTOS_MAX: usize = 10;
+
+/// `width` and `height` of a photo, each, in pixels.
+pub const IDEA_PHOTO_MAX_EDGE: u32 = 4_096;
+
+/// A photo that no saved idea lists is removed after this (7 days), in
+/// milliseconds (CONTRACTS-15.md 2.2).
+pub const IDEA_PHOTO_UNPLACED_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// `url` of an idea, in UTF-8 bytes.
+pub const IDEA_URL_MAX_BYTES: usize = 2_048;

@@ -363,8 +363,14 @@ public struct ApprovalSummary: Equatable, Sendable {
     /// cannot see what he would allow, so the view says "The host cut this
     /// input: it is too long to show whole." and its "Allow" button is off.
     public var inputCut: Bool
+    /// Card A725. `ApprovalChoices.needsNewerApp` of the request: the view
+    /// says that this request needs a newer Bastion.
+    public var needsNewerApp: Bool
 
-    public init(title: String, box: String, boxIsCommand: Bool, body: String? = nil, detail: String? = nil, hasHiddenSpace: Bool = false, inputCut: Bool = false) {
+    public init(
+        title: String, box: String, boxIsCommand: Bool, body: String? = nil, detail: String? = nil, hasHiddenSpace: Bool = false, inputCut: Bool = false,
+        needsNewerApp: Bool = false
+    ) {
         self.title = title
         self.box = box
         self.boxIsCommand = boxIsCommand
@@ -372,6 +378,7 @@ public struct ApprovalSummary: Equatable, Sendable {
         self.detail = detail
         self.hasHiddenSpace = hasHiddenSpace
         self.inputCut = inputCut
+        self.needsNewerApp = needsNewerApp
     }
 }
 
@@ -970,7 +977,8 @@ public enum ChatRows {
         let inputCut = request.inputCut || request.inputJson == #"{"cut":true}"#
         // Card A975. The title too: an agent's title (ACP's carries the command) is drawn as the box is, marked.
         return ApprovalSummary(
-            title: mark(title), box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut)
+            title: mark(title), box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut,
+            needsNewerApp: ApprovalChoices.needsNewerApp(request))
     }
 
     private static func prettyJSON(_ text: String) -> String {

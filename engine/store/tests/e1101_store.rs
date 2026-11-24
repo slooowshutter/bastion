@@ -22,6 +22,8 @@ fn idea(idea_id: &str, created_ms: i64, talk_id: &str) -> pb::Idea {
         created_ms,
         device_id: "phone".into(),
         talk_id: talk_id.into(),
+        // Part 15 added fields to `Idea` (CONTRACTS-15.md): none matters here.
+        ..Default::default()
     }
 }
 
@@ -57,7 +59,7 @@ fn e1101_a_store_of_part_10_moves_to_9_and_keys_hold() {
     drop(conn);
 
     let store = Store::open(&path, 2).expect("open again");
-    assert_eq!(store.version().expect("version"), 9);
+    assert_eq!(store.version().expect("version"), pitwall_store::SCHEMA_VERSION);
     let old = store.idea("old").expect("read").expect("there");
     assert_eq!((old.transcript.as_str(), old.talk_id.as_str()), ("Owner: hi", ""));
 
