@@ -514,6 +514,15 @@ public final class DockAppHost: AppHost {
         getStarted.map { dock.model.group(holding: $0.id) != nil } ?? false
     }
 
+    /// Card A725. The banner of a host newer than this app, with its words,
+    /// under the title bar; `nil` removes it.
+    func setNewerHost(_ text: String?, onClose: @escaping @MainActor () -> Void) {
+        root.setNewerHost(text, onClose: onClose)
+    }
+
+    /// Card A725. The words of the banner on the window now, or `nil`.
+    var newerHostText: String? { root.newerHost?.text }
+
     // MARK: AppHost
 
     public var model: ShellModel {
