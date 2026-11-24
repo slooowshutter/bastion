@@ -1,10 +1,14 @@
 //! Card EV1. The owner's to-do file of a project for the voice agent, the
-//! tools `find_todos` and `read_todo` (`talk_tools.rs`). The file is
+//! tools `list_todos` and `read_todo` (`talk_tools.rs`), and the checks of
+//! `add_todo` and `change_todo` (`talk_todo_pr.rs`, card EV2). The file is
 //! `docs/TODO.md` as GitHub has it now: the project's clone fetches its base
 //! branch, then git reads the file at `origin/<branch>`, never the work
 //! tree. Its sections are `## <n>. <title>`, their parts `### <n>.<m> …` and
 //! deeper. The text of a project is used again for `VOICE_TODO_CACHE`.
 //! No argument and no text of the file goes to the log.
+//!
+//! Card EV2: the agent finds a to-do by meaning, from the list of every
+//! title (`list`), not by the words said.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{VOICE_TODO_CACHE, VOICE_TODO_FOUND_MAX, VOICE_TODO_GIT_TIMEOUT, VOICE_TODO_READ_MAX_BYTES};
+use pitwall_core::limits::{VOICE_TODO_CACHE, VOICE_TODO_GIT_TIMEOUT, VOICE_TODO_LIST_MAX_BYTES, VOICE_TODO_READ_MAX_BYTES};
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_store::ProjectRow;
@@ -23,23 +27,6 @@ use crate::{git, project_file};
 
 /// The to-do file, from the top of the clone.
 const TODO_FILE: &str = "docs/TODO.md";
-
-/// A word of the query in a heading counts this many times a word of the
-/// body: a section whose title says it ranks above one that mentions it.
-const HEADING_WEIGHT: usize = 10;
-
-/// The hits of one word in a body that count, at most: a long section that
-/// says a word often does not outrank one about it.
-const BODY_HITS_COUNTED: usize = 5;
-
-/// The words of a query together, as said ("web search"), count this much
-/// each time.
-const PHRASE_WEIGHT: usize = 20;
-
-/// Words of a query that every section holds: they rank nothing.
-const SKIPPED_WORDS: [&str; 14] = [
-    "a", "an", "and", "about", "for", "in", "is", "it", "of", "on", "or", "the", "to", "with",
-];
 
 /// A text read, by its project ID and branch: when it was read, and the text.
 type Kept = HashMap<(String, String), (Instant, Arc<str>)>;
@@ -84,10 +71,11 @@ impl Drop for Scratch {
 }
 
 impl Engine {
-    /// The to-do file of the project that `asked` names, else of the one
-    /// project that has one. `Err` is what the agent hears: no such project
-    /// (with the names), no file, or a failure (its cause in the log).
-    pub(crate) async fn todo_text(&self, asked: &str) -> Result<Arc<str>, String> {
+    /// The project that `asked` names, else the one project that has a
+    /// to-do file, and its to-do file. `Err` is what the agent hears: no
+    /// such project (with the names), no file, or a failure (its cause in
+    /// the log).
+    pub(crate) async fn todo_file(&self, asked: &str) -> Result<(ProjectRow, Arc<str>), String> {
         let projects = self
             .stored(|s| s.projects())
             .await
@@ -122,7 +110,7 @@ impl Engine {
         let branch = base_branch(&project);
         project_file::check_branch_name(&branch).map_err(|error| unreadable("the base branch is not a branch name", error))?;
         if let Some(text) = self.todo_cache().get(&project.project_id, &branch, Instant::now()) {
-            return Ok(text);
+            return Ok((project, text));
         }
         let env = self
             .project_env(&project)
@@ -141,7 +129,7 @@ impl Engine {
             Ok(Some(text)) => {
                 let text: Arc<str> = text.into();
                 self.todo_cache().put(&project.project_id, &branch, text.clone(), Instant::now());
-                Ok(text)
+                Ok((project, text))
             }
             Ok(None) => Err(format!("The project {} has no {TODO_FILE} on {rev}.", project.name)),
             Err(error) => Err(unreadable("the to-do file could not be read", error)),
@@ -179,8 +167,8 @@ fn unreadable(what: &str, error: impl std::fmt::Display) -> String {
 }
 
 /// The branch that GitHub's to-do file is read from: the project's base
-/// branch, else `main`.
-fn base_branch(project: &ProjectRow) -> String {
+/// branch, else `main`. Also the branch of the pull requests of card EV2.
+pub(crate) fn base_branch(project: &ProjectRow) -> String {
     match project.settings.base_branch.trim() {
         "" => "main".to_string(),
         branch => branch.to_string(),
@@ -352,89 +340,43 @@ fn sections(file: &str) -> Vec<Section<'_>> {
         .collect()
 }
 
-/// The words of a query: lower case, letters and digits, with the words
-/// that rank nothing left out.
-fn query_words(query: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    for word in query.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
-        if !word.is_empty() && !SKIPPED_WORDS.contains(&word.as_str()) && !words.contains(&word) {
-            words.push(word);
-        }
-    }
-    words
-}
-
-/// How many times `word` (lower case) starts a word of `lower`.
-fn hits(lower: &str, word: &str) -> usize {
-    lower
-        .match_indices(word)
-        .filter(|(at, _)| !lower[..*at].chars().next_back().is_some_and(char::is_alphanumeric))
-        .count()
-}
-
-/// `find_todos`: the sections that hold the words of `query`, best first,
-/// at most `VOICE_TODO_FOUND_MAX`, one line each, `section <n>: <title>
-/// (<hits> hits)`. A section with more of the words comes first, then the
-/// one with the higher score: a hit in a heading counts `HEADING_WEIGHT`, a
-/// hit in the body one (at most `BODY_HITS_COUNTED` for a word), and the
-/// words together `PHRASE_WEIGHT`. An empty query gives the last sections
-/// of the file.
-pub(crate) fn find(file: &str, query: &str) -> String {
+/// `list_todos`: every section of the file in its order, one line each,
+/// `<n>: <title>`, so that the agent picks the ones it needs by meaning. A
+/// list longer than `VOICE_TODO_LIST_MAX_BYTES` keeps the lines that fit and
+/// ends with a line that says how many are left out, and their numbers.
+pub(crate) fn list(file: &str) -> String {
     let all = sections(file);
     if all.is_empty() {
         return "The to-do file has no numbered section (## <n>. <title>).".to_string();
     }
-    let words = query_words(query);
-    let phrase = words.join(" ");
-    if words.is_empty() {
-        let last: Vec<String> = all
-            .iter()
-            .skip(all.len().saturating_sub(VOICE_TODO_FOUND_MAX))
-            .map(|section| format!("section {}: {}", section.number, spoken_title(section.title)))
-            .collect();
-        return format!("The to-do file has {} sections. The last ones:\n{}", all.len(), last.join("\n"));
-    }
-    let mut ranked: Vec<(usize, usize, usize, &Section)> = Vec::new();
-    for section in &all {
-        let (mut heads, mut body) = (String::new(), String::new());
-        for (_, line, fenced) in lines(section.text) {
-            match heading(line).filter(|_| !fenced) {
-                Some((_, text)) => heads.push_str(&text.to_lowercase()),
-                None => body.push_str(&line.to_lowercase()),
+    let cut = |left: &[Section]| {
+        let (first, last) = (left[0].number, left[left.len() - 1].number);
+        format!(
+            "…cut here: {} more sections, {first} to {last}. Read one with read_todo.",
+            left.len()
+        )
+    };
+    let mut text = String::new();
+    for (at, section) in all.iter().enumerate() {
+        let line = format!("{}: {}", section.number, spoken_title(section.title));
+        let adds = line.len() + usize::from(at > 0);
+        // Room for the line that says what is cut, unless this is the last.
+        let rest = &all[at + 1..];
+        let room = if rest.is_empty() { 0 } else { cut(rest).len() + 1 };
+        if text.len() + adds + room > VOICE_TODO_LIST_MAX_BYTES {
+            // The line before made room for this one.
+            if !text.is_empty() {
+                text.push('\n');
             }
-            heads.push('\n');
-            body.push('\n');
+            text.push_str(&cut(&all[at..]));
+            return text;
         }
-        let (mut matched, mut score, mut total) = (0, 0, 0);
-        for word in &words {
-            let (in_heads, in_body) = (hits(&heads, word), hits(&body, word));
-            if in_heads + in_body > 0 {
-                matched += 1;
-            }
-            score += in_heads * HEADING_WEIGHT + in_body.min(BODY_HITS_COUNTED);
-            total += in_heads + in_body;
+        if at > 0 {
+            text.push('\n');
         }
-        if words.len() > 1 {
-            score += (hits(&heads, &phrase) + hits(&body, &phrase)) * PHRASE_WEIGHT;
-        }
-        if matched > 0 {
-            ranked.push((matched, score, total, section));
-        }
+        text.push_str(&line);
     }
-    if ranked.is_empty() {
-        return "No to-do matches.".to_string();
-    }
-    // Stable: equal ones keep the order of the file.
-    ranked.sort_by_key(|(matched, score, ..)| std::cmp::Reverse((*matched, *score)));
-    ranked
-        .iter()
-        .take(VOICE_TODO_FOUND_MAX)
-        .map(|(_, _, total, section)| {
-            let word = if *total == 1 { "hit" } else { "hits" };
-            format!("section {}: {} ({total} {word})", section.number, spoken_title(section.title))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    text
 }
 
 /// A title without the marks of Markdown that a voice would read out.
@@ -461,6 +403,20 @@ fn asked_number(asked: &str) -> Option<String> {
 /// level or above), cut at `VOICE_TODO_READ_MAX_BYTES` with "…cut, ask for
 /// a part" and the numbers of its parts. `Err`: what the agent hears.
 pub(crate) fn read(file: &str, asked: &str) -> Result<String, String> {
+    let (number, text) = located(file, asked)?;
+    Ok(capped(text.trim(), &number))
+}
+
+/// `change_todo` (card EV2): the number of the section or part `asked`,
+/// such as `19` or `19.6`, when the file has it. `Err`: what the agent
+/// hears, as for `read`, with the last number or the numbers of the parts.
+pub(crate) fn section_number(file: &str, asked: &str) -> Result<String, String> {
+    located(file, asked).map(|(number, _)| number)
+}
+
+/// The number that `asked` names and its text in the file. `Err`: what the
+/// agent hears.
+fn located<'a>(file: &'a str, asked: &str) -> Result<(String, &'a str), String> {
     let number =
         asked_number(asked).ok_or_else(|| format!("Ask for a section by its number, such as 19 or 19.6, not {}.", asked.trim()))?;
     let all = sections(file);
@@ -481,7 +437,7 @@ pub(crate) fn read(file: &str, asked: &str) -> Result<String, String> {
             }
         })?,
     };
-    Ok(capped(text.trim(), &number))
+    Ok((number, text))
 }
 
 /// The text of the heading numbered `number` inside `text`, to the next
@@ -585,46 +541,68 @@ mod tests {
     }
 
     #[test]
-    fn ev1_find_ranks_headings_higher_and_says_the_hits() {
-        // "voice": in 19 once in a heading (19.6) and once in the body; in
-        // 73 the same. Equal ones keep the order of the file.
-        let found = find(FILE, "voice");
-        let lines: Vec<&str> = found.lines().collect();
+    fn ev2_list_gives_every_title_in_the_order_of_the_file() {
+        // No body, no code block, no part; the marks of Markdown left out.
         assert_eq!(
-            lines,
-            [
-                "section 19: Ideas: drop a thought from the phone (2 hits)",
-                "section 73: Voice agent, version 1 (2 hits)"
-            ]
+            list(FILE),
+            "1: An MCP page in the settings\n19: Ideas: drop a thought from the phone\n73: Voice agent, version 1"
         );
-        // Two words beat one: 73 has "brainstorm" and "voice".
-        assert!(find(FILE, "the voice brainstorm").starts_with("section 73: Voice agent, version 1 (3 hits)"));
-        // A word must start a word: "hone" is not in "phone".
-        assert_eq!(find(FILE, "hone"), "No to-do matches.");
-        assert_eq!(find(FILE, "settings"), "section 1: An MCP page in the settings (1 hit)");
-        // No words: the last sections.
+        let marked = "## 4. The `voice` agent, **again**\n\nText.\n";
+        assert_eq!(list(marked), "4: The voice agent, again");
         assert_eq!(
-            find(FILE, "  the "),
-            "The to-do file has 3 sections. The last ones:\nsection 1: An MCP page in the settings\nsection 19: Ideas: drop a thought from the phone\nsection 73: Voice agent, version 1"
+            list("# To do\n\nNothing numbered.\n"),
+            "The to-do file has no numbered section (## <n>. <title>)."
         );
     }
 
     #[test]
-    fn ev1_find_ranks_the_words_said_together_above_a_long_section() {
-        let file = format!(
-            "## 1. Search everywhere\n\nThe web.\n{}\n## 2. Tools\n\nA web search by voice.\n",
-            "Search the code.\n".repeat(30)
+    fn ev2_a_long_list_is_cut_with_what_it_leaves_out() {
+        let title = "A to-do with a long title of about eighty bytes, as the owner writes them";
+        let count = 400;
+        let file: String = (1..=count).map(|n| format!("## {n}. {title}\n\nBody {n}.\n\n")).collect();
+        let text = list(&file);
+        assert!(text.len() <= VOICE_TODO_LIST_MAX_BYTES, "{}", text.len());
+        let (kept, tail) = text.rsplit_once('\n').expect("a cut line");
+        let lines: Vec<&str> = kept.lines().collect();
+        // In file order from the first, every line whole.
+        assert_eq!(lines[0], format!("1: {title}"));
+        for (at, line) in lines.iter().enumerate() {
+            assert_eq!(*line, format!("{}: {title}", at + 1));
+        }
+        let next = lines.len() + 1;
+        assert_eq!(
+            tail,
+            format!(
+                "…cut here: {} more sections, {next} to {count}. Read one with read_todo.",
+                count - lines.len()
+            )
         );
-        let found = find(&file, "web-search");
-        assert_eq!(found, "section 2: Tools (2 hits)\nsection 1: Search everywhere (32 hits)");
+        // As many as fit: one more line and its cut line would not.
+        let one_more = format!("\n{next}: {title}");
+        let its_cut = format!(
+            "…cut here: {} more sections, {} to {count}. Read one with read_todo.",
+            count - lines.len() - 1,
+            next + 1
+        );
+        assert!(kept.len() + one_more.len() + 1 + its_cut.len() > VOICE_TODO_LIST_MAX_BYTES);
+        // A list that fits is whole, with no cut line.
+        let small: String = (1..=3).map(|n| format!("## {n}. {title}\n")).collect();
+        assert!(!list(&small).contains("cut"));
     }
 
     #[test]
-    fn ev1_find_gives_at_most_ten_sections() {
-        let file: String = (1..=15).map(|n| format!("## {n}. Card {n}\n\nwalk\n\n")).collect();
-        let found = find(&file, "walk");
-        assert_eq!(found.lines().count(), VOICE_TODO_FOUND_MAX);
-        assert!(found.starts_with("section 1: Card 1 (1 hit)\nsection 2:"));
+    fn ev2_change_names_a_section_or_part_that_the_file_has() {
+        assert_eq!(section_number(FILE, "19"), Ok("19".to_string()));
+        assert_eq!(section_number(FILE, " section 19.6. "), Ok("19.6".to_string()));
+        assert_eq!(
+            section_number(FILE, "74"),
+            Err("The to-do file has no section 74. The last one is 73.".to_string())
+        );
+        assert_eq!(
+            section_number(FILE, "19.2"),
+            Err("Section 19 has no part 19.2. Its parts are 19.1, 19.6, 19.7.".to_string())
+        );
+        assert!(section_number(FILE, "the voice one").is_err());
     }
 
     #[test]

@@ -597,10 +597,15 @@ async fn e1101_a_talk_runs_through_the_wire() {
         agent.target
     );
     // The first message: the stored voice, and nothing else to override.
+    // Card EV2: the usual first line and no earlier talk, as dynamic variables.
     let first = agent.recv().await.expect("the first message");
     assert_eq!(
         first,
-        json!({"type": "conversation_initiation_client_data", "conversation_config_override": {"tts": {"voice_id": "test-voice-two"}}})
+        json!({
+            "type": "conversation_initiation_client_data",
+            "conversation_config_override": {"tts": {"voice_id": "test-voice-two"}},
+            "dynamic_variables": {"opening": "Hey. What are we thinking about?", "resume": ""}
+        })
     );
     agent.play("metadata").await;
     let reset = phone.reset().await;
@@ -828,9 +833,10 @@ async fn e1101_a_silent_mic_loses_the_phone() {
 }
 
 /// One part runs on the host at a time: a resume from another phone ends
-/// the part that runs (`replaced`), and goes on with the next `seq`, the
-/// usual first line, and the earlier lines and saved titles as context. A
-/// new talk replaces it in turn.
+/// the part that runs (`replaced`), and goes on with the next `seq`. Card
+/// EV2: its first message gives a first line that goes on and the earlier
+/// lines and saved titles, from the start, with no `contextual_update`
+/// after. A new talk replaces it in turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn e1101_one_talk_at_a_time_and_a_resume_carries_on() {
     let mut t = World::new().await;
@@ -849,17 +855,20 @@ async fn e1101_one_talk_at_a_time_and_a_resume_carries_on() {
     assert_eq!((one.recv().await, one.closed), (None, Some(1000)));
     let mut two = t.fake.socket().await;
     let opening = two.recv().await.expect("the first message");
+    // The talk has no title yet: ElevenLabs gave no summary of part 1.
     assert_eq!(
         opening,
-        json!({"type": "conversation_initiation_client_data", "conversation_config_override": {"tts": {"voice_id": VOICE_DEFAULT_ID}}}),
-        "no override of the first line"
+        json!({
+            "type": "conversation_initiation_client_data",
+            "conversation_config_override": {"tts": {"voice_id": VOICE_DEFAULT_ID}},
+            "dynamic_variables": {
+                "opening": "We're back. Go on.",
+                "resume": "This talk resumes an earlier one. What was said:\nOwner: A test line of the owner.\nAgent: A test answer of the agent, cut here.\n\nIdeas already saved in this talk:\nA test idea"
+            }
+        }),
+        "no override of the first line: a variable"
     );
     two.play("metadata").await;
-    let context = two.recv().await.expect("the context");
-    assert_eq!(
-        context,
-        json!({"type": "contextual_update", "text": "This talk resumes an earlier one. What was said:\nOwner: A test line of the owner.\nAgent: A test answer of the agent, cut here.\n\nIdeas already saved in this talk:\nA test idea"})
-    );
     let reset = second.reset().await;
     assert_eq!((reset.talk_id.as_str(), reset.part), (talk_id.as_str(), 2));
     two.play("user_transcript").await;
@@ -1372,4 +1381,109 @@ async fn ev1_a_web_search_runs_beside_the_talk_and_stops_with_it() {
     .await;
     let left: Vec<_> = std::fs::read_dir(t.w.paths().tmp()).expect("state/tmp").collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+// ------------------------------------------------------------ card EV2
+
+/// Runs git in `folder` with a test identity and no config of this Mac.
+fn git_in(folder: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(folder)
+        .envs([
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_AUTHOR_NAME", "Test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ])
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// True when a file under `folder` holds `text`.
+fn holds(folder: &Path, text: &str) -> bool {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(here) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&here) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|window| window == text.as_bytes())) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Card EV2: `add_todo` runs beside the talk, as the other to-do tools,
+/// answers with the name of the new workspace, and the first message of the
+/// chat that it starts there holds the owner's words and the ID of this talk.
+#[tokio::test(flavor = "multi_thread")]
+async fn ev2_add_todo_through_the_wire_starts_a_chat_that_names_the_talk() {
+    let mut t = World::new().await;
+    // A git project whose origin has a to-do file on `develop`.
+    let top = t.w.top.clone();
+    let (origin, work, main) = (top.join("todo.git"), top.join("todo-work"), top.join("home/Code/todo"));
+    std::fs::create_dir_all(&origin).expect("origin");
+    git_in(&origin, &["init", "-q", "--bare", "-b", "develop"]);
+    let origin_text = origin.to_str().expect("path");
+    git_in(&top, &["clone", "-q", origin_text, "todo-work"]);
+    git_in(&work, &["checkout", "-q", "-b", "develop"]);
+    std::fs::create_dir_all(work.join("docs")).expect("docs");
+    std::fs::write(work.join("docs/TODO.md"), "# To do\n\n## 1. First\n\nText.\n").expect("the to-do file");
+    git_in(&work, &["add", "docs/TODO.md"]);
+    git_in(&work, &["commit", "-q", "-m", "todo"]);
+    git_in(&work, &["push", "-q", "origin", "develop"]);
+    git_in(&top, &["clone", "-q", origin_text, main.to_str().expect("path")]);
+    let project_id = new_id();
+    let row = pitwall_store::ProjectRow {
+        project_id: project_id.clone(),
+        name: "Todo".into(),
+        organization_id: t.w.organization(),
+        kind: pb::ProjectKind::Git,
+        origin_url: origin_text.into(),
+        main_path: main.to_string_lossy().into_owned(),
+        settings: pb::ProjectSettings {
+            base_branch: "develop".into(),
+            ..Default::default()
+        },
+        branch_prefix: String::new(),
+        created_ms: 1,
+    };
+    t.w.stored(|s| s.insert_project(&row));
+
+    let mut phone = t.phone().await;
+    let (talk_id, mut agent) = t.start(&mut phone, 1).await;
+    let call = json!({"type": "client_tool_call", "client_tool_call": {
+        "tool_name": "add_todo",
+        "tool_call_id": "call_add",
+        "parameters": {"title": "Walk mode", "what": "A mode for walks: ev2-wire-words."}
+    }});
+    agent.send(&call.to_string()).await;
+    let (answer, is_error) = agent.tool_result("call_add").await;
+    let name = answer
+        .strip_prefix("Started: ")
+        .and_then(|rest| rest.strip_suffix(" is writing it. The PR will show on your Mac."))
+        .filter(|_| !is_error)
+        .unwrap_or_else(|| panic!("{answer}"))
+        .to_string();
+    let chat = until("the chat of the change", || {
+        let space =
+            t.w.stored(|s| s.workspaces_of(&project_id))
+                .into_iter()
+                .find(|space| space.name == name)?;
+        t.w.stored(|s| s.chats_of(&space.workspace_id))
+            .into_iter()
+            .find(|chat| !chat.title.is_empty())
+    })
+    .await;
+    assert_eq!(chat.title, "Voice to-do: add a new section to docs/TODO.md");
+    let folder = t.w.paths().chat(&chat.chat_id);
+    assert!(holds(&folder, "ev2-wire-words"), "the owner's words");
+    assert!(holds(&folder, &format!("(talk {talk_id})")), "the ID of this talk");
 }

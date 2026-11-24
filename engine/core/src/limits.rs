@@ -1040,17 +1040,33 @@ pub const VOICE_WEB_SEARCH_TURNS: u32 = 4;
 /// Two to four spoken sentences are far below it.
 pub const VOICE_WEB_SEARCH_ANSWER_MAX_BYTES: usize = 2_000;
 
-/// Each git command of `find_todos` and `read_todo` (card EV1): the fetch
-/// of the to-do file, with the wait for the project's turn, and each read.
+/// Each git command of the to-do tools of the voice agent (cards EV1,
+/// EV2): the fetch of the to-do file, with the wait for the project's turn,
+/// and each read.
 pub const VOICE_TODO_GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the text of a project's to-do file is used again before it is
 /// fetched again.
 pub const VOICE_TODO_CACHE: Duration = Duration::from_secs(60);
 
-/// Sections in one answer of `find_todos`.
-pub const VOICE_TODO_FOUND_MAX: usize = 10;
+/// One answer of `list_todos` (card EV2), in UTF-8 bytes: the lines past it
+/// are left out, and a last line says how many and their numbers. About
+/// 200 titles, more than twice the owner's list of 23 Nov.
+pub const VOICE_TODO_LIST_MAX_BYTES: usize = 16_000;
 
 /// The text of one answer of `read_todo`, in UTF-8 bytes: a longer section
 /// is cut at a line, and the agent is told to ask for a part.
 pub const VOICE_TODO_READ_MAX_BYTES: usize = 6_000;
+
+/// `add_todo` and `change_todo` (card EV2): the workspaces, each with a chat
+/// that opens a pull request of the to-do file, that one talk may start in
+/// an hour.
+pub const VOICE_TODO_STARTS_PER_HOUR: usize = 5;
+
+/// How long `add_todo` and `change_todo` wait for the name of the new
+/// workspace; past it they answer without the name.
+pub const VOICE_TODO_NAME_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the new workspace of `add_todo` and `change_todo` may take to be
+/// ready; past it, its chat is not started and the log says why.
+pub const VOICE_TODO_READY_WAIT: Duration = Duration::from_secs(600);

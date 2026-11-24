@@ -10,6 +10,11 @@
 //! of a project as GitHub has it, `talk_todos.rs`). The last three wait on a
 //! process or the network: they run beside the reader of the talk
 //! (`runs_apart`), not in its store worker.
+//!
+//! Card EV2: `find_todos` becomes `list_todos` (every title, for the agent
+//! to pick by meaning), and `add_todo` and `change_todo` change the to-do
+//! file through a pull request that a chat on the host opens
+//! (`talk_todo_pr.rs`). They run beside the reader too.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -18,12 +23,13 @@ use std::time::Duration;
 
 use pitwall_agent::hub;
 use pitwall_core::limits::{
-    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, TOOL_DRAIN, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES, VOICE_WEB_SEARCH_TIMEOUT,
-    VOICE_WEB_SEARCH_TURNS,
+    IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PROMPT_TEXT_MAX_BYTES, TOOL_DRAIN, VOICE_WEB_SEARCH_ANSWER_MAX_BYTES,
+    VOICE_WEB_SEARCH_TIMEOUT, VOICE_WEB_SEARCH_TURNS,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::{WorkspaceState, WorkspaceStep};
+use pitwall_store::ProjectRow;
 use pitwall_store::ideas::FoundIdea;
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
@@ -31,14 +37,15 @@ use tokio::io::AsyncReadExt;
 use crate::chats::claude_program;
 use crate::engine::{Engine, now_ms};
 use crate::push::{Dot, host_dot};
-use crate::talk_todos::{self, Scratch};
+use crate::talk_todo_pr::{self, TodoChange};
+use crate::talk_todos::{self, Scratch, base_branch};
 
 /// `find_ideas` gives the first this many characters of the summary or
 /// body of each idea (CONTRACTS-10.md 5.6).
 const FOUND_TEXT_MAX: usize = 200;
 
-/// The tools that run beside the reader of the talk (card EV1).
-const APART: [&str; 3] = [WEB_SEARCH, "find_todos", "read_todo"];
+/// The tools that run beside the reader of the talk (cards EV1, EV2).
+const APART: [&str; 5] = [WEB_SEARCH, "list_todos", "read_todo", "add_todo", "change_todo"];
 
 /// `agent` of a feedback of the voice agent.
 const FEEDBACK_AGENT: &str = "voice";
@@ -48,7 +55,9 @@ const FEEDBACK_AGENT: &str = "voice";
 const FEEDBACK_MODEL: &str = "elevenlabs";
 
 /// The model of `web_search`: quick, and enough to read search results.
-const SEARCH_MODEL: &str = "haiku";
+/// Its full ID, not the alias `haiku`, which each version of Claude Code
+/// maps to its own model (card EV2).
+const SEARCH_MODEL: &str = "claude-haiku-5-5";
 
 /// The only tool of the run of `web_search`. Not `WebFetch`: a page that
 /// a search found could steer a later search into fetching an address that
@@ -102,13 +111,15 @@ impl Engine {
         }
     }
 
-    /// One `client_tool_call` of a tool that `runs_apart`: in a task of its
-    /// own beside the reader of the talk.
-    pub(crate) async fn talk_tool_apart(&self, name: &str, arguments: &Map<String, Value>) -> ToolAnswer {
+    /// One `client_tool_call` of a tool that `runs_apart`, of the talk
+    /// `talk_id`: in a task of its own beside the reader of the talk.
+    pub(crate) async fn talk_tool_apart(&self, name: &str, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
         match name {
             WEB_SEARCH => self.web_search(arguments).await,
-            "find_todos" => self.find_todos(arguments).await,
+            "list_todos" => self.list_todos(arguments).await,
             "read_todo" => self.read_todo(arguments).await,
+            "add_todo" => self.add_todo(arguments, talk_id).await,
+            "change_todo" => self.change_todo(arguments, talk_id).await,
             _ => ToolAnswer::error(format!("The host has no tool named {name}.")),
         }
     }
@@ -191,19 +202,19 @@ impl Engine {
         }
     }
 
-    /// `find_todos { project, query }`: the sections of the project's to-do
-    /// file that hold the words of the query (`talk_todos::find`).
-    async fn find_todos(&self, arguments: &Map<String, Value>) -> ToolAnswer {
-        let (project, query) = match (optional_text(arguments, "project"), optional_text(arguments, "query")) {
-            (Ok(project), Ok(query)) => (project, query.to_string()),
-            (Err(reason), _) | (_, Err(reason)) => return ToolAnswer::error(reason),
+    /// `list_todos { project }` (card EV2): every section of the project's
+    /// to-do file, its number and title (`talk_todos::list`).
+    async fn list_todos(&self, arguments: &Map<String, Value>) -> ToolAnswer {
+        let project = match optional_text(arguments, "project") {
+            Ok(project) => project,
+            Err(reason) => return ToolAnswer::error(reason),
         };
-        match self.todo_text(project).await {
+        match self.todo_file(project).await {
             // About a megabyte to read: off the runtime.
-            Ok(file) => match tokio::task::spawn_blocking(move || talk_todos::find(&file, &query)).await {
-                Ok(found) => ToolAnswer::text(found),
+            Ok((_, file)) => match tokio::task::spawn_blocking(move || talk_todos::list(&file)).await {
+                Ok(listed) => ToolAnswer::text(listed),
                 Err(error) => {
-                    tracing::error!(%error, "a search of the to-do file ended badly");
+                    tracing::error!(%error, "a list of the to-do file ended badly");
                     ToolAnswer::error("The to-do file could not be read.")
                 }
             },
@@ -214,18 +225,12 @@ impl Engine {
     /// `read_todo { project, section }`: one section of the project's to-do
     /// file, or one part of it (`talk_todos::read`).
     async fn read_todo(&self, arguments: &Map<String, Value>) -> ToolAnswer {
-        let project = match optional_text(arguments, "project") {
-            Ok(project) => project,
-            Err(reason) => return ToolAnswer::error(reason),
+        let (project, section) = match (optional_text(arguments, "project"), section_argument(arguments)) {
+            (Ok(project), Ok(section)) => (project, section),
+            (Err(reason), _) | (_, Err(reason)) => return ToolAnswer::error(reason),
         };
-        // A number is taken as the text it is: 19.6 is "19.6".
-        let section = match arguments.get("section") {
-            Some(Value::String(section)) => section.clone(),
-            Some(Value::Number(number)) => number.to_string(),
-            _ => return ToolAnswer::error("The argument section is missing or is not a text."),
-        };
-        match self.todo_text(project).await {
-            Ok(file) => match tokio::task::spawn_blocking(move || talk_todos::read(&file, &section)).await {
+        match self.todo_file(project).await {
+            Ok((_, file)) => match tokio::task::spawn_blocking(move || talk_todos::read(&file, &section)).await {
                 Ok(Ok(text)) => ToolAnswer::text(text),
                 Ok(Err(answer)) => ToolAnswer::error(answer),
                 Err(error) => {
@@ -233,6 +238,74 @@ impl Engine {
                     ToolAnswer::error("The to-do file could not be read.")
                 }
             },
+            Err(answer) => ToolAnswer::error(answer),
+        }
+    }
+
+    /// `add_todo { project, title, what }` (card EV2): a new section of the
+    /// project's to-do file, through a pull request that a new workspace and
+    /// its chat open on the host (`talk_todo_pr.rs`). The project is named
+    /// as for the other to-do tools, and must have the file.
+    async fn add_todo(&self, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
+        let asked = (
+            optional_text(arguments, "project"),
+            text(arguments, "title"),
+            text(arguments, "what"),
+        );
+        let (project, title, what) = match asked {
+            (Ok(project), Ok(title), Ok(what)) => (project, title, what),
+            (Err(reason), ..) | (_, Err(reason), _) | (.., Err(reason)) => return ToolAnswer::error(reason),
+        };
+        if title.trim().is_empty() || what.trim().is_empty() {
+            return ToolAnswer::error("Say the title of the to-do and what it is.");
+        }
+        match self.todo_file(project).await {
+            Ok((project, _)) => self.todo_change(&project, &TodoChange::Add { title, what }, talk_id).await,
+            Err(answer) => ToolAnswer::error(answer),
+        }
+    }
+
+    /// `change_todo { project, section, change }` (card EV2): a change of
+    /// one section (or part) of the project's to-do file, which it must
+    /// have, through a pull request as `add_todo`.
+    async fn change_todo(&self, arguments: &Map<String, Value>, talk_id: &str) -> ToolAnswer {
+        let asked = (
+            optional_text(arguments, "project"),
+            section_argument(arguments),
+            text(arguments, "change"),
+        );
+        let (project, section, change) = match asked {
+            (Ok(project), Ok(section), Ok(change)) => (project, section, change),
+            (Err(reason), ..) | (_, Err(reason), _) | (.., Err(reason)) => return ToolAnswer::error(reason),
+        };
+        if change.trim().is_empty() {
+            return ToolAnswer::error("Say what to change in that to-do.");
+        }
+        let (project, file) = match self.todo_file(project).await {
+            Ok(found) => found,
+            Err(answer) => return ToolAnswer::error(answer),
+        };
+        let number = match tokio::task::spawn_blocking(move || talk_todos::section_number(&file, &section)).await {
+            Ok(Ok(number)) => number,
+            Ok(Err(answer)) => return ToolAnswer::error(answer),
+            Err(error) => {
+                tracing::error!(%error, "a look at the to-do file ended badly");
+                return ToolAnswer::error("The to-do file could not be read.");
+            }
+        };
+        let change = TodoChange::Change { section: &number, change };
+        self.todo_change(&project, &change, talk_id).await
+    }
+
+    /// The start of a change of `add_todo` or `change_todo`: its chat's
+    /// first message, then the workspace (`Engine::start_todo_change`).
+    async fn todo_change(&self, project: &ProjectRow, change: &TodoChange<'_>, talk_id: &str) -> ToolAnswer {
+        let prompt = talk_todo_pr::chat_prompt(change, talk_id, &base_branch(project));
+        if prompt.len() > PROMPT_TEXT_MAX_BYTES {
+            return ToolAnswer::error("That is too long for one to-do. Say it in fewer words.");
+        }
+        match self.start_todo_change(project, prompt, talk_id).await {
+            Ok(started) => ToolAnswer::text(started),
             Err(answer) => ToolAnswer::error(answer),
         }
     }
@@ -497,6 +570,16 @@ async fn search_web(program: &Path, query: &str, folder: &Path, wait: Duration) 
     }
 }
 
+/// The argument `section` of the to-do tools: a text, or a number taken as
+/// the text it is (19.6 is "19.6").
+fn section_argument(arguments: &Map<String, Value>) -> Result<String, String> {
+    match arguments.get("section") {
+        Some(Value::String(section)) => Ok(section.clone()),
+        Some(Value::Number(number)) => Ok(number.to_string()),
+        _ => Err("The argument section is missing or is not a text.".to_string()),
+    }
+}
+
 /// An argument that may be missing: then it is empty.
 fn optional_text<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
     match arguments.get(name) {
@@ -714,7 +797,7 @@ mod tests {
         assert!(flags.contains("say its date"), "{flags}");
         assert!(
             flags.ends_with(
-                "--model haiku --tools WebSearch --allowedTools WebSearch --max-turns 4 \
+                "--model claude-haiku-5-5 --tools WebSearch --allowedTools WebSearch --max-turns 4 \
                  --output-format text --strict-mcp-config --setting-sources  --no-session-persistence"
             ),
             "{flags}"
@@ -868,14 +951,14 @@ mod tests {
     async fn ev1_web_search_of_the_engine_runs_the_named_claude_and_leaves_no_folder() {
         let (dir, engine) = test_engine().await;
         let none = engine
-            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": " "})))
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": " "})), "talk-1")
             .await;
         assert!(none.is_error && none.text == "Say what to search for.");
         let program = script(dir.path(), "claude", "echo 'Meta bought it on 3 November.'");
         let settings = serde_json::json!({"claude_path": program.to_string_lossy()});
         std::fs::write(engine.paths().settings_file(), settings.to_string()).expect("settings");
         let answer = engine
-            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})))
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})), "talk-1")
             .await;
         assert!(
             !answer.is_error && answer.text == "Meta bought it on 3 November.",
@@ -887,7 +970,7 @@ mod tests {
         let gone = serde_json::json!({"claude_path": dir.path().join("no-claude").to_string_lossy()});
         std::fs::write(engine.paths().settings_file(), gone.to_string()).expect("settings");
         let failed = engine
-            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})))
+            .talk_tool_apart("web_search", &arguments(serde_json::json!({"query": "Conductor"})), "talk-1")
             .await;
         assert!(failed.is_error && failed.text == SEARCH_FAILED, "{}", failed.text);
     }
@@ -1013,11 +1096,11 @@ mod tests {
         add_project(&engine, "Pitwall", &main, &origin);
         let call = |name: &'static str, json: Value| {
             let engine = engine.clone();
-            async move { engine.talk_tool_apart(name, &arguments(json)).await }
+            async move { engine.talk_tool_apart(name, &arguments(json), "talk-1").await }
         };
 
-        let found = call("find_todos", serde_json::json!({"query": "voice"})).await;
-        assert_eq!((found.is_error, found.text.as_str()), (false, "section 2: Voice agent (2 hits)"));
+        let listed = call("list_todos", serde_json::json!({})).await;
+        assert_eq!((listed.is_error, listed.text.as_str()), (false, "1: First\n2: Voice agent"));
         // Within VOICE_TODO_CACHE the text read is used again.
         push_todo(&work, "# To do\n\n## 1. First\n\nNewer text.\n");
         let read = call("read_todo", serde_json::json!({"project": "PITWALL", "section": 1})).await;
@@ -1044,7 +1127,7 @@ mod tests {
             (still.is_error, still.text.as_str()),
             (false, "## 2. Voice agent\n\nWeb search by voice.")
         );
-        let none = call("find_todos", serde_json::json!({"project": "fit fight", "query": "x"})).await;
+        let none = call("list_todos", serde_json::json!({"project": "fit fight"})).await;
         assert_eq!(
             (none.is_error, none.text.as_str()),
             (true, "The project FitFight has no docs/TODO.md on origin/develop.")
@@ -1065,5 +1148,160 @@ mod tests {
             Err("The argument query is missing or is not a text.".to_string())
         );
         assert!(text(&arguments, "title").is_err());
+    }
+
+    // ------------------------------------------------------------ card EV2
+
+    #[tokio::test]
+    async fn ev2_web_search_runs_the_model_by_its_full_id() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = dir.path().join("seen");
+        let program = script(
+            dir.path(),
+            "claude",
+            &format!("for a in \"$@\"; do printf '%s\\n' \"$a\" >> {}; done; echo ok", seen.display()),
+        );
+        let searched = search_web(&program, "q", &dir.path().join("search"), Duration::from_secs(20)).await;
+        assert_eq!(searched, Searched::Answer("ok".into()));
+        let seen = std::fs::read_to_string(&seen).expect("the arguments");
+        let args: Vec<&str> = seen.lines().collect();
+        let at = args.iter().position(|arg| *arg == "--model").expect("--model");
+        assert_eq!(args[at + 1], "claude-haiku-5-5");
+        assert_eq!(args.iter().filter(|arg| **arg == "--model").count(), 1);
+    }
+
+    /// A git project `name` whose origin has `todo` as `docs/TODO.md` on
+    /// `develop`, and its clone.
+    fn todo_project(engine: &Engine, top: &Path, name: &str, todo: &str) {
+        let (origin, work) = (top.join(format!("{name}.git")), top.join(format!("{name}-work")));
+        std::fs::create_dir_all(&origin).expect("origin");
+        git(&origin, &["init", "-q", "--bare", "-b", "develop"]);
+        let origin_text = origin.to_str().expect("path");
+        git(top, &["clone", "-q", origin_text, &format!("{name}-work")]);
+        git(&work, &["checkout", "-q", "-b", "develop"]);
+        push_todo(&work, todo);
+        git(top, &["clone", "-q", origin_text, name]);
+        add_project(engine, name, &top.join(name), &origin);
+    }
+
+    /// True when a file under `folder` holds `text`.
+    fn holds(folder: &Path, text: &str) -> bool {
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(here) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(&here) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|window| window == text.as_bytes())) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The workspace that `answer` names, once its chat has a first
+    /// message: the workspace and the chat.
+    async fn started(engine: &Engine, answer: &ToolAnswer) -> (pb::Workspace, pitwall_store::ChatRow) {
+        assert!(!answer.is_error, "{}", answer.text);
+        let name = answer
+            .text
+            .strip_prefix("Started: ")
+            .and_then(|rest| rest.strip_suffix(" is writing it. The PR will show on your Mac."))
+            .unwrap_or_else(|| panic!("{}", answer.text))
+            .to_string();
+        let find = || -> Option<(pb::Workspace, pitwall_store::ChatRow)> {
+            let projects = engine.store(|s| s.projects()).ok()?;
+            let spaces = engine.store(|s| s.workspaces_of(&projects[0].project_id)).ok()?;
+            let space = spaces.into_iter().find(|space| space.name == name)?;
+            let chats = engine.store(|s| s.chats_of(&space.workspace_id)).ok()?;
+            let chat = chats.into_iter().find(|chat| !chat.title.is_empty())?;
+            Some((space, chat))
+        };
+        let wait = async {
+            loop {
+                if let Some(found) = find() {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), wait)
+            .await
+            .expect("the workspace and its chat")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ev2_add_and_change_start_a_workspace_and_a_chat_with_the_words() {
+        let (dir, engine) = test_engine().await;
+        let top = dir.path();
+        // The agent of the chats: a stand-in that fails at once, never the claude of this Mac.
+        let program = script(top, "claude", "exit 1");
+        let settings = serde_json::json!({"claude_path": program.to_string_lossy()});
+        std::fs::write(engine.paths().settings_file(), settings.to_string()).expect("settings");
+        todo_project(
+            &engine,
+            top,
+            "Pitwall",
+            "# To do\n\n## 1. First\n\nText.\n\n## 2. Voice agent\n\n### 2.1 Search\n\nWeb.\n",
+        );
+        let call = |name: &'static str, json: Value| {
+            let engine = engine.clone();
+            async move { engine.talk_tool_apart(name, &arguments(json), "talk-ev2").await }
+        };
+
+        let words = "A mode for walks: ev2-walk-words, with `ticks` and \"quotes\".";
+        let added = call("add_todo", serde_json::json!({"title": "Walk mode", "what": words})).await;
+        let (space, chat) = started(&engine, &added).await;
+        // A workspace of its own on the base branch, and a chat of the default agent.
+        assert_eq!((space.start_ref.as_str(), chat.agent.as_str()), ("origin/develop", "claude"));
+        assert_eq!(chat.title, "Voice to-do: add a new section to docs/TODO.md");
+        assert!(
+            holds(&engine.paths().chat(&chat.chat_id), "ev2-walk-words"),
+            "the first message holds his words"
+        );
+
+        // A part given as a number, and the change in his words.
+        let changed = call(
+            "change_todo",
+            serde_json::json!({"section": 2.1, "change": "Say ev2-change-words."}),
+        )
+        .await;
+        let (other, chat) = started(&engine, &changed).await;
+        assert_ne!(other.workspace_id, space.workspace_id);
+        assert_eq!(chat.title, "Voice to-do: change section 2.1 of docs/TODO.md");
+        assert!(holds(&engine.paths().chat(&chat.chat_id), "ev2-change-words"));
+
+        // Errors in plain words, and no workspace for them.
+        let answers = [
+            (
+                call("change_todo", serde_json::json!({"section": "9", "change": "x"})).await,
+                "The to-do file has no section 9. The last one is 2.",
+            ),
+            (
+                call("add_todo", serde_json::json!({"project": "Bastion", "title": "t", "what": "w"})).await,
+                "No project is named Bastion. The projects are: Pitwall.",
+            ),
+            (
+                call("add_todo", serde_json::json!({"title": " ", "what": "w"})).await,
+                "Say the title of the to-do and what it is.",
+            ),
+            (
+                call("change_todo", serde_json::json!({"section": "1"})).await,
+                "The argument change is missing or is not a text.",
+            ),
+        ];
+        for (answer, said) in answers {
+            assert_eq!((answer.is_error, answer.text.as_str()), (true, said));
+        }
+        let projects = engine.store(|s| s.projects()).expect("projects");
+        assert_eq!(
+            engine
+                .store(|s| s.workspaces_of(&projects[0].project_id))
+                .expect("workspaces")
+                .len(),
+            2
+        );
     }
 }

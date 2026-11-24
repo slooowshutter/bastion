@@ -20,6 +20,11 @@
 //! when they end; they stop with the part. One `web_search` runs at a time
 //! in a part: another one while it runs is answered at once with an error.
 //!
+//! A resume (card EV2) gives the agent the earlier talk in its first
+//! message, as the dynamic variable `{{resume}}` of its prompt, and opens
+//! with "We're back." (`{{opening}}`), so it never greets the owner as if
+//! the talk were new.
+//!
 //! Nothing of a talk goes to the log: no audio, no line, no tool argument,
 //! no signed address, no key. The log says that a part started and ended,
 //! its `talk_id`, its reason, and the causes of errors.
@@ -44,6 +49,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::engine::{Engine, now_ms};
+use crate::talk_todo_pr::TodoStarts;
 use crate::talk_todos::TodoCache;
 use crate::talk_tools;
 use crate::voice::{self, UNREACHABLE};
@@ -64,6 +70,10 @@ const SUMMARY_AGAIN_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The four music steps (section 5).
 const MUSIC: [&str; 4] = ["keep", "little", "more", "most"];
+
+/// The agent's first line on a new talk (`{{opening}}`, card EV2), as the
+/// placeholder of `deploy/voice-agent/agent.json`.
+const OPENING: &str = "Hey. What are we thinking about?";
 
 /// Where a talk reaches ElevenLabs, and its waits. The engine uses the
 /// default: ElevenLabs itself and the waits of `limits.rs`. A test gives a
@@ -100,6 +110,8 @@ pub(crate) struct Talks {
     runs: AtomicU64,
     /// The to-do files that the voice agent read lately (card EV1).
     todos: TodoCache,
+    /// The to-do changes that each talk started lately (card EV2).
+    todo_starts: TodoStarts,
 }
 
 /// The run that holds the seat of the host.
@@ -232,6 +244,10 @@ impl Engine {
         &self.talks().todos
     }
 
+    pub(crate) fn todo_starts(&self) -> &TodoStarts {
+        &self.talks().todo_starts
+    }
+
     /// `Upper::talk` (3.1): the part runs in a task of its own, which owns
     /// its end. The connection checked the device and the version.
     pub(crate) fn talk(&self, device_id: &str, talk_id: String, input: TalkInput) -> TalkEvents {
@@ -311,8 +327,8 @@ impl Engine {
         (seat, replaced, before)
     }
 
-    /// Steps 3 to 6 of 3.2, then the context of a resume (3.7). `part` and
-    /// `agent` are set as soon as they exist, so that an end during the
+    /// Steps 3 to 6 of 3.2, with the earlier talk on a resume (3.7). `part`
+    /// and `agent` are set as soon as they exist, so that an end during the
     /// start finds them.
     async fn start_part(
         &self,
@@ -339,10 +355,11 @@ impl Engine {
         tracing::info!(talk_id, part = number, "a talk part starts");
         let stored_voice = self.stored(|s| s.voice_settings()).await.map_err(Failure::Refused)?;
         let voice_id = stored_voice.map_or_else(|| VOICE_DEFAULT_ID.to_string(), |settings| settings.voice_id);
-        let context = match number {
+        let earlier = match number {
             1 => None,
-            _ => Some(self.resume_context(talk_id).await.map_err(Failure::Refused)?),
+            _ => Some(self.earlier_talk(talk_id).await.map_err(Failure::Refused)?),
         };
+        let (first_line, resume) = variables(earlier.as_ref());
         let file = self.paths().voice_file();
         let opening = async {
             let address = voice::talk_address(&file, &setup.api, setup.loopback).await?;
@@ -353,7 +370,11 @@ impl Engine {
                     EngineError::new(ErrorCode::ToolFailed, UNREACHABLE)
                 })?;
             let socket = agent.insert(opened);
-            socket.send(ToAgent::Start { voice_id: &voice_id });
+            socket.send(ToAgent::Start {
+                voice_id: &voice_id,
+                opening: &first_line,
+                resume: &resume,
+            });
             loop {
                 match socket.next().await {
                     Received::Message(FromAgent::Started {
@@ -394,9 +415,6 @@ impl Engine {
         }
         if agent_output != PCM_16000 || user_input != PCM_16000 {
             return Err(Failure::NotPcm);
-        }
-        if let (Some(context), Some(socket)) = (context, agent.as_ref()) {
-            socket.send(ToAgent::Context(&context));
         }
         Ok(pb::TalkReset {
             talk_id: talk_id.to_string(),
@@ -456,11 +474,11 @@ impl Engine {
                             });
                             continue;
                         }
-                        let (engine, sender) = (self.clone(), agent.sender());
+                        let (engine, sender, talk_id) = (self.clone(), agent.sender(), part.talk_id.clone());
                         // Free again when the search ends, also by a panic.
                         let searching = search.map(Searching);
                         apart.spawn(async move {
-                            let answer = engine.talk_tool_apart(&name, &parameters).await;
+                            let answer = engine.talk_tool_apart(&name, &parameters, &talk_id).await;
                             // Free before the answer: the agent's next search may come at once.
                             drop(searching);
                             sender.send(ToAgent::ToolResult {
@@ -636,11 +654,12 @@ impl Engine {
         Ok(())
     }
 
-    /// The context of a resume (3.7 step 3), from the store.
-    async fn resume_context(&self, talk_id: &str) -> Result<String, EngineError> {
+    /// The talk that a resume carries on (3.7), from the store: its title,
+    /// its lines and its ideas.
+    async fn earlier_talk(&self, talk_id: &str) -> Result<pb::Talk, EngineError> {
         let id = talk_id.to_string();
-        let (lines, ideas) = self.stored(move |s| Ok((s.talk_lines(&id)?, s.ideas_of_talk(&id)?))).await?;
-        Ok(resume_context(&lines, &ideas))
+        // The part that starts was just stored, so the talk is there.
+        Ok(self.stored(move |s| s.read_talk(&id, now())).await?.unwrap_or_default())
     }
 
     /// One store call of a talk on a blocking thread: the lock of the store
@@ -805,10 +824,28 @@ fn clean(text: &str) -> &str {
     text[..text.floor_char_boundary(TALK_LINE_MAX_BYTES)].trim_end()
 }
 
-/// The text of the `contextual_update` of a resume (3.7 step 3): the
-/// earlier lines, the newest whole lines that fit in
-/// `TALK_RESUME_CONTEXT_BYTES` (each with its line end), then the titles of
-/// the ideas already saved in the talk.
+/// `{{opening}}` and `{{resume}}` of the first message of a part (card
+/// EV2). A new talk (`earlier` is `None`): the usual first line, and no
+/// earlier talk. A resume: "We're back." with the talk's title when it has
+/// one, and the earlier talk (`resume_context`).
+fn variables(earlier: Option<&pb::Talk>) -> (String, String) {
+    let Some(talk) = earlier else {
+        return (OPENING.to_string(), String::new());
+    };
+    // ElevenLabs' title of the first part: one line, as it is read out.
+    let title = talk.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let opening = match title.is_empty() {
+        true => "We're back. Go on.".to_string(),
+        false if title.ends_with(['.', '!', '?']) => format!("We're back. We were on {title}"),
+        false => format!("We're back. We were on {title}."),
+    };
+    (opening, resume_context(&talk.lines, &talk.ideas))
+}
+
+/// The earlier talk that a resume gives the agent (3.7 step 3), the value of
+/// `{{resume}}` since card EV2: the earlier lines, the newest whole lines
+/// that fit in `TALK_RESUME_CONTEXT_BYTES` (each with its line end), then the
+/// titles of the ideas already saved in the talk.
 fn resume_context(lines: &[pb::TalkLine], ideas: &[pb::Idea]) -> String {
     let mut kept = Vec::new();
     let mut bytes = 0;
@@ -886,5 +923,64 @@ mod tests {
         let long = format!("{}é", "a".repeat(TALK_LINE_MAX_BYTES - 1));
         assert_eq!(clean(&long).len(), TALK_LINE_MAX_BYTES - 1);
         assert_eq!(clean(" \n "), "");
+    }
+
+    // ------------------------------------------------------------ card EV2
+
+    /// The first message of a part, as ElevenLabs reads it.
+    fn first_message(earlier: Option<&pb::Talk>) -> Value {
+        let (opening, resume) = variables(earlier);
+        let start = ToAgent::Start {
+            voice_id: "voice_a",
+            opening: &opening,
+            resume: &resume,
+        };
+        serde_json::from_str(&start.json()).expect("JSON")
+    }
+
+    #[test]
+    fn ev2_a_first_part_opens_as_usual_and_a_resume_opens_with_the_past_talk() {
+        // Part 1: the voice and nothing more to override, the usual first line, an empty `{{resume}}`.
+        assert_eq!(
+            first_message(None),
+            serde_json::json!({
+                "type": "conversation_initiation_client_data",
+                "conversation_config_override": {"tts": {"voice_id": "voice_a"}},
+                "dynamic_variables": {"opening": "Hey. What are we thinking about?", "resume": ""}
+            })
+        );
+        // Part 2: the past lines and saved titles from the start, and a first line that goes on.
+        let mut talk = pb::Talk {
+            title: " Voice agent\n architecture ".into(),
+            lines: vec![line(1, "owner", "A walk app?"), line(2, "agent", "For whom?")],
+            ideas: vec![pb::Idea {
+                title: "Walk app".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let past = "This talk resumes an earlier one. What was said:\nOwner: A walk app?\nAgent: For whom?\n\nIdeas already saved in this talk:\nWalk app";
+        assert_eq!(
+            first_message(Some(&talk)),
+            serde_json::json!({
+                "type": "conversation_initiation_client_data",
+                "conversation_config_override": {"tts": {"voice_id": "voice_a"}},
+                "dynamic_variables": {"opening": "We're back. We were on Voice agent architecture.", "resume": past}
+            })
+        );
+        // A title with its own stop keeps it; no title yet: the plain line.
+        talk.title = "Is it worth it?".into();
+        assert_eq!(
+            first_message(Some(&talk))["dynamic_variables"]["opening"],
+            "We're back. We were on Is it worth it?"
+        );
+        talk.title = " \n ".into();
+        let untitled = first_message(Some(&talk));
+        assert_eq!(untitled["dynamic_variables"]["opening"], "We're back. Go on.");
+        assert_eq!(untitled["dynamic_variables"]["resume"], past);
+        // A resume of a talk with no line yet still says it resumes.
+        let (opening, resume) = variables(Some(&pb::Talk::default()));
+        assert_eq!(opening, "We're back. Go on.");
+        assert!(resume.starts_with("This talk resumes an earlier one."), "{resume}");
     }
 }
