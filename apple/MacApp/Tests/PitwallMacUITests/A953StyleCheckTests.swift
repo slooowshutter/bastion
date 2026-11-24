@@ -367,6 +367,9 @@ struct A953SourceKnown {
 
 let a953SourcesKnown: [A953SourceKnown] = [
     A953SourceKnown(
+        file: "Dashboard/DashboardIdeasFeedbackSample.swift", match: "CGColor(srgbRed:", count: 13,
+        reason: "allowed: the pixels of the two sample screenshots that stand for the owner's photos of an idea (card A1503): content of a photo, not a color of the app"),
+    A953SourceKnown(
         file: "Work/WorkspaceListView.swift", match: "NSColor.black", count: 2,
         reason: "allowed: the alpha mask that fades the end of a long name (black at 0 to 1): its colors are never seen"),
 ]

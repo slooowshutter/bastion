@@ -507,6 +507,10 @@ message Command {
     ReadVoiceSettings read_voice_settings = 108;
     SetVoiceSettings set_voice_settings = 109;
     ListVoices list_voices = 110;
+    // Part 15 (CONTRACTS-15.md section 3). Protocol 2 only. 111 to 127 are
+    // held by parts 12 and 13, in other workspaces.
+    PutIdeaPhoto put_idea_photo = 128;
+    ReadIdeaPhoto read_idea_photo = 129;
     // Part 12 (CONTRACTS-12.md). Protocol 2 only.
     ListChatStarts list_chat_starts = 111;
     // Part 12, waves 2 and 3 (CONTRACTS-12.md sections 9 and 10). Protocol 2 only.
@@ -620,6 +624,12 @@ message CommandResult {
     Talk talk = 72;
     VoiceSettings voice_settings = 73;
     VoiceList voices = 74;
+    // Part 15 (CONTRACTS-15.md section 3). 75 to 84 are held by parts 12
+    // and 13, in other workspaces.
+    // For put_idea_photo.
+    IdeaPhoto idea_photo = 85;
+    // For read_idea_photo.
+    IdeaPhotoData idea_photo_data = 86;
     // Part 12 (CONTRACTS-12.md).
     ChatStarts chat_starts = 75;
     AgentInventory agent_inventory = 76;
@@ -3141,6 +3151,8 @@ message SearchRange {
 
 // Saves one idea. Saving the same `idea_id` again changes nothing and
 // answers the idea as stored, so a device can retry after a lost answer.
+// Part 15: unless `edited_ms` is above the stored one, which saves an edit
+// (CONTRACTS-15.md 2.2).
 message SaveIdea {
   // Made by the device: a UUID, lower case.
   string idea_id = 1;
@@ -3157,6 +3169,14 @@ message SaveIdea {
   string source = 6;
   // When the device saved it, in milliseconds since 1970.
   int64 created_ms = 7;
+  // Part 15 (CONTRACTS-15.md 2.2). 0 for an idea never changed; else when
+  // the owner last changed it on a device, in milliseconds since 1970.
+  int64 edited_ms = 8;
+  // Part 15. An `http` or `https` link that the idea is about, or empty.
+  string url = 9;
+  // Part 15. The photos of the idea, in their order. Each was sent first
+  // with `put_idea_photo`.
+  repeated string photo_ids = 10;
 }
 
 // The ideas, newest first, each with an empty `transcript` (CONTRACTS-10.md
@@ -3181,6 +3201,12 @@ message Idea {
   // Part 11: the talk it was said in (CONTRACTS-11.md 2.2). Empty for a
   // typed idea and for an idea of version 1.
   string talk_id = 9;
+  // Part 15 (CONTRACTS-15.md 2.2). 0 for an idea never changed.
+  int64 edited_ms = 10;
+  // Part 15. A link, or empty.
+  string url = 11;
+  // Part 15. The photos, in their order, with no bytes.
+  repeated IdeaPhoto photos = 12;
 }
 
 message IdeaList {
@@ -3407,6 +3433,45 @@ message Voice {
 
 message VoiceList {
   repeated Voice voices = 1;
+}
+
+// ==================================================================== part 15
+// Ideas on the iPhone, version 2 (CONTRACTS-15.md): photos of an idea.
+
+// One photo of an idea, sent before the `save_idea` that lists it. Sending
+// the same `photo_id` again changes nothing. The answer is `idea_photo`.
+message PutIdeaPhoto {
+  // Made by the device: a UUID, lower case.
+  string photo_id = 1;
+  // The idea that will list it. It need not be stored yet.
+  string idea_id = 2;
+  // "image/jpeg".
+  string media_type = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  // At most IDEA_PHOTO_MAX_BYTES.
+  bytes data = 6;
+}
+
+// One photo, with no bytes.
+message IdeaPhoto {
+  string photo_id = 1;
+  string media_type = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  // The size of `data`.
+  uint32 bytes = 5;
+}
+
+// The bytes of one photo. The answer is `idea_photo_data`.
+message ReadIdeaPhoto {
+  string photo_id = 1;
+}
+
+message IdeaPhotoData {
+  string photo_id = 1;
+  string media_type = 2;
+  bytes data = 3;
 }
 
 // ==================================================================== part 12

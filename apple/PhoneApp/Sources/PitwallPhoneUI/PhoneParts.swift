@@ -310,6 +310,9 @@ struct WorkspacesValues: Equatable, Sendable {
     /// connected now, in the order of the records, then by name. Empty for
     /// the sample and while no host is connected.
     var projects: [PhoneProject] = []
+    /// Card A725. The banner of each host that is newer than this app, in
+    /// the order of the records, under the rows of 5.3.
+    var newerHosts: [NewerHostBanner] = []
 
     /// The sample of card A701, as the pictures show it.
     static let sample = WorkspacesValues(
@@ -338,6 +341,9 @@ struct WorkspacesActions: Sendable {
     /// record, then the screen of the new workspace opens. Throws a
     /// `PhoneCreateError`: the sheet stays open and says why.
     var makeWorkspace: @MainActor @Sendable (_ project: PhoneProject) async throws -> Void = { _ in }
+    /// Card A725. The close button of the banner of a newer host:
+    /// `PhoneModel.closeNewerBanner(recordID)`.
+    var closeNewer: @MainActor @Sendable (_ recordID: String) -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
@@ -362,6 +368,17 @@ struct PairedHostRow: Equatable, Sendable, Identifiable {
     var name: String
     var row: HostRow
     var id: String { recordID }
+}
+
+/// Card A725. The banner of a host that sent what this build does not know
+/// (CONTRACTS-7.md 2.6). `name` is the name of the record by the name rule
+/// (`NewerHosts.shownName`): the one part of the text that is not fixed.
+struct NewerHostBanner: Equatable, Sendable, Identifiable {
+    var recordID: String
+    var name: String
+    var id: String { recordID }
+
+    var text: String { "Bastion on \(name) is newer than this app. Update this phone to see everything." }
 }
 
 /// What the chat screen shows (card A722, `ChatScreen.init(values:actions:)`):
@@ -400,6 +417,9 @@ struct ChatValues: Equatable, Sendable {
     /// `effort`; empty: the default): the check mark of each menu.
     var modelID = ""
     var effortID = ""
+    /// Card A725. The banner of the host of this chat when it is newer than
+    /// this app, at the top of the chat.
+    var newerHost: NewerHostBanner? = nil
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -440,6 +460,10 @@ struct ChatActions: Sendable {
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }
+    /// Choosing another agent always creates a fresh conversation.
+    var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
+    var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
+    var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(
@@ -579,6 +603,62 @@ struct NotificationsOffBar: View {
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, PhoneTheme.Metric.hostDotSmall)
         .background(PhoneTheme.Color.bg)
+    }
+}
+
+/// Card A725. The banner of a host that is newer than this app: a raised
+/// panel as a row of 5.3, with the sign of "update" and a close button. It
+/// blocks nothing: the screen under it works as before.
+struct NewerHostBar: View {
+    var banner: NewerHostBanner
+    var close: @MainActor @Sendable (_ recordID: String) -> Void
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    private typealias A = PhoneTheme.Approval
+    private typealias W = PhoneTheme.Workspaces
+
+    var body: some View {
+        HStack(alignment: .top, spacing: W.rowDotGap) {
+            Image(systemName: "arrow.down.circle")
+                .phoneFont(A.icon)
+                .foregroundStyle(PhoneTheme.Color.blue)
+                .frame(width: A.icon * PhoneTheme.factor(setting), height: W.nameLine * PhoneTheme.factor(setting))
+                .accessibilityHidden(true)
+            // The name is the text of a host: shown as text, never read as Markdown (9.4).
+            Text(verbatim: banner.text)
+                .phoneFont(W.detailSize)
+                .foregroundStyle(PhoneTheme.Color.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("newer-host.\(banner.recordID).text")
+            Button { close(banner.recordID) } label: {
+                Image(systemName: "xmark")
+                    .phoneFont(W.detailSize, .semibold)
+                    .foregroundStyle(PhoneTheme.Color.mute)
+                    .frame(height: W.nameLine * PhoneTheme.factor(setting))
+                    .tapTarget()
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("newer-host.\(banner.recordID).close")
+        }
+        .padding(.leading, A.inside)
+        .padding(.vertical, A.inside)
+        .padding(.trailing, A.inside / 2)
+        .background(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .fill(PhoneTheme.Color.raised)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
+        )
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.vertical, A.detailTop)
+        .background(PhoneTheme.Color.bg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("newer-host.\(banner.recordID)")
     }
 }
 

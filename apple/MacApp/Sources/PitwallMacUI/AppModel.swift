@@ -188,6 +188,9 @@ public final class AppModel {
     private let engine: LocalEngine
     private let views = TerminalViews()
     private var hosts: [String: Host] = [:]
+    /// Card A725. The hosts that sent what this build does not know
+    /// (CONTRACTS-7.md 2.6), and the banners that the owner closed.
+    private var newerHosts: NewerHosts
     /// The host IDs in the order of the host file.
     private var order: [String] = []
     private var selectedTabID: String?
@@ -222,6 +225,8 @@ public final class AppModel {
         self.moveRunner = MoveRunner(log: { line in NSLog("Pitwall: move: %@", line) })
         self.moves = MoveController(runner: moveRunner)
         self.getStarted = GetStartedController(defaults: defaults)
+        // The build is the engine's, known once it started (`attach`).
+        self.newerHosts = NewerHosts(build: "", defaults: defaults)
         host.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -788,6 +793,7 @@ public final class AppModel {
         // the one of this app. A remote host gets the same programs from the
         // same deploy, so its build is the build of this engine too.
         let build = await engine.build ?? ""
+        if !build.isEmpty { newerHosts.build = build }
         let connection = makeConnection?(record) ?? Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
         let id = record.id
         let listener = Task { [weak self] in
@@ -797,6 +803,7 @@ public final class AppModel {
         }
         let chatListener = Task { [weak self] in
             for await event in connection.chatEvents {
+                self?.newer(event, from: id)
                 self?.chat.receive(event, from: id)
                 // A new session of the chat on the screen can have other tools (11.3).
                 if case .event(let chatID, let agentEvent) = event, case .sessionStarted? = agentEvent.body {
@@ -1021,6 +1028,8 @@ public final class AppModel {
             connections[hostID, default: 0] += 1
             presence.hostReady(hostID, version: welcome.protocol)
         case .host(let message):
+            // Card A725. Drawn by the `render` at the end.
+            newerHosts.received(message, from: hostID)
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
             if effect == .subscribeAgain {
                 // The connection follows the `host` stream by itself: a gap
@@ -1769,6 +1778,13 @@ public final class AppModel {
         if host.model != model {
             host.model = model
         }
+        // Card A725. The banner of the host of the window, when it is newer than this app.
+        let newer = model.headerHostID.flatMap { id in newerHosts.shown.contains(id) ? hosts[id].map { (id: id, name: $0.record.name) } : nil }
+        dock.setNewerHost(newer.map { Self.newerText($0.name) }) { [weak self] in
+            guard let self, let newer else { return }
+            newerHosts.close(newer.id)
+            render()
+        }
         // The dock has every drawer as a tab: a drawer only brings its tab
         // forward once, and the next ask does it again.
         drawer = nil
@@ -1959,6 +1975,19 @@ public final class AppModel {
     static func updateText(_ reject: PWReject?, hostName: String) -> String {
         guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Bastion on \(hostName)." }
         return "Update Bastion on this Mac."
+    }
+
+    /// Card A725. The words of the banner of a host newer than this app
+    /// (CONTRACTS-7.md 2.6): fixed, but for the name of the record by the
+    /// name rule.
+    static func newerText(_ hostName: String) -> String {
+        "Bastion on \(NewerHosts.shownName(hostName)) is newer than this app. Update Bastion on this Mac to see everything."
+    }
+
+    /// Card A725. A chat event of `hostID` that this build does not know
+    /// shows the banner of that host.
+    private func newer(_ event: ChatEvent, from hostID: String) {
+        if newerHosts.received(event, from: hostID) { render() }
     }
 
     private func notice(_ text: String) {

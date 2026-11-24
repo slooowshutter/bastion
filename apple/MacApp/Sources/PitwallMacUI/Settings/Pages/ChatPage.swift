@@ -125,6 +125,25 @@ final class ChatSettings: ObservableObject {
 
     private let defaults: UserDefaults
     private var values: [String: String] = [:]
+    private(set) var modelCatalog: [NewChatModel] = []
+
+    func setModelCatalog(_ choices: [NewChatModel]) {
+        guard modelCatalog != choices else { return }
+        objectWillChange.send()
+        modelCatalog = choices
+    }
+
+    var modelChoices: [ThemeChoice] {
+        var result = ChatSetting.model.choices + [ThemeChoice(value: "codex/", label: "Codex default")]
+        for choice in modelCatalog where choice.agent != "claude" && !result.contains(where: { $0.value == choice.id }) {
+            result.append(ThemeChoice(value: choice.id, label: choice.name, note: choice.agentName))
+        }
+        let saved = value(of: .model)
+        if !result.contains(where: { $0.value == saved }) {
+            result.append(ThemeChoice(value: saved, label: defaults.string(forKey: "settings.chat.modelName") ?? newChatModel))
+        }
+        return result
+    }
 
     /// Card A1201. Where `opensStartSteps` is saved. It is no row of the page: the head of the steps sets it.
     static let startStepsKey = "settings.chat.startStepsOpen"
@@ -160,7 +179,9 @@ final class ChatSettings: ObservableObject {
         let value: String? =
             switch setting.control {
             case .toggle: (object as? Bool).map { $0 ? "true" : "false" }
-            case .segmented, .menu: (object as? String).flatMap { setting.takes($0) ? $0 : nil }
+            case .segmented, .menu: (object as? String).flatMap {
+                setting.takes($0) || (setting.id == ChatSetting.model.id && $0.contains("/") && !$0.hasPrefix("/")) ? $0 : nil
+            }
             }
         if value == nil {
             chatSettingsLogger.error("\(setting.key, privacy: .public) holds \(String(describing: object), privacy: .public): the initial value is used")
@@ -176,7 +197,7 @@ final class ChatSettings: ObservableObject {
     /// Sets and saves a row's value. False, and nothing changes, for a value the row cannot hold.
     @discardableResult
     func set(_ setting: ChatSetting, to value: String) -> Bool {
-        guard setting.takes(value) else { return false }
+        guard setting.takes(value) || (setting.id == ChatSetting.model.id && modelChoices.contains { $0.value == value }) else { return false }
         guard value != self.value(of: setting) else { return true }
         objectWillChange.send()
         values[setting.id] = value
@@ -184,12 +205,19 @@ final class ChatSettings: ObservableObject {
         case .toggle: defaults.set(value == "true", forKey: setting.key)
         case .segmented, .menu: defaults.set(value, forKey: setting.key)
         }
+        if setting.id == ChatSetting.model.id, let choice = modelCatalog.first(where: { $0.id == value }) {
+            defaults.set(choice.name, forKey: "settings.chat.modelName")
+        }
         NotificationCenter.default.post(name: Self.didChange, object: self)
         return true
     }
 
     /// Card A951. The model a new chat starts with; empty: the agent's default.
-    var newChatModel: String { value(of: .model) }
+    var newChatModel: String { NewChatModel.selection(value(of: .model)).model }
+    var newChatAgent: String? {
+        let value = value(of: .model)
+        return value.isEmpty ? nil : NewChatModel.selection(value).agent
+    }
     /// Card A951. The effort a new chat starts with; empty: the agent's default.
     var newChatEffort: String { value(of: .effort) }
 
@@ -296,7 +324,8 @@ private struct ChatRowView: View {
         case .toggle:
             SettingsSwitch(on: value == "true", label: row.label) { settings.set(row, to: $0 ? "true" : "false") }
         case .menu:
-            MenuField(choices: row.choices, value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
+            MenuField(choices: row.id == ChatSetting.model.id ? settings.modelChoices : row.choices,
+                      value: value, label: row.label, tokens: model.tokens) { settings.set(row, to: $0) }
         }
     }
 }

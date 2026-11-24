@@ -491,6 +491,9 @@ public final class ChatController {
         var composer = ComposerModel()
         composer.draft = draft(of: shown.chatID)
         composer.modelID = record.model
+        let freshModels = freshModelChoices(inWorkspace: shown.workspaceID, onHost: shown.hostID)
+        composer.newChatModels = freshModels.filter { $0.agent != record.agent }
+        if self.shown == shown { chatSettings.setModelCatalog(freshModels) }
         composer.effort = record.effort
         // The account picker (card A36a): only an agent `claude` changes
         // its account, and only among the accounts of its organization.
@@ -827,10 +830,11 @@ public final class ChatController {
 
     /// "+": a new chat with the defaults of the host, selected. Returns its
     /// ID, or `nil` when the host refused: the notice says why. `agent`
-    /// (card A42): the agent chosen in the menu of "+"; `nil`, the agent
-    /// that the workspace used last (CONTRACTS-5.md 18.1).
+    /// (card A42): an explicit choice; otherwise the saved default, then the
+    /// workspace's last agent (CONTRACTS-5.md 18.1). An explicit model starts
+    /// with that model's default effort.
     @discardableResult
-    public func newChat(inWorkspace workspaceID: String, onHost hostID: String, agent: String? = nil) async -> String? {
+    public func newChat(inWorkspace workspaceID: String, onHost hostID: String, agent: String? = nil, model selectedModel: String? = nil) async -> String? {
         // Card A945: no chat is made in a workspace that moves or moved
         // (CONTRACTS-8.md 7.12). Its "+" offers none; this only logs, so no
         // stale line is left above a composer for when it is ready again.
@@ -842,8 +846,10 @@ public final class ChatController {
             fail("No chat was made", "no connection to this host")
             return nil
         }
-        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent)
-        let (model, effort) = newChatChoices(agent: agentID, onHost: hostID)
+        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? chatSettings.newChatAgent)
+        let saved = newChatChoices(agent: agentID, onHost: hostID)
+        let model = selectedModel ?? saved.model
+        let effort = selectedModel == nil ? saved.effort : ""
         let create = enqueue(on: connection, ofHost: hostID) {
             try await $0.createChat(workspaceID: workspaceID, model: model, effort: effort, agent: agentID)
         }
@@ -881,7 +887,9 @@ public final class ChatController {
                 AgentModels.efforts.contains { $0.id == effort } ? effort : "")
         }
         let lists = knownModelLists(of: agentID, onHost: hostID)
-        guard let any = lists.first else { return ("", "") }
+        guard let any = lists.first else {
+            return (chatSettings.newChatAgent == agentID && chatSettings.value(of: .model).contains("/") ? model : "", "")
+        }
         let start = any.list.models.contains { $0.id == model } ? model : ""
         let efforts = lists.first { $0.model == start }?.list.efforts ?? []
         return (start, efforts.contains(effort) ? effort : "")
@@ -1180,6 +1188,10 @@ public final class ChatController {
             command("The turn was not stopped", onHost: shown.hostID, in: shown) { try await $0.interruptChat(chatID, cancelQueued: false) }
         case .pickModel(let id):
             pick(model: id, in: shown)
+        case .newChatModel(let choice):
+            Task { await self.newChat(inWorkspace: shown.workspaceID, onHost: shown.hostID, agent: choice.agent, model: choice.model) }
+        case .newChatMenuOpened:
+            askFreshModels(inWorkspace: shown.workspaceID, onHost: shown.hostID)
         case .pickEffort(let id):
             pick(effort: id, in: shown)
         case .modelMenuOpened, .retryModels:
