@@ -195,6 +195,14 @@ enum ChatCommand {
     },
     /// Sets the model of a chat. "" is the default of the agent.
     Model { chat: String, model: String },
+    /// Part 14: the chat goes on with another agent from its next turn
+    /// (CONTRACTS-14.md 2.1), with its model when given.
+    Agent {
+        chat: String,
+        agent: String,
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Prints the stored events: number, kind, text.
     Read {
         chat: String,
@@ -1040,6 +1048,18 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 account: None,
                 new_session: None,
                 agent: None,
+            });
+            tool::command(&mut client, body).await?;
+        }
+        ChatCommand::Agent { chat, agent, model } => {
+            let body = Body::UpdateChat(pb::UpdateChat {
+                chat_id: find(&chat)?,
+                title: None,
+                model,
+                effort: None,
+                account: None,
+                new_session: None,
+                agent: Some(agent),
             });
             tool::command(&mut client, body).await?;
         }
