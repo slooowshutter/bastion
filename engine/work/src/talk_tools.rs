@@ -48,6 +48,9 @@ const FOUND_TEXT_MAX: usize = 200;
 /// The tools that run beside the reader of the talk (cards EV1, EV2).
 const APART: [&str; 5] = [WEB_SEARCH, "list_todos", "read_todo", "add_todo", "change_todo"];
 
+/// The tools that need the owner's yes right before their call (card EV2).
+const NEED_A_YES: [&str; 2] = ["add_todo", "change_todo"];
+
 /// `agent` of a feedback of the voice agent.
 const FEEDBACK_AGENT: &str = "voice";
 
@@ -432,6 +435,12 @@ pub(crate) fn voice_feedback(talk_id: &str, kind: pb::FeedbackKind, title: Strin
         model: FEEDBACK_MODEL.to_string(),
         created_ms: i64::try_from(now_ms()).unwrap_or(i64::MAX),
     }
+}
+
+/// True for a tool that starts only with the owner's yes right before its
+/// call, which it uses up (card EV2).
+pub(crate) fn needs_yes(name: &str) -> bool {
+    NEED_A_YES.contains(&name)
 }
 
 /// True for a tool that runs beside the reader of the talk, in a task of

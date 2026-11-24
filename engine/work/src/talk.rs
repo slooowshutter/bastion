@@ -25,9 +25,10 @@
 //! between markers that says it is data, and opens with "We're back."
 //! (`{{opening}}`), so it never greets the owner as if the talk were new.
 //!
-//! The reader keeps the newest line of the part: `add_todo` and
-//! `change_todo` start nothing unless it is the owner's short yes (card
-//! EV2), so a web page that a search read cannot start them.
+//! The reader keeps the owner's reply to the agent's last line: `add_todo`
+//! and `change_todo` start nothing unless it is his short yes (card EV2), so
+//! a web page that a search read cannot start them. A yes is used once: the
+//! first tool call after it takes it, whatever the tool.
 //!
 //! Nothing of a talk goes to the log: no audio, no line, no tool argument,
 //! no signed address, no key. The log says that a part started and ended,
@@ -212,20 +213,29 @@ struct Live {
     warned_bad_mic: bool,
     warned_mic_full: bool,
     warned_phone_full: bool,
-    /// The newest line of the part, as stored: who said it, and its text.
-    /// Kept by the reader, so a tool sees every line that came before its
-    /// call, also one that the store worker did not write yet (card EV2).
-    last_line: Option<(&'static str, String)>,
+    /// Who said the newest line of the part (card EV2).
+    last_who: Option<&'static str>,
+    /// The owner's reply that may start one to-do change (card EV2): his
+    /// line right after a line of the agent, the read-back, with no line
+    /// and no tool call since. Kept by the reader, so it holds every line
+    /// that came before a call, also one that the store worker did not
+    /// write yet.
+    reply: Option<String>,
 }
 
 impl Live {
-    /// The owner's newest line when it is the newest line of the part: his
-    /// reply to what the agent said last.
-    fn reply(&self) -> Option<String> {
-        self.last_line
-            .as_ref()
-            .filter(|(who, _)| *who == "owner")
-            .map(|(_, text)| text.clone())
+    /// A new line of the part, as stored.
+    fn said(&mut self, who: &'static str, text: &str) {
+        self.reply = (who == "owner" && self.last_who == Some("agent")).then(|| text.to_string());
+        self.last_who = Some(who);
+    }
+
+    /// A call of the tool `name`: the owner's reply for `add_todo` and
+    /// `change_todo`, which take it, and `None` for any other tool, which
+    /// clears it. Either way it is used once.
+    fn reply_for(&mut self, name: &str) -> Option<String> {
+        let reply = self.reply.take();
+        reply.filter(|_| talk_tools::needs_yes(name))
     }
 }
 
@@ -489,6 +499,8 @@ impl Engine {
                 },
                 received = agent.next() => match received {
                     Received::Message(FromAgent::ToolCall { call_id, name, parameters }) if talk_tools::runs_apart(&name) => {
+                        // Taken at the call, before anything else: the lines that came before it, in their order.
+                        let reply = live.reply_for(&name);
                         let search = (name == talk_tools::WEB_SEARCH).then(|| searching.clone());
                         if search.as_ref().is_some_and(|searching| searching.swap(true, Ordering::AcqRel)) {
                             agent.send(ToAgent::ToolResult {
@@ -499,8 +511,6 @@ impl Engine {
                             continue;
                         }
                         let (engine, sender, talk_id) = (self.clone(), agent.sender(), part.talk_id.clone());
-                        // Taken now: the lines that came before this call, in their order.
-                        let reply = live.reply();
                         // Free again when the search ends, also by a panic.
                         let searching = search.map(Searching);
                         apart.spawn(async move {
@@ -786,7 +796,7 @@ fn heard_agent(part: &Part, agent: &Agent, message: FromAgent, phone: &TalkSende
         if text.is_empty() {
             return None;
         }
-        live.last_line = Some((who, text.to_string()));
+        live.said(who, text);
         Some(Work::Line {
             who,
             text: text.to_string(),
@@ -819,7 +829,11 @@ fn heard_agent(part: &Part, agent: &Agent, message: FromAgent, phone: &TalkSende
                 corrected: corrected.to_string(),
             })
         }
-        FromAgent::ToolCall { call_id, name, parameters } => Some(Work::Tool { call_id, name, parameters }),
+        FromAgent::ToolCall { call_id, name, parameters } => {
+            // A tool of the store worker needs no yes: its call clears the one there is.
+            live.reply_for(&name);
+            Some(Work::Tool { call_id, name, parameters })
+        }
         FromAgent::Started { .. } | FromAgent::Other => None,
     };
     if let Some(handed) = handed {
@@ -1088,12 +1102,37 @@ mod tests {
     }
 
     #[test]
-    fn ev2_the_newest_line_is_a_reply_only_when_the_owner_said_it() {
+    fn ev2_the_owners_reply_follows_the_agents_line_and_is_used_once() {
         let mut live = Live::default();
-        assert_eq!(live.reply(), None);
-        live.last_line = Some(("agent", "Add walk mode. Right?".into()));
-        assert_eq!(live.reply(), None);
-        live.last_line = Some(("owner", "Yes.".into()));
-        assert_eq!(live.reply().as_deref(), Some("Yes."));
+        assert_eq!(live.reply_for("add_todo"), None);
+        // His line right after the agent's read-back is his reply, until the agent speaks again.
+        live.said("agent", "Add walk mode. Right?");
+        assert_eq!(live.reply, None);
+        live.said("owner", "Yes.");
+        assert_eq!(live.reply.as_deref(), Some("Yes."));
+        live.said("agent", "Starting it.");
+        assert_eq!(live.reply_for("add_todo"), None, "the agent spoke after his yes");
+        // A reply that follows his own line, not the agent's, is none.
+        live.said("agent", "Add walk mode. Right?");
+        live.said("owner", "Hmm.");
+        live.said("owner", "Yes.");
+        assert_eq!(live.reply_for("add_todo"), None);
+
+        // Replay: one yes, two calls; the second has none.
+        live.said("agent", "Add walk mode. Right?");
+        live.said("owner", "Yes.");
+        assert_eq!(live.reply_for("add_todo").as_deref(), Some("Yes."));
+        assert_eq!(live.reply_for("change_todo"), None);
+        // Another tool between his yes and the change takes the yes, of the reader or of the store worker.
+        for other in ["read_todo", "list_todos", "web_search", "find_ideas", "save_idea"] {
+            live.said("agent", "Change section 1. Right?");
+            live.said("owner", "Yes.");
+            assert_eq!(live.reply_for(other), None, "{other} has no use for it");
+            assert_eq!(live.reply_for("change_todo"), None, "after {other}");
+        }
+        // A fresh yes after a refusal is his reply again.
+        live.said("agent", "Change section 1. Right?");
+        live.said("owner", "Oui, vas-y.");
+        assert_eq!(live.reply_for("change_todo").as_deref(), Some("Oui, vas-y."));
     }
 }

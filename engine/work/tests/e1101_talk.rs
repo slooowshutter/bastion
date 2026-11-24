@@ -1431,9 +1431,10 @@ fn holds(folder: &Path, text: &str) -> bool {
 /// other to-do tools, and start only right after the owner's short yes,
 /// which the reader keeps from his own transcript: not after a line of the
 /// agent (such as one after a web search), not when the agent spoke after
-/// his yes. Then the tool answers with the name of the new workspace, and
-/// the first message of the chat that it starts holds his words, his reply
-/// and the ID of this talk.
+/// his yes, not when another tool ran after it, and a yes starts one change
+/// only. Then the tool answers with the name of the new workspace, and the
+/// first message of the chat that it starts holds his words, his reply and
+/// the ID of this talk.
 #[tokio::test(flavor = "multi_thread")]
 async fn ev2_a_to_do_change_through_the_wire_needs_the_owners_fresh_yes() {
     let mut t = World::new().await;
@@ -1493,7 +1494,14 @@ async fn ev2_a_to_do_change_through_the_wire_needs_the_owners_fresh_yes() {
     agent.send(&says("Starting it.")).await;
     agent.send(&call("call_late", "add_todo", add.clone())).await;
     assert_eq!(agent.tool_result("call_late").await, need_yes);
-    // A fresh yes, and the call right after it.
+    // His yes, then another tool: the yes is used up.
+    agent.send(&says("Add walk mode to Todo. Right?")).await;
+    agent.send(&owner("Yes.")).await;
+    agent.send(&call("call_read", "read_todo", json!({"section": "1"}))).await;
+    assert_eq!(agent.tool_result("call_read").await, ("## 1. First\n\nText.".to_string(), false));
+    agent.send(&call("call_after_read", "add_todo", add.clone())).await;
+    assert_eq!(agent.tool_result("call_after_read").await, need_yes);
+    // A fresh yes after the refusals, and the call right after it.
     agent.send(&says("Add walk mode to Todo. Right?")).await;
     agent.send(&owner("Yeah, go ahead.")).await;
     agent.send(&call("call_add", "add_todo", add.clone())).await;
@@ -1504,6 +1512,9 @@ async fn ev2_a_to_do_change_through_the_wire_needs_the_owners_fresh_yes() {
     assert!(holds(&folder, "ev2-wire-words"), "the owner's words");
     assert!(holds(&folder, "Yeah, go ahead."), "his reply");
     assert!(holds(&folder, &format!("(talk {talk_id})")), "the ID of this talk");
+    // The same yes again: no second change.
+    agent.send(&call("call_replay", "add_todo", add.clone())).await;
+    assert_eq!(agent.tool_result("call_replay").await, need_yes);
     // In French.
     agent.send(&says("Change section 1 to say walks are daily. D'accord ?")).await;
     agent.send(&owner("Oui, vas-y.")).await;
