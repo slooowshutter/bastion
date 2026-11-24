@@ -3,7 +3,8 @@ import PitwallKit
 
 // Card A1301. Every value of the `.env` view, from the web's testing-ui/app/variants/v11-env.tsx (its `p` 12 to
 // 22, its `css` 70 to 83 and its classes) and the switch of the file's head (v11-graphite-dock.tsx 836 to 840).
-// The colors that follow the theme are the theme's (`Theme`); the web's own fixed colors are here.
+// Every color is drawn from the theme in front (`Theme`), as card A953's check asks; only the families' dots keep
+// the web's fixed colors, which `EnvFile` holds as data.
 
 enum EnvLook {
     // MARK: Colors (`p`)
@@ -20,22 +21,24 @@ enum EnvLook {
     static var line: NSColor { Theme.Color.line }
     /// The ground of the file's tab (`var(--surface)` of a work panel): the sticky bar and the draft's fields.
     static var surface: NSColor { Theme.Color.bg }
-    /// The web's one warm color: the count of missing keys, a warm tag, a problem of the draft.
-    static let apricot = NSColor(srgbHex: 0xF2A65A)
+    /// The web's one warm color, apricot: the count of missing keys, a warm tag, a problem of the draft. The app's
+    /// apricot is the chat's (`Theme.Chat.approvalWarm`), as every other port of the web's apricot.
+    static var apricot: NSColor { Theme.Chat.approvalWarm }
     /// A warm tag's ground: apricot at 12 percent.
-    static let warmWash = NSColor(srgbRed: 242 / 255, green: 166 / 255, blue: 90 / 255, alpha: 0.12)
+    static var warmWash: NSColor { apricot.withAlphaComponent(0.12) }
     /// A draft field with the keyboard: `--focus`, the text at 60 percent.
-    static let focus = NSColor(srgbRed: 237 / 255, green: 236 / 255, blue: 234 / 255, alpha: 0.6)
-    /// A line just added or opened lights up (`--flash-color`), then fades out in `flashTime`.
-    static let flash = NSColor(srgbRed: 237 / 255, green: 236 / 255, blue: 234 / 255, alpha: 0.16)
+    static var focus: NSColor { Theme.Color.text.withAlphaComponent(0.6) }
+    /// A line just added or opened lights up (`--flash-color`, the text at 16 percent), then fades out in `flashTime`.
+    static var flash: NSColor { Theme.Color.text.withAlphaComponent(0.16) }
     static let flashTime: TimeInterval = 1.2
-    /// The shadow of the segment that is on: `0 1px 2px rgba(0,0,0,0.22)`.
-    static let segmentShadow = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.22)
+    /// The shadow of the segment that is on: `0 1px 2px rgba(0,0,0,0.22)`, a shadow's black, in the style's color type.
+    static var segmentShadow: NSColor { RGB(red: 0, green: 0, blue: 0).color(0.22) }
 
-    /// The dot of a family: one of the web's colors, or the theme's `soft` or `faint`.
+    /// The dot of a family: the web's fixed color of the family (data of `EnvFile`, the same in every theme, as in
+    /// the web), or the theme's `soft` or `faint`.
     static func color(_ color: EnvColor) -> NSColor {
         switch color {
-        case .hex(let hex): NSColor(srgbHex: hex)
+        case .hex(let hex): RGB(red: UInt8(hex >> 16 & 0xFF), green: UInt8(hex >> 8 & 0xFF), blue: UInt8(hex & 0xFF)).color()
         case .soft: soft
         case .faint: faint
         }

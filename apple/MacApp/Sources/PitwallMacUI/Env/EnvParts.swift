@@ -81,9 +81,9 @@ func envDraw(_ text: NSAttributedString, in rect: CGRect, fade: Bool = false, al
     CTLineDraw(drawn, context)
     if fade, width > rect.width {
         let start = max(rect.minX, rect.maxX - EnvLook.fade)
-        if let gradient = CGGradient(
-            colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-            colors: [NSColor(white: 0, alpha: 0).cgColor, NSColor(white: 0, alpha: 1).cgColor] as CFArray, locations: [0, 1])
+        // An alpha mask: only its alpha counts, from none to all, so its color is never seen.
+        if let space = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2),
+            let gradient = CGGradient(colorSpace: space, colorComponents: [0, 0, 0, 1], locations: [0, 1], count: 2)
         {
             context.setBlendMode(.destinationOut)
             context.drawLinearGradient(gradient, start: CGPoint(x: start, y: 0), end: CGPoint(x: rect.maxX, y: 0), options: [.drawsAfterEndLocation])
