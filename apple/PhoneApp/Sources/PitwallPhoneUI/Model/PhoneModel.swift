@@ -250,6 +250,27 @@ actor ResizeLanes {
 @MainActor
 @Observable
 public final class PhoneModel {
+    /// Only the live app supplies persistent preferences; fixtures stay in memory.
+    var modelPreferences: UserDefaults?
+    var defaultNewChatModel: NewChatModel?
+
+    func saveDefaultModel(_ choice: NewChatModel) {
+        defaultNewChatModel = choice
+        modelPreferences?.set(choice.id, forKey: "chat.defaultModel")
+        modelPreferences?.set(choice.name, forKey: "chat.defaultModelName")
+        modelPreferences?.set(choice.agentName, forKey: "chat.defaultAgentName")
+    }
+
+    func loadModelPreferences(_ preferences: UserDefaults) {
+        modelPreferences = preferences
+        guard let value = preferences.string(forKey: "chat.defaultModel") else { return }
+        let selection = NewChatModel.selection(value)
+        defaultNewChatModel = NewChatModel(
+            agent: selection.agent, model: selection.model,
+            name: preferences.string(forKey: "chat.defaultModelName") ?? selection.model,
+            agentName: preferences.string(forKey: "chat.defaultAgentName") ?? selection.agent)
+    }
+
     /// One for each record of `records`, in the order of the file, after
     /// `start()`. Empty before.
     public private(set) var hosts: [PhoneHost] = []

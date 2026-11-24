@@ -460,6 +460,10 @@ struct ChatActions: Sendable {
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }
+    /// Choosing another agent always creates a fresh conversation.
+    var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
+    var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
+    var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(

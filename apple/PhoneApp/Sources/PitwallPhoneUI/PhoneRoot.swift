@@ -789,9 +789,11 @@ extension PhoneRoot {
             // Without the mark a record would go into a backup and come back
             // on another phone with no key: so nothing is read or written.
             try folder.prepare()
-            return PhoneModel(
+            let model = PhoneModel(
                 records: folder.records, pairing: folder.pairing, keys: KeychainDeviceKeys(service: PhoneFolder.keychainService), life: life,
                 names: names, colorFor: PhoneTheme.nextFreeColor, build: appBuild)
+            model.loadModelPreferences(.standard)
+            return model
         case .fixture:
             #if DEBUG || targetEnvironment(simulator)
             let fixture = try FixtureHost.folder(in: folder.url)
@@ -947,8 +949,9 @@ extension PhoneRoot {
         let machine = machine(of: host.record)
         let rows = ChatRows.make(chat.state, timeZone: .current, locale: .current)
         let blocks = chatBlocks(rows, state: chat.state, chatID: chat.chatID, machine: machine, answers: model.answersOnTheirWay, failed: model.failedAnswers)
-        // The card shows the model and the effort of the record of the host when the stream has none yet.
-        let source = record.model.isEmpty && record.effort.isEmpty ? (listed ?? record) : record
+        // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
+        // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
+        let source = listed ?? record
         let state = record.state
         return ChatValues(
             workspace: workspace(space, on: host, chats: chats, facts: facts, now: Date()),
@@ -1033,7 +1036,17 @@ extension PhoneRoot {
             pick: { [model] chatID, picked, effort in
                 guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
                 try await model.pick(model: picked, effort: effort, chat: chatID, on: record)
-            })
+            },
+            startModelChat: { [model] choice in
+                guard let record = recordID ?? model.chatRecordID,
+                    let workspace = workspaceID ?? model.chat.flatMap({ current in
+                        model.hosts.first { $0.id == record }?.work.chats.first { $0.chatID == current.chatID }?.workspaceID
+                    })
+                else { throw PhoneCreateError.notConnected }
+                try await model.newChat(inWorkspace: workspace, on: record, choosing: choice)
+            },
+            defaultModel: { [model] in model.defaultNewChatModel },
+            saveDefaultModel: { [model] in model.saveDefaultModel($0) })
     }
 
     /// The actions of the terminal screen on `model`: `selectTerminal` to
