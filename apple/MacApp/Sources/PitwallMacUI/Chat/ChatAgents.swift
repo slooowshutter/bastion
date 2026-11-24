@@ -24,6 +24,10 @@ struct AgentWiring {
     /// The chats whose next choice in a picker is followed by `retry_chat`:
     /// "Choose a model" of a blocked chat.
     var retryAfterPick: Set<String> = []
+    /// Part 14. The row of the model menu that each chat picked to change
+    /// its agent, by chat, while the change waits (`Chat.next_agent`): the
+    /// row that has the check mark.
+    var agentPicks: [String: NewChatModel] = [:]
     /// The notices whose buttons are hidden, by chat ("Keep it").
     var kept: [String: Set<String>] = [:]
     /// The terminals of `open_agent_login`, by terminal ID.
@@ -256,8 +260,9 @@ extension ChatController {
     // MARK: - `check_agent`
 
     /// Asks `check_agent` for every agent of a host, with the account that
-    /// a new chat in the workspace would get.
-    private func checkAgents(onHost hostID: String, workspaceID: String?) {
+    /// a new chat in the workspace would get. Also for the limit card
+    /// (part 14), when it appears.
+    func checkAgents(onHost hostID: String, workspaceID: String?) {
         for agent in agents(onHost: hostID) {
             let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
             checkAgent(agent.agentID, account: account, onHost: hostID) { _ in }
@@ -291,6 +296,8 @@ extension ChatController {
         if let open = part5.menu, open.hostID == hostID {
             AgentMenu.update(open.menu, lines: menuLines(onHost: hostID))
         }
+        // Part 14: the agents of a limit card follow their status.
+        for slot in slots.values where slot.chat.hostID == hostID && slot.pane.limit != nil { renderPane(slot) }
         if part5.agentsHost == hostID { agentsPageChanged() }
     }
 
@@ -639,6 +646,43 @@ extension ChatController {
             }
             if retries { self.retry(chat.chatID, onHost: chat.hostID) }
         }
+    }
+
+    // MARK: - The agent of a chat changes (part 14)
+
+    /// Part 14 (CONTRACTS-14.md 8.2 point 1): a row of another agent's
+    /// group of the model menu. The chat goes on with that agent and that
+    /// model: at once when no process lives, else after the turn that runs
+    /// (`Chat.next_agent`, 2.1 rule 6). A refusal shows as the other picks'.
+    func switchAgent(to choice: NewChatModel, in chat: ShownChat) {
+        let what = "The agent was not changed"
+        guard let connection = connection(chat.hostID) else {
+            fail(what, "no connection to this host", in: chat)
+            return
+        }
+        part5.agentPicks[chat.chatID] = choice
+        let update = enqueue(on: connection, ofHost: chat.hostID) {
+            _ = try await $0.updateChat(chat.chatID, agent: choice.agent, model: choice.model)
+        }
+        Task {
+            do {
+                try await update.value
+            } catch {
+                if self.part5.agentPicks[chat.chatID] == choice { self.part5.agentPicks[chat.chatID] = nil }
+                self.fail(what, error, in: chat)
+            }
+        }
+    }
+
+    /// Part 14. The change of agent that waits in a chat, as its model menu
+    /// shows it (`ComposerModel.nextAgent`): the row that this app picked
+    /// for that agent, else that agent's row of its default model (a change
+    /// from the limit card, or from another device). `nil`: none waits.
+    func nextAgentChoice(of chat: ShownChat, record: PWChat, choices: [NewChatModel]) -> NewChatModel? {
+        guard !record.nextAgent.isEmpty else { return nil }
+        if let pick = part5.agentPicks[chat.chatID], pick.agent == record.nextAgent { return pick }
+        if let row = choices.first(where: { $0.agent == record.nextAgent && $0.model.isEmpty }) { return row }
+        return NewChatModel(agent: record.nextAgent, model: "", name: "Default", agentName: AgentChoices.name(of: record.nextAgent, in: agents(onHost: chat.hostID)))
     }
 
     // MARK: - Approvals (18.3, section 9)

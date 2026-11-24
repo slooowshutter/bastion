@@ -623,3 +623,122 @@ extension Fixture {
         try PWDeviceRunRequest(jsonUTF8Data: Data(contentsOf: resource("device-request", "json")))
     }
 }
+
+// Card A1402. The host of the fixture answers a change of agent (CONTRACTS-14.md
+// 8.2 point 5): `update_chat` with `agent`, by 2.1 and 2.2, with a fixed
+// handoff, so the tests and the pictures of the fixture show the change: the
+// line `agent_changed` in the chat, the new agent in the chat's record, and
+// `next_agent` while a turn runs.
+
+extension Fixture {
+    /// The turns of the fixed handoff: an agent that is new to the chat
+    /// always gets 3.
+    public static let handoffTurns: UInt32 = 3
+
+    /// The handoff file of the first change of a chat (CONTRACTS-14.md 4.4
+    /// rule 1), relative to the folder of the workspace.
+    public static func handoffFile(of chatID: String) -> String {
+        ".context/handoff/\(chatID)-1.md"
+    }
+
+    /// What the host of the fixture answers to `update_chat` with `agent` for
+    /// `chat` (`nil`: the host has no such chat), with the entries `agents`
+    /// and the accounts of the organization `accounts`, by CONTRACTS-14.md 2.1:
+    ///
+    /// 1. No chat: `NOT_FOUND` "no chat <chat_id>".
+    /// 2. `agent` is no entry of `agents`: `NOT_FOUND` "No agent <agent>.".
+    /// 3. A nested chat: `FAILED_PRECONDITION` "A nested chat keeps its agent.".
+    /// 4. With `account` or `new_session`: `INVALID_ARGUMENT` "Change the
+    ///    account after the agent changes.".
+    /// 5. `agent` is the agent of the chat: `next_agent` becomes empty.
+    /// 6. A turn runs (`starting`, `running`, `compacting` or
+    ///    `requires_action`): `next_agent` = `agent`; the change waits for
+    ///    `finishAgentChange`, at the end of the turn. Any other state (the
+    ///    fixture stops an idle process at once): the change of 2.2 now
+    ///    (`agentChange`).
+    ///
+    /// `events`: the stored events that the change gives on the `session:`
+    /// stream of the chat, numbered from `seq`, at `tsMs`. Empty for an
+    /// error and for a change that waits.
+    public static func updateChat(
+        _ update: PWUpdateChat, of chat: PWChat?, agents: [PWAgent], accounts: [PWAgentAccount] = [], seq: UInt64, tsMs: UInt64
+    ) -> (result: PWCommandResult.OneOf_Result, events: [PWAgentEvent]) {
+        func error(_ code: PWErrorCode, _ message: String) -> (PWCommandResult.OneOf_Result, [PWAgentEvent]) {
+            var error = PWError()
+            error.code = code
+            error.message = message
+            return (.error(error), [])
+        }
+        guard var chat else { return error(.notFound, "no chat \(update.chatID)") }
+        guard let entry = agents.first(where: { $0.agentID == update.agent }) else { return error(.notFound, "No agent \(update.agent).") }
+        guard chat.parentChatID.isEmpty else { return error(.failedPrecondition, "A nested chat keeps its agent.") }
+        guard !update.hasAccount, !update.hasNewSession else { return error(.invalidArgument, "Change the account after the agent changes.") }
+        if update.hasTitle { chat.title = update.title }
+        if update.agent == chat.agent {
+            chat.nextAgent = ""
+            return (.chat(chat), [])
+        }
+        switch chat.state {
+        case .starting, .running, .compacting, .requiresAction:
+            chat.nextAgent = update.agent
+            return (.chat(chat), [])
+        default:
+            let changed = agentChange(
+                chat, to: entry, model: update.hasModel ? update.model : "", effort: update.hasEffort ? update.effort : "", accounts: accounts, seq: seq,
+                tsMs: tsMs)
+            return (.chat(changed.chat), changed.events)
+        }
+    }
+
+    /// The end of the turn of a chat whose `next_agent` waits (2.4): the
+    /// change of 2.2 to that agent, with no model (2.3). `nil` when no change
+    /// waits, or when its agent is no entry of `agents`.
+    public static func finishAgentChange(
+        _ chat: PWChat, agents: [PWAgent], accounts: [PWAgentAccount] = [], seq: UInt64, tsMs: UInt64
+    ) -> (chat: PWChat, events: [PWAgentEvent])? {
+        guard !chat.nextAgent.isEmpty, let entry = agents.first(where: { $0.agentID == chat.nextAgent }) else { return nil }
+        return agentChange(chat, to: entry, model: "", effort: "", accounts: accounts, seq: seq, tsMs: tsMs)
+    }
+
+    /// The change of CONTRACTS-14.md 2.2 in the fixture: the record of the
+    /// new agent (its account by 2.3, no native session, the capabilities
+    /// "from the start" of its kind, `EXITED`, no `next_agent`), and the
+    /// events of the note `agent` (3.1): the notice `agent_changed` with the
+    /// fixed handoff and its text (section 7), then `session_state` `EXITED`.
+    static func agentChange(
+        _ chat: PWChat, to entry: PWAgent, model: String, effort: String, accounts: [PWAgentAccount], seq: UInt64, tsMs: UInt64
+    ) -> (chat: PWChat, events: [PWAgentEvent]) {
+        var chat = chat
+        let provider = entry.hasModelProvider ? entry.modelProvider.provider : ""
+        chat.agent = entry.agentID
+        chat.account = provider.isEmpty ? AgentChoices.account(forNewChat: entry, accounts: accounts) : "provider:\(provider)"
+        chat.model = model
+        chat.effort = effort
+        chat.nativeSessionID = ""
+        chat.nextAgent = ""
+        chat.state = .exited
+        switch entry.kind {
+        case .claude: chat.capabilities = ["images", "effort", "deny_message", "account", "limits"]
+        case .codex: chat.capabilities = ["images", "model_list", "effort"] + (provider.isEmpty ? ["account", "limits"] : [])
+        default: chat.capabilities = ["model_list"]
+        }
+
+        let name = AgentChoices.name(of: entry.agentID, in: [entry])
+        let turns = handoffTurns == 1 ? "1 turn" : "\(handoffTurns) turns"
+        var notice = PWNotice()
+        notice.level = .info
+        notice.text = "\(name)\(model.isEmpty ? "" : " · \(model)") from here. It has this chat as text (\(turns))."
+        notice.action = "agent_changed"
+        notice.subject = handoffFile(of: chat.chatID)
+        var exited = PWSessionStateChanged()
+        exited.state = .exited
+        let events = [PWAgentEvent.OneOf_Body.notice(notice), .sessionState(exited)].enumerated().map { offset, body in
+            var event = PWAgentEvent()
+            event.seq = seq + UInt64(offset)
+            event.tsMs = tsMs
+            event.body = body
+            return event
+        }
+        return (chat, events)
+    }
+}

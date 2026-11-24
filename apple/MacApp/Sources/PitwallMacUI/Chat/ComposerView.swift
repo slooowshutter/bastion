@@ -36,8 +36,22 @@ public struct ComposerAttachment: Equatable, Sendable, Identifiable {
 
 /// What the composer shows. Its owner (card A23) makes it from the chat.
 public struct ComposerModel: Equatable, Sendable {
-    /// These choices start fresh conversations and never switch an existing agent.
+    /// The models of the other agents of the host, one group for each
+    /// agent under the models of this chat's agent (PR #120). What a row
+    /// does is `changesAgent`'s.
     public var newChatModels: [NewChatModel] = []
+    /// Part 14 (CONTRACTS-14.md 8.2 point 1). True for the composer of a
+    /// chat that can change its agent: each group of `newChatModels` is
+    /// headed "Continue with <name>", and a row sends `.switchAgent`. False:
+    /// the menu of PR #120, "New <name> chat" and `.newChatModel`, which
+    /// make a new chat. Its owner gives a nested chat no group.
+    public var changesAgent = false
+    /// Part 14. The change of agent that waits for the end of the turn
+    /// (`Chat.next_agent`), with the model that was picked for it ("" when
+    /// this app does not know it). The model menu starts with the line
+    /// "<agentName> after this turn", off, and the row of this choice (by
+    /// `id`) has a check mark.
+    public var nextAgent: NewChatModel?
     /// The text of the box, as the owner of the view knows it. See
     /// `ComposerView.model` for when the view takes it.
     public var draft = ""
@@ -96,7 +110,13 @@ public enum PastedItem: Equatable, Sendable {
 
 /// What the owner did in the composer.
 public enum ComposerAction: Equatable, Sendable {
+    /// A row of another agent's group of the model menu, with
+    /// `changesAgent` false: a new chat of that agent with that model.
     case newChatModel(NewChatModel)
+    /// Part 14 (CONTRACTS-14.md 8.2 point 1). A row of another agent's
+    /// group, with `changesAgent`: this chat goes on with that agent and
+    /// that model (`update_chat` with `agent` and `model`).
+    case switchAgent(NewChatModel)
     case newChatMenuOpened
     /// The text of the box changed by the hand of the owner. The whole new text.
     case draftChanged(String)
@@ -1279,25 +1299,41 @@ public final class ComposerView: NSView {
         onAction?(.pickModel(id))
     }
 
+    /// The groups of the other agents at the end of the model menu, and,
+    /// while a change of agent waits, the line "<name> after this turn" at
+    /// its start (part 14).
     private func appendNewChatModels() {
         for item in freshModelItems { item.menu?.removeItem(item) }
         freshModelItems = []
-        guard let menu = modelPill?.menu, !storedModel.newChatModels.isEmpty else { return }
-        menu.delegate = self
-        // Another agent's model starts a fresh chat; this chat keeps its agent.
+        guard let menu = modelPill?.menu, storedModel.nextAgent != nil || !storedModel.newChatModels.isEmpty else { return }
+        if let next = storedModel.nextAgent {
+            let line = NSMenuItem(title: "\(next.agentName) after this turn", action: nil, keyEquivalent: "")
+            line.isEnabled = false
+            let separator = NSMenuItem.separator()
+            menu.insertItem(line, at: 0)
+            menu.insertItem(separator, at: 1)
+            freshModelItems += [line, separator]
+        }
+        var groups: [NSMenuItem] = []
+        if !storedModel.newChatModels.isEmpty { menu.delegate = self }
+        // Part 14: another agent's model changes the agent of this chat.
+        // Before, and with `changesAgent` false, it starts a new chat.
         for group in NewChatModel.byAgent(storedModel.newChatModels) {
-            let heading = NSMenuItem(title: "New \(group.first?.agentName ?? "") chat", action: nil, keyEquivalent: "")
+            let name = group.first?.agentName ?? ""
+            let heading = NSMenuItem(title: storedModel.changesAgent ? "Continue with \(name)" : "New \(name) chat", action: nil, keyEquivalent: "")
             heading.isEnabled = false
-            freshModelItems += [NSMenuItem.separator(), heading]
+            groups += [NSMenuItem.separator(), heading]
             for choice in group {
                 let item = NSMenuItem(title: choice.name, action: #selector(freshModelPicked(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = choice
                 item.isEnabled = storedModel.isEnabled
-                freshModelItems.append(item)
+                item.state = storedModel.nextAgent?.id == choice.id ? .on : .off
+                groups.append(item)
             }
         }
-        for item in freshModelItems { menu.addItem(item) }
+        for item in groups { menu.addItem(item) }
+        freshModelItems += groups
         if let open = webMenu, webMenuPicker == ComposerID.model {
             open.replaceSource(menu)
             placeWebMenu()
@@ -1308,7 +1344,7 @@ public final class ComposerView: NSView {
 
     @objc private func freshModelPicked(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? NewChatModel else { return }
-        onAction?(.newChatModel(choice))
+        onAction?(storedModel.changesAgent ? .switchAgent(choice) : .newChatModel(choice))
     }
 
     @objc private func effortItemPicked(_ sender: NSMenuItem) {
