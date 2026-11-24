@@ -32,6 +32,8 @@ struct IdeaRow: Identifiable, Equatable, Sendable {
     var site: String? = nil
     /// How many photos the idea has.
     var photoCount = 0
+    /// What Share sends: `IdeaShare.text` of the idea.
+    var share = ""
 }
 
 /// The rows of one day or span, under its head.
@@ -253,9 +255,10 @@ struct IdeasScreen: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(values.sections.enumerated()), id: \.element.id) { index, section in
                 WorkspaceGroupHead(title: section.title, count: section.rows.count, first: index == 0)
-                ForEach(section.rows) { row in
+                ForEach(Array(section.rows.enumerated()), id: \.element.id) { place, row in
                     Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
-                        .buttonStyle(WorkspaceRowStyle())
+                        .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == section.rows.count - 1))
+                        .ideaShareMenu(row.share)
                         .accessibilityLabel(Self.spoken(row))
                         .accessibilityIdentifier("idea.\(row.id)")
                 }
@@ -291,7 +294,7 @@ private struct IdeasHead: View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
             RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
-                .fill(C.text)
+                .fill(C.accent)
                 .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
                 .overlay {
                     Image(systemName: "lightbulb.fill")
@@ -378,7 +381,7 @@ private struct TalkPanel: View {
             .foregroundStyle(C.bg)
             .frame(maxWidth: .infinity)
             .phoneMinHeight(I.talkHeight, text: I.talkSize)
-            .background(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous).fill(C.text))
+            .background(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous).fill(C.accent))
             .contentShape(RoundedRectangle(cornerRadius: I.talkRadius, style: .continuous))
         }
         .buttonStyle(PhonePlainStyle())
@@ -762,7 +765,8 @@ extension IdeasScreen {
                 id: idea.ideaID, title: idea.title, line: idea.firstLine,
                 age: PhoneFormat.age(seconds: max(0, Int(now.timeIntervalSince(idea.created)))), pending: pending.contains(idea.ideaID),
                 source: IdeaValues.sourceName(idea.source), thumb: idea.photos.first.map(tile),
-                site: idea.photos.isEmpty ? IdeaLinkValues.of(idea.url)?.site : nil, photoCount: idea.photos.count)
+                site: idea.photos.isEmpty ? IdeaLinkValues.of(idea.url)?.site : nil, photoCount: idea.photos.count,
+                share: IdeaShare.text(title: idea.title, body: idea.body, summary: idea.summary, url: idea.url))
             if sections.last?.title == title {
                 sections[sections.count - 1].rows.append(row)
             } else {
