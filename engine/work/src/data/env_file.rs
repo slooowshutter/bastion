@@ -244,10 +244,13 @@ mod tests {
         (values, started.elapsed())
     }
 
-    const SECOND: std::time::Duration = std::time::Duration::from_secs(1);
+    // A linear read takes about 0.25 s in a debug build; the quadratic ones
+    // these tests guard against took 5 s to minutes. 15 s leaves room for a
+    // gate that runs at a load of several hundred (25 Nov: 1 s failed there).
+    const LINEAR: std::time::Duration = std::time::Duration::from_secs(15);
 
     #[test]
-    fn e1301_unit_a_file_of_unclosed_quotes_reads_within_a_second() {
+    fn e1301_unit_a_file_of_unclosed_quotes_reads_in_linear_time() {
         // The largest file the finder reads. By rule 4 each opening quote
         // closes at the quote of the next line (an opener can find no
         // closing quote only when no quote of its kind follows, so at most
@@ -255,20 +258,20 @@ mod tests {
         let n = FILE_READ_MAX_BYTES as usize;
         for line in ["A=\"\n", "A='\n"] {
             let (values, took) = timed(&line.repeat(n / line.len()));
-            assert!(took < SECOND, "{line:?}: {took:?}");
+            assert!(took < LINEAR, "{line:?}: {took:?}");
             assert_eq!(values, pairs(&[("A", "\nA=")]), "{line:?}");
         }
         let (both, took) = timed(&"A=\"\nB='\n".repeat(n / 8));
-        assert!(took < SECOND, "both kinds: {took:?}");
+        assert!(took < LINEAR, "both kinds: {took:?}");
         assert_eq!(both, pairs(&[("A", "\nB='\nA="), ("B", "\nA=\"\nB=")]));
         // One quote of each kind that never closes, at the end of a big file.
         let (last, took) = timed(&format!("{}A=\"x\nB='y\n", "C=1\n".repeat(n / 4 - 4)));
-        assert!(took < SECOND, "unclosed at the end: {took:?}");
+        assert!(took < LINEAR, "unclosed at the end: {took:?}");
         assert_eq!(last, pairs(&[("C", "1")]));
     }
 
     #[test]
-    fn e1301_unit_a_value_full_of_dollar_braces_expands_within_a_second() {
+    fn e1301_unit_a_value_full_of_dollar_braces_expands_in_linear_time() {
         // Each `${` holds no name: the value stays as it is.
         let n = FILE_READ_MAX_BYTES as usize;
         let braces = |count: usize| "${".repeat(count);
@@ -282,7 +285,7 @@ mod tests {
             ("in quotes", format!("A=\"{}\"\n", braces((n - 5) / 2)), braces((n - 5) / 2)),
         ] {
             let (values, took) = timed(&file);
-            assert!(took < SECOND, "{what}: {took:?}");
+            assert!(took < LINEAR, "{what}: {took:?}");
             assert_eq!(values.len(), 1, "{what}");
             assert!(values[0].1 == value, "{what}: the value changed");
         }

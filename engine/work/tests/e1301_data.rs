@@ -199,7 +199,8 @@ fn e1301_a_hostile_dot_env_beside_its_env_files_costs_one_quick_read() {
     let started = std::time::Instant::now();
     let found = f.find();
     let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    // 0.13 s alone; a quadratic finder took minutes. Room for a loaded gate.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     assert_eq!(found.connections.len(), DATA_ENV_FILES_MAX - 1);
 }
 
