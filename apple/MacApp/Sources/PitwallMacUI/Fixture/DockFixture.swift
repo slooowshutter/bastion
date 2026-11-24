@@ -29,11 +29,18 @@ extension Fixture {
     /// files with no host (card A923). It reads and saves no layout until
     /// `keepLayout(in:)`.
     @MainActor
-    public static func dockWindow(style: StyleModel) throws -> DockWindowController {
+    /// Card A725. `newerHost`: Home Mac is newer than this app
+    /// (`--newer-host`): its banner under the title bar, and the approval
+    /// of the first chat with an option that this build does not know.
+    public static func dockWindow(style: StyleModel, newerHost: Bool = false) throws -> DockWindowController {
         let chips = try shellModel().hosts
         let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let sample = chatWorkState()
-        let states = chatStates()
+        var states = chatStates()
+        if newerHost, var first = states[chatIDs[0]] {
+            for index in first.approvals.indices { first.approvals[index].request.options.append(.UNRECOGNIZED(9)) }
+            states[chatIDs[0]] = first
+        }
         let workspace = sample.workspaces.first { $0.workspaceID == chatWorkspaceID }
 
         let workShell = DockWorkShell()
@@ -98,6 +105,11 @@ extension Fixture {
         search.openLine = { [weak review] path, line in review?.openFile(path, line: line) }
         search.follow()
         window.statusBar = StatusBarSample(items: statusBarItems { [weak reviewHost] kind in reviewHost?.show(kind) })
+        if newerHost {
+            window.root.setNewerHost(AppModel.newerText(hosts[workHostID] ?? workHostID)) { [weak root = window.root] in
+                root?.setNewerHost(nil) {}
+            }
+        }
         return window
     }
 

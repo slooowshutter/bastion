@@ -1,3 +1,4 @@
+import ImageIO
 import PitwallKit
 import SwiftUI
 import os
@@ -341,11 +342,12 @@ enum PhoneIdeasSample {
     static let leaguesID = "68c33936-b836-4ec9-b221-aeeeb8238287"
 
     private static func idea(
-        _ id: String, minutesAgo: Int, _ source: String, _ title: String, body: String = "", summary: String = "", transcript: [String] = []
+        _ id: String, minutesAgo: Int, _ source: String, _ title: String, body: String = "", summary: String = "", transcript: [String] = [],
+        talk: String = ""
     ) -> PhoneIdea {
         PhoneIdea(
             ideaID: id, title: title, body: body, summary: summary, transcript: transcript.joined(separator: "\n"), source: source,
-            createdMs: PhoneIdea.milliseconds(now.addingTimeInterval(-Double(minutesAgo * 60))))
+            createdMs: PhoneIdea.milliseconds(now.addingTimeInterval(-Double(minutesAgo * 60))), talkID: talk)
     }
 
     static let leaguesTranscript = [
@@ -368,26 +370,30 @@ enum PhoneIdeasSample {
             leaguesID, minutesAgo: 38, PhoneIdea.Source.voice, "Weekly leagues in FitFight",
             body: "Leagues of eight, matched by level.\nThey reset every Monday: the top two go up, the bottom two go down.\nA new member can win in the first week.\nLeagues fill across gyms when a gym is small.",
             summary: "Small weekly leagues, matched by level, so a new member wins early and comes back. Promotion and relegation every Monday.",
-            transcript: leaguesTranscript),
+            transcript: leaguesTranscript, talk: PhoneTalksSample.leaguesID),
         idea(
             "b6511554-5db2-4c02-a7a2-ff5c658f11c8", minutesAgo: 2 * 60 + 5, PhoneIdea.Source.voice, "Price per seat, not per agent",
             body: "Teams think in seats.\nAgents are our cost, up to a fair use line.",
-            summary: "One price per seat. Agent usage is included up to a fair use line, so nobody counts agents before starting one."),
+            summary: "One price per seat. Agent usage is included up to a fair use line, so nobody counts agents before starting one.",
+            talk: PhoneTalksSample.pricingID),
         idea(
             "97de00d8-5c79-4af9-96d3-0a39672f25c4", minutesAgo: 5 * 60 + 12, PhoneIdea.Source.typed, "Pair the phone in the first minute",
             body: "Show the pairing code on the first launch of the Mac app, before any setup."),
         idea(
             "a38768fe-6178-4c5b-aba2-9ad949b10950", minutesAgo: 20 * 60, PhoneIdea.Source.voice, "Pit stop window on the F1 dashboard",
-            summary: "Predict the next stop from tyre age and the gaps, and draw the window as a band on the lap chart."),
+            summary: "Predict the next stop from tyre age and the gaps, and draw the window as a band on the lap chart.",
+            talk: PhoneTalksSample.pitID),
         idea(
             "34c3ee5c-e6d5-4c71-97fb-6e12c2ca4bfb", minutesAgo: 26 * 60, PhoneIdea.Source.typed, "Share sheet straight into Ideas",
             body: "A post or a link from any app, one line of comment, saved."),
         idea(
             "aac4e3e8-e13d-4f9a-8fb6-e9151d1f3478", minutesAgo: 31 * 60, PhoneIdea.Source.voice, "Approve from the lock screen",
-            summary: "A long press on the notification shows the command with Allow and Deny. No need to open the app."),
+            summary: "A long press on the notification shows the command with Allow and Deny. No need to open the app.",
+            talk: PhoneTalksSample.lockID),
         idea(
             "3751f2c7-d4b3-48a1-a931-2fcfba8772bc", minutesAgo: 3 * 24 * 60, PhoneIdea.Source.voice, "Night shift report as a podcast",
-            summary: "Five minutes of audio at 7, made from the night's pull requests, for the drive to work."),
+            summary: "Five minutes of audio at 7, made from the night's pull requests, for the drive to work.",
+            talk: PhoneTalksSample.podcastID),
         idea(
             "864a02dc-f486-4b93-a836-4f634a1da4cd", minutesAgo: 4 * 24 * 60, PhoneIdea.Source.voice, "Glossary terms as flash cards",
             summary: "Reuse the 212 terms of the Police Nationale glossary for a review mode with spaced repetition."),
@@ -417,9 +423,372 @@ enum PhoneIdeasSample {
 
     static var empty: IdeasValues { values(ideas: []) }
 
+    /// Card A1101: the Talks page, after a talk that the agent ended.
+    static var talksPage: IdeasValues {
+        var values = values(
+            talk: IdeasTalkValues(
+                phase: .idle, lines: PhoneTalksSample.lastLines, end: .agent, resumable: true, host: PhoneSample.host.name))
+        values.talks = TalksPage.sections(PhoneTalksSample.talks, now: now)
+        values.page = .talks
+        return values
+    }
+
+    /// Card A1101: the tab while its host cannot be reached (7.3).
+    static var offline: IdeasValues {
+        var values = values()
+        let host = PhoneSample.host.name
+        values.hostMuted = true
+        values.stale = true
+        values.talk.host = host
+        values.talk.unavailable = "Talk needs \(host). " + PairingTexts.hostText(.unreachable, name: host)
+        values.talks = TalksPage.sections(PhoneTalksSample.talks, now: now)
+        return values
+    }
+
     /// The picture of one idea: the weekly leagues, with its talk.
     static var idea: IdeaValues {
         let leagues = ideas.first { $0.ideaID == leaguesID } ?? ideas[0]
-        return IdeaValues.of(leagues, pending: false, refused: nil, transcript: .lines(IdeaValues.lines(of: leagues.transcript)), now: now)
+        return IdeaValues.of(
+            leagues, pending: false, refused: nil, transcript: .lines(IdeaValues.lines(of: leagues.transcript)), now: now,
+            talkStarted: PhoneTalksSample.whole.first { $0.talkID == leagues.talkID }?.started)
+    }
+}
+
+// MARK: Talks (card A1101)
+
+/// The talks of the pictures and of the fixture host: the talks in which the
+/// voice ideas of `PhoneIdeasSample` were said, one of them resumed.
+enum PhoneTalksSample {
+    static let leaguesID = "c8f1d2a4-6b3e-4f7a-9c21-5e8d7b4a3f10"
+    static let pricingID = "4e7a9b2c-1d3f-4a8e-b6c5-2f9e8d7c6b51"
+    static let pitID = "a2b4c6d8-e1f3-4a5b-8c7d-9e0f1a2b3c4d"
+    static let lockID = "6f1e2d3c-4b5a-4968-a7b6-c5d4e3f2a1b0"
+    static let untitledID = "e5d4c3b2-a1f0-4e9d-8c7b-6a5f4e3d2c1b"
+    static let podcastID = "9d8c7b6a-5f4e-4d3c-b2a1-0f9e8d7c6b5a"
+
+    /// The last two lines under the Talk button after the talk on pricing.
+    static let lastLines = [
+        "Owner: Fine. Seats it is, with the fair use line in the terms.",
+        "Agent: Noted. I'll keep the question of teams of one for next time.",
+    ]
+
+    /// Milliseconds at `minutes` before the moment of the pictures, plus `seconds`.
+    private static func at(_ minutes: Double, _ seconds: Double = 0) -> Int64 {
+        PhoneIdea.milliseconds(PhoneIdeasSample.now.addingTimeInterval(-minutes * 60 + seconds))
+    }
+
+    /// Lines said one after the other from `start`, `gap` seconds apart.
+    private static func lines(_ said: [String], part: UInt32, from seq: UInt32, start: Int64, gap: Int64) -> [PhoneTalkLine] {
+        said.enumerated().map { index, line in
+            let owner = line.hasPrefix("Owner: ")
+            return PhoneTalkLine(
+                seq: seq + UInt32(index), who: owner ? "owner" : "agent", text: String(line.dropFirst(7)), atMs: start + Int64(index) * gap * 1000,
+                part: part)
+        }
+    }
+
+    private static func idea(_ id: String) -> [PhoneIdea] {
+        PhoneIdeasSample.ideas.filter { $0.ideaID == id }.map {
+            var idea = $0
+            idea.transcript = ""
+            return idea
+        }
+    }
+
+    /// The whole talks, newest first by the start of their last part.
+    static let whole: [PhoneTalk] = {
+        let leaguesStart = at(50)
+        let pricingFirst = at(19 * 60 + 35)
+        let pricingSecond = at(2 * 60 + 18)
+        let pitStart = at(20 * 60 + 12)
+        let lockStart = at(31 * 60 + 9)
+        let untitledStart = at(32 * 60 + 35)
+        let podcastStart = at(3 * 24 * 60 + 10)
+        let pricingOne = [
+            "Owner: I keep going back and forth on pricing. Per agent feels fair but it scares people.",
+            "Agent: What does a team count when it buys? Agents, or the people who use them?",
+            "Owner: People. Nobody knows how many agents they'll run in a month.",
+            "Agent: Then a price per agent makes them count before they start one. That's the opposite of what you want.",
+            "Owner: True. But our cost is the agents, not the seats.",
+            "Agent: Let's sleep on it. Resume this talk when you want to settle it.",
+        ]
+        // A resumed part opens with the agent's usual first line (CONTRACTS-11.md 3.7).
+        let pricingTwo = [
+            "Agent: Hey. What are we thinking about?",
+            "Owner: Back to pricing. I think it's per seat, with agents included.",
+            "Agent: Included without a limit?",
+            "Owner: Up to a fair use line. Most teams will never hit it.",
+            "Agent: So the line protects your cost, and the seat keeps the price simple. Who does the line hurt?",
+            "Owner: A team of one running agents all night. They can buy a second seat.",
+            "Agent: Saved. One price per seat, agent usage included up to a fair use line.",
+            "Owner: Fine. Seats it is, with the fair use line in the terms.",
+            "Agent: Noted. I'll keep the question of teams of one for next time.",
+        ]
+        let leagues = PhoneTalk(
+            talkID: leaguesID, startedMs: leaguesStart, title: "Weekly leagues in FitFight", firstLine: String(PhoneIdeasSample.leaguesTranscript[0].dropFirst(7)),
+            ideaCount: 1, lengthMs: 13 * 60_000,
+            parts: [
+                PhoneTalkPart(
+                    part: 1, startedMs: leaguesStart, endedMs: leaguesStart + 13 * 60_000, endReason: .agent,
+                    summary: "New FitFight members leave after their first week. Small weekly leagues by level, with promotion and relegation every Monday, give them a race they can win. Small gyms share leagues.")
+            ],
+            // The idea comes between the last two lines: the agent says "Saved." once it is stored.
+            lines: lines(PhoneIdeasSample.leaguesTranscript, part: 1, from: 1, start: leaguesStart + 20_000, gap: 101),
+            ideas: idea(PhoneIdeasSample.leaguesID))
+        let pricing = PhoneTalk(
+            talkID: pricingID, startedMs: pricingFirst, title: "Pricing per seat", firstLine: String(pricingOne[0].dropFirst(7)), ideaCount: 1,
+            lengthMs: 30 * 60_000,
+            parts: [
+                PhoneTalkPart(
+                    part: 1, startedMs: pricingFirst, endedMs: pricingFirst + 11 * 60_000, endReason: .stopped,
+                    summary: "Per agent pricing makes teams count agents before they start one. The open question was how to cover the cost of agents with a simple price."),
+                PhoneTalkPart(
+                    part: 2, startedMs: pricingSecond, endedMs: pricingSecond + 19 * 60_000, endReason: .agent,
+                    summary: "Settled on one price per seat, with agent usage included up to a fair use line written in the terms."),
+            ],
+            lines: lines(pricingOne, part: 1, from: 1, start: pricingFirst + 15_000, gap: 100)
+                + lines(pricingTwo, part: 2, from: 7, start: pricingSecond + 10_000, gap: 130),
+            ideas: idea("b6511554-5db2-4c02-a7a2-ff5c658f11c8"))
+        let pit = PhoneTalk(
+            talkID: pitID, startedMs: pitStart, title: "Pit stop window", firstLine: "What if the dashboard guessed the next pit stop?", ideaCount: 1,
+            lengthMs: 14 * 60_000,
+            parts: [
+                PhoneTalkPart(
+                    part: 1, startedMs: pitStart, endedMs: pitStart + 14 * 60_000, endReason: .agent,
+                    summary: "A band on the lap chart that shows when each driver is likely to stop, from tyre age and the gaps around him.")
+            ],
+            lines: lines(
+                [
+                    "Owner: What if the dashboard guessed the next pit stop?",
+                    "Agent: From what? Tyre age alone is a weak signal.",
+                    "Owner: Tyre age and the gaps. If the gap behind is bigger than a stop, he can go.",
+                    "Agent: That's the undercut window. Show it as a band on the lap chart, not a number.",
+                    "Agent: Saved.",
+                ], part: 1, from: 1, start: pitStart + 30_000, gap: 175),
+            ideas: idea("a38768fe-6178-4c5b-aba2-9ad949b10950"))
+        let lock = PhoneTalk(
+            talkID: lockID, startedMs: lockStart, title: "Approve from the lock screen", firstLine: "Approvals take me four taps.", ideaCount: 1,
+            lengthMs: 12 * 60_000,
+            parts: [
+                PhoneTalkPart(
+                    part: 1, startedMs: lockStart, endedMs: lockStart + 12 * 60_000, endReason: .agent,
+                    summary: "A long press on the notification of an approval shows the command with Allow and Deny.")
+            ],
+            lines: lines(
+                [
+                    "Owner: Approvals take me four taps.",
+                    "Agent: Where are you when they come?",
+                    "Owner: Walking, mostly. The phone is locked.",
+                    "Agent: Then answer from the notification. Show the command, Allow and Deny.",
+                    "Agent: Saved.",
+                ], part: 1, from: 1, start: lockStart + 30_000, gap: 130),
+            ideas: idea("aac4e3e8-e13d-4f9a-8fb6-e9151d1f3478"))
+        let untitled = PhoneTalk(
+            talkID: untitledID, startedMs: untitledStart, title: "", firstLine: "Can the agents open pull requests by themselves at night?",
+            ideaCount: 0, lengthMs: 4 * 60_000 + 20_000,
+            parts: [PhoneTalkPart(part: 1, startedMs: untitledStart, endedMs: untitledStart + 260_000, endReason: .phoneLost, summary: "")],
+            lines: lines(
+                [
+                    "Owner: Can the agents open pull requests by themselves at night?",
+                    "Agent: They can. Who reviews them in the morning?",
+                ], part: 1, from: 1, start: untitledStart + 10_000, gap: 40))
+        let podcast = PhoneTalk(
+            talkID: podcastID, startedMs: podcastStart, title: "Night shift report as a podcast", firstLine: "I never read the night report.",
+            ideaCount: 1, lengthMs: 15 * 60_000,
+            parts: [
+                PhoneTalkPart(
+                    part: 1, startedMs: podcastStart, endedMs: podcastStart + 15 * 60_000, endReason: .agent,
+                    summary: "Five minutes of audio made from the night's pull requests, ready at 7 for the drive to work.")
+            ],
+            lines: lines(
+                [
+                    "Owner: I never read the night report.",
+                    "Agent: When would you listen to it instead?",
+                    "Owner: In the car at seven.",
+                    "Agent: Saved.",
+                ], part: 1, from: 1, start: podcastStart + 30_000, gap: 200),
+            ideas: idea("3751f2c7-d4b3-48a1-a931-2fcfba8772bc"))
+        return [leagues, pricing, pit, lock, untitled, podcast]
+    }()
+
+    /// The talks as `list_talks` gives them: the last part only, no lines, no ideas.
+    static var talks: [PhoneTalk] {
+        whole.map { talk in
+            var listed = talk
+            listed.parts = talk.parts.suffix(1)
+            listed.lines = []
+            listed.ideas = []
+            return listed
+        }
+    }
+
+    /// The picture of one talk: the one on pricing, resumed once.
+    static var talkValues: TalkValues {
+        let pricing = whole.first { $0.talkID == pricingID } ?? whole[0]
+        return TalkValues.of(pricing, content: .parts(pricing.timeline), resume: .ready, now: PhoneIdeasSample.now)
+    }
+}
+
+/// The voices of the pictures and of the fixture host, as `list_voices`
+/// gives them. The fixture plays no preview: it calls nothing outside.
+enum PhoneVoicesSample {
+    static let voices: [PhoneVoice] = [
+        PhoneVoice(voiceID: Limits.voiceDefaultID, name: Limits.voiceDefaultName, description: "Warm, clear and calm. American English.", preview: ""),
+        PhoneVoice(voiceID: "JBFqnCBsd6RMkjVDRZzb", name: "George", description: "A warm, mature voice. British English.", preview: ""),
+        PhoneVoice(voiceID: "XB0fDUnXU5powFXDhCwa", name: "Charlotte", description: "Soft and confident. Swedish accent.", preview: ""),
+        PhoneVoice(voiceID: "onwK4e9ZLuTAKqWW03F9", name: "Daniel", description: "Steady, like a news anchor. British English.", preview: ""),
+        PhoneVoice(voiceID: "EXAVITQu4vr4xnSDxMaL", name: "Sarah", description: "Young and bright. American English.", preview: ""),
+        PhoneVoice(voiceID: "TX3LPaxmHKxFdv7VOQHJ", name: "Liam", description: "Energetic and direct. American English.", preview: ""),
+        PhoneVoice(voiceID: "pFZP5JQG7iQjIQuC4Bku", name: "Lily", description: "Velvety and slow. British English.", preview: ""),
+        PhoneVoice(voiceID: "nPczCjzI2devNBz1zQrb", name: "Brian", description: "Deep and calm. American English.", preview: ""),
+    ]
+
+    /// The picture of the Voice sheet.
+    static var sheet: VoiceSheetValues {
+        VoiceSheetValues(
+            music: .more, voiceID: Limits.voiceDefaultID, voiceName: Limits.voiceDefaultName, voices: voices, list: .loaded, ready: true,
+            host: PhoneSample.host.name, failure: nil)
+    }
+}
+
+// MARK: Photos and links (card A1501)
+
+/// The ideas with photos and a link, of the pictures and of the fixture
+/// host (CONTRACTS-15.md 4.4 to 4.6): an X post shared with a note, then
+/// edited with a screenshot, a whiteboard and a chart; a link shared alone;
+/// and an idea that holds as many photos as it can.
+enum PhoneIdeaPhotosSample {
+    static let tvID = "e7a1c3d5-2b4f-4c6e-9a8b-1d3f5e7a9c2b"
+    static let streakID = "c4e8a2b6-0d1f-4e3a-8b5c-7d9e1f3a5b7c"
+    static let fullID = "b2d4f6a8-1c3e-4a5b-9d7f-0e2a4c6e8a1b"
+
+    /// The three pictures, by the place of a photo in an idea.
+    static let images: [CGImage?] = [IdeaSampleImages.league, IdeaSampleImages.whiteboard, IdeaSampleImages.chart]
+
+    /// The size of the JPEG of each picture.
+    private static let sizes: [Int] = jpegs.map { $0?.count ?? 0 }
+
+    /// The photo `index` of an idea: its ID, and the shape of its picture.
+    private static func photo(_ index: Int, of idea: String) -> PhoneIdeaPhoto {
+        let image = images[index % images.count]
+        return PhoneIdeaPhoto(
+            photoID: photoID(index, of: idea), width: image?.width ?? 1, height: image?.height ?? 1, bytes: sizes[index % sizes.count])
+    }
+
+    /// A lower-case UUID made from the idea and the place.
+    static func photoID(_ index: Int, of idea: String) -> String {
+        String(idea.dropLast(4)) + String(format: "%04x", index + 1)
+    }
+
+    /// The picture of a sample photo ID, or nil for another ID.
+    static func image(of photoID: String) -> CGImage? {
+        for idea in [tvID, fullID] {
+            for index in 0..<Limits.ideaPhotosMax where photoID == self.photoID(index, of: idea) {
+                return images[index % images.count]
+            }
+        }
+        return nil
+    }
+
+    private static func at(minutesAgo: Double) -> Int64 {
+        PhoneIdea.milliseconds(PhoneIdeasSample.now.addingTimeInterval(-minutesAgo * 60))
+    }
+
+    static let tv = PhoneIdea(
+        ideaID: tvID, title: "League table on the gym TV",
+        body: "Show this week's league on the screen by the front desk.\nMembers see their name move up during the class.\nA QR code under the table joins the league.",
+        summary: "", transcript: "", source: PhoneIdea.Source.shared, createdMs: at(minutesAgo: 2 * 60 + 20), talkID: "",
+        url: "https://x.com/fitfight/status/1859302214567890123", editedMs: at(minutesAgo: 25),
+        photos: (0..<3).map { photo($0, of: tvID) })
+
+    static let streak = PhoneIdea(
+        ideaID: streakID, title: "Streak freeze, as Duolingo does",
+        body: "Members keep their streak when they miss one day a week. Sell extra freezes in the shop.", summary: "", transcript: "",
+        source: PhoneIdea.Source.shared, createdMs: at(minutesAgo: 3 * 60 + 40), url: "https://x.com/gymgrowth/status/1858411099123456789")
+
+    static let full = PhoneIdea(
+        ideaID: fullID, title: "Front desks of the ten gyms", body: "Where a screen fits, and who looks at it.", summary: "", transcript: "",
+        source: PhoneIdea.Source.typed, createdMs: at(minutesAgo: 27 * 60), photos: (0..<Limits.ideaPhotosMax).map { photo($0, of: fullID) })
+
+    /// The ideas of the list with photos and links: the sample ideas and these three.
+    static var ideas: [PhoneIdea] { [tv, streak, full] + PhoneIdeasSample.ideas }
+
+    /// The JPEG of each picture, drawn once.
+    private static let jpegs: [Data?] = images.map(IdeaSampleImages.jpeg)
+
+    /// The JPEG of a sample photo ID, as the fixture host sends it.
+    static func jpeg(of photoID: String) -> Data? {
+        for idea in [tvID, fullID] {
+            for index in 0..<Limits.ideaPhotosMax where photoID == self.photoID(index, of: idea) {
+                return jpegs[index % jpegs.count]
+            }
+        }
+        return nil
+    }
+
+    /// The tile of a sample photo with its picture.
+    static func tile(_ photo: PhoneIdeaPhoto) -> IdeaPhotoTile {
+        IdeaPhotoTile(
+            id: photo.photoID, width: photo.width, height: photo.height, picture: image(of: photo.photoID).map(PhotoPicture.init))
+    }
+
+    /// A cache that holds the sample pictures, for the editor.
+    @MainActor static func cache() -> IdeaPhotoCache {
+        let cache = IdeaPhotoCache(bytes: { photoID in
+            guard let data = IdeaSampleImages.jpeg(image(of: photoID)) else { throw IdeaPhotoError.unreadable }
+            return data
+        })
+        for idea in [tv, full] {
+            for photo in idea.photos {
+                if let image = image(of: photo.photoID) {
+                    cache.keep(PhotoPicture(image: image), photo.photoID, .thumb)
+                    cache.keep(PhotoPicture(image: image), photo.photoID, .full)
+                }
+            }
+        }
+        return cache
+    }
+
+    /// The folder of the pictures' editors: nothing is written to it.
+    static var files: IdeaPhotoFiles {
+        IdeaPhotoFiles(url: FileManager.default.temporaryDirectory.appendingPathComponent("bastion-sample-photos", isDirectory: true))
+    }
+
+    /// The Ideas tab with photos and links (4.5).
+    static var list: IdeasValues {
+        var values = PhoneIdeasSample.values()
+        values.sections = IdeasScreen.sections(ideas, pending: [PhoneIdeasSample.pendingID], now: PhoneIdeasSample.now, tile: tile)
+        return values
+    }
+
+    /// The screen of the idea with photos and a link (4.4).
+    static var idea: IdeaValues {
+        IdeaValues.of(tv, pending: false, refused: nil, transcript: .lines([]), now: PhoneIdeasSample.now, photos: tv.photos.map(tile))
+    }
+
+    /// The viewer on the first photo of that idea.
+    static var viewer: IdeaPhotoViewerValues {
+        IdeaPhotoViewerValues(photos: tv.photos.map(tile), start: 0)
+    }
+
+    /// The screenshot of the card: the Ideas tab, as the owner saw it (on
+    /// the Mac, drawn as the pictures draw it; else the league).
+    @MainActor static let screenshot: PhotoPicture? = {
+        #if os(macOS)
+        do {
+            let png = try PhoneSnapshot.png(drawing: IdeasScreen(values: PhoneIdeasSample.values()).phoneTabBar(.ideas))
+            if let source = CGImageSourceCreateWithData(png as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                return PhotoPicture(image: image)
+            }
+        } catch {
+            ideasLog.error("the sample screenshot did not draw: \(String(describing: error), privacy: .public)")
+        }
+        #endif
+        return IdeaSampleImages.league.map(PhotoPicture.init)
+    }()
+
+    /// The Add to an idea sheet over the Ideas tab.
+    @MainActor static var addToIdea: AddToIdeaValues {
+        AddToIdeaValues.of(ideas, now: PhoneIdeasSample.now, shot: screenshot, tile: tile)
     }
 }

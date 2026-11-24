@@ -15,6 +15,9 @@ import os
 
 /// The fixture host: its record, its keys and its folder.
 enum FixtureHost {
+    /// Card A725. The defaults of a fixture run, cleared at its start.
+    static let defaultsSuite = "pitwall.fixture"
+
     /// The ID of the one record of fixture mode.
     static let recordID = "fixture"
     /// The `host_id` of the pair `host` of `tests/fixtures/keys/vectors.json`.
@@ -180,6 +183,20 @@ struct FixtureChange: Sendable {
     var hostSeq: UInt64 = 0
 }
 
+/// Card A1501: a refusal of the fixture host, with the code of a host.
+struct FixtureRefusal: Error, Equatable {
+    var code: PWErrorCode
+    var message: String
+}
+
+/// Card A1501: one photo that the fixture host keeps. A sample photo has
+/// no bytes here: they are drawn when read.
+struct FixturePhoto: Sendable {
+    var ideaID: String
+    var listed: PWIdeaPhoto
+    var data: Data?
+}
+
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     /// The epoch of every stream.
@@ -193,13 +210,23 @@ actor FixtureWorld {
     private var echoed: [String: Data] = [:]
     /// Card A1001: the ideas of the host, by ID.
     private var ideas: [String: PWIdea] = [:]
+    /// Card A1501: the photos of the ideas, by photo ID, with their bytes.
+    /// The sample ones read their bytes from the drawn pictures.
+    private var photos: [String: FixturePhoto] = [:]
+    /// Card A1101: the talks of the host, newest first by their last part,
+    /// and its voice settings (none stored at first, as a new host).
+    private var talks: [PWTalk] = []
+    private var voiceSettings: PWVoiceSettings = FixtureContent.defaultVoiceSettings
     private var chatsMade = 0
     private var workspacesMade = 0
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
 
-    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes) {
+    /// `newer` (card A725, `--fixture --newer-host`): a host of a newer
+    /// schema. Its snapshot holds a state, and its approval an option, that
+    /// this build does not know (CONTRACTS-7.md 2.6).
+    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false) {
         self.terminalSample = terminalSample
         do {
             let content = try FixtureContent.make(now: now)
@@ -207,7 +234,25 @@ actor FixtureWorld {
             chats = content.snapshot.chats
             terminals = content.snapshot.terminals
             stored = content.stored
+            if newer {
+                // A state of a git login that no build of this schema has. The phone shows no git login.
+                var login = PWGitLogin()
+                login.gitLoginID = "login-newer"
+                login.state = .UNRECOGNIZED(9)
+                base.gitLogins.append(login)
+                stored = stored.mapValues { events in
+                    events.map { event in
+                        guard case .approvalRequested(var request)? = event.body else { return event }
+                        request.options.append(.UNRECOGNIZED(9))
+                        var newer = event
+                        newer.approvalRequested = request
+                        return newer
+                    }
+                }
+            }
             ideas = FixtureContent.ideas(now: now)
+            photos = FixtureContent.photos()
+            talks = FixtureContent.talks(now: now)
             failure = nil
         } catch {
             base = PWHostSnapshot()
@@ -278,12 +323,18 @@ actor FixtureWorld {
 
     /// `create_chat`: a chat with no event yet, in a workspace that is ready.
     /// Nil when the workspace is not there or not ready, as a host refuses it.
-    func createChat(in workspaceID: String, agent: String, now: Date) -> FixtureChange? {
+    func createChat(in workspaceID: String, agent: String, model: String = "", effort: String = "", now: Date) -> FixtureChange? {
         guard base.workspaces.contains(where: { $0.workspaceID == workspaceID && $0.state == .ready }) else { return nil }
         chatsMade += 1
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var chat = FixtureContent.chat(id: "chat-made-\(chatsMade)", workspace: workspaceID, title: "", state: .idle, activeMs: nowMs, events: [])
         chat.agent = agent.isEmpty ? "claude" : agent
+        chat.model = model
+        chat.effort = effort
+        if chat.agent == "codex" {
+            chat.capabilities = AgentSamples.codexChat.capabilities
+            chat.account = "a"
+        }
         chat.createdMs = nowMs
         chats.append(chat)
         stored[chat.chatID] = []
@@ -351,14 +402,34 @@ actor FixtureWorld {
         return UInt64(before.count)
     }
 
-    /// `save_idea` (CONTRACTS-10.md 2.2): a stored ID answers the stored
-    /// idea; else the idea is kept. Nil for an ID that is not a lower-case
-    /// UUID or an empty title: `INVALID_ARGUMENT`.
-    func save(_ save: PWSaveIdea, now: Date) -> PWIdea? {
-        if let stored = ideas[save.ideaID] { return stored }
+    /// `save_idea` (CONTRACTS-10.md 2.2, CONTRACTS-15.md 3): a stored ID
+    /// answers the stored idea, unless `edited_ms` is above the stored one,
+    /// which saves the edit (title, body, link, photos); else the idea is
+    /// kept. Every photo must be on the host with this idea first.
+    func save(_ save: PWSaveIdea, now: Date) -> Result<PWIdea, FixtureRefusal> {
         let title = save.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PitwallID.isValid(save.ideaID), !title.isEmpty, save.createdMs > 0, save.source == "voice" || save.source == "typed" else {
-            return nil
+        guard PitwallID.isValid(save.ideaID), !title.isEmpty, save.createdMs > 0, save.editedMs >= 0,
+            [PhoneIdea.Source.voice, PhoneIdea.Source.typed, PhoneIdea.Source.shared].contains(save.source),
+            save.photoIds.count <= Limits.ideaPhotosMax, Set(save.photoIds).count == save.photoIds.count,
+            save.url.utf8.count <= Limits.ideaURLMaxBytes
+        else {
+            return .failure(FixtureRefusal(code: .invalidArgument, message: "The fixture host keeps an idea with a UUID, a title and a source."))
+        }
+        // A retry or an older edit changes nothing, whatever photos it lists (CONTRACTS-15.md 3).
+        if let stored = ideas[save.ideaID], save.editedMs <= stored.editedMs {
+            return .success(stored)
+        }
+        if let missing = save.photoIds.first(where: { photos[$0]?.ideaID != save.ideaID }) {
+            return .failure(FixtureRefusal(code: .failedPrecondition, message: "Photo \(missing) is not on this host. Send it first."))
+        }
+        if var stored = ideas[save.ideaID] {
+            stored.title = title
+            stored.body = save.body
+            stored.url = save.url
+            stored.editedMs = save.editedMs
+            place(save.photoIds, of: &stored)
+            ideas[stored.ideaID] = stored
+            return .success(stored)
         }
         var idea = PWIdea()
         idea.ideaID = save.ideaID
@@ -369,8 +440,58 @@ actor FixtureWorld {
         idea.source = save.source
         idea.createdMs = save.createdMs
         idea.deviceID = FixtureHost.deviceID
+        idea.editedMs = save.editedMs
+        idea.url = save.url
+        place(save.photoIds, of: &idea)
         ideas[idea.ideaID] = idea
-        return idea
+        return .success(idea)
+    }
+
+    /// The photos of `idea` become `photoIDs`, in that order; the others of
+    /// the idea go.
+    private func place(_ photoIDs: [String], of idea: inout PWIdea) {
+        let kept = Set(photoIDs)
+        for (photoID, photo) in photos where photo.ideaID == idea.ideaID && !kept.contains(photoID) { photos[photoID] = nil }
+        idea.photos = photoIDs.compactMap { photos[$0]?.listed }
+    }
+
+    /// `put_idea_photo` (CONTRACTS-15.md 3): the checks of the contract; a
+    /// retry answers the stored photo.
+    func putPhoto(_ put: PWPutIdeaPhoto) -> Result<PWIdeaPhoto, FixtureRefusal> {
+        let edge = UInt32(Limits.ideaPhotoMaxEdge)
+        guard PitwallID.isValid(put.photoID), PitwallID.isValid(put.ideaID), put.mediaType == "image/jpeg", !put.data.isEmpty,
+            put.data.count <= Limits.ideaPhotoMaxBytes, put.data.prefix(3) == Data([0xFF, 0xD8, 0xFF]), (1...edge).contains(put.width),
+            (1...edge).contains(put.height)
+        else {
+            return .failure(FixtureRefusal(code: .invalidArgument, message: "The fixture host keeps a JPEG photo of an idea."))
+        }
+        if let stored = photos[put.photoID] {
+            guard stored.ideaID == put.ideaID else {
+                return .failure(FixtureRefusal(code: .invalidArgument, message: "This photo belongs to another idea."))
+            }
+            return .success(stored.listed)
+        }
+        guard photos.values.filter({ $0.ideaID == put.ideaID }).count < 2 * Limits.ideaPhotosMax else {
+            return .failure(FixtureRefusal(code: .limitExceeded, message: "This idea has too many photos waiting."))
+        }
+        var listed = PWIdeaPhoto()
+        listed.photoID = put.photoID
+        listed.mediaType = put.mediaType
+        listed.width = put.width
+        listed.height = put.height
+        listed.bytes = UInt32(put.data.count)
+        photos[put.photoID] = FixturePhoto(ideaID: put.ideaID, listed: listed, data: put.data)
+        return .success(listed)
+    }
+
+    /// `read_idea_photo`: the bytes of a stored photo.
+    func readPhoto(_ photoID: String) -> PWIdeaPhotoData? {
+        guard let photo = photos[photoID], let data = photo.data ?? PhoneIdeaPhotosSample.jpeg(of: photoID) else { return nil }
+        var read = PWIdeaPhotoData()
+        read.photoID = photoID
+        read.mediaType = photo.listed.mediaType
+        read.data = data
+        return read
     }
 
     /// `list_ideas`: newest first, each without its transcript.
@@ -382,7 +503,43 @@ actor FixtureWorld {
         }
     }
 
-    func idea(_ id: String) -> PWIdea? { ideas[id] }
+    /// `read_idea`: an idea said in a talk gets the lines of its talk as its
+    /// transcript, one `Owner: …` or `Agent: …` line each (CONTRACTS-11.md 2.2).
+    func idea(_ id: String) -> PWIdea? {
+        guard var idea = ideas[id] else { return nil }
+        if !idea.talkID.isEmpty, let talk = talks.first(where: { $0.talkID == idea.talkID }) {
+            idea.transcript = talk.lines.map { "\($0.who == "owner" ? "Owner" : "Agent"): \($0.text)" }.joined(separator: "\n")
+        }
+        return idea
+    }
+
+    /// `list_talks`: each with its last part only, and no lines or ideas.
+    func listTalks() -> [PWTalk] {
+        talks.map { talk in
+            var listed = talk
+            listed.parts = Array(talk.parts.suffix(1))
+            listed.lines = []
+            listed.ideas = []
+            return listed
+        }
+    }
+
+    /// `read_talk`: the whole talk, its ideas oldest first with no transcript.
+    func talk(_ id: String) -> PWTalk? { talks.first { $0.talkID == id } }
+
+    func readVoiceSettings() -> PWVoiceSettings { voiceSettings }
+
+    /// `set_voice_settings` with the checks of CONTRACTS-11.md 5; nil when one fails.
+    func setVoiceSettings(_ set: PWSetVoiceSettings) -> PWVoiceSettings? {
+        let name = set.voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let printable = !set.voiceID.isEmpty && set.voiceID.unicodeScalars.allSatisfy { $0.isASCII && $0.value > 0x20 && $0.value < 0x7f }
+        guard MusicDuck(rawValue: set.music) != nil, printable, !name.isEmpty, name.utf8.count <= Limits.voiceNameMaxBytes else { return nil }
+        voiceSettings.music = set.music
+        voiceSettings.voiceID = set.voiceID
+        voiceSettings.voiceName = name
+        voiceSettings.stored = true
+        return voiceSettings
+    }
 
     private func append(
         chat id: String, _ bodies: [(PWAgentEvent.OneOf_Body, String)], turn: String, now: Date, state: PWSessionState?
@@ -432,7 +589,8 @@ enum FixtureContent {
     static func ideas(now: Date) -> [String: PWIdea] {
         let shift = now.timeIntervalSince(PhoneIdeasSample.now)
         var kept: [String: PWIdea] = [:]
-        for sample in PhoneIdeasSample.ideas where sample.ideaID != PhoneIdeasSample.pendingID {
+        // Card A1501: with the ideas of photos and links.
+        for sample in PhoneIdeaPhotosSample.ideas where sample.ideaID != PhoneIdeasSample.pendingID {
             var idea = PWIdea()
             idea.ideaID = sample.ideaID
             idea.title = sample.title
@@ -442,10 +600,107 @@ enum FixtureContent {
             idea.source = sample.source
             idea.createdMs = sample.createdMs + Int64(shift * 1000)
             idea.deviceID = FixtureHost.deviceID
+            idea.talkID = sample.talkID
+            idea.url = sample.url
+            idea.editedMs = sample.editedMs == 0 ? 0 : sample.editedMs + Int64(shift * 1000)
+            idea.photos = sample.photos.map(listed)
             kept[idea.ideaID] = idea
         }
         return kept
     }
+
+    /// Card A1501: the photos of the sample ideas; their bytes are drawn
+    /// when they are first read.
+    static func photos() -> [String: FixturePhoto] {
+        var kept: [String: FixturePhoto] = [:]
+        for idea in PhoneIdeaPhotosSample.ideas {
+            for photo in idea.photos { kept[photo.photoID] = FixturePhoto(ideaID: idea.ideaID, listed: listed(photo), data: nil) }
+        }
+        return kept
+    }
+
+    private static func listed(_ photo: PhoneIdeaPhoto) -> PWIdeaPhoto {
+        var listed = PWIdeaPhoto()
+        listed.photoID = photo.photoID
+        listed.mediaType = "image/jpeg"
+        listed.width = UInt32(photo.width)
+        listed.height = UInt32(photo.height)
+        listed.bytes = UInt32(photo.bytes)
+        return listed
+    }
+    /// Card A1101: the voice settings of a host that has none stored
+    /// (CONTRACTS-11.md 1).
+    static var defaultVoiceSettings: PWVoiceSettings {
+        var settings = PWVoiceSettings()
+        settings.music = Limits.voiceDefaultMusic
+        settings.voiceID = Limits.voiceDefaultID
+        settings.voiceName = Limits.voiceDefaultName
+        settings.stored = false
+        return settings
+    }
+
+    /// Card A1101: the sample talks, moved as the ideas are.
+    static func talks(now: Date) -> [PWTalk] {
+        let shift = Int64(now.timeIntervalSince(PhoneIdeasSample.now) * 1000)
+        return PhoneTalksSample.whole.map { sample in
+            var talk = PWTalk()
+            talk.talkID = sample.talkID
+            talk.deviceID = FixtureHost.deviceID
+            talk.startedMs = sample.startedMs + shift
+            talk.title = sample.title
+            talk.firstLine = sample.firstLine
+            talk.ideaCount = UInt32(sample.ideaCount)
+            talk.lengthMs = sample.lengthMs
+            talk.parts = sample.parts.map { part in
+                var made = PWTalkPart()
+                made.part = part.part
+                made.deviceID = FixtureHost.deviceID
+                made.startedMs = part.startedMs + shift
+                made.endedMs = part.endedMs == 0 ? 0 : part.endedMs + shift
+                made.endReason = part.endReason
+                made.summary = part.summary
+                return made
+            }
+            talk.lines = sample.lines.map { line in
+                var made = PWTalkLine()
+                made.seq = line.seq
+                made.who = line.who
+                made.text = line.text
+                made.atMs = line.atMs + shift
+                made.part = line.part
+                return made
+            }
+            talk.ideas = sample.ideas.map { idea in
+                var made = PWIdea()
+                made.ideaID = idea.ideaID
+                made.title = idea.title
+                made.body = idea.body
+                made.summary = idea.summary
+                made.source = idea.source
+                made.createdMs = idea.createdMs + shift
+                made.deviceID = FixtureHost.deviceID
+                made.talkID = idea.talkID
+                return made
+            }
+            return talk
+        }
+    }
+
+    /// Card A1101: the voices of `list_voices`.
+    static var voices: [PWVoice] {
+        PhoneVoicesSample.voices.map { sample in
+            var voice = PWVoice()
+            voice.voiceID = sample.voiceID
+            voice.name = sample.name
+            voice.description_p = sample.description
+            voice.previewURL = sample.preview
+            return voice
+        }
+    }
+
+    /// What a host with no voice key says to a talk.
+    static let voiceOff = "Voice is off on this host. Run: pitwall voice key"
+
     /// The names of the workspaces that the fixture makes, in turn.
     static let madeNames = ["lisbon", "porto", "oslo", "kyoto"]
     /// The time of each step of the setup of a workspace that the fixture makes.
@@ -457,6 +712,7 @@ enum FixtureContent {
     static func make(now: Date) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = PWHostSnapshot()
+        snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
         var stored: [String: [PWAgentEvent]] = [:]
         var organization = PWOrganization()
         organization.organizationID = "org-fixture"
@@ -931,10 +1187,20 @@ actor FixtureTransport: Transport {
             reply.commandResult.done = PWDone()
             return [.message(reply)] + told(change)
         case .saveIdea(let save):
-            guard let idea = await world.save(save, now: Date()) else {
-                return failed(command, .invalidArgument, "The fixture host keeps an idea with a UUID, a title and a source.")
+            switch await world.save(save, now: Date()) {
+            case .success(let idea): reply.commandResult.idea = idea
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
             }
-            reply.commandResult.idea = idea
+            return [.message(reply)]
+        case .putIdeaPhoto(let put):
+            switch await world.putPhoto(put) {
+            case .success(let photo): reply.commandResult.ideaPhoto = photo
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)]
+        case .readIdeaPhoto(let read):
+            guard let photo = await world.readPhoto(read.photoID) else { return failed(command, .notFound, "The fixture host holds no such photo.") }
+            reply.commandResult.ideaPhotoData = photo
             return [.message(reply)]
         case .listIdeas:
             reply.commandResult.ideas.ideas = await world.listIdeas()
@@ -945,7 +1211,26 @@ actor FixtureTransport: Transport {
             return [.message(reply)]
         case .startVoice:
             // As a host with no voice key (CONTRACTS-10.md 4): the fixture never calls ElevenLabs.
-            return failed(command, .notFound, "Voice is off on this host. Run: pitwall voice key")
+            return failed(command, .notFound, FixtureContent.voiceOff)
+        case .listTalks:
+            reply.commandResult.talks.talks = await world.listTalks()
+            return [.message(reply)]
+        case .readTalk(let read):
+            guard let talk = await world.talk(read.talkID) else { return failed(command, .notFound, "The fixture host holds no such talk.") }
+            reply.commandResult.talk = talk
+            return [.message(reply)]
+        case .readVoiceSettings:
+            reply.commandResult.voiceSettings = await world.readVoiceSettings()
+            return [.message(reply)]
+        case .setVoiceSettings(let set):
+            guard let stored = await world.setVoiceSettings(set) else {
+                return failed(command, .invalidArgument, "The fixture host keeps a known music step, a voice ID and a voice name.")
+            }
+            reply.commandResult.voiceSettings = stored
+            return [.message(reply)]
+        case .listVoices:
+            reply.commandResult.voices.voices = FixtureContent.voices
+            return [.message(reply)]
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
@@ -953,11 +1238,14 @@ actor FixtureTransport: Transport {
             reply.commandResult.chat = chat
             return [.message(reply)] + told(change)
         case .createChat(let create):
-            guard let change = await world.createChat(in: create.workspaceID, agent: create.agent, now: Date()), let chat = change.chat else {
+            guard let change = await world.createChat(in: create.workspaceID, agent: create.agent, model: create.model, effort: create.effort, now: Date()), let chat = change.chat else {
                 return failed(command, .failedPrecondition, "this workspace is not ready")
             }
             reply.commandResult.chat = chat
             return [.message(reply)] + told(change)
+        case .listModels:
+            reply.commandResult.models = AgentSamples.models
+            return [.message(reply)]
         case .createWorkspace(let create):
             guard let change = await world.createWorkspace(in: create.projectID, now: Date()), let workspace = change.workspace else {
                 return failed(command, .notFound, "no project with that ID")
@@ -1144,6 +1432,10 @@ actor FixtureTransport: Transport {
             reply.resumeReset.terminal.rows = held.info.rows
             reply.resumeReset.terminal.snapshotBytes = total
             return [.message(reply)] + output(bytes, stream: handle, from: 0, snapshot: true)
+        }
+        if stream.hasPrefix("talk:") {
+            // As a host with no voice key (CONTRACTS-11.md 3.2): the fixture never calls ElevenLabs.
+            return stop(subscribe, .notFound, FixtureContent.voiceOff)
         }
         return stop(subscribe, .notFound, "The fixture host holds no such stream.")
     }
