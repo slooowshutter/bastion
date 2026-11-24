@@ -1339,3 +1339,117 @@ async fn e46_a_change_that_the_engine_did_not_finish_is_said_once_at_the_load() 
         w.stop().await;
     }
 }
+
+// CONTRACTS-6.md 9.3: a full account is skipped until its reset, and a
+// chat goes back to the first account of the order after it.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_new_chat_starts_on_the_first_account_that_is_not_full() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
+    w.sample("a", "five_hour", Some(100.0), "rejected");
+    let chat = w.chat(&workspace, "").await;
+    assert_eq!(w.listed(&chat).account, "b", "account a is full until its reset");
+    w.send(&chat, "Fix the login").await;
+    assert_eq!(limits(&w.turns(&chat, 1).await), [false]);
+    assert_eq!(w.started_on(), ["b"], "no turn is spent on the full account");
+    // A name that the owner gives is kept, full or not.
+    assert_eq!(w.listed(&w.chat(&workspace, "a").await).account, "a");
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_after_its_reset_a_chat_goes_back_to_the_first_account() {
+    let w = World::new().await;
+    let (workspace, folder) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
+    let chat = w.chat(&workspace, "").await;
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    w.unflag("limit-a");
+    // Before the reset (the limit said 2030), a new process stays on b.
+    w.stop_chat(&chat).await;
+    w.listed_when(&chat, "no process", |chat| chat.state() == SessionState::Exited)
+        .await;
+    w.send(&chat, "Then the tests").await;
+    w.turns(&chat, 3).await;
+    assert_eq!(w.started_on(), ["a", "b", "b"]);
+    // The reset came: a newer sample of the window has room.
+    w.sample("a", "five_hour", Some(0.0), "allowed");
+    w.stop_chat(&chat).await;
+    w.listed_when(&chat, "no process", |chat| chat.state() == SessionState::Exited)
+        .await;
+    w.send(&chat, "Then the docs").await;
+    w.turns(&chat, 4).await;
+    assert_eq!(w.started_on(), ["a", "b", "b", "a"]);
+    assert_eq!(
+        w.prompts(),
+        ["a: Fix the login", "b: Fix the login", "b: Then the tests", "a: Then the docs"]
+    );
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [
+            json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" }),
+            json!({ "pitwall": "account", "from": "b", "to": "a", "by": "back" }),
+        ]
+    );
+    assert!(notices(&w.events(&chat).await).contains(&"Back on account a: its limit reset".to_string()));
+    // The process of a took the session, with the turns made on b.
+    assert_eq!(
+        w.starts()[3]["found"],
+        json!([
+            { "account": "a", "text": ["Fix the login"] },
+            { "account": "b", "text": ["Fix the login"] },
+            { "account": "b", "text": ["Then the tests"] },
+        ])
+    );
+    assert!(
+        w.transcripts("a", &folder)
+            .join(format!("{}.jsonl", w.listed(&chat).native_session_id))
+            .is_file()
+    );
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_chat_stays_on_the_account_that_the_owner_chose() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
+    // By name at the start, and by `update_chat`: both stay on b.
+    let named = w.chat(&workspace, "b").await;
+    let moved = w.chat(&workspace, "").await;
+    assert!(w.account(&moved, "b").await.is_ok());
+    for chat in [&named, &moved] {
+        w.send(chat, "Fix the login").await;
+        w.turns(chat, 1).await;
+    }
+    assert_eq!(w.started_on(), ["b", "b"]);
+    assert_eq!(w.notes_of(&named, "account"), Vec::<Value>::new());
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_with_manual_a_chat_never_goes_back_by_itself() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "manual").await;
+    w.logged_in(&["b"]);
+    // The engine put the new chat on b, not the owner.
+    w.sample("a", "five_hour", Some(100.0), "rejected");
+    let chat = w.chat(&workspace, "").await;
+    assert_eq!(w.listed(&chat).account, "b");
+    w.send(&chat, "Fix the login").await;
+    w.turns(&chat, 1).await;
+    // The reset came, but the change of account is the owner's.
+    w.sample("a", "five_hour", Some(0.0), "allowed");
+    w.stop_chat(&chat).await;
+    w.listed_when(&chat, "no process", |chat| chat.state() == SessionState::Exited)
+        .await;
+    w.send(&chat, "Then the tests").await;
+    w.turns(&chat, 2).await;
+    assert_eq!(w.started_on(), ["b", "b"]);
+    assert_eq!(w.notes_of(&chat, "account"), Vec::<Value>::new());
+    w.stop().await;
+}

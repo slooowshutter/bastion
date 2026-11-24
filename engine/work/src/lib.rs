@@ -67,8 +67,11 @@ pub mod search;
 pub mod secrets;
 pub mod shared;
 // Part 11 (CONTRACTS-11.md sections 3 to 5), card E1101: the talk that the
-// host runs, and the tools of the voice agent.
+// host runs, and the tools of the voice agent. Cards EV1 and EV2: the to-do
+// file, and its changes through a pull request.
 pub mod talk;
+mod talk_todo_pr;
+mod talk_todos;
 mod talk_tools;
 pub mod tool_memory;
 mod tool_profile;
