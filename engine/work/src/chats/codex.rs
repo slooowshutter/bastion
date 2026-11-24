@@ -721,6 +721,15 @@ impl Engine {
     /// the account, which runs beside the lock of the chat.
     fn codex_start_failed(&self, chat: &Arc<Chat>, st: &mut State, cause: Cause) {
         let Some(conversation) = st.codex.run.as_ref() else { return };
+        // CONTRACTS-14.md section 5 rule 2: in a chat whose agent changed, a
+        // refused resume is no notice `new_session`. The process stops, and
+        // after its note `exit` the agent starts a new session with the
+        // whole chat (`session_refused`).
+        if matches!(cause, Cause::Refused { resume: true, .. }) && st.changed() {
+            st.refused = true;
+            self.begin_stop(chat, st, "stopped");
+            return;
+        }
         let (name, agent_id, account) = (conversation.name.clone(), conversation.agent_id.clone(), st.row.account.clone());
         self.begin_stop(chat, st, "stopped");
         let (engine, chat) = (self.clone(), chat.clone());

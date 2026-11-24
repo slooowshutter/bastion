@@ -761,6 +761,11 @@ impl Engine {
                         self.acp_ready(chat, st).await;
                     }
                 }
+                // CONTRACTS-14.md section 5 rule 2, as for Codex.
+                Step::Failed(failure) if failure.action == process::NEW_SESSION && st.changed() => {
+                    st.refused = true;
+                    self.begin_stop(chat, st, "stopped");
+                }
                 Step::Failed(failure) => {
                     self.acp_keep_options(st);
                     st.acp.failed = Some(failure.text.clone());
