@@ -272,6 +272,14 @@ impl Decoder {
     /// A decoder at the start of a chat: no session, no turn, no open
     /// request, a count of 0 `process` notes.
     pub fn new() -> Decoder {
+        Decoder::after(0)
+    }
+
+    /// A decoder at the start of a stretch of the chat that follows a note
+    /// `agent` (CONTRACTS-14.md 3.2 rule 2): as `new`, with a count of
+    /// `processes` `process` notes so far, so the request ID of an approval
+    /// stays unique in the chat.
+    pub fn after(processes: u32) -> Decoder {
         Decoder {
             state: State {
                 decoder_version: DECODER_VERSION,
@@ -279,12 +287,17 @@ impl Decoder {
                 model: String::new(),
                 turn: None,
                 open_requests: BTreeMap::new(),
-                process_count: 0,
+                process_count: processes,
                 limit: None,
                 last: None,
             },
             stream: Stream::default(),
         }
+    }
+
+    /// The count of `process` notes of the chat so far (4.4 rule 4).
+    pub fn processes(&self) -> u32 {
+        self.state.process_count
     }
 
     /// A decoder from the text that `state` gave. It then behaves as the

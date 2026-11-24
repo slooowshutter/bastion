@@ -2,8 +2,8 @@
 //! the events of the notes of the engine (CONTRACTS-3.md 5.3: `prompt`,
 //! `turn`, `cancel`, `process`, `notice`, `approval`, `exit`, `checkpoint`,
 //! `restore`; CONTRACTS-6.md 9: `account`, `limit_wait`; CONTRACTS-4.md 9
-//! rule 9: `hub_approval`, `nested_run`), and the limits of
-//! CONTRACTS-3.md 5.6 that every event gets as the last step.
+//! rule 9: `hub_approval`, `nested_run`; CONTRACTS-14.md 3.1: `agent`), and
+//! the limits of CONTRACTS-3.md 5.6 that every event gets as the last step.
 //!
 //! This code was the note part of the Claude decoder (card E34). It moved
 //! here with no change of an event: the same notes give the same events in
@@ -18,6 +18,7 @@ use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
 use serde_json::Value;
 
+use crate::decode::AgentKind;
 use crate::notes;
 
 type Events = Vec<pb::AgentEvent>;
@@ -80,6 +81,7 @@ pub fn push(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
         "exit" => note_exit(state, obj, ts_ms, raw_ref),
         "account" => note_account(state, obj, ts_ms, raw_ref),
         "limit_wait" => note_limit_wait(state, obj, ts_ms, raw_ref),
+        "agent" => note_agent(state, obj, ts_ms, raw_ref),
         "hub_approval" => note_hub_approval(state, obj, ts_ms, raw_ref),
         "nested_run" => note_nested_run(state, obj, ts_ms, raw_ref),
         other => vec![raw_event(ts_ms, &format!("pitwall/{other}"), raw_ref)],
@@ -222,6 +224,51 @@ fn note_limit_wait(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref:
             state: pb::SessionState::LimitWait as i32,
         }),
     )]
+}
+
+/// The chat goes on with another agent (CONTRACTS-14.md 3.1): the notice,
+/// then `EXITED`, since no process lives at the note and a wait of
+/// `LIMIT_WAIT` ends there. A note whose `kind` is none of the three changes
+/// no decoder (3.2 rule 1), so it gives the notice only.
+fn note_agent(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+    let note = notes::agent_of(obj).unwrap_or_default();
+    let notice = pb::Notice {
+        level: pb::NoticeLevel::Info as i32,
+        text: agent_text(&note),
+        action: "agent_changed".to_string(),
+        subject: note.handoff.clone(),
+    };
+    let mut events = vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Notice(notice))];
+    if AgentKind::from_name(&note.kind).is_some() {
+        events.push(make(
+            ts_ms,
+            &state.turn_id(),
+            "",
+            raw_ref,
+            Body::SessionState(pb::SessionStateChanged {
+                state: pb::SessionState::Exited as i32,
+            }),
+        ));
+    }
+    events
+}
+
+/// The text of the notice of a note `agent` (CONTRACTS-14.md section 7).
+fn agent_text(note: &notes::AgentNote) -> String {
+    let turns = match note.turns {
+        1 => "1 turn".to_string(),
+        n => format!("{n} turns"),
+    };
+    match (note.resume, note.turns, note.model.is_empty()) {
+        (true, 0, _) => format!("{} from here. It continues its own session.", note.name),
+        (true, _, _) => format!(
+            "{} from here. It continues its own session, with the {turns} since it left.",
+            note.name
+        ),
+        (false, 0, _) => format!("{} from here.", note.name),
+        (false, _, true) => format!("{} from here. It has this chat as text ({turns}).", note.name),
+        (false, _, false) => format!("{} · {} from here. It has this chat as text ({turns}).", note.name, note.model),
+    }
 }
 
 /// An engine question (CONTRACTS-4.md 9 rule 2): no item, and the chat
