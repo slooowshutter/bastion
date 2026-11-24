@@ -20,7 +20,10 @@ struct PhoneChoice: Equatable, Sendable, Identifiable {
 struct PhoneChoices: Equatable, Sendable {
     var models: [PhoneChoice] = []
     var efforts: [PhoneChoice] = []
+    /// The models of every agent: the sections "Continue with <name>" of the
+    /// model menu (part 14) and the default model of a new chat.
     var newChatModels: [NewChatModel] = []
+    /// The agent of the chat when the lists were asked.
     var currentAgent = ""
     var notices: [String] = []
 }
@@ -28,7 +31,7 @@ struct PhoneChoices: Equatable, Sendable {
 extension PhoneModel {
     /// The menus of `chatID` on `recordID`: the host's list when the chat has
     /// "model_list"; Claude's own lists for a Claude chat (the efforts only
-    /// with "effort"); else none. Fresh-chat choices include other agents.
+    /// with "effort"); else none. `newChatModels` holds every agent's models.
     /// Failed lists leave a notice alongside the available choices.
     func choices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
         var result: PhoneChoices

@@ -1094,7 +1094,9 @@ extension PhoneRoot {
     /// that waits is a block `.approval` whose `request` is set, with
     /// `answering` from `model.answersOnTheirWay` and `answerFailed` from
     /// `model.failedAnswers` for its chat and request (card A716). `hostRow`
-    /// is the row that the host of the chat shows now (section 10).
+    /// is the row that the host of the chat shows now (section 10). Part 14:
+    /// the agent of the chat, the name of its `next_agent` and whether it is
+    /// nested, from the same record as the model.
     static func chatValues(of model: PhoneModel, workspaceID: String) -> ChatValues? {
         chatValues(of: model, recordID: nil, workspaceID: workspaceID)
     }
@@ -1130,7 +1132,9 @@ extension PhoneRoot {
             blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
-            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil)
+            effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
+            agentID: source.agent, nextAgentName: source.nextAgent.isEmpty ? "" : AgentChoices.name(of: source.nextAgent, in: host.work.agents),
+            nested: !source.parentChatID.isEmpty)
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from
@@ -1211,6 +1215,10 @@ extension PhoneRoot {
                     })
                 else { throw PhoneCreateError.notConnected }
                 try await model.newChat(inWorkspace: workspace, on: record, choosing: choice)
+            },
+            switchAgent: { [model] chatID, choice in
+                guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
+                try await model.switchAgent(ofChat: chatID, to: choice, on: record)
             },
             defaultModel: { [model] in model.defaultNewChatModel },
             saveDefaultModel: { [model] in model.saveDefaultModel($0) })
@@ -1659,9 +1667,13 @@ extension PhoneRoot {
         #endif
     }
 
+    /// `Notice.action` of the line of a change of agent (CONTRACTS-14.md 3.1).
+    nonisolated static let agentChangedAction = "agent_changed"
+
     /// The blocks of a chat from its rows (9.1): the text of an agent through
     /// `ChatText.blocks` (never read as Markdown here), the tools as lines,
-    /// each approval with its request and the answer on its way. Reasoning
+    /// each approval with its request and the answer on its way, a notice
+    /// `agent_changed` as `.agentChanged`, every other notice as text. Reasoning
     /// and the "Working" row draw nothing on the phone: the stop button says it.
     static func chatBlocks(
         _ rows: [ChatRow], state: ChatState, chatID: String, machine: PhoneMachine,
@@ -1695,6 +1707,9 @@ extension PhoneRoot {
             case .turnEnd(let end):
                 let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
                 blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts)))
+            case .notice(let notice) where notice.action == agentChangedAction:
+                // Part 14: its own line across the chat; no button, the phone has no file viewer.
+                blocks.append(PhoneChatEntry(id: notice.id, block: .agentChanged(notice.text)))
             case .notice(let notice):
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):

@@ -1266,6 +1266,21 @@ extension PhoneModel {
         }
     }
 
+    /// Part 14. A row "Continue with <name>" of the model menu:
+    /// `update_chat` with `agent` and the model of `choice`
+    /// (CONTRACTS-14.md 2.1, section 9). The chat goes on with that agent
+    /// from its next turn; while a turn runs the host sets `next_agent`. The
+    /// chat comes back through `chat_upserted`. Throws a `PhoneCreateError`.
+    func switchAgent(ofChat chatID: String, to choice: NewChatModel, on recordID: String) async throws {
+        guard let connection = connection(ofRecord: recordID) else { throw PhoneCreateError.notConnected }
+        do {
+            _ = try await connection.updateChat(chatID, agent: choice.agent, model: choice.model)
+        } catch {
+            modelLog.error("update_chat with an agent failed: \(String(describing: error), privacy: .public)")
+            throw PhoneCreateError.of(error)
+        }
+    }
+
     /// The stop button: `interrupt_chat { chat_id }` of the chat on screen.
     /// An error is logged with its cause.
     public func interruptChat() {

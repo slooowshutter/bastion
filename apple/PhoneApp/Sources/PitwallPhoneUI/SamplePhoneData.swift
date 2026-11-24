@@ -183,6 +183,9 @@ enum PhoneBlock: Sendable, Equatable {
     case turnEnd([String])
     case owner(time: String, text: String)
     case approval(PhoneApproval)
+    /// Part 14: the notice of a change of agent, one line across the chat
+    /// with its text (CONTRACTS-14.md 9 point 3).
+    case agentChanged(String)
 }
 
 /// A block of the chat with the identity that the list keeps it by.

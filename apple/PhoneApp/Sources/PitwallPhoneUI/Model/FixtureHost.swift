@@ -110,7 +110,13 @@ enum FixtureHost {
 ///   `approval_resolved` and a `session_state` `IDLE` in the chat and a
 ///   `chat_upserted` with no pending approval. `resize_terminal` `done`, then
 ///   `terminal_upserted` with the new size. `read_events` the stored events
-///   before `before_seq` (none when there are none). Every other command of the
+///   before `before_seq` (none when there are none). `update_chat` the chat
+///   with its model and effort; with `agent` (part 14) the rules of
+///   CONTRACTS-14.md 2.1, then, when the chat is not in a turn, the change at
+///   once: a `notice` `agent_changed` with the text of section 7 and a
+///   handoff path, `session_state` `EXITED`, the chat on the new agent. In a
+///   turn the chat gets `next_agent`, and the change comes after the answer
+///   of its approval, which ends the turn here. Every other command of the
 ///   phone (`interrupt_chat`, `set_presence`) `done`. Input of a terminal comes
 ///   back as its output, as a shell echoes it.
 /// - `host`: a reset whose snapshot holds the organization
@@ -197,6 +203,18 @@ struct FixturePhoto: Sendable {
     var data: Data?
 }
 
+/// Part 14: what an agent that was in a chat keeps there, as the row of
+/// `chat_session` (CONTRACTS-14.md section 1). A pick that waits for the end
+/// of a turn makes one with only its model and effort (2.1 rule 6).
+struct FixtureSession: Sendable {
+    var account = ""
+    var model = ""
+    var effort = ""
+    /// The turns of the chat when the agent left it; nil when it never was
+    /// in the chat.
+    var turnsWhenLeft: Int?
+}
+
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     /// The epoch of every stream.
@@ -219,6 +237,10 @@ actor FixtureWorld {
     private var voiceSettings: PWVoiceSettings = FixtureContent.defaultVoiceSettings
     private var chatsMade = 0
     private var workspacesMade = 0
+    /// Part 14: by chat, then by agent: what each agent keeps in the chat.
+    private var sessions: [String: [String: FixtureSession]] = [:]
+    /// Part 14: the notes `agent` of each chat, for the name of its handoff file.
+    private var agentNotes: [String: Int] = [:]
     private let terminalSample: Result<Data, any Error>
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
@@ -298,8 +320,9 @@ actor FixtureWorld {
         resolved.by = .user
         var state = PWSessionStateChanged()
         state.state = .idle
-        return append(
+        let answered = append(
             chat: id, [(.approvalResolved(resolved), approval.itemID), (.sessionState(state), "")], turn: approval.turnID, now: now, state: .idle)
+        return afterTurn(answered, now: now)
     }
 
     func prompt(chat id: String, promptID: String, blocks: [PWPromptBlock], now: Date) -> FixtureChange? {
@@ -331,10 +354,9 @@ actor FixtureWorld {
         chat.agent = agent.isEmpty ? "claude" : agent
         chat.model = model
         chat.effort = effort
-        if chat.agent == "codex" {
-            chat.capabilities = AgentSamples.codexChat.capabilities
-            chat.account = "a"
-        }
+        let start = FixtureContent.start(of: chat.agent)
+        chat.capabilities = start.capabilities
+        chat.account = start.account
         chat.createdMs = nowMs
         chats.append(chat)
         stored[chat.chatID] = []
@@ -377,13 +399,98 @@ actor FixtureWorld {
         return (FixtureChange(workspace: base.workspaces[index], hostSeq: hostSeq), base.workspaces[index].state == .ready)
     }
 
-    /// `update_chat` of the model or the effort.
-    func updateChat(_ update: PWUpdateChat) -> FixtureChange? {
-        guard let index = chats.firstIndex(where: { $0.chatID == update.chatID }) else { return nil }
-        if update.hasModel { chats[index].model = update.model }
-        if update.hasEffort { chats[index].effort = update.effort }
-        hostSeq += 1
-        return FixtureChange(chat: chats[index], hostSeq: hostSeq)
+    /// `update_chat` of the model or the effort. With `agent` (part 14), the
+    /// rules of CONTRACTS-14.md 2.1 in their order; then, when no turn runs,
+    /// the change of 2.2 at once; else `next_agent`, with the model and the
+    /// effort kept for that agent, and the change at the end of the turn.
+    func updateChat(_ update: PWUpdateChat, now: Date) -> Result<FixtureChange, FixtureRefusal> {
+        guard let index = chats.firstIndex(where: { $0.chatID == update.chatID }) else {
+            return .failure(FixtureRefusal(code: .notFound, message: "The fixture host holds no such chat."))
+        }
+        let waitsForAgent = FixtureRefusal(code: .failedPrecondition, message: "Change the account after the agent changes.")
+        guard update.hasAgent else {
+            if update.hasAccount && !chats[index].nextAgent.isEmpty { return .failure(waitsForAgent) }
+            if update.hasModel { chats[index].model = update.model }
+            if update.hasEffort { chats[index].effort = update.effort }
+            hostSeq += 1
+            return .success(FixtureChange(chat: chats[index], hostSeq: hostSeq))
+        }
+        guard base.agents.contains(where: { $0.agentID == update.agent }) else {
+            return .failure(FixtureRefusal(code: .notFound, message: "No agent \(update.agent)."))
+        }
+        guard chats[index].parentChatID.isEmpty else {
+            return .failure(FixtureRefusal(code: .failedPrecondition, message: "A nested chat keeps its agent."))
+        }
+        guard !update.hasAccount && !update.hasNewSession else {
+            return .failure(FixtureRefusal(code: .invalidArgument, message: "Change the account after the agent changes."))
+        }
+        let chatID = chats[index].chatID
+        if update.agent == chats[index].agent {
+            // A change that waited is called off.
+            chats[index].nextAgent = ""
+            hostSeq += 1
+            return .success(FixtureChange(chat: chats[index], hostSeq: hostSeq))
+        }
+        if FixtureContent.inTurn(chats[index].state) {
+            chats[index].nextAgent = update.agent
+            var row = sessions[chatID]?[update.agent] ?? FixtureSession()
+            if update.hasModel { row.model = update.model }
+            if update.hasEffort { row.effort = update.effort }
+            sessions[chatID, default: [:]][update.agent] = row
+            hostSeq += 1
+            return .success(FixtureChange(chat: chats[index], hostSeq: hostSeq))
+        }
+        let change = changeAgent(
+            at: index, to: update.agent, model: update.hasModel ? update.model : nil, effort: update.hasEffort ? update.effort : nil, now: now)
+        return change.map { .success($0) } ?? .failure(FixtureRefusal(code: .notFound, message: "The fixture host holds no such chat."))
+    }
+
+    /// The change of CONTRACTS-14.md 2.2 for the chat at `index`: the row of
+    /// the agent that leaves, the values of the new agent (2.3: `model` and
+    /// `effort` of the command first), the events of the note `agent` (a
+    /// notice `agent_changed` with the text of section 7 and the path of a
+    /// handoff file that the fixture never writes, then `EXITED`) and one
+    /// `chat_upserted`.
+    private func changeAgent(at index: Int, to agent: String, model: String?, effort: String?, now: Date) -> FixtureChange? {
+        let chat = chats[index]
+        let turns = FixtureContent.turns(stored[chat.chatID] ?? [])
+        var rows = sessions[chat.chatID] ?? [:]
+        let row = rows[agent]
+        rows[chat.agent] = FixtureSession(account: chat.account, model: chat.model, effort: chat.effort, turnsWhenLeft: turns)
+        sessions[chat.chatID] = rows
+        // 2.3: else those of the newest other chat of the workspace with this agent.
+        let other = chats.filter { $0.chatID != chat.chatID && $0.workspaceID == chat.workspaceID && $0.agent == agent }
+            .max { $0.activeMs < $1.activeMs }
+        let start = FixtureContent.start(of: agent)
+        let returning = row?.turnsWhenLeft != nil
+        let handoff = turns - (row?.turnsWhenLeft ?? 0)
+        let newModel = model ?? (row?.model).flatMap { $0.isEmpty ? nil : $0 } ?? other?.model ?? ""
+        agentNotes[chat.chatID, default: 0] += 1
+        var notice = PWNotice()
+        notice.level = .info
+        notice.action = PhoneRoot.agentChangedAction
+        notice.subject = handoff > 0 ? ".context/handoff/\(chat.chatID)-\(agentNotes[chat.chatID, default: 1]).md" : ""
+        notice.text = FixtureContent.agentChangedText(
+            name: AgentChoices.name(of: agent, in: base.agents), model: newModel, turns: handoff, returning: returning)
+        var exited = PWSessionStateChanged()
+        exited.state = .exited
+        chats[index].agent = agent
+        chats[index].account = (row?.account).flatMap { $0.isEmpty ? nil : $0 } ?? start.account
+        chats[index].model = newModel
+        chats[index].effort = effort ?? (row?.effort).flatMap { $0.isEmpty ? nil : $0 } ?? other?.effort ?? ""
+        chats[index].capabilities = start.capabilities
+        chats[index].nextAgent = ""
+        return append(chat: chat.chatID, [(.notice(notice), ""), (.sessionState(exited), "")], turn: "", now: now, state: .exited)
+    }
+
+    /// CONTRACTS-14.md 2.4: a change of agent that waits runs at the end of
+    /// the turn, after the events that ended it.
+    private func afterTurn(_ change: FixtureChange?, now: Date) -> FixtureChange? {
+        guard let change, let chatID = change.chatID, let index = chats.firstIndex(where: { $0.chatID == chatID }),
+            !chats[index].nextAgent.isEmpty, !FixtureContent.inTurn(chats[index].state),
+            let changed = changeAgent(at: index, to: chats[index].nextAgent, model: nil, effort: nil, now: now)
+        else { return change }
+        return FixtureChange(chatID: chatID, events: change.events + changed.events, chat: changed.chat, hostSeq: changed.hostSeq)
     }
 
     func resize(terminal id: String, cols: UInt32, rows: UInt32) -> FixtureChange? {
@@ -786,8 +893,7 @@ enum FixtureContent {
         chat.title = title
         chat.model = FixtureHost.chatModelID
         chat.effort = FixtureHost.chatEffortID
-        // What a host gives a Claude chat (CONTRACTS-5.md 3.6): its effort menu shows.
-        chat.capabilities = ["images", "effort", "deny_message", "account", "limits"]
+        chat.capabilities = claudeCapabilities
         chat.state = .idle
         chat.activeMs = activeMs
         chat.createdMs = activeMs
@@ -799,6 +905,39 @@ enum FixtureContent {
         case .unread, .idle, .failed: break
         }
         return chat
+    }
+
+    /// What a host gives a Claude chat (CONTRACTS-5.md 3.6): its effort menu shows.
+    static let claudeCapabilities = ["images", "effort", "deny_message", "account", "limits"]
+
+    /// What a new chat of `agent` gets: its capabilities "from the start"
+    /// (CONTRACTS-5.md 3.6) and its account. A Codex chat is the one of the
+    /// samples, on the account "a"; every other agent is Claude's.
+    static func start(of agent: String) -> (capabilities: [String], account: String) {
+        agent == "codex" ? (AgentSamples.codexChat.capabilities, AgentSamples.codexChat.account) : (claudeCapabilities, "")
+    }
+
+    /// A process of the chat is in a turn: a change of agent waits for its
+    /// end (CONTRACTS-14.md 2.1 rule 6). The fixture has no process, so an
+    /// idle chat changes at once.
+    static func inTurn(_ state: PWSessionState) -> Bool {
+        [.starting, .running, .requiresAction, .compacting].contains(state)
+    }
+
+    /// The turns of a chat: the turns that its stored events name.
+    static func turns(_ events: [PWAgentEvent]) -> Int {
+        Set(events.map(\.turnID).filter { !$0.isEmpty }).count
+    }
+
+    /// The text of the notice of a note `agent` (CONTRACTS-14.md section 7).
+    static func agentChangedText(name: String, model: String, turns: Int, returning: Bool) -> String {
+        let count = turns == 1 ? "1 turn" : "\(turns) turns"
+        if returning {
+            let since = turns == 0 ? "" : ", with the \(count) since it left"
+            return "\(name) from here. It continues its own session\(since)."
+        }
+        if turns == 0 { return "\(name) from here." }
+        return "\(model.isEmpty ? name : name + " · " + model) from here. It has this chat as text (\(count))."
     }
 
     /// The approvals that wait: requested, and not resolved after.
@@ -1232,11 +1371,14 @@ actor FixtureTransport: Transport {
             reply.commandResult.voices.voices = FixtureContent.voices
             return [.message(reply)]
         case .updateChat(let update):
-            guard let change = await world.updateChat(update), let chat = change.chat else {
-                return failed(command, .notFound, "The fixture host holds no such chat.")
+            switch await world.updateChat(update, now: Date()) {
+            case .success(let change):
+                guard let chat = change.chat else { return failed(command, .notFound, "The fixture host holds no such chat.") }
+                reply.commandResult.chat = chat
+                return [.message(reply)] + told(change)
+            case .failure(let refusal):
+                return failed(command, refusal.code, refusal.message)
             }
-            reply.commandResult.chat = chat
-            return [.message(reply)] + told(change)
         case .createChat(let create):
             guard let change = await world.createChat(in: create.workspaceID, agent: create.agent, model: create.model, effort: create.effort, now: Date()), let chat = change.chat else {
                 return failed(command, .failedPrecondition, "this workspace is not ready")
