@@ -361,3 +361,22 @@ private func a951DockShot(theme: String, size: CGFloat, as name: String) throws 
         try window.shot("a951-appearance-page-\(theme).png")
     }
 }
+
+// The apps take every list from the host (25 Nov 2026): with no machine connected, "Model" and "Effort" have no list
+// to choose from, and say so, off; the saved choice stays. Pictures for the review, beside a951-chat-page-graphite.png.
+@MainActor @Test func dyn_withNoMachineConnectedModelAndEffortAskToConnectOne() throws {
+    let stores = try A951Stores()
+    defer { stores.finish() }
+    stores.chat.setModelCatalog(nil)
+    #expect(stores.chat.modelChoices.map(\.value) == [""] && stores.chat.effortChoices.map(\.value) == [""])
+    let window = try A951Window(stores)
+    defer { window.finish() }
+    window.model.page = .chat
+    try window.shot("dyn-chat-page-no-machine.png")
+    // A machine: its lists, every agent's default named by the agent.
+    stores.chat.setModelCatalog(
+        NewChatModel.choices(agents: AgentSamples.agents, lists: ["claude": AgentSamples.claudeModels, "codex": AgentSamples.models]),
+        efforts: AgentSamples.claudeModels.efforts)
+    #expect(stores.chat.set(.model, to: "opus"))
+    try window.shot("dyn-chat-page-machine.png")
+}
