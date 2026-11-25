@@ -174,14 +174,10 @@ impl Failed {
 /// paragraph): the program not found is `install`, every other cause
 /// `retry`. `missing` is true when the program of the start is not there.
 fn claude_failed(error: EngineError, missing: bool) -> Failed {
-    let action = match missing {
-        true => "install",
-        false => "retry",
-    };
-    Failed::new(
-        format!("The agent did not start: {}. The prompt waits in the queue.", error.message),
-        action,
-    )
+    Failed {
+        action: if missing { "install" } else { "retry" },
+        ..Failed::retry(error)
+    }
 }
 
 /// The agent of every chat of part 3, and of every new chat until
@@ -3564,11 +3560,30 @@ impl Engine {
         // Before the lock: a start that holds it, or that runs beside it,
         // starts nothing after this.
         let stop = chat.stops.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut st = chat.state.lock().await;
-        let side = self.owner_stop(&chat, &mut st, stop);
-        self.publish_chat(&mut st);
-        tokio::join!(self.stop_process(&chat, st, "stopped"), self.end_side(&chat, side));
+        self.stop_as_owner(&chat, stop, false).await;
         Ok(())
+    }
+
+    /// The stop of the owner number `stop` (`stop_chat`, step 1 of an
+    /// archive): `owner_stop` under the lock, for an archive the interrupt
+    /// line of a turn that runs, then the process with the reason
+    /// `stopped` and the side command of a start beside the lock, both
+    /// waited for.
+    async fn stop_as_owner(&self, chat: &Arc<Chat>, stop: u64, archive: bool) {
+        let mut st = chat.state.lock().await;
+        let side = self.owner_stop(chat, &mut st, stop);
+        let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
+        if archive && open && st.process.is_some() {
+            // The stop below ends the turn in any case.
+            if let Err(error) = self.interrupt_line(chat, &mut st).await {
+                tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
+            }
+            if let Some(turn) = st.turn.as_mut() {
+                turn.interrupted = true;
+            }
+        }
+        self.publish_chat(&mut st);
+        tokio::join!(self.stop_process(chat, st, "stopped"), self.end_side(chat, side));
     }
 
     /// A stop of the owner (`stop_chat`, step 1 of an archive), under the
@@ -3666,22 +3681,7 @@ impl Engine {
             .map(|chat| {
                 let engine = self.clone();
                 let stop = chat.stops.fetch_add(1, Ordering::SeqCst) + 1;
-                tokio::spawn(async move {
-                    let mut st = chat.state.lock().await;
-                    let side = engine.owner_stop(&chat, &mut st, stop);
-                    let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
-                    if open && st.process.is_some() {
-                        // The stop below ends the turn in any case.
-                        if let Err(error) = engine.interrupt_line(&chat, &mut st).await {
-                            tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
-                        }
-                        if let Some(turn) = st.turn.as_mut() {
-                            turn.interrupted = true;
-                        }
-                    }
-                    engine.publish_chat(&mut st);
-                    tokio::join!(engine.stop_process(&chat, st, "stopped"), engine.end_side(&chat, side));
-                })
+                tokio::spawn(async move { engine.stop_as_owner(&chat, stop, true).await })
             })
             .collect();
         for stop in stops {
@@ -3919,23 +3919,29 @@ impl Engine {
                 tokio::task::block_in_place(|| accounts::copy_transcript(&from, &to, &folder, session))
                     .map_err(|error| EngineError::internal("the copy of a transcript", error))
             });
-        // A text with no path of the host (CONTRACTS-3.md 5.6).
-        let warning = match copied {
-            Ok(accounts::Copied::Done | accounts::Copied::Same) => None,
-            Ok(accounts::Copied::Missing) => Some(format!(
-                "Account {from} has no transcript of this session. The agent may not find the conversation."
-            )),
+        let missing = format!("Account {from} has no transcript of this session. The agent may not find the conversation.");
+        let failed = format!(
+            "The transcript of this session could not be copied to account {to}. \
+             The agent may not find the conversation. The log of the engine has the cause."
+        );
+        self.copy_notice(chat, st, copied, missing, failed);
+    }
+
+    /// The notice of a copy of the session of a chat to its new account
+    /// (step 2 of CONTRACTS-6.md 9.1) that did not happen: `missing` when
+    /// the old account has no such file, `failed` for an error, whose cause
+    /// goes to the log. The texts name no path of the host (CONTRACTS-3.md
+    /// 5.6).
+    fn copy_notice(&self, chat: &Chat, st: &mut State, copied: Result<accounts::Copied, EngineError>, missing: String, failed: String) {
+        let text = match copied {
+            Ok(accounts::Copied::Done | accounts::Copied::Same) => return,
+            Ok(accounts::Copied::Missing) => missing,
             Err(error) => {
-                tracing::error!(%error, chat = %chat.chat_id, "the transcript of a chat could not be copied to its new account");
-                Some(format!(
-                    "The transcript of this session could not be copied to account {to}. \
-                     The agent may not find the conversation. The log of the engine has the cause."
-                ))
+                tracing::error!(%error, chat = %chat.chat_id, "the session of a chat could not be copied to its new account");
+                failed
             }
         };
-        if let Some(text) = warning {
-            self.notice(chat, st, pb::NoticeLevel::Warning, &text);
-        }
+        self.notice(chat, st, pb::NoticeLevel::Warning, &text);
     }
 
     /// Steps 1 and 2 of CONTRACTS-5.md 13.2 for Codex: the session file of
@@ -3977,19 +3983,9 @@ impl Engine {
                 "an account name that is no folder",
             )),
         };
-        let warning = match copied {
-            Ok(accounts::Copied::Done | accounts::Copied::Same) => None,
-            Ok(accounts::Copied::Missing) => Some(format!(
-                "Account {from} has no session file of this chat. {name} may not find the conversation."
-            )),
-            Err(error) => {
-                tracing::error!(%error, chat = %chat.chat_id, "the session file of a Codex chat could not be copied to its new account");
-                Some(not_copied(&name))
-            }
-        };
-        if let Some(text) = warning {
-            self.notice(chat, st, pb::NoticeLevel::Warning, &text);
-        }
+        let copied = copied.map_err(|error| EngineError::internal("the copy of a session file of Codex", error));
+        let missing = format!("Account {from} has no session file of this chat. {name} may not find the conversation.");
+        self.copy_notice(chat, st, copied, missing, not_copied(&name));
     }
 }
 
