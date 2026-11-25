@@ -693,26 +693,34 @@ fn config_dir(home: &std::path::Path, account: &str) -> Option<PathBuf> {
     (account != "a").then(|| home.join(format!(".claude-{account}")))
 }
 
-/// The first `claude` that can run in a `PATH`.
-fn find_in_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path)
-        .map(|folder| folder.join("claude"))
-        .find(|program| std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+/// `state/settings.json` of the engine, parsed. A file that is not there,
+/// that cannot be read or that is no JSON is `None`, the last two with the
+/// cause in the log. Blocking.
+pub(crate) fn engine_settings(paths: &pitwall_core::Paths) -> Option<Value> {
+    let file = paths.settings_file();
+    match std::fs::read(&file) {
+        Ok(raw) => serde_json::from_slice::<Value>(&raw)
+            .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
+            .ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
+            None
+        }
+    }
 }
 
-/// The program of the agent: `claude_path` of `state/settings.json`, else
-/// the first `claude` in the `PATH` of this process (section 6.2).
+/// The program of the agent `claude` (section 6.2), by the rule of every
+/// agent (`codex::program_of`): `agent_paths.claude` or `claude_path` of
+/// `state/settings.json`, else the first `claude` in the `PATH` of this
+/// process.
 pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
-    let named = std::fs::read(paths.settings_file())
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|settings| settings["claude_path"].as_str().map(str::to_string));
-    if let Some(named) = named {
-        return Ok(named);
-    }
-    std::env::var_os("PATH")
-        .and_then(|path| find_in_path(&path))
+    let claude = pb::Agent {
+        agent_id: AGENT.to_string(),
+        command: vec![AGENT.to_string()],
+        ..Default::default()
+    };
+    codex::program_of(paths, &claude)
         .map(|program| program.to_string_lossy().into_owned())
         .ok_or_else(|| {
             EngineError::not_found("claude is not installed: it is not in the PATH, and state/settings.json names no claude_path")
@@ -4255,6 +4263,21 @@ mod tests {
         ] {
             assert!(!is_attachment_path(bad), "{bad}");
         }
+    }
+
+    /// Brief "chats", item 6: the program of `claude` takes the rule of
+    /// every agent (`codex::program_of`), so the agent check and the start
+    /// of a chat find the same one.
+    #[test]
+    fn fix_chats_claude_program_takes_the_rule_of_every_agent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = pitwall_core::Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        std::fs::write(paths.settings_file(), json!({ "claude_path": "/x/claude" }).to_string()).expect("settings");
+        assert_eq!(claude_program(&paths).expect("named"), "/x/claude");
+        let both = json!({ "claude_path": "/x/claude", "agent_paths": { "claude": "/y/claude" } });
+        std::fs::write(paths.settings_file(), both.to_string()).expect("settings");
+        assert_eq!(claude_program(&paths).expect("named"), "/y/claude");
     }
 
     #[test]

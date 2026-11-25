@@ -52,7 +52,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use super::nested::NestedRepos;
 use super::project_config::Check;
 use super::start::HUB;
-use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, hub_tool};
+use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, engine_settings, hub_tool};
 use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
@@ -207,23 +207,17 @@ pub(crate) struct Sides {
 /// The program of an agent (3.4), by E57's `agent_check::find_program`:
 /// `agent_paths.<agent_id>` of `state/settings.json`, for `claude` also its
 /// `claude_path`, else the first `command[0]` in the `PATH` of the engine.
-/// A settings file that cannot be read, or that is no JSON, counts as none,
-/// with the cause in the log. Blocking: an async caller runs it in
+/// A settings file that cannot be read, or that is no JSON, counts as none
+/// (`engine_settings`). Blocking: an async caller runs it in
 /// `spawn_blocking` (`Engine::agent_program`).
 pub(crate) fn program_of(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
-    let file = paths.settings_file();
-    let settings = match std::fs::read(&file) {
-        Ok(raw) => serde_json::from_slice::<Value>(&raw)
-            .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
-            .ok(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
-            None
-        }
-    };
     let command0 = agent.command.first().map_or("", String::as_str);
-    find_program(&agent.agent_id, command0, settings.as_ref(), std::env::var_os("PATH").as_deref())
+    find_program(
+        &agent.agent_id,
+        command0,
+        engine_settings(paths).as_ref(),
+        std::env::var_os("PATH").as_deref(),
+    )
 }
 
 /// The provider of an entry (17.2). Empty: none.
