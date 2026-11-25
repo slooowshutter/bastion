@@ -390,6 +390,36 @@ mod registry_tests {
             .await
             .expect("removed");
         assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+
+        // The check of wave 2: changes at once, also while the memory of the
+        // tools loads, all land, and the list is the registry's.
+        let fresh = engine.clone();
+        let upserts: Vec<_> = (0..16)
+            .map(|n| {
+                let engine = fresh.clone();
+                tokio::spawn(async move {
+                    let entry = pb::Agent {
+                        agent_id: format!("codex-{n}"),
+                        kind: pb::AgentKind::Codex as i32,
+                        name: format!("Codex {n}"),
+                        command: vec!["codex".into()],
+                        ..Default::default()
+                    };
+                    engine.upsert_agent(pb::UpsertAgent { agent: Some(entry) }).await.expect("added");
+                })
+            })
+            .collect();
+        for upsert in upserts {
+            upsert.await.expect("the task");
+        }
+        let stored: Vec<String> = engine
+            .store(|s| s.agents())
+            .expect("read")
+            .into_iter()
+            .map(|agent| agent.agent_id)
+            .collect();
+        assert_eq!(stored.len(), 19);
+        assert_eq!(engine.registry_agents(&chat).await, stored);
         engine.stop_agents().await;
     }
 }
