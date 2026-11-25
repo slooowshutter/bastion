@@ -27,3 +27,9 @@ Answer: building items 1 to 4 (to-dos 24, 13, 79 and 2) as one part, with its co
 > continue
 
 Answer: the builders stopped at account a's 5-hour limit and were resumed. Part 19 holds to-dos 24 (E1901, A1901), 13 (E1902) and 79 (E1903, A1903), with two code reviews and their fixes. To-do 2 (wave 2) waits: account b reached 97% of its week.
+
+## tf-5, 26 Nov 2026
+
+> what's teh state of everything?
+
+Answer: PR #141 open, mergeable, its one failing check is GitGuardian on the words "no password:" in a doc comment of `engine/work/src/machine.rs` (a false positive). To-do 2 waits for usage. Open PRs of other workspaces: #140 (part 17), #138 (A28c, E44c), #110 (part 14).
