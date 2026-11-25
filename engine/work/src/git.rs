@@ -311,10 +311,19 @@ pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, 
 /// included (CONTRACTS-6.md 5.6 rule 3): the records of
 /// `git status --porcelain=v1 -z --untracked-files=all --no-renames`, so a
 /// rename is two records and a path with a newline is one.
+///
+/// It runs every `GIT_STATE_INTERVAL` with no click, so it runs no program
+/// that the config of the repository names: no file monitor and no hook,
+/// as the listings of `chats/project_config.rs`. A clean filter of
+/// `.gitattributes` can still run, as in the `git status` of `files.rs`.
 pub async fn uncommitted(tools: &Tools, worktree: &Path, env: &Env) -> Result<u32, EngineError> {
     let outcome = run(
         &tools.git,
         &[
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.hooksPath=/dev/null",
             "--no-optional-locks",
             "status",
             "--porcelain=v1",
@@ -453,5 +462,18 @@ mod tests {
         std::fs::create_dir_all(main.join("build")).expect("folder");
         std::fs::write(main.join("build/out.o"), "o").expect("write");
         assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+
+        // A file monitor that the repository names never runs. The
+        // control, a plain `git status`, shows that the plant works.
+        let outside = tempfile::tempdir().expect("temp dir");
+        let marker = outside.path().join("monitor-ran");
+        let monitor = outside.path().join("monitor.sh");
+        std::fs::write(&monitor, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display())).expect("write");
+        std::fs::set_permissions(&monitor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        git(&main, &["config", "core.fsmonitor", monitor.to_str().expect("utf-8")]);
+        assert_eq!(uncommitted(&tools(), &main, &env()).await.expect("changed"), 3);
+        assert!(!marker.exists(), "the file monitor ran");
+        git(&main, &["status"]);
+        assert!(marker.exists(), "the control ran no file monitor: the plant does not work");
     }
 }
