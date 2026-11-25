@@ -179,13 +179,15 @@ fn e1712_the_table_of_stages_marks_and_rows() {
         &reading(agent_done),
     );
     expect(
+        // The lead, 25 Nov: an idea has no work yet, so no PR row, no merge row
+        // and no "open the PR".
         "an idea: no commit, no change, no PR",
         &facts(vec![chat(Idle, 0, 500), chat(Exited, 0, 300)], git_state(0, 0, 0, None), vec![]),
         S::Idea,
         W::Idle,
-        "next: open the PR",
+        "",
         500,
-        &no_pr(agent_done, committed, questions),
+        &[agent_done, committed, questions],
     );
     expect(
         "an agent works",
@@ -515,7 +517,7 @@ fn e1712_the_table_of_stages_marks_and_rows() {
         ),
         S::InReview,
         W::You,
-        "next: you test Sign-up form",
+        "next: you test \u{201c}Sign-up form\u{201d}",
         0,
         &reviewed(("tested", N, Y, "2 of 3 to test", PR)),
     );
@@ -524,7 +526,7 @@ fn e1712_the_table_of_stages_marks_and_rows() {
         &facts(vec![], git_state(1, 0, 0, green()), vec![item("b", "Billing", TestAnswer::Later)]),
         S::InReview,
         W::You,
-        "next: you test Billing",
+        "next: you test \u{201c}Billing\u{201d}",
         0,
         &reviewed(("tested", N, Y, "1 of 1 to test", PR)),
     );

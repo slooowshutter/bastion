@@ -293,7 +293,7 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
                 TESTED,
                 LeftWho::You,
                 format!("{} of {} to test", left.len(), facts.tests.len()),
-                format!("you test {}", first.title),
+                format!("you test {}", test_words(&first.title)),
                 pull_url,
             ),
             (None, None) => done(TESTED, pull_url),
@@ -375,6 +375,11 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
         _ if first_three_done && ahead.is_some_and(|ahead| ahead > 0) => WorkspaceStage::ReadyForPr,
         _ => WorkspaceStage::Building,
     };
+    // An Idea has no work yet: the PR and the merge do not apply, so `next`
+    // never says "open the PR" before anything was made (the lead, 25 Nov).
+    if stage == WorkspaceStage::Idea {
+        rows.retain(|row| ![PR_OPEN, MERGE].contains(&row.row.id.as_str()));
+    }
 
     // The first row that is not done gives `next` and, after the chats, who
     // has the ball. A row that is not known has no words and no one.
@@ -805,8 +810,28 @@ impl Engine {
     }
 }
 
+/// The words after "you test " for an item's title: "Test the three charts"
+/// gives "the three charts", any other title is quoted as it is.
+fn test_words(title: &str) -> String {
+    let lower = title.to_lowercase();
+    match ["test ", "try "].iter().find(|word| lower.starts_with(*word)) {
+        Some(word) => title[word.len()..].to_string(),
+        None => format!("\u{201c}{title}\u{201d}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn e1712_unit_the_next_words_of_a_test_item() {
+        assert_eq!(
+            super::test_words("Test the three charts of the admin page"),
+            "the three charts of the admin page"
+        );
+        assert_eq!(super::test_words("try the new sign-up"), "the new sign-up");
+        assert_eq!(super::test_words("Billing"), "\u{201c}Billing\u{201d}");
+    }
+
     use super::*;
 
     #[test]
