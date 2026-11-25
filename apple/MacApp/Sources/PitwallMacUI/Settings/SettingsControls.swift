@@ -95,6 +95,37 @@ extension View {
     }
 }
 
+/// One row of a page (the web's `SettingRow`): its name and what it does on the left, the page's control on the
+/// right. The name and the description read as one element to a screen reader; the control stays its own.
+struct SettingsLabeledRow<Control: View>: View {
+    let label: String
+    let description: String?
+    let tokens: StyleTokens
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: SettingsMetrics.rowSpacing) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(label)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
+                if let description {
+                    Text(description)
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
+                        .padding(.top, SettingsMetrics.descriptionGap)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            control
+        }
+        .padding(.vertical, SettingsMetrics.rowPadding)
+    }
+}
+
 /// Two or three choices side by side (the web's `Segmented`): "Between panels".
 struct SegmentedControl: View {
     let choices: [ThemeChoice]
