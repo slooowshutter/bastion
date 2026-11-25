@@ -16,6 +16,9 @@ public enum DashboardPageID: String, CaseIterable, Sendable {
     case ideas, feedback
     /// Card A1102 (CONTRACTS-11.md 8): every talk with the voice agent, after Ideas.
     case talks
+    /// Card A1602 (CONTRACTS-16.md 6.4): every Build it, from a post of X or an idea, and what it became. Last, after
+    /// Feedback.
+    case asks
 }
 
 /// One page: its title in the page list and the command bar, and what it draws.
@@ -52,7 +55,8 @@ struct DashboardPage: Identifiable, Sendable {
 
     /// Card A1002. The pages the web does not have (CONTRACTS-10.md 7): after its eight. Card A1102: Talks after Ideas
     /// (CONTRACTS-11.md 8).
-    static let more: [DashboardPage] = [.ideas, .talks, .feedback]
+    /// Card A1602: Asks last (CONTRACTS-16.md 6.4).
+    static let more: [DashboardPage] = [.ideas, .talks, .feedback, .asks]
 
     /// Every page that the page list and the command bar show: the web's, then the others.
     static let listed: [DashboardPage] = all + more

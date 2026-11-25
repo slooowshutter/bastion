@@ -253,6 +253,17 @@ extension SettingsGlyph {
                 pen.move(x1, y)
                 pen.line(8, y)
             }
+        case .key:
+            // Card A1601. Lucide's `key`: the bit, the shaft, and the ring.
+            pen.move(15.5, 7.5)
+            pen.line(17.8, 9.8)
+            pen.arc(1, sweep: false, 19.2, 9.8)
+            pen.line(21.3, 7.7)
+            pen.arc(1, sweep: false, 21.3, 6.3)
+            pen.line(19, 4)
+            pen.move(21, 2)
+            pen.line(11.4, 11.6)
+            pen.circle(7.5, 15.5, 5.5)
         case .search, .swatchBook, .rotateCcw, .chevronsUpDown:
             // Drawn with the window's own glyphs, in `SettingsControls.swift`.
             break

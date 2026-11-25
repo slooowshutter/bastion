@@ -25,3 +25,9 @@ Answer: yes, keys work. X's reference for `GET /2/users/{id}/bookmarks` and the 
 > Wait, but my Twitter account is connected to the Twitter API, so if I have my API key, I can totally read the bookmarks, no? I mean, that doesn't make sense what you said. it's mega annoying to haveall those four just to pull tweets
 
 Answer: one key cannot. The API Key and the Bearer Token name the app, not a person, and X's reference for `GET /2/users/{id}/bookmarks` accepts only a token made for a person (`OAuth2UserToken` or `UserToken`), not `BearerToken`, even when the person owns the app. The least to do: one value (the Client ID) in the Vault and one click on Sign in with X, which the Vault design already draws (`signIn: true` on the X row). The four values stay as the fallback. Recorded in `docs/TODO.md` 63.8.
+
+## x-5, 25 Nov 2026: build it all, and the Vault in the app's Settings
+
+> fuck okay whatever just build it all ill add all necessary keys Just build everything and then inside the— oh yeah, and also the vault, I think from the testing UI branch, in folder. I don't think we have it directly inside the settings, so maybe I want to add it directly inside the settings of the app, so I can add all the IDs, service IDs, token, whatever bullshit we need in there.
+
+Answer: building part 16, `CONTRACTS-16.md`: the Vault in Settings of the Mac app (X's Client ID with Sign in with X, the ElevenLabs key, and any key of his by name, kept on the host and never shown again), bookmarks from X read one at a time, with folders and media, one list of ideas and posts on the Mac and the iPhone, Build it, and Asks. The Vault's design is `testing-ui/app/variants/v11-vault.tsx` on `main`.

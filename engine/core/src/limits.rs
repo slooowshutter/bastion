@@ -1230,3 +1230,51 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// How often the inventory session asks `mcp_status` while a server is
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
+
+// ------------------- the Vault, bookmarks from X, Build it (CONTRACTS-16.md 1)
+// Each is also in `Limits.swift`.
+
+/// `name` of a key of the owner's in the Vault, in UTF-8 bytes.
+pub const VAULT_NAME_MAX_BYTES: usize = 64;
+
+/// `value` of any key of the Vault, in UTF-8 bytes.
+pub const VAULT_VALUE_MAX_BYTES: usize = 8_192;
+
+/// Keys of the owner's in the Vault, the built-in rows not counted.
+pub const VAULT_KEYS_MAX: usize = 100;
+
+/// The loopback port of the Mac app during a sign-in to X. The callback is
+/// `http://127.0.0.1:47615/x/callback`, which the owner registers in his X
+/// app (CONTRACTS-16.md 3.1).
+pub const X_LOGIN_PORT: u16 = 47_615;
+
+/// A sign-in to X that was begun and not finished is forgotten after this.
+pub const X_LOGIN_WAIT: Duration = Duration::from_secs(600);
+
+/// `max_results` of the first sync, when the host holds no post.
+pub const X_FIRST_PAGE: u32 = 100;
+
+/// The longest one sync runs; what was read by then is kept.
+pub const X_SYNC_WAIT: Duration = Duration::from_secs(120);
+
+/// The JSON kept for one post; above it, `includes` is cut to the post's
+/// own author and media (CONTRACTS-16.md 4.2).
+pub const X_POST_JSON_MAX_BYTES: usize = 262_144;
+
+/// The posts of one `list_x_posts` answer, their JSON counted.
+pub const X_POST_LIST_BYTES: usize = 786_432;
+
+/// One downloaded photo or video (512 MiB); a larger one is `too_large`.
+pub const X_MEDIA_MAX_BYTES: u64 = 536_870_912;
+
+/// `data` of one `read_x_media` answer (896 KiB).
+pub const X_MEDIA_CHUNK: usize = 917_504;
+
+/// `note` of `start_build`, in UTF-8 bytes.
+pub const BUILD_NOTE_MAX_BYTES: usize = 8_192;
+
+/// How long a Build it waits for its workspace to be ready.
+pub const BUILD_READY_WAIT: Duration = Duration::from_secs(600);
+
+/// Asks in one `list_asks` answer, newest first.
+pub const ASKS_LIST_MAX: usize = 500;

@@ -80,7 +80,11 @@ enum IdeasNote: Equatable, Sendable {
 
     /// The line for the list of `page`.
     func text(_ page: IdeasPage) -> String {
-        let what = page == .ideas ? "ideas" : "talks"
+        let what = switch page {
+        case .ideas: "ideas"
+        case .talks: "talks"
+        case .asks: "asks"
+        }
         switch self {
         case .notConnected(let host): return "\(what.prefix(1).uppercased() + what.dropFirst()) kept on \(host.isEmpty ? "your Mac" : host) show here when it is connected."
         case .loading: return "Loading your \(what)…"
@@ -151,10 +155,12 @@ struct IdeasValues: Equatable, Sendable {
     /// The line under "Ideas" for `page`. While the lists are not up to
     /// date, the count alone: the rows still say which idea waits.
     func headSummary(_ page: IdeasPage) -> String {
-        guard stale else { return page == .ideas ? summary : talksSummary }
+        guard stale else { return page == .ideas ? summary : page == .talks ? talksSummary : "" }
         switch page {
         case .ideas: return count == 0 ? summary : count == 1 ? "1 idea" : "\(count) ideas"
         case .talks: return talksSummary
+        // Card A1603 gives Asks its line.
+        case .asks: return ""
         }
     }
 }
@@ -221,6 +227,9 @@ struct IdeasScreen: View {
                             .padding(.top, I.listTop)
                     case .talks:
                         TalksPage(sections: values.talks, note: values.talksNote, open: actions.openTalk, refresh: actions.refresh)
+                            .padding(.top, I.listTop - W.groupTopFirst / 2)
+                    case .asks:
+                        AsksScreen()
                             .padding(.top, I.listTop - W.groupTopFirst / 2)
                     }
                 }

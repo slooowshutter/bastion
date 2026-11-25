@@ -1052,6 +1052,23 @@ impl Engine {
             {
                 refused("Use the app.")
             }
+            // Part 16 (CONTRACTS-16.md, "The approver rule"): the keys of the
+            // Vault and the sign-in to X are the Mac app's. An agent on the
+            // host speaks as `cli`; a phone lists and syncs, never sets a key.
+            _ if needs_mac(body) && cli => refused("Use the app."),
+            _ if needs_mac(body) && !approver => refused("Do this from Bastion on a Mac."),
+            // Part 16, the rest, by the rule of part 10 (CONTRACTS-10.md 2.2).
+            Body::ListVault(_)
+            | Body::ReadXAccount(_)
+            | Body::SyncX(_)
+            | Body::ListXPosts(_)
+            | Body::ReadXMedia(_)
+            | Body::StartBuild(_)
+            | Body::ListAsks(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")
@@ -1338,6 +1355,21 @@ impl Engine {
             Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
             Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
+            // Part 16 (CONTRACTS-16.md section 2), card E1603: `vault.rs`.
+            Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
+            Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),
+            Body::RemoveVaultKey(remove) => self.remove_vault_key(remove).await.map(Outcome::Vault),
+            // Part 16 (CONTRACTS-16.md sections 3 and 4), card E1601: `x.rs`.
+            Body::BeginXLogin(begin) => self.begin_x_login(begin).await.map(Outcome::XLogin),
+            Body::FinishXLogin(finish) => self.finish_x_login(finish).await.map(Outcome::XAccount),
+            Body::SignOutX(_) => self.sign_out_x().await.map(Outcome::XAccount),
+            Body::ReadXAccount(_) => self.read_x_account().await.map(Outcome::XAccount),
+            Body::SyncX(_) => self.sync_x().await.map(Outcome::XSync),
+            Body::ListXPosts(list) => self.list_x_posts(list).await.map(Outcome::XPosts),
+            Body::ReadXMedia(read) => self.read_x_media(read).await.map(Outcome::XMediaChunk),
+            // Part 16 (CONTRACTS-16.md section 5), card E1602: `builds.rs`.
+            Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),
+            Body::ListAsks(_) => self.list_asks().await.map(Outcome::Asks),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1778,7 +1810,7 @@ impl Engine {
         };
         // Before the guard, off the async threads: it reads `devices.json`
         // (CONTRACTS-8.md 3.2).
-        let approver = needs_approver(&body) && self.is_approver(caller).await;
+        let approver = (needs_approver(&body) || needs_mac(&body)) && self.is_approver(caller).await;
         // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
@@ -2021,6 +2053,16 @@ fn needs_approver(body: &Body) -> bool {
     )
 }
 
+/// Part 16 (CONTRACTS-16.md, "The approver rule"): the commands that need
+/// an approver, not `cli` (CONTRACTS-8.md 3.2), with their own text, since
+/// they are not a move.
+fn needs_mac(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::SetVaultKey(_) | Body::RemoveVaultKey(_) | Body::BeginXLogin(_) | Body::FinishXLogin(_) | Body::SignOutX(_)
+    )
+}
+
 /// The kinds of the intents of a move (CONTRACTS-8.md 7.3, 7.8, 10.1).
 pub(crate) const MOVE_OUT: &str = "move_out";
 pub(crate) const MOVE_IN: &str = "move_in";
@@ -2154,6 +2196,18 @@ fn body_name(body: &Body) -> &'static str {
         Body::LogFileAction(_) => "log_file_action",
         Body::SetLogSettings(_) => "set_log_settings",
         Body::ReadLogFile(_) => "read_log_file",
+        Body::ListVault(_) => "list_vault",
+        Body::SetVaultKey(_) => "set_vault_key",
+        Body::RemoveVaultKey(_) => "remove_vault_key",
+        Body::BeginXLogin(_) => "begin_x_login",
+        Body::FinishXLogin(_) => "finish_x_login",
+        Body::SignOutX(_) => "sign_out_x",
+        Body::ReadXAccount(_) => "read_x_account",
+        Body::SyncX(_) => "sync_x",
+        Body::ListXPosts(_) => "list_x_posts",
+        Body::ReadXMedia(_) => "read_x_media",
+        Body::StartBuild(_) => "start_build",
+        Body::ListAsks(_) => "list_asks",
     }
 }
 

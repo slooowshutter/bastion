@@ -117,8 +117,9 @@ fn e1501_a_store_of_part_11_moves_to_10_and_keeps_every_idea() {
 
     let store = Store::open(&path, 2).expect("open");
     assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-    // Part 12 merged after part 15: its four migrations run after 0014.
-    assert_eq!(SCHEMA_VERSION, 14);
+    // Part 12 merged after part 15: its four migrations run after 0014, and
+    // part 16's after them.
+    assert_eq!(SCHEMA_VERSION, 15);
     let read = |idea_id: &str| store.idea(idea_id).expect("read").expect("there");
     let old = read("old");
     assert_eq!(
