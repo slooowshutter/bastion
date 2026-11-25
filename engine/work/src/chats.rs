@@ -729,10 +729,22 @@ pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError
         command: vec![AGENT.to_string()],
         ..Default::default()
     };
-    codex::program_of(paths, &claude)
+    entry_program(paths, &claude)
+}
+
+/// The program of the entry `agent` by the rule of every agent
+/// (`codex::program_of`): the one that `check_agent` finds, also for an
+/// entry of the kind Claude that the owner added.
+fn entry_program(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Result<String, EngineError> {
+    codex::program_of(paths, agent)
         .map(|program| program.to_string_lossy().into_owned())
         .ok_or_else(|| {
-            EngineError::not_found("claude is not installed: it is not in the PATH, and state/settings.json names no claude_path")
+            let command0 = agent.command.first().map_or("", String::as_str);
+            let claude_path = if agent.agent_id == AGENT { " or claude_path" } else { "" };
+            EngineError::not_found(format!(
+                "{command0} is not installed: it is not in the PATH, and state/settings.json names no agent_paths.{}{claude_path}",
+                agent.agent_id
+            ))
         })
 }
 
@@ -1766,7 +1778,7 @@ impl Engine {
     async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, prep: ClaudePrep, token: u64) -> Result<(), Failed> {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
-        let program = claude_program(self.paths()).map_err(|error| claude_failed(error, true))?;
+        let program = entry_program(self.paths(), &agent).map_err(|error| claude_failed(error, true))?;
         let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
         let checked = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),

@@ -44,10 +44,17 @@ use crate::helpers::lock;
 /// `None` when none of the three gives a program (`settings` `None`: the
 /// file is not there or not JSON; `path` `None`: no `PATH`). The paths of 1
 /// and 2 are given as they are written: whether they run is `found` of
-/// `agent_status`. `command0` is `command[0]` of the entry: a name with no
-/// `/` (3.1); an empty `command0` finds nothing in the `PATH`.
+/// `agent_status`. One that is not absolute is skipped: it would be looked
+/// up from the folder of the engine or of a project. `command0` is
+/// `command[0]` of the entry: a name with no `/` (3.1); an empty `command0`
+/// finds nothing in the `PATH`.
 pub fn find_program(agent_id: &str, command0: &str, settings: Option<&Value>, path: Option<&OsStr>) -> Option<PathBuf> {
-    let named = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(PathBuf::from);
+    let named = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|program| program.is_absolute())
+    };
     if let Some(settings) = settings {
         if let Some(program) = named(settings.get("agent_paths").and_then(|paths| paths.get(agent_id))) {
             return Some(program);
@@ -547,6 +554,26 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
         std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    /// The check of "chats": a path of the settings that is not absolute
+    /// is skipped, so it is never looked up from the folder of a project;
+    /// the `PATH` is then searched.
+    #[test]
+    fn fix_agents_engine_a_relative_program_of_the_settings_is_skipped() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        script(&dir.path().join("claude"), "exit 0");
+        let relative = json!({"agent_paths": {"claude": "bin/claude"}, "claude_path": "./claude"});
+        assert_eq!(find_program("claude", "claude", Some(&relative), None), None);
+        assert_eq!(
+            find_program("claude", "claude", Some(&relative), Some(dir.path().as_os_str())),
+            Some(dir.path().join("claude"))
+        );
+        let absolute = json!({"agent_paths": {"claude": "bin/claude"}, "claude_path": "/opt/claude"});
+        assert_eq!(
+            find_program("claude", "claude", Some(&absolute), None),
+            Some(PathBuf::from("/opt/claude"))
+        );
     }
 
     #[test]
