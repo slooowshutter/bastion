@@ -140,6 +140,19 @@ public final class WorkspaceListView: NSView {
     var onCloseUnanswered: (@MainActor (String) -> Void)?
     private var unansweredLines: [UnansweredLine] = []
 
+    /// Card A1711 (CONTRACTS-17.md 9.1). The progress of each workspace of
+    /// the list that shows a stage (`WorkspaceStages.shown`): its row has the
+    /// chip of its stage after its name, and its tooltip says what is next.
+    /// A workspace that is not here has no chip.
+    var progress: [String: PWWorkspaceProgress] = [:] {
+        didSet { if progress != oldValue { rebuild() } }
+    }
+    /// Card A1711. The clock of the amber of an Idle row. A test gives its own.
+    var now: @MainActor () -> Date = { Date() }
+    /// The moment the next Idle row turns amber, when the list is drawn again.
+    private(set) var lateAt: Date?
+    private var lateTimer: Timer?
+
     /// Card A914. The groups folded by their heading, in the web's look:
     /// "o:" or "p:" and the ID of the organization or the project.
     private var folded: Set<String> = []
@@ -213,7 +226,29 @@ public final class WorkspaceListView: NSView {
         }
         blocks = []
         rebuildWeb()
+        scheduleLate()
         needsLayout = true
+    }
+
+    /// Card A1711. The rows again, at the clock's moment: an Idle row whose
+    /// time came turns amber. The timer of `scheduleLate` calls it.
+    func refreshStages() {
+        rebuild()
+    }
+
+    /// Card A1711. An Idle row turns amber `IDLE_AMBER_AFTER` after its
+    /// idle time began, with no event from the host: the list is drawn again
+    /// then.
+    private func scheduleLate() {
+        lateTimer?.invalidate()
+        lateTimer = nil
+        lateAt = WorkspaceStages.nextLate(progress.values, now: now())
+        guard let lateAt else { return }
+        let timer = Timer(fire: lateAt, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshStages() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        lateTimer = timer
     }
 
     private func contentHeight() -> CGFloat {
@@ -291,11 +326,12 @@ public final class WorkspaceListView: NSView {
                     first.onClick = { [weak self] in self?.send(.newWorkspace(projectID: project.id)) }
                     addWeb(first, key: "f:" + project.id, height: Theme.List.rowHeight, gap: Theme.List.rowGap)
                 }
+                let moment = now()
                 for row in project.rows {
                     let moving = moveStates[row.id]
                     let view = ListRow(
                         row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id], moving: moving == .moving),
-                        machine: machine, readOnly: moving != nil)
+                        machine: machine, readOnly: moving != nil, progress: progress[row.id], now: moment)
                     view.onClick = { [weak self] in self?.send(.select(workspaceID: row.id)) }
                     view.contextMenu = { [weak self] in self?.rowMenu?(row.id) }
                     view.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
@@ -565,7 +601,8 @@ private final class ListHeading: HoverButton {
 /// has its step on a second line. A failed one shows "Try again" and
 /// "Discard" at the end of its first line under the pointer, in place of
 /// the chip (the bar under the list shows them for the selected workspace
-/// at all times).
+/// at all times). Card A1711: the chip of its stage right after its name,
+/// and its `next` line under the name in its tooltip.
 @MainActor
 private final class ListRow: HoverButton {
     static func height(for row: WorkspaceRow) -> CGFloat {
@@ -586,11 +623,20 @@ private final class ListRow: HoverButton {
     private let chip: NSView?
     private let chipField: NSTextField?
     private var actions: [QuietButton] = []
+    /// Card A1711. The chip of the workspace's stage, right after its name.
+    private let stageChip: StageChipView?
 
     /// `readOnly`: card A926, a workspace that moves or moved (part 8,
-    /// 7.12): its name is in `faint`, selected or not.
-    init(row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false) {
+    /// 7.12): its name is in `faint`, selected or not. `progress`: card
+    /// A1711, the workspace's progress at `now`, for the chip of its stage
+    /// and the `next` line in its tooltip.
+    init(
+        row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false, progress: PWWorkspaceProgress? = nil,
+        now: Date = Date()
+    ) {
         self.selected = selected
+        let stage = StageChip.of(progress, now: now)
+        stageChip = stage.map { StageChipView(chip: $0, id: StageID.chip(row.id)) }
         // The web's `speaks`: an agent that waits, failed or wrote unseen.
         let speaks = mark == .needsYou || mark == .error || mark == .unread
         nameField = FadingLabel.make(
@@ -617,11 +663,17 @@ private final class ListRow: HoverButton {
         }
         super.init()
         identifier = NSUserInterfaceItemIdentifier(WorkID.row(row.id))
-        toolTip = machine.map { "\(row.name), on \($0.name)" } ?? row.name
-        setAccessibilityLabel(mark == .idle ? row.name : "\(row.name), \(mark.label.lowercased())")
+        // Card A1711: the tooltip says what is next under the name.
+        let named = machine.map { "\(row.name), on \($0.name)" } ?? row.name
+        let next = stage == nil ? "" : progress?.next ?? ""
+        toolTip = next.isEmpty ? named : "\(named)\n\(next)"
+        let spoken = [row.name, stage?.spoken ?? "", mark == .idle ? "" : mark.label.lowercased()].filter { !$0.isEmpty }
+        setAccessibilityLabel(spoken.joined(separator: ", "))
+        if !next.isEmpty { setAccessibilityHelp(next) }
         layer?.cornerRadius = Theme.List.rowRadius
         if let markView { addSubview(markView) }
         addSubview(nameField)
+        if let stageChip { addSubview(stageChip) }
         if let detailField { addSubview(detailField) }
         if let chip { addSubview(chip) }
         if row.status == .failed {
@@ -684,7 +736,16 @@ private final class ListRow: HoverButton {
                 x: Theme.List.rowPaddingX + (Theme.List.markSlot - side) / 2, y: nameMiddle - side / 2, width: side, height: side)
         }
         let name = fittedSize(nameField)
-        nameField.frame = NSRect(x: left, y: (nameMiddle - name.height / 2).rounded(), width: max(0, right - left), height: name.height)
+        // Card A1711. The chip follows the name; a long name gives way and fades, the chip is never cut.
+        var nameWidth = max(0, right - left)
+        if let stageChip {
+            let width = stageChip.width
+            nameWidth = max(0, min(name.width, right - left - Theme.Stage.chipGap - width))
+            stageChip.frame = NSRect(
+                x: left + nameWidth + Theme.Stage.chipGap, y: (nameMiddle - Theme.List.chipHeight / 2).rounded(), width: width,
+                height: Theme.List.chipHeight)
+        }
+        nameField.frame = NSRect(x: left, y: (nameMiddle - name.height / 2).rounded(), width: nameWidth, height: name.height)
         if let detailField {
             let detail = fittedSize(detailField)
             detailField.frame = NSRect(
