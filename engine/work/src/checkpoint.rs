@@ -19,7 +19,7 @@ use pitwall_protocol::pb::ErrorCode;
 use tracing::Instrument;
 
 use crate::git::Env;
-use crate::tools::{ToolRun, Tools, run, run_to_file};
+use crate::tools::{ToolRun, Tools, run, run_to_file, run_to_vec};
 
 /// What `take` made or found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,8 +191,8 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
 /// a number from a ref name (CONTRACTS-5.md section 16 rule 5).
 async fn highest_ref(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str) -> Result<u32, EngineError> {
     let prefix = format!("refs/pitwall/cp/{workspace_id}/");
-    let refs = git(tools, worktree, env, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
-    Ok(refs
+    let refs = list_refs(tools, worktree, env, &prefix).await?;
+    Ok(String::from_utf8_lossy(&refs)
         .lines()
         .filter_map(|name| name.strip_prefix(&prefix)?.parse::<u32>().ok())
         .max()
@@ -440,11 +440,36 @@ pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, n: u32, commit_
 /// `git gc` of the owner. No other ref is touched.
 pub async fn remove_refs(tools: &Tools, main: &Path, env: &Env, workspace_id: &str) -> Result<(), EngineError> {
     let prefix = format!("refs/pitwall/cp/{workspace_id}/");
-    let refs = git(tools, main, env, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
-    for name in refs.lines().filter(|name| name.starts_with(&prefix)) {
-        git(tools, main, env, &["update-ref", "-d", name]).await?;
+    let mut input = Vec::new();
+    for name in list_refs(tools, main, env, &prefix).await?.split(|byte| *byte == b'\n') {
+        if name.starts_with(prefix.as_bytes()) {
+            input.extend_from_slice(b"delete ");
+            input.extend_from_slice(name);
+            input.push(b'\n');
+        }
     }
-    Ok(())
+    if input.is_empty() {
+        return Ok(());
+    }
+    // One git for every ref: a workspace can have thousands.
+    git_fed(tools, main, env, &["update-ref", "--stdin"], &input).await.map(|_| ())
+}
+
+/// `git for-each-ref --format=%(refname) <prefix>`, whole: `run` keeps only
+/// the end of a long list.
+async fn list_refs(tools: &Tools, folder: &Path, env: &Env, prefix: &str) -> Result<Vec<u8>, EngineError> {
+    let what = "git for-each-ref";
+    let (done, listed) = run_to_vec(
+        &tools.git,
+        &["for-each-ref", "--format=%(refname)", prefix],
+        folder,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .instrument(tracing::info_span!("git", command = %what))
+    .await?;
+    done.ok(what)?;
+    Ok(listed)
 }
 
 /// What `tree_now` made.

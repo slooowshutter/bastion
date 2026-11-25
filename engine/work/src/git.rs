@@ -11,7 +11,7 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_TIMEOUT;
 use pitwall_protocol::pb;
 
-use crate::tools::{Tools, run};
+use crate::tools::{Tools, run, run_to_vec};
 
 /// The environment of a tool run: pairs of a name and a value.
 pub type Env = [(String, String)];
@@ -88,14 +88,13 @@ pub async fn common_dir(tools: &Tools, folder: &Path, env: &Env) -> Result<PathB
 
 /// Every path that git tracks in this worktree (`git ls-files -z`).
 pub async fn tracked(tools: &Tools, worktree: &Path, env: &Env) -> Result<BTreeSet<String>, EngineError> {
-    let outcome = run(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT)
-        .await?
-        .ok("git ls-files")?;
-    Ok(outcome
-        .stdout
-        .split('\0')
+    // Whole: `run` keeps only the end of a long list.
+    let (outcome, listed) = run_to_vec(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT).await?;
+    outcome.ok("git ls-files")?;
+    Ok(listed
+        .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
-        .map(str::to_string)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect())
 }
 

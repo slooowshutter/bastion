@@ -80,7 +80,20 @@ impl ToolRun {
 /// is `TOOL_FAILED`. A program that cannot start is `TOOL_FAILED` too, with
 /// the cause.
 pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)], timeout: Duration) -> Result<ToolRun, EngineError> {
-    run_with(program, args, cwd, env, timeout, None, false).await
+    Ok(run_with(program, args, cwd, env, timeout, Out::Tail, false).await?.0)
+}
+
+/// As `run`, and everything that the tool prints on stdout, whole, with no
+/// limit: `stdout` of the answer is empty. For a list that can be longer
+/// than `TOOL_OUTPUT_MAX_BYTES`.
+pub async fn run_to_vec(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<(ToolRun, Vec<u8>), EngineError> {
+    run_with(program, args, cwd, env, timeout, Out::Whole, false).await
 }
 
 /// As `run`, and everything that the tool prints on stdout goes to the new
@@ -94,7 +107,17 @@ pub async fn run_to_file(
     timeout: Duration,
     out: &Path,
 ) -> Result<ToolRun, EngineError> {
-    run_with(program, args, cwd, env, timeout, Some(out), false).await
+    Ok(run_with(program, args, cwd, env, timeout, Out::File(out), false).await?.0)
+}
+
+/// Where the stdout of a tool goes.
+enum Out<'a> {
+    /// Its last `TOOL_OUTPUT_MAX_BYTES`, in `ToolRun::stdout`.
+    Tail,
+    /// All of it, beside the `ToolRun`.
+    Whole,
+    /// A new file.
+    File(&'a Path),
 }
 
 /// Global options of git that take the next argument as their value.
@@ -255,7 +278,17 @@ pub(crate) async fn add_update_excluding(
     timeout: Duration,
 ) -> Result<ToolRun, EngineError> {
     let from = format!("--pathspec-from-file={}", pathspecs.display());
-    run_with(git, &["add", "-u", &from, "--pathspec-file-nul"], cwd, env, timeout, None, true).await
+    Ok(run_with(
+        git,
+        &["add", "-u", &from, "--pathspec-file-nul"],
+        cwd,
+        env,
+        timeout,
+        Out::Tail,
+        true,
+    )
+    .await?
+    .0)
 }
 
 async fn run_with(
@@ -264,19 +297,20 @@ async fn run_with(
     cwd: &Path,
     env: &[(String, String)],
     timeout: Duration,
-    to_file: Option<&Path>,
+    out_to: Out<'_>,
     magic: bool,
-) -> Result<ToolRun, EngineError> {
+) -> Result<(ToolRun, Vec<u8>), EngineError> {
     let name = program
         .file_name()
         .map_or_else(|| program.display().to_string(), |n| n.to_string_lossy().to_string());
     let what = format!("{name} {}", args.first().copied().unwrap_or(""));
-    let stdout_to = match to_file {
-        Some(path) => {
+    let stdout_to = match out_to {
+        Out::File(path) => {
             Stdio::from(std::fs::File::create(path).map_err(|error| EngineError::internal("the file for the output of a tool", error))?)
         }
-        None => Stdio::piped(),
+        Out::Tail | Out::Whole => Stdio::piped(),
     };
+    let whole = matches!(out_to, Out::Whole);
     let mut child = command_with(program, args, cwd, env, magic)
         .stdout(stdout_to)
         .stderr(Stdio::piped())
@@ -295,8 +329,8 @@ async fn run_with(
     // behind (ssh keeps one for its shared connection) can hold them open.
     let (out, err) = (Kept::default(), Kept::default());
     let readers = [
-        tokio::spawn(read_end(stdout, out.clone())),
-        tokio::spawn(read_end(stderr, err.clone())),
+        tokio::spawn(read_end(stdout, out.clone(), whole)),
+        tokio::spawn(read_end(stderr, err.clone(), false)),
     ];
     let ended = tokio::time::timeout(timeout, child.wait()).await;
     if ended.is_ok() {
@@ -316,11 +350,16 @@ async fn run_with(
     match ended {
         Ok(status) => {
             let status = status.map_err(|error| EngineError::new(ErrorCode::ToolFailed, format!("{what}: {error}")))?;
-            Ok(ToolRun {
+            let run = ToolRun {
                 status: status.code(),
-                stdout: text_of(&out),
+                stdout: if whole { String::new() } else { text_of(&out) },
                 stderr: text_of(&err),
-            })
+            };
+            let all = match (whole, out.lock()) {
+                (true, Ok(mut bytes)) => std::mem::take(&mut *bytes),
+                _ => Vec::new(),
+            };
+            Ok((run, all))
         }
         Err(_) => {
             if let Some(group) = pid.and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
@@ -349,8 +388,9 @@ fn text_of(kept: &Kept) -> String {
 }
 
 /// Reads a pipe to its end into `kept`, which never holds much more than
-/// `TOOL_OUTPUT_MAX_BYTES`: the start of a long output is dropped.
-async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) {
+/// `TOOL_OUTPUT_MAX_BYTES`: the start of a long output is dropped. `whole`:
+/// nothing is dropped.
+async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, whole: bool) {
     let Some(mut pipe) = pipe else { return };
     let mut buf = [0u8; 8192];
     loop {
@@ -359,7 +399,7 @@ async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) {
             Ok(n) => {
                 let Ok(mut bytes) = kept.lock() else { break };
                 bytes.extend_from_slice(&buf[..n]);
-                if bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
+                if !whole && bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
                     let cut = bytes.len() - TOOL_OUTPUT_MAX_BYTES;
                     bytes.drain(..cut);
                 }
