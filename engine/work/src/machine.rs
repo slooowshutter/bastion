@@ -654,15 +654,26 @@ mod tests {
         assert!(health.now_ms - health.boot_ms >= 130 * 86_400_000 - 1_000);
         assert_eq!(health.memory_free_percent, Some(61));
         assert!(health.disk_total_bytes > 0);
-        let texts: Vec<(&str, &str)> = health.lines.iter().map(|line| (line.text.as_str(), line.fix.as_str())).collect();
-        assert_eq!(texts[0], ("fseventsd has used all of one CPU for 18 weeks.", "Restart this Mac."));
+        // The disk of the Mac that runs the test can add its own line: each line is found by its kind.
+        let line = |kind: &str| {
+            health
+                .lines
+                .iter()
+                .find(|line| line.kind == kind)
+                .map(|line| (line.text.as_str(), line.fix.as_str()))
+        };
         assert_eq!(
-            texts[1],
-            (
+            line("hot_process"),
+            Some(("fseventsd has used all of one CPU for 18 weeks.", "Restart this Mac."))
+        );
+        assert_eq!(
+            line("agent_start"),
+            Some((
                 "Claude starts in 41 s on account b, near the 60 s limit.",
                 "Restart this Mac: every start waits for fseventsd."
-            )
+            ))
         );
+        assert_eq!(health.lines[0].kind, "hot_process", "a problem comes first");
         assert_eq!(health.accounts.len(), 1);
         let ids: Vec<&str> = health.come_back.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, ["auto_login", "filevault", "power_restart", "sleep"]);
