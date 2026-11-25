@@ -623,6 +623,14 @@ fn poisoned<T>(_: T) -> EngineError {
     EngineError::internal("the chats", "their lock is poisoned")
 }
 
+/// The paragraph of the start instruction that asks for the test items of
+/// the owner (CONTRACTS-17.md 7.4 rule 1).
+const REVIEW_INSTRUCTION: &str = "When you finish a change that a person can see (a page, a screen, a form, a button, an email), \
+     write `.context/review.json` with what the owner should test: \
+     `{\"items\":[{\"id\":\"signup\",\"title\":\"Test the new sign-up form\",\"url\":\"/signup\",\"steps\":[\"Sign up with a new email\"],\"expect\":\"You land on the dashboard\"}]}`. \
+     `url` is a full http(s) address or a path on the workspace's dev server. \
+     Write the whole file each time; leave out what needs no human eyes.";
+
 /// The start instruction of an agent process (CONTRACTS-3.md section 13).
 pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> String {
     let mut lines = Vec::new();
@@ -642,6 +650,11 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
          Files that the user attached are in .context/attachments/."
             .to_string(),
     );
+    // Part 17 (CONTRACTS-17.md 7.4 rule 1): what the owner tests. Only a
+    // worktree has test items: a plain folder has no progress.
+    if project.kind != pb::ProjectKind::Folder {
+        lines.push(REVIEW_INSTRUCTION.to_string());
+    }
     if !project.settings.shared_folders.is_empty() {
         lines.push(format!(
             "These paths are links to folders that every workspace of this project shares. \
@@ -1276,6 +1289,8 @@ impl Engine {
             }
             Some(Event::ChatUpserted(now.clone()))
         });
+        // Part 17 (CONTRACTS-17.md 7.6): the progress of its workspace follows.
+        self.inner.progress.changed(&now.workspace_id);
         st.published = Some(now);
     }
 
@@ -4201,13 +4216,19 @@ mod tests {
             "You work in a git worktree of the project \"alpha\", on the branch ana/caracas, made from origin/main.\n\
              The folder .context/ is for notes, plans and files that must not be committed. Git ignores it. \
              Files that the user attached are in .context/attachments/.\n\
+             When you finish a change that a person can see (a page, a screen, a form, a button, an email), \
+             write `.context/review.json` with what the owner should test: \
+             `{\"items\":[{\"id\":\"signup\",\"title\":\"Test the new sign-up form\",\"url\":\"/signup\",\"steps\":[\"Sign up with a new email\"],\"expect\":\"You land on the dashboard\"}]}`. \
+             `url` is a full http(s) address or a path on the workspace's dev server. \
+             Write the whole file each time; leave out what needs no human eyes.\n\
              These paths are links to folders that every workspace of this project shares. \
              A change there is a change for all of them: data, models/cache.\n\
              A dev server must listen on the port in $PITWALL_PORT (4010). The 10 ports from it are free for this workspace."
         );
-        // A line whose condition is false is left out.
+        // A line whose condition is false is left out. Part 17 (CONTRACTS-17.md
+        // 7.4 rule 1): the paragraph of the test items is the third line.
         let plain = pb::Workspace { port_base: 0, ..workspace };
-        assert_eq!(start_instruction(&project(pb::ProjectKind::Git, &[]), &plain).lines().count(), 2);
+        assert_eq!(start_instruction(&project(pb::ProjectKind::Git, &[]), &plain).lines().count(), 3);
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub mod subagents;
 // Part 11 (CONTRACTS-11.md 2.1): the talks and the voice settings, card E1101.
 pub mod talks;
 pub mod terminals;
+// Part 17 (CONTRACTS-17.md 7.5): the table `test_answer`, card E1712.
+pub mod test_answers;
 pub mod tools;
 pub mod usage;
 pub mod usage_query;

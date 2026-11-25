@@ -167,6 +167,8 @@ pub(crate) struct Inner {
     /// Part 13: the finder's answers, the runs in progress and the sessions
     /// of the database browser (CONTRACTS-13.md 3.2, 3.3, 3.10).
     pub(crate) data: crate::data::Data,
+    /// Part 17: the progress of each workspace and its loop (CONTRACTS-17.md 7.6).
+    pub(crate) progress: crate::progress::ProgressWatch,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -528,6 +530,7 @@ impl Engine {
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
                 data: Default::default(),
+                progress: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -616,6 +619,8 @@ impl Engine {
         crate::git_stream::watch_every_workspace(&engine);
         // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
         crate::logs::start(&engine);
+        // Part 17 (CONTRACTS-17.md 7.6), card E1712: the progress of every workspace, beside the engine.
+        crate::progress::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -953,6 +958,8 @@ impl Engine {
             });
             Some(Event::WorkspaceUpserted(workspace.clone()))
         });
+        // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
+        self.inner.progress.changed(&workspace.workspace_id);
     }
 
     fn publish_organization(&self, organization: &pb::Organization) {
