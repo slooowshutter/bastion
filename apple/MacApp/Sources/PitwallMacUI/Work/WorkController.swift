@@ -336,6 +336,8 @@ public final class WorkController: ObservableObject {
         let workspaces = work(of: currentHostID)?.workspaces ?? []
         view.list.moveStates = Dictionary(
             workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
+        // Card A1711. The chip of each workspace's stage.
+        view.list.progress = WorkspaceStages.shown(in: work(of: currentHostID))
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)

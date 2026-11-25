@@ -547,6 +547,8 @@ public final class ChatController {
         // Card A1704b: the line of a machine that does not answer has its button while it is that line.
         pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+        // Card A1711: the line of the workspace's stage above the chat.
+        pane.progress = WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: hosts().first { $0.chip.id == shown.hostID }?.work)
     }
 
     /// Card A935. Why a chat takes nothing from the app: its workspace

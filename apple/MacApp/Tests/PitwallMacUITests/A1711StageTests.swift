@@ -460,6 +460,58 @@ struct A1711StageTests {
         }
     }
 
+    // MARK: The wiring
+
+    @Test func a1711_theWorkAndTheChatGiveTheListAndTheLineTheProgressOfTheirHost_andNoneOnceTheWorkspaceIsArchived() throws {
+        let window = try Fixture.dockWindow(style: StyleModel(defaults: MemoryDefaults()))
+        defer {
+            window.close()
+            Theme.style = Theme.defaultStyle
+        }
+        let chat = try #require(window.chat)
+        let work = try #require(window.work)
+        let shell = try #require(window.workShell)
+        let list = try #require((shell.view.list as? WorkPanelView)?.list)
+        #expect(list.progress.isEmpty && chat.pane.progress == nil, "the fixture's host sends no progress")
+
+        // The host's snapshot brings the progress: the controllers give it to the list and to the line.
+        var progress = A1711Sample.progress(front: "in-review", now: a1711Now)
+        var archived = false
+        let workHosts = work.hosts
+        let chatHosts = chat.hosts
+        let host: @MainActor ([WorkHost]) -> [WorkHost] = { hosts in
+            A1711Sample.adding(progress, to: hosts).map { host in
+                guard archived, host.chip.id == Fixture.workHostID else { return host }
+                var state = host.work
+                for index in state.workspaces.indices where state.workspaces[index].workspaceID == Fixture.chatWorkspaceID {
+                    state.workspaces[index].state = .archived
+                }
+                return WorkHost(chip: host.chip, work: state)
+            }
+        }
+        work.hosts = { host(workHosts()) }
+        chat.hosts = { host(chatHosts()) }
+        shell.render()
+        chat.render()
+        #expect(list.progress.count == 11, "the eleven listed workspaces; the two archived ones keep theirs unseen")
+        #expect(chat.pane.progress?.workspaceID == Fixture.chatWorkspaceID)
+        #expect(text(chat.pane, StageID.lineText) == "In review · 4 left · next: the agent finishes")
+
+        // A newer progress: both follow at the next render.
+        progress[Fixture.chatWorkspaceID] = A1711Sample.progress(front: "ready-to-merge", now: a1711Now)[Fixture.chatWorkspaceID]
+        shell.render()
+        chat.render()
+        #expect(text(chat.pane, StageID.lineText) == "Ready to merge · 1 left · next: you merge")
+        #expect((find(list, StageID.chip(Fixture.chatWorkspaceID)) as? StageChipView)?.chip.word == "Ready to merge")
+
+        // Archived while its progress lingers: no stage anywhere.
+        archived = true
+        shell.render()
+        chat.render()
+        #expect(list.progress[Fixture.chatWorkspaceID] == nil && find(list, StageID.chip(Fixture.chatWorkspaceID)) == nil)
+        #expect(chat.pane.progress == nil && find(chat.pane, StageID.line) == nil)
+    }
+
     // MARK: The fixture and its pictures
 
     @Test func a1711_theFixtureFlag() {
