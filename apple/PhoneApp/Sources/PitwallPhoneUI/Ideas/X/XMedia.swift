@@ -207,7 +207,8 @@ struct XVideo: View {
     private func start() {
         guard !waiting else { return }
         failure = nil
-        guard let url = medium.bestVideoURL else {
+        // Only X's own address plays from the network; anything else, the host's copy.
+        guard let url = XMediaAddress.allowed(medium.bestVideoURL) else {
             Task { await fromHost() }
             return
         }

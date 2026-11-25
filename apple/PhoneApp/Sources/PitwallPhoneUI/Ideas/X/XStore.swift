@@ -26,6 +26,23 @@ enum XMediaError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+/// The only addresses of X's media that the phone reads or plays, as the
+/// host downloads them (CONTRACTS-18.md 4.5): `https` on pbs.twimg.com or
+/// video.twimg.com, with no user, password or port. The JSON of a post is
+/// data of the host: every address of a picture or a video goes through here.
+enum XMediaAddress {
+    static let hosts: Set<String> = ["pbs.twimg.com", "video.twimg.com"]
+
+    /// `url` when it is one of X's media, else nil.
+    static func allowed(_ url: URL?) -> URL? {
+        guard let url, url.scheme?.lowercased() == "https",
+            let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = parts.host?.lowercased(), hosts.contains(host),
+            parts.user == nil, parts.password == nil, parts.port == nil
+        else { return nil }
+        return url
+    }
+}
+
 @MainActor
 @Observable
 final class XStore {
@@ -310,7 +327,7 @@ final class XStore {
         guard let bar = id.firstIndex(of: "|") else { throw XMediaError.unknown }
         let (kind, value) = (id[..<bar], String(id[id.index(after: bar)...]))
         if kind == "avatar" {
-            guard let url = URL(string: value) else { throw XMediaError.notX }
+            guard let url = XMediaAddress.allowed(URL(string: value)) else { throw XMediaError.notX }
             return try await fetch(url)
         }
         let preview = kind == "preview"
@@ -322,7 +339,8 @@ final class XStore {
                 ideasLog.notice("x media \(value, privacy: .public) from the host failed, from X now: \(String(describing: error), privacy: .public)")
             }
         }
-        guard let url = preview ? medium.previewURL : medium.url else { throw XMediaError.unknown }
+        guard let address = preview ? medium.previewURL : medium.url else { throw XMediaError.unknown }
+        guard let url = XMediaAddress.allowed(address) else { throw XMediaError.notX }
         return try await fetch(url)
     }
 
@@ -383,9 +401,7 @@ final class XStore {
 
     /// The bytes at `url`, an address of X's media only.
     nonisolated static func download(_ url: URL) async throws -> Data {
-        guard url.scheme == "https", let site = url.host, ["pbs.twimg.com", "video.twimg.com"].contains(site) else {
-            throw XMediaError.notX
-        }
+        guard let url = XMediaAddress.allowed(url) else { throw XMediaError.notX }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         let (data, response) = try await URLSession.shared.data(for: request)

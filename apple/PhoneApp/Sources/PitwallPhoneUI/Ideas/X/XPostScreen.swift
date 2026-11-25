@@ -313,26 +313,50 @@ struct XPostScreen: View {
 }
 
 /// The text of a post with its links, `@names` and `#tags` in the color of
-/// links; a tap opens them (a link in the browser, a name or a tag on X).
+/// links. The JSON is data of the host (CONTRACTS-7.md 9.4): a part is a link
+/// only when `SafeLink` takes its target, and a tap goes through
+/// `SafeLink.activate`, so the target shows first when the text differs.
 struct XPostText: View {
     var post: XPostContent
     var size: CGFloat
     var line: CGFloat
-    var lines: Int? = nil
+
+    @Environment(\.openURL) private var openURL
+    /// The link whose target shows before it opens.
+    @State private var confirming: SafeLink?
 
     var body: some View {
         Text(Self.attributed(post.segments))
             .phoneFont(size, lineHeight: line)
             .foregroundStyle(C.text)
             .tint(X.link)
-            .lineLimit(lines)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .environment(\.openURL, OpenURLAction { url in
+                switch Self.tap(url, in: post.segments) {
+                case .open(let link):
+                    link.open { openURL($0) }
+                    return .handled
+                case .confirm(let link):
+                    confirming = link
+                    return .handled
+                case .ignore:
+                    return .discarded
+                }
+            })
+            .confirmationDialog(
+                confirming?.url.absoluteString ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                titleVisibility: .visible, presenting: confirming
+            ) { link in
+                Button("Open") { link.open { openURL($0) } }
+                Button("Cancel", role: .cancel) {}
+            }
     }
 
     /// The segments as one text: the plain parts as they are (never read
-    /// as Markdown), the others as links.
+    /// as Markdown); a link, a name or a tag as a link when `SafeLink` takes
+    /// its target, else as plain text.
     nonisolated static func attributed(_ segments: [XPostContent.Segment]) -> AttributedString {
         var text = AttributedString()
         for segment in segments {
@@ -341,12 +365,42 @@ struct XPostText: View {
                 text += AttributedString(plain)
             case .link(let shown, let url), .mention(let shown, let url), .hashtag(let shown, let url):
                 var part = AttributedString(shown)
-                part.link = url
-                part.foregroundColor = X.link
+                if let link = SafeLink(url) {
+                    part.link = link.url
+                    part.foregroundColor = X.link
+                }
                 text += part
             }
         }
         return text
+    }
+
+    /// What a tap on `url` does.
+    enum Tap: Equatable {
+        /// Its text is its target: it opens.
+        case open(SafeLink)
+        /// Its text is not its target: the target shows first.
+        case confirm(SafeLink)
+        /// Not a link of this post that may open: nothing.
+        case ignore
+    }
+
+    /// A tap on `url` in the text: only a link of the post that `SafeLink`
+    /// takes, through `SafeLink.activate`.
+    @MainActor static func tap(_ url: URL, in segments: [XPostContent.Segment]) -> Tap {
+        for segment in segments {
+            let shown: String
+            let target: URL
+            switch segment {
+            case .text: continue
+            case .link(let text, let link), .mention(let text, let link), .hashtag(let text, let link): (shown, target) = (text, link)
+            }
+            guard target == url, let link = SafeLink(target) else { continue }
+            var result = Tap.ignore
+            link.activate(shown: shown, open: { _ in result = .open(link) }, confirm: { result = .confirm($0) })
+            return result
+        }
+        return .ignore
     }
 }
 
@@ -396,15 +450,20 @@ struct XQuotedCard: View {
 }
 
 /// Opens a post on X: in the app of X when the phone has it, else in Safari.
+/// The address is the post's own (`https://x.com/<username>/status/<id>`),
+/// and still opens only when `SafeLink` takes it.
 enum XOpen {
-    @MainActor static func onX(_ link: URL, openURL: OpenURLAction) {
-        #if os(iOS)
-        UIApplication.shared.open(link, options: [.universalLinksOnly: true]) { opened in
-            if !opened { UIApplication.shared.open(link) }
+    @MainActor static func onX(_ address: URL, openURL: OpenURLAction) {
+        guard let link = SafeLink(address) else { return }
+        link.open { url in
+            #if os(iOS)
+            UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { opened in
+                if !opened { UIApplication.shared.open(url) }
+            }
+            #else
+            openURL(url)
+            #endif
         }
-        #else
-        openURL(link)
-        #endif
     }
 }
 

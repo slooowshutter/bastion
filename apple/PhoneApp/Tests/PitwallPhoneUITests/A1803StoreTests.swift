@@ -531,3 +531,74 @@ actor A1803Fetched {
     #expect(post.fullTile(IdeaPhotoTile(id: "media|k", width: 3, height: 2)) == IdeaPhotoTile(id: "media|k", width: 3, height: 2))
     #expect(XStore.postGone == "This post is not on this phone any more. Pull the list of ideas to refresh it.")
 }
+
+// MARK: The data of the host is not trusted
+
+@MainActor @Test func a1803_onlyXsMediaAddressesLoadOrPlay() async throws {
+    for good in ["https://pbs.twimg.com/media/a.jpg", "https://video.twimg.com/amplify_video/1/vid/a.mp4", "HTTPS://PBS.TWIMG.COM/media/a.jpg"] {
+        #expect(XMediaAddress.allowed(URL(string: good)) != nil, "\(good)")
+    }
+    for bad in [
+        "http://pbs.twimg.com/media/a.jpg", "https://evil.example/a.jpg", "https://pbs.twimg.com.evil.example/a.jpg",
+        "https://user@pbs.twimg.com/a.jpg", "https://pbs.twimg.com:8443/a.jpg", "file:///etc/hosts", "javascript:alert(1)",
+    ] {
+        #expect(XMediaAddress.allowed(URL(string: bad)) == nil, "\(bad)")
+    }
+    #expect(XMediaAddress.allowed(nil) == nil)
+
+    // A post whose addresses are not X's: nothing is read from them.
+    let json = ##"{"data": {"id": "77", "author_id": "1", "text": "Look", "attachments": {"media_keys": ["3_bad", "13_bad"]}}, "includes": {"users": [{"id": "1", "name": "Eve", "username": "eve", "profile_image_url": "https://evil.example/eve_normal.jpg"}], "media": [{"media_key": "3_bad", "type": "photo", "url": "https://evil.example/a.jpg", "width": 10, "height": 10}, {"media_key": "13_bad", "type": "video", "preview_image_url": "http://pbs.twimg.com/p.jpg", "width": 16, "height": 9, "variants": [{"content_type": "video/mp4", "bit_rate": 1, "url": "https://evil.example/v.mp4"}]}]}}"##
+    let host = A1803Host()
+    host.answer = { body in
+        guard case .listXPosts = body else { return A1803Host.samples(body) }
+        var post = PWXPost()
+        post.postID = "77"
+        post.json = json
+        post.seq = 1
+        post.media = ["3_bad", "13_bad"].map { key in
+            var medium = PWXMedia()
+            medium.mediaKey = key
+            medium.state = "waiting"
+            return medium
+        }
+        var page = PWXPosts()
+        page.posts = [post]
+        return .xPosts(page)
+    }
+    let fetched = A1803Fetched()
+    let store = a1803_store(host, fetched: fetched)
+    await store.refreshPosts()
+    let content = try #require(store.posts.first?.content)
+    await store.pictures.load(XPictureID.avatar(try #require(content.avatarURL)), .thumb)
+    await store.pictures.load(XPictureID.media("3_bad"), .thumb)
+    await store.pictures.load(XPictureID.preview("13_bad"), .thumb)
+    #expect(await fetched.urls.isEmpty)
+    #expect(store.tile(XPictureID.media("3_bad"), width: 10, height: 10, .thumb).failed)
+    // The video does not play from that address: the host's copy, or nothing.
+    #expect(content.media[1].bestVideoURL != nil && XMediaAddress.allowed(content.media[1].bestVideoURL) == nil)
+}
+
+@MainActor @Test func a1803_theLinksOfAPostOpenOnlyThroughSafeLink() throws {
+    let github = try #require(URL(string: "https://github.com/acme/hooks"))
+    let plain = try #require(URL(string: "https://example.com/a"))
+    let script = try #require(URL(string: "javascript:alert(1)"))
+    let spoofed = try #require(URL(string: "https://x.com@evil.example/"))
+    let mention = try #require(URL(string: "https://x.com/samrivera"))
+    let segments: [XPostContent.Segment] = [
+        .text("See "), .link(shown: "github.com/acme/hooks", url: github), .text(", "), .link(shown: "https://example.com/a", url: plain),
+        .text(", "), .link(shown: "click me", url: script), .text(", "), .link(shown: "x.com", url: spoofed), .text(" by "),
+        .mention("@samrivera", url: mention),
+    ]
+    let text = XPostText.attributed(segments)
+    #expect(String(text.characters) == "See github.com/acme/hooks, https://example.com/a, click me, x.com by @samrivera")
+    #expect(text.runs.compactMap(\.link) == [github, plain, mention], "a target SafeLink refuses is plain text")
+
+    // A link whose text is its target opens; one whose text differs shows its target first.
+    #expect(XPostText.tap(plain, in: segments) == .open(try #require(SafeLink(plain))))
+    #expect(XPostText.tap(github, in: segments) == .confirm(try #require(SafeLink(github))))
+    #expect(XPostText.tap(mention, in: segments) == .confirm(try #require(SafeLink(mention))))
+    // Never what SafeLink refuses, nor an address that is not a link of the post.
+    #expect(XPostText.tap(script, in: segments) == .ignore)
+    #expect(XPostText.tap(spoofed, in: segments) == .ignore)
+    #expect(XPostText.tap(try #require(URL(string: "https://elsewhere.example/")), in: segments) == .ignore)
+}
