@@ -56,7 +56,7 @@ extension PhoneTheme {
     }
 }
 
-/// The pages of the Ideas tab. Card A1603: Asks, every Build it (CONTRACTS-16.md 7).
+/// The pages of the Ideas tab. Card A1803: Asks, every Build it (CONTRACTS-18.md 7).
 enum IdeasPage: String, CaseIterable, Sendable {
     case ideas, talks, asks
 

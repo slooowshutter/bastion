@@ -24,8 +24,8 @@
 //! And part 12 (CONTRACTS-12.md 10.6): commands 111 to 120, results 75 to
 //! 80, and the event `start_steps` (28): a connection of version 1 gets no
 //! transient one, and a stored one as a `raw` event, so its numbers have no
-//! gap. And part 16, the Vault, bookmarks from X, Build it and Asks
-//! (CONTRACTS-16.md, "Protocol rules"): commands 140 to 151, results 95 to
+//! gap. And part 18, the Vault, bookmarks from X, Build it and Asks
+//! (CONTRACTS-18.md, "Protocol rules"): commands 140 to 151, results 95 to
 //! 102.
 //!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
@@ -153,7 +153,7 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::LogFileAction(_)
                 | Body::SetLogSettings(_)
                 | Body::ReadLogFile(_)
-                // Part 16 (CONTRACTS-16.md, "Protocol rules").
+                // Part 18 (CONTRACTS-18.md, "Protocol rules").
                 | Body::ListVault(_)
                 | Body::SetVaultKey(_)
                 | Body::RemoveVaultKey(_)
@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn e1601_the_commands_of_part_16_need_protocol_2() {
+    fn e1801_the_commands_of_part_18_need_protocol_2() {
         for body in [
             Body::ListVault(pb::ListVault {}),
             Body::SetVaultKey(pb::SetVaultKey::default()),

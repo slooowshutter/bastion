@@ -24,7 +24,7 @@ public enum SettingsPageID: String, CaseIterable, Sendable {
     case account, usage, appearance, theme
     case statusBar = "statusbar"
     case chat, editor, terminal, notifications, approvals, projects, agents
-    /// Card A1601. The Vault: every key Bastion needs, after Agents (CONTRACTS-16.md 6.1).
+    /// Card A1801. The Vault: every key Bastion needs, after Agents (CONTRACTS-18.md 6.1).
     case vault
     case machines
     /// Card A1204. "Files and logs", after Machines (CONTRACTS-12.md 10.5).

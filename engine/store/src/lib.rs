@@ -23,7 +23,7 @@ use rusqlite::Connection;
 pub mod agents;
 // Part 12 (CONTRACTS-12.md 9.6): the table `agent_approval_mode`, card E1203.
 pub mod approval_modes;
-// Part 16 (CONTRACTS-16.md section 9): the table `ask`, card E1602.
+// Part 18 (CONTRACTS-18.md section 9): the table `ask`, card E1802.
 pub mod asks;
 mod backup;
 // Part 12 (CONTRACTS-12.md 4.1): the table `chat_start`, card E1201.
@@ -50,7 +50,7 @@ pub mod usage;
 pub mod usage_query;
 pub mod voice_settings;
 pub mod workspaces;
-// Part 16 (CONTRACTS-16.md section 9): the posts of X, card E1601.
+// Part 18 (CONTRACTS-18.md section 9): the posts of X, card E1801.
 pub mod x_posts;
 
 pub use chat_start::ChatStartRow;
@@ -94,10 +94,10 @@ const MIGRATIONS: [&str; 15] = [
     include_str!("../../migrations/0011_part12_servers.sql"),
     include_str!("../../migrations/0012_part12_modes.sql"),
     include_str!("../../migrations/0013_part12_logs.sql"),
-    // Part 16 (CONTRACTS-16.md section 9): posts bookmarked on X, their
+    // Part 18 (CONTRACTS-18.md section 9): posts bookmarked on X, their
     // media and folders, and the asks of Build it. 0015 to 0019 are held in
     // other workspaces.
-    include_str!("../../migrations/0020_part16.sql"),
+    include_str!("../../migrations/0025_part18.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md

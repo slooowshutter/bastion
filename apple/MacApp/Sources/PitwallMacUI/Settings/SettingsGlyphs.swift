@@ -254,7 +254,7 @@ extension SettingsGlyph {
                 pen.line(8, y)
             }
         case .key:
-            // Card A1601. Lucide's `key`: the bit, the shaft, and the ring.
+            // Card A1801. Lucide's `key`: the bit, the shaft, and the ring.
             pen.move(15.5, 7.5)
             pen.line(17.8, 9.8)
             pen.arc(1, sweep: false, 19.2, 9.8)

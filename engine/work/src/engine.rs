@@ -1052,12 +1052,12 @@ impl Engine {
             {
                 refused("Use the app.")
             }
-            // Part 16 (CONTRACTS-16.md, "The approver rule"): the keys of the
+            // Part 18 (CONTRACTS-18.md, "The approver rule"): the keys of the
             // Vault and the sign-in to X are the Mac app's. An agent on the
             // host speaks as `cli`; a phone lists and syncs, never sets a key.
             _ if needs_mac(body) && cli => refused("Use the app."),
             _ if needs_mac(body) && !approver => refused("Do this from Bastion on a Mac."),
-            // Part 16, the rest, by the rule of part 10 (CONTRACTS-10.md 2.2).
+            // Part 18, the rest, by the rule of part 10 (CONTRACTS-10.md 2.2).
             Body::ListVault(_)
             | Body::ReadXAccount(_)
             | Body::SyncX(_)
@@ -1355,11 +1355,11 @@ impl Engine {
             Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
             Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
-            // Part 16 (CONTRACTS-16.md section 2), card E1603: `vault.rs`.
+            // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
             Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),
             Body::RemoveVaultKey(remove) => self.remove_vault_key(remove).await.map(Outcome::Vault),
-            // Part 16 (CONTRACTS-16.md sections 3 and 4), card E1601: `x.rs`.
+            // Part 18 (CONTRACTS-18.md sections 3 and 4), card E1801: `x.rs`.
             Body::BeginXLogin(begin) => self.begin_x_login(begin).await.map(Outcome::XLogin),
             Body::FinishXLogin(finish) => self.finish_x_login(finish).await.map(Outcome::XAccount),
             Body::SignOutX(_) => self.sign_out_x().await.map(Outcome::XAccount),
@@ -1367,7 +1367,7 @@ impl Engine {
             Body::SyncX(_) => self.sync_x().await.map(Outcome::XSync),
             Body::ListXPosts(list) => self.list_x_posts(list).await.map(Outcome::XPosts),
             Body::ReadXMedia(read) => self.read_x_media(read).await.map(Outcome::XMediaChunk),
-            // Part 16 (CONTRACTS-16.md section 5), card E1602: `builds.rs`.
+            // Part 18 (CONTRACTS-18.md section 5), card E1802: `builds.rs`.
             Body::StartBuild(start) => self.start_build(start, caller).await.map(Outcome::Ask),
             Body::ListAsks(_) => self.list_asks().await.map(Outcome::Asks),
             // The connection layer answers these before the upper engine (8.1).
@@ -2053,7 +2053,7 @@ fn needs_approver(body: &Body) -> bool {
     )
 }
 
-/// Part 16 (CONTRACTS-16.md, "The approver rule"): the commands that need
+/// Part 18 (CONTRACTS-18.md, "The approver rule"): the commands that need
 /// an approver, not `cli` (CONTRACTS-8.md 3.2), with their own text, since
 /// they are not a move.
 fn needs_mac(body: &Body) -> bool {

@@ -1,10 +1,10 @@
 import Foundation
 
-// Card A1600 (CONTRACTS-16.md 8.2). The commands of part 16 as calls of a
+// Card A1800 (CONTRACTS-18.md 8.2). The commands of part 18 as calls of a
 // connection: the Vault, X, Build it and Asks. Each one waits for its result
 // over any reconnect, as `Connection.run` does (`ChatCommands.swift`).
 
-/// What a Build it starts from (CONTRACTS-16.md 5.1).
+/// What a Build it starts from (CONTRACTS-18.md 5.1).
 public enum BuildSource: Equatable, Sendable {
     case idea(String)
     case xPost(String)
@@ -70,7 +70,7 @@ extension Connection {
     }
 
     /// Reads the new bookmarks, one at a time, and stops at the first known
-    /// one (CONTRACTS-16.md 4.1).
+    /// one (CONTRACTS-18.md 4.1).
     public func syncX() async throws -> PWXSync {
         guard case .xSync(let sync) = try await result(of: .syncX(PWSyncX())) else { throw Self.otherKind }
         return sync

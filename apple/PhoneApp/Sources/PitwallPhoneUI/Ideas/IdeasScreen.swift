@@ -159,7 +159,7 @@ struct IdeasValues: Equatable, Sendable {
         switch page {
         case .ideas: return count == 0 ? summary : count == 1 ? "1 idea" : "\(count) ideas"
         case .talks: return talksSummary
-        // Card A1603 gives Asks its line.
+        // Card A1803 gives Asks its line.
         case .asks: return ""
         }
     }

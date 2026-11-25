@@ -1,7 +1,7 @@
-//! Card E1602. Build it and Asks (CONTRACTS-16.md section 5): a post or an
+//! Card E1802. Build it and Asks (CONTRACTS-18.md section 5): a post or an
 //! idea becomes a workspace, its `.context/` files, an agent and its first
 //! message; every such ask is listed. The table is `pitwall_store::asks`.
-//! The lead's stubs: E1602 writes the bodies.
+//! The lead's stubs: E1802 writes the bodies.
 
 use pitwall_core::EngineError;
 use pitwall_protocol::pb;
@@ -11,7 +11,7 @@ use crate::engine::Engine;
 
 /// The answer of a command whose card is not built yet.
 fn not_built(what: &str) -> EngineError {
-    EngineError::internal(what, "not built yet (card E1602)")
+    EngineError::internal(what, "not built yet (card E1802)")
 }
 
 impl Engine {

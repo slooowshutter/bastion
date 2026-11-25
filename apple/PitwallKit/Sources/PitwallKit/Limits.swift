@@ -475,7 +475,7 @@ public enum Limits {
     /// The most the app reads of one log file into its viewer, in bytes: the
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
-    // The Vault, bookmarks from X, Build it: CONTRACTS-16.md section 1. Each
+    // The Vault, bookmarks from X, Build it: CONTRACTS-18.md section 1. Each
     // is also in `limits.rs`.
     /// `name` of a key of the owner's in the Vault, in UTF-8 bytes (`VAULT_NAME_MAX_BYTES`).
     public static let vaultNameMaxBytes = 64

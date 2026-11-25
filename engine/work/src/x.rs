@@ -1,6 +1,6 @@
-//! Card E1601. Signing in to X and the bookmarks, with their folders and
-//! media (CONTRACTS-16.md sections 3 and 4). The tables are
-//! `pitwall_store::x_posts`. The lead's stubs: E1601 writes the bodies, and
+//! Card E1801. Signing in to X and the bookmarks, with their folders and
+//! media (CONTRACTS-18.md sections 3 and 4). The tables are
+//! `pitwall_store::x_posts`. The lead's stubs: E1801 writes the bodies, and
 //! may add files under `x/`.
 
 use pitwall_core::EngineError;
@@ -10,7 +10,7 @@ use crate::engine::Engine;
 
 /// The answer of a command whose card is not built yet.
 fn not_built(what: &str) -> EngineError {
-    EngineError::internal(what, "not built yet (card E1601)")
+    EngineError::internal(what, "not built yet (card E1801)")
 }
 
 impl Engine {
@@ -53,9 +53,9 @@ impl Engine {
         Err(not_built("read_x_media"))
     }
 
-    /// Called by the Vault (E1603) when the Client ID of X changes or is
-    /// removed: signs X out, as `sign_out_x` does (CONTRACTS-16.md 2.2).
-    // ponytail: unused until the other card of part 16 calls it.
+    /// Called by the Vault (E1803) when the Client ID of X changes or is
+    /// removed: signs X out, as `sign_out_x` does (CONTRACTS-18.md 2.2).
+    // ponytail: unused until the other card of part 18 calls it.
     #[allow(dead_code)]
     pub(crate) async fn sign_out_for_vault(&self) {}
 }

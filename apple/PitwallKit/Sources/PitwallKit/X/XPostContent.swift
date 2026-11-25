@@ -1,6 +1,6 @@
 import Foundation
 
-// Card A1600 (CONTRACTS-16.md 8.1). A post bookmarked on X, read from the
+// Card A1800 (CONTRACTS-18.md 8.1). A post bookmarked on X, read from the
 // JSON the host keeps as X sent it (`{"data": …, "includes": …}`, 4.2), into
 // what the Mac and the iPhone draw. X renamed "tweet" to "post" in its API
 // (4.3): every key is read under both names.

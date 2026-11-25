@@ -368,7 +368,7 @@ enum SettingsGlyph {
     case user, gauge, palette, panelBottom, messageSquare, code, squareTerminal, bell, shieldCheck, folderGit, bot, laptop, keyboard
     /// Card A1204. The page "Files and logs".
     case fileText
-    /// Card A1601. The page "Vault" (CONTRACTS-16.md 6.1).
+    /// Card A1801. The page "Vault" (CONTRACTS-18.md 6.1).
     case key
 
     /// The glyph in a square of `size`, stroked in `color`.

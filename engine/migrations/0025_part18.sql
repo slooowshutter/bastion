@@ -1,4 +1,4 @@
--- Part 16 (CONTRACTS-16.md section 9). Additive: posts bookmarked on X,
+-- Part 18 (CONTRACTS-18.md section 9). Additive: posts bookmarked on X,
 -- their media and folders, and the asks of Build it.
 CREATE TABLE x_post (
     post_id TEXT PRIMARY KEY,          -- X's ID, digits

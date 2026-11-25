@@ -538,20 +538,20 @@ message Command {
     LogFileAction log_file_action = 118;
     SetLogSettings set_log_settings = 119;
     ReadLogFile read_log_file = 120;
-    // Part 16 (CONTRACTS-16.md). Protocol 2 only. 130 to 139 are left to
+    // Part 18 (CONTRACTS-18.md). Protocol 2 only. 161 to 169 are left to
     // parts of other workspaces.
-    ListVault list_vault = 140;
-    SetVaultKey set_vault_key = 141;
-    RemoveVaultKey remove_vault_key = 142;
-    BeginXLogin begin_x_login = 143;
-    FinishXLogin finish_x_login = 144;
-    SignOutX sign_out_x = 145;
-    ReadXAccount read_x_account = 146;
-    SyncX sync_x = 147;
-    ListXPosts list_x_posts = 148;
-    ReadXMedia read_x_media = 149;
-    StartBuild start_build = 150;
-    ListAsks list_asks = 151;
+    ListVault list_vault = 170;
+    SetVaultKey set_vault_key = 171;
+    RemoveVaultKey remove_vault_key = 172;
+    BeginXLogin begin_x_login = 173;
+    FinishXLogin finish_x_login = 174;
+    SignOutX sign_out_x = 175;
+    ReadXAccount read_x_account = 176;
+    SyncX sync_x = 177;
+    ListXPosts list_x_posts = 178;
+    ReadXMedia read_x_media = 179;
+    StartBuild start_build = 180;
+    ListAsks list_asks = 181;
   }
 }
 
@@ -675,16 +675,16 @@ message CommandResult {
     ApprovalModes approval_modes = 78;
     LogFiles log_files = 79;
     LogChunk log_chunk = 80;
-    // Part 16 (CONTRACTS-16.md). 87 to 94 are left to parts of other
+    // Part 18 (CONTRACTS-18.md). 87 to 109 are left to parts of other
     // workspaces.
-    Vault vault = 95;
-    XLogin x_login = 96;
-    XAccount x_account = 97;
-    XSync x_sync = 98;
-    XPosts x_posts = 99;
-    XMediaChunk x_media_chunk = 100;
-    Ask ask = 101;
-    Asks asks = 102;
+    Vault vault = 110;
+    XLogin x_login = 111;
+    XAccount x_account = 112;
+    XSync x_sync = 113;
+    XPosts x_posts = 114;
+    XMediaChunk x_media_chunk = 115;
+    Ask ask = 116;
+    Asks asks = 117;
   }
 }
 
@@ -3522,11 +3522,11 @@ message IdeaPhotoData {
   bytes data = 3;
 }
 
-// ==================================================================== part 16
-// The Vault, bookmarks from X, Build it and Asks (CONTRACTS-16.md). Every
+// ==================================================================== part 18
+// The Vault, bookmarks from X, Build it and Asks (CONTRACTS-18.md). Every
 // message here exists in protocol 2 only.
 
-// The keys of the Vault (CONTRACTS-16.md section 2). Answers `vault`.
+// The keys of the Vault (CONTRACTS-18.md section 2). Answers `vault`.
 message ListVault {}
 
 // Approver only. `key_id` "x_client_id" or "elevenlabs" sets that row and
@@ -3549,7 +3549,7 @@ message VaultKey {
   string name = 2;
   // What it is for: "Bookmarks from X", "Talk, the voice agent", "Added by you".
   string use = 3;
-  // "sk_••••7c1e", empty when not set (CONTRACTS-16.md 2.2).
+  // "sk_••••7c1e", empty when not set (CONTRACTS-18.md 2.2).
   string masked = 4;
   // 0 when not set.
   int64 set_ms = 5;
@@ -3560,7 +3560,7 @@ message Vault {
   repeated VaultKey keys = 1;
 }
 
-// Approver only. Begins a sign-in to X (CONTRACTS-16.md 3.2). Answers
+// Approver only. Begins a sign-in to X (CONTRACTS-18.md 3.2). Answers
 // `x_login`.
 message BeginXLogin {
   // X_LOGIN_PORT, the loopback port of the Mac app.
@@ -3602,7 +3602,7 @@ message XAccount {
   uint32 post_count = 12;
 }
 
-// Reads the new bookmarks, one at a time (CONTRACTS-16.md 4.1). Answers
+// Reads the new bookmarks, one at a time (CONTRACTS-18.md 4.1). Answers
 // `x_sync`.
 message SyncX {}
 
@@ -3613,7 +3613,7 @@ message XSync {
   XAccount account = 3;
 }
 
-// Answers `x_posts` (CONTRACTS-16.md 4.6).
+// Answers `x_posts` (CONTRACTS-18.md 4.6).
 message ListXPosts {
   // 0: from the newest.
   int64 before_seq = 1;
@@ -3636,7 +3636,7 @@ message XMedia {
 
 message XPost {
   string post_id = 1;
-  // {"data": …, "includes": …} as X sent it (CONTRACTS-16.md 4.2).
+  // {"data": …, "includes": …} as X sent it (CONTRACTS-18.md 4.2).
   string json = 2;
   int64 saved_ms = 3;
   int64 seq = 4;
@@ -3651,7 +3651,7 @@ message XPosts {
   XAccount account = 4;
 }
 
-// Answers `x_media_chunk` (CONTRACTS-16.md 4.5).
+// Answers `x_media_chunk` (CONTRACTS-18.md 4.5).
 message ReadXMedia {
   string media_key = 1;
   uint64 offset = 2;
@@ -3667,7 +3667,7 @@ message XMediaChunk {
   bytes data = 5;
 }
 
-// Build it (CONTRACTS-16.md 5.1). Answers `ask` at once.
+// Build it (CONTRACTS-18.md 5.1). Answers `ask` at once.
 message StartBuild {
   // A UUID in lower case, chosen by the device. A retry gets the stored ask.
   string ask_id = 1;
@@ -3703,7 +3703,7 @@ message Ask {
   string chat_id = 15;
 }
 
-// Answers `asks`, newest first (CONTRACTS-16.md 5.4).
+// Answers `asks`, newest first (CONTRACTS-18.md 5.4).
 message ListAsks {}
 
 message Asks {

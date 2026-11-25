@@ -172,7 +172,7 @@ private func a1002Feedback() -> (hosts: A1002Hosts, model: DashboardModel, feedb
     // The web's eight stay as they are; the two come after them in the page list and the command bar.
     #expect(DashboardPage.all.count == 8 && !DashboardPage.all.contains { $0.id == .ideas || $0.id == .feedback })
     // Part 11 puts Talks between them (CONTRACTS-11.md 8.1).
-    // Part 16 puts Asks last (CONTRACTS-16.md 6.4).
+    // Part 18 puts Asks last (CONTRACTS-18.md 6.4).
     #expect(DashboardPage.listed.map(\.id) == DashboardPage.all.map(\.id) + [.ideas, .talks, .feedback, .asks])
     #expect(DashboardPage.listed.suffix(4).prefix(3).map(\.title) == ["Ideas", "Talks", "Feedback"])
     #expect(DashboardPage.of(.ideas).id == .ideas && DashboardPage.of(.feedback).id == .feedback)

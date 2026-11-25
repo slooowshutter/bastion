@@ -1,6 +1,6 @@
 import Foundation
 
-// Card A1600 (CONTRACTS-16.md 8.1). Posts of X as the host keeps them
+// Card A1800 (CONTRACTS-18.md 8.1). Posts of X as the host keeps them
 // (`{"data": …, "includes": …}`, 4.2), for the tests and the pictures of both
 // apps. Made-up people and posts. `quotePostOldNames` uses the older names of
 // X (`referenced_tweets`, `includes.tweets`, `retweet_count`); the others the

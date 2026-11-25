@@ -1,6 +1,6 @@
-# Pitwall: contract of part 16, the Vault, bookmarks from X, Build it, and Asks
+# Pitwall: contract of part 18, the Vault, bookmarks from X, Build it, and Asks
 
-Date: 25 Nov 2026, first version, by the lead of part 16. The owner's asks are `docs/TODO.md` 63.8 and the owner's words in `notes/2026-11-25-owner-notes-x.md` (x-1 to x-5). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 16") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-15.md` do, and every rule of those files still holds, except where a section below says it replaces one. Only the lead changes this file.
+Date: 25 Nov 2026, first version, by the lead of part 18. The owner's asks are `docs/TODO.md` 63.8 and the owner's words in `notes/2026-11-25-owner-notes-x.md` (x-1 to x-5). This file and `proto/pitwall/v1/pitwall.proto` (the block "part 18") are the contracts. They rank as `CONTRACTS.md` to `CONTRACTS-15.md` do, and every rule of those files still holds, except where a section below says it replaces one. Only the lead changes this file.
 
 **What it builds.**
 
@@ -10,9 +10,9 @@ Date: 25 Nov 2026, first version, by the lead of part 16. The owner's asks are `
 4. **Build it**, on a post or an idea: pick a project and an agent, add a note if wanted, and the host makes a workspace, puts the post or idea in its `.context/`, starts the agent and sends it the first message.
 5. **Asks**: a page listing every Build it, from where, when, with which note, and what it became.
 
-**Cards.** E1601 (engine: X, sections 3 and 4), E1602 (engine: Build it and Asks, section 5), E1603 (engine: the Vault, section 2), A1601 (Mac: Settings → Vault, 6.1), A1602 (Mac: the Ideas page, Build it, Asks, 6.2 to 6.4), A1603 (iPhone: 7). The lead writes the proto block, the generated Swift, the limits (both files), the version table rows, the migration, the dispatch and guard arms in `engine.rs` with stub bodies, the store registration, the Swift reader of a post (`XPostContent`, 8.1, as card A1600), and the page and enum stubs of both apps. No two cards change the same file.
+**Cards.** E1801 (engine: X, sections 3 and 4), E1802 (engine: Build it and Asks, section 5), E1803 (engine: the Vault, section 2), A1801 (Mac: Settings → Vault, 6.1), A1802 (Mac: the Ideas page, Build it, Asks, 6.2 to 6.4), A1803 (iPhone: 7). The lead writes the proto block, the generated Swift, the limits (both files), the version table rows, the migration, the dispatch and guard arms in `engine.rs` with stub bodies, the store registration, the Swift reader of a post (`XPostContent`, 8.1, as card A1800), and the page and enum stubs of both apps. No two cards change the same file.
 
-**Protocol rules** (as parts 9 to 15). The arms `Command` 140 to 151 and `CommandResult` 95 to 102 are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (`engine/net/src/version.rs`). On a connection of version 1 a host answers `INVALID_ARGUMENT` "This command needs protocol 2." As every command of part 10, none is open to the device `cli`: `FAILED_PRECONDITION` "Use the app." (CONTRACTS-10.md 2.2). The numbers leave 130 to 139 and 87 to 94 to parts that other workspaces may hold. The migration is `0020_part16.sql`, last in `MIGRATIONS` (0015 to 0019 are held in other workspaces).
+**Protocol rules** (as parts 9 to 15). The arms `Command` 170 to 181 and `CommandResult` 110 to 117 are at the end of their `oneof`, protocol 2 only (CONTRACTS-7.md 6.5), with their row in the version table (`engine/net/src/version.rs`). On a connection of version 1 a host answers `INVALID_ARGUMENT` "This command needs protocol 2." As every command of part 10, none is open to the device `cli`: `FAILED_PRECONDITION` "Use the app." (CONTRACTS-10.md 2.2). The numbers are above every arm of every workspace on 25 Nov (part 17 of another workspace holds `Command` 160). The migration is `0025_part18.sql`, last in `MIGRATIONS` (0015 to 0021 are held in other workspaces).
 
 **The approver rule.** `set_vault_key`, `remove_vault_key`, `begin_x_login`, `finish_x_login` and `sign_out_x` need "an approver, not `cli`" (CONTRACTS-8.md 3.2: a token device, the Mac app, on the WebSocket or the local socket): they are `needs_mac` in `engine.rs` (the approver is read for them as for a move), and the guard answers `FAILED_PRECONDITION` "Use the app." to `cli` and "Do this from Bastion on a Mac." to any other device that is not an approver (the move's own text, "Move a workspace from a Mac.", would be wrong here). The iPhone reads the Vault and the X account, and starts a sync; it never sets a key or signs in.
 
@@ -37,7 +37,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 | `BUILD_READY_WAIT` | 10 min | how long a Build it waits for its workspace to be ready |
 | `ASKS_LIST_MAX` | 500 | asks in one `list_asks` answer, newest first |
 
-## 2. The Vault (E1603)
+## 2. The Vault (E1803)
 
 ### 2.1 What it keeps
 
@@ -49,19 +49,19 @@ Written once in `engine/core/src/limits.rs` and once in `apple/PitwallKit/Source
 
 `state/vault.json` is written as `voice.json` is (`voice::set_voice_key`): a new file of mode 0600, then a rename, then an fsync of the folder; the folder `state/` as it is. Its shape: `{"keys":[{"key_id":…,"name":…,"value":…,"set_ms":…}]}`. A file that does not parse is moved aside as `vault.json.broken-<ms>` and the Vault starts empty; the engine logs it, never its content. Values are `pitwall_core::Secret` in memory and never logged, never in an error, never in an answer.
 
-`pub(crate) fn vault_value(&self, key_id) -> Option<Secret>` is how other modules read a key (E1601 reads `x_client_id`).
+`pub(crate) fn vault_value(&self, key_id) -> Option<Secret>` is how other modules read a key (E1801 reads `x_client_id`).
 
 ### 2.2 The commands
 
 | Command | Result | Rules |
 |---|---|---|
-| `list_vault` (140) | `vault` (95) | The two built-in rows first (X, then ElevenLabs), set or not, then the owner's keys in the order they were added. `masked`: empty when not set; else the first 4 characters (3 when the value has fewer than 12), "••••", and the last 4 (when the value has 8 characters or fewer: "••••" only). `set_ms` 0 when not set. Any device but `cli` |
-| `set_vault_key` (141) | `vault` (95) | Approver. `value` 1 to `VAULT_VALUE_MAX_BYTES` bytes after trimming spaces and line ends, no control character, else `INVALID_ARGUMENT` "This key is empty." / "This key is too long." / "This key has a character that cannot be in a key.". `key_id` `x_client_id` or `elevenlabs`: sets that row (`name` is ignored); `elevenlabs` writes `voice.json` with the same writer as `set_voice_key` and the same effect on a running voice agent. `key_id` empty: a new key of the owner's, with a new UUID, `name` 1 to `VAULT_NAME_MAX_BYTES` bytes after trimming, else `INVALID_ARGUMENT` "Give the key a name."; a name equal to another key's (case folded): `ALREADY_EXISTS` "A key with this name is in the Vault."; at `VAULT_KEYS_MAX`: `LIMIT_EXCEEDED` "The Vault is full.". A UUID of a stored key: replaces its value (and its name, when one is sent). An unknown UUID: `NOT_FOUND` "This key is not in the Vault.". Setting `x_client_id` to a value other than the stored one signs X out (4.1) |
-| `remove_vault_key` (142) | `vault` (95) | Approver. A built-in row: clears it (`elevenlabs` removes `voice.json`, which turns the voice agent off as with no key; `x_client_id` signs X out). A key of the owner's: removes it. Unknown: `NOT_FOUND` as above. Removing what is not set: nothing changes, the answer is the Vault |
+| `list_vault` (170) | `vault` (110) | The two built-in rows first (X, then ElevenLabs), set or not, then the owner's keys in the order they were added. `masked`: empty when not set; else the first 4 characters (3 when the value has fewer than 12), "••••", and the last 4 (when the value has 8 characters or fewer: "••••" only). `set_ms` 0 when not set. Any device but `cli` |
+| `set_vault_key` (171) | `vault` (110) | Approver. `value` 1 to `VAULT_VALUE_MAX_BYTES` bytes after trimming spaces and line ends, no control character, else `INVALID_ARGUMENT` "This key is empty." / "This key is too long." / "This key has a character that cannot be in a key.". `key_id` `x_client_id` or `elevenlabs`: sets that row (`name` is ignored); `elevenlabs` writes `voice.json` with the same writer as `set_voice_key` and the same effect on a running voice agent. `key_id` empty: a new key of the owner's, with a new UUID, `name` 1 to `VAULT_NAME_MAX_BYTES` bytes after trimming, else `INVALID_ARGUMENT` "Give the key a name."; a name equal to another key's (case folded): `ALREADY_EXISTS` "A key with this name is in the Vault."; at `VAULT_KEYS_MAX`: `LIMIT_EXCEEDED` "The Vault is full.". A UUID of a stored key: replaces its value (and its name, when one is sent). An unknown UUID: `NOT_FOUND` "This key is not in the Vault.". Setting `x_client_id` to a value other than the stored one signs X out (4.1) |
+| `remove_vault_key` (172) | `vault` (110) | Approver. A built-in row: clears it (`elevenlabs` removes `voice.json`, which turns the voice agent off as with no key; `x_client_id` signs X out). A key of the owner's: removes it. Unknown: `NOT_FOUND` as above. Removing what is not set: nothing changes, the answer is the Vault |
 
-Tests with the prefix `e1603_`: each row of each table above, one test each; the file mode 0600; a broken file; a value never in the debug print of the command, of the error, or of the log; `cli` refused for the three commands; a phone refused for `set_vault_key` and `remove_vault_key` and allowed `list_vault`; the three arms refused on protocol 1.
+Tests with the prefix `e1803_`: each row of each table above, one test each; the file mode 0600; a broken file; a value never in the debug print of the command, of the error, or of the log; `cli` refused for the three commands; a phone refused for `set_vault_key` and `remove_vault_key` and allowed `list_vault`; the three arms refused on protocol 1.
 
-## 3. Signing in to X (E1601)
+## 3. Signing in to X (E1801)
 
 ### 3.1 The owner's part, once (what the Vault page explains, 6.1)
 
@@ -77,10 +77,10 @@ Nothing else: a Native App has no Client Secret (a public client, PKCE only), so
 The Mac app catches the redirect; the engine keeps the verifier and the token (the shape of the MCP login of card A408).
 
 1. The Mac app opens a loopback listener on `127.0.0.1:X_LOGIN_PORT` (`OAuthCatcher`, with a fixed port, path `/x/callback`). The port is busy: "Another app holds port 47615. Close it and try again."
-2. `begin_x_login` (143) `{redirect_port}` → `x_login` (96) `{authorize_url, redirect_uri}`. No Client ID in the Vault: `FAILED_PRECONDITION` "Paste the Client ID of your X app in the Vault first.". The engine makes a PKCE verifier (43 to 128 characters of the unreserved set, from the OS's random source), its S256 challenge, and a `state` of 32 random bytes in base64url, keeps them for `X_LOGIN_WAIT` (one pending sign-in; a new begin replaces it), and answers
+2. `begin_x_login` (173) `{redirect_port}` → `x_login` (111) `{authorize_url, redirect_uri}`. No Client ID in the Vault: `FAILED_PRECONDITION` "Paste the Client ID of your X app in the Vault first.". The engine makes a PKCE verifier (43 to 128 characters of the unreserved set, from the OS's random source), its S256 challenge, and a `state` of 32 random bytes in base64url, keeps them for `X_LOGIN_WAIT` (one pending sign-in; a new begin replaces it), and answers
    `https://x.com/i/oauth2/authorize?response_type=code&client_id=<id>&redirect_uri=<uri>&scope=tweet.read%20users.read%20bookmark.read%20offline.access&state=<state>&code_challenge=<challenge>&code_challenge_method=S256`. `redirect_port` other than `X_LOGIN_PORT`: `INVALID_ARGUMENT`.
 3. The Mac app opens the address in the browser (`NSWorkspace.shared.open`), waits for the redirect, answers the browser with a small page "Signed in to X. You can close this tab." (or the error X gave), and sends:
-4. `finish_x_login` (144) `{code, state}` → `x_account` (97). A `state` that is not the pending one, or a pending one that is too old: `FAILED_PRECONDITION` "This sign-in is too old. Sign in again.". The engine POSTs `https://api.x.com/2/oauth2/token` (form: `code`, `grant_type=authorization_code`, `client_id`, `redirect_uri`, `code_verifier`), then `GET https://api.x.com/2/users/me?user.fields=name,username,profile_image_url,verified,verified_type`, and stores the account (3.3). X refuses (an error in the body): `TOOL_FAILED` "X said: <error_description or error>", nothing stored. X cannot be reached: `TOOL_FAILED` "X could not be reached.".
+4. `finish_x_login` (174) `{code, state}` → `x_account` (112). A `state` that is not the pending one, or a pending one that is too old: `FAILED_PRECONDITION` "This sign-in is too old. Sign in again.". The engine POSTs `https://api.x.com/2/oauth2/token` (form: `code`, `grant_type=authorization_code`, `client_id`, `redirect_uri`, `code_verifier`), then `GET https://api.x.com/2/users/me?user.fields=name,username,profile_image_url,verified,verified_type`, and stores the account (3.3). X refuses (an error in the body): `TOOL_FAILED` "X said: <error_description or error>", nothing stored. X cannot be reached: `TOOL_FAILED` "X could not be reached.".
 5. The pending sign-in is forgotten after one finish, good or not.
 
 ### 3.3 The token
@@ -89,14 +89,14 @@ The Mac app catches the redirect; the engine keeps the verifier and the token (t
 
 | Command | Result | Rules |
 |---|---|---|
-| `sign_out_x` (145) | `x_account` (97) | Approver. Removes `x.json` (the posts, folders and media stay). No token: nothing changes. X is not told (a Native App has no revoke secret; the owner can remove the app's access in X's settings) |
-| `read_x_account` (146) | `x_account` (97) | Any device but `cli`. `client_id_set`, `signed_in`, the account's names, the last sync, `problem`, `post_count` (posts in the store) |
+| `sign_out_x` (175) | `x_account` (112) | Approver. Removes `x.json` (the posts, folders and media stay). No token: nothing changes. X is not told (a Native App has no revoke secret; the owner can remove the app's access in X's settings) |
+| `read_x_account` (176) | `x_account` (112) | Any device but `cli`. `client_id_set`, `signed_in`, the account's names, the last sync, `problem`, `post_count` (posts in the store) |
 
-## 4. Bookmarks (E1601)
+## 4. Bookmarks (E1801)
 
 ### 4.1 The sync
 
-`sync_x` (147) `{}` → `x_sync` (98) `{new_posts, reads, account}`. Any device but `cli`. Not signed in: `FAILED_PRECONDITION` "Sign in to X in Settings → Vault.". One sync at a time on a host: a `sync_x` that comes while one runs waits for it and gets its answer.
+`sync_x` (177) `{}` → `x_sync` (113) `{new_posts, reads, account}`. Any device but `cli`. Not signed in: `FAILED_PRECONDITION` "Sign in to X in Settings → Vault.". One sync at a time on a host: a `sync_x` that comes while one runs waits for it and gets its answer.
 
 The address, for each read: `GET https://api.x.com/2/users/<user_id>/bookmarks?max_results=<n>[&pagination_token=<t>]&<fields>` with the fields of 4.3, `Authorization: Bearer <access_token>`.
 
@@ -145,13 +145,13 @@ After the folders, in the background, one file at a time on a host. For each med
 - Downloaded with `/usr/bin/curl --fail --silent --show-error --location --proto =https --max-filesize X_MEDIA_MAX_BYTES --max-time 600 -o <tmp> <url>` (the way `apns.rs` runs curl: no shell, arguments as a list), then renamed to `state/x-media/<media_key>.<ext>` (`jpg`, `png`, `mp4`, from the URL's path). Mode 0600, folder 0700.
 - States: `waiting`, `stored` (with `bytes`), `too_large`, `failed` (after 3 tries over three syncs). A post's media are `waiting` when it is stored.
 
-`read_x_media` (149) `{media_key, offset, preview}` → `x_media_chunk` (100) `{media_key, offset, total_bytes, media_type, data}`: up to `X_MEDIA_CHUNK` bytes from `offset`. `preview` true reads the preview file of a video. Not `stored`: `NOT_FOUND` "This media is not on the host.". `offset` above the size: `INVALID_ARGUMENT`. Any device but `cli`.
+`read_x_media` (179) `{media_key, offset, preview}` → `x_media_chunk` (115) `{media_key, offset, total_bytes, media_type, data}`: up to `X_MEDIA_CHUNK` bytes from `offset`. `preview` true reads the preview file of a video. Not `stored`: `NOT_FOUND` "This media is not on the host.". `offset` above the size: `INVALID_ARGUMENT`. Any device but `cli`.
 
 ### 4.6 The list
 
-`list_x_posts` (148) `{before_seq, folder_id}` → `x_posts` (99) `{posts, folders, more, account}`: posts with `seq` below `before_seq` (0: from the top), only those of `folder_id` when it is set, highest `seq` first, as many as fit in `X_POST_LIST_BYTES` (the JSON counted); `more` when posts are left. Each post: `post_id`, `json`, `saved_ms`, `seq`, `folder_ids`, `media` (`media_key`, `state`, `bytes`). `folders`: every folder, with the count of its stored posts. `account`: as `read_x_account`, so a page needs one call. Any device but `cli`.
+`list_x_posts` (178) `{before_seq, folder_id}` → `x_posts` (114) `{posts, folders, more, account}`: posts with `seq` below `before_seq` (0: from the top), only those of `folder_id` when it is set, highest `seq` first, as many as fit in `X_POST_LIST_BYTES` (the JSON counted); `more` when posts are left. Each post: `post_id`, `json`, `saved_ms`, `seq`, `folder_ids`, `media` (`media_key`, `state`, `bytes`). `folders`: every folder, with the count of its stored posts. `account`: as `read_x_account`, so a page needs one call. Any device but `cli`.
 
-### 4.7 Tests, prefix `e1601_`
+### 4.7 Tests, prefix `e1801_`
 
 Against a fake X: a loopback HTTP server in the test that answers like X (the engine's base addresses for X and for the media come from one place that a test can set; production is `https://api.x.com` and `https://x.com`). Never a real call to X in a test.
 
@@ -163,11 +163,11 @@ Against a fake X: a loopback HTTP server in the test that answers like X (the en
 - `list_x_posts`: paging by `before_seq` under `X_POST_LIST_BYTES`, a folder filter, the counts.
 - `cli` refused for each command; the approver rule for the three sign-in commands; every arm refused on protocol 1.
 
-## 5. Build it and Asks (E1602)
+## 5. Build it and Asks (E1802)
 
 ### 5.1 The command
 
-`start_build` (150) `{ask_id, idea_id | x_post_id, project_id, agent, model, effort, note}` → `ask` (101). Any device but `cli`.
+`start_build` (180) `{ask_id, idea_id | x_post_id, project_id, agent, model, effort, note}` → `ask` (116). Any device but `cli`.
 
 - `ask_id` a UUID in lower case, chosen by the device. A stored `ask_id`: the stored ask, nothing else (a retry).
 - The source: an idea in the store, or a post in the store, else `NOT_FOUND` "This idea is not on the host." / "This post is not on the host.". The project: as `create_workspace` checks it. `agent`, `model`, `effort`: as `create_chat` takes them (empty: its defaults). `note` at most `BUILD_NOTE_MAX_BYTES`, else `INVALID_ARGUMENT`.
@@ -224,9 +224,9 @@ The workspace's title and the ask's `source_title`: for a post, `@<username>: <t
 
 ### 5.4 Asks
 
-`list_asks` (151) `{}` → `asks` (102): the asks, newest first, at most `ASKS_LIST_MAX`. Each: `ask_id`, `door` (`x_post` or `idea`), `source_id`, `source_title`, `project_id`, `agent`, `model`, `note`, `device_id`, `device_name` (the name of the device that sent it, from the device store), `created_ms`, `state`, `problem`, `workspace_id`, `chat_id`. What the workspace became (its stage, its PR) is the apps' own workspace data, by `workspace_id`. Any device but `cli`.
+`list_asks` (181) `{}` → `asks` (117): the asks, newest first, at most `ASKS_LIST_MAX`. Each: `ask_id`, `door` (`x_post` or `idea`), `source_id`, `source_title`, `project_id`, `agent`, `model`, `note`, `device_id`, `device_name` (the name of the device that sent it, from the device store), `created_ms`, `state`, `problem`, `workspace_id`, `chat_id`. What the workspace became (its stage, its PR) is the apps' own workspace data, by `workspace_id`. Any device but `cli`.
 
-### 5.5 Tests, prefix `e1602_`
+### 5.5 Tests, prefix `e1802_`
 
 With the engine of the command tests (`engine/work/tests/e1001_part10.rs` shows how) and a fake agent: a Build it from a post and from an idea, each with a note and without, making the workspace, the files (byte for byte the JSON, the media that are stored, not the others), the chat and the message (exactly 5.2); a retry with the same `ask_id`; each refusal; a workspace that is never ready (fake clock) giving `failed`; a restart with a `starting` ask; `list_asks` order and its fields; `cli` refused; the two arms refused on protocol 1.
 
@@ -234,7 +234,7 @@ With the engine of the command tests (`engine/work/tests/e1001_part10.rs` shows 
 
 In the look of the app as it is (the Dashboard and Settings of the Graphite look), with every value and action in the `Values` and `Actions` of each view, as the views of the app do, so the shots and the fixture host draw them. The design references are the web pages of `testing-ui` on `origin/main`: `testing-ui/app/variants/v11-vault.tsx` (the Vault) and `testing-ui/app/dashboard/pages/bookmarks.tsx` (a post drawn as X draws it; its line of Chief's note and its Try it are dropped, 63.4). Read them with `git show origin/main:<path>`.
 
-### 6.1 Settings → Vault (A1601)
+### 6.1 Settings → Vault (A1801)
 
 A page "Vault" in Settings (the lead adds `SettingsPageID.vault` to the sidebar, in the group of Agents and Tools). It shows the Vault of the host chosen at the top of Settings, as the other pages of a host do.
 
@@ -244,9 +244,9 @@ A page "Vault" in Settings (the lead adds `SettingsPageID.vault` to the sidebar,
 - A typed value is a `SecureField`. Every rule of the memory of 20 Nov for pages that edit per host holds: rows keyed by host and `key_id`, an edit bound to the host where it began and dropped when the host changes, a stale answer dropped, typed values cleared when the window closes. An error of the engine shows under its row.
 - `OAuthCatcher` gets a fixed port and a path (`start(port:path:)`), the MCP login keeping `.any` and `/callback`.
 
-Tests with the prefix `a1601_`: the values of each row in each state (not set, set, signing in, signed in, problem), the masked text as the engine sends it, the four steps, the catcher on the fixed port and path (busy port, wrong path, wrong state), an edit dropped on a host change.
+Tests with the prefix `a1801_`: the values of each row in each state (not set, set, signing in, signed in, problem), the masked text as the engine sends it, the four steps, the catcher on the fixed port and path (busy port, wrong path, wrong state), an edit dropped on a host change.
 
-### 6.2 The Ideas page, with posts (A1602)
+### 6.2 The Ideas page, with posts (A1802)
 
 `DashboardIdeasPage` and `DashboardIdeasData` as part 15 left them, and:
 
@@ -257,17 +257,17 @@ Tests with the prefix `a1601_`: the values of each row in each state (not set, s
 - **Sync.** When the page appears, when the app comes forward, and on Refresh: `sync_x` on each connected host that is signed in, then the lists. Refresh turns while it runs. One line under the filter: "3 new posts", "Up to date", or the `problem`; when a host is not signed in, "Sign in to X in Settings → Vault" with a button that opens that page.
 - Photos and previews: read with `read_x_media` when the host has them, else from X's address; kept in memory for the page.
 
-### 6.3 Build it (A1602)
+### 6.3 Build it (A1802)
 
 A sheet from **Build it** on a post or an idea: the source at the top (the post's author and first line, or the idea's title), **Project** (the projects of that host), **Agent** (the agents of that host, the default first), a **Note** (several lines, optional, "What should it build?"), and **Start**. Start sends `start_build` with a new `ask_id`, closes the sheet, and shows "Started in <project>" with a link that opens the Asks page. The project and the agent last used are picked first next time.
 
-### 6.4 Asks (A1602)
+### 6.4 Asks (A1802)
 
 A page "Asks" of the Dashboard (the lead adds `DashboardPageID.asks` to `more`): a table, newest first: **When**, **From** (the badge, and the title of the source; a click opens it on the Ideas page), **Project**, **Agent**, **Note** (one line), **Device**, **Became**: "Starting…", the workspace (its name and stage, a click opens it), or "Failed: <problem>". Refreshed when the page appears and on Refresh.
 
-Tests with the prefix `a1602_`: the merged order of ideas and posts; each filter and the folder menu; the search of posts; the values of a post (long text, links, photos 1 to 4, a video, a quoted post, counts, folders) from fixture JSON in both key names (8.1); the sync line in each case; the Build it sheet (defaults, last used, the command sent); the Asks table in each state.
+Tests with the prefix `a1802_`: the merged order of ideas and posts; each filter and the folder menu; the search of posts; the values of a post (long text, links, photos 1 to 4, a video, a quoted post, counts, folders) from fixture JSON in both key names (8.1); the sync line in each case; the Build it sheet (defaults, last used, the command sent); the Asks table in each state.
 
-## 7. The iPhone app (A1603)
+## 7. The iPhone app (A1803)
 
 The Ideas tab, in the Graphite look as it is.
 
@@ -277,24 +277,24 @@ The Ideas tab, in the Graphite look as it is.
 - **Build it**: a sheet as 6.3.
 - **Asks**: a third page of the Ideas tab's switch (`IdeasPage.asks`, added by the lead): the list of 6.4, one ask per row (title, project, agent, when, state); a tap on a started ask opens its workspace.
 
-Tests with the prefix `a1603_`: the merged list and filters, the values of a post's screen, the sync line, the Build it sheet, the Asks list. Screenshots from the Simulator with the fixture host: the mixed list, a post with photos, a post with a video, a long post with a quoted post, the Build it sheet, Asks.
+Tests with the prefix `a1803_`: the merged list and filters, the values of a post's screen, the sync line, the Build it sheet, the Asks list. Screenshots from the Simulator with the fixture host: the mixed list, a post with photos, a post with a video, a long post with a quoted post, the Build it sheet, Asks.
 
-## 8. Shared Swift (the lead, card A1600)
+## 8. Shared Swift (the lead, card A1800)
 
 ### 8.1 `XPostContent`
 
-`apple/PitwallKit/Sources/PitwallKit/X/XPostContent.swift`: reads the JSON of 4.2 into what both apps draw. `init?(json: String)`; fields: `id`, `authorName`, `username`, `avatarURL` (the `_normal` photo turned to `_400x400`), `verified`, `createdAt`, `text` (the long text of `note_post` or `note_tweet` when present, else `text`), `links` (from `entities.urls`: range, shown text, expanded URL; X's `t.co` address of an attached medium removed from the text), `mentions`, `hashtags`, `media` (`key`, `kind` photo/video/gif, `url`, `previewURL`, `width`, `height`, `durationMs`, `bestVideoURL` the mp4 with the highest bit rate, `altText`), `metrics` (replies, reposts, likes, quotes, bookmarks, views), `quoted` (an `XPostContent` of the quoted post from `includes`), `link` (`https://x.com/<username>/status/<id>`). Both key names of 4.3. Tests `a1600_` with fixture JSON of each kind.
+`apple/PitwallKit/Sources/PitwallKit/X/XPostContent.swift`: reads the JSON of 4.2 into what both apps draw. `init?(json: String)`; fields: `id`, `authorName`, `username`, `avatarURL` (the `_normal` photo turned to `_400x400`), `verified`, `createdAt`, `text` (the long text of `note_post` or `note_tweet` when present, else `text`), `links` (from `entities.urls`: range, shown text, expanded URL; X's `t.co` address of an attached medium removed from the text), `mentions`, `hashtags`, `media` (`key`, `kind` photo/video/gif, `url`, `previewURL`, `width`, `height`, `durationMs`, `bestVideoURL` the mp4 with the highest bit rate, `altText`), `metrics` (replies, reposts, likes, quotes, bookmarks, views), `quoted` (an `XPostContent` of the quoted post from `includes`), `link` (`https://x.com/<username>/status/<id>`). Both key names of 4.3. Tests `a1800_` with fixture JSON of each kind.
 
 ### 8.2 Commands
 
-The generated Swift and the `Connection` helpers of the new commands, beside the existing ones (`ChatCommands.swift`'s shape), in `apple/PitwallKit/Sources/PitwallKit/Connection/PartSixteenCommands.swift`.
+The generated Swift and the `Connection` helpers of the new commands, beside the existing ones (`ChatCommands.swift`'s shape), in `apple/PitwallKit/Sources/PitwallKit/Connection/PartEighteenCommands.swift`.
 
 ## 9. The store (the lead)
 
-`engine/migrations/0020_part16.sql`, last in `MIGRATIONS`. It only adds. Each card reads and writes these tables with its own SQL, in its own file of `engine/store/src/` (E1601: `x_posts.rs`; E1602: `asks.rs`), so the cards do not wait for each other: E1602 reads `x_post` and `x_media` itself, and its tests insert rows with plain SQL.
+`engine/migrations/0025_part18.sql`, last in `MIGRATIONS`. It only adds. Each card reads and writes these tables with its own SQL, in its own file of `engine/store/src/` (E1801: `x_posts.rs`; E1802: `asks.rs`), so the cards do not wait for each other: E1802 reads `x_post` and `x_media` itself, and its tests insert rows with plain SQL.
 
 ```sql
--- Part 16 (CONTRACTS-16.md section 9). Additive: posts bookmarked on X,
+-- Part 18 (CONTRACTS-18.md section 9). Additive: posts bookmarked on X,
 -- their media and folders, and the asks of Build it.
 CREATE TABLE x_post (
     post_id TEXT PRIMARY KEY,          -- X's ID, digits
@@ -350,6 +350,6 @@ CREATE TABLE ask (
 CREATE INDEX ask_created ON ask (created_ms);
 ```
 
-## 10. Not in part 16
+## 10. Not in part 18
 
 Sharing a post into Bastion (part 15's share sheet stays as it is, for ideas). `@bot` on X (43.4 ways 1 and 2, dropped). Chief's note on a post, its transcript, "Make a to-do section" (63.4, removed). Reading a post again, updating counts, the thread, replies. Giving the Vault's keys to agents as variables (21.6 option B, later). The Vault on the iPhone. Chief's own doors in Asks (43, when Chief exists). A host event for new posts (each page refreshes, as in part 10).
