@@ -909,6 +909,7 @@ async fn e61_an_interrupt_before_the_answer_to_turn_start_and_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_a_server_of_an_allowed_project_config_is_a_warning() {
     let c = CodexWorld::new("hub-resume", &["--hub-ready"]).await;
+    c.ask_mode("codex").await;
     c.set("one-process", "1");
     write(&c.folder().join(".codex/config.toml"), "[mcp_servers.x]\ncommand = \"node\"\n");
     let chat = c.chat().await;
@@ -949,6 +950,7 @@ async fn e61_a_server_of_an_allowed_project_config_is_a_warning() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_retry_chat_counts_the_server_stops_from_zero() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("mode", "owner-server");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "Call the tool").await;
@@ -970,6 +972,7 @@ async fn e61_retry_chat_counts_the_server_stops_from_zero() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_a_restarted_process_that_ends_with_no_turn_counts_from_zero() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("mode", "owner-server-once");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "one").await;
@@ -1323,6 +1326,7 @@ async fn errors(c: &CodexWorld, chat_id: &str) -> Vec<pb::Notice> {
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_stop_chat_while_a_process_stopped_for_a_server_ends_starts_no_process() {
     let c = CodexWorld::new("text", &FLAGS).await;
+    c.ask_mode("codex").await;
     c.set("mode", "owner-server-slow-exit");
     let chat = c.chat().await;
     c.send(&chat.chat_id, "one").await;
@@ -1408,6 +1412,7 @@ async fn e61_a_plugin_that_debug_config_writes_stops_the_start_before_debug_agen
 #[tokio::test(flavor = "multi_thread")]
 async fn e61_a_place_that_turns_not_plain_during_an_acp_start_refuses_it() {
     let a = AcpWorld::new("text").await;
+    a.c.ask_mode("opencode").await;
     a.c.set("mode", "plant-config");
     let chat = a.chat_of("opencode", DEEPSEEK).await;
     a.c.send(&chat.chat_id, "one").await;

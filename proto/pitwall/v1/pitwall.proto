@@ -507,10 +507,37 @@ message Command {
     ReadVoiceSettings read_voice_settings = 108;
     SetVoiceSettings set_voice_settings = 109;
     ListVoices list_voices = 110;
-    // Part 15 (CONTRACTS-15.md section 3). Protocol 2 only. 111 to 127 are
-    // held by parts 12 and 13, in other workspaces.
+    // Part 13 (CONTRACTS-13.md section 3): the database browser, read only.
+    // Protocol 2 only. Refused from the device `cli`.
+    // Answers `data_connections`.
+    ListDataConnections list_data_connections = 121;
+    // Answers `data_schema`.
+    ReadDataSchema read_data_schema = 122;
+    // Answers `data_structure`.
+    ReadDataStructure read_data_structure = 123;
+    // `read_data_rows`, `run_data_query` and `read_data_cell` answer
+    // `data_result`.
+    ReadDataRows read_data_rows = 124;
+    RunDataQuery run_data_query = 125;
+    ReadDataCell read_data_cell = 126;
+    // Answers `done`.
+    StopDataRun stop_data_run = 127;
+    // Part 15 (CONTRACTS-15.md section 3). Protocol 2 only. 111 to 120 are
+    // held by part 12, in another workspace.
     PutIdeaPhoto put_idea_photo = 128;
     ReadIdeaPhoto read_idea_photo = 129;
+    // Part 12 (CONTRACTS-12.md). Protocol 2 only.
+    ListChatStarts list_chat_starts = 111;
+    // Part 12, waves 2 and 3 (CONTRACTS-12.md sections 9 and 10). Protocol 2 only.
+    ListAgentInventory list_agent_inventory = 112;
+    AgentInventoryAction agent_inventory_action = 113;
+    FinishAgentSignIn finish_agent_sign_in = 114;
+    ListApprovalModes list_approval_modes = 115;
+    SetApprovalMode set_approval_mode = 116;
+    ListLogFiles list_log_files = 117;
+    LogFileAction log_file_action = 118;
+    SetLogSettings set_log_settings = 119;
+    ReadLogFile read_log_file = 120;
   }
 }
 
@@ -612,12 +639,28 @@ message CommandResult {
     Talk talk = 72;
     VoiceSettings voice_settings = 73;
     VoiceList voices = 74;
-    // Part 15 (CONTRACTS-15.md section 3). 75 to 84 are held by parts 12
-    // and 13, in other workspaces.
+    // Part 13 (CONTRACTS-13.md section 3). Protocol 2 only.
+    // For list_data_connections.
+    DataConnectionList data_connections = 81;
+    // For read_data_schema.
+    DataSchema data_schema = 82;
+    // For read_data_structure.
+    DataStructure data_structure = 83;
+    // For read_data_rows, run_data_query and read_data_cell.
+    DataResult data_result = 84;
+    // Part 15 (CONTRACTS-15.md section 3). 75 to 80 are held by part 12,
+    // in another workspace.
     // For put_idea_photo.
     IdeaPhoto idea_photo = 85;
     // For read_idea_photo.
     IdeaPhotoData idea_photo_data = 86;
+    // Part 12 (CONTRACTS-12.md).
+    ChatStarts chat_starts = 75;
+    AgentInventory agent_inventory = 76;
+    AgentSignIn agent_sign_in = 77;
+    ApprovalModes approval_modes = 78;
+    LogFiles log_files = 79;
+    LogChunk log_chunk = 80;
   }
 }
 
@@ -1546,6 +1589,9 @@ message AgentEvent {
     RawEvent raw = 26;
     // Part 4: this chat started a nested chat with `run_agent`.
     NestedRun nested_run = 27;
+    // Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
+    // while the start runs, stored once when it ends. Protocol 2 only.
+    StartSteps start_steps = 28;
   }
 }
 
@@ -3457,4 +3503,677 @@ message IdeaPhotoData {
   string photo_id = 1;
   string media_type = 2;
   bytes data = 3;
+}
+
+// ==================================================================== part 13
+// The database browser: the Postgres databases and SQLite files that the
+// engine finds in a workspace, read only (CONTRACTS-13.md). Every message
+// here exists in protocol 2 only: none travels on a connection of protocol 1
+// (CONTRACTS-13.md section 9).
+
+// The databases of a workspace, by the finder (CONTRACTS-13.md section 2,
+// 3.2). It reads files on the host and opens no database. Its answer, with
+// the passwords, stays in the engine for the workspace. The result is
+// `data_connections`.
+message ListDataConnections {
+  string workspace_id = 1;
+}
+
+// The namespaces, tables, views and columns of one connection
+// (CONTRACTS-13.md 3.5). The result is `data_schema`.
+message ReadDataSchema {
+  string workspace_id = 1;
+  // A `DataConnection.connection_id` of the last `data_connections`.
+  string connection_id = 2;
+  // True: read the schema again. False: a kept schema answers with no query.
+  bool refresh = 3;
+}
+
+// Everything about one table or view of the kept schema (CONTRACTS-13.md
+// 3.6). The result is `data_structure`.
+message ReadDataStructure {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // As in `DataNamespace.name`.
+  string namespace = 3;
+  // As in `DataObject.name`.
+  string name = 4;
+}
+
+// One page of a table or view (CONTRACTS-13.md 3.7). The result is
+// `data_result`, with at most DATA_PAGE_ROWS rows.
+message ReadDataRows {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // Made by the client: a UUID in lower case. `stop_data_run` stops the run
+  // by it.
+  string run_id = 3;
+  string namespace = 4;
+  string name = 5;
+  // A column of the object, to sort by. Empty: the primary key's order.
+  string sort_column = 6;
+  // With `sort_column`: descending.
+  bool descending = 7;
+  // At most DATA_FILTERS_MAX, joined by AND.
+  repeated DataFilter filters = 8;
+  // Rows to skip: the next page asks `offset` + DATA_PAGE_ROWS.
+  uint64 offset = 9;
+}
+
+// One console statement (CONTRACTS-13.md 3.8). The result is `data_result`,
+// with at most DATA_QUERY_ROWS_MAX rows.
+message RunDataQuery {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // Made by the client: a UUID in lower case.
+  string run_id = 3;
+  // 1 to DATA_SQL_MAX_BYTES bytes after trimming, no NUL. Run read only.
+  string sql = 4;
+}
+
+// The full value of one cell, cut at DATA_CELL_FULL_MAX_BYTES
+// (CONTRACTS-13.md 3.9). The object needs a primary key. The result is
+// `data_result`: one column, one row (none when the row is gone).
+message ReadDataCell {
+  string workspace_id = 1;
+  string connection_id = 2;
+  // Made by the client: a UUID in lower case.
+  string run_id = 3;
+  string namespace = 4;
+  string name = 5;
+  // The column of the cell.
+  string column = 6;
+  // The text of each primary key column of the row, in key order.
+  repeated string key = 7;
+}
+
+// Stops the run `run_id` of `read_data_rows`, `run_data_query` or
+// `read_data_cell` (CONTRACTS-13.md 3.10). Answers `done` at once, also for
+// an unknown or ended run; the run answers on its own, with the statement
+// error.
+message StopDataRun {
+  string run_id = 1;
+}
+
+enum DataKind {
+  DATA_KIND_UNSPECIFIED = 0;
+  DATA_KIND_POSTGRES = 1;
+  DATA_KIND_SQLITE = 2;
+}
+
+// Where the data lives (CONTRACTS-13.md 2.6). Every tag is read only in
+// part 13.
+enum DataTag {
+  DATA_TAG_UNSPECIFIED = 0;
+  // `localhost`, `127.0.0.1`, `::1`, a Unix socket folder, and every SQLite
+  // file.
+  DATA_TAG_LOCAL = 1;
+  // Any other host.
+  DATA_TAG_REMOTE = 2;
+  // The path or the key of a source holds "prod", with no regard to case.
+  // The app draws a red frame around the Data tab.
+  DATA_TAG_PRODUCTION = 3;
+}
+
+enum DataObjectKind {
+  DATA_OBJECT_KIND_UNSPECIFIED = 0;
+  // A table; a partitioned table of Postgres too.
+  DATA_OBJECT_KIND_TABLE = 1;
+  DATA_OBJECT_KIND_VIEW = 2;
+  DATA_OBJECT_KIND_MATERIALIZED_VIEW = 3;
+  DATA_OBJECT_KIND_FOREIGN_TABLE = 4;
+}
+
+// The operator of a `DataFilter` (CONTRACTS-13.md 3.7 rule 3).
+enum DataFilterOp {
+  DATA_FILTER_OP_UNSPECIFIED = 0;
+  DATA_FILTER_OP_EQUAL = 1;
+  DATA_FILTER_OP_NOT_EQUAL = 2;
+  DATA_FILTER_OP_LESS = 3;
+  DATA_FILTER_OP_GREATER = 4;
+  // The value is in the column's text, with no regard to case.
+  DATA_FILTER_OP_CONTAINS = 5;
+  // The column's text starts with the value.
+  DATA_FILTER_OP_STARTS_WITH = 6;
+  // `value` is not read.
+  DATA_FILTER_OP_IS_NULL = 7;
+  // `value` is not read.
+  DATA_FILTER_OP_NOT_NULL = 8;
+}
+
+message DataConnectionList {
+  // Postgres connections in the walk order of their first source, then
+  // SQLite files in path order. At most DATA_CONNECTIONS_MAX.
+  repeated DataConnection connections = 1;
+  // True: the finder found more than DATA_CONNECTIONS_MAX.
+  bool cut = 2;
+}
+
+// One database that the finder found (CONTRACTS-13.md 2.7). Never a
+// password, a query string or any other value of an env file.
+message DataConnection {
+  // The first 16 hex digits of a SHA-256 of what names the database: the same
+  // database gets the same ID in every run.
+  string connection_id = 1;
+  DataKind kind = 2;
+  // The database's name; for SQLite, the file's name.
+  string name = 3;
+  // `postgres://<user>:••••@<host>:<port>/<database>` with no query string
+  // (no `:••••` when there is no password, a Unix socket folder in brackets
+  // as the host); for SQLite, its path relative to the workspace.
+  string address = 4;
+  DataTag tag = 5;
+  // Every file and key where it was found, in walk order.
+  repeated DataSource sources = 6;
+}
+
+message DataSource {
+  // Relative to the folder of the workspace, with "/" between parts.
+  string path = 1;
+  // The key of the env file. Empty for a SQLite file and
+  // `supabase/config.toml`.
+  string key = 2;
+}
+
+message DataSchema {
+  // `PostgreSQL <server_version>` or `SQLite <sqlite_version()>`.
+  string server = 1;
+  // Postgres: every namespace but the system ones, `public` first, then by
+  // name. SQLite: one namespace, `main`.
+  repeated DataNamespace namespaces = 2;
+  // True: the engine stopped at DATA_SCHEMA_OBJECTS_MAX objects or
+  // DATA_RESULT_BYTES (CONTRACTS-13.md 3.5).
+  bool cut = 3;
+}
+
+message DataNamespace {
+  string name = 1;
+  // Tables, views, materialized views and foreign tables, by name. A
+  // partition of Postgres is left out; its parent stays.
+  repeated DataObject objects = 2;
+  // Postgres only.
+  repeated DataEnum enums = 3;
+}
+
+message DataObject {
+  string name = 1;
+  DataObjectKind kind = 2;
+  // True when `row_estimate` holds the server's estimate (Postgres
+  // `reltuples`); false when the table was never analyzed, and for SQLite.
+  bool has_estimate = 3;
+  // Never a `count`.
+  uint64 row_estimate = 4;
+  string comment = 5;
+  // In the table's order.
+  repeated DataColumn columns = 6;
+}
+
+message DataColumn {
+  string name = 1;
+  // Postgres: `format_type`. SQLite: the declared type as written, may be
+  // empty.
+  string type = 2;
+  bool nullable = 3;
+  // The default as SQL text. Empty: none.
+  string default_value = 4;
+  // The column's position in the primary key, from 1. 0: not in it.
+  uint32 key_position = 5;
+  string comment = 6;
+}
+
+// An enum type of Postgres, which a column's type can be.
+message DataEnum {
+  string name = 1;
+  // In their order.
+  repeated string labels = 2;
+}
+
+// Everything about one table or view (CONTRACTS-13.md 3.6).
+message DataStructure {
+  // As in the schema, with its columns.
+  DataObject object = 1;
+  // Postgres: the constraint's name. SQLite: empty.
+  string primary_key_name = 2;
+  // The foreign keys from this table.
+  repeated DataForeignKey keys_out = 3;
+  // The foreign keys to this table, from any table.
+  repeated DataForeignKey keys_in = 4;
+  repeated DataIndex indexes = 5;
+  // Postgres only: name and `pg_get_constraintdef`.
+  repeated DataNamedText checks = 6;
+  // Name and definition.
+  repeated DataNamedText triggers = 7;
+  // Postgres: row level security is on (`relrowsecurity`). SQLite: false.
+  bool row_security = 8;
+  // Postgres: it holds for the table's owner too (`relforcerowsecurity`).
+  bool row_security_forced = 9;
+  // Postgres only.
+  repeated DataPolicy policies = 10;
+  // True when the three sizes are set: Postgres tables and materialized
+  // views.
+  bool has_size = 11;
+  // In bytes: `pg_total_relation_size`.
+  uint64 total_bytes = 12;
+  // In bytes: `pg_relation_size`.
+  uint64 table_bytes = 13;
+  // In bytes: `pg_indexes_size`.
+  uint64 index_bytes = 14;
+  // Postgres: a view's `pg_get_viewdef`. SQLite: the `CREATE` statement.
+  string definition = 15;
+}
+
+message DataForeignKey {
+  string name = 1;
+  string from_namespace = 2;
+  string from_name = 3;
+  repeated string from_columns = 4;
+  string to_namespace = 5;
+  string to_name = 6;
+  // In the order of `from_columns`.
+  repeated string to_columns = 7;
+  // As SQL words: `CASCADE`, `NO ACTION`…
+  string on_update = 8;
+  string on_delete = 9;
+}
+
+message DataIndex {
+  string name = 1;
+  // Postgres: `pg_get_indexdef`. SQLite: the `sql` of `sqlite_schema`, empty
+  // for an automatic index.
+  string definition = 2;
+  bool unique = 3;
+  // The index of the primary key.
+  bool primary = 4;
+}
+
+// A check or a trigger: its name and its SQL.
+message DataNamedText {
+  string name = 1;
+  string definition = 2;
+}
+
+// A row level security policy of Postgres.
+message DataPolicy {
+  string name = 1;
+  // False: restrictive.
+  bool permissive = 2;
+  // The command that it covers.
+  string command = 3;
+  repeated string roles = 4;
+  // The `USING` expression. Empty: none.
+  string using = 5;
+  // The `WITH CHECK` expression. Empty: none.
+  string with_check = 6;
+}
+
+// One filter of `read_data_rows` (CONTRACTS-13.md 3.7 rule 3).
+message DataFilter {
+  // A column of the object.
+  string column = 1;
+  // Not UNSPECIFIED.
+  DataFilterOp op = 2;
+  // At most DATA_FILTER_VALUE_MAX_BYTES, no NUL. Not read for IS_NULL and
+  // NOT_NULL.
+  string value = 3;
+}
+
+// The answer of `read_data_rows`, `run_data_query` and `read_data_cell`
+// (CONTRACTS-13.md 3.7 to 3.9, 3.11).
+message DataResult {
+  repeated DataResultColumn columns = 1;
+  // Each with one cell for each column, in order.
+  repeated DataRow rows = 2;
+  // True: more rows follow (a next page, or a console result cut at its
+  // cap).
+  bool more = 3;
+  // The time that the run took, in milliseconds.
+  uint32 elapsed_ms = 4;
+  // The command tag of the last statement (`SELECT 200`, `EXPLAIN`).
+  string tag = 5;
+  // Set when the statement failed. A failed statement is not an error of
+  // the command.
+  DataQueryError error = 6;
+  // A note for the owner, as "Only the first result is shown." Empty: none.
+  string notice = 7;
+}
+
+message DataResultColumn {
+  string name = 1;
+  // From the schema, or the declared type that SQLite knows. Empty for a
+  // Postgres console result: the simple protocol gives no type.
+  string type = 2;
+}
+
+message DataRow {
+  repeated DataCell cells = 1;
+}
+
+// One value (CONTRACTS-13.md 3.11): the server's text form.
+message DataCell {
+  // Cut at a character boundary to DATA_CELL_MAX_BYTES
+  // (DATA_CELL_FULL_MAX_BYTES for `read_data_cell`). Empty for NULL.
+  string text = 1;
+  // NULL: so an empty string and NULL differ.
+  bool is_null = 2;
+  // `text` is cut: the value is longer.
+  bool cut = 3;
+  // The full length of the value, in bytes.
+  uint64 bytes = 4;
+}
+
+// A statement that failed (CONTRACTS-13.md 3.11).
+message DataQueryError {
+  string message = 1;
+  // Postgres's detail. Empty: none.
+  string detail = 2;
+  // Postgres's hint. Empty: none.
+  string hint = 3;
+  // 1-based character in the statement. 0: none.
+  uint32 position = 4;
+  // Postgres: the SQLSTATE. SQLite: its extended result code.
+  string code = 5;
+}
+
+// ==================================================================== part 12
+// The start of a chat, step by step (CONTRACTS-12.md).
+
+enum StartStepState {
+  START_STEP_STATE_UNSPECIFIED = 0;
+  START_STEP_STATE_PENDING = 1;
+  START_STEP_STATE_RUNNING = 2;
+  START_STEP_STATE_DONE = 3;
+  START_STEP_STATE_FAILED = 4;
+}
+
+// A hook, an MCP server or a retry of one step (CONTRACTS-12.md 2.2, 2.4).
+message StartStepChild {
+  // A hook: its plugin ("stripe"). A server: its name. A retry:
+  // "Retry <attempt> of <max_retries>". At most START_CHILD_TEXT_MAX_BYTES.
+  string name = 1;
+  // A hook: "ok" or "failed". A server: "connected", "needs_auth", "failed",
+  // "pending" or another status of `system/init`. A retry: "retry".
+  string status = 2;
+  optional uint64 duration_ms = 3;
+  // A failed server: its error code ("ENOENT"). A retry: "401
+  // authentication_failed". Never a URL, a header, a path or free text.
+  string detail = 4;
+}
+
+message StartStep {
+  // "prepare", "spawn", "hooks", "checkpoint", "mcp" or "first_reply".
+  string id = 1;
+  StartStepState state = 2;
+  // From `StartSteps.started_ms` to the start of this step. 0 while PENDING.
+  uint64 offset_ms = 3;
+  // Set when DONE or FAILED.
+  optional uint64 duration_ms = 4;
+  // "spawn": the agent version once known. Else empty.
+  string detail = 5;
+  // At most START_CHILDREN_MAX.
+  repeated StartStepChild children = 6;
+}
+
+message StartSteps {
+  // UUID v4 in lower case, the same in every event of one start.
+  string start_id = 1;
+  // Wall clock when the start began, milliseconds since 1970 UTC.
+  uint64 started_ms = 2;
+  // Always the six steps, in the order of CONTRACTS-12.md 2.2.
+  repeated StartStep steps = 3;
+  // The start ended: the first output came, or it failed or was stopped.
+  bool done = 4;
+  // Set when `done`.
+  optional uint64 total_ms = 5;
+  // The `mcp_servers` of `system/init` by status. 0 until it came.
+  uint32 mcp_connected = 6;
+  uint32 mcp_needs_auth = 7;
+  uint32 mcp_failed = 8;
+  uint32 mcp_other = 9;
+}
+
+// The starts of one chat, or of every chat of the host (CONTRACTS-12.md 4.2).
+message ListChatStarts {
+  // Empty: every chat of the host.
+  string chat_id = 1;
+  // 0 or above CHAT_STARTS_LIST_MAX: CHAT_STARTS_LIST_MAX.
+  uint32 limit = 2;
+}
+
+message ChatStart {
+  string chat_id = 1;
+  string workspace_id = 2;
+  string account = 3;
+  string agent = 4;
+  string agent_version = 5;
+  string host = 6;
+  // "ok", "failed" or "stopped".
+  string outcome = 7;
+  // The final steps, `done` true.
+  StartSteps steps = 8;
+}
+
+message ChatStarts {
+  // Newest first, by `steps.started_ms`.
+  repeated ChatStart starts = 1;
+}
+
+// ------------------------------------------------- part 12, waves 2 and 3
+// What each agent loads (CONTRACTS-12.md 9.1 to 9.4).
+
+message ListAgentInventory {
+  // An agent entry ID. Empty: "claude".
+  string agent = 1;
+  // Empty: the first account of the organization for that agent.
+  string account = 2;
+  string organization_id = 3;
+  // Empty: the home folder of the host user. Else that workspace's folder.
+  string workspace_id = 4;
+  // False: the last inventory of the same keys when younger than
+  // INVENTORY_FRESH.
+  bool refresh = 5;
+}
+
+message AgentServer {
+  // As the agent names it.
+  string name = 1;
+  // "connected", "needs_auth", "failed", "pending", "disabled", "off" (turned
+  // off in Bastion), "configured" (Codex, OpenCode), or another status.
+  string status = 2;
+  // Every place it was found: "user", "project", "local", "plugin",
+  // "claudeai", "codex", "opencode".
+  repeated string sources = 3;
+  // Every plugin ID that ships it.
+  repeated string plugins = 4;
+  // "stdio", "http", "sse", "claudeai-proxy", or another.
+  string transport = 5;
+  // The host of its URL. Never the path, the query or a header.
+  string url_host = 6;
+  // A failed server: the code of its error ("ENOENT"). Never free text.
+  string error_code = 7;
+  uint32 tool_count = 8;
+  // The owner turned it off in Bastion (9.4).
+  bool off = 9;
+  // Bastion's own list has a server of the same name, or URL host and path.
+  bool in_bastion = 10;
+  // "Give to every agent" can copy it.
+  bool copyable = 11;
+}
+
+message AgentPlugin {
+  // "<name>@<marketplace>".
+  string id = 1;
+  string version = 2;
+  bool enabled = 3;
+  // Copied from the claude.ai organization of the account.
+  bool synced = 4;
+  // "user", "project", "local".
+  string scope = 5;
+  repeated string skills = 6;
+  // Hook events: "SessionStart", "PostToolUse", …
+  repeated string hooks = 7;
+  repeated string servers = 8;
+  uint32 agents = 9;
+}
+
+message AgentSkill {
+  string name = 1;
+  // "user", "project", "plugin:<id>".
+  string source = 2;
+  // Relative: "~/.claude/skills/<name>" or "<workspace>/.claude/skills/<name>".
+  string folder = 3;
+}
+
+message AgentHook {
+  // "SessionStart", …
+  string event = 1;
+  // "plugin:<id>", "user" (the account's settings.json) or "project".
+  string source = 2;
+}
+
+message AgentInventory {
+  string agent = 1;
+  string account = 2;
+  string workspace_id = 3;
+  // When the engine read it, milliseconds since 1970 UTC.
+  uint64 read_ms = 4;
+  string agent_version = 5;
+  repeated AgentServer servers = 6;
+  repeated AgentPlugin plugins = 7;
+  repeated AgentSkill skills = 8;
+  repeated AgentHook hooks = 9;
+  // Empty, or a fixed text: what could not be read.
+  string error = 10;
+}
+
+message AgentInventoryAction {
+  string agent = 1;
+  string account = 2;
+  string organization_id = 3;
+  string workspace_id = 4;
+  oneof action {
+    // A server name.
+    string server_off = 10;
+    string server_on = 11;
+    string reconnect = 12;
+    string sign_in = 13;
+    string sign_out = 14;
+    string give_to_every_agent = 15;
+    // A plugin ID.
+    string plugin_off = 16;
+    string plugin_on = 17;
+  }
+  // sign_in: the port of the app's catcher on 127.0.0.1 of the Mac in front.
+  uint32 redirect_port = 20;
+}
+
+message AgentSignIn {
+  // UUID v4, made by the host.
+  string flow_id = 1;
+  // The page that the app opens in the browser.
+  string authorize_url = 2;
+  // After this time (host clock) `finish_agent_sign_in` is refused.
+  uint64 expires_ms = 3;
+  // The redirect is not to the app's catcher: the app asks the owner to
+  // paste the address of the page that did not load.
+  bool paste = 4;
+}
+
+message FinishAgentSignIn {
+  string flow_id = 1;
+  // The whole address the browser was sent to.
+  string callback_url = 2;
+}
+
+// The approval mode of each agent (CONTRACTS-12.md 9.6).
+
+enum ApprovalMode {
+  APPROVAL_MODE_UNSPECIFIED = 0;
+  // The agent runs commands, edits and tools without asking. The default.
+  APPROVAL_MODE_AUTO = 1;
+  // Bastion shows a card before each one.
+  APPROVAL_MODE_ASK = 2;
+}
+
+message AgentApprovalMode {
+  // An agent entry ID.
+  string agent = 1;
+  ApprovalMode mode = 2;
+}
+
+message ListApprovalModes {}
+
+message SetApprovalMode {
+  string agent = 1;
+  // Not UNSPECIFIED.
+  ApprovalMode mode = 2;
+}
+
+message ApprovalModes {
+  repeated AgentApprovalMode modes = 1;
+}
+
+// The logs (CONTRACTS-12.md section 10).
+
+message LogFile {
+  // The kind and the path under the root: stable across calls.
+  string id = 1;
+  // "engine_log", "engine_err", "engine_out", "keeper_log", "keeper_err",
+  // "keeper_out", "claude_debug", "terminal_log", "chat_journal", "database".
+  string kind = 2;
+  // Absolute, on the host.
+  string path = 3;
+  uint64 size = 4;
+  uint64 modified_ms = 5;
+  // Written in the last LOG_WRITING_WINDOW.
+  bool writing = 6;
+  // How many files the entry groups.
+  uint32 files = 7;
+  // A chat's entry: its chat.
+  string chat_id = 8;
+  bool deletable = 9;
+  bool clearable = 10;
+}
+
+message LogRetention {
+  string kind = 1;
+  // 0: no limit.
+  uint32 keep_days = 2;
+  uint32 keep_mb = 3;
+}
+
+message LogFiles {
+  repeated LogFile files = 1;
+  uint64 total_bytes = 2;
+  // Free space of the disk of the root.
+  uint64 disk_free_bytes = 3;
+  // "error", "warn", "info", "debug" or "trace".
+  string level = 4;
+  repeated LogRetention retention = 5;
+}
+
+message ListLogFiles {}
+
+message LogFileAction {
+  string id = 1;
+  // True: emptied in place. False: deleted.
+  bool clear = 2;
+}
+
+message SetLogSettings {
+  optional string level = 1;
+  repeated LogRetention retention = 2;
+}
+
+message ReadLogFile {
+  string id = 1;
+  uint64 offset = 2;
+}
+
+message LogChunk {
+  string id = 1;
+  uint64 offset = 2;
+  // At most LOG_READ_MAX_BYTES. A claude_debug file comes redacted.
+  bytes data = 3;
+  // The size of the file now.
+  uint64 size = 4;
 }

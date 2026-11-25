@@ -198,9 +198,9 @@ struct TalksPage: View {
             }
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                 WorkspaceGroupHead(title: section.title, count: section.rows.count, first: index == 0)
-                ForEach(section.rows) { row in
+                ForEach(Array(section.rows.enumerated()), id: \.element.id) { place, row in
                     Button { open(row.id) } label: { TalkRowView(row: row) }
-                        .buttonStyle(WorkspaceRowStyle())
+                        .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == section.rows.count - 1))
                         .accessibilityLabel(Self.spoken(row))
                         .accessibilityHint("Opens the talk")
                         .accessibilityIdentifier("talk.\(row.id)")

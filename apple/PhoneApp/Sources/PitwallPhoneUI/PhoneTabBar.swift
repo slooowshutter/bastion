@@ -73,7 +73,7 @@ struct PhoneTabBar: View {
                     .phoneFont(T.labelSize, .medium)
                     .lineLimit(1)
             }
-            .foregroundStyle(on ? C.text : C.mute)
+            .foregroundStyle(on ? C.accent : C.mute)
             .frame(maxWidth: .infinity, minHeight: T.height)
             .contentShape(Rectangle())
         }

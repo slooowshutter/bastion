@@ -21,16 +21,24 @@ use pitwall_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
 pub mod agents;
+// Part 12 (CONTRACTS-12.md 9.6): the table `agent_approval_mode`, card E1203.
+pub mod approval_modes;
 mod backup;
+// Part 12 (CONTRACTS-12.md 4.1): the table `chat_start`, card E1201.
+pub mod chat_start;
 pub mod chats;
 // Part 10 (CONTRACTS-10.md 2.1): the tables `idea` and `feedback`, card E1001.
 pub mod feedback;
 pub mod ideas;
+// Part 12 (CONTRACTS-12.md 10.2): the table `log_setting`, card E1204.
+pub mod log_settings;
 // Part 8 (CONTRACTS-8.md 10.1): the table `move`, card E806a.
 pub mod moves;
 pub mod orgs;
 pub mod projects;
 pub mod push;
+// Part 12 (CONTRACTS-12.md 9.4): the table `agent_server_choice`, card E1202.
+pub mod server_choices;
 pub mod subagents;
 // Part 11 (CONTRACTS-11.md 2.1): the talks and the voice settings, card E1101.
 pub mod talks;
@@ -41,6 +49,7 @@ pub mod usage_query;
 pub mod voice_settings;
 pub mod workspaces;
 
+pub use chat_start::ChatStartRow;
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
 pub use moves::{MoveRow, MoveRowState, MoveSide};
 pub use orgs::GitLoginRow;
@@ -55,7 +64,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 14] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -72,8 +81,15 @@ const MIGRATIONS: [&str; 10] = [
     // Part 11 (CONTRACTS-11.md 2.1): the talks and the voice settings.
     include_str!("../../migrations/0009_part11.sql"),
     // Part 15 (CONTRACTS-15.md 2.1): ideas that change, their link and
-    // their photos. 0010 to 0013 are part 12's, in another workspace.
+    // their photos. Merged before part 12, so 0014 runs before 0010 to 0013.
     include_str!("../../migrations/0014_part15.sql"),
+    // Part 12 (CONTRACTS-12.md 4.1, 9.4, 9.6, 10.2), merged after part 15:
+    // the starts of the chats, the servers turned off in Bastion, the
+    // approval modes, the logs.
+    include_str!("../../migrations/0010_part12.sql"),
+    include_str!("../../migrations/0011_part12_servers.sql"),
+    include_str!("../../migrations/0012_part12_modes.sql"),
+    include_str!("../../migrations/0013_part12_logs.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -286,7 +302,7 @@ mod tests {
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 14);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -319,7 +335,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 10 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 14 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -390,7 +406,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 14);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -479,7 +495,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 14);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.

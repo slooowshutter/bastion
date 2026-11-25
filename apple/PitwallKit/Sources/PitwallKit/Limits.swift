@@ -364,6 +364,53 @@ public enum Limits {
     /// that ran out (`VOICE_CREDITS_LOW`).
     public static let voiceCreditsLow = 1_000
 
+    // The database browser: CONTRACTS-13.md section 1. Each is also in
+    // `limits.rs`, but `dataHistoryMax` (the app's only).
+
+    /// Connections in one `data_connections` (`DATA_CONNECTIONS_MAX`).
+    public static let dataConnectionsMax = 50
+    /// Env files that the finder reads in one workspace (`DATA_ENV_FILES_MAX`).
+    public static let dataEnvFilesMax = 50
+    /// SQLite files that the finder keeps in one workspace
+    /// (`DATA_SQLITE_FILES_MAX`).
+    public static let dataSqliteFilesMax = 50
+    /// Tables, views and materialized views in one `data_schema`
+    /// (`DATA_SCHEMA_OBJECTS_MAX`).
+    public static let dataSchemaObjectsMax = 5_000
+    /// Encoded connections, namespaces, structure or rows of one answer, in
+    /// bytes (768 KiB, `DATA_RESULT_BYTES`).
+    public static let dataResultBytes = 786_432
+    /// Rows of one `read_data_rows` page: the next page asks `offset` plus
+    /// this (`DATA_PAGE_ROWS`).
+    public static let dataPageRows = 200
+    /// Rows of one console result (`DATA_QUERY_ROWS_MAX`).
+    public static let dataQueryRowsMax = 1_000
+    /// The text of one cell in a page or a console result, in bytes
+    /// (`DATA_CELL_MAX_BYTES`).
+    public static let dataCellMaxBytes = 4_096
+    /// The text of one cell read with `read_data_cell`, in bytes
+    /// (`DATA_CELL_FULL_MAX_BYTES`).
+    public static let dataCellFullMaxBytes = 524_288
+    /// One console statement, in UTF-8 bytes after trimming
+    /// (`DATA_SQL_MAX_BYTES`).
+    public static let dataSqlMaxBytes = 65_536
+    /// Filters of one `read_data_rows` (`DATA_FILTERS_MAX`).
+    public static let dataFiltersMax = 10
+    /// The value of one filter, in UTF-8 bytes (`DATA_FILTER_VALUE_MAX_BYTES`).
+    public static let dataFilterValueMaxBytes = 1_024
+    /// Opening one session, in seconds (`DATA_CONNECT_TIMEOUT`).
+    public static let dataConnectTimeout: TimeInterval = 10
+    /// One statement, in seconds (`DATA_QUERY_TIMEOUT`).
+    public static let dataQueryTimeout: TimeInterval = 30
+    /// A session with no command is closed, in seconds (`DATA_IDLE_CLOSE`).
+    public static let dataIdleClose: TimeInterval = 300
+    /// SQLite waits this long for a writer's lock, in seconds
+    /// (`DATA_SQLITE_BUSY_TIMEOUT`).
+    public static let dataSqliteBusyTimeout: TimeInterval = 2
+    /// Console statements that the app keeps for each connection (app only,
+    /// `DATA_HISTORY_MAX` of CONTRACTS-13.md section 1).
+    public static let dataHistoryMax = 100
+
     /// `origin_url` of a `MoveManifest`, in bytes (`MOVE_ORIGIN_MAX_BYTES`).
     public static let moveOriginMaxBytes = 2_048
     /// A project, organization, account or GitHub login name, in characters
@@ -397,4 +444,35 @@ public enum Limits {
     /// The screenshot card of the app hides by itself after this, unless
     /// touched, in seconds (`SCREENSHOT_CARD_SHOWN`).
     public static let screenshotCardShown: TimeInterval = 8
+    /// A start longer than this logs a WARN line, in seconds (`START_SLOW_WARN`).
+    public static let startSlowWarn: TimeInterval = 15
+    /// A start longer than this: the app names its cause, in seconds (`START_CAUSE_AFTER`).
+    public static let startCauseAfter: TimeInterval = 10
+    /// The slowest step's time takes the accent color above this, in seconds
+    /// (`START_SLOWEST_ACCENT_AFTER`).
+    public static let startSlowestAccentAfter: TimeInterval = 2
+    /// At most one transient `start_steps` of a chat in this time, in seconds (`START_STEPS_EVERY`).
+    public static let startStepsEvery: TimeInterval = 0.25
+    /// Claude debug files kept for each chat (`DEBUG_FILES_KEPT`).
+    public static let debugFilesKept = 3
+    /// Children of one step of a start (`START_CHILDREN_MAX`).
+    public static let startChildrenMax = 200
+    /// `name` and `detail` of a child of a step, each, in bytes (`START_CHILD_TEXT_MAX_BYTES`).
+    public static let startChildTextMaxBytes = 200
+    /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
+    public static let chatStartsListMax = 500
+
+    /// The inventory session waits this long for no pending server, in seconds (`INVENTORY_WAIT`).
+    public static let inventoryWait: TimeInterval = 30
+    /// A sign-in flow of an agent's server lives this long, in seconds (`AGENT_SIGN_IN_WAIT`).
+    public static let agentSignInWait: TimeInterval = 600
+    /// One `read_log_file`, in bytes (`LOG_READ_MAX_BYTES`).
+    public static let logReadMaxBytes = 1_048_576
+    /// The default limit of the engine's log, in MB (`ENGINE_LOG_KEEP_MB`).
+    public static let engineLogKeepMB = 50
+    /// The default age of a Claude debug file, in days (`DEBUG_KEEP_DAYS`).
+    public static let debugKeepDays = 14
+    /// The most the app reads of one log file into its viewer, in bytes: the
+    /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
+    public static let logViewMaxBytes: UInt64 = 16_777_216
 }

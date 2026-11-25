@@ -244,13 +244,33 @@ pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
 /// of 10.3, which all sort after `edit`, so each `deny` comes after the
 /// two `ask` rules of part 5.
 pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subagents: &[SubAgentRow]) -> ToolsConfig {
+    opencode_mode_config(config, off, subagents, pb::ApprovalMode::Ask, config.servers)
+}
+
+/// `opencode_tools_config` for an approval mode (CONTRACTS-12.md 9.6), with
+/// `{"enabled":false}` in `mcp` for each name of `servers_off` only: the
+/// engine gives every name of `config.servers` in `ASK` (7.1), and in
+/// `AUTO` those that the owner turned off in Bastion (CONTRACTS-12.md 9.4),
+/// so his other servers start. `ASK` (and `UNSPECIFIED`, which the engine
+/// never starts a process in) with every name: exactly
+/// `opencode_tools_config`. `AUTO`: no `ask` in any `permission` object
+/// (only the `deny` of the tools that are off, 10.5 and 12.4). The rest is
+/// the same.
+pub fn opencode_mode_config(
+    config: &OpencodeConfig<'_>,
+    off: &[String],
+    subagents: &[SubAgentRow],
+    mode: pb::ApprovalMode,
+    servers_off: &[String],
+) -> ToolsConfig {
+    let ask = mode != pb::ApprovalMode::Auto;
     let builtins = Family::OpenCode.builtins();
     let off: Vec<&str> = builtins
         .iter()
         .copied()
         .filter(|tool| off.iter().any(|name| name == tool))
         .collect();
-    let permission = permission_of(&off);
+    let permission = permission_of(&off, ask);
     let mut agent = Map::new();
     let names = config.agents.iter().map(String::as_str).chain(BUILT_IN_AGENTS.iter().copied());
     for name in names {
@@ -272,11 +292,11 @@ pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subage
         if !row.model.is_empty() {
             entry.insert("model".to_string(), json!(row.model));
         }
-        entry.insert("permission".to_string(), permission_of(&deny));
+        entry.insert("permission".to_string(), permission_of(&deny, ask));
         entries.insert(row.name.clone(), Value::Object(entry));
     }
     let mut mcp = Map::new();
-    for name in config.servers {
+    for name in servers_off {
         mcp.insert(name.clone(), json!({"enabled": false}));
     }
     let content_of = |agent: &Map<String, Value>| {
@@ -309,14 +329,16 @@ pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subage
     }
 }
 
-/// The `permission` object of one entry of the variable: `bash` and `edit`
-/// `ask` (7.1), and `deny` for each name of `deny` (10.5, 12.4), which
-/// takes the place of an `ask`.
-fn permission_of(deny: &[&str]) -> Value {
+/// The `permission` object of one entry of the variable: with `ask`,
+/// `bash` and `edit` `ask` (7.1); and `deny` for each name of `deny`
+/// (10.5, 12.4), which takes the place of an `ask`.
+fn permission_of(deny: &[&str], ask: bool) -> Value {
     let mut permission = Map::new();
-    for name in ["bash", "edit"] {
-        let action = if deny.contains(&name) { "deny" } else { "ask" };
-        permission.insert(name.to_string(), json!(action));
+    if ask {
+        for name in ["bash", "edit"] {
+            let action = if deny.contains(&name) { "deny" } else { "ask" };
+            permission.insert(name.to_string(), json!(action));
+        }
     }
     for name in deny {
         permission.insert((*name).to_string(), json!("deny"));

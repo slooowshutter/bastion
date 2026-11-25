@@ -135,7 +135,7 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 | Fast mode for reviews (not in the reference) | The same, for the review action | Set to off | No | With the review action |
 | Personality, for Claude Code (not in the reference) and for Codex | The tone of the answers | Yes: "concise" for Claude Code | No | Add: it is an option that the app passes to the agent |
 | Visible models for each provider (not in the reference) | Which models the picker lists | Yes, for OpenCode | No | Add: hide and show models in the picker |
-| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent |
+| Tool approvals on or off, and the approval policy of Codex | If the agent asks before it runs a tool | No | Yes: permission prompts as buttons (part 3) | Add: a default approval mode for each agent. The owner's choice of 22 Nov: auto for every agent by default, a setting for each agent to make it ask (81.6) |
 
 ### Managed settings
 
@@ -216,6 +216,12 @@ The owner asked to see "everything that is connected on the network, the account
 | On this Wi-Fi | Bonjour, the way Macs find printers | A Mac on the same network that runs Pitwall but is not signed in to this account yet, with "Add" |
 
 Nothing else on the network is scanned.
+
+**Where the list opens (note hp-1, 25 Nov).** A tap on the host pill at the top right of the iPhone's Workspaces ("● 14-inch") opens the list as a sheet; on the Mac, the click on the Machine item of the status bar, which lists the Macs today. What the apps showed before for a host that does not answer is in `notes/2026-11-25-owner-notes-host-pill.md`.
+
+- **Built on the iPhone (card A3101, 25 Nov):** the pill has a chevron, "+1" for each other paired Mac, a dot that pulses while the Mac connects and turns grey when it can't be reached. Its sheet "Machines" lists each paired Mac (its color, "Connected", "Connecting…" or "Not connected", its address, and "6 workspaces · 2 working · 1 needs you"), with the card "Can't reach…" and "Try again" under a Mac that does not answer, then "This iPhone, screen only". Only what the phone knows: no engine change. `--fixture --away-mac` adds a second Mac that never answers, for the Simulator.
+- **Built on the Mac (card A3101, note hp-3):** the menu of the Machine item of the status bar is titled "Machines" and says the same per Mac: "Connected · charlot", then its work; a Mac that is not connected says "Click to connect again" and connects again on a click. `--fixture --machines-menu` opens it for a picture.
+- **Not started:** the other phones and Macs paired with a host, and who is connected now. The engine has no command that lists its devices to an app (only `pitwall token list` on the host): a new command, then the same sheet and the Mac's list show them.
 
 ### 3.2 "Make this Mac a server"
 
@@ -322,6 +328,7 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | A list of every computer that is connected, the iPhone too | 3.1, "Every device, the phone too" |
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
+| A tap on the pill top right ("● 14") opens the list of devices (25 Nov) | 3.1, "Where the list opens" |
 
 ### 3.6 Open a device to see what it can do, and what it cannot
 
@@ -1322,6 +1329,8 @@ A tool to fetch or grep the discussion, not the files, is a separate idea (secti
 
 ## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
+**Status (22 Nov 2026): part 13 builds the first version: Postgres and SQLite, read only, in the Mac app, with the `.env` view. Its contract is `CONTRACTS-13.md`, its cards `tasks/E1301.md` to `E1303.md` and `A1301.md` to `A1303.md`, the owner's words `notes/2026-11-22-owner-notes-data.md`. What follows is the whole design; `CONTRACTS-13.md` section 10 says what part 13 leaves for later.**
+
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 
 > Hey, um, can you also add because often there's not multiple about Postgres maybe even S3 that would be crazy. But Postgres editor where we can see all the tables, everything. It would be nice if the app can auto-detect what the current app and project is using from the environment file and then directly load it with a button where you can see the database, you can see all the tables, you can schemas, you can see the rows, you can see many things like this. That can be very useful. Don't build it, we'll just add it to the to-do MD
@@ -1398,14 +1407,14 @@ The owner can change a tag. It is kept for the project, on the host.
 
 | View | Content |
 |---|---|
-| Rows | The grid: 200 rows at a time, more on scroll. The type under each column name. Click a header to sort. NULL in grey italic. JSON opens formatted. Long text opens in full on click. Times show in local time, and in UTC on hover. A foreign key cell has an arrow that opens the other row on the right. An image or a file stored in a cell shows a thumbnail (section 16.4) |
+| Rows | The grid: 200 rows at a time, more on scroll. The type under each column name. Click a header to sort. NULL in grey italic. JSON opens formatted. Long text opens in full on click. Times show in local time, and in UTC on hover. A foreign key cell has an arrow that opens the other row on the right. An image or a file stored in a cell shows a thumbnail (section 16.4), only for the rows on screen (owner, 22 Nov) |
 | Structure | Columns (name, type, null, default, comment), primary key, foreign keys out and in, indexes, checks, triggers, RLS policies, size on disk |
 | SQL | The `CREATE` statement of the table, to copy |
 | Console | A SQL editor with the completion of 12.7. cmd-Return runs the statement under the cursor. Results in the same grid, with the time. An EXPLAIN button. A history for each connection |
 
 **The filter bar** (cmd-F in the grid): rows of "column, operator, value", with =, ≠, <, >, contains, starts with, is null, is not null and in. A "SQL" switch turns the rows into a `WHERE` that can be edited by hand.
 
-**The row panel** on the right: all the columns of the selected row as a form, and the rows that point to it ("12 orders"), as links.
+**The row panel** on the right: all the columns of the selected row as a form. Nothing more: the rows that point to it are left out (12.10).
 
 **Counts.** The sidebar shows Postgres's estimate. "Count" on a table runs the exact count, which can be slow on a big table, so it is never automatic.
 
@@ -1458,7 +1467,7 @@ The owner can change a tag. It is kept for the project, on the host.
 
 **Actions.** Download (to the laptop, through the engine), "Copy link", "Copy key", and, when edits are on, upload, new folder, rename, Delete. Delete on Production asks for the name of the object.
 
-**From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
+**From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, only for the rows on screen, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
 
 ### 12.6 Redis
 
@@ -1466,7 +1475,8 @@ The owner can change a tag. It is kept for the project, on the host.
 
 **Listing: no pages, a walk.** Redis cannot list "the keys under `user:`". It can only walk all the keys, a batch at a time, with a cursor (`SCAN`), and keep the ones that match a pattern (`user:*`). So:
 
-- The browser walks 1,000 keys a batch and builds the tree as it goes: keys split on `:` into folders, as RedisInsight does (the split character can be changed per connection). A line says how far it is: "Read 40,000 of 1,204,000 keys · Read more".
+- Nothing is read when a Redis opens (owner, 22 Nov): the screen offers a pattern field (`*` by default) and a Run button, and the walk starts only on Run. Upstash bills each command, and a walk of a big Redis is thousands of them.
+- On Run, the browser walks 1,000 keys a batch and builds the tree as it goes: keys split on `:` into folders, as RedisInsight does (the split character can be changed per connection). A line says how far it is: "Read 40,000 of 1,204,000 keys · Read more".
 - A filter is a pattern (`session:*`), and a type menu keeps one type. Even with a filter, the walk reads every key, so a filter on a big Redis says how far it is too.
 - The walk can give the same key twice, and keys can expire while it runs. The tree merges duplicates and greys out a key that is gone when it opens.
 - `KEYS *` is never sent: it stops a big Redis for every other client until it ends.
@@ -1760,6 +1770,7 @@ Topics or queues with their depth, and the lag of each consumer as a line over t
 - **Retry or remove a job of a queue.** Each library moves jobs with its own scripts, and doing it by hand can lose a job. Read only, and "Send to agent".
 - **Change the settings of a bucket** (CORS, lifecycle, access rules). Read only in the "Bucket" panel. The project's own infrastructure code or the store's console changes them.
 - **Sync a folder with a bucket.** `aws s3 sync` and `rclone` already do it, in a terminal of the workspace.
+- **The rows that point to a row** ("12 orders" in the row panel). Owner, 22 Nov: not needed now. Each needs a query per linked table on each click, and Postgres does not index a foreign key column by itself, so one can read a whole table. Ask again later.
 - **ER diagram.** Nice to look at, rarely used. The structure view and the foreign key links cover the need.
 - **Design a table with a form.** The agent writes the migration, and the migration stays in git.
 - **CSV import.** Export only.
@@ -5627,7 +5638,7 @@ Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without comprom
 **How.**
 
 - Swift: `OSSignposter` marks the start and the end of each moment. It is in the OS, so no new dependency, and Instruments shows the same marks for free. Key to screen: the key's own time (`NSEvent.timestamp`), to the next display frame after the text changes.
-- Rust: `tracing` spans, which the engine already has.
+- Rust: `tracing` spans. The engine had none on the start of a chat (checked 22 Nov); section 81 part D adds them, and its timings of a start are part of this log.
 - Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
 - Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
 - A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
@@ -8001,6 +8012,8 @@ From `engine/core/src/paths.rs`, `deploy/` and `CONTRACTS-6.md`. The engine's ro
 
 To check before building: what Bastion writes under a project's `.claude/` (the sub-agents the owner edits, part 4) and whether it ever writes `.mcp.json`; today the code reads both.
 
+The logs of this page (their size, level and how long they are kept) are part C of section 81, built with this page.
+
 ### 75.2 The Files page
 
 - **One section for each host**, then one for this Mac and one for each project. Each row: the path, its size, one line on what it is for, and "How it works" that opens the longer text.
@@ -8688,6 +8701,179 @@ Part 8 was 31 cards, built from 17 to 19 Nov. This is about 20 to 25 cards and o
 
 Idea only. Not started. Not in PLAN.md. 80.3 needs no code and can be done with the owner. The rest needs a contract first, then cards.
 
+## 81. A Claude start that is fast, shown step by step, and fully logged (22 Nov)
+
+Asked by the owner on 22 Nov, in a chat, in the owner's words (cs-1 to cs-5 in `notes/2026-11-22-owner-notes-claude-start.md`). The brief came from a chat in the workspace `guangzhou/claude-startup-delay`. Agreed, not started. Not in PLAN.md. Part D extends section 48: one log system, not two.
+
+**What the owner asked.** At the first prompt of a new chat, the app shows "Starting Claude" with a spinner for 15 to 80 seconds, and nothing says what happens. In the owner's words: "I want to see the steps. I want to see more, more visibility into what's happening rather than just see loading."
+
+### 81.1 What was measured
+
+**Host 14 (`ssh charlot-ts`, root `/opt/pitwall`), 21 Nov.** From the `ts_ms` of each record in `state/chats/<chat>/000001.seg` (a record: `u32` length, `u8` source (1 agent stdout, 2 sent to stdin, 3 engine note), `u64` time in ms, `u32` CRC, the payload). Seconds per phase:
+
+| Chat | Prompt → spawn | Claude boot | SessionStart hooks | → user frame | → `system/init` (MCP) | → first output | Total |
+|---|---|---|---|---|---|---|---|
+| hiiiii | 0.1 | 0.3 | 32.1 | 0.7 | 24.8 | 12.4 | 70 |
+| hi | 0.1 | 0.3 | 2.3 | 11.5 | 59.6 | 9.1 | 83 |
+| 0570d77c | 0.1 | 0.3 | 41.7 | 0.3 | 17.7 | 2.2 | 62 |
+| 01e684ea | 0.1 | 0.3 | 29.8 | 0.3 | 19.1 | 2.9 | 52 |
+| 47b4b778 | 0.1 | 35.4 | 0 | 0.7 | 34.0 | 1.6 | 72 |
+| 684142f2 | 52.5 | 7.0 | 0 | 0.4 | 9.2 | 2.6 | 72 |
+| hello | 0.1 | 0.3 | 3.7 | 0.6 | 0.6 | 0 | 5 |
+
+- The engine's own work is about 0.1 s before the spawn and 0.1 s for the checkpoint. The time goes to the Claude CLI: its SessionStart hooks (2 to 42 s) and its MCP connections before `system/init` (0.6 to 60 s).
+- In 684142f2 the engine spent 52.5 s before the spawn, with no log and nothing on the screen. The likely cause is the two `git ls-files` of `claude_below`. Not proven.
+- `system/init` on host 14 listed 23 plugins and 52 MCP servers: 2 connected, 34 need sign-in, 16 failed. Claude tries a server it has not cached as "needs-auth" with a 30,000 ms timeout. That may explain the 20 to 60 s. Not proven: part D must show it.
+- The login of account `a` on host 14 (the default `~/.claude`) expired. "hiiiii", "hi" and "hello" ended with a 401 `system/api_retry`, a notice of level **info** and a turn marked **completed** (part E).
+
+**This Mac, 22 Nov.** `claude -p "say ok" --model haiku --output-format stream-json --verbose`, Claude Code 2.1.322, two runs of each:
+
+| Claude starts with | Time | MCP servers | Plugins | Skills |
+|---|---|---|---|---|
+| Its own servers (today) | 5.0 s, 4.9 s | 11 (4 connected, 4 need sign-in, 2 failed, 1 pending) | 14 | 101 |
+| `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` | 2.7 s, 2.7 s | 0 | 14 | 101 |
+| Its own servers, `MCP_CONNECTION_NONBLOCKING=1` | 4.8 s (5.1 s without) | 11 | 14 | 101 |
+
+- `--strict-mcp-config` drops the servers of plugins too, and keeps every plugin's skills.
+- `MCP_CONNECTION_NONBLOCKING` made no clear change here, where the servers answer fast. To test on host 14. The binary also has `MCP_TIMEOUT`, `MCP_TIMEOUT_MS` and `MCP_CONNECT_TIMEOUT_MS`.
+- `--debug-file <path>` exists, and `--debug` takes categories (`--debug=hooks,mcp`).
+
+### 81.2 How the pieces fit (the owner asked for this plainly)
+
+- **An MCP server** is a connection to one tool (Gmail, Notion, Linear). It gives the agent actions there.
+- **A connector** is an MCP server turned on at claude.ai ("claude.ai Gmail"). The same thing, managed on claude.ai.
+- **A plugin** is a box that can hold skills (written instructions: "how to prepare a sales call"), hooks (scripts run at the start) and MCP servers. The owner installs or turns it on; Claude then picks a skill by itself when its description fits.
+- **The nine synced plugins** on host 14 (sales, marketing, product-management, design, productivity, customer-support, data, brand-voice, cowork-plugin-management) are Anthropic's "knowledge-work-plugins" for Cowork. The claude.ai organization has them "available", so Claude Code copies them into `~/.claude/plugins/synced/` on each machine. Their Google servers fail in Claude Code ("No URL configured for this server"): they work only in Cowork.
+- **What a start costs.** Skills are text: almost free. Hooks: seconds (stripe 3.1 s on this Mac). MCP servers: the slow part, worst for a dead one or one that needs a sign-in.
+- **When.** At every start of a Claude process: the first prompt of a chat, and again after a stop (idle, Retry, a change of account or model, a crash). Not once per workspace.
+- **Bastion's own servers.** The servers of Settings → Agents → MCP servers live in the engine. The engine signs in once and gives their tools to Claude, Codex and OpenCode through one server named `pitwall` (the hub, CONTRACTS-3.md 16). Add Gmail once, every agent has it.
+- **Each agent's own servers today** (CONTRACTS-5.md section 14): Claude's stay on (no `--strict-mcp-config`). Codex's and OpenCode's are off, for safety only: in the recordings of mid-November their tools ran with no question to Bastion, even in a mode that asks, so Bastion could not show the approval card. Claude's tools go through the card (`--permission-prompt-tool stdio`).
+
+### 81.3 Part A: the steps of a start, live in the chat
+
+The working row becomes a live list of steps.
+
+Collapsed (the default): the spinner, the current step, the time, a chevron.
+
+```text
+◌ Connecting MCP servers · 12 s                                   ⌄
+```
+
+Expanded:
+
+```text
+✓ Prepare workspace                                           0.1 s
+✓ Start Claude 2.1.323                                        0.3 s
+✓ Startup hooks  5/5                                         32.1 s
+    stripe                                                   31.4 s
+    codex · security-guidance · caveman · ponytail            0.2 s
+✓ Checkpoint                                                  0.1 s
+◌ MCP servers  2 connected · 34 need sign-in · 16 failed      12 s
+    ▸ Show all 52
+○ First reply
+```
+
+1. **Prepare workspace**: before the spawn (the listing, the config check). Today the app shows nothing there.
+2. **Start Claude**: the spawn to the first line, with the CLI version.
+3. **Startup hooks**: one child per hook, with its plugin and time.
+4. **Checkpoint.**
+5. **MCP servers**: one child per server, with its status and connect time, grouped by status. The failed and needs-sign-in groups start closed.
+6. **First reply**: `system/init` to the first token.
+
+Errors and retries show live as children: `Retry 2 of 10 · 401 authentication_failed`.
+
+- The accent color only for the current step and for the time of the slowest step past 2 s. The rest in the theme's secondary and tertiary text. Red only for a real error ("Login expired"). Monospaced digits, right-aligned.
+- Open or closed is saved in the settings: opened once, it stays open for the next starts.
+- At the first token the panel folds into one line that stays in the transcript: `Started in 52 s · slowest: startup hooks 32 s`. It opens again on a click.
+- A start past 10 s names the cause and the fix when known: "50 MCP servers did not connect (34 need sign-in, 16 failed)", with a button to part B.
+- Look at how GitHub Actions, Vercel build logs and Xcode's build timeline show steps. Take the best, not the look.
+- **Data.** The engine sends the steps as a transient chat event (seq 0, not journaled, as the transient path of `chats.rs`), a new message in `proto/`. At the end of the start it journals one engine note with the final timeline, so history, the CLI and the logs read the same data. The names and times of hooks and servers come from Claude's debug file (part D), read live, line by line; a line that does not match is skipped, and a step whose lines all fail shows with no children, never an error. The `mcp_servers` of `system/init` is the stable source for the final counts.
+
+### 81.4 Part B: what each agent loads, in one page
+
+The "MCP servers" section of Settings → Agents (card A948) grows into one page of everything each agent loads, for each machine and account:
+
+- **MCP servers**, grouped by source: Bastion (given to every agent), the agent's own settings (user and project), each plugin, claude.ai connectors, Codex's config, OpenCode's config.
+- **Plugins**, grouped, each with its servers, skills and hooks. The synced ones say "Synced from your claude.ai organization".
+- **Skills** and **hooks**, each with the folder it comes from. Claude lists its skills, plugins and servers in `system/init` at each start.
+- Each server: name, status (Connected, Needs sign-in, Failed with its reason, Off), source, last connect time. A server found in several places is one row with each source and a count (gmail comes from 6 plugins). A server that is both in Bastion and in an agent's own settings says so.
+- **Actions.** On a server: Sign in, Reconnect, Turn off, and **Give to every agent**: it copies the server into Bastion, so all three agents get it through the hub. The owner signs in once more there: the agent keeps its own login in its own store. On a plugin: Turn off the whole plugin. One action turns off every server that has not connected in its last N starts (N to set, through `CONTRACTS.md`).
+- **How, for Claude.** The CLI 2.1.322 takes control requests on the channel that carries `initialize`: `mcp_status`, `mcp_toggle {serverName, enabled}`, `mcp_reconnect`, `mcp_authenticate {serverName, redirectUri, redirectUriOnly}` then `mcp_oauth_callback_url`, `mcp_clear_auth`, `claude_authenticate {loginWithClaudeAi}`, `reload_plugins`. A plugin: `claude plugin disable|enable <plugin>` on that machine, then `reload_plugins`. These are internal calls of the Agent SDK, not in the public docs: test each one before building on it. A sign-in on a remote host: the host gives the link, the app opens it in the browser of the Mac in front, then sends the final redirect URL back.
+- What stays on claude.ai: its connectors and the list of plugins the organization offers. Bastion shows their status and opens the right claude.ai page.
+- To check and write here: does a synced plugin turned off stay off after the next sync?
+- **The same rule for the three agents** (the owner's ask: "They should not be any difference"). Test Codex and OpenCode again: does each now ask Bastion before a tool of its own servers? One that asks gets its own servers back on, as Claude. One that does not ask keeps them off only in a mode that asks before tools (81.6); in auto mode they are on, since nothing asks anyway.
+
+### 81.5 Part C: the logs, in the Files page of section 75
+
+Not a page of its own: section 75 (22 Nov, from another chat) is a Files page of every file Bastion keeps. Part C is its logs, built as one page with it. It lists every log and data file that Bastion and the agents write, for each machine:
+
+| File | Written by | Where | What for |
+|---|---|---|---|
+| Chat journal `chats/<id>/*.seg` | Engine | `<root>/state` | The whole record of each chat. The chat on the screen is drawn from it |
+| `pitwall.db` | Engine | same | Chats, prompts, turns, usage, checkpoints, accounts |
+| `pitwalld.log`, `.err.log`, `.out.log` | Engine, and macOS for the raw output | same | Connections, warnings, errors, crash output |
+| `keeper.log` | Terminal keeper | same | Keeps terminals alive across an engine restart |
+| Terminal logs `terminals/<id>/*.seg` | Engine | same | Every byte of each terminal: the terminal history |
+| Claude debug files (part D) | Claude | next to the chat journal | Why a start is slow |
+| The app's timing log (section 48) | Mac app | the Mac | Times and sizes of the app |
+
+For each file or group: the path, the size, the last write, and whether it is being written. Actions: open, show in Finder (local) or copy the path, delete or clear, the engine log level (`PITWALL_LOG`) of a machine, and a limit per kind in days and MB. At the top, the disk use of each machine. A remote host sends the list over the protocol.
+
+### 81.6 The approval mode of each agent
+
+- **Today** every agent asks: Claude with `--permission-prompt-tool stdio`, Codex with `approvalPolicy` `on-request`, OpenCode with `ask` forced for commands and edits (CONTRACTS-5.md 7.1). Each agent has its own modes: Claude default, accept edits, plan, auto and bypass; Codex `untrusted`, `on-request` and `never`; OpenCode `allow`, `ask` and `deny` for each tool.
+- **The owner's choice:** "I want to keep everything in auto mode. I don't want the agent to ask me any questions." Auto for every agent by default, and a setting for each agent (and for each machine) to make it ask. A smaller model on OpenCode may need a stricter mode: the setting is per agent for that reason. The row of section 2 points here.
+- This changes the rules of CONTRACTS-5.md 7.1 and section 14. A contract change, decided before any card.
+
+### 81.7 Part D: the data behind the steps (extends section 48)
+
+1. **Claude's debug file.** Every Claude process starts with `--debug-file <root>/state/chats/<chat>/claude-<n>.txt`. One file per process start, not per message. Claude writes it, as plain text on the machine that runs the chat. Not in `pitwall.db`, not in the app: the app asks the engine for it ("Full log" in the panel, or part C). The last 3 files of a chat are kept; all go when the chat is archived. The files hold MCP HTTP headers: mode 0600, and never in a report or a log line without redaction. Whether to keep only `--debug=hooks,mcp,api`: decided after a test shows the filtered file still has the `[STARTUP]` lines.
+2. **Engine `tracing` spans**: `chat.start{chat, workspace, account, host}`, one child per step, and the pre-spawn steps that write nothing today: both `claude_below` runs, both `claude_checked` runs, the checkpoint lock wait, each checkpoint git command. One INFO line per start with every time and the MCP counts. One WARN line past 15 s, naming the slowest step (15 s through `CONTRACTS.md` and `limits.rs`).
+3. **One `chat_start` row per start** in `pitwall.db`, as `usage_turn`: ms per step, hook ms, MCP counts by status, Claude version, host, account.
+4. **CLI.** `pitwall chat timings <chat>`: the table of 81.1 for each start of a chat. `pitwall starts --last 20`: the slowest recent starts. `pitwall chat raw` prints the time of each record.
+5. **The app.** `OSSignposter` from Send to the first row, as section 48 says.
+
+### 81.8 Part E: fixes
+
+1. An auth failure is an error, in red, with "Log in again on <machine>" (the browser flow of 81.4, so no `ssh`). The turn is not "completed". If possible, a warning before the start: check whether the `/usage` probe ("the limit probe gives no window", logged several times on host 14 on 21 Nov) saw the expired login first.
+2. The pre-spawn phase shows "Prepare workspace" (part A). The app never shows a blank chat while the engine works.
+3. The cause of the 20 to 60 s on host 14, found with part D, written here with numbers.
+
+### 81.9 Order
+
+1. **The owner, now, no code:** log in again on host 14: `ssh charlot-ts`, then `claude /login` (account `a`, the default `~/.claude`).
+2. **A, D and E** first: the steps need the data of D, and E is small.
+3. **B, with 81.6** (one contract change for the servers and the modes of the three agents).
+4. **C.**
+
+Before each part, measure on host 14 the way 81.1 does; after it, measure again with the same kind of chat. UI: `--fixture --screenshot` for each state of the panel (collapsed, expanded while connecting, finished, auth error, pre-spawn) and for the pages of B and C, checked before they are shown.
+
+### 81.10 Open questions, each with a proposal
+
+1. Turn off the nine synced plugins on host 14? Proposed: no; part B shows them, and the owner decides with the numbers on the screen.
+2. Lower `MCP_TIMEOUT` for a Bastion chat? Proposed: test on host 14 with part D first; if it cuts the wait, a value through `CONTRACTS.md`.
+3. A server both in Bastion and in Claude's own settings reaches Claude twice. Proposed: the page says so and offers to turn off Claude's copy.
+
+### 81.10b Measured with the new engine (23 Nov)
+
+This Mac, a scratch engine built from the branch, a real Claude Code 2.1.330 chat on Haiku, "Reply with the single word: ready" (`pitwall chat timings`):
+
+| Prepare | Start Claude | Hooks | Checkpoint | MCP servers | First reply | Total | MCP |
+|---|---|---|---|---|---|---|---|
+| 0.0 | 0.6 | 1.0 | 0.2 | 6.8 | 0.7 | 9.3 s | 5 connected, 4 need sign-in, 3 failed |
+
+The MCP step is most of the start here too. Host 14 is not measured yet: its Claude is logged out (`ssh charlot-ts`, then `claude /login`).
+
+### 81.11 Status
+
+Built as part 12 (`CONTRACTS-12.md`) on the branch `yellowknife/claude-startup-delay-chat`, 22 to 23 Nov: cards E1201 to E1204 (engine) and A1201 to A1206 (Mac), each reviewed, the security findings fixed (E1203c, E1203d, E1204b). Parts A, B, C, D, E and 81.6 are in. Not in PLAN.md.
+
+Left for later, each small:
+- Host 14 measured with the new engine once its Claude is logged in again (81.10b has this Mac).
+- The chat's red on a light custom theme is pale (about 2.5:1): a light-aware red in the chat palette, which also touches the diff colors (the design of A907).
+- The Delete question of a chat's debug files reads `writing`; the engine keeps the newest file while the chat's process runs. They differ for a minute after a stop.
+- 81.10 questions 2 and 3 (a lower `MCP_TIMEOUT`, a server both in Bastion and in Claude's settings) wait for the numbers of host 14.
+
 ## 82. "Needs you" as a workbench: fill the card on the right, then one Send; PRs from GitHub in the list; a visual for each item, made as data (23 Nov)
 
 Asked by the owner on 23 Nov (notes `2026-11-23-owner-notes-needs-you-workbench.md`, nw-1). It builds on "Needs you" (30), the sheet and Compare (56), the PR drawer (8), the "left before merge" list (35), the Run bar (41), the voice agent (73) and Chief (5). Idea only, not started.
@@ -8744,7 +8930,7 @@ Sources:
 | A picture or a file | Paste a screenshot, or drag a file | Copied into the worktree under `.context/needs-you/<item>/`, and its path sent |
 | Change the answer | Pick another option, mark one test step "Does not work", skip a question | The answer, with "(proposal)" when not changed (56.1) |
 | Run it | "Start" the workspace's server (41, never a second copy), then the page opens in the visual or in Compare (56.3) | Nothing. It is for looking |
-| Talk it over | A side chat with Chief about this item only, to brainstorm before answering | Nothing by itself. "Keep this" on a line of Chief moves it into the draft as the owner's note |
+| Talk it over | A side chat with Chief about this item only, to brainstorm before answering | Nothing by itself. "Keep this" on a line of Chief moves it into the draft as the owner's note. The same card as the side chat of 105 |
 
 **Rules.**
 
@@ -10360,7 +10546,99 @@ Sources: [Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents), [
 
 Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check.
 
-## 104. Still to do for this list
+## 105. Ask about a part of an answer: highlight it, and a small side chat answers next to it, with nothing sent in the chat (25 Nov)
+
+Asked by the owner on 25 Nov, in a chat, typed, in the owner's words (`notes/2026-11-25-owner-notes-side-chat.md`, sc-1):
+
+> would be nice to hightlight text in answer and get tiny chat about this to side questions for details specifics without having to send in the chat
+
+**What the owner wants.** In an answer of an agent, the owner selects a few words, a line or a block of code. A small chat opens next to it. He asks about that part ("what does this flag do?", "why not the other way?"), reads the answer, asks one more, and closes it. The agent of the chat sees nothing of it and keeps working. The chat has no new message.
+
+**Why it matters.**
+
+- **Today a detail costs a turn.** A question about one word goes into the chat, the agent stops what it does to answer, and the next turn starts from the detail, not from the work.
+- **It grows the context for nothing.** Each side question stays in the chat until the end and is paid again on every turn after it (84).
+- **The owner reads on the go.** He meets a word he does not know in the middle of a long answer. He wants the answer there, not at the bottom of the chat.
+
+### 105.1 What the best do, and what we take
+
+Checked on 25 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code `/btw` (since 2.1.72, March 2026) | "Ask a quick side question without interrupting the main conversation." It forks the conversation with the parent's prompt cache, gives the model no tools ("Side questions cannot use tools"), one turn, and keeps nothing in the history. It runs while the agent works | The engine: a fork of the chat's session, no tools, the same model, nothing written back |
+| ChatGPT, "Ask ChatGPT" on a selection | Selecting text in a reply shows "Ask ChatGPT". The selection becomes a chip above the composer, and the answer is a normal message of the chat. Users on the OpenAI forum ask for the opposite: a side panel that does not enter the chat and does not move them away from the passage | The selection bubble. Not the rest: the owner asked for the opposite |
+| Tangent, and ChatGPT Side Threads (Chrome extensions, for ChatGPT and Claude) | Highlight text, "Open Thread", and a side panel opens with a temporary thread. When you go back, the original text flashes to show where you were | The flash of the passage when the side chat closes |
+| Comments in Google Docs and Notion | A comment stays tied to the highlighted words, with a mark in the text, and opens again on a click | The tinted mark: the side chat stays tied to its words and opens again |
+
+### 105.2 How it goes
+
+1. **Select.** The owner selects text in an answer of the agent: words, lines, a part of a code block. A small bubble shows above the selection: **Ask**. The usual Copy stays.
+2. **Ask.** A click on Ask, or a key, opens a card next to the selection, about 360 points wide: at the top the quoted words, faint, then a text box with the focus. He types, or holds the mic of the voice agent (73) to dictate.
+3. **Read.** The answer streams into the card, in the look of the chat, a little smaller. He asks again in the same card: it is a tiny chat, not one question.
+4. **Close.** Esc or a click outside closes the card. The passage flashes once, so he knows where he is. It keeps a light tint and a small dot in the margin with the count of side messages. A click on the tint opens the card again, as he left it.
+5. **Use it, if he wants.** Two buttons at the bottom of the card:
+   - **Send to chat.** The quote and a two-line summary of the side chat go into the composer of the main chat, not sent. He changes it and sends it himself.
+   - **Keep.** One line of the side chat goes into the chat notepad (59.1), under "From the owner".
+
+Nothing else reaches the main chat. Several side chats can be open on one answer and on many answers.
+
+| Where | Select | The card |
+|---|---|---|
+| Mac | Drag in the text of the answer. The bubble shows on mouse up | A popover next to the selection. The chat does not scroll while it is open |
+| iPhone | Long press, then the system's edit menu gets **Ask** next to Copy | A half sheet over the chat, the quote at the top. Pull down to close |
+| Web (77) | The same as the Mac | The same as the Mac |
+
+### 105.3 What the side chat knows, and what it can do
+
+| | Version 1 | Why |
+|---|---|---|
+| What it knows | The whole chat up to the answer, the quoted words, and its own earlier messages | A detail only makes sense with the chat around it. `/btw` does the same |
+| Tools | None. It cannot read a file, run a command or search | Fast, safe while the agent works on the same files, and nothing to approve. To look something up, he asks the agent in the chat |
+| Model | The model and the start flags of the chat | The fork then reads the chat from the prompt cache: cheap and fast (105.5). A small model would have to be sent the whole chat again, with no cache |
+| While the agent works | Allowed | That is the point: the agent is not stopped. It is close to Leaving Blanks of 62: the owner acts during the agent's turn |
+
+### 105.4 How it would be built
+
+**The engine.** One command, `side_ask { chat_id, message_id, quote, question, side_id? }`. The answer comes back as events on the side chat, never on the chat. With no `side_id` it starts a side chat and gives back its id. The engine keeps side chats in its database, tied to the chat, the message and the place of the words in it, so the Mac and the iPhone see the same ones. They are never written into the agent's own files.
+
+**One adapter for each agent** (the rule of ARCHITECTURE.md 19: the app never knows which agent answered).
+
+| | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| The first question | `claude -p --resume <chat session> --fork-session --tools "" --output-format stream-json`, with the model and system prompt of the chat | `codex exec resume --ephemeral` is not safe: it wrote into the chat's own session (105.5). A copy of the session file under a new id, resumed, then deleted. Or the fork of `codex fork` through its app server. To check | Its server forks a session. To check |
+| The next questions | `--resume <side session>`, with no fork: the side has its own session, the chat's is not touched | The same copy | The same fork |
+| When the side chat is deleted | Its session file is deleted | Its copy is deleted | Its fork is deleted |
+| The wrapper of the question | "This is a side question about the words the owner highlighted in your answer: <quote>. Answer it directly and briefly. You have no tools. This exchange is not part of the main chat." | The same | The same |
+
+**The app.** On the Mac, the agent's text is already an `NSTextView` in each `TextRow` of the chat list (`ChatListView.swift`, card A19); it gets the bubble and the card. On the iPhone, the chat text gets `.textSelection(.enabled)` and an edit menu item. One card component for both side chats, this one and "Talk it over" of 82.4, which is the same shape with Chief.
+
+### 105.5 Tried on 25 Nov, on this Mac
+
+- **Claude Code 2.1.330, Haiku.** A 3-line chat about Rust lifetimes, then `--resume <id> --fork-session --no-session-persistence --tools ""` with the quote "The borrow checker uses these annotations to reject dangling pointers" and "what is a dangling pointer, one example?". The answer used the chat (it ended with "Rust's borrow checker rejects this"). The chat's session file had 38 lines before and 38 after, and no new session file was left. 5.2 s in all, 2.0 s of it for the model. 254,432 tokens read from the cache and 7,974 written: almost all of it is the start context of Claude Code on this Mac (its skills and MCP servers), read from the cache, not sent again.
+- **Codex 0.153.4, `gpt-5.6-luna`.** A 2-line chat, then `codex exec resume --ephemeral <id>` with a side question. The answer was right, in 4.7 s. But the chat's session file went from 14 lines to 26: the side question is now in the chat. So Codex needs a copy or a real fork (105.4).
+- **OpenCode:** not tried.
+- **Not tried yet:** a side question while the agent of the chat is in the middle of a tool call. The fork may hold a call with no result. To test before the build; the fallback is to fork at the last finished message.
+
+### 105.6 Left out, and why
+
+- **The side chat changes nothing in the main chat by itself.** No automatic summary sent back. "Send to chat" puts it in the composer, and he decides.
+- **No tools in version 1.** A side chat that reads files is a second agent in the workspace. Later, if he asks: read-only tools (read, search, web), behind a switch in the card.
+- **Not on the owner's own messages, tool outputs or the terminal** in version 1. Only the answers of the agent, where the question came from.
+- **No branch into a new full chat.** A side chat that grows is a sign for a new chat; "Send as a new chat" can come later.
+
+### 105.7 Open questions, each with a proposal
+
+1. **The key.** Proposal: ⌘L with a selection (Cursor uses ⌘L for "add the selection to the chat"; it is free in Bastion, where ⌘J is Next Unread), and Return in the card to send.
+2. **How long side chats stay.** Proposal: as long as the chat, deleted with it; a "Delete side chat" in the card.
+3. **What it costs on a long chat.** The fork reads the whole chat from the cache each time. Proposal: show the price of the side chat in the card, in the same words as 84.
+4. **Codex and OpenCode.** Proposal: build Claude first, and show **Ask** only for agents whose fork is checked.
+
+### 105.8 Status
+
+Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19.
+
+## 106. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -10394,3 +10672,5 @@ Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub,
 - Idea added 23 Nov, idea only and not started: 74.7, a local voice stack on the Mac: Hugging Face's speech-to-speech pipeline with a Qwen model on MLX, as a free and private alternative to ElevenLabs, with what came out in November and the speed of each model on an M1 Max with 64 GB. Not in PLAN.md. A subsection of 74, so no new number. 74.7 points at 73.2, 74.1, 74.3, 74.5, 74.6 and note 42. One sentence in 74.1 points at 74.7.
 - Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is held by PR #122, the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" stays at 102, where PR #132 moved it.
 - Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
+- Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
+- Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.

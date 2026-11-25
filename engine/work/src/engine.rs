@@ -164,6 +164,9 @@ pub(crate) struct Inner {
     /// Part 11: the part of a talk that runs on this host, and where talks
     /// reach ElevenLabs (CONTRACTS-11.md section 3, `talk.rs`).
     pub(crate) talks: crate::talk::Talks,
+    /// Part 13: the finder's answers, the runs in progress and the sessions
+    /// of the database browser (CONTRACTS-13.md 3.2, 3.3, 3.10).
+    pub(crate) data: crate::data::Data,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -524,6 +527,7 @@ impl Engine {
                 apns: std::sync::OnceLock::new(),
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
+                data: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -604,6 +608,8 @@ impl Engine {
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
+        // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
+        crate::logs::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -997,6 +1003,22 @@ impl Engine {
             // the owner's, and a voice session talks for him. An agent sends
             // feedback only through the hub tool `send_feedback`. The rule of
             // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
+            // Part 12 (CONTRACTS-12.md 9.2, 9.3, 9.6, 10.2): what an agent
+            // loads, its approval mode and the logs are the owner's; an agent
+            // on the host speaks as `cli` and must never change its own mode
+            // or read a log.
+            Body::ListAgentInventory(_)
+            | Body::AgentInventoryAction(_)
+            | Body::FinishAgentSignIn(_)
+            | Body::SetApprovalMode(_)
+            | Body::ListLogFiles(_)
+            | Body::LogFileAction(_)
+            | Body::SetLogSettings(_)
+            | Body::ReadLogFile(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
             Body::SaveIdea(_)
             | Body::ListIdeas(_)
             | Body::ReadIdea(_)
@@ -1012,6 +1034,20 @@ impl Engine {
             // Part 15 (CONTRACTS-15.md, "Protocol rules"): the photos of ideas, by the same rule.
             | Body::PutIdeaPhoto(_)
             | Body::ReadIdeaPhoto(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
+            // Part 13 (CONTRACTS-13.md 3.1 rule 1): an agent speaks as `cli`;
+            // it has the project's files, and the owner's databases are not
+            // its tool.
+            Body::ListDataConnections(_)
+            | Body::ReadDataSchema(_)
+            | Body::ReadDataStructure(_)
+            | Body::ReadDataRows(_)
+            | Body::RunDataQuery(_)
+            | Body::ReadDataCell(_)
+            | Body::StopDataRun(_)
                 if cli =>
             {
                 refused("Use the app.")
@@ -1280,6 +1316,28 @@ impl Engine {
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
             Body::ListVoices(_) => self.list_voices().await.map(Outcome::Voices),
+            // Part 13 (CONTRACTS-13.md section 3), card E1301: `data/`.
+            Body::ListDataConnections(list) => self.list_data_connections(list).await.map(Outcome::DataConnections),
+            Body::ReadDataSchema(read) => self.read_data_schema(read).await.map(Outcome::DataSchema),
+            Body::ReadDataStructure(read) => self.read_data_structure(read).await.map(Outcome::DataStructure),
+            Body::ReadDataRows(read) => self.read_data_rows(read).await.map(Outcome::DataResult),
+            Body::RunDataQuery(query) => self.run_data_query(query).await.map(Outcome::DataResult),
+            Body::ReadDataCell(read) => self.read_data_cell(read).await.map(Outcome::DataResult),
+            Body::StopDataRun(stop) => self.stop_data_run(stop).map(done),
+            // Part 12 (CONTRACTS-12.md 4.2), card E1201: `starts.rs`.
+            Body::ListChatStarts(list) => self.list_chat_starts(&list).map(Outcome::ChatStarts),
+            // Part 12, wave 2 (CONTRACTS-12.md 9.2, 9.3), card E1202: `inventory.rs`.
+            Body::ListAgentInventory(list) => self.list_agent_inventory(list).await.map(Outcome::AgentInventory),
+            Body::AgentInventoryAction(action) => self.agent_inventory_action(action).await,
+            Body::FinishAgentSignIn(finish) => self.finish_agent_sign_in(finish).await.map(Outcome::AgentInventory),
+            // Part 12, wave 2 (CONTRACTS-12.md 9.6), card E1203: `approval_modes.rs`.
+            Body::ListApprovalModes(_) => self.list_approval_modes().map(Outcome::ApprovalModes),
+            Body::SetApprovalMode(set) => self.set_approval_mode(set).await.map(Outcome::ApprovalModes),
+            // Part 12, wave 3 (CONTRACTS-12.md 10.2), card E1204: `logs.rs`.
+            Body::ListLogFiles(_) => self.list_log_files().await.map(Outcome::LogFiles),
+            Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
+            Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
+            Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1857,6 +1915,17 @@ impl Upper for Engine {
                 | Some(Body::StartVoice(_))
                 // Part 11 (CONTRACTS-11.md section 5): the same call, for the voices.
                 | Some(Body::ListVoices(_))
+                // Part 13 (CONTRACTS-13.md 3.1 rule 2): a walk of the
+                // workspace, a session that opens, a statement of up to
+                // `DATA_QUERY_TIMEOUT`; and the stop of one, which must not
+                // wait behind it.
+                | Some(Body::ListDataConnections(_))
+                | Some(Body::ReadDataSchema(_))
+                | Some(Body::ReadDataStructure(_))
+                | Some(Body::ReadDataRows(_))
+                | Some(Body::RunDataQuery(_))
+                | Some(Body::ReadDataCell(_))
+                | Some(Body::StopDataRun(_))
         )
     }
 
@@ -2067,6 +2136,24 @@ fn body_name(body: &Body) -> &'static str {
         Body::ReadVoiceSettings(_) => "read_voice_settings",
         Body::SetVoiceSettings(_) => "set_voice_settings",
         Body::ListVoices(_) => "list_voices",
+        // Part 13 (CONTRACTS-13.md section 3).
+        Body::ListDataConnections(_) => "list_data_connections",
+        Body::ReadDataSchema(_) => "read_data_schema",
+        Body::ReadDataStructure(_) => "read_data_structure",
+        Body::ReadDataRows(_) => "read_data_rows",
+        Body::RunDataQuery(_) => "run_data_query",
+        Body::ReadDataCell(_) => "read_data_cell",
+        Body::StopDataRun(_) => "stop_data_run",
+        Body::ListChatStarts(_) => "list_chat_starts",
+        Body::ListAgentInventory(_) => "list_agent_inventory",
+        Body::AgentInventoryAction(_) => "agent_inventory_action",
+        Body::FinishAgentSignIn(_) => "finish_agent_sign_in",
+        Body::ListApprovalModes(_) => "list_approval_modes",
+        Body::SetApprovalMode(_) => "set_approval_mode",
+        Body::ListLogFiles(_) => "list_log_files",
+        Body::LogFileAction(_) => "log_file_action",
+        Body::SetLogSettings(_) => "set_log_settings",
+        Body::ReadLogFile(_) => "read_log_file",
     }
 }
 

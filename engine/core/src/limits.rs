@@ -2,9 +2,9 @@
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
 //! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
 //! CONTRACTS-7.md section 14, of CONTRACTS-8.md section 12, of
-//! CONTRACTS-9.md section 5 and of CONTRACTS-10.md section 1. Code never
-//! writes one of these numbers a second time. The Swift copy is
-//! `Limits.swift` in PitwallKit.
+//! CONTRACTS-9.md section 5, of CONTRACTS-10.md section 1 and of
+//! CONTRACTS-13.md section 1. Code never writes one of these numbers a
+//! second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
 
@@ -1097,3 +1097,136 @@ pub const IDEA_PHOTO_UNPLACED_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
 /// `url` of an idea, in UTF-8 bytes.
 pub const IDEA_URL_MAX_BYTES: usize = 2_048;
+
+// ------------------------------- the database browser (CONTRACTS-13.md 1)
+// Each is also in `Limits.swift`. `DATA_HISTORY_MAX` is the app's only. The
+// walk of the finder uses `FILE_LIST_MAX`, and a file it reads
+// `FILE_READ_MAX_BYTES`.
+
+/// Connections in one `data_connections`; more set `cut` (CONTRACTS-13.md
+/// 3.2).
+pub const DATA_CONNECTIONS_MAX: usize = 50;
+
+/// Env files that the finder reads in one workspace (CONTRACTS-13.md 2.1).
+pub const DATA_ENV_FILES_MAX: usize = 50;
+
+/// SQLite files that the finder keeps in one workspace (CONTRACTS-13.md 2.1).
+pub const DATA_SQLITE_FILES_MAX: usize = 50;
+
+/// Tables, views and materialized views in one `data_schema`
+/// (CONTRACTS-13.md 3.5).
+pub const DATA_SCHEMA_OBJECTS_MAX: usize = 5_000;
+
+/// Encoded connections, namespaces, structure or rows of one answer (768
+/// KiB, as `SEARCH_RESULT_BYTES`): it fits in a message frame
+/// (CONTRACTS-13.md 3.1 rule 7).
+pub const DATA_RESULT_BYTES: usize = 786_432;
+
+/// Rows of one `read_data_rows` page (CONTRACTS-13.md 3.7).
+pub const DATA_PAGE_ROWS: usize = 200;
+
+/// Rows of one console result (CONTRACTS-13.md 3.8).
+pub const DATA_QUERY_ROWS_MAX: usize = 1_000;
+
+/// The text of one cell in a page or a console result, cut at a character
+/// boundary (CONTRACTS-13.md 3.11).
+pub const DATA_CELL_MAX_BYTES: usize = 4_096;
+
+/// The text of one cell read with `read_data_cell` (CONTRACTS-13.md 3.9).
+pub const DATA_CELL_FULL_MAX_BYTES: usize = 524_288;
+
+/// One console statement, after trimming (CONTRACTS-13.md 3.8).
+pub const DATA_SQL_MAX_BYTES: usize = 65_536;
+
+/// Filters of one `read_data_rows` (CONTRACTS-13.md 3.7 rule 3).
+pub const DATA_FILTERS_MAX: usize = 10;
+
+/// The value of one filter (CONTRACTS-13.md 3.7 rule 3).
+pub const DATA_FILTER_VALUE_MAX_BYTES: usize = 1_024;
+
+/// Opening one session (CONTRACTS-13.md 3.3).
+pub const DATA_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One statement (from `docs/TODO.md` 12.3, CONTRACTS-13.md 3.3).
+pub const DATA_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A session with no command is closed (CONTRACTS-13.md 3.3).
+pub const DATA_IDLE_CLOSE: Duration = Duration::from_secs(300);
+
+/// SQLite waits this long for a writer's lock (CONTRACTS-13.md 3.3).
+pub const DATA_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+/// A start longer than this logs one WARN line naming its slowest step
+/// (CONTRACTS-12.md section 5).
+pub const START_SLOW_WARN: Duration = Duration::from_secs(15);
+
+/// A start longer than this: the app names its cause (CONTRACTS-12.md 8.6).
+pub const START_CAUSE_AFTER: Duration = Duration::from_secs(10);
+
+/// The time of the slowest step takes the accent color above this
+/// (CONTRACTS-12.md 8.3).
+pub const START_SLOWEST_ACCENT_AFTER: Duration = Duration::from_secs(2);
+
+/// At most one transient `start_steps` of a chat in this time
+/// (CONTRACTS-12.md 2.3).
+pub const START_STEPS_EVERY: Duration = Duration::from_millis(250);
+
+/// How often the engine reads what Claude added to its debug file during a
+/// start (CONTRACTS-12.md 2.4).
+pub const DEBUG_FILE_POLL: Duration = Duration::from_millis(200);
+
+/// Claude debug files kept for each chat (CONTRACTS-12.md section 3).
+pub const DEBUG_FILES_KEPT: usize = 3;
+
+/// What the engine reads of one debug file during a start (4 MiB).
+pub const DEBUG_FILE_READ_MAX_BYTES: u64 = 4_194_304;
+
+/// Children of one step of a start; more are not sent.
+pub const START_CHILDREN_MAX: usize = 200;
+
+/// `name` and `detail` of a child of a step, each, in UTF-8 bytes.
+pub const START_CHILD_TEXT_MAX_BYTES: usize = 200;
+
+/// Starts in one `chat_starts` (`list_chat_starts`).
+pub const CHAT_STARTS_LIST_MAX: usize = 500;
+
+/// The inventory session waits this long for no `pending` server
+/// (CONTRACTS-12.md 9.1).
+pub const INVENTORY_WAIT: Duration = Duration::from_secs(30);
+
+/// An inventory session with no command for this long ends (9.1).
+pub const INVENTORY_IDLE: Duration = Duration::from_secs(300);
+
+/// Inventory sessions at once on a host (9.1).
+pub const INVENTORY_SESSIONS_MAX: usize = 2;
+
+/// An inventory is read again after this (9.2).
+pub const INVENTORY_FRESH: Duration = Duration::from_secs(600);
+
+/// Items of each list of an `AgentInventory` (9.2).
+pub const INVENTORY_ITEMS_MAX: usize = 1_000;
+
+/// A sign-in flow of an agent's server lives this long (9.3).
+pub const AGENT_SIGN_IN_WAIT: Duration = Duration::from_secs(600);
+
+/// A log file written in this time is `writing` (CONTRACTS-12.md 10.2).
+pub const LOG_WRITING_WINDOW: Duration = Duration::from_secs(60);
+
+/// One `read_log_file`, in bytes (1 MiB).
+pub const LOG_READ_MAX_BYTES: usize = 1_048_576;
+
+/// How often the engine applies the retention of the logs (10.3).
+pub const LOG_SWEEP_EVERY: Duration = Duration::from_secs(3_600);
+
+/// The default limit of the engine's log, in MB (10.1).
+pub const ENGINE_LOG_KEEP_MB: u32 = 50;
+
+/// The default age of a Claude debug file, in days (10.1).
+pub const DEBUG_KEEP_DAYS: u32 = 14;
+
+/// The most the app reads of one log file into its viewer: the last 16 MiB
+/// of the size of the first answer (CONTRACTS-12.md 10.5).
+pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
+
+/// How often the inventory session asks `mcp_status` while a server is
+/// `pending` (CONTRACTS-12.md 9.1).
+pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);

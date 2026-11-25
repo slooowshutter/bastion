@@ -1,0 +1,32 @@
+stripe 0.11.17
+  Description: Stripe development plugin for Claude
+  Source: stripe@claude-plugins-official
+
+Component inventory
+  Skills (12)  connect-recommend, connect-required-verification-information, explain-error, metronome, stripe-apps, stripe-best-practices, stripe-directory, stripe-docs, stripe-pay, stripe-projects, test-cards, upgrade-stripe
+  Agents (1)  company-researcher
+  Hooks (5)  SessionStart, PostToolUse, PostToolUseFailure, PostToolBatch, UserPromptSubmit  (harness-only — no model context cost)
+  MCP servers (1)  stripe  (tool schemas resolved at runtime; not counted)
+  LSP servers (0)
+
+Projected token cost
+  Always-on:   ~2,154 tok   added to every session
+
+Per-component (rounded)
+  component                                  always-on  on-invoke
+  stripe-pay                                      ~100      ~1.4k
+  stripe-apps                                     ~150      ~2.4k
+  stripe-directory                                ~330      ~2.3k
+  stripe-projects                                 ~310        ~2k
+  connect-required-verification-information       ~160      ~9.6k
+  stripe-best-practices                           ~310      ~1.8k
+  upgrade-stripe                                   ~40      ~3.2k
+  stripe-docs                                      ~70       ~320
+  connect-recommend                               ~280      ~7.8k
+  metronome                                       ~300      ~4.2k
+  company-researcher                               ~40      ~2.7k
+  explain-error                                    ~30       ~240
+  test-cards                                       ~30       ~310
+
+  On-invoke cost is paid each time a skill or agent fires.
+  Token counts are estimates and may differ from actual usage.

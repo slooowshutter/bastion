@@ -309,14 +309,20 @@ pub fn initialized() -> Vec<u8> {
     rpc::notification(Dialect::Bare, "initialized", None)
 }
 
-/// `thread/start` (5.2 step 3): `params` = `cwd`, `model` (only when
-/// `model` is not empty), `approvalPolicy` `"on-request"`,
-/// `developerInstructions`. Never `sandbox`, `baseInstructions` or
-/// `ephemeral`.
+/// `thread/start` (5.2 step 3) of the mode `ASK`: `thread_start_with_mode`
+/// with `ApprovalMode::Ask`.
 pub fn thread_start(id: u64, cwd: &str, model: &str, developer_instructions: &str) -> Vec<u8> {
+    thread_start_with_mode(id, cwd, model, developer_instructions, pb::ApprovalMode::Ask)
+}
+
+/// `thread/start` (5.2 step 3): `params` = `cwd`, `model` (only when
+/// `model` is not empty), `approvalPolicy` of the mode (`approval_policy`,
+/// CONTRACTS-12.md 9.6), `developerInstructions`. Never `sandbox`,
+/// `baseInstructions` or `ephemeral`.
+pub fn thread_start_with_mode(id: u64, cwd: &str, model: &str, developer_instructions: &str, mode: pb::ApprovalMode) -> Vec<u8> {
     let mut params = json!({
         "cwd": cwd,
-        "approvalPolicy": "on-request",
+        "approvalPolicy": approval_policy(mode),
         "developerInstructions": developer_instructions,
     });
     if !model.is_empty() {
@@ -325,21 +331,44 @@ pub fn thread_start(id: u64, cwd: &str, model: &str, developer_instructions: &st
     rpc::request(Dialect::Bare, id, "thread/start", Some(params))
 }
 
-/// `thread/resume` (5.5): `params` = `threadId`, `excludeTurns` true,
-/// `cwd`, `model` (only when not empty), `approvalPolicy` `"on-request"`,
-/// `developerInstructions`.
+/// `thread/resume` (5.5) of the mode `ASK`: `thread_resume_with_mode` with
+/// `ApprovalMode::Ask`.
 pub fn thread_resume(id: u64, thread_id: &str, cwd: &str, model: &str, developer_instructions: &str) -> Vec<u8> {
+    thread_resume_with_mode(id, thread_id, cwd, model, developer_instructions, pb::ApprovalMode::Ask)
+}
+
+/// `thread/resume` (5.5): `params` = `threadId`, `excludeTurns` true,
+/// `cwd`, `model` (only when not empty), `approvalPolicy` of the mode
+/// (`approval_policy`), `developerInstructions`.
+pub fn thread_resume_with_mode(
+    id: u64,
+    thread_id: &str,
+    cwd: &str,
+    model: &str,
+    developer_instructions: &str,
+    mode: pb::ApprovalMode,
+) -> Vec<u8> {
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,
         "cwd": cwd,
-        "approvalPolicy": "on-request",
+        "approvalPolicy": approval_policy(mode),
         "developerInstructions": developer_instructions,
     });
     if !model.is_empty() {
         params["model"] = json!(model);
     }
     rpc::request(Dialect::Bare, id, "thread/resume", Some(params))
+}
+
+/// The `approvalPolicy` of a mode (CONTRACTS-12.md 9.6): `"never"` for
+/// `AUTO`, `"on-request"` for `ASK`. The engine never starts a process in
+/// `UNSPECIFIED`; should one come here, Codex asks.
+pub fn approval_policy(mode: pb::ApprovalMode) -> &'static str {
+    match mode {
+        pb::ApprovalMode::Auto => "never",
+        pb::ApprovalMode::Ask | pb::ApprovalMode::Unspecified => "on-request",
+    }
 }
 
 /// `turn/start` (5.3): `params` = `threadId`, `input` (the blocks of

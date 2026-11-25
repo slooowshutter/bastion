@@ -610,6 +610,17 @@ impl Registry {
         }
     }
 
+    /// The host snapshot as it is now, with no subscription: a reader of
+    /// the engine itself (the retention of the logs, CONTRACTS-12.md 10.3)
+    /// is not a client, so `host_watchers` does not count it.
+    pub fn host_snapshot(&self) -> pb::HostSnapshot {
+        let state = self.lock_state();
+        pb::HostSnapshot {
+            terminals: state.host_terminals.clone(),
+            ..state.extra.clone()
+        }
+    }
+
     /// Sets the engine above the registry. Only the first call counts.
     pub fn set_upper(&self, upper: Arc<dyn Upper>) {
         let _ = self.inner.upper.set(upper);
@@ -1960,6 +1971,18 @@ mod tests {
         let decoded =
             pb::CommandResult::decode(b64_decode(&back.results[0].result).expect("base64").as_slice()).expect("the stored result parses");
         assert_eq!(decoded, result);
+    }
+
+    #[tokio::test]
+    async fn e1204_reading_the_host_snapshot_is_no_client() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let registry = Registry::load(options(dir.path())).await.expect("load");
+        let base = registry.host_watchers();
+        let snapshot = registry.host_snapshot();
+        assert_eq!(registry.host_watchers(), base, "a read is not a client");
+        let subscribed = registry.subscribe_host();
+        assert_eq!(registry.host_watchers(), base + 1);
+        assert_eq!(snapshot, subscribed.snapshot, "the same snapshot");
     }
 
     #[tokio::test(flavor = "multi_thread")]

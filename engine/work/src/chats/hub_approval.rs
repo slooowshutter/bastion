@@ -9,6 +9,12 @@
 //! `ALLOW_ALWAYS` and `DENY`. The answer writes the note `approval` and no
 //! line to the agent.
 //!
+//! In the approval mode `AUTO` of the chat (CONTRACTS-12.md 9.6, card
+//! E1203; `Engine::runs_unasked`), an outside tool of a chat of Claude,
+//! Codex or OpenCode asks nothing: it runs as in `ALWAYS`, and the hub
+//! (`hub_call_steps`) does not come here. `run_agent` still asks, and
+//! `device_run` keeps the device's card.
+//!
 //! A question that waits has a waiter in `Inner::questions`, by its
 //! `request_id`. Whoever takes the waiter first decides: the answer of the
 //! owner, the time limit, or an end of the call (5.3). The one that takes it writes the note
