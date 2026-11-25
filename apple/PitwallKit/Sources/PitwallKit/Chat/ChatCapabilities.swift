@@ -97,6 +97,15 @@ public enum ModelChoices {
         return defaultOnly
     }
 
+    /// What a failed `list_models { agent_id }` leaves: an engine before 25
+    /// Nov 2026 knows no `agent_id` and looks for a chat with an empty ID,
+    /// `NOT_FOUND` ("no chat"); any entry then offers "Default" alone, with
+    /// no error. Else as `list(after:kind:)`.
+    public static func entryList(after error: any Error, kind: PWAgentKind) -> PWModelList? {
+        if let refused = error as? CommandError, refused.code == .notFound { return defaultOnly }
+        return list(after: error, kind: kind)
+    }
+
     /// The choices of the effort picker of a chat with `effort`, in order:
     /// "Default" (`id` "", `note` ""); one for each text of `efforts`, in
     /// order, each once, with `effortName` as its `name` and `note` "";

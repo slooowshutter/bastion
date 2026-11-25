@@ -843,6 +843,8 @@ public final class ChatController {
     /// a pane may be in it.
     public func receive(_ message: PWHostMessage, from hostID: String) {
         forgetKeys(message, from: hostID)
+        // An entry added, edited or removed: its list is asked again.
+        if let agent = part5.agentLists.apply(message, host: hostID) { part5.listsAsked.remove("\(hostID)/\(agent)") }
         for slot in slots.values where slot.chat.hostID == hostID {
             guard let model = slot.model else { continue }
             let before = model.state

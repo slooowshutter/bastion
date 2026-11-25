@@ -27,10 +27,11 @@ public struct NewChatModel: Equatable, Codable, Sendable, Identifiable {
         AgentChoices.ordered(agents).flatMap { agent -> [NewChatModel] in
             let title = agent.name.isEmpty ? agent.agentID : agent.name
             let models: [AgentChoice]
-            if let list = lists[agent.agentID] {
-                models = ModelChoices.models(list, current: "")
-            } else if agent.hasModelProvider, !agent.modelProvider.models.isEmpty {
+            // A model provider's models are the entry's own: no stored list replaces them.
+            if agent.hasModelProvider, !agent.modelProvider.models.isEmpty {
                 models = agent.modelProvider.models.map { AgentChoice(id: $0, name: $0, note: "") }
+            } else if let list = lists[agent.agentID] {
+                models = ModelChoices.models(list, current: "")
             } else {
                 models = [AgentChoice(id: "", name: "Default", note: "")]
             }

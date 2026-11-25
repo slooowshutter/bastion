@@ -100,16 +100,25 @@ extension ChatController {
     /// list did not come yet, and none of whose chats has one or asks for
     /// one, is asked for it (an ACP entry lists its models only inside a
     /// chat; an entry with a model provider has them in the registry).
+    ///
+    /// A Codex entry with a chat of the account a new chat would get asks
+    /// that chat's own list again instead, as before 25 Nov 2026: an older
+    /// engine has no entry lists, and the menu keeps Codex's models there.
     func askFreshModels(inWorkspace workspaceID: String, onHost hostID: String) {
         let chats = work(ofHost: hostID)?.chats ?? []
         for agent in agents(onHost: hostID) where agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider) {
-            guard !part5.agentLists.isFresh(host: hostID, agent: agent.agentID) else { continue }
-            let chatHasOne = chats.contains { chat in
-                guard chat.agent == agent.agentID, let known = part5.modelLists[chat.chatID] else { return false }
-                if case .failed = known.state { return false }
-                return true
+            if agent.kind == .codex {
+                let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
+                if let chat = chats.first(where: { $0.agent == agent.agentID && $0.account == account }) {
+                    switch part5.modelLists[chat.chatID]?.state {
+                    case .loading?, .loaded?: break
+                    default: askModels(ShownChat(hostID: hostID, workspaceID: chat.workspaceID, chatID: chat.chatID), model: chat.model)
+                    }
+                    continue
+                }
             }
-            if !chatHasOne { askAgentModels(agent, onHost: hostID) }
+            guard !part5.agentLists.isFresh(host: hostID, agent: agent.agentID) else { continue }
+            askAgentModels(agent, onHost: hostID)
         }
     }
 
@@ -117,14 +126,18 @@ extension ChatController {
     /// this connection, the entry's own list is asked, once for each
     /// connection, so the chat names its model ("Opus 5.5" for `opus`)
     /// before any menu opens. A chat
-    /// whose own list came already names it; an ACP entry lists its models
+    /// whose own list came, or is asked, names it; an ACP entry lists its models
     /// only inside a chat, and a model provider's are in the registry.
     func askAgentModelsEarly(for record: PWChat, of chat: ShownChat) {
         let entry = agentEntry(record.agent, onHost: chat.hostID)
         guard entry.kind == .claude || (entry.kind == .codex && !entry.hasModelProvider),
             !part5.agentLists.isFresh(host: chat.hostID, agent: entry.agentID), connection(chat.hostID) != nil
         else { return }
-        if case .loaded? = part5.modelLists[chat.chatID]?.state { return }
+        // The chat's own list names its model, or is on its way.
+        switch part5.modelLists[chat.chatID]?.state {
+        case .loaded?, .loading?: return
+        default: break
+        }
         guard part5.listsAsked.insert("\(chat.hostID)/\(entry.agentID)").inserted else { return }
         askAgentModels(entry, onHost: chat.hostID)
     }
@@ -149,7 +162,7 @@ extension ChatController {
                 self.part5.agentLists.remember(try await list.value, host: hostID, agent: agent.agentID)
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
-                guard let fallback = ModelChoices.list(after: error, kind: agent.kind) else {
+                guard let fallback = ModelChoices.entryList(after: error, kind: agent.kind) else {
                     modelsLogger.error("list_models of \(agent.agentID, privacy: .public): \(Self.text(of: error), privacy: .public)")
                     return
                 }
@@ -342,7 +355,7 @@ extension ChatController {
         case .openTerminal:
             openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: false, onPage: onPage)
         case .checkAgain:
-            checkAgent(agentID, account: account, onHost: hostID) { _ in }
+            checkAgent(agentID, account: account, onHost: hostID, byOwner: true) { _ in }
         case .logIn:
             openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: true, onPage: onPage)
         }
@@ -367,12 +380,16 @@ extension ChatController {
 
     /// One `check_agent`. Its answer is kept and shown in the menu and the
     /// sheet; `then` gets it. An error is logged: the line keeps its last
-    /// state, which is never a dead end.
+    /// state, which is never a dead end. `byOwner`: "Check again" was
+    /// clicked, and its failure is told to the owner too; a check of the
+    /// app's own stays in the log.
     private func checkAgent(
-        _ agentID: String, account: String, onHost hostID: String, then: @escaping @MainActor (PWAgentStatus) -> Void
+        _ agentID: String, account: String, onHost hostID: String, byOwner: Bool = false, then: @escaping @MainActor (PWAgentStatus) -> Void
     ) {
+        let name = AgentKinds.name(ofAgent: agentID, in: agents(onHost: hostID))
         guard let connection = connection(hostID) else {
             agentsLogger.error("check_agent \(agentID, privacy: .public): no connection to this host")
+            if byOwner { notice("\(name) was not checked: no connection to this host") }
             return
         }
         let check = enqueue(on: connection, ofHost: hostID) { try await $0.checkAgent(agentID, account: account) }
@@ -383,8 +400,9 @@ extension ChatController {
                 self.agentStatusChanged(onHost: hostID)
                 then(status)
             } catch {
-                // The line keeps its last state: a log, not a toast.
+                // The line keeps its last state: a log, and a toast only for the owner's click.
                 agentsLogger.error("check_agent \(agentID, privacy: .public): \(Self.text(of: error), privacy: .public)")
+                if byOwner, !(error is CancellationError) { self.notice("\(name) was not checked: \(Self.text(of: error))") }
             }
         }
     }
@@ -699,16 +717,27 @@ extension ChatController {
     /// that lists no models offers "Default" alone.
     func modelList(of chat: ShownChat, record: PWChat) -> ModelPickerState? {
         guard listsModels(record, onHost: chat.hostID) else {
-            return .loaded(part5.agentLists.list(host: chat.hostID, agent: record.agent) ?? ModelChoices.defaultOnly)
+            return .loaded(borrowed(part5.agentLists.list(host: chat.hostID, agent: record.agent), by: record, onHost: chat.hostID) ?? ModelChoices.defaultOnly)
         }
         guard let known = part5.modelLists[chat.chatID] else {
-            return part5.agentLists.list(host: chat.hostID, agent: record.agent).map { .loaded($0) }
+            return borrowed(part5.agentLists.list(host: chat.hostID, agent: record.agent), by: record, onHost: chat.hostID).map { .loaded($0) }
         }
         if known.model != record.model, known.state != .loading {
             askModels(chat, model: record.model)
             return part5.modelLists[chat.chatID]?.state
         }
         return known.state
+    }
+
+    /// The entry's own list as a chat with no list of its own shows it: its
+    /// models name the chat's model, but its efforts are of the entry's
+    /// default model, so a chat of any agent but Claude Code (whose efforts
+    /// are the same for each model) borrows none: the owner never picks an
+    /// effort that the chat's model lacks.
+    private func borrowed(_ list: PWModelList?, by record: PWChat, onHost hostID: String) -> PWModelList? {
+        guard var list, agentEntry(record.agent, onHost: hostID).kind != .claude else { return list }
+        list.efforts = []
+        return list
     }
 
     /// `list_models`: the picker waits with a spinner, then shows the
@@ -720,7 +749,9 @@ extension ChatController {
         guard let connection = connection(chat.hostID) else {
             // The last list of the agent stays shown; with none, the reason.
             let last = part5.agentLists.list(host: chat.hostID, agent: agent.agentID)
-            part5.modelLists[chat.chatID] = (last.map { .loaded($0) } ?? .failed("no connection to this host"), model)
+            var record = PWChat()
+            record.agent = agent.agentID
+            part5.modelLists[chat.chatID] = (borrowed(last, by: record, onHost: chat.hostID).map { .loaded($0) } ?? .failed("no connection to this host"), model)
             return
         }
         let list = enqueue(on: connection, ofHost: chat.hostID) { try await $0.listModels(chat.chatID) }
@@ -833,7 +864,7 @@ extension ChatController {
         case .openAgentTerminal:
             openAgentTerminal(agentID, account: account, onHost: chat.hostID, chatID: chat.chatID, isLogin: false)
         case .checkAgain:
-            checkAgent(agentID, account: account, onHost: chat.hostID) { [weak self] status in
+            checkAgent(agentID, account: account, onHost: chat.hostID, byOwner: true) { [weak self] status in
                 if status.found { self?.retry(chat.chatID, onHost: chat.hostID) }
             }
         case .logIn:

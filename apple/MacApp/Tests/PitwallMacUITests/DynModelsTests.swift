@@ -59,6 +59,7 @@ private let claudeChat = ShownChat(hostID: Fixture.workHostID, workspaceID: Fixt
 
 @MainActor @Test func dyn_theNewChatMenuAsksEachEntryForItsOwnList() async throws {
     let bench = try await DynBench { list in .models(AgentSamples.models(ofAgent: list.agentID)) }
+    try codexChatOnTheNewChatAccount(bench.window)
     bench.chat.part5.agentLists = ModelLists()
     bench.chat.part5.modelLists = [:]
     bench.chat.askFreshModels(inWorkspace: AgentSamples.workspaceID, onHost: Fixture.workHostID)
@@ -66,9 +67,11 @@ private let claudeChat = ShownChat(hostID: Fixture.workHostID, workspaceID: Fixt
         bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "claude") != nil
             && bench.chat.part5.agentLists.list(host: Fixture.workHostID, agent: "codex") != nil
     }
+    try await a35Until("both answered") { await bench.asked().count == 2 }
     // Claude Code and Codex only: an ACP entry lists its models inside a chat, a provider's are in the registry.
-    #expect(await Set(bench.asked().map(\.agentID)) == ["claude", "codex"])
-    #expect(await bench.asked().allSatisfy { $0.chatID.isEmpty })
+    // Codex has a chat of the account a new chat would get: that chat's own list is asked (an older engine has
+    // no entry lists).
+    #expect(await Set(bench.asked().map { $0.chatID.isEmpty ? $0.agentID : "chat " + $0.chatID }) == ["claude", "chat \(AgentSamples.codexChat.chatID)"])
     let claude = bench.chat.freshModelChoices(inWorkspace: AgentSamples.workspaceID, onHost: Fixture.workHostID).filter { $0.agent == "claude" }
     #expect(claude.map(\.model) == ["", "fable", "opus", "sonnet", "haiku"])
     // Asked once: an open menu does not ask again for a list it has.
