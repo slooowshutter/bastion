@@ -417,8 +417,10 @@ public final class AppModel {
     }
 
     /// Shows a chat: its workspace is selected, and the chat in it.
-    public func showChat(_ chatID: String, inWorkspace workspaceID: String) {
-        guard let hostID = chat.hostID(ofWorkspace: workspaceID) else { return }
+    /// `hostID`: the host that the caller knows holds it; `nil`: the host of
+    /// the workspace's live copy (after a move both hosts list it).
+    public func showChat(_ chatID: String, inWorkspace workspaceID: String, onHost hostID: String? = nil) {
+        guard let hostID = hostID ?? chat.hostID(ofWorkspace: workspaceID) else { return }
         chat.show(chatID, inWorkspace: workspaceID)
         work.show(workspaceID: workspaceID, onHost: hostID)
         chat.focusComposer()

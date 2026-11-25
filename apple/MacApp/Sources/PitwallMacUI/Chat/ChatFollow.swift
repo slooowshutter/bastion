@@ -292,7 +292,7 @@ extension ChatController {
             let work = WorkController.active(host.work)
             let workspaces = Dictionary(work.workspaces.map { ($0.workspaceID, $0) }, uniquingKeysWith: { first, _ in first })
             for record in work.chats where Self.waitsOnOwner(record) {
-                guard let workspace = workspaces[record.workspaceID], workspace.state != .moved, sampleState(record.chatID) == nil else { continue }
+                guard let workspace = workspaces[record.workspaceID], !WorkController.movedAway(workspace), sampleState(record.chatID) == nil else { continue }
                 waiting.append((ShownChat(hostID: host.chip.id, workspaceID: record.workspaceID, chatID: record.chatID), record.activeMs))
             }
         }

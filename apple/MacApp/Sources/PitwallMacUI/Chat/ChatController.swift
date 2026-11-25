@@ -465,9 +465,11 @@ public final class ChatController {
         return out
     }
 
-    /// The host of a workspace, for a chat that a notification names.
+    /// The host of a workspace, for a chat that a notification or "Next
+    /// Unread" names by its IDs only: after a move, the host of its live
+    /// copy, not the read-only source (`WorkController.liveHostID`).
     public func hostID(ofWorkspace workspaceID: String) -> String? {
-        currentHosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
+        WorkController.liveHostID(ofWorkspace: workspaceID, in: currentHosts())
     }
 
     // MARK: - The shell
