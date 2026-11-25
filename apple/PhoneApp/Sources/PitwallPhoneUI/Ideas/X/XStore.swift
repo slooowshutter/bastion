@@ -59,7 +59,8 @@ final class XStore {
     private(set) var syncing = false
     /// Why the last `sync_x` was refused, when it was.
     private(set) var syncFailure: String?
-    /// The host does not know the commands of part 18.
+    /// The host does not know the commands of part 18: until it answers one,
+    /// or a new connection comes.
     private(set) var olderHost = false
     /// Every ask of the host, newest first.
     private(set) var asks: [PWAsk] = []
@@ -75,13 +76,30 @@ final class XStore {
     @ObservationIgnored private var listing = false
     @ObservationIgnored private var listingAsks = false
     @ObservationIgnored private var loadingMore = false
+    /// The `seq` of the last post of the last page the host gave: the next
+    /// page starts below it, whether that post read as a post or not.
+    @ObservationIgnored private var cursor: Int64 = 0
+    /// The copies of videos read from the host, for the run.
+    @ObservationIgnored private let videos: URL
+    /// The reads of videos on their way: one for each key.
+    @ObservationIgnored private var videoReads: [String: Task<URL, any Error>] = [:]
 
     /// `fetch` reads an address of X (`XStore.download`); `defaults` keeps
-    /// the project and the agent of the last Build it.
-    init(host: IdeasHost, fetch: @escaping @Sendable (URL) async throws -> Data = XStore.download, defaults: UserDefaults = .standard) {
+    /// the project and the agent of the last Build it; `videos` holds the
+    /// copies of videos, emptied here, at the start of the app.
+    init(
+        host: IdeasHost, fetch: @escaping @Sendable (URL) async throws -> Data = XStore.download, defaults: UserDefaults = .standard,
+        videos: URL = XStore.videoFolder
+    ) {
         self.host = host
         self.fetch = fetch
         self.defaults = defaults
+        self.videos = videos
+        do {
+            if FileManager.default.fileExists(atPath: videos.path) { try FileManager.default.removeItem(at: videos) }
+        } catch {
+            ideasLog.error("the copies of videos cannot be removed: \(String(describing: error), privacy: .public)")
+        }
         pictures = IdeaPhotoCache(bytes: { [weak self] id in
             guard let self else { throw CancellationError() }
             return try await self.pictureData(id)
@@ -89,6 +107,11 @@ final class XStore {
     }
 
     func post(_ postID: String) -> PhoneXPost? { posts.first { $0.id == postID } }
+
+    /// A new connection may be a newer host: it is asked again.
+    func connected() {
+        olderHost = false
+    }
 
     // MARK: The list and the sync (4.1, 4.6)
 
@@ -117,6 +140,7 @@ final class XStore {
             let result = try await host.run(.listXPosts(PWListXPosts()))
             switch result.result {
             case .xPosts(let page)?:
+                olderHost = false
                 take(page, after: nil)
                 list = .loaded
             case .error(let error)?:
@@ -133,27 +157,36 @@ final class XStore {
         }
     }
 
-    /// The next page of older posts, once the end of the list shows.
+    /// The next page of older posts, once the end of the list shows. A page
+    /// that adds no post that reads (none does, or all were listed) is
+    /// followed by the next, so the end of the list never waits for nothing.
     func loadMore() async {
-        guard more, !loadingMore, let last = posts.last, host.isReady() else { return }
+        guard more, !loadingMore, host.isReady() else { return }
         loadingMore = true
         defer { loadingMore = false }
-        var command = PWListXPosts()
-        command.beforeSeq = last.seq
-        do {
-            let result = try await host.run(.listXPosts(command))
-            switch result.result {
-            case .xPosts(let page)?:
-                take(page, after: last.seq)
-                moreFailure = nil
-            case .error(let error)?:
-                ideasLog.error("list_x_posts before \(last.seq) failed: \(error.message, privacy: .public)")
-                moreFailure = error.message
-            default:
-                moreFailure = IdeasError.unexpected.description
+        while more {
+            let before = posts.count
+            var command = PWListXPosts()
+            command.beforeSeq = cursor
+            do {
+                let result = try await host.run(.listXPosts(command))
+                switch result.result {
+                case .xPosts(let page)?:
+                    take(page, after: cursor)
+                    moreFailure = nil
+                case .error(let error)?:
+                    ideasLog.error("list_x_posts before \(command.beforeSeq) failed: \(error.message, privacy: .public)")
+                    moreFailure = error.message
+                    return
+                default:
+                    moreFailure = IdeasError.unexpected.description
+                    return
+                }
+            } catch {
+                moreFailure = IdeasStore.reason(error, host: host.name())
+                return
             }
-        } catch {
-            moreFailure = IdeasStore.reason(error, host: host.name())
+            if posts.count > before { return }
         }
     }
 
@@ -165,15 +198,22 @@ final class XStore {
         if read.count < page.posts.count {
             ideasLog.error("\(page.posts.count - read.count, privacy: .public) posts of X do not read as posts")
         }
+        // The cursor follows the host's page, not what of it reads.
+        let end = page.posts.last?.seq
         if seq == nil {
             // Posts are never changed on the host (4.1): the older ones read before still hold.
-            let kept = page.more ? posts.filter { $0.seq < (read.last?.seq ?? .max) } : []
+            let kept = page.more ? posts.filter { $0.seq < (end ?? .max) } : []
             posts = read + kept
-            more = kept.isEmpty ? page.more : more
+            if kept.isEmpty {
+                more = page.more && end != nil
+                cursor = end ?? 0
+            }
         } else {
             let known = Set(posts.map(\.id))
             posts += read.filter { !known.contains($0.id) }
-            more = page.more
+            // An empty page ends the list: nothing to read below it.
+            more = page.more && end != nil
+            cursor = end ?? cursor
         }
         folders = page.folders.map { PhoneXFolder(id: $0.folderID, name: $0.name, count: Int($0.count)) }
         if page.hasAccount { account = page.account }
@@ -241,6 +281,7 @@ final class XStore {
             let result = try await host.run(.listAsks(PWListAsks()))
             switch result.result {
             case .asks(let list)?:
+                olderHost = false
                 asks = list.asks
                 asksList = .loaded
             case .error(let error)?:
@@ -374,17 +415,28 @@ final class XStore {
         }
     }
 
+    /// Where the copies of videos go: the temporary folder of the app.
+    nonisolated static let videoFolder = FileManager.default.temporaryDirectory.appendingPathComponent("x-media", isDirectory: true)
+
     /// A video or a GIF the host downloaded, as a file to play: written once
-    /// into the temporary folder, chunk after chunk, then kept for the run.
+    /// into `videos`, chunk after chunk, then kept for the run. One read for
+    /// each key: a second ask waits for the first.
     func videoFile(_ key: String) async throws -> URL {
         guard !key.isEmpty, key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else {
             throw XMediaError.unknown
         }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("x-media", isDirectory: true)
-        let file = folder.appendingPathComponent("\(key).mp4")
+        let file = videos.appendingPathComponent("\(key).mp4")
         if FileManager.default.fileExists(atPath: file.path) { return file }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let part = folder.appendingPathComponent("\(key).part")
+        if let reading = videoReads[key] { return try await reading.value }
+        let reading = Task { try await self.writeVideo(key, to: file) }
+        videoReads[key] = reading
+        defer { videoReads[key] = nil }
+        return try await reading.value
+    }
+
+    private func writeVideo(_ key: String, to file: URL) async throws -> URL {
+        try FileManager.default.createDirectory(at: videos, withIntermediateDirectories: true)
+        let part = videos.appendingPathComponent("\(key).part")
         FileManager.default.createFile(atPath: part.path, contents: nil)
         let handle = try FileHandle(forWritingTo: part)
         do {

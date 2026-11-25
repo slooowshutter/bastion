@@ -40,7 +40,7 @@ struct XPostScreen: View {
 
     @State private var sheet: Bool
     @State private var viewing: Int?
-    @State private var started: String?
+    @State private var started: BuildStartedNote?
 
     init(values: XPostValues, build: BuildItChoices, actions: XPostActions = XPostActions(), building: Bool = false) {
         self.values = values
@@ -94,9 +94,10 @@ struct XPostScreen: View {
         .sheet(isPresented: $sheet) {
             BuildItSheet(
                 source: source, choices: build,
-                start: { request, askID in
+                start: { [build, $started] request, askID in
                     try await actions.startBuild(request, askID)
-                    show(started: build.projects.first { $0.id == request.projectID }?.name ?? "")
+                    let project = build.projects.first { $0.id == request.projectID }?.name ?? ""
+                    BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
                 })
         }
         #if os(iOS)
@@ -122,14 +123,6 @@ struct XPostScreen: View {
         .post(
             id: post.id, name: post.authorName, username: post.username, verified: post.verified,
             line: post.shown.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", avatar: values.avatar)
-    }
-
-    private func show(started project: String) {
-        withAnimation(.spring(duration: 0.35)) { started = project }
-        Task {
-            try? await Task.sleep(for: .seconds(6))
-            withAnimation(.easeOut(duration: 0.25)) { if started == project { started = nil } }
-        }
     }
 
     // MARK: Parts
@@ -274,7 +267,7 @@ struct XPostScreen: View {
     private var bar: some View {
         VStack(spacing: 0) {
             if let started {
-                BuildStartedBanner(project: started, showAsks: actions.showAsks)
+                BuildStartedBanner(project: started.project, showAsks: actions.showAsks)
                     .padding(.bottom, X.bannerBottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -492,6 +485,23 @@ struct OpenOnXButton: View {
         .buttonStyle(PhonePlainStyle())
         .accessibilityHint("Opens the post in the app of X, or in Safari")
         .accessibilityIdentifier("xPost.openOnX")
+    }
+}
+
+/// "Started in <project>" for a while after a Build it (6.3), by its ask.
+struct BuildStartedNote: Equatable, Sendable {
+    var askID: String
+    var project: String
+
+    /// Shows `note` in `shown`, then takes it away after `seconds`, unless
+    /// another Build it came since: a timer only clears its own note.
+    @MainActor static func show(_ note: BuildStartedNote, in shown: Binding<BuildStartedNote?>, for seconds: Double = 6) {
+        withAnimation(.spring(duration: 0.35)) { shown.wrappedValue = note }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard shown.wrappedValue == note else { return }
+            withAnimation(.easeOut(duration: 0.25)) { shown.wrappedValue = nil }
+        }
     }
 }
 

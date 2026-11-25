@@ -261,7 +261,7 @@ struct IdeasScreen: View {
     /// The Build it sheet, from a long press on a row.
     @State private var building: BuildItSource?
     /// "Started in <project>", for a while after a Build it.
-    @State private var started: String?
+    @State private var started: BuildStartedNote?
     @Environment(\.openURL) private var openURL
 
     init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
@@ -324,7 +324,7 @@ struct IdeasScreen: View {
             .refreshable { await actions.refresh() }
             .overlay(alignment: .bottom) {
                 if let started {
-                    BuildStartedBanner(project: started, showAsks: { [$page, $started] in
+                    BuildStartedBanner(project: started.project, showAsks: { [$page, $started] in
                         $page.wrappedValue = .asks
                         $started.wrappedValue = nil
                     })
@@ -346,13 +346,7 @@ struct IdeasScreen: View {
                 start: { [values, actions, $started] request, askID in
                     try await actions.startBuild(request, askID)
                     let project = values.build.projects.first { $0.id == request.projectID }?.name ?? ""
-                    withAnimation(.spring(duration: 0.35)) { $started.wrappedValue = project }
-                    Task {
-                        try? await Task.sleep(for: .seconds(6))
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            if $started.wrappedValue == project { $started.wrappedValue = nil }
-                        }
-                    }
+                    BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
                 })
         }
         .accessibilityElement(children: .contain)

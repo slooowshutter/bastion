@@ -772,7 +772,7 @@ private struct PhoneIdeaLive: View {
     @State private var full: PhoneIdea?
     /// Card A1803: the Build it sheet, and "Started in <project>" after it.
     @State private var building = false
-    @State private var started: String?
+    @State private var started: BuildStartedNote?
     @State private var failure: String?
     @State private var attempt = 0
 
@@ -802,16 +802,12 @@ private struct PhoneIdeaLive: View {
                         start: { [ideas, $started] request, askID in
                             try await ideas.x.startBuild(request, askID: askID)
                             let project = ideas.x.buildChoices.projects.first { $0.id == request.projectID }?.name ?? ""
-                            withAnimation(.spring(duration: 0.35)) { $started.wrappedValue = project }
-                            Task {
-                                try? await Task.sleep(for: .seconds(6))
-                                withAnimation(.easeOut(duration: 0.25)) { if $started.wrappedValue == project { $started.wrappedValue = nil } }
-                            }
+                            BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
                         })
                 }
                 .overlay(alignment: .bottom) {
                     if let started {
-                        BuildStartedBanner(project: started, showAsks: showAsks)
+                        BuildStartedBanner(project: started.project, showAsks: showAsks)
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.bottom, PhoneTheme.X.bannerBottom)
                             .transition(.move(edge: .bottom).combined(with: .opacity))

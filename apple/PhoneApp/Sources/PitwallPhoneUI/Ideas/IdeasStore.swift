@@ -212,8 +212,9 @@ final class IdeasStore {
     }
 
     /// The connection of the host became ready: the file goes out, and the
-    /// lists are asked again.
+    /// lists are asked again (card A1803: X's too, even of a host that was older).
     func connected() {
+        x.connected()
         send()
         Task { await refreshAll() }
     }
@@ -408,13 +409,14 @@ final class IdeasStore {
         return true
     }
 
-    /// A host of part 11 answers a command it does not know with
-    /// `INVALID_ARGUMENT`: "the command has no body" on protocol 2, the
-    /// protocol error on 1.
+    /// An older host answers a command it does not know with
+    /// `INVALID_ARGUMENT` and one of these, word for word: "the command has
+    /// no body" on protocol 2 (`term/src/registry.rs`), "This command needs
+    /// protocol 2." on protocol 1 (`net/src/conn.rs`). No other answer is.
+    nonisolated static let olderHostAnswers: Set<String> = ["the command has no body", "This command needs protocol 2."]
+
     nonisolated static func isOlderHost(_ error: PWError) -> Bool {
-        guard error.code == .invalidArgument else { return false }
-        let text = error.message.lowercased()
-        return text.contains("no body") || text.contains("unknown") || text.contains("protocol 2")
+        error.code == .invalidArgument && olderHostAnswers.contains(error.message)
     }
 
     /// The host answered `stored` for the version `sent`. A host that kept

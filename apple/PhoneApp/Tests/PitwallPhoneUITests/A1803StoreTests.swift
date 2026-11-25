@@ -81,14 +81,15 @@ actor A1803Fetched {
 }
 
 @MainActor func a1803_store(
-    _ host: A1803Host, fetched: A1803Fetched = A1803Fetched(), defaults: UserDefaults = UserDefaults(suiteName: "a1803.\(UUID().uuidString)")!
+    _ host: A1803Host, fetched: A1803Fetched = A1803Fetched(), defaults: UserDefaults = UserDefaults(suiteName: "a1803.\(UUID().uuidString)")!,
+    videos: URL = FileManager.default.temporaryDirectory.appendingPathComponent("a1803-videos-\(UUID().uuidString)", isDirectory: true)
 ) -> XStore {
     XStore(
         host: host.seam,
         fetch: { url in
             await fetched.add(url)
             return Data("from X".utf8)
-        }, defaults: defaults)
+        }, defaults: defaults, videos: videos)
 }
 
 // MARK: The list and the sync

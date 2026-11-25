@@ -44,7 +44,19 @@ struct BuildItSheet: View {
     }
 
     private var tooLong: Bool { Self.trimmed(note).utf8.count > Limits.buildNoteMaxBytes }
-    private var canStart: Bool { choices.ready && !project.isEmpty && !sending && !tooLong }
+    private var canStart: Bool { !sending && !tooLong && Self.canStart(choices, project: project, agent: agent) }
+
+    /// Start needs a connected host, and a project and an agent it offers.
+    nonisolated static func canStart(_ choices: BuildItChoices, project: String, agent: String) -> Bool {
+        choices.ready && choices.projects.contains { $0.id == project } && choices.agents.contains { $0.id == agent }
+    }
+
+    /// What stays picked when the host's choices change under the sheet (the
+    /// projects or agents came after it opened): the pick while it is still
+    /// offered, else the host's first pick.
+    nonisolated static func kept(_ picked: String, in items: [BuildChoice], else first: String) -> String {
+        items.contains { $0.id == picked } ? picked : first
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -82,19 +94,29 @@ struct BuildItSheet: View {
         .presentationCornerRadius(N.radius)
         .interactiveDismissDisabled(sending)
         .preferredColorScheme(.dark)
+        .onChange(of: choices) { _, offered in
+            project = Self.kept(project, in: offered.projects, else: offered.project)
+            agent = Self.kept(agent, in: offered.agents, else: offered.agent)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.build")
     }
 
-    /// Under the note: what Start does, or why it cannot, or the host's refusal.
     private var footnote: String {
+        Self.footnote(choices, project: project, agent: agent, source: source, failure: failure, tooLong: tooLong)
+    }
+
+    /// Under the note: the host's refusal, why Start cannot run, or what it does.
+    nonisolated static func footnote(
+        _ choices: BuildItChoices, project: String, agent: String, source: BuildItSource, failure: String?, tooLong: Bool
+    ) -> String {
         if let failure { return "Not started: \(failure)" }
         if tooLong { return "The note is too long: at most \(Limits.buildNoteMaxBytes / 1024) KB." }
         let host = choices.host.isEmpty ? "your Mac" : choices.host
-        if !choices.ready { return "\(host) is not connected. Build it starts once it is." }
+        if !choices.ready { return "\(host) is not connected. Build it can start once it is." }
         if choices.projects.isEmpty { return "\(host) has no git project yet. Add one on your Mac, then come back." }
-        let projectName = choices.projects.first { $0.id == project }?.name ?? "the project"
-        let agentName = choices.agents.first { $0.id == agent }?.name ?? "the agent"
+        guard let projectName = choices.projects.first(where: { $0.id == project })?.name else { return "Pick a project." }
+        guard let agentName = choices.agents.first(where: { $0.id == agent })?.name else { return "Pick an agent." }
         return "\(host) makes a new workspace in \(projectName), puts \(source.what) in its .context folder, and starts \(agentName) with your note."
     }
 
