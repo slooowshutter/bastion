@@ -85,7 +85,7 @@ enum AgentSheet {
 
 extension ChatController {
     func askFreshModels(inWorkspace workspaceID: String, onHost hostID: String) {
-        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        let chats = work(ofHost: hostID)?.chats ?? []
         for agent in agents(onHost: hostID) where agent.kind == .codex {
             let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
             guard let chat = chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
@@ -102,7 +102,7 @@ extension ChatController {
     /// Fresh-chat choices use lists from the same host and account as the new chat.
     func freshModelChoices(inWorkspace workspaceID: String, onHost hostID: String) -> [NewChatModel] {
         let registry = agents(onHost: hostID)
-        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        let chats = work(ofHost: hostID)?.chats ?? []
         var lists: [String: PWModelList] = [:]
         for agent in registry where agent.kind != .claude {
             let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
@@ -120,11 +120,11 @@ extension ChatController {
 
     /// The registry of agents of a host. Empty for a host of an older part.
     func agents(onHost hostID: String) -> [PWAgent] {
-        hosts().first { $0.chip.id == hostID }?.work.agents ?? []
+        work(ofHost: hostID)?.agents ?? []
     }
 
     private func hostName(_ hostID: String) -> String {
-        hosts().first { $0.chip.id == hostID }?.chip.name ?? ""
+        chip(ofHost: hostID)?.name ?? ""
     }
 
     /// The entry of an agent. With none (a chat of an agent that was
@@ -140,7 +140,7 @@ extension ChatController {
 
     /// The accounts of the organization of a workspace.
     func accounts(ofWorkspace workspaceID: String?, onHost hostID: String) -> [PWAgentAccount] {
-        guard let work = hosts().first(where: { $0.chip.id == hostID })?.work,
+        guard let work = work(ofHost: hostID),
             let workspace = work.workspaces.first(where: { $0.workspaceID == workspaceID }),
             let project = work.projects.first(where: { $0.projectID == workspace.projectID }),
             let organization = work.organizations.first(where: { $0.organizationID == project.organizationID })
@@ -323,7 +323,7 @@ extension ChatController {
     func agentsSection(onHost hostID: String) -> AgentsSheetModel {
         var model = AgentsSheetModel()
         model.hostName = hostName(hostID)
-        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        let chats = work(ofHost: hostID)?.chats ?? []
         model.rows = AgentRegistry.rows(agents: agents(onHost: hostID), statuses: part5.statuses[hostID] ?? [:], chats: chats, hostName: model.hostName)
         model.versions = (part5.statuses[hostID] ?? [:]).compactMapValues { $0.found ? $0.version : nil }
         model.rowErrors = part5.agentErrors[hostID] ?? [:]
@@ -776,7 +776,7 @@ extension ChatController {
 
     /// The workspace of a chat: from its pane, else from the list of its host.
     private func workspaceID(ofChat chatID: String, onHost hostID: String) -> String? {
-        slots[chatID]?.chat.workspaceID ?? hosts().first { $0.chip.id == hostID }?.work.chats.first { $0.chatID == chatID }?.workspaceID
+        slots[chatID]?.chat.workspaceID ?? work(ofHost: hostID)?.chats.first { $0.chatID == chatID }?.workspaceID
     }
 
     /// A command, then `retry_chat` when the host took it. The retry takes

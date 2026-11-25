@@ -228,10 +228,10 @@ public final class AppModel {
         // The build is the engine's, known once it started (`attach`).
         self.newerHosts = NewerHosts(build: "", defaults: defaults)
         host.onAction = { [weak self] action in self?.handle(action) }
-        work.hosts = { [weak self] in self?.workHosts() ?? [] }
-        work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
-        work.changed = { [weak self] in self?.render() }
-        work.notice = { [weak self] text in self?.notice(text) }
+        join(work, .work)
+        join(chat, .chat)
+        join(review, .review)
+        join(archive, .archive)
         work.showTerminal = { [weak self] terminalID in
             self?.openedTabID = terminalID
             self?.render()
@@ -239,47 +239,23 @@ public final class AppModel {
         work.focusTerminal = { [weak self] in self?.focusContent() }
         // Card A949: "New login" of the Account page opened its terminal in the window, which comes in front.
         work.bringForward = { [weak self] in self?.bringAppForward(self?.host.window) }
-        work.chatSheetIsOpen = { [weak self] in
-            (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
-                || (self?.archive.hasSheet ?? false) || (self?.pairing.hasSheet ?? false)
-                || (self?.moveSheetIsOpen ?? false)
-        }
+        work.chatSheetIsOpen = { [weak self] in self?.anySheetOpen(except: .work) ?? false }
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
         work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
         work.retryArchive = { [weak self] workspaceID, hostID in self?.archive.resend(workspaceID, onHost: hostID) }
-        archive.selection = { [weak self] in self?.work.selected }
-        archive.hosts = { [weak self] in self?.workHosts() ?? [] }
-        archive.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
-        archive.changed = { [weak self] in self?.render() }
-        archive.notice = { [weak self] text in
-            self?.chat.showNotice(text)
-            self?.notice(text)
-        }
-        archive.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
-                || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
-        }
+        archive.notice = { [weak self] text in self?.noticeInChat(text) }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
             return terminal.name.isEmpty ? terminal.title : terminal.name
         }
         archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
-        chat.selection = { [weak self] in self?.work.selected }
-        chat.hosts = { [weak self] in self?.workHosts() ?? [] }
-        chat.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
-        chat.changed = { [weak self] in self?.render() }
-        chat.notice = { [weak self] text in self?.notice(text) }
         // Card A948: the agents of a host are the Settings window's Agents page.
         chat.part5.openAgentsPage = { [weak self] _ in self?.openSettings(.agents) }
         // Card A1201: "MCP servers…" of a slow start, as the one of the host's menu.
         chat.openServers = { [weak self] hostID in self?.openServersSheet(onHost: hostID) }
         // Card A1205: "Full log" of a start reaches the hosts as the page "Files and logs" does.
         chat.logFiles = .app(self)
-        chat.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.review.hasSheet == true || self?.usage.hasSheet == true
-                || self?.archive.hasSheet == true || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
-        }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         // Card A42: the terminals, the editor and the Files drawer that the
         // buttons of part 5 open.
@@ -290,15 +266,8 @@ public final class AppModel {
         chat.openTerminalThere = { [weak self] hostID, workspaceID in self?.openTerminal(onHost: hostID, workspaceID: workspaceID) }
         chat.openFile = { [weak self] path in self?.review.openEditor(path) }
         chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
-        review.selection = { [weak self] in self?.work.selected }
-        review.hosts = { [weak self] in self?.workHosts() ?? [] }
-        review.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         review.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
-        review.changed = { [weak self] in self?.render() }
-        review.notice = { [weak self] text in
-            self?.chat.showNotice(text)
-            self?.notice(text)
-        }
+        review.notice = { [weak self] text in self?.noticeInChat(text) }
         review.ports = { [weak self] hostID in self?.hosts[hostID]?.ports ?? PortsState() }
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
         review.chatTitles = { [weak self] in
@@ -322,10 +291,6 @@ public final class AppModel {
         review.openDrawer = { [weak self] kind in
             self?.drawer = kind
             self?.render()
-        }
-        review.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true || self?.archive.hasSheet == true
-                || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         review.tools = { [weak self] in self?.toolsDrawerModel() }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
@@ -392,6 +357,45 @@ public final class AppModel {
     func forwardProblem(_ hostID: String) -> String? {
         guard let host = hosts[hostID], case .webSocket = host.record.endpoint, host.token.isEmpty else { return nil }
         return "\(host.record.name) has no token on this Mac. Pair it again."
+    }
+
+    // MARK: - What every controller of the window gets (fix wave "mac")
+
+    /// The owners of the sheets over the window: a sheet of one holds back
+    /// the sheets of the others, and the keyboard stays with it.
+    enum SheetOwner {
+        case work, chat, review, usage, archive, pairing, moves
+    }
+
+    /// True while a sheet of another owner than `owner` is over the window.
+    func anySheetOpen(except owner: SheetOwner? = nil) -> Bool {
+        let open: [SheetOwner: Bool] = [
+            .work: work.sheet != nil, .chat: chat.hasSheet, .review: review.hasSheet, .usage: usage.hasSheet,
+            .archive: archive.hasSheet, .pairing: pairing.hasSheet, .moves: moveSheetIsOpen,
+        ]
+        return open.contains { $0.key != owner && $0.value }
+    }
+
+    /// Gives a controller the hosts, their connections, the drawing and the
+    /// notices of the app; one that follows the selection also gets it, and
+    /// the sheets of the others.
+    private func join(_ part: some AppPart, _ owner: SheetOwner) {
+        part.hosts = { [weak self] in self?.workHosts() ?? [] }
+        part.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
+        part.changed = { [weak self] in self?.render() }
+        part.notice = { [weak self] text in self?.notice(text) }
+        guard let part = part as? any SelectionPart else { return }
+        part.selection = { [weak self] in self?.work.selected }
+        part.otherSheetIsOpen = { [weak self] in self?.anySheetOpen(except: owner) ?? false }
+        // The lead, A935 and A945c: a moving or moved workspace names the other host, in each controller alike.
+        part.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
+    }
+
+    /// A notice about the workspace in front: above the composer of the
+    /// chat in front, and in the log.
+    private func noticeInChat(_ text: String) {
+        chat.showNotice(text)
+        notice(text)
     }
 
     // MARK: - Notifications, "Next Unread" and the host chip (cards A31 and A34)
@@ -538,10 +542,12 @@ public final class AppModel {
     }
 
     /// Ends every connection, then the Local engine. The terminals of the
-    /// other hosts live on. The drafts of the chats are written first: the
-    /// app may end before their timer fires (review finding 19).
+    /// other hosts live on. The drafts and the seen positions of the chats
+    /// are written first: the app may end before their timer fires (review
+    /// finding 19).
     public func stop() async {
         chat.saveDrafts()
+        chat.saveSeen()
         stopping = true
         endMachineRun()
         presence.stop()
@@ -1824,7 +1830,7 @@ public final class AppModel {
             host.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
-            if let view, view.window != nil, work.sheet == nil, !chat.hasSheet, !pairing.hasSheet, !moveSheetIsOpen {
+            if let view, view.window != nil, !anySheetOpen() {
                 host.window?.makeFirstResponder(view)
             }
         }
@@ -1924,11 +1930,7 @@ public final class AppModel {
         let pairing = PairingController(shell: host, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
             self?.hosts[hostID].map { PairingHost(record: $0.record, connection: $0.connection, state: $0.state, isReady: $0.connectionState == .ready) }
         }
-        pairing.otherSheetIsOpen = { [weak self] in
-            guard let self else { return false }
-            return self.work.sheet != nil || self.chat.hasSheet || self.review.hasSheet || self.usage.hasSheet || self.archive.hasSheet
-                || self.moveSheetIsOpen
-        }
+        pairing.otherSheetIsOpen = { [weak self] in self?.anySheetOpen(except: .pairing) ?? false }
         return pairing
     }()
 
@@ -3069,11 +3071,6 @@ extension AppModel {
         work.moveBar = { [weak self] selection in self?.moveBar(selection) }
         work.moveBarAction = { [weak self] button, selection in self?.moveBarAction(button, selection) }
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
-        // The lead, A935: the composer of a moving or moved workspace names the other host.
-        chat.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
-        // The lead, A945c's check: the review and the archive name the other host as the chat does.
-        review.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
-        archive.nameOfHostID = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
         // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
         work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
         work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
@@ -3101,8 +3098,7 @@ extension AppModel {
     }
 
     private func moveNotice(_ text: String) {
-        chat.showNotice(text)
-        notice(text)
+        noticeInChat(text)
     }
 
     private static func moveText(_ error: any Error) -> String {
@@ -3400,8 +3396,7 @@ extension AppModel {
     // MARK: The old copy sheet
 
     private func openOldCopy(_ kind: OldCopyModel.Kind, _ workspace: PWWorkspace, on hostID: String) {
-        let otherSheet = work.sheet != nil || chat.hasSheet || review.hasSheet || usage.hasSheet || archive.hasSheet
-        guard !moveSheetIsOpen, !otherSheet, !pairing.hasSheet else {
+        guard !anySheetOpen() else {
             NSSound.beep()
             return
         }
@@ -3526,9 +3521,7 @@ extension AppModel {
 
     /// Opens the sheet, unless another sheet is over the window.
     func openAddMachine() {
-        guard addMachine == nil, !moveSheetIsOpen, work.sheet == nil, !chat.hasSheet, !review.hasSheet, !usage.hasSheet, !archive.hasSheet,
-            !pairing.hasSheet
-        else { return }
+        guard !anySheetOpen() else { return }
         let controller = AddMachineController(hostsFile: config.hostsFile, tokens: tokens, deviceName: Self.deviceName) { [weak self] command in
             guard let self else { return AsyncThrowingStream { $0.finish() } }
             return self.startMachineRun(command)

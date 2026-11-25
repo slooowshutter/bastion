@@ -727,7 +727,7 @@ public final class WorkController: ObservableObject {
 
     /// A project as its host has it now, with the host's name and organizations.
     public func settingsHost(of ref: ProjectSettingsRef) -> (project: PWProject, hostName: String, organizations: [PWOrganization])? {
-        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+        guard let host = workHost(ref.hostID),
             let project = host.work.projects.first(where: { $0.projectID == ref.projectID })
         else { return nil }
         return (project, host.chip.name, host.work.organizations)
@@ -898,7 +898,7 @@ public final class WorkController: ObservableObject {
 
     /// An organization as its host has it now, with the host's name and its GitHub logins.
     public func organizationHost(of ref: OrganizationRef) -> (organization: PWOrganization, hostName: String, logins: [PWGitLogin])? {
-        guard let host = hosts().first(where: { $0.chip.id == ref.hostID }),
+        guard let host = workHost(ref.hostID),
             let organization = host.work.organizations.first(where: { $0.organizationID == ref.organizationID })
         else { return nil }
         return (organization, host.chip.name, host.work.gitLogins)
@@ -1107,11 +1107,11 @@ public final class WorkController: ObservableObject {
     }
 
     private func work(of hostID: String?) -> WorkState? {
-        hosts().first { $0.chip.id == hostID }?.work
+        hostID.flatMap(work(ofHost:))
     }
 
     private func name(of hostID: String) -> String {
-        hosts().first { $0.chip.id == hostID }?.chip.name ?? "The host"
+        chip(ofHost: hostID)?.name ?? "The host"
     }
 
     /// Sends a command to a host and waits for its result.

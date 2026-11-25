@@ -9,98 +9,10 @@ import Testing
 // open, and every notice of the app, reached only the log: the owner saw
 // nothing. Now they show as the toast of a problem at the foot of the window.
 
-/// A host in memory that welcomes the app, sends an empty snapshot, and
-/// refuses every command with the same error.
-private actor RefusingHost {
-    private var queue: [Data?] = []
-    private var waiter: CheckedContinuation<Data?, Never>?
-
-    func next() async -> Data? {
-        if !queue.isEmpty { return queue.removeFirst() }
-        return await withCheckedContinuation { waiter = $0 }
-    }
-
-    private func push(_ frame: Data?) {
-        if let waiter {
-            self.waiter = nil
-            waiter.resume(returning: frame)
-        } else {
-            queue.append(frame)
-        }
-    }
-
-    func cut() { push(nil) }
-
-    func received(_ frame: Data) {
-        guard case .message(let message)? = try? FrameCodec.decodeFromClient(frame) else { return }
-        var reply = PWHostMessage()
-        switch message.body {
-        case .hello:
-            reply.welcome.protocol = 2
-            reply.welcome.hostID = "host-box"
-            reply.welcome.features = ["terminals", "workspaces"]
-        case .ping(let ping):
-            reply.pong.nonce = ping.nonce
-        case .subscribe(let subscribe):
-            guard subscribe.stream == "host" else { return }
-            reply.resumeReset.handle = subscribe.handle
-            reply.resumeReset.reason = .snapshotOnly
-            reply.resumeReset.host.snapshot = PWHostSnapshot()
-        case .command(let command):
-            reply.commandResult.commandID = command.commandID
-            reply.commandResult.result = a35Error(.failedPrecondition, "no shell on this machine")
-        default:
-            return
-        }
-        if let frame = try? FrameCodec.encode(reply) { push(frame) }
-    }
-}
-
-private struct RefusingDialer: TransportDialer {
-    let host: RefusingHost
-    func dial() async throws -> any Transport { RefusingTransport(host: host) }
-}
-
-private struct RefusingTransport: Transport {
-    let host: RefusingHost
-    func send(_ frame: Data) async throws { await host.received(frame) }
-    func receive() async throws -> Data? { await host.next() }
-    func close() async { await host.cut() }
-}
-
-private struct FixTokens: TokenStore {
-    func token(forHost hostID: String) throws -> String? { "token" }
-    func setToken(_ token: String?, forHost hostID: String) throws {}
-}
-
-/// The app with one machine, "Box", that refuses every command.
-@MainActor
-private func withRefusingBox(_ test: @MainActor (AppModel, DockAppHost) async throws -> Void) async throws {
-    let suite = "pitwall.test.fixnotice.\(UUID().uuidString)"
-    let root = URL(fileURLWithPath: "/tmp/pw-fix-\(UUID().uuidString.prefix(8))")
-    let dock = dockHost()
-    let app = AppModel(
-        config: AppConfig(
-            enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"),
-            hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-        tokens: FixTokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
-    app.appIsActive = { false }
-    let host = RefusingHost()
-    app.dialer = { _ in RefusingDialer(host: host) }
-    let record = HostRecord(
-        id: "rec-box", name: "Box", shortName: "box", colorHex: "#5b8def",
-        endpoint: .webSocket(url: try #require(URL(string: "ws://100.64.0.7:7433/v1/socket"))), deviceID: "device-mac")
-    try await app.addHost(record)
-    try await a35Until("Box is connected") { app.chat.isReady("rec-box") }
-    do {
-        try await test(app, dock)
-    } catch {
-        await app.stop()
-        throw error
-    }
-    await app.stop()
-    UserDefaults.standard.removePersistentDomain(forName: suite)
-    try? FileManager.default.removeItem(at: root)
+/// Box opens no terminal.
+private let refuseTerminals: @Sendable (PWCommand) -> PWCommandResult.OneOf_Result? = { command in
+    if case .openTerminal = command.body { return a35Error(.failedPrecondition, "no shell on this machine") }
+    return nil
 }
 
 @MainActor
@@ -109,7 +21,7 @@ private func shownToast(_ dock: DockAppHost) -> PaletteToastView? {
 }
 
 @MainActor @Test func fix_newTerminalThatTheHostRefusesShowsAProblemToast() async throws {
-    try await withRefusingBox { app, dock in
+    try await withFixApp(answer: refuseTerminals) { app, dock in
         // ⌘T with one machine and no workspace: a terminal there.
         app.addTab()
         try await a35Until("the toast of the refusal") { shownToast(dock)?.text == "Box did not open a terminal: no shell on this machine" }
@@ -119,7 +31,7 @@ private func shownToast(_ dock: DockAppHost) -> PaletteToastView? {
 }
 
 @MainActor @Test func fix_plusOnAMachineThatIsGoneShowsAProblemToast() async throws {
-    try await withRefusingBox { app, dock in
+    try await withFixApp { app, dock in
         let plus = try #require(dock.plusSource)
         plus.newTerminal("rec-gone")
         try await a35Until("the toast of the machine that is gone") { shownToast(dock)?.text.contains("did not open a terminal") == true }

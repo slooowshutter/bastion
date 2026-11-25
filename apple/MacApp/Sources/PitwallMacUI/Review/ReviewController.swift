@@ -220,9 +220,7 @@ public final class ReviewController {
     /// (CONTRACTS-8.md 7.12). The words of A945b's buttons
     /// (`WorkspaceHeader.movedReason`). `nil`: it is in neither state.
     func movedReason(_ key: Key) -> String? {
-        let work = hosts().first { $0.chip.id == key.hostID }?.work
-        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == key.workspaceID }) else { return nil }
-        return WorkspaceHeader.movedReason(workspace, nameOfHostID: nameOfHostID)
+        movedReason(ofWorkspace: key.workspaceID, onHost: key.hostID)
     }
 
     /// Card A945c. `movedReason` of the selected workspace, whatever its state.
@@ -405,8 +403,7 @@ public final class ReviewController {
     /// GitHub login.
     private func canCreatePullRequest(_ selection: WorkSelection) -> Bool {
         guard let project = selection.project, project.kind == .git, Self.isGitHub(project.originURL) else { return false }
-        let work = hosts().first { $0.chip.id == selection.hostID }?.work
-        let organization = work?.organizations.first { $0.organizationID == project.organizationID }
+        let organization = work(ofHost: selection.hostID)?.organizations.first { $0.organizationID == project.organizationID }
         return !(organization?.gitLoginID ?? "").isEmpty
     }
 
@@ -863,7 +860,7 @@ public final class ReviewController {
             guard let self, let session else { return }
             self.send(action, in: session, of: key)
         }
-        if let host = hosts().first(where: { $0.chip.id == key.hostID })?.chip {
+        if let host = chip(ofHost: key.hostID) {
             session.model.hostName = host.name
             session.model.hostColorHex = host.colorHex
         }
