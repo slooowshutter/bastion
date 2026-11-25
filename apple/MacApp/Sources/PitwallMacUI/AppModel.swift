@@ -1455,10 +1455,18 @@ public final class AppModel {
         guard let workspaceID = await work.newWorkspace(projectID: projectID, onHost: hostID) else {
             throw AppError.host(lastNotice ?? "no workspace was made")
         }
+        // T1701: at load 150 a new workspace of part 17 (its Setup terminal opens in the step WORKTREE) took longer than
+        // 60 seconds, and the error had an empty cause: a workspace that did not fail has no error message. This wait
+        // counts looks too, as the one above, and its time limit says so.
         let ready = ContinuousClock.now + .seconds(60)
+        looks = 0
         while work.selected?.workspace.state != .ready {
-            guard ContinuousClock.now < ready, work.selected?.workspace.state != .failed else {
-                throw AppError.host("the workspace was not ready: \(work.selected?.workspace.error.message ?? "60 seconds are over")")
+            looks += 1
+            if let workspace = work.selected?.workspace, workspace.state == .failed {
+                throw AppError.host("the workspace was not ready: \(workspace.error.message)")
+            }
+            guard ContinuousClock.now < ready || looks < Self.scriptWaitLooks else {
+                throw AppError.host("the workspace was not ready: 60 seconds are over")
             }
             try await Task.sleep(for: .milliseconds(50))
         }
