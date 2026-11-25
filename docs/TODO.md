@@ -33,6 +33,8 @@ Ranked by the planning chat on 21 Nov and again on 24 Nov, with 54 to 68 added. 
 | 2 | 18 small settings that Conductor has, for example auto-archive: the owner archived 1,210 of his 1,262 workspaces by hand | Small each |
 | 13 | The database has had 7 migrations since 13.4 was written, and none can be undone. Its rules apply from the next migration on | Small now, larger with each migration |
 
+**Built on 25 Nov (part 17, `CONTRACTS-17.md`, the owner's go in notes du-1 to du-5).** 34 (the Setup terminal shows each step), 35 (the stage, who it waits on, what is left before merge, engine only), 30 ("Needs you" with To test and To do, engine only, no Chief), and the parts of 18 that the owner named: the machine's own GitHub login, the machine inside "Add a project", "Create first workspace", "New workspace" in an empty project, "Connect again". 23 is built in another workspace (`tashkent`). 20 (the Conductor import) is dropped by the owner; auto-archive of 2 is dropped ("I wanna archive myself").
+
 **Sections that say the same thing.** Each group could become one section: 36, 37 and 67 · 30, 35 and 44 · 5 and 68 · 29, 38, 43 and 63 · 17, 42 and 48 · 47, 49 and 52 · 45, 59 and 60 · 15.12, 54 and 55 · 40 and 65 · 56 and 62.
 
 ## 1. An MCP page in the settings
@@ -2552,6 +2554,8 @@ Sources, read on 14 Nov: [Tailscale bug report](https://tailscale.com/kb/1227/bu
 
 ## 18. The UX pass, after the build (the owner's first try, 12 Nov)
 
+**Built (25 Nov, part 17, `CONTRACTS-17.md` 4).** Problems 3, 5 and 6: the login that `gh` already has on the machine is used by itself ("GitHub on this machine"), the machine is a field of "Add a project", which lists the repositories at once and ends with "Create first workspace". Every wait says what it waits for (2 and 3 of that contract). Problem 10 stays: "Add a machine" needs an SSH key.
+
 The owner tried parts 1 to 3 in the app on 12 Nov and stopped. In his words:
 
 > Yeah, tu peux nous   continue testing the app because it's a very much big pain to use. It's really awful to be honest. I'm really struggling. The UX is absolutely horrendous. But that's fine. I'm okay with it. I can still manage to navigate and see some panels and see that things work. I'm gonna do agent continue building including design and all that. And then I'll test it because I don't want to test something now and give all the feedback about the UI while it's still building and it hasn't finished building stuff. You know? So I'm going to keep building build, do everything and then we're going to come back to  attention some stuff. Because yeah, it's a pain creating new project here, creating organization, putting the project the GitHub inside the organization and everything. It's all a bit weird, too much too much to do for the user. It's a pain
@@ -3606,6 +3610,8 @@ The rest of section 29 stays as the record of the bridge. It is not the first st
 
 ## 30. "Needs you": one page for every decision, test and task, from all workspaces, kept fresh by Chief
 
+**Built (25 Nov, part 17, `CONTRACTS-17.md` 6 to 11), engine only, no Chief.** To test from `.context/review.json` (the start instruction asks every agent for it), with Works, Does not work (a prompt back to the chat) and Later; To do (a failed setup, a machine to update); the workspaces by stage below. Mac page and iPhone tab. Not built: Chief's titles, merges and ranks, decisions from files, the draft and Send of 82.
+
 Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in the owner's words:
 
 > Also one thing is that we domain add this also  here also with the main agent you know when it talks to like they should be like some sort of like a dashboard for the user of like task to do. Things to review for example new pages, for example like there's a this one workspace that made multiple UIs, there's one that made a new something like a new feature. We should have like a page open with a link with like a page feel like for example like if it's a form that is being like made or a new rule or something and we need to test it or like a new page or like a new button or like a new whatever. We should have directly the page with the link with inside the URL with href or with like I don't know like something else whatever. But we should have like a nice way, a nice way to put like all the tasks of the user. All the things from all the workspaces. Because here for example like I have like 15 workspaces but  most of them is which is one project that I have. Right now which is FitFight. And then there's like all those projects about it. And I know if I had an agent that give me all the tasks in the things to review it would be so much easier rather than going back into the workspace, going back into all the tabs of all the conversations that I have, all that stuff. Which is such a pain. You know everything should be like decision decision to take, tasks to do from the agent from the user and that's in the main dashboard. Everything always refreshed from the first agent the chief. And so yeah that's how it should work. And so add this inside the to-do.md as a new thing. And also complete the other features that are similar from this
@@ -4027,6 +4033,8 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 
 ## 34. A new workspace shows each step of its setup in a terminal, not one wait
 
+**Built (25 Nov, card E1702, `CONTRACTS-17.md` 3.3).** Every new workspace gets its Setup terminal at the end of WORKTREE; the engine writes each step with its time, then the setup command runs there, or "Ready in" with none.
+
 Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
 
 > when we start new workspace we copy env run script pnpm install all those stuff we should show them logged in terminal so we can see what's going on rather than just single wait...
@@ -4077,6 +4085,8 @@ lusaka ❯ █
 4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
 
 ## 35. Where each workspace is: its stage, what is left before merge, and what waits on the owner
+
+**Built (25 Nov, part 17, `CONTRACTS-17.md` 7 to 11), engine only.** The six stages of 35.2 (the owner liked the names), who it waits on, and the rows of 35.4 without row 3 (no check command yet) and row 11 (no ship level yet); "Tested by you" after the PR (owner, 25 Nov). In the Mac list and above the chat, on "Needs you" and on the iPhone.
 
 Asked by the owner on 14 Nov, note 63 in `notes/2026-11-14-owner-notes.md`, in the owner's words:
 
