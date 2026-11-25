@@ -408,6 +408,19 @@ pub(crate) struct State {
     start: Option<steps::Start>,
 }
 
+/// The process of a start of Codex or ACP, made beside the lock: its
+/// entry, its command line, its folder, its whole environment, the digest
+/// of what the tools gave it (CONTRACTS-4.md 10.6) and the approval mode
+/// that it was made for (CONTRACTS-12.md 9.6).
+pub(crate) struct Program {
+    agent: pb::Agent,
+    argv: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    digest: u64,
+    mode: pb::ApprovalMode,
+}
+
 /// What a start of a process made beside the lock, before its program runs
 /// (`Engine::begin_start`).
 enum Prepared {
@@ -2037,6 +2050,55 @@ impl Engine {
         self.notice_with(chat, st, pb::NoticeLevel::Error, &refused.text, refused.action, &refused.subject);
         st.want_start = false;
         self.begin_stop(chat, st, "stopped");
+    }
+
+    /// The program of a prepared start of Codex or ACP, under the lock and
+    /// after `start_holds` (CONTRACTS-5.md 5.2 step 1, 7.1): its slot, the
+    /// process with exactly the command line, folder and environment of the
+    /// prepare (a start that fails frees the slot and is "<name> did not
+    /// start." with `retry`), `process_started` (a note that cannot be
+    /// written stops it) with `model`, and the digest of what the tools gave
+    /// it. The answer is its number, and whether it is the first process of
+    /// the chat.
+    async fn run_program(&self, chat: &Arc<Chat>, st: &mut State, program: &Program, model: String) -> Result<(u64, bool), Failed> {
+        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
+        let (process, output) = match AgentProcess::start_command(&program.argv, &program.cwd, &program.env, &chat.chat_id) {
+            Ok(started) => started,
+            Err(error) => {
+                self.free_slot(&chat.chat_id);
+                // The message names the program by its path: the log only.
+                tracing::error!(%error, chat = %chat.chat_id, agent = %program.agent.agent_id, "an agent process did not start");
+                return Err(Failed::new(
+                    format!("{} did not start. The log of the engine has the cause.", program.agent.name),
+                    "retry",
+                ));
+            }
+        };
+        let resume = !st.row.native_session_id.is_empty();
+        let first = !st.had_process;
+        let generation = match self.process_started(chat, st, process, output, model, resume) {
+            Ok(generation) => generation,
+            Err(error) => {
+                // No conversation and no timer would ever end it: it is
+                // stopped, and its slot is free (E59 checker, finding 9).
+                self.begin_stop(chat, st, "stopped");
+                return Err(Failed::retry(error));
+            }
+        };
+        self.keep_digest(chat, st, program.digest, program.mode).await;
+        Ok((generation, first))
+    }
+
+    /// A Codex or ACP process takes a prompt (after step 4 of
+    /// CONTRACTS-5.md 5.2, after the handshake of 7.2, after a change of
+    /// the model, 11.3): the head of the queue is delivered, once.
+    async fn process_ready(&self, chat: &Arc<Chat>, st: &mut State) {
+        match st.run.as_mut() {
+            Some(run) if !run.ready && st.process.is_some() => run.ready = true,
+            _ => return,
+        }
+        self.set_slot(&chat.chat_id, Some(Instant::now()));
+        self.start_head(chat, st, false).await;
     }
 
     /// A process of the chat started, of any kind (CONTRACTS-3.md 6.2): it

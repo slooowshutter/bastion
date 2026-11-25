@@ -37,7 +37,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::driver::AgentProcess;
 use pitwall_agent::codex::process::{Side, SideError, approval_kind};
 use pitwall_agent::codex::side::{self as codex_side, CodexModel};
 use pitwall_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
@@ -50,9 +49,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::nested::NestedRepos;
-use super::project_config::Check;
 use super::start::HUB;
-use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, engine_settings, hub_tool};
+use super::{Chat, Failed, IMAGE_TYPES, Program, Recorded, State, attachment_file, engine_settings, hub_tool};
 use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
@@ -126,18 +124,9 @@ struct Conversation {
 }
 
 /// A start of a Codex process, made beside the lock (`codex_prepare`): its
-/// entry, the program with its arguments, its folder, and the whole list of
-/// its variables.
+/// process, and the servers turned off in Bastion that it was made with (9.4).
 pub(crate) struct CodexPrep {
-    agent: pb::Agent,
-    argv: Vec<String>,
-    cwd: PathBuf,
-    env: Vec<(String, String)>,
-    /// The digest of what the tools gave this command line (CONTRACTS-4.md 10.6).
-    digest: u64,
-    /// The approval mode of the agent that this command line was made for.
-    mode: pb::ApprovalMode,
-    /// The servers turned off in Bastion that it was made with (9.4).
+    program: Program,
     bastion_off: Vec<String>,
 }
 
@@ -320,13 +309,7 @@ impl Engine {
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
         // 5.10: no program of the agent runs before this, not even a side process.
-        if let Check::Refused(failed) = self
-            .project_config_check(&workspace, &project, pb::AgentKind::Codex, &agent.name)
-            .await
-            .map_err(Failed::retry)?
-        {
-            return Err(failed);
-        }
+        self.config_allowed(&workspace, &project, pb::AgentKind::Codex, &agent.name).await?;
         let program = self
             .agent_program(agent)
             .await
@@ -405,12 +388,14 @@ impl Engine {
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(args);
         Ok(CodexPrep {
-            agent: agent.clone(),
-            argv,
-            cwd: folder,
-            env,
-            digest: tools.digest(),
-            mode,
+            program: Program {
+                agent: agent.clone(),
+                argv,
+                cwd: folder,
+                env,
+                digest: tools.digest(),
+                mode,
+            },
             bastion_off: tools.bastion_off().cloned().collect(),
         })
     }
@@ -424,56 +409,17 @@ impl Engine {
     /// `process`, the line of 5.8 rule 6 with the first process of the
     /// chat, and `initialize`. The answer comes to `codex_frame`.
     pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep, token: u64) -> Result<(), Failed> {
-        let CodexPrep {
-            agent,
-            argv,
-            cwd,
-            env,
-            digest,
-            mode,
-            bastion_off,
-        } = prep;
+        let CodexPrep { program, bastion_off } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
-        let allowed = match self
-            .project_config_check(&workspace, &project, pb::AgentKind::Codex, &agent.name)
-            .await
-            .map_err(Failed::retry)?
-        {
-            Check::Plain => false,
-            Check::Allowed => true,
-            Check::Refused(failed) => return Err(failed),
-        };
+        let agent = &program.agent;
+        let allowed = self.config_allowed(&workspace, &project, pb::AgentKind::Codex, &agent.name).await?;
         self.pause_point("codex:spawn").await;
         if !self.start_holds(chat, st, token)? {
             return Err(Failed::stopped());
         }
-        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
-        let (process, output) = match AgentProcess::start_command(&argv, &cwd, &env, &chat.chat_id) {
-            Ok(started) => started,
-            Err(error) => {
-                self.free_slot(&chat.chat_id);
-                // The message names the program by its path: the log only.
-                tracing::error!(%error, chat = %chat.chat_id, "a Codex process did not start");
-                return Err(Failed::new(
-                    format!("{} did not start. The log of the engine has the cause.", agent.name),
-                    "retry",
-                ));
-            }
-        };
-        let resume = !st.row.native_session_id.is_empty();
-        let first = !st.had_process;
-        let generation = match self.process_started(chat, st, process, output, String::new(), resume) {
-            Ok(generation) => generation,
-            Err(error) => {
-                // No conversation and no timer would ever end it: it is
-                // stopped, and its slot is free (E59 checker, finding 9).
-                self.begin_stop(chat, st, "stopped");
-                return Err(Failed::retry(error));
-            }
-        };
-        // CONTRACTS-4.md 10.6: what the tools put on its command line.
-        self.keep_digest(chat, st, digest, mode).await;
+        let (generation, first) = self.run_program(chat, st, &program, String::new()).await?;
+        let mode = program.mode;
         // The line of 5.8 rule 6 says that his servers are off: `ASK` only.
         if first && mode != pb::ApprovalMode::Auto {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
@@ -620,7 +566,7 @@ impl Engine {
                 conversation.threaded = true;
                 // A `ready` or a `failed` since the start of the process counts (5.2 step 4).
                 match conversation.hub {
-                    Some(_) => self.codex_ready(chat, st).await,
+                    Some(_) => self.process_ready(chat, st).await,
                     None => {
                         let generation = conversation.generation;
                         tokio::spawn(self.clone().codex_hub_timer(chat.clone(), generation));
@@ -668,17 +614,6 @@ impl Engine {
         ))
     }
 
-    /// The process is ready after step 4 of 5.2: the head of the queue is
-    /// delivered.
-    async fn codex_ready(&self, chat: &Arc<Chat>, st: &mut State) {
-        match st.run.as_mut() {
-            Some(run) if !run.ready && st.process.is_some() => run.ready = true,
-            _ => return,
-        }
-        self.set_slot(&chat.chat_id, Some(Instant::now()));
-        self.start_head(chat, st, false).await;
-    }
-
     /// A request of the agent (5.8). An approval of an open turn waits for
     /// the owner (9.1 rule 1: no time limit). An approval that the decoder
     /// did not take (no open turn: a `raw` event) is declined at once, and
@@ -719,7 +654,7 @@ impl Engine {
             if conversation.hub.is_none() {
                 conversation.hub = Some(ready);
                 if conversation.threaded {
-                    self.codex_ready(chat, st).await;
+                    self.process_ready(chat, st).await;
                 }
             }
             return;
@@ -849,7 +784,7 @@ impl Engine {
             conversation.hub = Some(false);
         }
         self.notice_with(&chat, &mut st, pb::NoticeLevel::Error, HUB_NOT_READY, "retry", "");
-        self.codex_ready(&chat, &mut st).await;
+        self.process_ready(&chat, &mut st).await;
         self.publish_chat(&mut st);
     }
 

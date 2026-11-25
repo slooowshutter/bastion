@@ -2091,6 +2091,27 @@ impl Engine {
         self.config_check(workspace, project, kind, name, false, None).await
     }
 
+    /// `project_config_check` for a start of Codex or OpenCode: true when
+    /// the owner allowed the place, false when it is plain; `Refused` is the
+    /// failed start, and an error of the engine is `Failed::retry`.
+    pub(super) async fn config_allowed(
+        &self,
+        workspace: &pb::Workspace,
+        project: &ProjectRow,
+        kind: pb::AgentKind,
+        name: &str,
+    ) -> Result<bool, Failed> {
+        match self
+            .project_config_check(workspace, project, kind, name)
+            .await
+            .map_err(Failed::retry)?
+        {
+            Check::Plain => Ok(false),
+            Check::Allowed => Ok(true),
+            Check::Refused(failed) => Err(failed),
+        }
+    }
+
     /// `project_config_check`, with the places below the workspace folder
     /// of `listed` for Claude Code; `below_first` is the subject rule of
     /// `claude_checked`.
