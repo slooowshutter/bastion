@@ -31,12 +31,18 @@ impl Engine {
         Err(not_built("remove_vault_key"))
     }
 
-    /// The value of one key, for the other modules of the engine (E1801
-    /// reads `x_client_id`). None when not set.
-    // ponytail: unused until the other card of part 18 calls it.
+    /// The value of one key of `state/vault.json`, for the other modules of
+    /// the engine (E1801 reads `x_client_id`). None when not set or when the
+    /// file cannot be read. Written by the lead so that E1801 does not wait
+    /// for E1803; E1803 keeps it reading the file it writes.
+    // ponytail: unused until E1801 calls it.
     #[allow(dead_code)]
     pub(crate) fn vault_value(&self, key_id: &str) -> Option<Secret> {
-        let _ = key_id;
-        None
+        let text = std::fs::read_to_string(self.paths().state().join("vault.json")).ok()?;
+        let file: serde_json::Value = serde_json::from_str(&text).ok()?;
+        file["keys"].as_array()?.iter().find(|key| key["key_id"] == key_id)?["value"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(|value| Secret::new(value.to_owned()))
     }
 }
