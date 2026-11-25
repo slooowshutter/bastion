@@ -50,7 +50,7 @@ struct FilesSource {
             },
             current: { [weak app] in app?.work.currentHostID },
             chatTitles: { [weak app] hostID in
-                let chats = app?.work.hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+                let chats = app?.work.work(ofHost: hostID)?.chats ?? []
                 return Dictionary(chats.map { ($0.chatID, $0.title) }, uniquingKeysWith: { first, _ in first })
             },
             send: { [weak app] hostID, command, done in DashboardCommands.send(command, on: app?.work.connection(hostID), done: done) })

@@ -193,7 +193,7 @@ final class AgentLoadsState: ObservableObject {
     /// The choices of `hostID`: its agents in the registry's order, its organizations' accounts, its workspaces.
     static func choices(_ app: AppModel, hostID: String) -> Choices? {
         guard let machine = app.machineFacts.first(where: { $0.id == hostID }) else { return nil }
-        let work = app.work.hosts().first { $0.chip.id == hostID }?.work
+        let work = app.work.work(ofHost: hostID)
         let agents = app.chat.agents(onHost: hostID).map { agent in
             Choices.Agent(id: agent.agentID, name: agent.name.isEmpty ? agent.agentID : agent.name, kind: agent.kind)
         }
