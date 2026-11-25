@@ -40,7 +40,7 @@ private struct DashboardHeader: View {
                 HStack(spacing: 2) {
                     ForEach(DashboardPage.listed) { page in
                         PageWord(
-                            title: page.title, count: page.id == .needsYou ? model.waitingCount : 0, isOn: page.id == model.page, look: look
+                            title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0, isOn: page.id == model.page, look: look
                         ) { model.page = page.id }
                     }
                 }
