@@ -986,3 +986,90 @@ The check of the third version (no blocker; 6 majors, 3 minors). All fixed.
 | 47 | The account rule narrower than the engine's | `check_name` of `update_organization`, not `.` or `..` (7.7 step 2) |
 
 **The drafts.** `cargo check --workspace --all-targets` passes with them (run once, foreground, after round 2). It needs five changes of code that exists, which S8 replaces or keeps: the four fields of `Workspace` set empty in `store/src/workspaces.rs` (`workspace_of`), the two kinds in `agent/src/notes.rs`, the eight names in `body_name` of `work/src/engine.rs`, and `even_if_changed: false` in `cli/src/bin/pitwall.rs` and in the test helper `work/tests/common/archive_world.rs`.
+
+## 19. A server Mac that comes back by itself (part 19, cards E1903 and A1903)
+
+Added on 25 Nov 2026 for docs/TODO.md 79 and the row "Keep this Mac awake" of section 2. The phone talks to the engine of one Mac. When that Mac is sick, or waits at the login window after a restart, everything is down and nothing said why. Each engine now reads the health of its own machine, holds it awake while work runs, and can restart it.
+
+### 19.1 The commands
+
+Protocol 2 only (a connection of version 1 gets `INVALID_ARGUMENT` "This command needs protocol 2."). `Command` arms 190 to 194 and `CommandResult` arms 125 to 129 are part 19's; 194 and 127 to 129 are free.
+
+| Command | Result | Stored | Beside | Refused when |
+|---|---|---|---|---|
+| `read_machine_health {}` | `machine_health` | no | yes | never: what cannot be read is left out or says so |
+| `set_keep_awake { keep_awake }` | `machine_health` | no | yes | the device `cli`: "Use the app."; a value of no meaning: `INVALID_ARGUMENT` |
+| `restart_machine { now }` | `machine_restart` | no | yes | the device `cli`: "Use the app."; the Mac would not come back by itself (19.5): `FAILED_PRECONDITION`, the reason then the fix |
+| `cancel_restart {}` | `machine_restart` | no | yes | the device `cli`: "Use the app." |
+
+A phone may send all four: it is how the owner restarts a Mac from far away. An agent on the host speaks as `cli`, so it can read the health but never restart the Mac or change how it sleeps.
+
+### 19.2 The health (`MachineHealth`)
+
+The engine reads, with no password: `sysctl -n kern.boottime kern.memorystatus_level kern.memorystatus_vm_pressure_level` (Linux: `/proc/stat` and `/proc/meminfo`), `statvfs` of its root, and `ps -A -o pid=,pgid=,tpgid=,uid=,time=,etime=,comm=`.
+
+- `boot_ms`: when the machine started. The app shows "Up 130 days".
+- `disk_free_bytes`, `disk_total_bytes`: the disk of the root.
+- `memory_free_percent`: as `memory_pressure` says it.
+- `lines`: what is wrong, problems first, each a `HealthLine` with its text and its fix:
+  - `hot_process`, a problem: a process of the system (a user ID below `SYSTEM_UID_BELOW`, or a program under `/System/`, `/usr/libexec/`, `/usr/sbin/`, `/sbin/`; never the kernel) that used at least `HOT_PROCESS_CPU_PERCENT` of one CPU for `HOT_PROCESS_FOR`. "fseventsd has used all of one CPU for 3 hours." Fix: "Restart this Mac."
+  - `disk`: a problem under `MACHINE_DISK_MIN_BYTES`, a warning under `DISK_LOW_BYTES`.
+  - `memory`: macOS's own pressure level, 2 a warning, 4 a problem.
+  - `agent_start`: the newest start since the boot (the table `chat_start`) took `START_NEAR_LIMIT` or more: a warning, "Claude starts in 41 s on account b, near the 60 s limit." A start that failed at `AGENT_INIT_WAIT`: a problem. With a hot process the fix names it.
+- `accounts`: the newest start of each account of each agent since the boot, from the newest `HEALTH_STARTS_READ` starts. A start before the boot says nothing of the Mac now.
+
+**The hot rule.** The engine samples `ps` every `HOT_SAMPLE_EVERY`, and once at the first `read_machine_health`. It keeps only the last sample and the start of each hot run. Between two samples a process's share is its CPU time used over the time between them. A run starts at the first of a row of samples at the share or above, and ends at the first sample under it. A process seen for the first time counts its whole life: hot since its start when its CPU time over its age is at the share, and its age is `HOT_PROCESS_FOR` or more. A process ID given again is a younger process: its run starts again.
+
+### 19.3 Come back after a cut (`come_back`, macOS only)
+
+Four rows, in this order, each with `state`, a `title`, a `value`, why in one line, the cost in plain words, where to change it, the page of System Settings that the app on that Mac opens, and `good` (the setting does not stop the Mac from coming back):
+
+| `id` | Read with | On | Off |
+|---|---|---|---|
+| `auto_login` | `defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser` (a name: on; "does not exist": off) | good | After a restart, nothing of Bastion runs until someone types the password. Its cost: a person in front of the Mac gets in without the password; it needs FileVault off |
+| `filevault` | `fdesetup status` | not good: the Mac asks for its password before anything starts | good; its cost: a stolen Mac's files are less protected |
+| `power_restart` | `autorestart` of `pmset -g` | good | Absent on a MacBook: `NOT_OFFERED`, "Not offered on a MacBook", "The battery covers a short cut." |
+| `sleep` | `sleep` and `SleepDisabled` of `pmset -g`, and "Keep awake" (19.4) | held by Bastion, or macOS never sleeps | sleeps after N minutes |
+
+A value that cannot be read is `UNKNOWN`, with why in `value`.
+
+### 19.4 Keep this Mac awake
+
+A setting of each engine: `OFF`, `WHILE_WORK_RUNS` (the default) or `ALWAYS`, kept in `<root>/state/machine.json` as `{"keep_awake": "off" | "while_work_runs" | "always"}`, written whole by `set_keep_awake`, read at the start. No file, or a value it does not know: the default, and the log says why.
+
+Every `KEEP_AWAKE_CHECK_EVERY`, and at once after `set_keep_awake`, the engine holds the Mac awake when the setting asks for it: `/usr/bin/caffeinate -i -w <engine pid>`, stopped when not. `-i` stops idle sleep only, so the screen still turns off and locks; `-w` ends it with the engine. Never `-d`. Work runs while a chat runs a turn, or a terminal of the engine runs a command in the foreground (the foreground group of its shell is not the shell's own). Habits do not exist yet. `awake_held` says whether `caffeinate` runs now. Linux: no hold.
+
+### 19.5 Restart this Mac
+
+`restart_machine` first reads the automatic login and FileVault again. It refuses when the Mac would not come back by itself, with the reason and then the fix: FileVault on ("after a restart this Mac asks for its password before anything starts"), the automatic login off ("Bastion would wait at the login window until someone types the password"; fix: "Turn on System Settings → Users & Groups → Automatically log in as, then restart."), a login that cannot be read, or a machine that is not a Mac. `restart_refused` and `restart_fix` of the health say the same before the owner asks.
+
+Then the restart is `WAITING`. When idle (`now` false) it waits for the turns that run, as `deploy/deploy-host.sh` does: it looks every `MACHINE_TURN_STEP` and goes on after `MACHINE_TURN_WAIT` even if one still runs. "Now" does not wait; the turns stop with the Mac. `cancel_restart` stops a restart that waits. A second `restart_machine` while one waits or was sent answers that one (with `now`, a waiting one goes now).
+
+The ask is an Apple event to loginwindow, run as the owner with no password: `/usr/bin/osascript -e 'tell application "loginwindow" to «event aevtrest»'` (kAERestart). loginwindow asks each app to quit, then restarts. Checked on 25 Nov 2026 with an event of no meaning, from a launchd job of the owner: loginwindow answered "not handled" (-1708), not "not authorized" (-1743), and macOS asked nothing. `System Events` needs the owner's consent first ("wants to control System Events"), and `shutdown -r` needs an administrator. The state is then `SENT`. An app with a document that is not saved can stop the restart: an engine still running `RESTART_STALL` after the ask sets `FAILED` with "This Mac did not restart. An app may have stopped it…". The restart itself was not run on a real Mac; the tests use a runner of their own.
+
+### 19.6 In the apps
+
+- **Mac, Settings → Machines** (card A1903): each Mac's row shows "Up 130 days", its health lines with their fixes, its come-back rows (for the Mac the app runs on, a button opens the page of System Settings; for another Mac, where to change it), Keep awake, and "Restart this Mac" with "When idle" or "Now". A refused restart shows the reason and the fix in place of the button.
+- **iPhone, the Machines sheet** (card A3101): each connected Mac shows its uptime, its health line and "Restart this Mac".
+- **The restart, on both:** "Restarting charlot", then the time since it went away; when its engine answers again, one list of checks: the engine runs, the agents' accounts (their newest start since the restart), the agent's start time, the health line. Then "charlot is back, all good", or what is not. After `RESTART_BACK_WAIT` with no answer: "charlot has not come back", with the likely reason (the login window, or a power cut on a Mac with no start after a power failure).
+
+### 19.7 Limits
+
+Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
+
+| Name | Value | What |
+|---|---|---|
+| `HOT_PROCESS_CPU_PERCENT` | 90 | A process of the system at this share of one CPU or more is hot |
+| `HOT_PROCESS_FOR` | 1 hour | A hot run this long is a problem |
+| `HOT_SAMPLE_EVERY` | 3 minutes | Between two samples of `ps` |
+| `SYSTEM_UID_BELOW` | 500 | A user ID below it is the system's |
+| `START_NEAR_LIMIT` | 30 seconds | A start this long is a warning |
+| `HEALTH_STARTS_READ` | 50 | The newest starts that the health reads |
+| `MACHINE_READ_TIMEOUT` | 10 seconds | One run of `sysctl`, `ps`, `pmset`, `fdesetup`, `defaults` or `osascript` |
+| `KEEP_AWAKE_CHECK_EVERY` | 30 seconds | Between two looks at the work for Keep awake |
+| `RESTART_STALL` | 5 minutes | An engine still running this long after the ask: the restart did not happen |
+| `RESTART_BACK_WAIT` | 10 minutes | Client only: a Mac with no answer this long after it left has not come back |
+
+Reused: `MACHINE_TURN_WAIT` and `MACHINE_TURN_STEP` (client too: the app says the wait, and looks again at a restart that waits), `AGENT_INIT_WAIT`, `DISK_LOW_BYTES`, `MACHINE_DISK_MIN_BYTES`.
+
+**Not built in part 19:** the full onboarding screen of docs/TODO.md 79.8, the backup step, a restart of `fseventsd` alone (it needs root), spare Macs (section 80), and a login check of each Claude account (the engine has no read of a Claude login that needs no model request; the accounts' newest starts stand for it).

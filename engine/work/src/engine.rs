@@ -167,6 +167,9 @@ pub(crate) struct Inner {
     /// Part 13: the finder's answers, the runs in progress and the sessions
     /// of the database browser (CONTRACTS-13.md 3.2, 3.3, 3.10).
     pub(crate) data: crate::data::Data,
+    /// Part 19: the health of this machine, "Keep this Mac awake" and its
+    /// restart (CONTRACTS-8.md section 19, `machine.rs`).
+    pub(crate) machine: crate::machine::Machine,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -528,6 +531,7 @@ impl Engine {
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
                 data: Default::default(),
+                machine: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -610,6 +614,8 @@ impl Engine {
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
         // Part 12 (CONTRACTS-12.md 10.2, 10.3), card E1204: the kept log level, and the retention of the logs.
         crate::logs::start(&engine);
+        // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
+        crate::machine::start(&engine);
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -1052,6 +1058,9 @@ impl Engine {
             {
                 refused("Use the app.")
             }
+            // Part 19 (CONTRACTS-8.md 19.1): an agent on the host speaks as
+            // `cli`; it must never restart the Mac or change how it sleeps.
+            Body::SetKeepAwake(_) | Body::RestartMachine(_) | Body::CancelRestart(_) if cli => refused("Use the app."),
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")
@@ -1338,6 +1347,11 @@ impl Engine {
             Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
             Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
+            // Part 19 (CONTRACTS-8.md section 19), card E1903: `machine.rs`.
+            Body::ReadMachineHealth(_) => self.read_machine_health().await.map(Outcome::MachineHealth),
+            Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
+            Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
+            Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1926,6 +1940,12 @@ impl Upper for Engine {
                 | Some(Body::RunDataQuery(_))
                 | Some(Body::ReadDataCell(_))
                 | Some(Body::StopDataRun(_))
+                // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
+                // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
+                | Some(Body::ReadMachineHealth(_))
+                | Some(Body::SetKeepAwake(_))
+                | Some(Body::RestartMachine(_))
+                | Some(Body::CancelRestart(_))
         )
     }
 
@@ -2154,6 +2174,11 @@ fn body_name(body: &Body) -> &'static str {
         Body::LogFileAction(_) => "log_file_action",
         Body::SetLogSettings(_) => "set_log_settings",
         Body::ReadLogFile(_) => "read_log_file",
+        // Part 19 (CONTRACTS-8.md section 19).
+        Body::ReadMachineHealth(_) => "read_machine_health",
+        Body::SetKeepAwake(_) => "set_keep_awake",
+        Body::RestartMachine(_) => "restart_machine",
+        Body::CancelRestart(_) => "cancel_restart",
     }
 }
 

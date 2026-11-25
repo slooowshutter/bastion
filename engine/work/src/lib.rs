@@ -47,6 +47,7 @@ pub mod mcp_servers;
 mod approval_modes;
 mod inventory;
 mod logs;
+mod machine;
 pub mod move_build;
 pub mod move_chats_in;
 pub mod move_chats_out;

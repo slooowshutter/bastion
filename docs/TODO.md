@@ -149,7 +149,7 @@ Pitwall's own settings. More rows come here as the owner asks for them.
 
 | Setting | What it does | Choices | Default | In Pitwall today |
 |---|---|---|---|---|
-| Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | No. The code has no power assertion (checked 12 Nov, 3.5) |
+| Keep this Mac awake (note 51) | Stops the Mac from going to sleep by itself, so the phone and the other Macs can reach it while the owner is away | **Off:** the Mac sleeps when macOS decides. **While work runs:** awake while an agent, a terminal command or a habit runs. **Always:** awake all the time | While work runs | Built 25 Nov 2026 (part 19, cards E1903 and A1903): the engine runs `caffeinate -i -w <engine pid>` while a chat runs a turn or a terminal runs a command, per Mac, in Settings → Machines (CONTRACTS-8.md 19.4). Habits do not exist yet; the menu bar item of 3.5 is not built |
 | Agents (note 52, extended 22 Nov) | One page for each agent: all settings of Claude Code, Codex and OpenCode, including experimental settings and context controls, changed from Pitwall, written into the agent's own file | The agent's own settings, with availability for the installed version | The agent's own defaults | No. Section 22, including 22.10 |
 | Continue at the reset (note 53) | A chat that stops at a usage limit, with no other account that has usage, waits for the reset and then continues by itself | **On** or **Off**, and a longest wait: 5 hours, 24 hours or any | On, any | No. Section 23 |
 
@@ -8433,6 +8433,8 @@ Idea only, not started. Not in PLAN.md.
 
 ## 79. A server Mac that comes back by itself: its uptime, a start after a power cut, a login by itself, and "Restart this Mac" (22 Nov)
 
+**Status (25 Nov 2026): built in part 19, cards E1903 (engine) and A1903 (Mac and iPhone apps); contract CONTRACTS-8.md section 19.** Built: the health of each Mac (uptime, a process of the system stuck at one CPU for an hour, free disk, memory pressure, the agent's start time near the 60 s limit, each with its fix), the four settings of 79.3 read with no password, "Keep this Mac awake" (below, section 2), and "Restart this Mac" (when idle or now, refused without the automatic login, by an Apple event to loginwindow; never run on a real Mac yet). Left: the onboarding screen of 79.8, the lock right after the automatic login (79.3), the backup step, a restart of `fseventsd` alone (needs root), the chip menu and the devices page of 3.1, a login check of each Claude account, spare Macs (80).
+
 Asked by the owner on 22 Nov (notes `2026-11-22-owner-notes-claude-accounts.md`). It belongs with the Activity page of each machine (section 78), the devices page (3.1), "Make this Mac a server" (3.2), the setup (3.4) and one Mac only (3.5).
 
 ### 79.1 Why: what happened on charlot on 22 Nov
@@ -8547,7 +8549,7 @@ The order matters: 1 to 3 make chats work, 4 makes them fast, 5 to 8 make the Ma
 
 ### 79.9 Status
 
-Idea only. Not started. Not in PLAN.md. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
+Built in part 19 on 25 Nov 2026: see the status line at the top of this section. Before that: idea only. The checks and the fix of 79.7 were done by hand on charlot on 22 Nov; 79.8 lists what is left there. Not checked: the Mac mini in the US.
 
 ## 80. Spare Macs: the Mac mini in the US takes over by itself when charlot is down, and charlot takes back when it returns (23 Nov)
 

@@ -2961,6 +2961,209 @@ public nonisolated enum PWApprovalMode: SwiftProtobuf.Enum, Swift.CaseIterable {
 
 }
 
+public nonisolated enum PWKeepAwake: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+
+  /// Read as KEEP_AWAKE_WHILE_WORK_RUNS, the default.
+  case unspecified // = 0
+
+  /// The Mac sleeps when macOS decides.
+  case off // = 1
+
+  /// Awake while a chat runs a turn or a terminal runs a command.
+  case whileWorkRuns // = 2
+
+  /// Awake all the time.
+  case always // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .off
+    case 2: self = .whileWorkRuns
+    case 3: self = .always
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .off: return 1
+    case .whileWorkRuns: return 2
+    case .always: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWKeepAwake] = [
+    .unspecified,
+    .off,
+    .whileWorkRuns,
+    .always,
+  ]
+
+}
+
+public nonisolated enum PWHealthLevel: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case ok // = 1
+
+  /// Not wrong yet: a start near its limit, a disk that fills.
+  case warning // = 2
+
+  /// Wrong now: a stuck process of the system, a disk almost full, memory
+  /// under pressure.
+  case problem // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .ok
+    case 2: self = .warning
+    case 3: self = .problem
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .ok: return 1
+    case .warning: return 2
+    case .problem: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWHealthLevel] = [
+    .unspecified,
+    .ok,
+    .warning,
+    .problem,
+  ]
+
+}
+
+public nonisolated enum PWComeBackState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case on // = 1
+  case off // = 2
+
+  /// This Mac has no such setting: a MacBook has no start after a power failure.
+  case notOffered // = 3
+
+  /// The engine could not read it. `value` says why.
+  case unknown // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .on
+    case 2: self = .off
+    case 3: self = .notOffered
+    case 4: self = .unknown
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .on: return 1
+    case .off: return 2
+    case .notOffered: return 3
+    case .unknown: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWComeBackState] = [
+    .unspecified,
+    .on,
+    .off,
+    .notOffered,
+    .unknown,
+  ]
+
+}
+
+public nonisolated enum PWRestartState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+
+  /// No restart was asked since the engine started.
+  case unspecified // = 0
+
+  /// Waits for the turns that run.
+  case waiting // = 1
+
+  /// macOS was asked to restart: the engine stops soon.
+  case sent // = 2
+
+  /// The ask failed, or macOS did not restart: `text` says why.
+  case failed // = 3
+
+  /// The owner stopped a restart that waited.
+  case cancelled // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .waiting
+    case 2: self = .sent
+    case 3: self = .failed
+    case 4: self = .cancelled
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .waiting: return 1
+    case .sent: return 2
+    case .failed: return 3
+    case .cancelled: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWRestartState] = [
+    .unspecified,
+    .waiting,
+    .sent,
+    .failed,
+    .cancelled,
+  ]
+
+}
+
 /// Every message from a client to a host.
 public nonisolated struct PWClientMessage: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -5100,6 +5303,43 @@ public nonisolated struct PWCommand: Sendable {
     set {body = .readLogFile(newValue)}
   }
 
+  /// Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by
+  /// itself. Protocol 2 only. 190 to 194 are part 19's. `read_machine_health`
+  /// and `set_keep_awake` answer `machine_health`; `restart_machine` and
+  /// `cancel_restart` answer `machine_restart`. All but `read_machine_health`
+  /// are refused from the device `cli`.
+  public var readMachineHealth: PWReadMachineHealth {
+    get {
+      if case .readMachineHealth(let v)? = body {return v}
+      return PWReadMachineHealth()
+    }
+    set {body = .readMachineHealth(newValue)}
+  }
+
+  public var setKeepAwake: PWSetKeepAwake {
+    get {
+      if case .setKeepAwake(let v)? = body {return v}
+      return PWSetKeepAwake()
+    }
+    set {body = .setKeepAwake(newValue)}
+  }
+
+  public var restartMachine: PWRestartMachine {
+    get {
+      if case .restartMachine(let v)? = body {return v}
+      return PWRestartMachine()
+    }
+    set {body = .restartMachine(newValue)}
+  }
+
+  public var cancelRestart: PWCancelRestart {
+    get {
+      if case .cancelRestart(let v)? = body {return v}
+      return PWCancelRestart()
+    }
+    set {body = .cancelRestart(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -5247,6 +5487,15 @@ public nonisolated struct PWCommand: Sendable {
     case logFileAction(PWLogFileAction)
     case setLogSettings(PWSetLogSettings)
     case readLogFile(PWReadLogFile)
+    /// Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by
+    /// itself. Protocol 2 only. 190 to 194 are part 19's. `read_machine_health`
+    /// and `set_keep_awake` answer `machine_health`; `restart_machine` and
+    /// `cancel_restart` answer `machine_restart`. All but `read_machine_health`
+    /// are refused from the device `cli`.
+    case readMachineHealth(PWReadMachineHealth)
+    case setKeepAwake(PWSetKeepAwake)
+    case restartMachine(PWRestartMachine)
+    case cancelRestart(PWCancelRestart)
 
   }
 
@@ -5833,6 +6082,25 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .logChunk(newValue)}
   }
 
+  /// Part 19 (CONTRACTS-8.md section 19). 125 to 129 are part 19's.
+  /// For read_machine_health and set_keep_awake.
+  public var machineHealth: PWMachineHealth {
+    get {
+      if case .machineHealth(let v)? = _storage._result {return v}
+      return PWMachineHealth()
+    }
+    set {_uniqueStorage()._result = .machineHealth(newValue)}
+  }
+
+  /// For restart_machine and cancel_restart.
+  public var machineRestart: PWMachineRestart {
+    get {
+      if case .machineRestart(let v)? = _storage._result {return v}
+      return PWMachineRestart()
+    }
+    set {_uniqueStorage()._result = .machineRestart(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -5953,6 +6221,11 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     case approvalModes(PWApprovalModes)
     case logFiles(PWLogFiles)
     case logChunk(PWLogChunk)
+    /// Part 19 (CONTRACTS-8.md section 19). 125 to 129 are part 19's.
+    /// For read_machine_health and set_keep_awake.
+    case machineHealth(PWMachineHealth)
+    /// For restart_machine and cancel_restart.
+    case machineRestart(PWMachineRestart)
 
   }
 
@@ -13028,6 +13301,268 @@ public nonisolated struct PWLogChunk: Sendable {
   public init() {}
 }
 
+/// The health of the engine's own machine. Changes nothing.
+public nonisolated struct PWReadMachineHealth: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWSetKeepAwake: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var keepAwake: PWKeepAwake = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWRestartMachine: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// False: when idle, the turns that run end first (at most
+  /// MACHINE_TURN_WAIT). True: now; the turns that run stop with the Mac.
+  public var now: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Stops a restart that waits for turns. A restart that macOS was asked for
+/// cannot be stopped.
+public nonisolated struct PWCancelRestart: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One thing wrong with a machine, in words, with its fix.
+public nonisolated struct PWHealthLine: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// "hot_process", "disk", "memory" or "agent_start".
+  public var kind: String = String()
+
+  public var level: PWHealthLevel = .unspecified
+
+  /// "fseventsd has used all of one CPU for 3 hours."
+  public var text: String = String()
+
+  /// "Restart this Mac." Empty: nothing to do.
+  public var fix: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One setting of macOS that brings a Mac back by itself after a power cut,
+/// a restart for an update or a crash (docs/TODO.md 79.3). Read with no
+/// password.
+public nonisolated struct PWComeBackSetting: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// "auto_login", "filevault", "power_restart" or "sleep".
+  public var id: String = String()
+
+  public var state: PWComeBackState = .unspecified
+
+  /// "Log in by itself".
+  public var title: String = String()
+
+  /// "On, as marc", "Off", "Not offered on a MacBook"…
+  public var value: String = String()
+
+  /// Why it matters, in one line.
+  public var why: String = String()
+
+  /// What it costs, in plain words. Empty: nothing.
+  public var cost: String = String()
+
+  /// Where the owner changes it, as steps: "System Settings → Users & Groups
+  /// → Automatically log in as". Empty: nothing to change.
+  public var `where`: String = String()
+
+  /// The page of System Settings that the app on that Mac opens. Empty: none.
+  public var settingsURL: String = String()
+
+  /// The setting does not stop the Mac from coming back by itself.
+  public var good: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The newest start of one account of an agent since the machine started
+/// (the table `chat_start`).
+public nonisolated struct PWAccountStart: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// "claude", "codex"…
+  public var agent: String = String()
+
+  /// "a", "b"…
+  public var account: String = String()
+
+  /// "ok", "failed" or "stopped".
+  public var outcome: String = String()
+
+  public var totalMs: UInt64 = 0
+
+  public var startedMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWMachineRestart: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var state: PWRestartState = .unspecified
+
+  /// When the owner asked, engine clock, ms since 1970 UTC.
+  public var askedMs: UInt64 = 0
+
+  /// SENT: when macOS was asked.
+  public var sentMs: UInt64 = 0
+
+  public var now: Bool = false
+
+  /// WAITING: the turns that still run.
+  public var turns: UInt32 = 0
+
+  /// FAILED: why, and what to do, in words.
+  public var text: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWMachineHealth: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// "macos" or "linux", as `Welcome.os`.
+  public var os: String {
+    get {_storage._os}
+    set {_uniqueStorage()._os = newValue}
+  }
+
+  /// The engine's clock now, ms since 1970 UTC.
+  public var nowMs: UInt64 {
+    get {_storage._nowMs}
+    set {_uniqueStorage()._nowMs = newValue}
+  }
+
+  /// When the machine started, ms since 1970 UTC. 0: not known.
+  public var bootMs: UInt64 {
+    get {_storage._bootMs}
+    set {_uniqueStorage()._bootMs = newValue}
+  }
+
+  /// The disk of the engine's root.
+  public var diskFreeBytes: UInt64 {
+    get {_storage._diskFreeBytes}
+    set {_uniqueStorage()._diskFreeBytes = newValue}
+  }
+
+  public var diskTotalBytes: UInt64 {
+    get {_storage._diskTotalBytes}
+    set {_uniqueStorage()._diskTotalBytes = newValue}
+  }
+
+  /// Free memory in percent, as `memory_pressure` says it. Not set: not known.
+  public var memoryFreePercent: UInt32 {
+    get {_storage._memoryFreePercent ?? 0}
+    set {_uniqueStorage()._memoryFreePercent = newValue}
+  }
+  /// Returns true if `memoryFreePercent` has been explicitly set.
+  public var hasMemoryFreePercent: Bool {_storage._memoryFreePercent != nil}
+  /// Clears the value of `memoryFreePercent`. Subsequent reads from it will return its default value.
+  public mutating func clearMemoryFreePercent() {_uniqueStorage()._memoryFreePercent = nil}
+
+  /// What is wrong, problems first, each with its fix. Empty: nothing.
+  public var lines: [PWHealthLine] {
+    get {_storage._lines}
+    set {_uniqueStorage()._lines = newValue}
+  }
+
+  /// Each account of an agent that started since the machine started.
+  public var accounts: [PWAccountStart] {
+    get {_storage._accounts}
+    set {_uniqueStorage()._accounts = newValue}
+  }
+
+  /// macOS only; empty on Linux. In the order of docs/TODO.md 79.3.
+  public var comeBack: [PWComeBackSetting] {
+    get {_storage._comeBack}
+    set {_uniqueStorage()._comeBack = newValue}
+  }
+
+  public var keepAwake: PWKeepAwake {
+    get {_storage._keepAwake}
+    set {_uniqueStorage()._keepAwake = newValue}
+  }
+
+  /// The engine holds the Mac awake now (`caffeinate -i` runs).
+  public var awakeHeld: Bool {
+    get {_storage._awakeHeld}
+    set {_uniqueStorage()._awakeHeld = newValue}
+  }
+
+  public var restart: PWMachineRestart {
+    get {_storage._restart ?? PWMachineRestart()}
+    set {_uniqueStorage()._restart = newValue}
+  }
+  /// Returns true if `restart` has been explicitly set.
+  public var hasRestart: Bool {_storage._restart != nil}
+  /// Clears the value of `restart`. Subsequent reads from it will return its default value.
+  public mutating func clearRestart() {_uniqueStorage()._restart = nil}
+
+  /// Empty: "Restart this Mac" is offered. Else why not, and the fix.
+  public var restartRefused: String {
+    get {_storage._restartRefused}
+    set {_uniqueStorage()._restartRefused = newValue}
+  }
+
+  public var restartFix: String {
+    get {_storage._restartFix}
+    set {_uniqueStorage()._restartFix = newValue}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "pitwall.v1"
@@ -13246,6 +13781,22 @@ nonisolated extension PWStartStepState: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension PWApprovalMode: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_MODE_UNSPECIFIED\0\u{1}APPROVAL_MODE_AUTO\0\u{1}APPROVAL_MODE_ASK\0")
+}
+
+nonisolated extension PWKeepAwake: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KEEP_AWAKE_UNSPECIFIED\0\u{1}KEEP_AWAKE_OFF\0\u{1}KEEP_AWAKE_WHILE_WORK_RUNS\0\u{1}KEEP_AWAKE_ALWAYS\0")
+}
+
+nonisolated extension PWHealthLevel: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0HEALTH_LEVEL_UNSPECIFIED\0\u{1}HEALTH_LEVEL_OK\0\u{1}HEALTH_LEVEL_WARNING\0\u{1}HEALTH_LEVEL_PROBLEM\0")
+}
+
+nonisolated extension PWComeBackState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0COME_BACK_STATE_UNSPECIFIED\0\u{1}COME_BACK_STATE_ON\0\u{1}COME_BACK_STATE_OFF\0\u{1}COME_BACK_STATE_NOT_OFFERED\0\u{1}COME_BACK_STATE_UNKNOWN\0")
+}
+
+nonisolated extension PWRestartState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RESTART_STATE_UNSPECIFIED\0\u{1}RESTART_STATE_WAITING\0\u{1}RESTART_STATE_SENT\0\u{1}RESTART_STATE_FAILED\0\u{1}RESTART_STATE_CANCELLED\0")
 }
 
 nonisolated extension PWClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -15365,7 +15916,7 @@ nonisolated extension PWExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}=read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -16869,6 +17420,58 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .readIdeaPhoto(v)
         }
       }()
+      case 190: try {
+        var v: PWReadMachineHealth?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .readMachineHealth(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .readMachineHealth(v)
+        }
+      }()
+      case 191: try {
+        var v: PWSetKeepAwake?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .setKeepAwake(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .setKeepAwake(v)
+        }
+      }()
+      case 192: try {
+        var v: PWRestartMachine?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .restartMachine(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .restartMachine(v)
+        }
+      }()
+      case 193: try {
+        var v: PWCancelRestart?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .cancelRestart(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .cancelRestart(v)
+        }
+      }()
       default: break
       }
     }
@@ -17343,6 +17946,22 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .readIdeaPhoto(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 129)
     }()
+    case .readMachineHealth?: try {
+      guard case .readMachineHealth(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 190)
+    }()
+    case .setKeepAwake?: try {
+      guard case .setKeepAwake(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 191)
+    }()
+    case .restartMachine?: try {
+      guard case .restartMachine(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 192)
+    }()
+    case .cancelRestart?: try {
+      guard case .cancelRestart(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 193)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -17358,7 +17977,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{4}'machine_health\0\u{3}machine_restart\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -18226,6 +18845,32 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .ideaPhotoData(v)
           }
         }()
+        case 125: try {
+          var v: PWMachineHealth?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .machineHealth(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .machineHealth(v)
+          }
+        }()
+        case 126: try {
+          var v: PWMachineRestart?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .machineRestart(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .machineRestart(v)
+          }
+        }()
         default: break
         }
       }
@@ -18497,6 +19142,14 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case .ideaPhotoData?: try {
         guard case .ideaPhotoData(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 86)
+      }()
+      case .machineHealth?: try {
+        guard case .machineHealth(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 125)
+      }()
+      case .machineRestart?: try {
+        guard case .machineRestart(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 126)
       }()
       case nil: break
       }
@@ -32200,6 +32853,485 @@ nonisolated extension PWLogChunk: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.offset != rhs.offset {return false}
     if lhs.data != rhs.data {return false}
     if lhs.size != rhs.size {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWReadMachineHealth: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReadMachineHealth"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWReadMachineHealth, rhs: PWReadMachineHealth) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWSetKeepAwake: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetKeepAwake"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}keep_awake\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.keepAwake) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.keepAwake != .unspecified {
+      try visitor.visitSingularEnumField(value: self.keepAwake, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWSetKeepAwake, rhs: PWSetKeepAwake) -> Bool {
+    if lhs.keepAwake != rhs.keepAwake {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWRestartMachine: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RestartMachine"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}now\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.now) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.now != false {
+      try visitor.visitSingularBoolField(value: self.now, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWRestartMachine, rhs: PWRestartMachine) -> Bool {
+    if lhs.now != rhs.now {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWCancelRestart: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CancelRestart"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWCancelRestart, rhs: PWCancelRestart) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWHealthLine: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".HealthLine"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{1}level\0\u{1}text\0\u{1}fix\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.kind) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.level) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.fix) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.kind.isEmpty {
+      try visitor.visitSingularStringField(value: self.kind, fieldNumber: 1)
+    }
+    if self.level != .unspecified {
+      try visitor.visitSingularEnumField(value: self.level, fieldNumber: 2)
+    }
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 3)
+    }
+    if !self.fix.isEmpty {
+      try visitor.visitSingularStringField(value: self.fix, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWHealthLine, rhs: PWHealthLine) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.level != rhs.level {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.fix != rhs.fix {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWComeBackSetting: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ComeBackSetting"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}state\0\u{1}title\0\u{1}value\0\u{1}why\0\u{1}cost\0\u{1}where\0\u{3}settings_url\0\u{1}good\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.why) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.cost) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.`where`) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.settingsURL) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.good) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 2)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 3)
+    }
+    if !self.value.isEmpty {
+      try visitor.visitSingularStringField(value: self.value, fieldNumber: 4)
+    }
+    if !self.why.isEmpty {
+      try visitor.visitSingularStringField(value: self.why, fieldNumber: 5)
+    }
+    if !self.cost.isEmpty {
+      try visitor.visitSingularStringField(value: self.cost, fieldNumber: 6)
+    }
+    if !self.`where`.isEmpty {
+      try visitor.visitSingularStringField(value: self.`where`, fieldNumber: 7)
+    }
+    if !self.settingsURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.settingsURL, fieldNumber: 8)
+    }
+    if self.good != false {
+      try visitor.visitSingularBoolField(value: self.good, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWComeBackSetting, rhs: PWComeBackSetting) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.value != rhs.value {return false}
+    if lhs.why != rhs.why {return false}
+    if lhs.cost != rhs.cost {return false}
+    if lhs.`where` != rhs.`where` {return false}
+    if lhs.settingsURL != rhs.settingsURL {return false}
+    if lhs.good != rhs.good {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWAccountStart: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AccountStart"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}agent\0\u{1}account\0\u{1}outcome\0\u{3}total_ms\0\u{3}started_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.agent) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.account) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.outcome) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.totalMs) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.startedMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.agent.isEmpty {
+      try visitor.visitSingularStringField(value: self.agent, fieldNumber: 1)
+    }
+    if !self.account.isEmpty {
+      try visitor.visitSingularStringField(value: self.account, fieldNumber: 2)
+    }
+    if !self.outcome.isEmpty {
+      try visitor.visitSingularStringField(value: self.outcome, fieldNumber: 3)
+    }
+    if self.totalMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.totalMs, fieldNumber: 4)
+    }
+    if self.startedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.startedMs, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWAccountStart, rhs: PWAccountStart) -> Bool {
+    if lhs.agent != rhs.agent {return false}
+    if lhs.account != rhs.account {return false}
+    if lhs.outcome != rhs.outcome {return false}
+    if lhs.totalMs != rhs.totalMs {return false}
+    if lhs.startedMs != rhs.startedMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWMachineRestart: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineRestart"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}state\0\u{3}asked_ms\0\u{3}sent_ms\0\u{1}now\0\u{1}turns\0\u{1}text\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.askedMs) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.sentMs) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.now) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.turns) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 1)
+    }
+    if self.askedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.askedMs, fieldNumber: 2)
+    }
+    if self.sentMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.sentMs, fieldNumber: 3)
+    }
+    if self.now != false {
+      try visitor.visitSingularBoolField(value: self.now, fieldNumber: 4)
+    }
+    if self.turns != 0 {
+      try visitor.visitSingularUInt32Field(value: self.turns, fieldNumber: 5)
+    }
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWMachineRestart, rhs: PWMachineRestart) -> Bool {
+    if lhs.state != rhs.state {return false}
+    if lhs.askedMs != rhs.askedMs {return false}
+    if lhs.sentMs != rhs.sentMs {return false}
+    if lhs.now != rhs.now {return false}
+    if lhs.turns != rhs.turns {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWMachineHealth: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineHealth"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}os\0\u{3}now_ms\0\u{3}boot_ms\0\u{3}disk_free_bytes\0\u{3}disk_total_bytes\0\u{3}memory_free_percent\0\u{1}lines\0\u{1}accounts\0\u{3}come_back\0\u{3}keep_awake\0\u{3}awake_held\0\u{1}restart\0\u{3}restart_refused\0\u{3}restart_fix\0")
+
+  fileprivate class _StorageClass {
+    var _os: String = String()
+    var _nowMs: UInt64 = 0
+    var _bootMs: UInt64 = 0
+    var _diskFreeBytes: UInt64 = 0
+    var _diskTotalBytes: UInt64 = 0
+    var _memoryFreePercent: UInt32? = nil
+    var _lines: [PWHealthLine] = []
+    var _accounts: [PWAccountStart] = []
+    var _comeBack: [PWComeBackSetting] = []
+    var _keepAwake: PWKeepAwake = .unspecified
+    var _awakeHeld: Bool = false
+    var _restart: PWMachineRestart? = nil
+    var _restartRefused: String = String()
+    var _restartFix: String = String()
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _os = source._os
+      _nowMs = source._nowMs
+      _bootMs = source._bootMs
+      _diskFreeBytes = source._diskFreeBytes
+      _diskTotalBytes = source._diskTotalBytes
+      _memoryFreePercent = source._memoryFreePercent
+      _lines = source._lines
+      _accounts = source._accounts
+      _comeBack = source._comeBack
+      _keepAwake = source._keepAwake
+      _awakeHeld = source._awakeHeld
+      _restart = source._restart
+      _restartRefused = source._restartRefused
+      _restartFix = source._restartFix
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._os) }()
+        case 2: try { try decoder.decodeSingularUInt64Field(value: &_storage._nowMs) }()
+        case 3: try { try decoder.decodeSingularUInt64Field(value: &_storage._bootMs) }()
+        case 4: try { try decoder.decodeSingularUInt64Field(value: &_storage._diskFreeBytes) }()
+        case 5: try { try decoder.decodeSingularUInt64Field(value: &_storage._diskTotalBytes) }()
+        case 6: try { try decoder.decodeSingularUInt32Field(value: &_storage._memoryFreePercent) }()
+        case 7: try { try decoder.decodeRepeatedMessageField(value: &_storage._lines) }()
+        case 8: try { try decoder.decodeRepeatedMessageField(value: &_storage._accounts) }()
+        case 9: try { try decoder.decodeRepeatedMessageField(value: &_storage._comeBack) }()
+        case 10: try { try decoder.decodeSingularEnumField(value: &_storage._keepAwake) }()
+        case 11: try { try decoder.decodeSingularBoolField(value: &_storage._awakeHeld) }()
+        case 12: try { try decoder.decodeSingularMessageField(value: &_storage._restart) }()
+        case 13: try { try decoder.decodeSingularStringField(value: &_storage._restartRefused) }()
+        case 14: try { try decoder.decodeSingularStringField(value: &_storage._restartFix) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._os.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._os, fieldNumber: 1)
+      }
+      if _storage._nowMs != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._nowMs, fieldNumber: 2)
+      }
+      if _storage._bootMs != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._bootMs, fieldNumber: 3)
+      }
+      if _storage._diskFreeBytes != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._diskFreeBytes, fieldNumber: 4)
+      }
+      if _storage._diskTotalBytes != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._diskTotalBytes, fieldNumber: 5)
+      }
+      try { if let v = _storage._memoryFreePercent {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 6)
+      } }()
+      if !_storage._lines.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._lines, fieldNumber: 7)
+      }
+      if !_storage._accounts.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._accounts, fieldNumber: 8)
+      }
+      if !_storage._comeBack.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._comeBack, fieldNumber: 9)
+      }
+      if _storage._keepAwake != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._keepAwake, fieldNumber: 10)
+      }
+      if _storage._awakeHeld != false {
+        try visitor.visitSingularBoolField(value: _storage._awakeHeld, fieldNumber: 11)
+      }
+      try { if let v = _storage._restart {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+      } }()
+      if !_storage._restartRefused.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._restartRefused, fieldNumber: 13)
+      }
+      if !_storage._restartFix.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._restartFix, fieldNumber: 14)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWMachineHealth, rhs: PWMachineHealth) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._os != rhs_storage._os {return false}
+        if _storage._nowMs != rhs_storage._nowMs {return false}
+        if _storage._bootMs != rhs_storage._bootMs {return false}
+        if _storage._diskFreeBytes != rhs_storage._diskFreeBytes {return false}
+        if _storage._diskTotalBytes != rhs_storage._diskTotalBytes {return false}
+        if _storage._memoryFreePercent != rhs_storage._memoryFreePercent {return false}
+        if _storage._lines != rhs_storage._lines {return false}
+        if _storage._accounts != rhs_storage._accounts {return false}
+        if _storage._comeBack != rhs_storage._comeBack {return false}
+        if _storage._keepAwake != rhs_storage._keepAwake {return false}
+        if _storage._awakeHeld != rhs_storage._awakeHeld {return false}
+        if _storage._restart != rhs_storage._restart {return false}
+        if _storage._restartRefused != rhs_storage._restartRefused {return false}
+        if _storage._restartFix != rhs_storage._restartFix {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

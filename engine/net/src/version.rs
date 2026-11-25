@@ -151,6 +151,11 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::LogFileAction(_)
                 | Body::SetLogSettings(_)
                 | Body::ReadLogFile(_)
+                // Part 19 (CONTRACTS-8.md 19.1).
+                | Body::ReadMachineHealth(_)
+                | Body::SetKeepAwake(_)
+                | Body::RestartMachine(_)
+                | Body::CancelRestart(_)
         )
     );
     if version < 2 && new_in_2 {
@@ -367,6 +372,27 @@ mod tests {
             Body::LogFileAction(pb::LogFileAction::default()),
             Body::SetLogSettings(pb::SetLogSettings::default()),
             Body::ReadLogFile(pb::ReadLogFile::default()),
+        ];
+        for body in bodies {
+            let command = pb::Command {
+                command_id: String::new(),
+                body: Some(body),
+            };
+            assert_eq!(
+                check_command(1, &command).expect_err("version 1").code,
+                pb::ErrorCode::InvalidArgument
+            );
+            assert!(check_command(2, &command).is_ok());
+        }
+    }
+
+    #[test]
+    fn e1903_the_commands_of_part_19_need_protocol_2() {
+        let bodies = [
+            Body::ReadMachineHealth(pb::ReadMachineHealth {}),
+            Body::SetKeepAwake(pb::SetKeepAwake::default()),
+            Body::RestartMachine(pb::RestartMachine::default()),
+            Body::CancelRestart(pb::CancelRestart {}),
         ];
         for body in bodies {
             let command = pb::Command {

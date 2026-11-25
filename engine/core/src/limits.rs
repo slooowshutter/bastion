@@ -1230,3 +1230,45 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// How often the inventory session asks `mcp_status` while a server is
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
+
+// ------------------------------------------------------------------ part 19
+// A server Mac that comes back by itself (CONTRACTS-8.md section 19).
+
+/// A process of the system that uses at least this share of one CPU, in
+/// percent, is hot (docs/TODO.md 79.2).
+pub const HOT_PROCESS_CPU_PERCENT: u64 = 90;
+
+/// A process of the system hot for this long is a problem: "Restart this
+/// Mac" (79.2).
+pub const HOT_PROCESS_FOR: Duration = Duration::from_secs(3_600);
+
+/// A process run by a user below this ID is a process of the system: macOS
+/// gives its daemons IDs below it, and its people 501 and up.
+pub const SYSTEM_UID_BELOW: u32 = 500;
+
+/// How often the engine samples the processes of its machine for the hot
+/// rule. The rule keeps only the last sample and the start of each hot run.
+pub const HOT_SAMPLE_EVERY: Duration = Duration::from_secs(180);
+
+/// A start of the agent this long or longer is a warning: a start fails at
+/// `AGENT_INIT_WAIT` (79.2).
+pub const START_NEAR_LIMIT: Duration = Duration::from_secs(30);
+
+/// The newest starts that the health reads (79.2).
+pub const HEALTH_STARTS_READ: usize = 50;
+
+/// One run of `sysctl`, `ps`, `pmset`, `fdesetup`, `defaults` or
+/// `osascript` for the health and the restart.
+pub const MACHINE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often the engine looks whether work runs, for "Keep this Mac awake"
+/// (docs/TODO.md section 2, note 51).
+pub const KEEP_AWAKE_CHECK_EVERY: Duration = Duration::from_secs(30);
+
+/// A Mac whose engine still runs this long after macOS was asked to
+/// restart did not restart: an app stopped it (79.4).
+pub const RESTART_STALL: Duration = Duration::from_secs(300);
+
+/// The app says a Mac that restarts did not come back after this (client
+/// only, 79.4).
+pub const RESTART_BACK_WAIT: Duration = Duration::from_secs(600);

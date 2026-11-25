@@ -538,6 +538,15 @@ message Command {
     LogFileAction log_file_action = 118;
     SetLogSettings set_log_settings = 119;
     ReadLogFile read_log_file = 120;
+    // Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by
+    // itself. Protocol 2 only. 190 to 194 are part 19's. `read_machine_health`
+    // and `set_keep_awake` answer `machine_health`; `restart_machine` and
+    // `cancel_restart` answer `machine_restart`. All but `read_machine_health`
+    // are refused from the device `cli`.
+    ReadMachineHealth read_machine_health = 190;
+    SetKeepAwake set_keep_awake = 191;
+    RestartMachine restart_machine = 192;
+    CancelRestart cancel_restart = 193;
   }
 }
 
@@ -661,6 +670,11 @@ message CommandResult {
     ApprovalModes approval_modes = 78;
     LogFiles log_files = 79;
     LogChunk log_chunk = 80;
+    // Part 19 (CONTRACTS-8.md section 19). 125 to 129 are part 19's.
+    // For read_machine_health and set_keep_awake.
+    MachineHealth machine_health = 125;
+    // For restart_machine and cancel_restart.
+    MachineRestart machine_restart = 126;
   }
 }
 
@@ -4169,4 +4183,157 @@ message LogChunk {
   bytes data = 3;
   // The size of the file now.
   uint64 size = 4;
+}
+
+// ==================================================================== part 19
+// A server Mac that comes back by itself (CONTRACTS-8.md section 19;
+// docs/TODO.md 79 and the row "Keep this Mac awake" of section 2).
+
+// The health of the engine's own machine. Changes nothing.
+message ReadMachineHealth {}
+
+enum KeepAwake {
+  // Read as KEEP_AWAKE_WHILE_WORK_RUNS, the default.
+  KEEP_AWAKE_UNSPECIFIED = 0;
+  // The Mac sleeps when macOS decides.
+  KEEP_AWAKE_OFF = 1;
+  // Awake while a chat runs a turn or a terminal runs a command.
+  KEEP_AWAKE_WHILE_WORK_RUNS = 2;
+  // Awake all the time.
+  KEEP_AWAKE_ALWAYS = 3;
+}
+
+message SetKeepAwake {
+  KeepAwake keep_awake = 1;
+}
+
+message RestartMachine {
+  // False: when idle, the turns that run end first (at most
+  // MACHINE_TURN_WAIT). True: now; the turns that run stop with the Mac.
+  bool now = 1;
+}
+
+// Stops a restart that waits for turns. A restart that macOS was asked for
+// cannot be stopped.
+message CancelRestart {}
+
+enum HealthLevel {
+  HEALTH_LEVEL_UNSPECIFIED = 0;
+  HEALTH_LEVEL_OK = 1;
+  // Not wrong yet: a start near its limit, a disk that fills.
+  HEALTH_LEVEL_WARNING = 2;
+  // Wrong now: a stuck process of the system, a disk almost full, memory
+  // under pressure.
+  HEALTH_LEVEL_PROBLEM = 3;
+}
+
+// One thing wrong with a machine, in words, with its fix.
+message HealthLine {
+  // "hot_process", "disk", "memory" or "agent_start".
+  string kind = 1;
+  HealthLevel level = 2;
+  // "fseventsd has used all of one CPU for 3 hours."
+  string text = 3;
+  // "Restart this Mac." Empty: nothing to do.
+  string fix = 4;
+}
+
+enum ComeBackState {
+  COME_BACK_STATE_UNSPECIFIED = 0;
+  COME_BACK_STATE_ON = 1;
+  COME_BACK_STATE_OFF = 2;
+  // This Mac has no such setting: a MacBook has no start after a power failure.
+  COME_BACK_STATE_NOT_OFFERED = 3;
+  // The engine could not read it. `value` says why.
+  COME_BACK_STATE_UNKNOWN = 4;
+}
+
+// One setting of macOS that brings a Mac back by itself after a power cut,
+// a restart for an update or a crash (docs/TODO.md 79.3). Read with no
+// password.
+message ComeBackSetting {
+  // "auto_login", "filevault", "power_restart" or "sleep".
+  string id = 1;
+  ComeBackState state = 2;
+  // "Log in by itself".
+  string title = 3;
+  // "On, as marc", "Off", "Not offered on a MacBook"…
+  string value = 4;
+  // Why it matters, in one line.
+  string why = 5;
+  // What it costs, in plain words. Empty: nothing.
+  string cost = 6;
+  // Where the owner changes it, as steps: "System Settings → Users & Groups
+  // → Automatically log in as". Empty: nothing to change.
+  string where = 7;
+  // The page of System Settings that the app on that Mac opens. Empty: none.
+  string settings_url = 8;
+  // The setting does not stop the Mac from coming back by itself.
+  bool good = 9;
+}
+
+// The newest start of one account of an agent since the machine started
+// (the table `chat_start`).
+message AccountStart {
+  // "claude", "codex"…
+  string agent = 1;
+  // "a", "b"…
+  string account = 2;
+  // "ok", "failed" or "stopped".
+  string outcome = 3;
+  uint64 total_ms = 4;
+  uint64 started_ms = 5;
+}
+
+enum RestartState {
+  // No restart was asked since the engine started.
+  RESTART_STATE_UNSPECIFIED = 0;
+  // Waits for the turns that run.
+  RESTART_STATE_WAITING = 1;
+  // macOS was asked to restart: the engine stops soon.
+  RESTART_STATE_SENT = 2;
+  // The ask failed, or macOS did not restart: `text` says why.
+  RESTART_STATE_FAILED = 3;
+  // The owner stopped a restart that waited.
+  RESTART_STATE_CANCELLED = 4;
+}
+
+message MachineRestart {
+  RestartState state = 1;
+  // When the owner asked, engine clock, ms since 1970 UTC.
+  uint64 asked_ms = 2;
+  // SENT: when macOS was asked.
+  uint64 sent_ms = 3;
+  bool now = 4;
+  // WAITING: the turns that still run.
+  uint32 turns = 5;
+  // FAILED: why, and what to do, in words.
+  string text = 6;
+}
+
+message MachineHealth {
+  // "macos" or "linux", as `Welcome.os`.
+  string os = 1;
+  // The engine's clock now, ms since 1970 UTC.
+  uint64 now_ms = 2;
+  // When the machine started, ms since 1970 UTC. 0: not known.
+  uint64 boot_ms = 3;
+  // The disk of the engine's root.
+  uint64 disk_free_bytes = 4;
+  uint64 disk_total_bytes = 5;
+  // Free memory in percent, as `memory_pressure` says it. Not set: not known.
+  optional uint32 memory_free_percent = 6;
+  // What is wrong, problems first, each with its fix. Empty: nothing.
+  repeated HealthLine lines = 7;
+  // Each account of an agent that started since the machine started.
+  repeated AccountStart accounts = 8;
+  // macOS only; empty on Linux. In the order of docs/TODO.md 79.3.
+  repeated ComeBackSetting come_back = 9;
+  KeepAwake keep_awake = 10;
+  // The engine holds the Mac awake now (`caffeinate -i` runs).
+  bool awake_held = 11;
+  MachineRestart restart = 12;
+  // Empty: "Restart this Mac" is offered. Else why not, and the fix.
+  string restart_refused = 13;
+  string restart_fix = 14;
 }

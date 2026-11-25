@@ -172,6 +172,14 @@ impl Paths {
     pub fn voice_file(&self) -> PathBuf {
         self.state().join("voice.json")
     }
+
+    // Part 19 (CONTRACTS-8.md section 19).
+
+    /// `state/machine.json`: the settings of this machine that the engine
+    /// writes (`set_keep_awake`). No file: the defaults.
+    pub fn machine_file(&self) -> PathBuf {
+        self.state().join("machine.json")
+    }
 }
 
 #[cfg(test)]
