@@ -263,3 +263,26 @@ private struct Steps {
     #expect(view.handleKey(next))
     #expect(view.findMatches.contains(text.selectedRange()))
 }
+
+/// From the check of wave 2: after a search that an edit ran, Cmd-G goes to
+/// the match that the count names ("1 of 5" goes to the first), not past it.
+@MainActor @Test func dyn_cmdGAfterTypingGoesToTheMatchTheCountNames() async throws {
+    let bench = FixCodeBench(a26SampleCode, language: .typescript)
+    let view = bench.view
+    view.openFind()
+    let field = try #require(find(view, CodeViewID.findField) as? NSTextField)
+    field.stringValue = "rank"
+    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+    let count = try #require(find(view, CodeViewID.findCount) as? NSTextField)
+    let text = try #require(bench.textView)
+    text.setSelectedRange(NSRange(location: 0, length: 0))
+    bench.replace(NSRange(location: 0, length: 0), with: "x")
+    let waiting = try #require(view.pendingSearch)
+    await waiting.value
+    #expect(count.stringValue == "1 of 5")
+    let next = try #require(keyEvent("g", .command, code: 0))
+    #expect(view.handleKey(next))
+    #expect(text.selectedRange() == view.findMatches[0] && view.currentMatch == 0 && count.stringValue == "1 of 5")
+    #expect(view.handleKey(next))
+    #expect(text.selectedRange() == view.findMatches[1] && count.stringValue == "2 of 5", "then on")
+}

@@ -960,6 +960,13 @@ public final class CodeView: NSView {
     private func moveMatch(next: Bool) {
         searchIfPending()
         guard !matches.isEmpty, let current else { return }
+        // After a search that an edit ran, the count names the first match
+        // from the cursor, which is not selected: Cmd-G goes there first.
+        if next, textView.selectedRange() != matches[current] {
+            updateCount()
+            selectCurrentMatch(scroll: true)
+            return
+        }
         let count = matches.count
         self.current = next ? (current + 1) % count : (current - 1 + count) % count
         updateCount()
