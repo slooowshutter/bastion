@@ -52,7 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, capability, decoder_version, journaled};
+use pitwall_agent::decode::{self, AgentKind, AnyDecoder, capability, decoder_version};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
 use pitwall_agent::tools::{Family, is_model_name};
@@ -584,6 +584,9 @@ struct Recorded {
     /// `commands_changed` frame: the agent's commands changed while it runs
     /// (CONTRACTS-5.md 5.10, cards E66b and E66c).
     listed: bool,
+    /// The record as `decode::parse` read it, once for the journal rule,
+    /// the decoder and the code of each kind. `None`: not JSON.
+    frame: Option<Value>,
 }
 
 /// What the manager reads of a frame of the agent itself.
@@ -668,12 +671,8 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
 
 /// A `system` frame `hook_started` adds its `hook_id`, `hook_response`
 /// takes it away. Any other line changes nothing.
-fn note_hook(hooks: &mut HashSet<String>, line: &[u8]) {
-    // Cheap first: most lines are not hook frames.
-    if !line.windows(5).any(|part| part == b"hook_") {
-        return;
-    }
-    let Ok(frame) = serde_json::from_slice::<Value>(line) else { return };
+fn note_hook(hooks: &mut HashSet<String>, frame: Option<&Value>) {
+    let Some(frame) = frame else { return };
     let Some(id) = frame["hook_id"].as_str() else { return };
     match frame["subtype"].as_str() {
         Some("hook_started") => {
@@ -1325,12 +1324,25 @@ impl Engine {
     /// numbers, the subscribers (section 6.4, step 4). What is not
     /// journaled is decided by the kind of the chat (CONTRACTS-5.md 4.2).
     fn record(&self, chat: &Chat, st: &mut State, source: Source, payload: &[u8]) -> Result<Recorded, EngineError> {
+        self.record_parsed(chat, st, source, payload, decode::parse(payload))
+    }
+
+    /// `record` of a payload that `decode::parse` read: each record is
+    /// parsed once.
+    fn record_parsed(
+        &self,
+        chat: &Chat,
+        st: &mut State,
+        source: Source,
+        payload: &[u8],
+        parsed: Option<Value>,
+    ) -> Result<Recorded, EngineError> {
         let ts = now_ms();
-        let mut head = match source {
-            Source::Agent => serde_json::from_slice::<Head>(payload).unwrap_or_default(),
+        let mut head = match (source, &parsed) {
+            (Source::Agent, Some(frame)) => serde::Deserialize::deserialize(frame).unwrap_or_default(),
             _ => Head::default(),
         };
-        let at = if !journaled(st.decoder.kind(), source, payload) {
+        let at = if !decode::journaled_parsed(st.decoder.kind(), source, parsed.as_ref()) {
             None
         } else {
             // The journal is blocking disk code.
@@ -1338,7 +1350,7 @@ impl Engine {
             st.row.active_ms = ts;
             Some(at)
         };
-        let events = st.decoder.push(source, ts, payload, at);
+        let events = st.decoder.push_parsed(source, ts, parsed.as_ref(), at);
         let was_in_turn = st.turn.is_some();
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut builtins = None;
@@ -1374,7 +1386,7 @@ impl Engine {
                     // the request of the agent (CONTRACTS-5.md 4.4 rule 4).
                     let request = match (st.decoder.kind(), source) {
                         (AgentKind::Claude, _) | (_, Source::Engine | Source::Sent) => Value::Null,
-                        _ => serde_json::from_slice(payload).unwrap_or(Value::Null),
+                        _ => parsed.clone().unwrap_or(Value::Null),
                     };
                     st.pending.push(Pending {
                         request_id: requested.request_id.clone(),
@@ -1438,6 +1450,7 @@ impl Engine {
             builtins,
             approval,
             listed,
+            frame: parsed,
         })
     }
 
@@ -2171,8 +2184,9 @@ impl Engine {
         let mut st = chat.state.lock().await;
         // The steps of a start, before the frame: the note of a start that
         // ends comes before the first output (CONTRACTS-12.md 2.3).
-        self.start_frame(chat, &mut st, generation, line);
-        let recorded = match self.record(chat, &mut st, Source::Agent, line) {
+        let parsed = decode::parse(line);
+        self.start_frame(chat, &mut st, generation, parsed.as_ref());
+        let recorded = match self.record_parsed(chat, &mut st, Source::Agent, line, parsed) {
             Ok(recorded) => recorded,
             Err(error) => {
                 tracing::error!(%error, chat = %chat.chat_id, "a frame of the agent could not be recorded");
@@ -2198,9 +2212,9 @@ impl Engine {
         };
         let kind = st.decoder.kind();
         match kind {
-            AgentKind::Claude => self.claude_frame(chat, &mut st, &recorded, line).await,
-            AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded, line).await,
-            AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded, line).await,
+            AgentKind::Claude => self.claude_frame(chat, &mut st, &recorded).await,
+            AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded).await,
+            AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded).await,
         }
         if recorded.turn_completed {
             // The first turn after a change of account at a limit.
@@ -2266,7 +2280,7 @@ impl Engine {
     /// The Claude conversation of one frame (CONTRACTS-3.md 6.2): the
     /// built-in tools of `init`, the hooks of the owner before the answer
     /// to `initialize`, and that answer.
-    async fn claude_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
+    async fn claude_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
         if let Some(builtins) = recorded.builtins.clone() {
             self.keep_builtins(&st.row, builtins).await;
         }
@@ -2279,7 +2293,7 @@ impl Engine {
         }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
             run.last_line = Instant::now();
-            note_hook(&mut run.hooks, line);
+            note_hook(&mut run.hooks, recorded.frame.as_ref());
         }
         let answered = match (&recorded.response, &st.run) {
             (Some((request_id, subtype)), Some(run)) if !run.ready && *request_id == run.init_id => Some(subtype == "success"),

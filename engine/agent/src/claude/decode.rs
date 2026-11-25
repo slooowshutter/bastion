@@ -287,29 +287,34 @@ impl Decoder {
     /// read as far as it goes: a value that is missing or wrong is empty,
     /// 0 or not set.
     pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.push_parsed(source, ts_ms, crate::decode::parse(payload).as_ref(), at)
+    }
+
+    /// `push` of a payload that `decode::parse` read.
+    pub fn push_parsed(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
         let raw_ref = at.map(pb::RecordRef::from);
-        let Some(parsed) = object_of(payload) else {
+        let Some(parsed) = object_of(parsed) else {
             return vec![raw_event(ts_ms, "not_json", raw_ref)];
         };
         // Where the process runs, for the notice of a login that failed
         // (CONTRACTS-12.md 7.1). A note of no place changes no state.
-        if source == Source::Engine && raw_ref.is_some() && get_str(&parsed, "pitwall") == "process" {
-            self.state.host = get_str(&parsed, "host").to_string();
-            self.state.account = get_str(&parsed, "account").to_string();
+        if source == Source::Engine && raw_ref.is_some() && get_str(parsed, "pitwall") == "process" {
+            self.state.host = get_str(parsed, "host").to_string();
+            self.state.account = get_str(parsed, "account").to_string();
         }
         let mut events = match source {
             // CONTRACTS-12.md 2.3: the steps of a start of a Claude process.
             Source::Engine if parsed.get("pitwall").and_then(Value::as_str) == Some("start_steps") => {
-                let start = crate::notes::start_steps_of(&parsed);
+                let start = crate::notes::start_steps_of(parsed);
                 vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::StartSteps(start))]
             }
             // The rows of the notes are the same for every kind.
-            Source::Engine => match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
+            Source::Engine => match notes_events::push(&mut self.state, parsed, ts_ms, raw_ref) {
                 Some(events) => return events,
-                None => vec![raw_event(ts_ms, &raw_native_type(&parsed), raw_ref)],
+                None => vec![raw_event(ts_ms, &raw_native_type(parsed), raw_ref)],
             },
-            Source::Sent => self.push_sent(&parsed, ts_ms, raw_ref),
-            Source::Agent => self.push_frame(&parsed, ts_ms, raw_ref),
+            Source::Sent => self.push_sent(parsed, ts_ms, raw_ref),
+            Source::Agent => self.push_frame(parsed, ts_ms, raw_ref),
         };
         events.iter_mut().for_each(bound);
         events

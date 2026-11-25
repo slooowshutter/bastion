@@ -518,11 +518,16 @@ impl Conversation {
 
     /// One line of the agent (after its record).
     pub fn on_line(&mut self, line: &[u8], now: Instant) -> Vec<Step> {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
-            return Vec::new();
-        };
-        match rpc::shape(&message) {
-            Shape::Request { id, method } => self.agent_request(id, method, &message),
+        match crate::decode::parse(line) {
+            Some(message) => self.on_message(&message, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// `on_line` of a line that `decode::parse` read.
+    pub fn on_message(&mut self, message: &Value, now: Instant) -> Vec<Step> {
+        match rpc::shape(message) {
+            Shape::Request { id, method } => self.agent_request(id, method, message),
             Shape::Result { id } => self.answered(id, Ok(message.get("result").unwrap_or(&Value::Null)), now),
             Shape::Error { id, message: text, .. } => self.answered(id, Err(text), now),
             Shape::Notification { .. } | Shape::Other => Vec::new(),

@@ -477,11 +477,11 @@ impl Engine {
     /// requests (5.2 to 5.5), the requests of the agent (5.8, 9.2) and the
     /// start notifications of the MCP servers (5.2 step 4, 5.8 rule 5).
     /// Nothing is written to a process that is being stopped.
-    pub(super) async fn codex_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
+    pub(super) async fn codex_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
+        let Some(message) = recorded.frame.as_ref() else {
             return;
         };
-        match rpc::shape(&message) {
+        match rpc::shape(message) {
             Shape::Result { id } => {
                 let id = rpc::id_text(id);
                 let result = message.get("result").cloned().unwrap_or(Value::Null);
@@ -493,7 +493,7 @@ impl Engine {
             }
             Shape::Request { id, .. } => {
                 let id = id.clone();
-                self.codex_agent_request(chat, st, &id, &message, recorded.approval).await;
+                self.codex_agent_request(chat, st, &id, message, recorded.approval).await;
             }
             Shape::Notification {
                 method: "mcpServer/startupStatus/updated",

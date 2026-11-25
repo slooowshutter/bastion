@@ -908,20 +908,20 @@ impl Engine {
     /// wait sets the row to what the agent has (11.3), and an error answer
     /// to `session/prompt` with the words of 7.2 gets the notice "<name> is
     /// not logged in." with `login` (7.3).
-    pub(super) async fn acp_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
+    pub(super) async fn acp_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded) {
         if st.process.is_none() {
             return;
         }
         let Some(run) = st.acp.run.as_mut() else { return };
-        let mut steps = run.conversation.on_line(line, Instant::now());
+        let Some(message) = recorded.frame.as_ref() else { return };
+        let mut steps = run.conversation.on_message(message, Instant::now());
         // A request that the conversation keeps for the owner, and for which
         // the decoder made no card, would wait for ever: it is answered now.
         if !recorded.approval
-            && let Ok(message) = serde_json::from_slice::<Value>(line)
             && let rpc::Shape::Request {
                 id,
                 method: "session/request_permission",
-            } = rpc::shape(&message)
+            } = rpc::shape(message)
             && let Some(answer) = run.conversation.answer(&rpc::id_text(id), None)
         {
             steps.push(Step::Write(answer));

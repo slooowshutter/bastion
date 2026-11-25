@@ -304,16 +304,21 @@ impl Decoder {
     /// any bytes: a payload that is not one JSON object gives one `raw`
     /// with the native type `not_json` (4.4 rule 1).
     pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.push_parsed(source, ts_ms, crate::decode::parse(payload).as_ref(), at)
+    }
+
+    /// `push` of a payload that `decode::parse` read.
+    pub fn push_parsed(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
         let raw_ref = at.map(pb::RecordRef::from);
-        let Some(parsed) = object_of(payload) else {
+        let Some(parsed) = object_of(parsed) else {
             return vec![self.raw(ts_ms, "not_json", raw_ref)];
         };
         match source {
-            Source::Engine => return self.push_note(&parsed, ts_ms, raw_ref),
-            Source::Sent => return self.push_sent(&parsed, ts_ms),
+            Source::Engine => return self.push_note(parsed, ts_ms, raw_ref),
+            Source::Sent => return self.push_sent(parsed, ts_ms),
             Source::Agent => {}
         }
-        let mut events = self.push_agent(&parsed, ts_ms, raw_ref);
+        let mut events = self.push_agent(parsed, ts_ms, raw_ref);
         events.iter_mut().for_each(bound);
         events
     }

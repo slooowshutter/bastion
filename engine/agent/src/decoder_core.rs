@@ -35,11 +35,12 @@ pub(crate) fn load_state<S: DeserializeOwned>(text: &str, version: u32) -> Resul
     Ok(serde_json::from_value(value)?)
 }
 
-/// The payload of a record when it is one JSON object. `None` for any other
-/// bytes, which give `raw` `not_json`: not UTF-8, not JSON, an array, a
-/// number, JSON nested too deep for `serde_json`.
-pub(crate) fn object_of(payload: &[u8]) -> Option<Value> {
-    serde_json::from_slice::<Value>(payload).ok().filter(Value::is_object)
+/// The payload of a record, parsed once (`decode::parse`), when it is one
+/// JSON object. `None` for any other bytes, which give `raw` `not_json`:
+/// not UTF-8, not JSON, an array, a number, JSON nested too deep for
+/// `serde_json`.
+pub(crate) fn object_of(parsed: Option<&Value>) -> Option<&Value> {
+    parsed.filter(|value| value.is_object())
 }
 
 // ------------------------------------------------------------ one event

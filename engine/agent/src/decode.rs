@@ -2,10 +2,11 @@
 //! each kind of agent (CONTRACTS-5.md 3.7, 4.2 and 4.4).
 //!
 //! The session manager holds one `AnyDecoder` for each chat, made from the
-//! kind of the chat's agent. It asks `journaled` which records go to the
-//! journal, and `decoder_version` for `chat_turn.decoder_version` and the
-//! epoch of the `session:` stream. Nothing else in the engine looks at the
-//! kind of a decoder.
+//! kind of the chat's agent. It parses each record once (`parse`), asks
+//! `journaled_parsed` which records go to the journal, gives the same parse
+//! to `push_parsed`, and asks `decoder_version` for
+//! `chat_turn.decoder_version` and the epoch of the `session:` stream.
+//! Nothing else in the engine looks at the kind of a decoder.
 //!
 //! What differs from one kind to another is one row of `AGENTS`: its name,
 //! its decoder and that decoder's version, the rule of what is journaled,
@@ -14,6 +15,7 @@
 
 use pitwall_protocol::pb;
 use pitwall_store::chats::CLAUDE_CAPABILITIES;
+use serde::Deserialize;
 use serde_json::Value;
 
 pub use crate::decoder_core::LimitTurn;
@@ -80,8 +82,9 @@ pub struct AgentSpec {
     /// CONTRACTS-5.md 3.6 (`capability`). An entry with a model provider
     /// has no `account` and no `limits` (17.2).
     pub capabilities: &'static [&'static str],
-    /// False for a line of the agent that the journal does not keep.
-    journaled: fn(&[u8]) -> bool,
+    /// False for a line of the agent that the journal does not keep, from
+    /// its parse (`None`: not JSON).
+    journaled: fn(Option<&Value>) -> bool,
     new: fn() -> Box<dyn KindDecoder>,
     from_state: fn(&str) -> Result<Box<dyn KindDecoder>, DecodeError>,
 }
@@ -231,6 +234,13 @@ pub fn decoder_version(kind: AgentKind) -> u32 {
     kind.spec().decoder_version
 }
 
+/// A record parsed once, for the journal rule, the decoder and the session
+/// manager. `None`: not JSON (not UTF-8, nested too deep, more than one
+/// value).
+pub fn parse(payload: &[u8]) -> Option<Value> {
+    serde_json::from_slice(payload).ok()
+}
+
 /// False for a line of the agent that the journal does not keep, true for
 /// every other record (CONTRACTS-5.md 4.2, CONTRACTS-3.md 2.2 rule 7).
 ///
@@ -240,15 +250,20 @@ pub fn decoder_version(kind: AgentKind) -> u32 {
 ///   the table of 4.2, or one that starts with `thread/realtime/`.
 /// - `acp`: none.
 pub fn journaled(kind: AgentKind, source: Source, payload: &[u8]) -> bool {
-    source != Source::Agent || (kind.spec().journaled)(payload)
+    journaled_parsed(kind, source, parse(payload).as_ref())
 }
 
-fn claude_journaled(payload: &[u8]) -> bool {
-    serde_json::from_slice::<ClaudeHead>(payload).map_or(true, |head| head.kind != "stream_event")
+/// `journaled` of a payload that `parse` read.
+pub fn journaled_parsed(kind: AgentKind, source: Source, parsed: Option<&Value>) -> bool {
+    source != Source::Agent || (kind.spec().journaled)(parsed)
 }
 
-fn codex_journaled(payload: &[u8]) -> bool {
-    let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(payload) else {
+fn claude_journaled(parsed: Option<&Value>) -> bool {
+    parsed.is_none_or(|value| ClaudeHead::deserialize(value).map_or(true, |head| head.kind != "stream_event"))
+}
+
+fn codex_journaled(parsed: Option<&Value>) -> bool {
+    let Some(Value::Object(message)) = parsed else {
         return true;
     };
     let method = match message.get("method") {
@@ -281,8 +296,10 @@ const CODEX_PARTIAL: [&str; 13] = [
 
 /// The frame of Claude as the session manager of part 3 parsed it to decide
 /// what is journaled: a frame that does not parse into this form (a wrong
-/// type of `request`, `response` or `is_error`, a key twice) was journaled,
-/// whatever its `type`. Kept as it was, so the same frames are journaled.
+/// type of `request`, `response` or `is_error`) was journaled, whatever its
+/// `type`. Kept as it was, so the same frames are journaled. It is read from
+/// the parse of the record: a key twice now counts once, its last value,
+/// as the decoder reads it.
 #[derive(serde::Deserialize)]
 struct ClaudeHead {
     #[serde(default, rename = "type")]
@@ -313,7 +330,7 @@ struct ClaudeHeadResponse {
 /// The decoder of one kind, as `AnyDecoder` holds it. Each kind's
 /// `Decoder` implements it with its own methods of the same names.
 pub(crate) trait KindDecoder: std::fmt::Debug + Send + Sync {
-    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent>;
+    fn push(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent>;
     fn state(&self) -> String;
     /// `None` for a kind whose turns never end at a usage limit.
     fn limit_turn(&self) -> Option<LimitTurn> {
@@ -322,8 +339,8 @@ pub(crate) trait KindDecoder: std::fmt::Debug + Send + Sync {
 }
 
 impl KindDecoder for claude::decode::Decoder {
-    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
-        claude::decode::Decoder::push(self, source, ts_ms, payload, at)
+    fn push(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.push_parsed(source, ts_ms, parsed, at)
     }
 
     fn state(&self) -> String {
@@ -336,8 +353,8 @@ impl KindDecoder for claude::decode::Decoder {
 }
 
 impl KindDecoder for codex::decode::Decoder {
-    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
-        codex::decode::Decoder::push(self, source, ts_ms, payload, at)
+    fn push(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.push_parsed(source, ts_ms, parsed, at)
     }
 
     fn state(&self) -> String {
@@ -350,8 +367,8 @@ impl KindDecoder for codex::decode::Decoder {
 }
 
 impl KindDecoder for acp::decode::Decoder {
-    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
-        acp::decode::Decoder::push(self, source, ts_ms, payload, at)
+    fn push(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.push_parsed(source, ts_ms, parsed, at)
     }
 
     fn state(&self) -> String {
@@ -394,7 +411,12 @@ impl AnyDecoder {
 
     /// Takes one record and returns its events (CONTRACTS-3.md 5.1).
     pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
-        self.decoder.push(source, ts_ms, payload, at)
+        self.push_parsed(source, ts_ms, parse(payload).as_ref(), at)
+    }
+
+    /// `push` of a record that `parse` read: the same events.
+    pub fn push_parsed(&mut self, source: Source, ts_ms: u64, parsed: Option<&Value>, at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        self.decoder.push(source, ts_ms, parsed, at)
     }
 
     /// The newest turn when it ended at a usage limit (CONTRACTS-6.md 9.2).
@@ -499,6 +521,62 @@ mod table_tests {
             decoder.push(Source::Engine, 2, &notes::limit_wait(99), at);
             assert_eq!(decoder.limit_turn().is_some(), spec.limits, "{}", spec.name);
             assert_eq!(decoder.kind(), spec.kind);
+        }
+    }
+
+    /// Item 4 of brief "agents-engine": one parse per record gives what the
+    /// parses of the bytes gave. For every frame of the recorded fixtures of
+    /// each kind (and of the other kinds, and cut copies): the journal rule
+    /// of the old head parse of the bytes, and the same events from
+    /// `push_parsed` as from `push`.
+    #[test]
+    fn fix_agents_engine_one_parse_journals_and_decodes_as_the_bytes_did() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for folder in ["claude-stream", "codex-stream", "opencode-acp"] {
+            let mut files: Vec<_> = std::fs::read_dir(root.join(folder))
+                .expect("the fixtures")
+                .map(|entry| entry.expect("an entry").path())
+                .filter(|path| path.to_string_lossy().ends_with(".jsonl"))
+                .collect();
+            files.sort();
+            for file in files {
+                for line in std::fs::read(&file).expect("a fixture").split(|byte| *byte == b'\n') {
+                    lines.push(line.to_vec());
+                    lines.push(line[..line.len() / 2].to_vec());
+                }
+            }
+        }
+        assert!(lines.len() > 1000, "{} lines", lines.len());
+        let old_claude = |line: &[u8]| serde_json::from_slice::<ClaudeHead>(line).map_or(true, |head| head.kind != "stream_event");
+        for spec in &AGENTS {
+            let (mut by_bytes, mut by_parse) = (AnyDecoder::new(spec.kind), AnyDecoder::new(spec.kind));
+            for (n, line) in lines.iter().enumerate() {
+                let parsed = parse(line);
+                if spec.kind == AgentKind::Claude {
+                    assert_eq!(
+                        journaled_parsed(spec.kind, Source::Agent, parsed.as_ref()),
+                        old_claude(line),
+                        "{}",
+                        String::from_utf8_lossy(line)
+                    );
+                }
+                assert_eq!(
+                    journaled_parsed(spec.kind, Source::Agent, parsed.as_ref()),
+                    journaled(spec.kind, Source::Agent, line)
+                );
+                let at = Some(RecordRef {
+                    segment: 1,
+                    offset: n as u64,
+                });
+                assert_eq!(
+                    by_parse.push_parsed(Source::Agent, n as u64, parsed.as_ref(), at),
+                    by_bytes.push(Source::Agent, n as u64, line, at),
+                    "{}",
+                    String::from_utf8_lossy(line)
+                );
+            }
+            assert_eq!(by_parse.state(), by_bytes.state());
         }
     }
 
