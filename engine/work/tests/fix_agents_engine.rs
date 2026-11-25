@@ -176,3 +176,54 @@ async fn fix_agents_engine_an_old_claude_chat_gets_model_list() {
     let list = list_models(&c, &chat.chat_id, "").await.expect("the list");
     assert_eq!(rows(&list), CLAUDE);
 }
+
+/// The lead's item 9: the diff of a workspace reads git's output through a
+/// file of `tmp`, with no limit of size, as before wave 1. Here git's
+/// output is padded past `TOOL_WHOLE_OUTPUT_MAX_BYTES` with bytes that
+/// the parse stops at: the diff is the one of the real output, and no file
+/// stays in `tmp`. The in-memory read of wave 1 failed with
+/// `LIMIT_EXCEEDED` past that size.
+#[tokio::test(flavor = "multi_thread")]
+async fn fix_agents_engine_a_workspace_diff_past_the_memory_cap_works() {
+    use pitwall_work::checkpoint::worktree_tree;
+    use pitwall_work::diff::{Place, diff_workspace};
+    use pitwall_work::tools::Tools;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let top = std::fs::canonicalize(dir.path()).expect("resolve");
+    let main = top.join("main");
+    common::repo(&main);
+    write(&main.join("README.md"), "# test\n\nchanged\n");
+    let real = common::tools(&top, "exit 1");
+    let padded = top.join("padded-git");
+    let pad = pitwall_core::limits::TOOL_WHOLE_OUTPUT_MAX_BYTES + (1 << 20);
+    write(
+        &padded,
+        &format!(
+            "#!/bin/sh\n'{}' \"$@\"\nstatus=$?\ncase \" $* \" in *\" --raw \"*) head -c {pad} /dev/zero | tr '\\000' x ;; esac\nexit $status\n",
+            real.git.display()
+        ),
+    );
+    std::fs::set_permissions(&padded, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+    let tmp = top.join("tmp");
+    std::fs::create_dir_all(&tmp).expect("tmp");
+    let env = common::git_env();
+    let tree = worktree_tree(&real, &main, &env).await.expect("the worktree tree");
+    let place = |git| Place {
+        tools: git,
+        worktree: &main,
+        env: &env,
+        base_branch: "main",
+        has_origin: false,
+        tmp: &tmp,
+    };
+    let expected = diff_workspace(place(&real), &tree).await.expect("the diff");
+    assert_eq!(expected.files.len(), 1, "{expected:?}");
+    let padded_tools = Tools {
+        git: padded,
+        gh: real.gh.clone(),
+    };
+    let past = diff_workspace(place(&padded_tools), &tree).await.expect("the diff past the cap");
+    assert_eq!(past, expected);
+    assert_eq!(std::fs::read_dir(&tmp).expect("tmp").count(), 0, "no output file stays");
+}

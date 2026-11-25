@@ -115,6 +115,34 @@ pub async fn run_to_file(
     Ok(run_with(program, args, cwd, env, timeout, Out::File(out), false).await?.0)
 }
 
+/// As `run_to_file` into the new file `out`, then that file read whole and
+/// removed: no limit of size, for a list of a repository with hundreds of
+/// thousands of files (past `TOOL_WHOLE_OUTPUT_MAX_BYTES`, which caps a
+/// list that `run_to_vec` holds). The file goes away in every case, an
+/// error of its removal in the log.
+pub async fn run_via_file(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    out: &Path,
+) -> Result<(ToolRun, Vec<u8>), EngineError> {
+    let ran = run_to_file(program, args, cwd, env, timeout, out).await;
+    let read = match &ran {
+        Ok(_) => tokio::fs::read(out)
+            .await
+            .map_err(|error| EngineError::internal("the output of a tool", error)),
+        Err(_) => Ok(Vec::new()),
+    };
+    if let Err(error) = tokio::fs::remove_file(out).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, file = %out.display(), "the output file of a tool could not be removed");
+    }
+    Ok((ran?, read?))
+}
+
 /// Where the stdout of a tool goes.
 enum Out<'a> {
     /// Its last `TOOL_OUTPUT_MAX_BYTES`, in `ToolRun::stdout`.

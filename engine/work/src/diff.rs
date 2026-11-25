@@ -28,7 +28,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::checkpoint::WorktreeTree;
 use crate::git::Env;
-use crate::tools::{Tools, run, run_to_file, run_to_vec};
+use crate::tools::{Tools, run, run_to_file, run_via_file};
 
 /// The message of `TOOL_FAILED` when a git command of a diff failed.
 pub const DIFF_FAILED: &str = "git could not make the diff";
@@ -340,7 +340,8 @@ fn digits_u32(text: &[u8]) -> Option<u32> {
 /// `tree` is the worktree tree of now (the caller made it).
 ///
 /// 1. `base_of(place)`: its error is returned.
-/// 2. In `place.worktree`, with `run_to_vec` (the output can be long) and
+/// 2. In `place.worktree`, with `run_via_file` (the output can be long, with
+///    no limit) and
 ///    `TOOL_TIMEOUT`:
 ///    `git -c core.quotePath=false diff --raw --numstat -z -M --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <merge base> <tree.tree_id>`.
 /// 3. `parse_raw_numstat` of the output gives the files. They are sorted by
@@ -376,7 +377,8 @@ pub async fn diff_workspace(place: Place<'_>, tree: &WorktreeTree) -> Result<pb:
         &base.merge_base,
         &tree.tree_id,
     ];
-    let (outcome, bytes) = run_to_vec(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT)
+    let out = place.tmp.join(format!("pitwall-diff-{}", new_id()));
+    let (outcome, bytes) = run_via_file(&place.tools.git, &args, place.worktree, place.env, TOOL_TIMEOUT, &out)
         .await
         .map_err(diff_failed)?;
     if !outcome.success() {

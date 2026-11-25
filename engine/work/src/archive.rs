@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::TOOL_TIMEOUT;
-use pitwall_protocol::ids::is_valid_id;
+use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::{ErrorCode, LostChoice, WorkspaceState, WorkspaceStep};
@@ -34,7 +34,7 @@ use crate::engine::{Engine, copy_step, failed, now_ms};
 use crate::helpers::{blocking, hidden};
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
-use crate::tools::{Tools, run, run_to_vec};
+use crate::tools::{Tools, run, run_via_file};
 use crate::{checkpoint, git, project_file, shared};
 
 /// The kinds of the intents of this file (CONTRACTS-6.md 7.1).
@@ -326,8 +326,19 @@ impl Engine {
             let _one_at_a_time = line.lock().await;
             checkpoint::worktree_tree_all(tools, &folder, &env).await?
         };
-        // Each list is read whole: it can be longer than what `run` keeps.
-        let (done, tree) = run_to_vec(&tools.git, &["ls-tree", "-r", "-l", "-z", &tree], &folder, &env, TOOL_TIMEOUT).await?;
+        // Each list goes through a file of `state/tmp`: it has no limit, and
+        // it is longer than what `run` keeps.
+        let tmp = self.tmp_folder()?;
+        let out = || tmp.join(format!("pitwall-lost-{}", new_id()));
+        let (done, tree) = run_via_file(
+            &tools.git,
+            &["ls-tree", "-r", "-l", "-z", &tree],
+            &folder,
+            &env,
+            TOOL_TIMEOUT,
+            &out(),
+        )
+        .await?;
         done.ok("git ls-tree")?;
         let status = [
             "--no-optional-locks",
@@ -339,10 +350,10 @@ impl Engine {
             "--no-renames",
             "--ignore-submodules=all",
         ];
-        let (done, status) = run_to_vec(&tools.git, &status, &folder, &env, TOOL_TIMEOUT).await?;
+        let (done, status) = run_via_file(&tools.git, &status, &folder, &env, TOOL_TIMEOUT, &out()).await?;
         done.ok("git status")?;
         let eol = ["ls-files", "--cached", "--others", "--exclude-standard", "--eol", "-z"];
-        let (done, eol) = run_to_vec(&tools.git, &eol, &folder, &env, TOOL_TIMEOUT).await?;
+        let (done, eol) = run_via_file(&tools.git, &eol, &folder, &env, TOOL_TIMEOUT, &out()).await?;
         done.ok("git ls-files --eol")?;
         let changed = changed_by_filters(tools, &folder, &env, &tree).await?;
         // What a checkout writes into a text file: status 1 is "not set".
