@@ -401,6 +401,12 @@ struct PhoneLiveRoot: View {
     /// The workspaces made on this phone in this run: their first chat
     /// starts by itself once they are ready.
     @State private var madeHere: Set<PhoneLiveRoute> = []
+    /// Card A1713. The chat or the workspace opened over the Needs you tab.
+    /// The phone watches one chat at a time: a chat opened in one tab closes
+    /// the screens of the other (`onChange` of both paths).
+    @State private var needsPath: [PhoneLiveRoute] = []
+    /// The answers of the test items sent from this phone.
+    @State private var answers = NeedsYouAnswers()
 
     var body: some View {
         let screen = PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen)
@@ -444,9 +450,17 @@ struct PhoneLiveRoot: View {
             PhoneRoot.presenceFollows(model: model, phase: scenePhase, chatID: chatID)
         }
         .onChange(of: path) { _, routes in
-            PhoneRoot.pathChanged(routes, model: model)
+            // Card A1713: a screen opened here closes those of the Needs you tab.
+            let other = routes.isEmpty ? needsPath : []
+            if !routes.isEmpty, !needsPath.isEmpty { needsPath = [] }
+            PhoneRoot.pathChanged(routes + other, model: model)
             // A notification opens a chat: its tab comes forward.
             if !routes.isEmpty { tab = .workspaces }
+        }
+        .onChange(of: needsPath) { _, routes in
+            let other = routes.isEmpty ? path : []
+            if !routes.isEmpty, !path.isEmpty { path = [] }
+            PhoneRoot.pathChanged(routes + other, model: model)
         }
         .onChange(of: tab) { _, shown in
             // The lists of the Ideas tab are read again each time it comes forward (CONTRACTS-11.md 7.7).
@@ -454,6 +468,9 @@ struct PhoneLiveRoot: View {
         }
         .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
             if kept != path { path = kept }
+        }
+        .onChange(of: PhoneRoot.pruned(needsPath, hosts: model.hosts)) { _, kept in
+            if kept != needsPath { needsPath = kept }
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
         // Card A1501 (CONTRACTS-15.md 4.7): what the share extension left comes in each time the app comes to the front.
@@ -481,7 +498,7 @@ struct PhoneLiveRoot: View {
         if let shot = ideaFlow.screenshots.shown, ideaFlow.sheet == nil {
             let watch = ideaFlow.screenshots
             PhoneScreenshotCardPlace(
-                shot: shot, aboveTabBar: tab == .workspaces ? path.isEmpty : ideaPath.isEmpty,
+                shot: shot, aboveTabBar: aboveTabBar,
                 actions: ScreenshotCardActions(
                     newIdea: { [ideaFlow] in ideaFlow.newIdea(with: shot.picture) },
                     addToIdea: { [ideaFlow] in ideaFlow.addTo(with: shot.picture) }, touch: { watch.touch() }, close: { watch.close() }))
@@ -508,26 +525,49 @@ struct PhoneLiveRoot: View {
         }
     }
 
-    /// The two tabs. Both stay alive, so that each keeps its place and its
-    /// stack while the other shows.
+    /// The screenshot card sits above the tab bar while the tab in front
+    /// shows its first screen.
+    private var aboveTabBar: Bool {
+        switch tab {
+        case .workspaces: path.isEmpty
+        case .needsYou: needsPath.isEmpty
+        case .ideas: ideaPath.isEmpty
+        }
+    }
+
+    /// The three tabs. All stay alive, so that each keeps its place and its
+    /// stack while another shows.
     private var stack: some View {
-        ZStack {
+        let needs = needsValues
+        return ZStack {
             NavigationStack(path: $path) {
                 WorkspacesScreen(values: values, actions: actions)
-                    .phoneTabBar(.workspaces, talking: talk.phase != .idle, select: select)
+                    // Card A1713: the stage chip of each row.
+                    .environment(\.phoneStages, PhoneRoot.stages(of: model.hosts, now: Date()))
+                    .phoneTabBar(.workspaces, talking: talk.phase != .idle, needsYou: needs.count, select: select)
                     .phoneHidesNavigationBar()
                     .navigationDestination(for: PhoneLiveRoute.self) { route in
-                        destination(route)
+                        destination(route, in: $path)
                             .phoneHidesNavigationBar()
                     }
             }
             .phoneTab(shown: tab == .workspaces)
+            NavigationStack(path: $needsPath) {
+                NeedsYouScreen(values: needs, actions: needsActions)
+                    .phoneTabBar(.needsYou, talking: talk.phase != .idle, needsYou: needs.count, select: select)
+                    .phoneHidesNavigationBar()
+                    .navigationDestination(for: PhoneLiveRoute.self) { route in
+                        destination(route, in: $needsPath)
+                            .phoneHidesNavigationBar()
+                    }
+            }
+            .phoneTab(shown: tab == .needsYou)
             NavigationStack(path: $ideaPath) {
                 PhoneIdeasLive(
                     model: model, ideas: ideas, talk: talk, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
                     openTalk: { ideaPath.append(.talk($0)) }
                 )
-                .phoneTabBar(.ideas, talking: talk.phase != .idle, select: select)
+                .phoneTabBar(.ideas, talking: talk.phase != .idle, needsYou: needs.count, select: select)
                 .phoneHidesNavigationBar()
                 .navigationDestination(for: IdeasRoute.self) { route in
                     ideasDestination(route)
@@ -536,6 +576,28 @@ struct PhoneLiveRoot: View {
             }
             .phoneTab(shown: tab == .ideas)
         }
+    }
+
+    /// Card A1713. The Needs you tab of every paired Mac.
+    private var needsValues: NeedsYouValues {
+        NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date())
+    }
+
+    /// A chat opens over the Needs you tab, watched first as a notification
+    /// opens one; a workspace whose setup failed opens its screen; an answer
+    /// goes to the item's Mac.
+    private var needsActions: NeedsYouActions {
+        NeedsYouActions(
+            openChat: { [model, $needsPath] ask in
+                guard PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: ask.recordID, in: model.hosts) else { return }
+                if model.chatRecordID != ask.recordID || model.chat?.chatID != ask.chatID { model.watchChat(ask.chatID, on: ask.recordID) }
+                $needsPath.wrappedValue = [.chat(recordID: ask.recordID, workspaceID: ask.workspaceID)]
+            },
+            openSetup: { [model, $needsPath] setup in
+                guard PhoneRoot.canOpen(workspaceID: setup.workspaceID, recordID: setup.recordID, in: model.hosts) else { return }
+                $needsPath.wrappedValue = [.chat(recordID: setup.recordID, workspaceID: setup.workspaceID)]
+            },
+            answer: { [model, answers] test, answer, note in answers.send(answer, note: note, for: test, model: model) })
     }
 
     private var select: @MainActor @Sendable (PhoneTab) -> Void {
@@ -587,20 +649,20 @@ struct PhoneLiveRoot: View {
             closeNewer: { [model] in model.closeNewerBanner($0) })
     }
 
-    @ViewBuilder private func destination(_ route: PhoneLiveRoute) -> some View {
+    /// A screen of `stack`: the path of the Workspaces tab, or of Needs you.
+    @ViewBuilder private func destination(_ route: PhoneLiveRoute, in stack: Binding<[PhoneLiveRoute]>) -> some View {
+        let back: @MainActor @Sendable () -> Void = {
+            if !stack.wrappedValue.isEmpty { stack.wrappedValue.removeLast() }
+        }
         switch route {
         case .chat(let recordID, let id):
             PhoneChatLive(
                 model: model, recordID: recordID, workspaceID: id, back: back,
-                openTerminal: { path.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions,
+                openTerminal: { stack.wrappedValue.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions,
                 startsChat: madeHere.contains(route))
         case .terminal(let recordID, let id):
             PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back, hostRow: actions)
         }
-    }
-
-    private func back() {
-        if !path.isEmpty { path.removeLast() }
     }
 }
 
@@ -978,11 +1040,15 @@ extension PhoneRoot {
             let fixture = try FixtureHost.folder(in: folder.url, away: away)
             // Card A725: `--newer-host` makes the fixture a host newer than this app.
             let newer = ProcessInfo.processInfo.arguments.contains("--newer-host")
+            // Card A1713: the progress of the sample workspaces, and with
+            // `--setup-failed` a workspace whose setup failed (`NeedsYouFixture`).
+            let setupFailed = ProcessInfo.processInfo.arguments.contains("--setup-failed")
             // The fixture forgets the banners closed in a run before: each start shows them.
             UserDefaults.standard.removePersistentDomain(forName: FixtureHost.defaultsSuite)
             return PhoneModel(
                 records: fixture.records, pairing: fixture.pairing, keys: try FixtureHost.keys(), life: life, names: names,
-                colorFor: PhoneTheme.nextFreeColor, build: appBuild, makeDialer: { FixtureHost.dialer($0, newer: newer) }, hasTailnet: { true },
+                colorFor: PhoneTheme.nextFreeColor, build: appBuild,
+                makeDialer: { NeedsYouFixture.dialer(FixtureHost.dialer($0, newer: newer), setupFailed: setupFailed) }, hasTailnet: { true },
                 defaults: UserDefaults(suiteName: FixtureHost.defaultsSuite) ?? .standard)
             #else
             throw PhoneStartError.noFixture
@@ -1044,7 +1110,13 @@ extension PhoneRoot {
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
             for space in host.work.workspaces where isListed(space) {
-                rows.append((host.id, workspace(space, on: host, chats: chats[space.workspaceID] ?? [], facts: facts, now: now)))
+                rows.append(
+                    (
+                        host.id,
+                        workspace(
+                            space, on: host, chats: chats[space.workspaceID] ?? [], facts: facts, now: now,
+                            progress: host.work.progress[space.workspaceID])
+                    ))
             }
         }
         rows.sort { before($0, $1) }
@@ -1555,8 +1627,12 @@ extension PhoneRoot {
     /// else the word of the dot (`AgentDot.label`), and for "needs you" the
     /// tool of the approval of a chat that waits now and whose tool is known
     /// ("Approve or deny: <tool>", as the Mac's notification says it).
+    /// Card A1713 (CONTRACTS-17.md 11.1): when the agent is not working
+    /// (the dot is idle or unread), the `next` line of the workspace's
+    /// `progress`, when it has one ("next: you test /signup").
     static func workspace(
-        _ space: PWWorkspace, on host: PhoneHost, chats: [PWChat], facts: [String: PhoneChatFacts], now: Date
+        _ space: PWWorkspace, on host: PhoneHost, chats: [PWChat], facts: [String: PhoneChatFacts], now: Date,
+        progress: PWWorkspaceProgress? = nil
     ) -> PhoneWorkspace {
         let dots = chats.map { dot(of: $0, facts: facts) }
         let agent = AgentDot.of(workspace: dots)
@@ -1581,6 +1657,8 @@ extension PhoneRoot {
                 let tool = chats.first { $0.pendingApprovals > 0 && facts[$0.chatID]?.approvalTool.isEmpty == false }
                     .flatMap { facts[$0.chatID]?.approvalTool }
                 if let tool { detail = "Approve or deny: \(tool)" }
+            } else if state == .idle || state == .unread, let next = progress?.next, !next.isEmpty {
+                detail = next
             }
         }
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
@@ -1590,6 +1668,19 @@ extension PhoneRoot {
             id: space.workspaceID, name: space.name.isEmpty ? "New workspace" : space.name, branch: space.branch,
             folder: space.name, group: .inProgress, state: state, detail: detail, ageSeconds: ageSeconds, added: 0,
             removed: 0, machine: machine(of: host.record), created: Int(clamping: space.createdMs))
+    }
+
+    /// Card A1713. The stage chip of each listed workspace that has its
+    /// progress, by `PhoneStageChip.key`, for the rows (`phoneStages`).
+    static func stages(of hosts: [PhoneHost], now: Date) -> [String: PhoneStageChip] {
+        var chips: [String: PhoneStageChip] = [:]
+        for host in hosts {
+            for space in host.work.workspaces where isListed(space) {
+                guard let progress = host.work.progress[space.workspaceID], let chip = PhoneStageChip.of(progress, now: now) else { continue }
+                chips[PhoneStageChip.key(recordID: host.id, workspaceID: space.workspaceID)] = chip
+            }
+        }
+        return chips
     }
 
     /// The state of the request for the routing: the model's, and while a
