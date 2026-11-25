@@ -384,6 +384,15 @@ MainActor.assumeIsolated {
         var playTourItem: MenuAction?
         if arguments.contains("--settings") {
             // The Settings window alone, card A906.
+            if let sample = value(after: "--machines-health"), let path = value(after: "--screenshot") {
+                // Card A1903. The Machines page with charlot's health in one of its states.
+                let custom = value(after: "--size") == nil ? nil : size
+                guard let png = try SettingsWindowController.machinesHealthPicture(style: style, sample: sample, size: custom) else {
+                    fail("--machines-health wants one of: \(MachineHealthSample.Case.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                try png.write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
             if let path = value(after: "--screenshot") {
                 try SettingsWindowController.picture(style: style, size: value(after: "--size") == nil ? nil : size).write(to: URL(fileURLWithPath: path))
                 exit(0)

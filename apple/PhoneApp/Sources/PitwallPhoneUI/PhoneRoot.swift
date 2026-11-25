@@ -56,6 +56,13 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
     /// Card A3101: the machines sheet over the workspaces, one Mac connected
     /// and one that does not answer.
     case machines
+    /// Card A1903: charlot in the machines sheet, sick (fseventsd), with
+    /// "Restart this Mac".
+    case machinesSick = "machines-sick"
+    /// charlot gone while it restarts.
+    case machinesRestarting = "machines-restarting"
+    /// charlot back, with its checks.
+    case machinesBack = "machines-back"
 
     /// The values of the Ideas tab that this screen shows, or nil for a
     /// screen that is not the Ideas tab.
@@ -68,10 +75,13 @@ public enum PhoneScreen: String, CaseIterable, Sendable {
         case .ideasOffline: PhoneIdeasSample.offline
         case .ideasPhotos: PhoneIdeaPhotosSample.list
         case .workspaces, .chat, .terminal, .idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard,
-            .addToIdea, .machines:
+            .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack:
             nil
         }
     }
+
+    /// The pictures of the machines sheet (cards A3101 and A1903).
+    static let machinesPictures: [PhoneScreen] = [.machines, .machinesSick, .machinesRestarting, .machinesBack]
 
     /// The screens over the Ideas tab that `--screen` opens with no tab.
     static let overIdeas: [PhoneScreen] = [.idea, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos, .photoViewer, .screenshotCard, .addToIdea]
@@ -125,6 +135,13 @@ extension PhoneScreen {
                 WorkspacesScreen(machines: PhoneSample.machines).phoneTabBar(.workspaces)
             } sheet: {
                 MachinesSheet(machines: PhoneSample.machines)
+            }
+        case .machinesSick, .machinesRestarting, .machinesBack:
+            let kind: MachineHealthSample.Case = self == .machinesSick ? .sick : self == .machinesRestarting ? .restarting : .back
+            PhoneSheetPicture {
+                WorkspacesScreen(machines: [PhoneSample.charlotRow(kind)]).phoneTabBar(.workspaces)
+            } sheet: {
+                MachinesSheet(machines: [PhoneSample.charlotRow(kind)], actions: PhoneSample.healthActions(kind))
             }
         }
     }
@@ -257,7 +274,7 @@ public struct PhoneRoot: View {
         case .terminal: return [.chat(id), .terminal(id)]
         // The Ideas tab has no workspace: `ideasScreen(for:)` shows it.
         case .ideas, .ideasEmpty, .ideasTalking, .idea, .ideasTalks, .ideasOffline, .talk, .voice, .editorNew, .editorPhotos, .ideaPhotos,
-            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines:
+            .photoViewer, .ideasPhotos, .screenshotCard, .addToIdea, .machines, .machinesSick, .machinesRestarting, .machinesBack:
             return []
         }
     }
@@ -268,7 +285,7 @@ public struct PhoneRoot: View {
         guard let flag = arguments.firstIndex(of: "--screen"), arguments.indices.contains(flag + 1),
             let screen = PhoneScreen(rawValue: arguments[flag + 1])
         else { return nil }
-        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || screen == .machines ? screen : nil
+        return PhoneScreen.overIdeas.contains(screen) || screen.ideasSample != nil || PhoneScreen.machinesPictures.contains(screen) ? screen : nil
     }
 
     public var body: some View {
@@ -379,8 +396,11 @@ struct PhoneLiveRoot: View {
     /// Card A1501: the editor, the viewer, the screenshot card and the
     /// pictures of the photos.
     @State private var ideaFlow: IdeaFlow
+    /// Card A1903: the health of each paired Mac, and its restart.
+    @State private var machineHealth: PhoneMachineHealth
 
     init(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk) {
+        _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         self.model = model
         self.life = life
         self.flow = flow
@@ -456,6 +476,8 @@ struct PhoneLiveRoot: View {
             if kept != path { path = kept }
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
+        // Card A1903: a Mac that goes away while it restarts, and comes back, is seen with the sheet closed too.
+        .onChange(of: values.machines, initial: true) { _, machines in machineHealth.follow(machines) }
         // Card A1501 (CONTRACTS-15.md 4.7): what the share extension left comes in each time the app comes to the front.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { ideas.takeShared() }
@@ -584,7 +606,8 @@ struct PhoneLiveRoot: View {
                 madeHere.insert(route)
                 path = [route]
             },
-            closeNewer: { [model] in model.closeNewerBanner($0) })
+            closeNewer: { [model] in model.closeNewerBanner($0) },
+            machineHealth: machineHealth)
     }
 
     @ViewBuilder private func destination(_ route: PhoneLiveRoute) -> some View {

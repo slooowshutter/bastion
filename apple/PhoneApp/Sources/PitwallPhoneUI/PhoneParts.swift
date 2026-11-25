@@ -384,6 +384,9 @@ struct WorkspacesActions: Sendable {
     /// Card A725. The close button of the banner of a newer host:
     /// `PhoneModel.closeNewerBanner(recordID)`.
     var closeNewer: @MainActor @Sendable (_ recordID: String) -> Void = { _ in }
+    /// Card A1903. The health of each paired Mac, under its row of the
+    /// Machines sheet, and its restart. Nil: the sheet shows none.
+    var machineHealth: PhoneMachineHealth?
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})

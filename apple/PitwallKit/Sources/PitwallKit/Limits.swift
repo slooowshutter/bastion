@@ -475,4 +475,13 @@ public enum Limits {
     /// The most the app reads of one log file into its viewer, in bytes: the
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
+
+    // Part 19 (CONTRACTS-8.md section 19): a server Mac that comes back by itself.
+
+    /// "When idle": the most a restart waits for the turns that run, in seconds (`MACHINE_TURN_WAIT`).
+    public static let machineTurnWait: TimeInterval = 600
+    /// Between two looks at a restart that waits for turns, in seconds (`MACHINE_TURN_STEP`).
+    public static let machineTurnStep: TimeInterval = 5
+    /// The app says a Mac that restarts did not come back after this, in seconds (`RESTART_BACK_WAIT`).
+    public static let restartBackWait: TimeInterval = 600
 }
