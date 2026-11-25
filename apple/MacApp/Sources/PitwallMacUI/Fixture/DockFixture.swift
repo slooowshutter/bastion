@@ -148,7 +148,7 @@ extension Fixture {
         state.machines = [
             AppStatusState.Machine(id: "home", name: "Home Mac", address: "home-mac", workspaces: 6, working: 2, needsYou: 1),
             AppStatusState.Machine(id: "local", name: "This Mac", isLocal: true, workspaces: 2),
-            AppStatusState.Machine(id: "work", name: "Work Mac", state: .offline("no answer for 30 s")),
+            AppStatusState.Machine(id: "work", name: "Work Mac", state: .offline("no answer for 30 s")), a1602NeedsUpdate,
         ]
         state.hostID = "home"
         var actions = AppStatusActions.none

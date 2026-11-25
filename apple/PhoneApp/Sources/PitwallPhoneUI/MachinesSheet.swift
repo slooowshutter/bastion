@@ -5,6 +5,10 @@ import SwiftUI
 // a tap on the host pill of the workspaces opens every machine this phone
 // knows: each paired Mac with its state now, and this iPhone. A Mac that does
 // not answer shows its row of 5.3 with "Try again" under it.
+// Card A1602 (CONTRACTS-16.md 2.4 rule 3): a Mac whose engine is too old
+// for this phone (row 24) needs an update, which only its Mac can make: its
+// row says so, with the line of what to do and its "Try again", in place of
+// the row of 5.3 that would say the same once more.
 
 private typealias C = PhoneTheme.Color
 private typealias N = PhoneTheme.NewWorkspace
@@ -40,19 +44,28 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
         return host.state == .ready ? .connected : .connecting
     }
 
-    /// The Mac shows its row of 5.3 under it.
+    /// The Mac shows its row of 5.3 under it, or its line of an update.
     var isDown: Bool {
         if case .problem = link { return true }
         return false
     }
 
-    /// "Connected", "Connecting…" or "Not connected".
+    /// Card A1602. Its engine is older than this phone (row 24): an update that only its Mac can make.
+    var needsUpdate: Bool { link == .problem(.updateHost) }
+
+    /// "Connected", "Connecting…", "Not connected" or "Needs an update".
     var stateWord: String {
         switch link {
         case .connected: "Connected"
         case .connecting: "Connecting…"
+        case .problem(.updateHost): "Needs an update"
         case .problem: "Not connected"
         }
+    }
+
+    /// Card A1602. What to do for a Mac that needs an update, under its state; nil for any other.
+    var updateLine: String? {
+        needsUpdate ? "Update Bastion on \(machine.name) from your Mac." : nil
     }
 
     var stateColor: Color {
@@ -75,7 +88,7 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
 
     /// What VoiceOver reads for the row.
     var spoken: String {
-        [machine.name, stateWord, address, workLine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        [machine.name, stateWord, address, workLine, updateLine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 
@@ -95,12 +108,15 @@ struct MachinesSheet: View {
                     ForEach(machines) { mac in
                         MachineRowView(
                             glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: mac.stateWord,
-                            stateColor: mac.stateColor, pulses: mac.link == .connecting, address: mac.address, workLine: mac.workLine
+                            stateColor: mac.stateColor, pulses: mac.link == .connecting, address: mac.address, workLine: mac.workLine,
+                            note: mac.updateLine
                         )
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(mac.spoken)
                         .accessibilityIdentifier("machines.row.\(mac.recordID)")
-                        if case .problem(let row) = mac.link {
+                        if mac.needsUpdate {
+                            MachineTryAgain(recordID: mac.recordID) { actions.tryAgain(mac.recordID) }
+                        } else if case .problem(let row) = mac.link {
                             PairedHostRowView(
                                 row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
                         }
@@ -150,7 +166,8 @@ struct MachinesSheet: View {
 }
 
 /// One machine: its glyph in a rounded square of its color, its name, its
-/// state with a dot, its address, and what runs on it.
+/// state with a dot, its address, and what runs on it. Card A1602: or what
+/// to do for it (`note`), a step brighter.
 private struct MachineRowView: View {
     var glyph: String
     var tint: Color
@@ -160,6 +177,7 @@ private struct MachineRowView: View {
     var pulses: Bool
     var address: String
     var workLine: String?
+    var note: String? = nil
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -185,8 +203,11 @@ private struct MachineRowView: View {
                     .lineLimit(1)
                 HStack(spacing: W.machineGap) {
                     PhoneDot(color: stateColor, size: W.machineDot, pulses: pulses)
+                    // Card A1602: the state stays on one line ("Needs an update" is the longest); the address gives way.
                     Text(stateWord)
                         .foregroundStyle(stateColor)
+                        .lineLimit(1)
+                        .layoutPriority(1)
                     if !address.isEmpty {
                         Text(verbatim: "· \(address)")
                             .foregroundStyle(C.mute)
@@ -201,12 +222,53 @@ private struct MachineRowView: View {
                         .foregroundStyle(C.mute)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let note {
+                    // The name of a host: shown as text, never read as Markdown (9.4).
+                    Text(verbatim: note)
+                        .phoneFont(W.detailSize)
+                        .foregroundStyle(C.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, W.rowVertical)
         .frame(maxWidth: .infinity, minHeight: W.rowMinHeight, alignment: .leading)
+    }
+}
+
+/// Card A1602. "Try again" of a Mac that needs an update, under its line and in line with its name: the first
+/// button of a row of 5.3 (`PairedHostRowView`), which calls `actions.tryAgain` as that one does, under the same
+/// identifier. A new try finds the Mac updated, or the same row again.
+private struct MachineTryAgain: View {
+    var recordID: String
+    var tap: @MainActor () -> Void
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    private typealias A = PhoneTheme.Approval
+
+    var body: some View {
+        let factor = PhoneTheme.factor(setting)
+        Button(action: tap) {
+            Text(PairingTexts.tryAgain)
+                .phoneFont(W.pillSize, .semibold)
+                .foregroundStyle(C.bg)
+                .lineLimit(1)
+                .padding(.horizontal, A.inside)
+                .phoneMinHeight(W.pillHeight * max(1, factor), text: W.pillSize)
+                .background(Capsule().fill(C.text))
+                .clipShape(Capsule())
+                .tapTarget(height: W.pillHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(PairingTexts.tryAgain)
+        .accessibilityIdentifier("host-row.\(recordID).\(PairedHostRowView.identifier(PairingTexts.tryAgain))")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, PhoneTheme.Metric.side + (M.glyph * factor) + M.glyphGap)
+        .padding(.trailing, PhoneTheme.Metric.side)
+        .padding(.bottom, W.rowVertical)
     }
 }
 
