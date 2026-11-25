@@ -1,8 +1,8 @@
 import Foundation
 import PitwallKit
 
-// Card A1601. Why a prompt of the queue waits, in the place of the bare word
-// "Queued": nothing waits in silence (CONTRACTS-16.md 2.3 rule 3, bug 7).
+// Card A1701. Why a prompt of the queue waits, in the place of the bare word
+// "Queued": nothing waits in silence (CONTRACTS-17.md 2.3 rule 3, bug 7).
 
 enum QueueReason {
     /// What a prompt that the host has (not `sending`) waits for.

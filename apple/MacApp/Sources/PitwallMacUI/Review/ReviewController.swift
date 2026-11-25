@@ -547,8 +547,8 @@ public final class ReviewController {
             }
             if opened { loadDiff() }
             if diff == nil, !diffError.isEmpty {
-                // Card A1601: the engine's message as it comes, with its cause
-                // (CONTRACTS-16.md 2.2), never cut or capitalized ("macOS").
+                // Card A1701: the engine's message as it comes, with its cause
+                // (CONTRACTS-17.md 2.2), never cut or capitalized ("macOS").
                 hintView(drawer).show(title: "The changes were not read.", detail: diffError, button: "Try again") { [weak self] in
                     // The drawer says at once that it reads again.
                     self?.diffError = ""
@@ -558,7 +558,7 @@ public final class ReviewController {
                 return
             }
             if diff == nil {
-                // Card A1601: what the drawer waits for, never a bare "Loading…".
+                // Card A1701: what the drawer waits for, never a bare "Loading…".
                 let machine = hosts().first { $0.chip.id == selection.hostID }?.chip.name ?? "its machine"
                 let text = Self.readingText(machine: machine, waited: diffAsked.map { now().timeIntervalSince($0) })
                 hintView(drawer).show(title: text.title, detail: text.detail, button: nil, action: nil)
@@ -1171,14 +1171,14 @@ public final class ReviewController {
 
     // MARK: - Changes
 
-    /// Card A1601. When the read of a diff began while none had come: the
-    /// Changes drawer counts its wait from there (CONTRACTS-16.md 2.3).
+    /// Card A1701. When the read of a diff began while none had come: the
+    /// Changes drawer counts its wait from there (CONTRACTS-17.md 2.3).
     private(set) var diffAsked: Date?
-    /// Card A1601. The clock of that count. A test gives its own.
+    /// Card A1701. The clock of that count. A test gives its own.
     var now: @MainActor () -> Date = { Date() }
     private var readingTicker: Task<Void, Never>?
 
-    /// Card A1601 (CONTRACTS-16.md 2.3 rule 1). What the Changes drawer says
+    /// Card A1701 (CONTRACTS-17.md 2.3 rule 1). What the Changes drawer says
     /// while no diff has come: what it reads, at once, and after
     /// `Limits.slowHintAfter` how long in whole seconds and the likely
     /// cause. `waited`: the time since the read began, `nil` before one.
@@ -1188,7 +1188,7 @@ public final class ReviewController {
         return (title, "No answer from git for \(Int(waited)) s. macOS may be waiting for an approval on \(machine).")
     }
 
-    /// Card A1601. While the Changes drawer says that it reads, it draws
+    /// Card A1701. While the Changes drawer says that it reads, it draws
     /// again at each whole second of the wait: the count is live.
     private func countWhileReading() {
         guard readingTicker == nil else { return }
@@ -1209,7 +1209,7 @@ public final class ReviewController {
         return waited.rounded(.down) + 1 - waited
     }
 
-    /// Card A1601. The fixture's pictures (`PitwallApp --fixture
+    /// Card A1701. The fixture's pictures (`PitwallApp --fixture
     /// --quiet-waits`): the sample's Changes as while its diff is on its
     /// way since `asked`, or after its read failed with `error`.
     func showSampleRead(asked: Date?, error: String = "") {

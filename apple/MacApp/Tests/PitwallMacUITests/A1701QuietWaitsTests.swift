@@ -5,7 +5,7 @@ import Testing
 
 @testable import PitwallMacUI
 
-// Tests of card A1601 (CONTRACTS-16.md 2.3): the Changes drawer says what it
+// Tests of card A1701 (CONTRACTS-17.md 2.3): the Changes drawer says what it
 // reads and, after `Limits.slowHintAfter`, how long and the likely cause; its
 // error is the engine's message as it comes; a queued prompt says why it
 // waits. Each switch at `slowHintAfter` is checked with a test clock, and the
@@ -39,7 +39,7 @@ private func relayout(_ view: ComposerView) {
 
 // MARK: - A queued prompt
 
-@Test func a1601_aQueuedPromptSaysWhyItWaits() {
+@Test func a1701_aQueuedPromptSaysWhyItWaits() {
     // What it waits for: the workspace first, then a turn, then the machine.
     let setup = WorkspaceList.stepText(.setup)
     #expect(QueueReason.wait(workspaceStep: setup, isRunning: true, session: .running) == .workspace(step: "Starting setup"))
@@ -63,7 +63,7 @@ private func relayout(_ view: ComposerView) {
     #expect(QueueReason.text(.unknown, machine: "Home Mac", waited: 600) == "Queued")
 }
 
-@MainActor @Test func a1601_theRowOfAQueuedPromptSwitchesAtTheSlowHint() {
+@MainActor @Test func a1701_theRowOfAQueuedPromptSwitchesAtTheSlowHint() {
     let clock = Shared(base)
     var model = ComposerModel()
     model.hostName = "Home Mac"
@@ -141,7 +141,7 @@ private func relayout(_ view: ComposerView) {
     _ = bench.window
 }
 
-@MainActor @Test func a1601_theCountOfAQueuedPromptIsLive() async throws {
+@MainActor @Test func a1701_theCountOfAQueuedPromptIsLive() async throws {
     var model = ComposerModel()
     model.hostName = "Home Mac"
     model.sessionState = .idle
@@ -160,7 +160,7 @@ private func relayout(_ view: ComposerView) {
     _ = bench.window
 }
 
-@MainActor @Test func a1601_aLongReasonLeavesRoomForThePrompt() throws {
+@MainActor @Test func a1701_aLongReasonLeavesRoomForThePrompt() throws {
     var model = ComposerModel()
     model.hostName = "Home Mac"
     model.workspaceStep = WorkspaceList.stepText(.shared)
@@ -197,13 +197,13 @@ private func relayout(_ view: ComposerView) {
     page.wantsLayer = true
     page.layer?.backgroundColor = Theme.Color.bg.cgColor
     page.addSubview(view)
-    try shoot(page, size: NSSize(width: 640, height: view.preferredHeight), as: "a1601-queue-reason.png")
+    try shoot(page, size: NSSize(width: 640, height: view.preferredHeight), as: "a1701-queue-reason.png")
     _ = bench.window
 }
 
 // MARK: - The Changes drawer
 
-@Test func a1601_theChangesDrawerSaysWhatItReads() {
+@Test func a1701_theChangesDrawerSaysWhatItReads() {
     let before = ReviewController.readingText(machine: "Home Mac", waited: nil)
     #expect(before.title == "Reading the changes on Home Mac…" && before.detail.isEmpty, "at once, before a read began")
     let start = ReviewController.readingText(machine: "Home Mac", waited: 0)
@@ -217,7 +217,7 @@ private func relayout(_ view: ComposerView) {
     #expect(long.detail == "No answer from git for 125 s. macOS may be waiting for an approval on Studio.")
 }
 
-@MainActor @Test func a1601_theChangesDrawerFailsInTheEnginesWordsAndCountsItsWait() async throws {
+@MainActor @Test func a1701_theChangesDrawerFailsInTheEnginesWordsAndCountsItsWait() async throws {
     // The text of the engine's look (CONTRACTS-2.md 5.3b), as it comes: it starts with "macOS".
     let cause = "macOS may ask on the screen of the host for access to the Documents folder: click Allow there. Then try again"
     let fails = Shared(true)

@@ -5,7 +5,7 @@ import SwiftUI
 // a tap on the host pill of the workspaces opens every machine this phone
 // knows: each paired Mac with its state now, and this iPhone. A Mac that does
 // not answer shows its row of 5.3 with "Try again" under it.
-// Card A1602 (CONTRACTS-16.md 2.4 rule 3): a Mac whose engine is too old
+// Card A1702 (CONTRACTS-17.md 2.4 rule 3): a Mac whose engine is too old
 // for this phone (row 24) needs an update, which only its Mac can make: its
 // row says so, with the line of what to do and its "Try again", in place of
 // the row of 5.3 that would say the same once more.
@@ -50,7 +50,7 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
         return false
     }
 
-    /// Card A1602. Its engine is older than this phone (row 24): an update that only its Mac can make.
+    /// Card A1702. Its engine is older than this phone (row 24): an update that only its Mac can make.
     var needsUpdate: Bool { link == .problem(.updateHost) }
 
     /// "Connected", "Connecting…", "Not connected" or "Needs an update".
@@ -63,7 +63,7 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Card A1602. What to do for a Mac that needs an update, under its state; nil for any other.
+    /// Card A1702. What to do for a Mac that needs an update, under its state; nil for any other.
     var updateLine: String? {
         needsUpdate ? "Update Bastion on \(machine.name) from your Mac." : nil
     }
@@ -166,7 +166,7 @@ struct MachinesSheet: View {
 }
 
 /// One machine: its glyph in a rounded square of its color, its name, its
-/// state with a dot, its address, and what runs on it. Card A1602: or what
+/// state with a dot, its address, and what runs on it. Card A1702: or what
 /// to do for it (`note`), a step brighter.
 private struct MachineRowView: View {
     var glyph: String
@@ -203,7 +203,7 @@ private struct MachineRowView: View {
                     .lineLimit(1)
                 HStack(spacing: W.machineGap) {
                     PhoneDot(color: stateColor, size: W.machineDot, pulses: pulses)
-                    // Card A1602: the state stays on one line ("Needs an update" is the longest); the address gives way.
+                    // Card A1702: the state stays on one line ("Needs an update" is the longest); the address gives way.
                     Text(stateWord)
                         .foregroundStyle(stateColor)
                         .lineLimit(1)
@@ -238,7 +238,7 @@ private struct MachineRowView: View {
     }
 }
 
-/// Card A1602. "Try again" of a Mac that needs an update, under its line and in line with its name: the first
+/// Card A1702. "Try again" of a Mac that needs an update, under its line and in line with its name: the first
 /// button of a row of 5.3 (`PairedHostRowView`), which calls `actions.tryAgain` as that one does, under the same
 /// identifier. A new try finds the Mac updated, or the same row again.
 private struct MachineTryAgain: View {

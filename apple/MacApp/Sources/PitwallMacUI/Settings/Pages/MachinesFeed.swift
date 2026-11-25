@@ -15,7 +15,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
         case runningHere, connected, connecting
         /// Not connected, and why, in the words of the "+" menu.
         case notConnected(String)
-        /// Card A1602 (CONTRACTS-16.md 2.4). Its engine answered "update required", with the reason line
+        /// Card A1702 (CONTRACTS-17.md 2.4). Its engine answered "update required", with the reason line
         /// ("Update Bastion on <machine>." or "Update Bastion on this Mac."). Not connected, so in its color.
         case needsUpdate(String)
 
@@ -50,7 +50,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
             }
         }
 
-        /// Card A1602. The line under the name of a machine that needs an update; nil for the other states.
+        /// Card A1702. The line under the name of a machine that needs an update; nil for the other states.
         var reason: String? {
             if case .needsUpdate(let line) = self { return line }
             return nil
@@ -107,7 +107,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
     }
 
     /// Ready, connecting for the first time, or not connected: once a try failed, the next tries say why, as the
-    /// "+" menu does, and the row does not blink between two states. Card A1602: refused with `UPDATE_REQUIRED`, it
+    /// "+" menu does, and the row does not blink between two states. Card A1702: refused with `UPDATE_REQUIRED`, it
     /// needs an update, with `reason` as its line (the feed keeps it so while card A977 tries it again).
     static func state(_ facts: AppModel.MachineFacts) -> State {
         switch facts.connection {
@@ -119,7 +119,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
         }
     }
 
-    // Card A1602 (CONTRACTS-16.md 2.4): a machine that needs an update.
+    // Card A1702 (CONTRACTS-17.md 2.4): a machine that needs an update.
 
     /// The reason line of a host too old for this Mac: `AppModel.updateText` with no range in the reject.
     @MainActor
@@ -163,7 +163,7 @@ struct MachineEntry: Equatable, Identifiable, Sendable {
 /// the app's `onChange` from its first page on, and reads the hosts again only while a page shows them (`watch`):
 /// the app changes at each of its redraws, and the Settings window is mostly closed (card A951b).
 ///
-/// Card A1602. It also keeps, at every change, the reason line of each host that needs an update (`updates`): a
+/// Card A1702. It also keeps, at every change, the reason line of each host that needs an update (`updates`): a
 /// host refused with `UPDATE_REQUIRED` stays so in `facts` while card A977 tries it again, and the status bar's
 /// Machines menu reads the same lines (`updateLine(of:)`). The status bar makes the feed of its app at launch.
 @MainActor
@@ -175,7 +175,7 @@ final class MachinesFeed: ObservableObject {
     /// Opens a menu under `anchor`, at its right edge when `rightAligned`, and answers whether an item was picked.
     /// A test gives its own: a menu that pops up waits for the mouse.
     var present: @MainActor (_ menu: NSMenu, _ anchor: NSView?, _ rightAligned: Bool) -> Bool = MachinesFeed.popUp
-    /// Card A1602. The reason line of each host that needs an update, by host ID, as the last change of the app
+    /// Card A1702. The reason line of each host that needs an update, by host ID, as the last change of the app
     /// left them (`MachineEntry.updateLine`).
     private(set) var updates: [String: String] = [:]
 
@@ -205,7 +205,7 @@ final class MachinesFeed: ObservableObject {
         app.onChange = { [weak self] in
             previous?()
             guard let self else { return }
-            // Card A1602: at every change, as a refusal and the tries after it come while no page shows.
+            // Card A1702: at every change, as a refusal and the tries after it come while no page shows.
             self.noteUpdates()
             guard self.isWatched else { return }
             self.refresh()
@@ -234,7 +234,7 @@ final class MachinesFeed: ObservableObject {
     /// while no page shows them.
     var current: [AppModel.MachineFacts] { app.map { shown($0.machineFacts) } ?? facts }
 
-    // Card A1602: the machines that need an update.
+    // Card A1702: the machines that need an update.
 
     /// The reason line of `input` now when it needs an update, else nil: from its state and the line kept at the
     /// last change. The status bar's Machines menu asks it at each of its reads.
@@ -266,7 +266,7 @@ final class MachinesFeed: ObservableObject {
 
     // The host chip's menu.
 
-    /// The menu that the host chip opens for this host: the same items, which do the same. Card A1602: for a
+    /// The menu that the host chip opens for this host: the same items, which do the same. Card A1702: for a
     /// machine too old for this Mac, "Update…" first, which opens "Add a machine" as "Add a machine…" does; its
     /// check finds the machine's record and installs with `--update`. A machine newer than this Mac has none:
     /// this Mac is the one to update.

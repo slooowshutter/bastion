@@ -72,10 +72,10 @@ public struct ComposerModel: Equatable, Sendable {
     public var hostColorHex = ""
     /// A turn of the chat runs.
     public var isRunning = false
-    /// Card A1601. The workspace of the chat is not ready yet: what its
+    /// Card A1701. The workspace of the chat is not ready yet: what its
     /// setup does now (`WorkspaceList.stepText`). `nil`: it is ready.
     public var workspaceStep: String?
-    /// Card A1601. `ChatState.sessionState` of the chat: with it, a prompt
+    /// Card A1701. `ChatState.sessionState` of the chat: with it, a prompt
     /// of the queue says what it waits for (`QueueReason`). `nil`: not
     /// given; a prompt says "Queued", or "Sends when this turn ends" while
     /// `isRunning`.
@@ -410,7 +410,7 @@ public enum ComposerID {
 /// one and the box. A row has the identifier `ComposerID.queueRow(id)`:
 /// `queueRowHeight` high, corners of `queueRowRadius`, `surface` behind, a
 /// border of 1 in `line`, `queueRowPaddingX` at each side, and from the
-/// left, `queueRowInnerGap` apart: why the prompt waits (card A1601,
+/// left, `queueRowInnerGap` apart: why the prompt waits (card A1701,
 /// `QueueReason`), or "Sending" when `sending` (`Theme.Font.ui(queueLabelSize)`,
 /// `mute`; as wide as its words, else the room that the prompt's text
 /// leaves but at least half of the room, cut with "…"); the text of the
@@ -1059,7 +1059,7 @@ public final class ComposerView: NSView {
         countWhileWaiting()
     }
 
-    // MARK: - Why a prompt waits (card A1601)
+    // MARK: - Why a prompt waits (card A1701)
 
     /// The clock of "Waiting for <machine> · <n> s". A test gives its own.
     var now: @MainActor () -> Date = { Date() }
@@ -2178,7 +2178,7 @@ private final class QueueRowView: NSView {
     private let text: NSTextField
     let cancelButton = NSButton()
 
-    /// `stateText`: "Sending", or why the prompt waits (card A1601).
+    /// `stateText`: "Sending", or why the prompt waits (card A1701).
     init(entry: ChatQueueRow, state stateText: String) {
         state = NSTextField(labelWithString: stateText)
         state.font = Theme.Font.ui(Look.queueLabelSize)
@@ -2231,7 +2231,7 @@ private final class QueueRowView: NSView {
         fatalError("QueueRowView is made in code")
     }
 
-    /// Card A1601. The words before the prompt change in place: the count
+    /// Card A1701. The words before the prompt change in place: the count
     /// of a wait grows each second.
     func setState(_ text: String) {
         guard state.stringValue != text else { return }
@@ -2243,7 +2243,7 @@ private final class QueueRowView: NSView {
         super.layout()
         let cancelSide: CGFloat = 20
         cancelButton.frame = NSRect(x: bounds.width - Look.queueRowPaddingX - cancelSide, y: (bounds.height - cancelSide) / 2, width: cancelSide, height: cancelSide)
-        // Card A1601: a reason is longer than "Queued". It gives way to the
+        // Card A1701: a reason is longer than "Queued". It gives way to the
         // prompt's text, down to half of the room.
         let room = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - Look.queueRowPaddingX)
         let promptWidth = ceil(text.fittingSize.width) + 2

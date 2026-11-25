@@ -5,7 +5,7 @@ import Testing
 
 @testable import PitwallMacUI
 
-// Card A1602 (CONTRACTS-16.md 2.4, bug 3 of docs/BUGS.md): a machine whose
+// Card A1702 (CONTRACTS-17.md 2.4, bug 3 of docs/BUGS.md): a machine whose
 // engine answered "update required" says "Needs an update", with its reason
 // line under its name, in Settings › Machines and in the status bar's
 // Machines menu; it keeps that state while card A977 tries it again every
@@ -14,17 +14,17 @@ import Testing
 // the test moves, and a dial can be held to look at the retry in the middle.
 // Nothing reaches a real host; no token is read from the Keychain.
 
-private let a1602Token = "a1602-secret-Wm4Tq8Zc"
-private let a1602Shots = URL(fileURLWithPath: "/tmp/a1602-shots")
-private let a1602ThisMac = MachinesThisMac(model: "MacBook Pro (16-inch, Nov 2024)", system: "macOS 26.1")
-private let a1602Build = "0a0e1d32ab12"
+private let a1702Token = "a1702-secret-Wm4Tq8Zc"
+private let a1702Shots = URL(fileURLWithPath: "/tmp/a1702-shots")
+private let a1702ThisMac = MachinesThisMac(model: "MacBook Pro (16-inch, Nov 2024)", system: "macOS 26.1")
+private let a1702Build = "0a0e1d32ab12"
 
-private struct A1602Down: Error, CustomStringConvertible {
+private struct A1702Down: Error, CustomStringConvertible {
     var description: String { "the host does not answer" }
 }
 
 /// What a host in memory answers to `hello`.
-private enum A1602Answer: Sendable {
+private enum A1702Answer: Sendable {
     case welcome
     /// `UPDATE_REQUIRED` with this range: (0, 0) is a host older than this app, a range above
     /// `Limits.protocolVersionMin` one newer.
@@ -33,7 +33,7 @@ private enum A1602Answer: Sendable {
 
 /// A host in memory: it answers each `hello` as the test says, and counts the dials. While it is down a dial
 /// fails; while it holds, a dial waits for `release()`, and the connection stays `connecting`.
-private actor A1602Host {
+private actor A1702Host {
     private struct Link {
         var queue: [Data?] = []
         var waiter: CheckedContinuation<Data?, Never>?
@@ -41,7 +41,7 @@ private actor A1602Host {
     }
 
     private var links: [Int: Link] = [:]
-    private var answer: A1602Answer
+    private var answer: A1702Answer
     private var down = false
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -49,13 +49,13 @@ private actor A1602Host {
     private let build: String
     private(set) var dials = 0
 
-    init(hostID: String, build: String = a1602Build, answer: A1602Answer) {
+    init(hostID: String, build: String = a1702Build, answer: A1702Answer) {
         self.hostID = hostID
         self.build = build
         self.answer = answer
     }
 
-    func answer(_ answer: A1602Answer) { self.answer = answer }
+    func answer(_ answer: A1702Answer) { self.answer = answer }
     func goDown() { down = true }
     func comeUp() { down = false }
     func hold() { holding = true }
@@ -72,7 +72,7 @@ private actor A1602Host {
 
     func accept() async throws -> Int {
         if holding { await withCheckedContinuation { held.append($0) } }
-        guard !down else { throw A1602Down() }
+        guard !down else { throw A1702Down() }
         dials += 1
         links[dials] = Link()
         return dials
@@ -136,26 +136,26 @@ private actor A1602Host {
     }
 }
 
-private struct A1602Dialer: TransportDialer {
-    let host: A1602Host
-    func dial() async throws -> any Transport { A1602Transport(host: host, link: try await host.accept()) }
+private struct A1702Dialer: TransportDialer {
+    let host: A1702Host
+    func dial() async throws -> any Transport { A1702Transport(host: host, link: try await host.accept()) }
 }
 
-private struct A1602Transport: Transport {
-    let host: A1602Host
+private struct A1702Transport: Transport {
+    let host: A1702Host
     let link: Int
     func send(_ frame: Data) async throws { try await host.received(link, frame) }
     func receive() async throws -> Data? { await host.next(link) }
     func close() async { await host.cut(link) }
 }
 
-private struct A1602Tokens: TokenStore {
-    func token(forHost hostID: String) throws -> String? { a1602Token }
+private struct A1702Tokens: TokenStore {
+    func token(forHost hostID: String) throws -> String? { a1702Token }
     func setToken(_ token: String?, forHost hostID: String) throws {}
 }
 
 @MainActor
-private final class A1602QuietPoster: NotificationPoster {
+private final class A1702QuietPoster: NotificationPoster {
     var onOpen: (@MainActor (_ chatID: String, _ workspaceID: String) -> Void)?
     func requestPermission() {}
     func post(id: String, notification: ChatNotification) {}
@@ -163,7 +163,7 @@ private final class A1602QuietPoster: NotificationPoster {
 
 /// The clock of A977's retry, moved by hand: each wait is pending until `tick()`; a cancelled wait throws.
 @MainActor
-private final class A1602Clock {
+private final class A1702Clock {
     private var sleepers: [Int: CheckedContinuation<Void, any Error>] = [:]
     private var made = 0
 
@@ -192,7 +192,7 @@ private final class A1602Clock {
 
 /// What a test's closures keep: a closure of the main actor may not change a captured variable.
 @MainActor
-private final class A1602Kept<Value> {
+private final class A1702Kept<Value> {
     var values: [Value] = []
 }
 
@@ -200,18 +200,18 @@ private final class A1602Kept<Value> {
 /// (connected), Work Mac (older than this app: "Update Bastion on Work Mac.") and Lab Mac (newer than this app:
 /// "Update Bastion on this Mac."). The page's feed watches the hosts as a page that shows them does.
 @MainActor
-private final class A1602Bench {
+private final class A1702Bench {
     let app: AppModel
     let dock: DockAppHost
-    let clock = A1602Clock()
-    let local = A1602Host(hostID: "host-local", build: "dev", answer: .welcome)
-    let home = A1602Host(hostID: "host-home", answer: .welcome)
-    let work = A1602Host(hostID: "host-work", answer: .updateRequired(min: 0, max: 0))
-    let lab = A1602Host(hostID: "host-lab", answer: .updateRequired(min: 9, max: 9))
+    let clock = A1702Clock()
+    let local = A1702Host(hostID: "host-local", build: "dev", answer: .welcome)
+    let home = A1702Host(hostID: "host-home", answer: .welcome)
+    let work = A1702Host(hostID: "host-work", answer: .updateRequired(min: 0, max: 0))
+    let lab = A1702Host(hostID: "host-lab", answer: .updateRequired(min: 9, max: 9))
     let feed: MachinesFeed
     let reader: AppStatusReader
-    private let suite = "pitwall.test.a1602.\(UUID().uuidString)"
-    private let root = URL(fileURLWithPath: "/tmp/pw-a1602-\(UUID().uuidString.prefix(8))")
+    private let suite = "pitwall.test.a1702.\(UUID().uuidString)"
+    private let root = URL(fileURLWithPath: "/tmp/pw-a1702-\(UUID().uuidString.prefix(8))")
 
     init() async throws {
         dock = dockHost()
@@ -219,8 +219,8 @@ private final class A1602Bench {
             config: AppConfig(
                 enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"),
                 hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root),
-            tokens: A1602Tokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
-        app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A1602QuietPoster() })
+            tokens: A1702Tokens(), defaults: try #require(UserDefaults(suiteName: suite)), dock: dock)
+        app.notifier = Notifier(bundleIdentifier: nil, makePoster: { A1702QuietPoster() })
         app.appIsActive = { false }
         let clock = clock
         app.waitForUpdateRetry = { try await clock.sleep($0) }
@@ -232,8 +232,8 @@ private final class A1602Bench {
         let hosts = ["rec-local": local, "rec-home": home, "rec-work": work, "rec-lab": lab]
         app.makeConnection = { record in
             Connection(
-                dialer: A1602Dialer(host: hosts[record.id] ?? A1602Host(hostID: "", answer: .welcome)),
-                credentials: Credentials(deviceID: record.deviceID, token: a1602Token, build: "test"),
+                dialer: A1702Dialer(host: hosts[record.id] ?? A1702Host(hostID: "", answer: .welcome)),
+                credentials: Credentials(deviceID: record.deviceID, token: a1702Token, build: "test"),
                 timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0, 0.2, 0.5, 1]))
         }
         for (id, name, endpoint) in [
@@ -243,7 +243,7 @@ private final class A1602Bench {
             ("rec-lab", "Lab Mac", .webSocket(url: try #require(URL(string: "ws://100.64.0.9:7433/v1/socket")))),
         ] {
             try await app.addHost(
-                HostRecord(id: id, name: name, shortName: String(name.prefix(4)), colorHex: "#5b8def", endpoint: endpoint, deviceID: "device-a1602"))
+                HostRecord(id: id, name: name, shortName: String(name.prefix(4)), colorHex: "#5b8def", endpoint: endpoint, deviceID: "device-a1702"))
         }
         try await waitUntil("This Mac and Home Mac are ready, Work Mac and Lab Mac refused this app, each with its timer", seconds: 120) {
             self.connection("rec-local") == .ready && self.connection("rec-home") == .ready
@@ -265,7 +265,7 @@ private final class A1602Bench {
 
     /// The host's row of the Machines page, as the page words it now.
     func row(_ id: String) -> MachineEntry? {
-        MachineEntry.lines(feed.facts, thisMac: a1602ThisMac).first { $0.id == id }
+        MachineEntry.lines(feed.facts, thisMac: a1702ThisMac).first { $0.id == id }
     }
 
     /// The host's row of the status bar's Machines menu, read now.
@@ -275,8 +275,8 @@ private final class A1602Bench {
 }
 
 @MainActor
-private func withA1602(_ test: @MainActor (A1602Bench) async throws -> Void) async throws {
-    let bench = try await A1602Bench()
+private func withA1702(_ test: @MainActor (A1702Bench) async throws -> Void) async throws {
+    let bench = try await A1702Bench()
     do {
         try await test(bench)
     } catch {
@@ -286,7 +286,7 @@ private func withA1602(_ test: @MainActor (A1602Bench) async throws -> Void) asy
     await bench.stop()
 }
 
-private func a1602Facts(
+private func a1702Facts(
     _ connection: ConnectionState, reason: String = "", failed: Bool = false, isLocal: Bool = false
 ) -> AppModel.MachineFacts {
     AppModel.MachineFacts(
@@ -295,20 +295,20 @@ private func a1602Facts(
 }
 
 @MainActor
-private func a1602Titles(_ menu: NSMenu?) -> [String] {
+private func a1702Titles(_ menu: NSMenu?) -> [String] {
     (menu?.items ?? []).map { $0.isSeparatorItem ? "—" : "\($0.title) \($0.isEnabled ? "on" : "off")" }
 }
 
 // MARK: - The words
 
-@MainActor @Test func a1602_theRowOfAMachineThatNeedsAnUpdate() {
+@MainActor @Test func a1702_theRowOfAMachineThatNeedsAnUpdate() {
     let older = MachineEntry.olderHostLine("Studio")
     #expect(older == "Update Bastion on Studio.")
     #expect(MachineEntry.olderMacLine == "Update Bastion on this Mac.")
 
     // Refused with UPDATE_REQUIRED: "Needs an update", not "Not connected", with its line under the name.
     for line in [older, MachineEntry.olderMacLine] {
-        let row = MachineEntry.line(a1602Facts(.rejected(.updateRequired), reason: line, failed: true), thisMac: a1602ThisMac)
+        let row = MachineEntry.line(a1702Facts(.rejected(.updateRequired), reason: line, failed: true), thisMac: a1702ThisMac)
         #expect(row.state == .needsUpdate(line))
         #expect(row.state.word == "Needs an update")
         #expect(row.state.reason == line, "the line under the name")
@@ -317,16 +317,16 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
     }
 
     // Every other state is as before, with no line under the name.
-    #expect(MachineEntry.state(a1602Facts(.rejected(.revoked), reason: "Refused by Studio: revoked")) == .notConnected("Refused by Studio: revoked"))
-    #expect(MachineEntry.state(a1602Facts(.disconnected)) == .notConnected(""))
-    #expect(MachineEntry.state(a1602Facts(.connecting)) == .connecting)
-    #expect(MachineEntry.state(a1602Facts(.ready)) == .connected)
-    #expect(MachineEntry.state(a1602Facts(.ready, isLocal: true)) == .runningHere)
+    #expect(MachineEntry.state(a1702Facts(.rejected(.revoked), reason: "Refused by Studio: revoked")) == .notConnected("Refused by Studio: revoked"))
+    #expect(MachineEntry.state(a1702Facts(.disconnected)) == .notConnected(""))
+    #expect(MachineEntry.state(a1702Facts(.connecting)) == .connecting)
+    #expect(MachineEntry.state(a1702Facts(.ready)) == .connected)
+    #expect(MachineEntry.state(a1702Facts(.ready, isLocal: true)) == .runningHere)
     let others: [MachineEntry.State] = [.runningHere, .connected, .connecting, .notConnected("x")]
     #expect(others.allSatisfy { $0.reason == nil })
 }
 
-@MainActor @Test func a1602_theLineIsKeptWhileTheHostIsTriedAgainAndNoLonger() {
+@MainActor @Test func a1702_theLineIsKeptWhileTheHostIsTriedAgainAndNoLonger() {
     let older = MachineEntry.olderHostLine("Work Mac")
     let newer = MachineEntry.olderMacLine
     let socket = "Could not connect to the server. (NSURLErrorDomain -1004)"
@@ -366,7 +366,7 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
     }
 }
 
-@MainActor @Test func a1602_theStatusBarsMachinesMenuSaysItNeedsAnUpdate() throws {
+@MainActor @Test func a1702_theStatusBarsMachinesMenuSaysItNeedsAnUpdate() throws {
     let older = MachineEntry.olderHostLine("Work Mac")
     var state = AppStatusState()
     state.machines = [
@@ -375,7 +375,7 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
         AppStatusState.Machine(id: "lab", name: "Lab Mac", state: .needsUpdate(MachineEntry.olderMacLine)),
     ]
     state.hostID = "work"
-    let dialed = A1602Kept<String>()
+    let dialed = A1702Kept<String>()
     var actions = AppStatusActions.none
     actions.connectAgain = { dialed.values.append($0) }
     let item = try #require(AppStatusWords.host(state, actions))
@@ -409,8 +409,8 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
 
 // MARK: - On the app
 
-@MainActor @Test func a1602_aRefusedHostNeedsAnUpdateOnThePageAndInTheMenu() async throws {
-    try await withA1602 { bench in
+@MainActor @Test func a1702_aRefusedHostNeedsAnUpdateOnThePageAndInTheMenu() async throws {
+    try await withA1702 { bench in
         try await waitUntil("the page and the menu say which machine needs an update", seconds: 30) {
             bench.row("rec-work")?.state == .needsUpdate("Update Bastion on Work Mac.")
                 && bench.row("rec-lab")?.state == .needsUpdate("Update Bastion on this Mac.")
@@ -422,21 +422,21 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
         #expect(bench.menuRow("rec-home")?.state == .ready)
 
         // The window's search and the command bar find it by its state.
-        let rows = MachinesPageRows.rows(of: bench.feed, thisMac: a1602ThisMac)
+        let rows = MachinesPageRows.rows(of: bench.feed, thisMac: a1702ThisMac)
         #expect(rows.first { $0.id == MachinesPageRows.host("rec-work") }?.keywords.contains("Needs an update") == true)
 
         // The Dashboard's Machines page reads the same feed.
-        let cards = DashboardMachine.make(facts: bench.feed.facts, hosts: [], state: DashboardState(), thisMac: a1602ThisMac)
+        let cards = DashboardMachine.make(facts: bench.feed.facts, hosts: [], state: DashboardState(), thisMac: a1702ThisMac)
         #expect(cards.first { $0.id == "rec-work" }?.state == .needsUpdate("Update Bastion on Work Mac."))
     }
 }
 
-@MainActor @Test func a1602_theRowKeepsItsStateWhileA977TriesAgainAndLeavesItWhenTheHostIsDownOrUpdated() async throws {
-    try await withA1602 { bench in
+@MainActor @Test func a1702_theRowKeepsItsStateWhileA977TriesAgainAndLeavesItWhenTheHostIsDownOrUpdated() async throws {
+    try await withA1702 { bench in
         try await waitUntil("Work Mac needs an update", seconds: 30) { bench.row("rec-work")?.state == .needsUpdate("Update Bastion on Work Mac.") }
 
         // At every change of the app: what the app has, what the page's row says, what the menu's row says.
-        let seen = A1602Kept<(ConnectionState?, MachineEntry.State?, AppStatusState.Machine.State?)>()
+        let seen = A1702Kept<(ConnectionState?, MachineEntry.State?, AppStatusState.Machine.State?)>()
         let previous = bench.app.onChange
         bench.app.onChange = { [weak bench] in
             previous?()
@@ -485,8 +485,8 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
     }
 }
 
-@MainActor @Test func a1602_updateComesFirstInTheMenuOfAMachineTooOldAndOpensAddAMachine() async throws {
-    try await withA1602 { bench in
+@MainActor @Test func a1702_updateComesFirstInTheMenuOfAMachineTooOldAndOpensAddAMachine() async throws {
+    try await withA1702 { bench in
         try await waitUntil("Work Mac and Lab Mac need an update", seconds: 30) {
             bench.row("rec-work")?.state.reason != nil && bench.row("rec-lab")?.state.reason != nil
         }
@@ -494,14 +494,14 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
         // Work Mac is older than this Mac: "Update…" first, then the chip's own items.
         let menu = try #require(bench.feed.menu(forHost: "rec-work"))
         let chip = try #require(bench.app.fullHostChipMenu(forHost: "rec-work"))
-        #expect(a1602Titles(menu) == ["Update… on"] + a1602Titles(chip))
+        #expect(a1702Titles(menu) == ["Update… on"] + a1702Titles(chip))
         #expect(menu.items[0].identifier?.rawValue == MachinesFeed.updateItem)
         #expect(menu.items[0].toolTip == "Update Bastion on Work Mac.")
         #expect(menu.items[1].title == "Connect again" && menu.items[1].isEnabled)
 
         // Lab Mac is newer: this Mac is the one to update, and nothing on Lab Mac is. Home Mac is connected.
-        #expect(bench.feed.menu(forHost: "rec-lab").map(a1602Titles) == a1602Titles(bench.app.fullHostChipMenu(forHost: "rec-lab")))
-        #expect(bench.feed.menu(forHost: "rec-home").map(a1602Titles) == a1602Titles(bench.app.fullHostChipMenu(forHost: "rec-home")))
+        #expect(bench.feed.menu(forHost: "rec-lab").map(a1702Titles) == a1702Titles(bench.app.fullHostChipMenu(forHost: "rec-lab")))
+        #expect(bench.feed.menu(forHost: "rec-home").map(a1702Titles) == a1702Titles(bench.app.fullHostChipMenu(forHost: "rec-home")))
 
         // The "…" of the row: "Update…" opens "Add a machine", as "Add a machine…" does.
         bench.feed.present = { menu, _, rightAligned in
@@ -516,10 +516,10 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
         #expect(!bench.app.addMachineSheetIsOpen)
 
         // No token in the rows, the menus or their tooltips.
-        var said = MachineEntry.lines(bench.feed.facts, thisMac: a1602ThisMac).map { "\($0)" }
+        var said = MachineEntry.lines(bench.feed.facts, thisMac: a1702ThisMac).map { "\($0)" }
         said += (bench.reader.read().machines).map { "\($0)" }
         said += menu.items.flatMap { [$0.title, $0.toolTip ?? ""] }
-        #expect(!said.contains { $0.contains(a1602Token) })
+        #expect(!said.contains { $0.contains(a1702Token) })
     }
 }
 
@@ -527,8 +527,8 @@ private func a1602Titles(_ menu: NSMenu?) -> [String] {
 
 /// A Settings window at the Machines page that never comes on the screen, with this Mac's words fixed.
 @MainActor
-private final class A1602Window {
-    let suite = "pitwall.test.a1602.window.\(UUID().uuidString)"
+private final class A1702Window {
+    let suite = "pitwall.test.a1702.window.\(UUID().uuidString)"
     let style: StyleModel
     let controller: SettingsWindowController
 
@@ -536,7 +536,7 @@ private final class A1602Window {
         _ = NSApplication.shared
         style = StyleModel(defaults: try #require(UserDefaults(suiteName: suite)))
         style.select(theme)
-        let groups = SettingsPage.groups.map { group in group.map { $0.id == .machines ? SettingsPage.machinesPage(thisMac: a1602ThisMac) : $0 } }
+        let groups = SettingsPage.groups.map { group in group.map { $0.id == .machines ? SettingsPage.machinesPage(thisMac: a1702ThisMac) : $0 } }
         controller = SettingsWindowController(style: style, drawsLights: true, groups: groups)
         controller.model.app = app
         controller.model.page = .machines
@@ -548,24 +548,24 @@ private final class A1602Window {
     }
 
     /// The window as a PNG once it shows `red` dots of a machine not connected in the column of the states, also
-    /// kept in /tmp/a1602-shots as `name`.
+    /// kept in /tmp/a1702-shots as `name`.
     func shot(_ name: String, red: Int) async throws -> Data {
         var png: Data?
         try await waitUntil("\(name) shows \(red) machines not connected", seconds: 30) {
             controller.window?.contentView?.layoutSubtreeIfNeeded()
             png = try? controller.picture()
-            return png.map { a1602Dots(StatusBarLook.toneColor(.error), in: $0) == red } ?? false
+            return png.map { a1702Dots(StatusBarLook.toneColor(.error), in: $0) == red } ?? false
         }
         let shot = try #require(png)
-        try FileManager.default.createDirectory(at: a1602Shots, withIntermediateDirectories: true)
-        try shot.write(to: a1602Shots.appendingPathComponent(name))
+        try FileManager.default.createDirectory(at: a1702Shots, withIntermediateDirectories: true)
+        try shot.write(to: a1702Shots.appendingPathComponent(name))
         return shot
     }
 }
 
 /// The dots of `color` in the column of the states of the Machines page: runs of rows that hold a pixel of it.
 @MainActor
-private func a1602Dots(_ color: NSColor, in png: Data) -> Int {
+private func a1702Dots(_ color: NSColor, in png: Data) -> Int {
     guard let bitmap = NSBitmapImageRep(data: png), let target = color.usingColorSpace(bitmap.colorSpace) else { return -1 }
     let scale = CGFloat(bitmap.pixelsWide) / SettingsMetrics.width
     let right = SettingsMetrics.side + SettingsMetrics.pageWidth
@@ -593,15 +593,15 @@ private func a1602Dots(_ color: NSColor, in png: Data) -> Int {
     return runs
 }
 
-@MainActor @Test func a1602_picturesOfThePage() async throws {
-    try await withA1602 { bench in
+@MainActor @Test func a1702_picturesOfThePage() async throws {
+    try await withA1702 { bench in
         try await waitUntil("Work Mac and Lab Mac need an update", seconds: 30) {
             bench.row("rec-work")?.state.reason != nil && bench.row("rec-lab")?.state.reason != nil
         }
         for theme in ["graphite", "clay"] {
-            let window = try A1602Window(theme: theme, app: bench.app)
+            let window = try A1702Window(theme: theme, app: bench.app)
             defer { window.finish() }
-            let png = try await window.shot("a1602-machines-\(theme).png", red: 2)
+            let png = try await window.shot("a1702-machines-\(theme).png", red: 2)
             #expect(!png.isEmpty)
         }
     }

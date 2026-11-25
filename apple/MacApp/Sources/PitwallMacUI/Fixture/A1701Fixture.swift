@@ -1,9 +1,9 @@
 import AppKit
 import PitwallKit
 
-// Card A1601. Waits that say what they wait for, on the fixture's dock window,
+// Card A1701. Waits that say what they wait for, on the fixture's dock window,
 // for the pictures (`PitwallApp --fixture --quiet-waits <state>`,
-// CONTRACTS-16.md 2.3): the Changes drawer in front, and the chat in front,
+// CONTRACTS-17.md 2.3): the Changes drawer in front, and the chat in front,
 // "Tie-break rule", with a prompt in its queue. Sample texts only: no host.
 //
 //   slow     (the default) bug 7 of 20 Nov: git does not answer on Home Mac.
@@ -87,7 +87,7 @@ extension DockWindowController {
         chat.render()
         chat.renderPane(slot)
         // `ChatController` gives the composer neither the session nor the
-        // workspace's step yet (the report of card A1601): the picture sets
+        // workspace's step yet (the report of card A1701): the picture sets
         // them as it would.
         var model = slot.pane.composer.model
         model.sessionState = quiet.sessionState

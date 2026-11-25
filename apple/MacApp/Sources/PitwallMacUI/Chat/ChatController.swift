@@ -520,6 +520,11 @@ public final class ChatController {
         case .starting, .running, .compacting: composer.isRunning = true
         default: composer.isRunning = false
         }
+        // Part 17 (CONTRACTS-17.md 2.3 rule 3): a queued prompt says why it
+        // waits, from the session and the workspace's setup step.
+        composer.sessionState = state.sessionState
+        let workspace = hosts().first { $0.chip.id == shown.hostID }?.work.workspaces.first { $0.workspaceID == shown.workspaceID }
+        if let workspace, workspace.state == .creating { composer.workspaceStep = WorkspaceList.stepText(workspace.step) }
         // Card A935: no chat from the app in a workspace that moves or
         // moved (CONTRACTS-8.md 7.12); the composer says why.
         composer.isEnabled = isReady(shown.hostID) && moved == nil
