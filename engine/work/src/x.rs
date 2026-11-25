@@ -268,8 +268,6 @@ impl Engine {
     /// Called by the Vault (E1803) when the Client ID of X changes or is
     /// removed: signs X out, as `sign_out_x` does, and forgets a sign-in
     /// begun with the old Client ID (CONTRACTS-18.md 2.2).
-    // ponytail: unused until the other card of part 18 calls it.
-    #[allow(dead_code)]
     pub(crate) async fn sign_out_for_vault(&self) {
         lock(&self.x_state().pending).take();
         if let Err(error) = self.x_remove_file().await {
