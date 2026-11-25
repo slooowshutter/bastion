@@ -274,7 +274,9 @@ final class DashboardIdeas: ObservableObject {
     /// Card A1802. The post a link opened: the list shows its row once it holds it.
     @Published var revealPost: DashboardRowKey?
     /// Card A1802. What the list shows, and the words searched.
-    @Published private(set) var kind = DashboardIdeasKind.all
+    @Published private(set) var kind = DashboardIdeasKind.all {
+        didSet { readsAll() }
+    }
     @Published private(set) var query = ""
 
     private weak var dashboard: DashboardModel?
@@ -393,23 +395,31 @@ final class DashboardIdeas: ObservableObject {
     /// Searches the ideas and the posts. While words are searched, every older post is read, so none is left out.
     func search(_ words: String) {
         query = words
-        x?.readsAll = !Self.folded(words).isEmpty
+        readsAll()
     }
+
+    /// Every older post is read while words are searched in a list that shows posts.
+    private func readsAll() {
+        x?.readsAll = kind != .ideas && !Self.folded(query).isEmpty
+    }
+
+    /// True when the list shows posts: the older ones are read as its end comes in sight.
+    var showsPosts: Bool { kind != .ideas }
 
     /// A text as the search compares it: no case, no accent, no spaces around.
     nonisolated static func folded(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
     }
 
-    /// The list: the ideas and the posts that the filters keep, newest first. What is older than a post not read yet
-    /// waits for it (`DashboardX.cutMs`).
+    /// The list: the ideas and the posts that the filters keep, newest first. While posts show, what is older than a
+    /// post not read yet waits for it (`DashboardX.cutMs`); the ideas alone never wait.
     var items: [DashboardIdeasItem] {
         let words = Self.folded(query)
         let folder = x?.folderID ?? ""
         let ideas = kind == .x || !folder.isEmpty ? [] : rows.filter { $0.matches(words) }.map(DashboardIdeasItem.idea)
         let posts = kind == .ideas ? [] : (x?.rows ?? []).filter { $0.matches(words) }.map(DashboardIdeasItem.post)
         let all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
-        guard let cut = x?.cutMs else { return all }
+        guard showsPosts, let cut = x?.cutMs else { return all }
         return all.filter { $0.ms >= cut }
     }
 

@@ -419,7 +419,11 @@ func a1802Spaced(_ text: String) -> String { text.replacingOccurrences(of: "\u{2
 
     // Media: only https on pbs.twimg.com or video.twimg.com; an author's photo on pbs only.
     let allowed = ["https://pbs.twimg.com/media/a.jpg", "https://video.twimg.com/amplify_video/1/vid/a.mp4", "https://PBS.twimg.com/b.png"]
-    let refused = ["http://pbs.twimg.com/media/a.jpg", "https://evil.example/a.jpg", "https://pbs.twimg.com.evil.example/a.jpg", "file:///tmp/a.jpg", "javascript:alert(1)"]
+    let refused = [
+        "http://pbs.twimg.com/media/a.jpg", "https://evil.example/a.jpg", "https://pbs.twimg.com.evil.example/a.jpg", "file:///tmp/a.jpg",
+        "javascript:alert(1)", "https://me@pbs.twimg.com/media/a.jpg", "https://me:secret@pbs.twimg.com/media/a.jpg", "https://pbs.twimg.com:8443/media/a.jpg",
+        "https://video.twimg.com:443/a.mp4",
+    ]
     #expect(allowed.allSatisfy { DashboardXMedia.xAddress(URL(string: $0)) != nil })
     #expect(refused.allSatisfy { DashboardXMedia.xAddress(URL(string: $0)) == nil })
     #expect(DashboardXMedia.xAddress(URL(string: "https://video.twimg.com/a.jpg"), hosts: ["pbs.twimg.com"]) == nil)
@@ -593,7 +597,9 @@ func a1802Spaced(_ text: String) -> String { text.replacingOccurrences(of: "\u{2
     second.offset = UInt64(half)
     second.data = png.suffix(from: half)
     try hosts.answerLast("home", .success(.xMediaChunk(second)), isReadXMedia)
+    try await a35Until("drawn off the main thread") { media.picture(key) != nil }
     #expect(media.picture(key)?.pixels == CGSize(width: 40, height: 30))
+    #expect(media.originals[key] == png, "its bytes kept for a large drawing")
 
     // A video's still: the preview of its medium.
     let video = try #require(x.rows.first { $0.content.media.first?.kind == .video })

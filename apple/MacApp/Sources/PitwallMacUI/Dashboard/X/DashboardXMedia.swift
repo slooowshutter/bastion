@@ -6,10 +6,14 @@ import PitwallKit
 // still of a video or a GIF, an author's photo. A medium the host downloaded
 // is read from it (`read_x_media`, a chunk at a time); else, or when the host
 // cannot give it, from X's address. An author's photo is always X's. Each is
-// read once while the page lives, at most four at a time, and kept in memory.
+// read once while the page lives, at most four at a time, and decoded off the
+// main thread. A row keeps only its small drawing; the bytes of a picture and
+// its large drawing, for the post in front, are kept for the pictures used
+// last, up to 64 MB, and read again when one comes back in front.
 // A video is played from X's address first; when X does not give it, from the
-// host, read into a temporary file. The fixture never reaches the network:
-// what its host does not hold stays unread.
+// host, read into a temporary file, one read of a video at a time; the folder
+// of those files is emptied when the app starts. The fixture never reaches the
+// network: what its host does not hold stays unread.
 
 /// A picture of the page: a medium of a post on its host (`hostID`, its `media_key`), or an author's photo (no host,
 /// its address).
@@ -20,42 +24,84 @@ struct DashboardXPictureKey: Hashable, Sendable {
     static func avatar(_ url: URL) -> DashboardXPictureKey { DashboardXPictureKey(hostID: "", id: url.absoluteString) }
 }
 
-/// A picture that came: its bytes, and its image at each size drawn, made once.
-final class DashboardXPicture: Equatable {
-    let data: Data
-    /// Its size in pixels.
+/// A picture decoded at one size: its drawing, and the size of the picture it was drawn from.
+final class DashboardXPicture: Equatable, @unchecked Sendable {
+    let image: CGImage
+    /// The picture's own size in pixels.
     let pixels: CGSize
-    private var images: [Int: CGImage] = [:]
 
-    /// The long edge of a picture in a row, and in the post in front (640 points at 2x and more).
+    /// The long edge of a picture in a row, and in the post in front or its sheet (640 points at 2x and more).
     static let small = 200
-    static let large = 1600
+    static let large = 2048
 
-    /// Nil when `data` is not an image.
-    init?(_ data: Data) {
+    private init(image: CGImage, pixels: CGSize) {
+        self.image = image
+        self.pixels = pixels
+    }
+
+    /// `data` drawn with its long edge at most `edge` pixels, turned as it was taken; nil when it is not an image.
+    /// ImageIO reads a JPEG at a fraction of its size, so a small one never holds the whole picture in memory. Slow
+    /// for a large picture: called off the main thread.
+    nonisolated static func decode(_ data: Data, edge: Int) -> DashboardXPicture? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0
         else { return nil }
-        self.data = data
-        pixels = CGSize(width: width, height: height)
-    }
-
-    /// The picture with its long edge at most `edge` pixels, turned as it was taken; ImageIO reads a JPEG at a fraction
-    /// of its size, so a small one never holds the whole picture in memory.
-    func image(edge: Int) -> CGImage? {
-        if let image = images[edge] { return image }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: edge, kCGImageSourceShouldCacheImmediately: true,
         ]
-        let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        images[edge] = image
-        return image
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return DashboardXPicture(image: image, pixels: CGSize(width: width, height: height))
     }
 
+    /// The memory its drawing holds.
+    var bytes: Int { image.bytesPerRow * image.height }
+
     static func == (lhs: DashboardXPicture, rhs: DashboardXPicture) -> Bool { lhs === rhs }
+}
+
+/// The pictures used last, each with what it holds in bytes, up to a cap: what is used is kept, the oldest go.
+struct DashboardXRecent {
+    let cap: Int
+    private(set) var bytes = 0
+    /// The oldest first.
+    private(set) var order: [DashboardXPictureKey] = []
+    private var costs: [DashboardXPictureKey: Int] = [:]
+
+    init(cap: Int) {
+        self.cap = cap
+    }
+
+    /// `key` used now, holding `cost` bytes: the keys that no longer fit, the oldest first, which are gone. The one
+    /// used now always stays.
+    mutating func use(_ key: DashboardXPictureKey, cost: Int) -> [DashboardXPictureKey] {
+        remove(key)
+        order.append(key)
+        costs[key] = cost
+        bytes += cost
+        var gone: [DashboardXPictureKey] = []
+        while bytes > cap, order.count > 1 {
+            let oldest = order.removeFirst()
+            bytes -= costs.removeValue(forKey: oldest) ?? 0
+            gone.append(oldest)
+        }
+        return gone
+    }
+
+    /// `key` used now, at the cost it had.
+    mutating func touch(_ key: DashboardXPictureKey) {
+        guard let cost = costs[key], order.last != key else { return }
+        _ = use(key, cost: cost)
+    }
+
+    mutating func remove(_ key: DashboardXPictureKey) {
+        guard let cost = costs.removeValue(forKey: key) else { return }
+        bytes -= cost
+        order.removeAll { $0 == key }
+    }
+
+    func holds(_ key: DashboardXPictureKey) -> Bool { costs[key] != nil }
 }
 
 enum DashboardXPictureState: Equatable {
@@ -75,8 +121,23 @@ enum DashboardXVideoState: Equatable {
 
 @MainActor
 final class DashboardXMedia: ObservableObject {
+    /// Each picture asked for, drawn small once it came.
     @Published private(set) var pictures: [DashboardXPictureKey: DashboardXPictureState] = [:]
+    /// The large drawings of the pictures used last, for the post in front.
+    @Published private(set) var large: [DashboardXPictureKey: DashboardXPicture] = [:]
     @Published private(set) var videos: [DashboardXPictureKey: DashboardXVideoState] = [:]
+    /// The bytes of the pictures used last, read again for a large drawing once gone; with `large`, at most `cap`.
+    private(set) var originals: [DashboardXPictureKey: Data] = [:]
+    /// A test gives a smaller cap.
+    var recent = DashboardXRecent(cap: DashboardXMedia.cap)
+    /// The pictures whose large drawing is wanted, and those drawn now.
+    private var wantsLarge: Set<DashboardXPictureKey> = []
+    private var drawing: Set<DashboardXPictureKey> = []
+    /// Drawings made off the main thread, not back yet.
+    private var decoding = 0
+
+    /// The bytes of the originals and the large drawings kept: 64 MB.
+    static let cap = 64 << 20
 
     /// Reads X's address. A test gives its own.
     var fetch: @Sendable (URL) async throws -> Data = { url in
@@ -107,9 +168,21 @@ final class DashboardXMedia: ObservableObject {
 
     private init(dashboard: DashboardModel) {
         self.dashboard = dashboard
+        _ = Self.clearVideos
+    }
+
+    /// The videos of the runs before are gone once this process shows its first post.
+    private static let clearVideos: Void = clearVideoFolder()
+
+    /// Empties the folder of the videos read from a host.
+    static func clearVideoFolder() {
+        try? FileManager.default.removeItem(at: videoFolder)
     }
 
     private var commands: DashboardCommands? { dashboard.flatMap(DashboardCommands.of) }
+
+    /// A read or a drawing is on its way.
+    var isBusy: Bool { running > 0 || !waiting.isEmpty || decoding > 0 }
     /// The fixture's pictures are its host's alone: it never reaches X.
     var reachesX: Bool { !(dashboard?.isFixture ?? true) }
 
@@ -121,43 +194,131 @@ final class DashboardXMedia: ObservableObject {
     }
 
     /// Reads the picture of `medium` (the photo, or the still of a video) unless it was asked for: from the host when
-    /// it downloaded it, else from X.
+    /// it downloaded it, else from X. Drawn small; its bytes kept a while, for its large drawing.
     func want(_ medium: XPostContent.Media, of row: DashboardXRow) {
         let key = Self.key(medium, of: row)
         guard pictures[key] == nil else { return }
         pictures[key] = .reading
-        let onHost = isStored(medium, of: row)
-        let web = Self.xAddress(medium.pictureURL)
-        enqueue { [weak self] done in
-            guard let self else { return done() }
-            guard onHost, let commands = self.commands else {
-                return self.fromX(web, key, why: "Neither the host nor X gave this picture.", done)
-            }
-            let box = DataBox()
-            self.read(medium.key, preview: medium.kind != .photo, on: row.id.hostID, commands, offset: 0, into: { box.data.append($0) }) { [weak self] result in
-                guard let self else { return done() }
-                switch result {
-                case .success:
-                    if let picture = DashboardXPicture(box.data) {
-                        self.pictures[key] = .shown(picture)
-                        done()
-                    } else {
-                        self.fromX(web, key, why: "The host gave a picture that is not an image.", done)
-                    }
-                case .failure(let failure):
-                    self.fromX(web, key, why: failure.text, done)
-                }
+        load(medium, of: row) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let data):
+                self.draw(data, as: key, keep: true)
+            case .failure(let failure):
+                self.pictures[key] = .failed(failure.text)
             }
         }
     }
 
-    /// Reads an author's photo from X, unless it was asked for.
+    /// The post in front shows `medium` large: its large drawing is made from its bytes, read again when they are gone.
+    func wantLarge(_ medium: XPostContent.Media, of row: DashboardXRow) {
+        let key = Self.key(medium, of: row)
+        wantsLarge.insert(key)
+        if large[key] != nil {
+            recent.touch(key)
+            return
+        }
+        guard !drawing.contains(key) else { return }
+        if let data = originals[key] {
+            drawLarge(data, as: key)
+        } else if case .shown? = pictures[key] {
+            // Its bytes went for room: read again, the small drawing shown meanwhile.
+            drawing.insert(key)
+            load(medium, of: row) { [weak self] result in
+                guard let self else { return }
+                self.drawing.remove(key)
+                if case .success(let data) = result { self.drawLarge(data, as: key) }
+            }
+        } else {
+            want(medium, of: row)
+        }
+    }
+
+    /// Reads an author's photo from X, unless it was asked for. Only its small drawing is kept.
     func want(avatar url: URL?) {
         guard let url = Self.xAddress(url, hosts: ["pbs.twimg.com"]) else { return }
         let key = DashboardXPictureKey.avatar(url)
         guard pictures[key] == nil else { return }
         pictures[key] = .reading
-        enqueue { [weak self] done in self?.fromX(url, key, why: "This photo is X's.", done) ?? done() }
+        enqueue { [weak self] done in
+            guard let self else { return done() }
+            self.fromX(url, why: "This photo is X's.") { [weak self] result in
+                switch result {
+                case .success(let data): self?.draw(data, as: key, keep: false)
+                case .failure(let failure): self?.pictures[key] = .failed(failure.text)
+                }
+                done()
+            }
+        }
+    }
+
+    /// The bytes of `medium`: from the host when it downloaded it, else from X; in the queue of reads.
+    private func load(_ medium: XPostContent.Media, of row: DashboardXRow, then: @escaping @MainActor (Result<Data, DashboardCommandFailure>) -> Void) {
+        let onHost = isStored(medium, of: row)
+        let web = Self.xAddress(medium.pictureURL)
+        enqueue { [weak self] done in
+            guard let self else { return done() }
+            let finish: @MainActor (Result<Data, DashboardCommandFailure>) -> Void = { result in
+                then(result)
+                done()
+            }
+            guard onHost, let commands = self.commands else {
+                return self.fromX(web, why: "Neither the host nor X gave this picture.", finish)
+            }
+            let box = DataBox()
+            self.read(medium.key, preview: medium.kind != .photo, on: row.id.hostID, commands, offset: 0, into: { box.data.append($0) }) { [weak self] result in
+                guard let self else { return done() }
+                switch result {
+                case .success: finish(.success(box.data))
+                case .failure(let failure): self.fromX(web, why: failure.text, finish)
+                }
+            }
+        }
+    }
+
+    /// Draws `data` small off the main thread; then shows it, and keeps its bytes for a large drawing (`keep`).
+    private func draw(_ data: Data, as key: DashboardXPictureKey, keep: Bool) {
+        decoding += 1
+        Task { [weak self] in
+            let picture = await Task.detached { DashboardXPicture.decode(data, edge: DashboardXPicture.small) }.value
+            guard let self else { return }
+            self.decoding -= 1
+            guard let picture else {
+                self.pictures[key] = .failed("This picture is not an image.")
+                return
+            }
+            self.pictures[key] = .shown(picture)
+            guard keep else { return }
+            self.originals[key] = data
+            self.account(key)
+            if self.wantsLarge.contains(key) { self.drawLarge(data, as: key) }
+        }
+    }
+
+    /// Draws `data` large off the main thread, for the post in front.
+    private func drawLarge(_ data: Data, as key: DashboardXPictureKey) {
+        guard !drawing.contains(key) else { return }
+        drawing.insert(key)
+        decoding += 1
+        Task { [weak self] in
+            let picture = await Task.detached { DashboardXPicture.decode(data, edge: DashboardXPicture.large) }.value
+            guard let self else { return }
+            self.decoding -= 1
+            self.drawing.remove(key)
+            guard let picture else { return }
+            self.originals[key] = data
+            self.large[key] = picture
+            self.account(key)
+        }
+    }
+
+    /// `key` used now, at what its bytes and its large drawing hold; the pictures used longest ago go past the cap.
+    private func account(_ key: DashboardXPictureKey) {
+        let cost = (originals[key]?.count ?? 0) + (large[key]?.bytes ?? 0)
+        for gone in recent.use(key, cost: cost) {
+            originals[gone] = nil
+            large[gone] = nil
+        }
     }
 
     /// Forgets the pictures and videos that could not be read: Refresh asks for them again.
@@ -176,30 +337,26 @@ final class DashboardXMedia: ObservableObject {
         return nil
     }
 
-    /// X's own address of a medium: `https` on `pbs.twimg.com` or `video.twimg.com` (an author's photo: `pbs` only).
-    /// Any other address is never loaded: the host's copy is read, or nothing shows.
+    /// X's own address of a medium: `https` on `pbs.twimg.com` or `video.twimg.com` (an author's photo: `pbs` only),
+    /// with no user, password or port, as the phone's `XMediaAddress`. Any other address is never loaded: the host's
+    /// copy is read, or nothing shows.
     nonisolated static func xAddress(_ url: URL?, hosts: Set<String> = ["pbs.twimg.com", "video.twimg.com"]) -> URL? {
-        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), hosts.contains(host) else { return nil }
+        guard let url, url.scheme?.lowercased() == "https", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let host = parts.host?.lowercased(), hosts.contains(host), parts.user == nil, parts.password == nil, parts.port == nil
+        else { return nil }
         return url
     }
 
-    /// Reads `url` from X into `key`; `why` is what fails when it cannot be asked (none, not X's, or the fixture).
-    private func fromX(_ url: URL?, _ key: DashboardXPictureKey, why: String, _ done: @escaping @MainActor () -> Void) {
-        guard let url, reachesX else {
-            pictures[key] = .failed(why)
-            return done()
-        }
+    /// Reads `url` from X; `why` is what fails when it cannot be asked (none, not X's, or the fixture).
+    private func fromX(_ url: URL?, why: String, _ done: @escaping @MainActor (Result<Data, DashboardCommandFailure>) -> Void) {
+        guard let url, reachesX else { return done(.failure(DashboardCommandFailure(why))) }
         let fetch = self.fetch
-        Task { [weak self] in
-            let result: DashboardXPictureState
+        Task {
             do {
-                let data = try await fetch(url)
-                result = DashboardXPicture(data).map(DashboardXPictureState.shown) ?? .failed("X gave a picture that is not an image.")
+                done(.success(try await fetch(url)))
             } catch {
-                result = .failed((error as? DashboardCommandFailure)?.text ?? AppModel.text(of: error))
+                done(.failure((error as? DashboardCommandFailure) ?? DashboardCommandFailure(AppModel.text(of: error))))
             }
-            self?.pictures[key] = result
-            done()
         }
     }
 
@@ -238,15 +395,24 @@ final class DashboardXMedia: ObservableObject {
         }
         let file = Self.videoFolder.appendingPathComponent("\(Self.safe(row.id.hostID))-\(Self.safe(medium.key)).mp4")
         let manager = FileManager.default
+        if manager.fileExists(atPath: file.path), !Self.readingVideos.contains(file) {
+            videos[key] = .ready(file)
+            return
+        }
+        // One read of a video at a time, also for the page of another window: the other's file comes in a moment.
+        guard Self.readingVideos.insert(file).inserted else {
+            videos[key] = .failed("This video is being read for another window. Try again in a moment.")
+            return
+        }
         do {
             try manager.createDirectory(at: Self.videoFolder, withIntermediateDirectories: true)
-            let part = file.appendingPathExtension("part")
-            try? manager.removeItem(at: part)
+            let part = Self.videoFolder.appendingPathComponent("\(UUID().uuidString).part")
             guard manager.createFile(atPath: part.path, contents: nil) else { throw DashboardCommandFailure("no file could be made in \(Self.videoFolder.path)") }
             let handle = try FileHandle(forWritingTo: part)
             videos[key] = .reading(0)
             read(medium.key, preview: false, on: row.id.hostID, commands, offset: 0, into: { try handle.write(contentsOf: $0) }) { [weak self] result in
                 try? handle.close()
+                Self.readingVideos.remove(file)
                 switch result {
                 case .success:
                     do {
@@ -264,9 +430,13 @@ final class DashboardXMedia: ObservableObject {
                 self?.videos[key] = .reading(share)
             }
         } catch {
+            Self.readingVideos.remove(file)
             videos[key] = .failed(AppModel.text(of: error))
         }
     }
+
+    /// The video files being read now, by any page of this app.
+    private static var readingVideos: Set<URL> = []
 
     // MARK: Reading from a host
 

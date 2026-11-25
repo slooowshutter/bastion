@@ -38,6 +38,8 @@ struct DashboardBuildSheet: View {
     /// The host's name, for a host with no project.
     let hostName: String
     let start: (DashboardBuildDraft) -> Void
+    /// Start was pressed: a second press, or a held ⌘↩, starts nothing more.
+    @State private var started = false
     @Environment(\.dismiss) private var dismiss
     @FocusState private var noteFocused: Bool
 
@@ -115,6 +117,8 @@ struct DashboardBuildSheet: View {
                     .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(look.wash))
                     .keyboardShortcut(.cancelAction)
                 Button {
+                    guard !started else { return }
+                    started = true
                     start(draft)
                     dismiss()
                 } label: {
@@ -124,11 +128,11 @@ struct DashboardBuildSheet: View {
                     }
                     .foregroundStyle(DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet))
                     .padding(.horizontal, 14).frame(height: 30)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(draft.canStart ? look.ink : look.faint))
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(draft.canStart && !started ? look.ink : look.faint))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!draft.canStart)
+                .disabled(!draft.canStart || started)
                 .keyboardShortcut(.return, modifiers: .command)
                 .help("Start (⌘↩)")
                 .accessibilityIdentifier("build.start")

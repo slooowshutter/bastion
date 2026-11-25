@@ -281,7 +281,7 @@ private func isListAsks(_ body: PWCommand.OneOf_Body) -> Bool { if case .listAsk
     var read = PWReadXMedia()
     read.mediaKey = "3_2124118300000000001"
     guard case .success(.xMediaChunk(let chunk))? = host.answer(.readXMedia(read), onHost: home) else { Issue.record("no chunk"); return }
-    #expect(chunk.offset == 0 && chunk.totalBytes == UInt64(chunk.data.count) && DashboardXPicture(chunk.data)?.pixels == CGSize(width: 390, height: 844))
+    #expect(chunk.offset == 0 && chunk.totalBytes == UInt64(chunk.data.count) && DashboardXPicture.decode(chunk.data, edge: 200)?.pixels == CGSize(width: 390, height: 844))
     read.mediaKey = "13_2124099887766554433"
     #expect(host.answer(.readXMedia(read), onHost: home) == .failure(DashboardCommandFailure("This media is not on the host.")))
     read.preview = true

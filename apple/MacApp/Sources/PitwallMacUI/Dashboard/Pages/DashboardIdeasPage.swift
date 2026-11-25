@@ -396,7 +396,7 @@ private struct IdeasList: View {
                     }
                 }
                 // Card A1802. Older posts are read when the end of the list comes in sight.
-                if x.hasMore {
+                if x.hasMore && ideas.showsPosts {
                     IdeasOlderPosts(x: x, look: look).id(x.cutMs)
                 }
             }

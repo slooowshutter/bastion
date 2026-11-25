@@ -49,6 +49,11 @@ struct DashboardXHost: Equatable {
     var readingOlder = false
     /// Why the last page of older posts could not be read.
     var olderError: String?
+    /// The folder the posts are of; empty: every post.
+    var folderID = ""
+    /// Where the next page of older posts starts: the `seq` of the last post of the last page X gave, read as a post
+    /// or not.
+    var cursor: Int64?
 }
 
 /// The sync of one host in the last Refresh.
@@ -96,8 +101,9 @@ final class DashboardX: ObservableObject {
     /// The hosts of the last read, in their order, and their names.
     private(set) var order: [String] = []
     private(set) var names: [String: String] = [:]
-    /// The number of the last read of the lists, and of the last Refresh: an answer of an older one is dropped.
-    private(set) var listRead = 0
+    /// The number of each host's last read of its list from the top, and of the last Refresh: an answer of an older
+    /// one is dropped, and so is a page of older posts asked before it.
+    private var hostReads: [String: Int] = [:]
     private(set) var syncRead = 0
     /// While a search runs, every older page is read.
     var readsAll = false {
@@ -150,7 +156,6 @@ final class DashboardX: ObservableObject {
     }
 
     private func readLists(_ commands: DashboardCommands, thenSync: Bool) {
-        listRead += 1
         asked = true
         let chips = commands.hosts().map(\.chip)
         let ready = chips.map(\.id).filter { commands.isReady($0) }
@@ -162,18 +167,23 @@ final class DashboardX: ObservableObject {
         for hostID in ready { list(hostID, commands, thenSync: thenSync) }
     }
 
+    /// Reads the list of a host from the top, then syncs it when it is signed in and `thenSync`.
     private func list(_ hostID: String, _ commands: DashboardCommands, thenSync: Bool) {
-        let number = listRead
+        let number = (hostReads[hostID] ?? 0) + 1
+        hostReads[hostID] = number
+        // A page of older posts on its way is dropped: the list from the top takes its place.
+        hosts[hostID]?.readingOlder = false
+        listing.insert(hostID)
         let sync = syncRead
+        let folder = folderID
         var request = PWListXPosts()
-        request.folderID = folderID
+        request.folderID = folder
         commands.send(hostID, .listXPosts(request)) { [weak self] answer in
-            guard let self, number == self.listRead else { return }
+            guard let self, number == self.hostReads[hostID] else { return }
             self.listing.remove(hostID)
             switch answer {
             case .success(.xPosts(let page)):
-                self.hosts[hostID] = DashboardXHost(
-                    rows: self.rows(page.posts, on: hostID), folders: page.folders, more: page.more, account: page.account)
+                self.take(page, on: hostID, folder: folder)
                 self.errors[hostID] = nil
                 if thenSync, sync == self.syncRead, page.account.signedIn { self.sync(hostID, commands) }
                 if self.readsAll { self.readOlder() }
@@ -187,6 +197,24 @@ final class DashboardX: ObservableObject {
         }
     }
 
+    /// The first page of a host's list: it takes the place of the newest posts; the older pages read before stay under
+    /// it (posts never change, 4.1, and one of them may be in front), unless the folder changed.
+    private func take(_ page: PWXPosts, on hostID: String, folder: String) {
+        let last = page.posts.last?.seq
+        var host = DashboardXHost(
+            rows: rows(page.posts, on: hostID), folders: page.folders, more: page.more && last != nil, account: page.account, folderID: folder,
+            cursor: last)
+        if let before = hosts[hostID], before.folderID == folder, host.more, let last {
+            let kept = before.rows.filter { $0.post.seq < last }
+            if !kept.isEmpty {
+                host.rows += kept
+                host.more = before.more
+                host.cursor = before.cursor
+            }
+        }
+        hosts[hostID] = host
+    }
+
     /// Reads the new bookmarks of a host (CONTRACTS-18.md 4.1); its list again when some came.
     private func sync(_ hostID: String, _ commands: DashboardCommands) {
         let number = syncRead
@@ -197,10 +225,7 @@ final class DashboardX: ObservableObject {
             case .success(.xSync(let sync)):
                 self.syncs[hostID] = .done(sync)
                 if sync.hasAccount { self.hosts[hostID]?.account = sync.account }
-                if sync.newPosts > 0 {
-                    self.listing.insert(hostID)
-                    self.list(hostID, commands, thenSync: false)
-                }
+                if sync.newPosts > 0 { self.list(hostID, commands, thenSync: false) }
             case .success:
                 self.syncs[hostID] = .failed(DashboardCommandFailure.unexpected.text)
             case .failure(let failure):
@@ -213,21 +238,25 @@ final class DashboardX: ObservableObject {
     func readOlder() {
         guard let commands else { return }
         for hostID in order {
-            guard let host = hosts[hostID], host.more, !host.readingOlder, !listing.contains(hostID), let last = host.rows.last else { continue }
+            guard let host = hosts[hostID], host.more, !host.readingOlder, !listing.contains(hostID), let cursor = host.cursor else { continue }
             hosts[hostID]?.readingOlder = true
             hosts[hostID]?.olderError = nil
-            let number = listRead
+            let number = hostReads[hostID] ?? 0
             var request = PWListXPosts()
-            request.beforeSeq = last.post.seq
-            request.folderID = folderID
+            request.beforeSeq = cursor
+            request.folderID = host.folderID
             commands.send(hostID, .listXPosts(request)) { [weak self] answer in
-                guard let self, number == self.listRead, self.hosts[hostID] != nil else { return }
+                guard let self, number == self.hostReads[hostID], self.hosts[hostID] != nil else { return }
                 self.hosts[hostID]?.readingOlder = false
                 switch answer {
                 case .success(.xPosts(let page)):
                     let known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
                     self.hosts[hostID]?.rows += self.rows(page.posts.filter { !known.contains($0.postID) }, on: hostID)
-                    self.hosts[hostID]?.more = page.more
+                    // The next page starts under the last post X gave, read or not: a page of posts that do not
+                    // read is never asked again.
+                    let last = page.posts.last?.seq
+                    self.hosts[hostID]?.more = page.more && last != nil
+                    if let last { self.hosts[hostID]?.cursor = last }
                     self.hosts[hostID]?.folders = page.folders
                     if page.hasAccount { self.hosts[hostID]?.account = page.account }
                     if self.readsAll { self.readOlder() }

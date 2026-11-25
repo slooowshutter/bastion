@@ -92,14 +92,14 @@ struct DashboardXMediaGrid: View {
     /// One photo, filling its place.
     private func cell(_ photos: [XPostContent.Media], _ index: Int) -> some View {
         let medium = photos[index]
-        let state = media.pictures[DashboardXMedia.key(medium, of: row)]
+        let key = DashboardXMedia.key(medium, of: row)
+        let state = media.pictures[key]
         return Rectangle().fill(look.wash)
             .overlay {
                 switch state {
                 case .shown(let picture)?:
-                    if let image = picture.image(edge: DashboardXPicture.large) {
-                        Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
-                    }
+                    // The large drawing once made; the small one until then.
+                    Image(decorative: media.large[key]?.image ?? picture.image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
                 case .failed(let why)?:
                     VStack(spacing: 6) {
                         Image(systemName: "photo").font(.system(size: 18)).foregroundStyle(look.faint)
@@ -113,7 +113,7 @@ struct DashboardXMediaGrid: View {
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture { open(index) }
-            .onAppear { media.want(medium, of: row) }
+            .onAppear { media.wantLarge(medium, of: row) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(medium.altText.isEmpty ? "Photo \(index + 1) of \(photos.count)" : PairSheetModel.shown(medium.altText))
             .accessibilityAddTraits(.isButton)
@@ -185,7 +185,7 @@ private struct DashboardXVideo: View {
                 .padding(10)
             }
         }
-        .onAppear { media.want(medium, of: row) }
+        .onAppear { media.wantLarge(medium, of: row) }
         .onChange(of: playback.failure) { _, failure in
             guard let failure, !fromHost else { return }
             xFailed = failure
@@ -199,7 +199,7 @@ private struct DashboardXVideo: View {
 
     private var still: some View {
         Group {
-            if let image = media.picture(key)?.image(edge: DashboardXPicture.large) {
+            if let image = media.large[key]?.image ?? media.picture(key)?.image {
                 Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
             }
         }
@@ -336,7 +336,8 @@ struct DashboardXPhotoSheet: View {
         let photos = values.media.filter { $0.kind == .photo }
         let place = min(max(0, index), max(0, photos.count - 1))
         let medium = photos.indices.contains(place) ? photos[place] : nil
-        let picture = medium.flatMap { media.picture(DashboardXMedia.key($0, of: row)) }
+        let key = medium.map { DashboardXMedia.key($0, of: row) }
+        let picture = key.flatMap { media.large[$0] ?? media.picture($0) }
         let pixels = picture?.pixels ?? medium.map { CGSize(width: max(1, $0.width), height: max(1, $0.height)) } ?? CGSize(width: 800, height: 800)
         let box = DashboardIdeaPhotoSheet.box(pixels: pixels, room: room)
         VStack(spacing: 0) {
@@ -362,7 +363,7 @@ struct DashboardXPhotoSheet: View {
             .padding(.vertical, 12)
             ZStack {
                 Rectangle().fill(look.wash)
-                if let image = picture?.image(edge: Int(max(pixels.width, pixels.height).rounded())) {
+                if let image = picture?.image {
                     Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                 } else {
                     ProgressView().controlSize(.small)
@@ -372,6 +373,8 @@ struct DashboardXPhotoSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
+            .onAppear { if let medium { media.wantLarge(medium, of: row) } }
+            .onChange(of: place) { _, _ in if let medium { media.wantLarge(medium, of: row) } }
         }
         .frame(width: max(box.width + 32, DashboardIdeaPhotoSheet.minWidth))
         .background(DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet))

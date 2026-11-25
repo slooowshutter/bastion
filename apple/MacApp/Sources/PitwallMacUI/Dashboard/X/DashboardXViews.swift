@@ -99,7 +99,7 @@ struct DashboardXAvatar: View {
         let picture = url.flatMap { media.picture(.avatar($0)) }
         ZStack(alignment: .bottomTrailing) {
             Group {
-                if let image = picture?.image(edge: DashboardXPicture.small) {
+                if let image = picture?.image {
                     Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
                 } else {
                     monogram
@@ -335,7 +335,7 @@ private struct DashboardXThumb: View {
         let shape = RoundedRectangle(cornerRadius: side > 60 ? 10 : 7, style: .continuous)
         ZStack {
             shape.fill(look.wash)
-            if let image = media.picture(DashboardXMedia.key(medium, of: row))?.image(edge: DashboardXPicture.small) {
+            if let image = media.picture(DashboardXMedia.key(medium, of: row))?.image {
                 Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
                     .frame(width: side, height: side).clipped()
             } else {

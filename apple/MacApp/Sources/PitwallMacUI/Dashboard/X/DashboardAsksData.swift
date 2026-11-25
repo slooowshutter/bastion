@@ -50,6 +50,8 @@ struct DashboardBuildSource: Equatable {
 /// The sheet of Build it as the owner fills it.
 struct DashboardBuildDraft: Equatable {
     let source: DashboardBuildSource
+    /// The ask's ID, made once with the sheet: a Start sent twice is one build on the host (a retry, 5.1).
+    let askID: String
     /// The projects and agents of the source's host, the default agent first.
     let projects: [PWProject]
     let agents: [PWAgent]
@@ -144,7 +146,7 @@ final class DashboardAsks: ObservableObject {
         let lastProject = defaults.string(forKey: Self.projectKey(source.hostID))
         let lastAgent = defaults.string(forKey: Self.agentKey(source.hostID))
         return DashboardBuildDraft(
-            source: source, projects: projects, agents: agents,
+            source: source, askID: PitwallID.make(), projects: projects, agents: agents,
             projectID: projects.first { $0.projectID == lastProject }?.projectID ?? projects.first?.projectID ?? "",
             agentID: agents.first { $0.agentID == lastAgent }?.agentID ?? agents.first?.agentID ?? "claude")
     }
@@ -168,10 +170,12 @@ final class DashboardAsks: ObservableObject {
         return name.isEmpty ? AppModel.agentName(agent.agentID) : name
     }
 
-    /// Start: `start_build` to the source's host with a new ask ID; the project and agent are kept as the ones used
-    /// last on that host. The item says how it went.
-    func start(_ draft: DashboardBuildDraft, askID: String = PitwallID.make()) {
+    /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
+    /// used last on that host. The item says how it went. Nothing is sent while a Build it of the item is on its way.
+    func start(_ draft: DashboardBuildDraft) {
         guard draft.canStart, let commands else { return }
+        if case .starting? = builds[draft.source.item] { return }
+        let askID = draft.askID
         let hostID = draft.source.hostID
         defaults.set(draft.projectID, forKey: Self.projectKey(hostID))
         defaults.set(draft.agentID, forKey: Self.agentKey(hostID))
