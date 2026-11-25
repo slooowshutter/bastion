@@ -946,14 +946,14 @@ enum PhoneXSample {
 
     // MARK: The JSON, as the host keeps it (4.2)
 
-    private static func iso(minutesAgo: Double) -> String {
+    private static func iso(minutesAgo: Double, now: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: PhoneIdeasSample.now.addingTimeInterval(-minutesAgo * 60))
+        return formatter.string(from: now.addingTimeInterval(-minutesAgo * 60))
     }
 
-    private static func ms(minutesAgo: Double) -> Int64 {
-        PhoneIdea.milliseconds(PhoneIdeasSample.now.addingTimeInterval(-minutesAgo * 60))
+    private static func ms(minutesAgo: Double, now: Date) -> Int64 {
+        PhoneIdea.milliseconds(now.addingTimeInterval(-minutesAgo * 60))
     }
 
     /// The place of `part` in `text`, in Unicode scalars, as X counts.
@@ -1007,9 +1007,9 @@ enum PhoneXSample {
     }
 
     /// The document of one post: `{"data": …, "includes": …}`.
-    private static func json(_ sample: Sample) -> String {
+    private static func json(_ sample: Sample, now: Date) -> String {
         var post: [String: Any] = [
-            "id": sample.id, "author_id": sample.author.id, "created_at": iso(minutesAgo: sample.posted), "text": sample.text, "lang": "en",
+            "id": sample.id, "author_id": sample.author.id, "created_at": iso(minutesAgo: sample.posted, now: now), "text": sample.text, "lang": "en",
             "conversation_id": sample.id, "edit_history_post_ids": [sample.id], "public_metrics": metrics(sample.metrics),
             "entities": entities(sample.text, sample), "possibly_sensitive": false,
         ]
@@ -1027,7 +1027,7 @@ enum PhoneXSample {
                 "expanded_url": "https://x.com/\(quoted.author.username)/status/\(quoted.id)/photo/1",
             ]
             posts.append([
-                "id": quoted.id, "author_id": quoted.author.id, "created_at": iso(minutesAgo: sample.posted + 18 * 60), "text": cpuPost.text,
+                "id": quoted.id, "author_id": quoted.author.id, "created_at": iso(minutesAgo: sample.posted + 18 * 60, now: now), "text": cpuPost.text,
                 "attachments": ["media_keys": [cpuPost.medium.key]], "entities": ["urls": [quotedEntity]],
                 "public_metrics": metrics([64, 210, 2_900, 140, 1_800, 330_000]),
             ])
@@ -1042,13 +1042,17 @@ enum PhoneXSample {
 
     // MARK: What the host answers
 
-    /// The posts as `list_x_posts` gives them, the newest bookmark first,
-    /// every medium downloaded.
-    static let listed: [PWXPost] = samples.map { sample in
+    /// The posts as `list_x_posts` gives them at `now`, the newest bookmark
+    /// first, every medium downloaded.
+    static func listed(now: Date = PhoneIdeasSample.now) -> [PWXPost] {
+        samples.map { listed($0, now: now) }
+    }
+
+    private static func listed(_ sample: Sample, now: Date) -> PWXPost {
         var post = PWXPost()
         post.postID = sample.id
-        post.json = json(sample)
-        post.savedMs = ms(minutesAgo: sample.saved)
+        post.json = json(sample, now: now)
+        post.savedMs = ms(minutesAgo: sample.saved, now: now)
         post.seq = sample.seq
         post.folderIds = sample.folders
         post.media = sample.media.map { medium in
@@ -1071,26 +1075,26 @@ enum PhoneXSample {
         }
     }
 
-    /// Signed in, after a sync that read three new posts at 16:28.
-    static var account: PWXAccount {
+    /// Signed in, after a sync that read three new posts 12 minutes before `now`.
+    static func account(now: Date = PhoneIdeasSample.now) -> PWXAccount {
         var account = PWXAccount()
         account.clientIDSet = true
         account.signedIn = true
         account.userID = "1400000000000000001"
         account.username = "marcbuilds"
         account.name = "Marc"
-        account.lastSyncMs = ms(minutesAgo: 12)
+        account.lastSyncMs = ms(minutesAgo: 12, now: now)
         account.lastSyncNew = 3
         account.lastSyncReads = 4
         account.postCount = UInt32(samples.count)
         return account
     }
 
-    static var page: PWXPosts {
+    static func page(now: Date = PhoneIdeasSample.now) -> PWXPosts {
         var page = PWXPosts()
-        page.posts = listed
+        page.posts = listed(now: now)
         page.folders = folders
-        page.account = account
+        page.account = account(now: now)
         return page
     }
 
@@ -1125,7 +1129,7 @@ enum PhoneXSample {
         IdeaPhotoTile(id: id, width: width, height: height, picture: image(of: id).map(PhotoPicture.init))
     }
 
-    static var posts: [PhoneXPost] { listed.compactMap(PhoneXPost.init) }
+    static var posts: [PhoneXPost] { listed().compactMap(PhoneXPost.init) }
 
     static var phoneFolders: [PhoneXFolder] { folders.map { PhoneXFolder(id: $0.folderID, name: $0.name, count: Int($0.count)) } }
 
@@ -1164,7 +1168,7 @@ enum PhoneXSample {
 
     private static func ask(
         _ number: Int, _ door: String, _ source: String, _ title: String, project: String, agent: String, note: String = "", device: String,
-        minutesAgo: Double, state: String, problem: String = "", workspace: String = ""
+        minutesAgo: Double, state: String, problem: String = "", workspace: String = "", now: Date
     ) -> PWAsk {
         var ask = PWAsk()
         ask.askID = String(format: "9f1d2c3b-4a5e-4f60-8a7b-1c2d3e4f5a%02d", number)
@@ -1175,7 +1179,7 @@ enum PhoneXSample {
         ask.agent = agent
         ask.note = note
         ask.deviceName = device
-        ask.createdMs = ms(minutesAgo: minutesAgo)
+        ask.createdMs = ms(minutesAgo: minutesAgo, now: now)
         ask.state = state
         ask.problem = problem
         ask.workspaceID = workspace
@@ -1183,26 +1187,26 @@ enum PhoneXSample {
         return ask
     }
 
-    /// One ask of each state, newest first.
-    static var asks: [PWAsk] {
+    /// One ask of each state at `now`, newest first.
+    static func asks(now: Date = PhoneIdeasSample.now) -> [PWAsk] {
         [
             ask(
                 1, "x_post", "2124171199002345472", "@samrivera: Claude Code hooks can stop a git push before it happens.", project: "p-ide",
-                agent: "claude", note: "The same hook for our agents: no force-push, ever.", device: "iPhone", minutesAgo: 1, state: "starting"),
+                agent: "claude", note: "The same hook for our agents: no force-push, ever.", device: "iPhone", minutesAgo: 1, state: "starting", now: now),
             ask(
                 2, "x_post", "2124118306529101824", "@lenaortiz_dev: We stopped merging what one agent wrote alone.", project: "p-ide",
                 agent: "claude", note: "A second agent reviews each diff before the merge, as in this post. Start with its prompt.",
-                device: "iPhone", minutesAgo: 35, state: "started", workspace: "w-review"),
+                device: "iPhone", minutesAgo: 35, state: "started", workspace: "w-review", now: now),
             ask(
                 3, "idea", PhoneIdeasSample.leaguesID, "Weekly leagues in FitFight", project: "p-fitfight", agent: "codex", device: "Home Mac",
-                minutesAgo: 2 * 60, state: "started", workspace: "w-leagues"),
+                minutesAgo: 2 * 60, state: "started", workspace: "w-leagues", now: now),
             ask(
                 4, "x_post", "2123020566781374464", "@jonasweber: Any OpenAPI file into an MCP server, in one command.", project: "p-blend",
                 agent: "claude", note: "Turn the 42 routes of Blend into tools.", device: "Home Mac", minutesAgo: 23 * 60, state: "failed",
-                problem: "The workspace was not ready after 10 minutes."),
+                problem: "The workspace was not ready after 10 minutes.", now: now),
             ask(
                 5, "idea", "97de00d8-5c79-4af9-96d3-0a39672f25c4", "Pair the phone in the first minute", project: "p-ide", agent: "claude",
-                device: "iPhone", minutesAgo: 2 * 24 * 60, state: "started", workspace: "w-pair"),
+                device: "iPhone", minutesAgo: 2 * 24 * 60, state: "started", workspace: "w-pair", now: now),
         ]
     }
 
@@ -1220,7 +1224,7 @@ enum PhoneXSample {
         values.folders = phoneFolders
         values.postCount = samples.count
         values.xLine = .newPosts(3)
-        values.asks = AskRow.sections(asks, work: work, now: PhoneIdeasSample.now)
+        values.asks = AskRow.sections(asks(), work: work, now: PhoneIdeasSample.now)
         values.build = build
         values.filter = filter
         values.folder = folder

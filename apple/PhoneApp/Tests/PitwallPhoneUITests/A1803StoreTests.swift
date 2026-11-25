@@ -48,17 +48,17 @@ final class A1803Host {
     /// The host of the samples: its posts, a sync with nothing new, its asks.
     nonisolated static func samples(_ body: PWCommand.OneOf_Body) -> PWCommandResult.OneOf_Result? {
         switch body {
-        case .listXPosts: return .xPosts(PhoneXSample.page)
+        case .listXPosts: return .xPosts(PhoneXSample.page())
         case .syncX:
             var sync = PWXSync()
             sync.reads = 1
-            var account = PhoneXSample.account
+            var account = PhoneXSample.account()
             account.lastSyncNew = 0
             sync.account = account
             return .xSync(sync)
         case .listAsks:
             var asks = PWAsks()
-            asks.asks = PhoneXSample.asks
+            asks.asks = PhoneXSample.asks()
             return .asks(asks)
         case .listIdeas: return .ideas(PWIdeaList())
         case .listTalks: return .talks(PWTalkList())
@@ -112,7 +112,7 @@ actor A1803Fetched {
     host.answer = { body in
         switch body {
         case .listXPosts:
-            var page = PhoneXSample.page
+            var page = PhoneXSample.page()
             if !synced { page.posts = Array(page.posts.dropFirst(3)) }
             return .xPosts(page)
         case .syncX:
@@ -120,7 +120,7 @@ actor A1803Fetched {
             var sync = PWXSync()
             sync.newPosts = 3
             sync.reads = 4
-            sync.account = PhoneXSample.account
+            sync.account = PhoneXSample.account()
             return .xSync(sync)
         default: return A1803Host.samples(body)
         }
@@ -138,7 +138,7 @@ actor A1803Fetched {
     let host = A1803Host()
     host.answer = { body in
         if case .listXPosts = body {
-            var page = PhoneXSample.page
+            var page = PhoneXSample.page()
             page.account.signedIn = false
             page.account.problem = "Sign in to X again."
             return .xPosts(page)
@@ -154,7 +154,7 @@ actor A1803Fetched {
     // No Client ID at all: the same line.
     host.answer = { body in
         if case .listXPosts = body {
-            var page = PhoneXSample.page
+            var page = PhoneXSample.page()
             page.account = PWXAccount()
             return .xPosts(page)
         }
@@ -168,7 +168,7 @@ actor A1803Fetched {
     waiting.answer = { body in
         if case .syncX = body {
             var sync = PWXSync()
-            var account = PhoneXSample.account
+            var account = PhoneXSample.account()
             account.problem = "X asks to wait until 17:05."
             sync.account = account
             return .xSync(sync)
@@ -238,7 +238,7 @@ actor A1803Fetched {
     let host = A1803Host()
     host.answer = { body in
         if case .listXPosts(let list) = body {
-            var page = PhoneXSample.page
+            var page = PhoneXSample.page()
             page.posts = list.beforeSeq == 0 ? Array(page.posts.prefix(5)) : page.posts.filter { $0.seq < list.beforeSeq }
             page.more = list.beforeSeq == 0
             return .xPosts(page)
@@ -261,7 +261,7 @@ actor A1803Fetched {
     let failing = A1803Host()
     failing.answer = { body in
         if case .listXPosts(let list) = body, list.beforeSeq != 0 { return a1803_error(.internal, "The store is busy.") }
-        var page = PhoneXSample.page
+        var page = PhoneXSample.page()
         page.more = true
         return .xPosts(page)
     }
@@ -358,7 +358,7 @@ actor A1803Fetched {
 // MARK: Asks
 
 @MainActor @Test func a1803_theAsksList() {
-    let sections = AskRow.sections(PhoneXSample.asks.reversed(), work: PhoneXSample.work, now: PhoneIdeasSample.now)
+    let sections = AskRow.sections(PhoneXSample.asks().reversed(), work: PhoneXSample.work, now: PhoneIdeasSample.now)
     #expect(sections.map(\.title) == ["Today", "Yesterday", "Previous 7 days"])
     #expect(sections.map { $0.rows.count } == [3, 1, 1])
     let rows = sections.flatMap(\.rows)
@@ -377,7 +377,7 @@ actor A1803Fetched {
     #expect(failed.state.text == "Failed: The workspace was not ready after 10 minutes." && !failed.opens)
 
     // A workspace the phone does not list, a project the host lost, the default agent.
-    var ask = PhoneXSample.asks[1]
+    var ask = PhoneXSample.asks()[1]
     ask.workspaceID = "w-elsewhere"
     ask.projectID = "p-gone"
     ask.agent = ""
@@ -429,7 +429,7 @@ actor A1803Fetched {
             return .xMediaChunk(answer)
         }
         if case .listXPosts = body {
-            var page = PhoneXSample.page
+            var page = PhoneXSample.page()
             // The photo of Yuki is not downloaded yet.
             page.posts[2].media[0].state = "waiting"
             return .xPosts(page)

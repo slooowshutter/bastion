@@ -170,9 +170,15 @@ private func a1803_ids(_ sections: [IdeasItemSection]) -> [String] {
 }
 
 @Test func a1803_theSamplesReadAsPosts() {
-    #expect(PhoneXSample.listed.count == 8 && PhoneXSample.posts.count == 8)
-    #expect(PhoneXSample.listed.allSatisfy { XPostContent(json: $0.json)?.id == $0.postID })
+    #expect(PhoneXSample.listed().count == 8 && PhoneXSample.posts.count == 8)
+    #expect(PhoneXSample.listed().allSatisfy { XPostContent(json: $0.json)?.id == $0.postID })
     #expect(PhoneXSample.posts.allSatisfy { $0.onHost.count == $0.content.media.count })
+    // The fixture host dates them from its own now, as its ideas.
+    let later = now.addingTimeInterval(4 * 86_400)
+    let shifted = PhoneXSample.listed(now: later).compactMap(PhoneXPost.init)
+    #expect(zip(shifted, PhoneXSample.posts).allSatisfy { $0.savedMs - $1.savedMs == 4 * 86_400_000 })
+    #expect(zip(shifted, PhoneXSample.posts).allSatisfy { $0.content.createdAt == $1.content.createdAt?.addingTimeInterval(4 * 86_400) })
+    #expect(PhoneXSample.asks(now: later).first?.createdMs == PhoneXSample.asks().first.map { $0.createdMs + 4 * 86_400_000 })
     for post in PhoneXSample.posts {
         #expect(XSampleImages.avatar(post.content.username) != nil, "the photo of @\(post.content.username)")
         for medium in post.content.media + (post.content.quoted?.media ?? []) {
