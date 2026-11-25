@@ -8,6 +8,7 @@
 #   tests/chat/swap-real.sh
 #   CODEX_MODEL=gpt-5.5 OPENCODE_MODEL=opencode/deepseek-v4.1-flash-free tests/chat/swap-real.sh
 #   SKIP_CODEX=1 tests/chat/swap-real.sh     Claude Code, OpenCode, Claude Code only
+#   SKIP_OPENCODE=1 tests/chat/swap-real.sh  Claude Code, Codex, Claude Code, Codex only
 #
 # Each agent is asked what earlier agents were told, so an answer holds the
 # words only when the handoff (an agent new to the chat) or its own session
@@ -30,7 +31,8 @@ cleanup() {
 trap cleanup EXIT
 rm -rf "$top"
 
-(cd "$repo/engine" && cargo build -q -p pitwall-cli)
+# NO_BUILD=1: the binaries are in engine/target/debug already (a run on another Mac).
+[ -n "${NO_BUILD:-}" ] || (cd "$repo/engine" && cargo build -q -p pitwall-cli)
 mkdir -p "$top/bin" "$root" "$top/home"
 cp "$repo/engine/target/debug/pitwalld" "$repo/engine/target/debug/pitwall" "$top/bin/"
 tool() { "$top/bin/pitwall" --root "$root" "$@"; }
@@ -88,8 +90,9 @@ turn() { # number, agent, prompt, words that the answer must hold...
     wait_for "the end of turn $n ($agent)" 240 turns_done "$n"
     last_turn | grep -E "assistant|item_completed|turn_completed|notice" | cut -c1-220
     last_turn | has "turn_completed  *completed" || fail "turn $n ($agent) did not complete"
+    # Only the agent's answer counts: the prompt itself can hold the word.
     for word in "$@"; do
-        last_turn | has -i "$word" || fail "turn $n ($agent) does not know the word $word"
+        last_turn | grep assistant_text | has -i "$word" || fail "turn $n ($agent) does not know the word $word"
     done
 }
 switch() { # agent, model
@@ -103,6 +106,25 @@ switch() { # agent, model
 turn 1 claude "Remember the word kiwi. Reply with the single word OK." OK
 claude_session="$(db "select native_session_id from chat where chat_id = '$chat'")"
 [ -n "$claude_session" ] || fail "no native session of Claude Code after turn 1"
+
+if [ -n "${SKIP_OPENCODE:-}" ]; then
+    # OpenCode not installed on this Mac: Claude Code, Codex, Claude Code, Codex.
+    # Each agent leaves the chat and comes back to its own session once.
+    switch codex "$codex_model"
+    turn 2 codex "Which word was I asked to remember earlier in this chat? Reply with that single word. Then remember the word maple." kiwi
+    codex_session="$(db "select native_session_id from chat where chat_id = '$chat'")"
+    switch claude "$claude_model"
+    turn 3 claude "What is the newest word that I asked to be remembered in this chat? Reply with that single word only. Then remember the word cobalt." maple
+    [ "$(db "select native_session_id from chat where chat_id = '$chat'")" = "$claude_session" ] || fail "Claude Code did not come back to its own session"
+    switch codex "$codex_model"
+    turn 4 codex "What is the newest word that I asked to be remembered in this chat? Reply with that single word only." cobalt
+    [ "$(db "select native_session_id from chat where chat_id = '$chat'")" = "$codex_session" ] || fail "Codex did not come back to its own session"
+    db "select turn_no, agent, agent_kind from chat_turn where chat_id = '$chat' order by turn_no"
+    ls -l "$root"/w/*/.context/handoff/ 2>/dev/null || true
+    db "select agent, model, count(*), round(sum(cost_reported_usd), 5) from usage_turn where chat_id = '$chat' group by agent, model" || true
+    echo "SWAP REAL PASSED (no OpenCode): Claude Code, Codex, Claude Code, Codex in one chat; each answer held the words; both came back to their own sessions"
+    exit 0
+fi
 
 if [ -n "${SKIP_CODEX:-}" ]; then
     # Codex not usable on this Mac (its account has no model): the same checks
