@@ -546,6 +546,8 @@ impl Store {
     pub fn change_agent(&self, row: &ChatRow, left: &ChatSessionRow, capabilities: &[String]) -> Result<()> {
         let transaction = self.conn().unchecked_transaction()?;
         self.update_chat(row)?;
+        // `update_chat` keeps the agent of a chat: here it changes.
+        transaction.execute("UPDATE chat SET agent = ?1 WHERE chat_id = ?2", params![row.agent, row.chat_id])?;
         put_session(&transaction, left)?;
         self.set_chat_capabilities(&row.chat_id, capabilities)?;
         self.set_next_agent(&row.chat_id, "")?;

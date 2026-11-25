@@ -26,6 +26,12 @@
 //! the Claude conversation is in this file, as in part 3.
 //! `project_config.rs` (E59 for Codex and OpenCode, E66 for Claude Code),
 //! `nested.rs` (E59) and `models.rs` (E60) hold three commands of section 2.
+//!
+//! Part 14 (CONTRACTS-14.md, card E1402): the agent of a chat changes in
+//! the middle. `update_chat` with `agent` (2.1), the change (2.2 to 2.5),
+//! the handoff file and its prompt (4.4) and the agent that comes back (5)
+//! are at the end of this file; the reads of the journal that they need are
+//! in `read.rs`, the open of a chat (3.3, 2.5, 6) in `start.rs`.
 
 pub mod accounts;
 mod acp;
@@ -49,9 +55,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
+use pitwall_agent::decode::{AgentKind, ChatDecoder, decoder_version, journaled};
+use pitwall_agent::handoff::{Handoff, HandoffInput};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
+use pitwall_agent::notes::AgentNote;
 use pitwall_agent::tools::{Family, is_model_name};
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
@@ -68,7 +76,7 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
+use pitwall_store::chats::{CLAUDE_CAPABILITIES, ChatSessionRow};
 use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow, Store};
 use pitwall_term::procinfo;
 use pitwall_term::pty::ProcessIdentity;
@@ -194,6 +202,10 @@ const REFUSED_START: &str = "The agent did not start: it refused the start reque
 /// does not start (CONTRACTS-5.md section 21 rule 2).
 const NO_AGENT: &str = "This chat's agent is not in the list of agents";
 
+/// The refusal of a change of account and of a new session that come with a
+/// change of agent, or while one waits (CONTRACTS-14.md 2.1).
+const AGENT_FIRST: &str = "Change the account after the agent changes.";
+
 /// What the agent gets after a change of account at a limit, when the turn
 /// that ended there had made an item: its work is in the transcript, and
 /// the agent must not do it twice (CONTRACTS-6.md 9.2).
@@ -296,8 +308,29 @@ pub(crate) struct State {
     /// the store gets them at each turn end.
     row: ChatRow,
     journal: Journal,
-    /// Of the kind of the chat's agent (CONTRACTS-5.md 3.7).
-    decoder: AnyDecoder,
+    /// Of the kind of the chat's agent (CONTRACTS-5.md 3.7), with the ID of
+    /// that agent; it changes kind at a note `agent` (CONTRACTS-14.md 3.2).
+    decoder: ChatDecoder,
+    /// The agent and the kind of the first stretch of the journal: a read
+    /// from its start begins with them (CONTRACTS-14.md 3.3 rule 2).
+    first: read::Stretch,
+    /// `Chat.next_agent` (CONTRACTS-14.md 2.1 rule 6): the agent that the
+    /// chat changes to when its process has ended. Empty: none.
+    next_agent: String,
+    /// The ID of the newest turn of the chat: `last_turn_id` of the agent
+    /// that leaves (2.2 step 4).
+    newest_turn: String,
+    /// The kinds of the rows of `chat_turn`, for the epoch (3.4).
+    kinds: HashSet<AgentKind>,
+    /// A change whose note `agent` is written and whose rows are not (2.2,
+    /// a failure at step 3 or 4; 2.5 rule 1): every start finishes it first.
+    unfinished: Option<AgentNote>,
+    /// The newest note `agent` of the chat and its handoff (4.4 rule 2).
+    swap: Swap,
+    /// The agent of a chat with a note `agent` refused to resume its
+    /// session (section 5 rule 2): the end of its process starts it again
+    /// with a new session and the whole chat.
+    refused: bool,
     /// `Chat.capabilities` (CONTRACTS-5.md 3.6), as the store holds them.
     capabilities: Vec<String>,
     /// The owner asked for a new session while this process lived: the
@@ -514,6 +547,20 @@ struct Turn {
     /// The version of the agent before the turn.
     version: String,
     interrupted: bool,
+    /// The agent, its kind and the account of the turn: its usage rows
+    /// take them (CONTRACTS-14.md 3.5).
+    agent: String,
+    kind: AgentKind,
+    account: String,
+}
+
+/// The newest note `agent` of a chat, with its place, and whether its
+/// handoff still waits for a turn whose line carries it (CONTRACTS-14.md
+/// 4.4 rule 2). No note: the chat never changed its agent.
+#[derive(Default)]
+pub(super) struct Swap {
+    pub(super) note: Option<(RecordRef, AgentNote)>,
+    pub(super) due: bool,
 }
 
 struct OpenItem {
@@ -895,9 +942,16 @@ fn idle_left(idle_since: Option<Instant>, queue_empty: bool, now: Instant) -> Op
 }
 
 /// The epoch of the `session:` stream of a chat (section 11.2 rule 1), with
-/// the decoder version of the kind of its agent (CONTRACTS-5.md 4.4).
+/// `versions` the decoder versions of the kinds of the chat
+/// (CONTRACTS-5.md 4.4; their sum, CONTRACTS-14.md 3.4).
+fn epoch_of_versions(versions: u32, cuts: u32) -> u32 {
+    versions.wrapping_mul(65_536).wrapping_add(cuts % 65_536)
+}
+
+/// The epoch of a chat of one kind.
+#[cfg(test)]
 fn epoch_of_kind(kind: AgentKind, cuts: u32) -> u32 {
-    decoder_version(kind).wrapping_mul(65_536).wrapping_add(cuts % 65_536)
+    epoch_of_versions(decoder_version(kind), cuts)
 }
 
 /// The epoch of a chat of `claude`, the form of part 3, for its test.
@@ -909,11 +963,26 @@ fn epoch_of(cuts: u32) -> u32 {
 /// The kind of an agent entry (CONTRACTS-5.md 3.1). `None` for
 /// `UNSPECIFIED`, which the registry never holds.
 fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
-    match agent.kind() {
+    kind_of_pb(agent.kind())
+}
+
+/// The kind of a kind of the wire and of the store. `None` for
+/// `UNSPECIFIED`.
+fn kind_of_pb(kind: pb::AgentKind) -> Option<AgentKind> {
+    match kind {
         pb::AgentKind::Claude => Some(AgentKind::Claude),
         pb::AgentKind::Codex => Some(AgentKind::Codex),
         pb::AgentKind::Acp => Some(AgentKind::Acp),
         pb::AgentKind::Unspecified => None,
+    }
+}
+
+/// The kind of the wire and of the store of a kind (`chat_turn.agent_kind`).
+fn pb_kind(kind: AgentKind) -> pb::AgentKind {
+    match kind {
+        AgentKind::Claude => pb::AgentKind::Claude,
+        AgentKind::Codex => pb::AgentKind::Codex,
+        AgentKind::Acp => pb::AgentKind::Acp,
     }
 }
 
@@ -989,9 +1058,23 @@ impl State {
             },
             capabilities: self.capabilities.clone(),
             parent_chat_id: self.parent_chat_id.clone(),
-            // Card E1402 (CONTRACTS-14.md 2.1 rule 6).
-            next_agent: String::new(),
+            next_agent: self.next_agent.clone(),
         }
+    }
+
+    /// The epoch of the `session:` stream (CONTRACTS-14.md 3.4): the sum of
+    /// the decoder versions of the distinct kinds of the rows of
+    /// `chat_turn` and of the agent of now.
+    fn epoch(&self) -> u32 {
+        let mut kinds = self.kinds.clone();
+        kinds.insert(self.decoder.kind());
+        let versions = kinds.into_iter().map(decoder_version).fold(0, u32::wrapping_add);
+        epoch_of_versions(versions, self.row.cuts)
+    }
+
+    /// The chat has a note `agent` (CONTRACTS-14.md section 5 rule 2).
+    fn changed(&self) -> bool {
+        self.swap.note.is_some()
     }
 
     /// The process of now started before `update_chat` with `new_session`:
@@ -1257,24 +1340,31 @@ impl Engine {
         Ok(chats)
     }
 
-    fn fold_context(&self, st: &State, agent_version: &str) -> Result<FoldContext, EngineError> {
+    /// What the rows of a turn need (CONTRACTS-14.md 3.5): the agent, the
+    /// kind and the account of that turn; with no turn, of the chat now.
+    fn fold_context(&self, st: &State, turn: Option<&Turn>, agent_version: &str) -> Result<FoldContext, EngineError> {
         let workspace = self.workspace(&st.row.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
+        let (agent, kind, account) = match turn {
+            Some(turn) => (turn.agent.clone(), turn.kind, turn.account.clone()),
+            None => (st.row.agent.clone(), st.decoder.kind(), st.row.account.clone()),
+        };
         Ok(FoldContext {
             chat_id: st.row.chat_id.clone(),
             organization_id: project.organization_id,
             workspace_id: st.row.workspace_id.clone(),
-            agent: st.row.agent.clone(),
-            kind: st.decoder.kind(),
+            agent,
+            kind,
             agent_version: agent_version.to_string(),
-            account: st.row.account.clone(),
+            account,
         })
     }
 
-    /// Writes the usage rows of a list of stored events.
-    fn store_usage(&self, st: &State, agent_version: &str, events: &[pb::AgentEvent]) {
+    /// Writes the usage rows of a list of stored events, of `turn` or of
+    /// none.
+    fn store_usage(&self, st: &State, turn: Option<&Turn>, agent_version: &str, events: &[pb::AgentEvent]) {
         let written = self
-            .fold_context(st, agent_version)
+            .fold_context(st, turn, agent_version)
             .and_then(|context| self.store(|s| s.insert_usage(&fold(&context, events))));
         if let Err(error) = written {
             tracing::error!(%error, chat = %st.row.chat_id, "the usage rows of a chat could not be written");
@@ -1351,10 +1441,14 @@ impl Engine {
                 }
                 Some(EventBody::ApprovalResolved(resolved)) => st.pending.retain(|pending| pending.request_id != resolved.request_id),
                 Some(EventBody::TurnStarted(_)) if st.turn.is_none() => {
+                    st.newest_turn = event.turn_id.clone();
                     st.turn = Some(Turn {
                         turn_id: event.turn_id.clone(),
                         version: st.agent_version.clone(),
                         interrupted: false,
+                        agent: st.decoder.agent().to_string(),
+                        kind: st.decoder.kind(),
+                        account: st.row.account.clone(),
                     });
                     chat.begin_turn();
                     self.set_slot(&chat.chat_id, None);
@@ -1389,7 +1483,7 @@ impl Engine {
         {
             // Outside a turn the rows of a record are written at once: a
             // limit frame can come after the `result`.
-            self.store_usage(st, &st.agent_version, &stored);
+            self.store_usage(st, None, &st.agent_version, &stored);
         }
         Ok(Recorded {
             at,
@@ -1554,6 +1648,15 @@ impl Engine {
     /// below of the listing); the stop of the owner is compared once more
     /// right before the program runs.
     fn begin_start(&self, chat: &Arc<Chat>, st: &mut State) {
+        // CONTRACTS-14.md 2.2: every start of a process finishes a change of
+        // agent that did not finish, so the old agent never runs under the
+        // new decoder (2.5 rule 1). One that fails again starts nothing.
+        if st.unfinished.is_some()
+            && let Err(error) = self.finish_change(chat, st)
+        {
+            self.change_unfinished(chat, st, &error);
+            return;
+        }
         st.start_tokens += 1;
         let token = st.start_tokens;
         st.starting = Some((token, st.stops_seen));
@@ -2051,8 +2154,22 @@ impl Engine {
             // stopped: the owner, or the engine, ended this process. The
             // limit rule is for `claude` and for `codex` with no model
             // provider: never for `acp` and a model provider (12.4).
-            if recorded.limit && self.limit_rule(&st) {
+            if recorded.limit && self.limit_rule(&st) && !st.next_agent.is_empty() {
+                // CONTRACTS-14.md 2.4: the owner chose another agent, so the
+                // account does not change by itself. The chat waits, and the
+                // change at the end of the process (`on_exit`) starts the
+                // turn again on the new agent.
+                self.wait_at_limit(chat, &mut st);
+                self.begin_stop(chat, &mut st, "stopped");
+            } else if recorded.limit && self.limit_rule(&st) {
                 self.at_limit(chat, &mut st);
+            } else if !st.next_agent.is_empty() {
+                // 2.1 rule 6: the process of the turn stops at its end; the
+                // change runs when it has ended, before the next prompt.
+                if st.process.is_some() {
+                    self.begin_stop(chat, &mut st, "stopped");
+                    st.want_start = !st.queue.is_empty();
+                }
             } else if let Some(old) = came_from.filter(|_| recorded.failed && !worked && st.next_account.is_none()) {
                 // The new account did not answer (no login, for one): the
                 // chat goes back to the account that it came from, where
@@ -2208,6 +2325,11 @@ impl Engine {
             st.open.clear();
         }
         self.end_turn(chat, &mut st, false).await;
+        // A change of agent waits: the one start more of a Codex process
+        // (5.8 rule 5) is for the agent that leaves.
+        if !st.next_agent.is_empty() {
+            st.codex.restart = false;
+        }
         match kind {
             AgentKind::Claude => {}
             AgentKind::Codex => self.codex_exited(chat, &mut st, reason.is_some(), ready).await,
@@ -2218,6 +2340,20 @@ impl Engine {
             let text = format!("Account {failed} did not answer; this chat waits on {}", st.row.account);
             self.notice(chat, &mut st, pb::NoticeLevel::Warning, &text);
             self.wait_at_limit(chat, &mut st);
+        }
+        // CONTRACTS-14.md section 5 rule 2: after the note `exit` of the
+        // process whose resume was refused.
+        if std::mem::take(&mut st.refused) && st.next_agent.is_empty() && st.run.is_none() {
+            self.session_refused(chat, &mut st).await;
+            st.want_start = true;
+        }
+        // CONTRACTS-14.md 2.4: the change of agent runs last, after
+        // `gone_back`, which writes the note `limit_wait`.
+        if !st.next_agent.is_empty() && st.run.is_none() {
+            let to = st.next_agent.clone();
+            if self.change_agent(chat, &mut st, &to, None, None).await {
+                st.want_start = true;
+            }
         }
         chat.exited.send_replace(generation);
         if std::mem::take(&mut st.want_start) {
@@ -2659,16 +2795,25 @@ impl Engine {
             decoder_version: decoder_version(st.decoder.kind()),
             decoder_state,
         };
+        // CONTRACTS-14.md 3.3 rule 1: the row with its agent and its kind.
+        let agent = st.decoder.agent().to_string();
         self.store(|s| {
-            s.insert_chat_turn(&row)?;
+            s.insert_chat_turn_of(&row, &agent, pb_kind(kind))?;
             s.set_chat_prompt_state(&chat.chat_id, &head.prompt_id, pb::PromptState::Delivered)
         })?;
+        st.kinds.insert(kind);
         st.turn_no = row.turn_no;
         st.queue.remove(0);
         st.again_id = None;
         let pictures = match st.loaded.take() {
             Some((prompt_id, pictures)) if prompt_id == head.prompt_id => pictures,
             _ => HashMap::new(),
+        };
+        // 4.4 rules 2 to 5: the handoff of the newest note `agent` is the
+        // first text block of the line of this turn, and of the line only.
+        let blocks = match self.handoff_block(chat, st, &blocks) {
+            Some(handoff) => std::iter::once(handoff).chain(blocks).collect(),
+            None => blocks,
         };
         match kind {
             AgentKind::Claude => {
@@ -2704,7 +2849,7 @@ impl Engine {
         self.save_row(st);
         let Some(turn) = st.turn.take() else { return };
         let events = std::mem::take(&mut st.turn_events);
-        self.store_usage(st, &turn.version, &events);
+        self.store_usage(st, Some(&turn), &turn.version, &events);
         chat.in_turn.store(false, Ordering::SeqCst);
         if st.process.is_some() {
             self.set_slot(&chat.chat_id, Some(Instant::now()));
@@ -2767,7 +2912,11 @@ impl Engine {
         let journal = tokio::task::block_in_place(|| Journal::open(&dir)).map_err(journal_error)?;
         // The column "from the start" of CONTRACTS-5.md 3.6.
         let capabilities = first_capabilities(&agent, kind);
-        self.store(|s| s.insert_chat_with(&row, parent_chat_id, &capabilities))?;
+        self.store(|s| {
+            s.insert_chat_with(&row, parent_chat_id, &capabilities)?;
+            // CONTRACTS-14.md section 1: the agent of its first stretch.
+            s.set_first_agent(&row.chat_id, &row.agent)
+        })?;
         let mut state = State::new(row, journal, kind);
         state.capabilities = capabilities;
         state.parent_chat_id = parent_chat_id.to_string();
@@ -2866,6 +3015,18 @@ impl Engine {
 
     pub(crate) async fn update_chat(&self, update: pb::UpdateChat) -> Result<pb::Chat, EngineError> {
         let chat = self.chat(&update.chat_id)?;
+        // CONTRACTS-14.md 2.1 rules 2 to 4, in this order.
+        if let Some(agent) = &update.agent {
+            if self.store(|s| s.agent(agent))?.is_none() {
+                return Err(EngineError::not_found(format!("No agent {agent}.")));
+            }
+            if !self.store(|s| s.parent_chat_id(&chat.chat_id))?.is_empty() {
+                return Err(failed(ErrorCode::FailedPrecondition, "A nested chat keeps its agent."));
+            }
+            if update.account.is_some() || update.new_session == Some(true) {
+                return Err(EngineError::invalid(AGENT_FIRST));
+            }
+        }
         if let Some(title) = &update.title {
             check_title(title)?;
         }
@@ -2877,6 +3038,24 @@ impl Engine {
         }
         let settings = update.model.is_some() || update.effort.is_some();
         let mut st = chat.state.lock().await;
+        if update.account.is_some() && !st.next_agent.is_empty() {
+            return Err(failed(ErrorCode::FailedPrecondition, AGENT_FIRST));
+        }
+        if let Some(agent) = update.agent {
+            // A change that did not finish is finished first: the agent of
+            // the chat is then the one that its journal says.
+            if st.run.is_none() && st.unfinished.is_some() {
+                self.finish_change(&chat, &mut st)?;
+            }
+            if agent != st.row.agent {
+                return self.update_agent(&chat, st, agent, update.title, update.model, update.effort).await;
+            }
+            // 2.1 rule 5: a change that waited is called off.
+            if !st.next_agent.is_empty() {
+                st.next_agent.clear();
+                self.store(|s| s.set_next_agent(&chat.chat_id, ""))?;
+            }
+        }
         if let Some(account) = &update.account {
             self.check_new_account(&chat, &st, account)?;
         }
@@ -3287,6 +3466,14 @@ impl Engine {
         let chat = self.chat(chat_id)?;
         self.not_archived(&self.workspace(&chat.workspace_id)?)?;
         let mut st = chat.state.lock().await;
+        // CONTRACTS-14.md 2.2: the button of a change that did not finish
+        // finishes it, also with no prompt to start.
+        if st.unfinished.is_some()
+            && let Err(error) = self.finish_change(&chat, &mut st)
+        {
+            self.change_unfinished(&chat, &mut st, &error);
+            return Ok(());
+        }
         // The owner asks again: a server that started against the rule
         // gets its one more start again (CONTRACTS-5.md 5.8 rule 5).
         st.codex.server_stops = 0;
@@ -3622,12 +3809,658 @@ impl Engine {
     }
 }
 
+/// The values of an agent that comes into a chat (CONTRACTS-14.md 2.3).
+struct Values {
+    account: String,
+    model: String,
+    effort: String,
+    native_session_id: String,
+    /// Of its row of `chat_session`: the newest turn of the chat when it
+    /// left. Empty: none, or no row.
+    last_turn_id: String,
+}
+
+/// Step 1 of a change of agent (CONTRACTS-14.md 2.2): what it reads before
+/// it writes anything of the chat.
+struct Change {
+    entry: pb::Agent,
+    kind: AgentKind,
+    values: Values,
+    /// The count of turns of the handoff, and its file relative to the
+    /// folder of the workspace (empty: none, or not written).
+    turns: u32,
+    file: String,
+    /// Why the file could not be written (4.4 rule 1).
+    file_failed: Option<String>,
+    /// The prompt of a chat in `LIMIT_WAIT` (step 3).
+    again: Option<Again>,
+}
+
+/// A text of a failure for a notice: with no full stop at its end, since
+/// the notice puts its own after it.
+fn cause_of(error: &EngineError) -> &str {
+    error.message.trim_end_matches('.')
+}
+
+/// The handoff file of CONTRACTS-14.md 4.4 rule 1, `file` relative to the
+/// workspace `folder` (`.context/handoff/<name>`): never through a link.
+/// Every step after the open of the workspace folder goes by a folder
+/// descriptor, so no path is resolved again after a check: `.context` and
+/// `.context/handoff` are opened with `O_DIRECTORY | O_NOFOLLOW` (a link or
+/// a file there is refused; one that is missing is made with mode 0700 and
+/// opened again the same way); the text goes into a new file beside the
+/// target, made in that folder with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode
+/// 0600, which is then renamed over the target in that same folder. The
+/// error is a text with no path of the host. Blocking.
+fn write_handoff(folder: &std::path::Path, file: &str, text: &str) -> Result<(), String> {
+    use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, mkdirat, openat, renameat, statat, unlinkat};
+    use rustix::io::Errno;
+    use std::io::Write;
+    let in_folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let workspace =
+        openat(CWD, folder, in_folder, Mode::empty()).map_err(|error| format!("the workspace folder cannot be opened: {error}"))?;
+    // A folder below, never a link: what is there is told apart for the text only.
+    let below = |parent: &rustix::fd::OwnedFd, name: &str, label: &str| -> Result<rustix::fd::OwnedFd, String> {
+        let open = || openat(parent, name, in_folder | OFlags::NOFOLLOW, Mode::empty());
+        let refused = |error: Errno| match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => format!("{label} is a link"),
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::Directory => format!("{label} is not a folder"),
+            _ => format!("{label} cannot be opened: {error}"),
+        };
+        match open() {
+            Ok(opened) => Ok(opened),
+            Err(Errno::NOENT) => {
+                match mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => return Err(format!("{label} could not be made: {error}")),
+                }
+                open().map_err(refused)
+            }
+            Err(error) => Err(refused(error)),
+        }
+    };
+    let context = below(&workspace, ".context", ".context")?;
+    let handoff = below(&context, "handoff", ".context/handoff")?;
+    let name = std::path::Path::new(file)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| "the handoff file has no name".to_string())?;
+    let beside = format!(".{name}.{}", new_id());
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let written = openat(&handoff, beside.as_str(), flags, Mode::from_raw_mode(0o600))
+        .map_err(std::io::Error::from)
+        .and_then(|made| {
+            let mut out = std::fs::File::from(made);
+            out.write_all(text.as_bytes())?;
+            out.sync_all()
+        })
+        .and_then(|()| renameat(&handoff, beside.as_str(), &handoff, name.as_str()).map_err(std::io::Error::from));
+    if let Err(error) = written {
+        match unlinkat(&handoff, beside.as_str(), AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(left) => tracing::warn!(error = %left, "a part of a handoff file could not be removed"),
+        }
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+impl Engine {
+    /// `update_chat` with `agent` (CONTRACTS-14.md 2.1 rule 6), for an
+    /// agent other than the one of the chat: a change of account that waits
+    /// is dropped. With no process the change of 2.2 runs now, after a start
+    /// beside the lock is taken back (as `owner_stop` does); with a process
+    /// `next_agent` is set and stored, a `model` and an `effort` go into
+    /// the row of `chat_session` of the agent, and the process stops now
+    /// when no turn runs, else at the end of its turn (`on_frame`); the
+    /// change runs when it has ended (`on_exit`).
+    async fn update_agent(
+        &self,
+        chat: &Arc<Chat>,
+        mut st: MutexGuard<'_, State>,
+        agent: String,
+        title: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<pb::Chat, EngineError> {
+        if let Some(title) = title {
+            st.row.title = title;
+        }
+        st.next_account = None;
+        if st.run.is_none() {
+            if st.starting.is_some() {
+                let stop = chat.stops.fetch_add(1, Ordering::SeqCst) + 1;
+                let side = self.owner_stop(chat, &mut st, stop);
+                self.end_side(chat, side).await;
+            }
+            self.save_row(&st);
+            if self.change_agent(chat, &mut st, &agent, model, effort).await {
+                self.start_head(chat, &mut st, true).await;
+            }
+            self.publish_chat(&mut st);
+            return Ok(st.chat());
+        }
+        self.store(|s| {
+            s.update_chat(&st.row)?;
+            s.set_next_agent(&chat.chat_id, &agent)
+        })?;
+        st.next_agent = agent.clone();
+        if model.is_some() || effort.is_some() {
+            // So the pick holds across a restart; 2.3 reads it.
+            let kept = self
+                .store(|s| s.chat_sessions(&chat.chat_id))?
+                .into_iter()
+                .find(|row| row.agent == agent);
+            let mut row = kept.unwrap_or_else(|| ChatSessionRow {
+                chat_id: chat.chat_id.clone(),
+                agent: agent.clone(),
+                ..ChatSessionRow::default()
+            });
+            if let Some(model) = model {
+                row.model = model;
+            }
+            if let Some(effort) = effort {
+                row.effort = effort;
+            }
+            self.store(|s| s.put_chat_session(&row))?;
+        }
+        if st.turn.is_none() {
+            // A process that starts for a prompt, or whose head waits for
+            // its pictures: the new agent takes that prompt.
+            let starting = st.process.is_some() && st.run.as_ref().is_some_and(|run| !run.ready);
+            let waited = starting || st.loading;
+            self.begin_stop(chat, &mut st, "stopped");
+            st.want_start |= waited && (st.again.is_some() || !st.queue.is_empty());
+        }
+        self.publish_chat(&mut st);
+        Ok(st.chat())
+    }
+
+    /// The change of the agent of a chat with no process to `to`
+    /// (CONTRACTS-14.md 2.2 steps 1 to 6, in that order), with the model and
+    /// the effort of the command (2.1 rule 4) in the place of those of 2.3.
+    /// True when step 6 starts the turn of step 3 at once: the caller
+    /// starts the head of the queue. A failure is a notice in the chat: one
+    /// before step 2 leaves the chat on its old agent and clears
+    /// `next_agent`; one at step 3 or 4 leaves the change to the next start.
+    async fn change_agent(&self, chat: &Arc<Chat>, st: &mut State, to: &str, model: Option<String>, effort: Option<String>) -> bool {
+        // The note of a change that did not finish is the newest: it is
+        // finished first, so the new note comes from the agent of now.
+        if st.unfinished.is_some()
+            && let Err(error) = self.finish_change(chat, st)
+        {
+            self.change_refused(chat, st, &error);
+            return false;
+        }
+        self.pause_point("agent:change").await;
+        // 1. Read and write nothing of the chat yet.
+        let change = match self.prepare_change(chat, st, to, model, effort) {
+            Ok(change) => change,
+            Err(error) => {
+                self.change_refused(chat, st, &error);
+                return false;
+            }
+        };
+        if let Some(cause) = &change.file_failed {
+            let text = format!("The handoff file could not be written: {}.", cause.trim_end_matches('.'));
+            self.notice(chat, st, pb::NoticeLevel::Warning, &text);
+        }
+        // 2. The note: from here the journal says the new agent.
+        let note = AgentNote {
+            from: st.row.agent.clone(),
+            from_kind: st.decoder.kind().name().to_string(),
+            to: to.to_string(),
+            kind: change.kind.name().to_string(),
+            name: change.entry.name.clone(),
+            model: change.values.model.clone(),
+            resume: !change.values.native_session_id.is_empty(),
+            turns: change.turns,
+            handoff: change.file.clone(),
+            processes: st.decoder.processes(),
+        };
+        let at = match self
+            .record(chat, st, Source::Engine, &notes::agent(&note))
+            .map(|recorded| recorded.at)
+        {
+            Ok(Some(at)) => at,
+            Ok(None) => {
+                let error = EngineError::internal("the note of the change", "it has no place");
+                self.change_unfinished(chat, st, &error);
+                st.unfinished = Some(note);
+                return false;
+            }
+            Err(error) => {
+                self.change_refused(chat, st, &error);
+                return false;
+            }
+        };
+        st.swap = Swap {
+            due: note.turns > 0,
+            note: Some((at, note.clone())),
+        };
+        self.pause_point("agent:again").await;
+        // 3. The wait at a limit lived in the old decoder: it goes on as
+        // the prompt at the head of the queue.
+        let mut again_id = st.again_accepted().then(|| st.again_id.clone()).flatten();
+        if let Some(again) = change.again {
+            if let Err(error) = self.accept(chat, st, &again.prompt_id, &again.blocks, true) {
+                st.unfinished = Some(note);
+                self.change_unfinished(chat, st, &error);
+                return false;
+            }
+            again_id = Some(again.prompt_id);
+        }
+        self.pause_point("agent:rows").await;
+        // 4 and 5.
+        st.unfinished = Some(note);
+        if let Err(error) = self.finish_with(chat, st, &change.entry, change.kind, change.values) {
+            self.change_unfinished(chat, st, &error);
+            return false;
+        }
+        st.again_id = again_id.clone();
+        // 6. The turn of step 3 starts at once. Else the queue goes on as
+        // it would: `want_start` stays as the end of the turn left it.
+        again_id.is_some()
+    }
+
+    /// Step 1 of 2.2: the entry and the values of the new agent (2.3, with
+    /// the command's model and effort), the range and the text of its
+    /// handoff (4.1, its file written now by 4.4 rule 1), and for a chat in
+    /// `LIMIT_WAIT` the prompt that `retry_chat` would start there.
+    fn prepare_change(
+        &self,
+        chat: &Chat,
+        st: &State,
+        to: &str,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<Change, EngineError> {
+        let entry = self
+            .store(|s| s.agent(to))?
+            .ok_or_else(|| EngineError::not_found(format!("No agent {to}.")))?;
+        let kind = kind_of_entry(&entry).ok_or_else(|| EngineError::internal("the registry", "an entry has no kind"))?;
+        let mut values = self.values_of(chat, &entry, kind)?;
+        if let Some(model) = model {
+            values.model = provider_model(&entry, &model).unwrap_or(model);
+        }
+        if let Some(effort) = effort {
+            values.effort = effort;
+        }
+        let returning = !values.native_session_id.is_empty();
+        let count = tokio::task::block_in_place(|| read::agent_notes(&chat.dir))?.len() + 1;
+        let file = format!(".context/handoff/{}-{count}.md", chat.chat_id);
+        let after = if returning { values.last_turn_id.clone() } else { String::new() };
+        let handoff = self.read_handoff(chat, st, returning, &after, None, &file)?;
+        let again = (st.limit_wait().is_some() && !st.again_accepted()).then(|| self.again_of(chat, st));
+        let (file, file_failed) = match handoff.turns {
+            0 => (String::new(), None),
+            _ => match self.handoff_file(chat, &file, &handoff.file_text) {
+                Ok(()) => (file, None),
+                Err(cause) => {
+                    tracing::warn!(chat = %chat.chat_id, %cause, "the handoff file could not be written");
+                    (String::new(), Some(cause))
+                }
+            },
+        };
+        Ok(Change {
+            entry,
+            kind,
+            values,
+            turns: handoff.turns,
+            file,
+            file_failed,
+            again,
+        })
+    }
+
+    /// The values of an agent that comes into a chat (CONTRACTS-14.md 2.3).
+    /// With a row of `chat_session` (it was in this chat before, or a pick
+    /// waited): its session; its model and effort when not empty; its
+    /// account when that is still an account of the organization for its
+    /// kind. Else, and for what the row does not give: the account of a new
+    /// chat (CONTRACTS-5.md 13.1), the model and the effort of the newest
+    /// other chat of the workspace with this agent (an entry with a model
+    /// provider: its first model when that gives none), no session.
+    fn values_of(&self, chat: &Chat, entry: &pb::Agent, kind: AgentKind) -> Result<Values, EngineError> {
+        let (sessions, chats) = self.store(|s| Ok((s.chat_sessions(&chat.chat_id)?, s.chats_of(&chat.workspace_id)?)))?;
+        let newest = chats
+            .into_iter()
+            .filter(|other| other.chat_id != chat.chat_id && other.agent == entry.agent_id)
+            .max_by_key(|other| other.active_ms);
+        let (mut model, effort) = newest.map(|other| (other.model, other.effort)).unwrap_or_default();
+        if let Some(first) = provider_model(entry, &model) {
+            model = first;
+        }
+        let fresh = self.account_of_new_chat(&chat.workspace_id, entry, kind, "")?;
+        let Some(row) = sessions.into_iter().find(|row| row.agent == entry.agent_id) else {
+            return Ok(Values {
+                account: fresh,
+                model,
+                effort,
+                native_session_id: String::new(),
+                last_turn_id: String::new(),
+            });
+        };
+        let kept = match (kind, &entry.model_provider) {
+            (AgentKind::Codex, Some(_)) | (AgentKind::Acp, _) => row.account == fresh,
+            _ => row.account == "a" || self.kind_accounts_of(&chat.workspace_id, kind)?.0.contains(&row.account),
+        };
+        let or = |own: String, other: String| if own.is_empty() { other } else { own };
+        Ok(Values {
+            account: if kept { row.account } else { fresh },
+            model: or(row.model, model),
+            effort: or(row.effort, effort),
+            native_session_id: row.native_session_id,
+            last_turn_id: row.last_turn_id,
+        })
+    }
+
+    /// Steps 4 and 5 of 2.2 for the change of `st.unfinished`: one
+    /// transaction (the row of `chat_session` of the agent that leaves,
+    /// from the chat row; the chat row with `values`; the capabilities of
+    /// the new kind from the start; `next_agent` cleared), then the memory
+    /// of the chat starts again as for a new chat of the new agent.
+    fn finish_with(&self, chat: &Chat, st: &mut State, entry: &pb::Agent, kind: AgentKind, values: Values) -> Result<(), EngineError> {
+        let left = ChatSessionRow {
+            chat_id: chat.chat_id.clone(),
+            agent: st.row.agent.clone(),
+            account: st.row.account.clone(),
+            model: st.row.model.clone(),
+            effort: st.row.effort.clone(),
+            native_session_id: st.row.native_session_id.clone(),
+            last_turn_id: st.newest_turn.clone(),
+            left_ms: now_ms(),
+        };
+        let row = ChatRow {
+            agent: entry.agent_id.clone(),
+            account: values.account,
+            model: values.model,
+            effort: values.effort,
+            native_session_id: values.native_session_id,
+            ..st.row.clone()
+        };
+        let capabilities = first_capabilities(entry, kind);
+        self.store(|s| s.change_agent(&row, &left, &capabilities))?;
+        // 5. What a kind, a process or the old wait owns starts again;
+        // what the chat owns stays.
+        st.row = row;
+        st.capabilities = capabilities;
+        st.next_agent.clear();
+        st.unfinished = None;
+        st.codex = codex::CodexState::default();
+        st.acp = acp::AcpState::default();
+        st.agent_version.clear();
+        st.had_process = false;
+        st.model_provider = entry.model_provider.is_some();
+        st.limited.clear();
+        st.came_from = None;
+        st.forget_session = None;
+        st.gone_back = None;
+        st.again = None;
+        st.again_id = None;
+        st.refused = false;
+        self.publish_chat(st);
+        Ok(())
+    }
+
+    /// CONTRACTS-14.md 2.5 rule 1, and the first step of every start after
+    /// a failure at step 3 or 4 of 2.2: step 4 from the note of
+    /// `st.unfinished`, the old agent's values from the chat row, the new
+    /// agent's by 2.3. No second note, and no prompt of step 3. An agent
+    /// that the registry lacks takes the kind and the name of its note.
+    fn finish_change(&self, chat: &Chat, st: &mut State) -> Result<(), EngineError> {
+        let Some(note) = st.unfinished.clone() else {
+            return Ok(());
+        };
+        let kind = AgentKind::from_name(&note.kind).unwrap_or(st.decoder.kind());
+        let entry = self.store(|s| s.agent(&note.to))?.unwrap_or_else(|| pb::Agent {
+            agent_id: note.to.clone(),
+            name: note.name.clone(),
+            kind: pb_kind(kind) as i32,
+            ..Default::default()
+        });
+        let kind = kind_of_entry(&entry).unwrap_or(kind);
+        let values = self.values_of(chat, &entry, kind)?;
+        self.finish_with(chat, st, &entry, kind, values)
+    }
+
+    /// A failure before step 2 of 2.2: the chat keeps its old agent, and
+    /// `next_agent` becomes empty. Nothing was queued.
+    fn change_refused(&self, chat: &Chat, st: &mut State, error: &EngineError) {
+        tracing::warn!(%error, chat = %chat.chat_id, "the agent of a chat could not change");
+        self.clear_next_agent(chat, st);
+        let text = format!("Bastion could not change the agent: {}. Choose it again.", cause_of(error));
+        self.notice(chat, st, pb::NoticeLevel::Warning, &text);
+        self.publish_chat(st);
+    }
+
+    /// A failure at step 3 or 4 of 2.2 (and of a start that finishes it):
+    /// the journal says the new agent already, and the next start finishes
+    /// the change (`st.unfinished`).
+    fn change_unfinished(&self, chat: &Chat, st: &mut State, error: &EngineError) {
+        tracing::error!(%error, chat = %chat.chat_id, "a change of agent did not finish");
+        self.clear_next_agent(chat, st);
+        let text = format!("Bastion could not finish the change of agent: {}.", cause_of(error));
+        self.notice_with(chat, st, pb::NoticeLevel::Error, &text, "retry", "");
+        self.publish_chat(st);
+    }
+
+    fn clear_next_agent(&self, chat: &Chat, st: &mut State) {
+        if std::mem::take(&mut st.next_agent).is_empty() {
+            return;
+        }
+        if let Err(error) = self.store(|s| s.set_next_agent(&chat.chat_id, "")) {
+            tracing::error!(%error, chat = %chat.chat_id, "next_agent of a chat could not be cleared");
+        }
+    }
+
+    /// Reads a handoff of the chat (CONTRACTS-14.md 4.1 to 4.3): of every
+    /// turn, or for an agent that comes back (`returning`) of the turns
+    /// after `after`, up to the record `until` (the note of the handoff) or
+    /// the end. `file` is the path of its file, relative to the workspace.
+    fn read_handoff(
+        &self,
+        chat: &Chat,
+        st: &State,
+        returning: bool,
+        after: &str,
+        until: Option<RecordRef>,
+        file: &str,
+    ) -> Result<Handoff, EngineError> {
+        let (rows, agents, entries) = self.store(|s| {
+            let rows = match after {
+                "" => Vec::new(),
+                _ => s.chat_turns(&chat.chat_id, 0, u32::MAX)?,
+            };
+            Ok((rows, s.turn_agents(&chat.chat_id)?, s.agents()?))
+        })?;
+        let agent_names: HashMap<String, String> = entries.into_iter().map(|entry| (entry.agent_id, entry.name)).collect();
+        let name_of = |agent: &str| agent_names.get(agent).cloned().unwrap_or_else(|| agent.to_string());
+        let names = agents
+            .iter()
+            .map(|row| (row.turn_id.clone(), name_of(&read::stretch_of(&st.first, Some(row)).0)))
+            .collect();
+        let from = rows.into_iter().find(|row| row.turn_id == after).map(|row| {
+            let stretch = read::stretch_of(&st.first, agents.iter().find(|agent| agent.turn_id == row.turn_id));
+            (row, stretch)
+        });
+        let range = read::HandoffRange {
+            from,
+            after: after.to_string(),
+            until,
+            input: HandoffInput {
+                returning,
+                file: file.to_string(),
+                names,
+                ..HandoffInput::default()
+            },
+            agent_names,
+        };
+        tokio::task::block_in_place(|| read::handoff_of(&chat.dir, &st.first, range))
+    }
+
+    /// Writes the handoff file (4.4 rule 1) in the folder of the workspace.
+    fn handoff_file(&self, chat: &Chat, file: &str, text: &str) -> Result<(), String> {
+        let workspace = self.workspace(&chat.workspace_id).map_err(|error| error.message)?;
+        let project = self.project(&workspace.project_id).map_err(|error| error.message)?;
+        let folder = workspace_folder(self.paths(), &project, &workspace);
+        tokio::task::block_in_place(|| write_handoff(&folder, file, text))
+    }
+
+    /// The first text block of the line of a turn (CONTRACTS-14.md 4.4
+    /// rules 2 to 4): the prompt of the handoff of the newest note `agent`,
+    /// built again from the journal, for the first turn after that note
+    /// whose first text block does not start with `/`. That turn uses the
+    /// handoff up, also when it cannot be built (the log says why).
+    fn handoff_block(&self, chat: &Chat, st: &mut State, blocks: &[pb::PromptBlock]) -> Option<pb::PromptBlock> {
+        if !st.swap.due || !read::takes_handoff(blocks) {
+            return None;
+        }
+        st.swap.due = false;
+        let (at, note) = st.swap.note.clone()?;
+        let built = (|| {
+            let after = match note.resume {
+                true => self
+                    .store(|s| s.chat_sessions(&chat.chat_id))?
+                    .into_iter()
+                    .find(|row| row.agent == st.row.agent)
+                    .map(|row| row.last_turn_id)
+                    .unwrap_or_default(),
+                false => String::new(),
+            };
+            self.read_handoff(chat, st, note.resume, &after, Some(at), &note.handoff)
+        })();
+        match built {
+            Ok(handoff) if !handoff.prompt_text.is_empty() => Some(pb::PromptBlock {
+                block: Some(Block::Text(handoff.prompt_text)),
+            }),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the handoff of a turn could not be built");
+                None
+            }
+        }
+    }
+
+    /// CONTRACTS-14.md section 5 rule 2, after the note `exit` of the process
+    /// whose resume the agent refused: the warning, the session emptied in
+    /// the chat row and in the agent's row of `chat_session`, and a second
+    /// note `agent` from and to this agent, with no resume and the handoff
+    /// of every turn of the chat. The caller starts the turn again, with a
+    /// new session.
+    async fn session_refused(&self, chat: &Arc<Chat>, st: &mut State) {
+        let agent = st.row.agent.clone();
+        let entry = match self.store(|s| s.agent(&agent)) {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the entry of an agent whose session was refused");
+                None
+            }
+        };
+        let name = entry.as_ref().map_or_else(|| agent.clone(), |entry| entry.name.clone());
+        let text = format!("{name} could not find its session of this chat. It starts a new one, with the whole chat as text.");
+        self.notice(chat, st, pb::NoticeLevel::Warning, &text);
+        st.row.native_session_id.clear();
+        self.save_row(st);
+        let emptied = self.store(
+            |s| match s.chat_sessions(&chat.chat_id)?.into_iter().find(|row| row.agent == agent) {
+                Some(row) => s.put_chat_session(&ChatSessionRow {
+                    native_session_id: String::new(),
+                    ..row
+                }),
+                None => Ok(()),
+            },
+        );
+        if let Err(error) = emptied {
+            tracing::error!(%error, chat = %chat.chat_id, "the session of an agent could not be emptied in its row");
+        }
+        let count = match tokio::task::block_in_place(|| read::agent_notes(&chat.dir)) {
+            Ok(notes) => notes.len() + 1,
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the notes of a chat could not be counted");
+                1
+            }
+        };
+        let file = format!(".context/handoff/{}-{count}.md", chat.chat_id);
+        let handoff = self.read_handoff(chat, st, false, "", None, &file).unwrap_or_else(|error| {
+            tracing::error!(%error, chat = %chat.chat_id, "the handoff of a new session could not be read");
+            Handoff::default()
+        });
+        let file = match handoff.turns {
+            0 => String::new(),
+            _ => match self.handoff_file(chat, &file, &handoff.file_text) {
+                Ok(()) => file,
+                Err(cause) => {
+                    let text = format!("The handoff file could not be written: {}.", cause.trim_end_matches('.'));
+                    self.notice(chat, st, pb::NoticeLevel::Warning, &text);
+                    String::new()
+                }
+            },
+        };
+        let kind = st.decoder.kind().name().to_string();
+        let note = AgentNote {
+            from: agent.clone(),
+            from_kind: kind.clone(),
+            to: agent,
+            kind,
+            name,
+            model: st.row.model.clone(),
+            resume: false,
+            turns: handoff.turns,
+            handoff: file,
+            processes: st.decoder.processes(),
+        };
+        match self.record(chat, st, Source::Engine, &notes::agent(&note)) {
+            Ok(recorded) => {
+                if let Some(at) = recorded.at {
+                    st.swap = Swap {
+                        due: note.turns > 0,
+                        note: Some((at, note)),
+                    };
+                }
+            }
+            Err(error) => tracing::error!(%error, chat = %chat.chat_id, "the note of a new session could not be written"),
+        }
+    }
+
+    /// CONTRACTS-14.md 2.5 rules 1 and 2, at the open of a chat after step
+    /// 5 of CONTRACTS-3.md 6.5: a change whose rows are not written is
+    /// finished from its note; a `next_agent` that is set changes the agent
+    /// now (no process lives after a restart). The queue does not go on by
+    /// itself at an open (2.5 rule 3, CONTRACTS-3.md 7.4).
+    pub(super) async fn open_change(&self, chat: &Arc<Chat>) {
+        let mut st = chat.state.lock().await;
+        if st.unfinished.is_some()
+            && let Err(error) = self.finish_change(chat, &mut st)
+        {
+            tracing::error!(%error, chat = %chat.chat_id, "a change of agent could not be finished at the open of its chat");
+        }
+        let to = st.next_agent.clone();
+        if to.is_empty() {
+            return;
+        }
+        if to == st.row.agent && st.unfinished.is_none() {
+            self.clear_next_agent(chat, &mut st);
+        } else {
+            self.change_agent(chat, &mut st, &to, None, None).await;
+        }
+        st.want_start = false;
+    }
+}
+
 impl State {
     /// A chat with no process, read by the decoder of `kind`. `start.rs`
     /// fills what the journal holds.
     fn new(row: ChatRow, journal: Journal, kind: AgentKind) -> State {
         State {
-            decoder: AnyDecoder::new(kind),
+            decoder: ChatDecoder::new(&row.agent, kind),
+            first: (row.agent.clone(), kind),
+            next_agent: String::new(),
+            newest_turn: String::new(),
+            kinds: HashSet::new(),
+            unfinished: None,
+            swap: Swap::default(),
+            refused: false,
             row,
             journal,
             capabilities: Vec::new(),
@@ -3809,6 +4642,60 @@ mod tests {
         );
         let note: Value = serde_json::from_slice(&approval_note("r2", pb::ApprovalOutcome::AllowSession, "always")).expect("JSON");
         assert_eq!(note["choice"], "always");
+    }
+
+    /// CONTRACTS-14.md 4.4 rule 1: the handoff file is made through folder
+    /// descriptors, never through a link, with the modes of the rule.
+    #[test]
+    fn e1402_the_handoff_file_is_never_written_through_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().expect("temp dir");
+        let mode = |path: &std::path::Path| std::fs::symlink_metadata(path).expect("there").permissions().mode() & 0o777;
+        let workspace = temp.path().join("w");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&workspace).expect("w");
+        std::fs::create_dir_all(&outside).expect("outside");
+
+        // Made with its folders, then written again over itself.
+        let file = ".context/handoff/c-1.md";
+        write_handoff(&workspace, file, "one").expect("written");
+        write_handoff(&workspace, file, "two").expect("written again");
+        assert_eq!(std::fs::read_to_string(workspace.join(file)).expect("read"), "two");
+        assert_eq!(mode(&workspace.join(file)), 0o600);
+        assert_eq!(mode(&workspace.join(".context/handoff")), 0o700);
+        let names: Vec<_> = std::fs::read_dir(workspace.join(".context/handoff")).expect("read").collect();
+        assert_eq!(names.len(), 1, "no part is left beside it");
+
+        // A target that is a link is replaced, never followed.
+        std::fs::write(outside.join("theirs"), "theirs").expect("a file");
+        symlink(outside.join("theirs"), workspace.join(".context/handoff/c-2.md")).expect("a link");
+        write_handoff(&workspace, ".context/handoff/c-2.md", "mine").expect("written");
+        assert_eq!(std::fs::read_to_string(outside.join("theirs")).expect("read"), "theirs");
+        assert!(
+            std::fs::symlink_metadata(workspace.join(".context/handoff/c-2.md"))
+                .expect("there")
+                .is_file()
+        );
+
+        // `.context/handoff` a link, or a file; `.context` a link.
+        std::fs::remove_dir_all(workspace.join(".context/handoff")).expect("remove");
+        symlink(&outside, workspace.join(".context/handoff")).expect("a link");
+        assert_eq!(write_handoff(&workspace, file, "x"), Err(".context/handoff is a link".to_string()));
+        std::fs::remove_file(workspace.join(".context/handoff")).expect("remove");
+        std::fs::write(workspace.join(".context/handoff"), "").expect("a file");
+        assert_eq!(
+            write_handoff(&workspace, file, "x"),
+            Err(".context/handoff is not a folder".to_string())
+        );
+        std::fs::remove_dir_all(workspace.join(".context")).expect("remove");
+        symlink(&outside, workspace.join(".context")).expect("a link");
+        assert_eq!(write_handoff(&workspace, file, "x"), Err(".context is a link".to_string()));
+        let left: Vec<_> = std::fs::read_dir(&outside)
+            .expect("read")
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from("theirs")], "nothing was written outside");
     }
 
     #[test]
@@ -4301,5 +5188,233 @@ mod e417_tests {
         assert_eq!(turn_starts.len(), 1);
         assert!(turn_starts[0] > processes[1], "the first process got no prompt");
         c.w.engine.stop_agents().await;
+    }
+}
+
+// The world of the tests of card E1402, as the acceptance tests load it: it
+// names the helpers of `world` as `common`.
+#[cfg(test)]
+use world as common;
+#[cfg(test)]
+#[path = "../tests/common/e1402_world.rs"]
+mod e1402_world;
+
+/// Card E1402 (CONTRACTS-14.md 2.2, 2.5 and 10.2): a failure or a crash at
+/// a moment inside a change of agent, which a test outside the crate cannot
+/// reach. A test holds the change at a pause point, then poisons the lock
+/// of the store (every write of the next step fails) or kills the engine
+/// (`EngineWorld::restart(false)`: the change never goes on).
+#[cfg(test)]
+mod e1402_tests {
+    use std::time::Duration;
+
+    use super::e1402_world::{SwapWorld, claude_texts, codex_texts};
+    use super::world::codex_world::notices;
+    use super::*;
+
+    fn pause_at(engine: &Engine, name: &'static str) {
+        *engine.chats().pause.at.lock().expect("the hook") = Some(name);
+    }
+
+    async fn paused(engine: &Engine, name: &str) {
+        tokio::time::timeout(Duration::from_secs(60), engine.chats().pause.reached.notified())
+            .await
+            .unwrap_or_else(|_| panic!("no change came to {name}"));
+    }
+
+    fn go_on(engine: &Engine) {
+        engine.chats().pause.go.notify_one();
+    }
+
+    /// The lock of the store is poisoned: every call of the store fails.
+    fn poison(w: &SwapWorld) {
+        let store = w.c.w.store.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _held = store.lock();
+            panic!("a test poisons the lock of the store");
+        });
+        assert!(poisoned.join().is_err());
+    }
+
+    /// `update_chat` with `agent` in a task: it waits at a pause point.
+    fn change_in_task(w: &SwapWorld, chat_id: &str, agent: &str) -> tokio::task::JoinHandle<Result<pb::Chat, EngineError>> {
+        let (engine, update) = (
+            w.c.w.engine.clone(),
+            pb::UpdateChat {
+                chat_id: chat_id.to_string(),
+                agent: Some(agent.to_string()),
+                ..Default::default()
+            },
+        );
+        tokio::spawn(async move { engine.update_chat(update).await })
+    }
+
+    /// A chat of Claude with one turn, and no process.
+    async fn claude_chat(w: &SwapWorld) -> pb::Chat {
+        let chat = w.chat("claude").await;
+        w.turn(&chat.chat_id, "one", 1).await;
+        w.c.stop_chat(&chat.chat_id).await;
+        chat
+    }
+
+    /// 2.2: a failure before step 2 keeps the old agent, with the warning
+    /// and no action; nothing is written of the change.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_failure_before_the_note_keeps_the_old_agent() {
+        let w = SwapWorld::new().await;
+        let chat = claude_chat(&w).await;
+        pause_at(&w.c.w.engine, "agent:change");
+        let change = change_in_task(&w, &chat.chat_id, "codex");
+        paused(&w.c.w.engine, "agent:change").await;
+        poison(&w);
+        go_on(&w.c.w.engine);
+        let answered = change.await.expect("the task").expect("an answer");
+        w.c.w.store.clear_poison();
+        assert_eq!((answered.agent.as_str(), answered.next_agent.as_str()), ("claude", ""));
+        assert_eq!(w.row(&chat.chat_id).agent, "claude");
+        assert!(w.c.notes(&chat.chat_id, "agent").is_empty());
+        let warning = notices(&w.c.events(&chat.chat_id).await).pop().expect("the warning");
+        assert_eq!((warning.level(), warning.action.as_str()), (pb::NoticeLevel::Warning, ""));
+        assert!(
+            warning.text.starts_with("Bastion could not change the agent: ") && warning.text.ends_with(". Choose it again."),
+            "{}",
+            warning.text
+        );
+        // The chat goes on with its agent.
+        w.turn(&chat.chat_id, "two", 2).await;
+        assert_eq!(w.claude_prompts().len(), 2);
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.2: a failure at step 4 is an error with `retry`; `retry_chat`
+    /// finishes the change (no second note). In another chat `send_prompt`
+    /// finishes it before its start, and the turn runs on the new agent with
+    /// the handoff.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_failure_at_step_4_is_finished_by_the_next_start() {
+        let w = SwapWorld::new().await;
+        for by_retry in [true, false] {
+            let chat = claude_chat(&w).await;
+            pause_at(&w.c.w.engine, "agent:rows");
+            let change = change_in_task(&w, &chat.chat_id, "codex");
+            paused(&w.c.w.engine, "agent:rows").await;
+            poison(&w);
+            go_on(&w.c.w.engine);
+            let answered = change.await.expect("the task").expect("an answer");
+            w.c.w.store.clear_poison();
+            assert_eq!(answered.state(), pb::SessionState::Exited);
+            assert_eq!(w.row(&chat.chat_id).agent, "claude", "step 4 did not run");
+            assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1, "the journal says the new agent");
+            let error = notices(&w.c.events(&chat.chat_id).await).pop().expect("the notice");
+            assert_eq!((error.level(), error.action.as_str()), (pb::NoticeLevel::Error, "retry"));
+            assert!(
+                error.text.starts_with("Bastion could not finish the change of agent: "),
+                "{}",
+                error.text
+            );
+            let session = w.row(&chat.chat_id).native_session_id;
+            match by_retry {
+                true => {
+                    w.c.retry(&chat.chat_id).await;
+                    assert_eq!(w.row(&chat.chat_id).agent, "codex");
+                }
+                false => {
+                    let before = w.codex_turns().len();
+                    w.turn(&chat.chat_id, "two", 2).await;
+                    let turns = w.codex_turns();
+                    assert_eq!(turns.len(), before + 1);
+                    assert!(codex_texts(&turns[before])[0].starts_with("# The chat so far"));
+                    assert_eq!(
+                        w.claude_prompts().iter().filter(|prompt| claude_texts(prompt) == ["two"]).count(),
+                        0
+                    );
+                }
+            }
+            assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1, "no second note");
+            assert_eq!(w.session_of(&chat.chat_id, "claude").expect("its row").native_session_id, session);
+            assert_eq!(w.agents(&chat.chat_id).next_agent, "");
+        }
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.1 rule 6: a change with no process takes back a start of the old
+    /// agent that runs beside the lock (as `owner_stop` does): that agent
+    /// never starts, and the prompt waits for the new one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_change_takes_back_a_start_beside_the_lock() {
+        let w = SwapWorld::new().await;
+        let chat = w.chat("codex").await;
+        pause_at(&w.c.w.engine, "codex:tools");
+        w.send(&chat.chat_id, &["one"]).await;
+        paused(&w.c.w.engine, "codex:tools").await;
+        let now = w.change(&chat.chat_id, "claude", None).await.expect("a change");
+        assert_eq!((now.agent.as_str(), now.next_agent.as_str()), ("claude", ""));
+        go_on(&w.c.w.engine);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(w.c.chat_starts().is_empty(), "Codex never started: {:?}", w.c.chat_starts());
+        assert_eq!(w.c.listed(&chat.chat_id).queued, 1);
+        w.c.retry(&chat.chat_id).await;
+        w.c.turns(&chat.chat_id, 1).await;
+        assert_eq!(claude_texts(&w.claude_prompts()[0]), ["one"]);
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.5 rule 1: the engine dies between the note and the rows. The open
+    /// does step 4 from the note, with no second note; the old agent's
+    /// session is kept in its row of `chat_session` (3.3 rule 4), and the
+    /// handoff goes with the next turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_crash_between_the_note_and_the_rows_keeps_the_old_session() {
+        let mut w = SwapWorld::new().await;
+        let chat = claude_chat(&w).await;
+        let session = w.row(&chat.chat_id).native_session_id;
+        pause_at(&w.c.w.engine, "agent:rows");
+        let _never = change_in_task(&w, &chat.chat_id, "codex");
+        paused(&w.c.w.engine, "agent:rows").await;
+        w.c.w.restart(false).await;
+        let row = w.row(&chat.chat_id);
+        assert_eq!((row.agent.as_str(), row.native_session_id.as_str()), ("codex", ""));
+        assert_eq!(w.session_of(&chat.chat_id, "claude").expect("its row").native_session_id, session);
+        assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1);
+        assert_eq!(w.c.listed(&chat.chat_id).agent, "codex");
+        w.turn(&chat.chat_id, "two", 2).await;
+        let texts = codex_texts(&w.codex_turns()[0]);
+        assert!(
+            texts[0].starts_with("# The chat so far") && texts[0].contains("> one"),
+            "{}",
+            texts[0]
+        );
+        assert_eq!(texts[1], "two");
+        w.c.w.engine.stop_agents().await;
+    }
+
+    /// 2.2 step 3 and 2.5 rule 1: a chat in `LIMIT_WAIT` whose engine dies
+    /// between the note and the prompt of step 3. The limit turn never runs
+    /// twice: the chat is `EXITED` on the new agent, and the owner's next
+    /// prompt runs once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1402_a_crash_before_the_prompt_of_a_wait_never_runs_the_turn_twice() {
+        let mut w = SwapWorld::new().await;
+        let chat = w.chat("codex").await;
+        w.flag("limit", true);
+        w.turn(&chat.chat_id, "one", 1).await;
+        w.c.wait_listed(&chat.chat_id, "the wait", |listed| listed.state() == pb::SessionState::LimitWait)
+            .await;
+        w.c.stop_chat(&chat.chat_id).await;
+        pause_at(&w.c.w.engine, "agent:again");
+        let _never = change_in_task(&w, &chat.chat_id, "claude");
+        paused(&w.c.w.engine, "agent:again").await;
+        w.c.w.restart(false).await;
+        assert_eq!(w.row(&chat.chat_id).agent, "claude");
+        let listed = w.c.listed(&chat.chat_id);
+        assert_eq!((listed.state(), listed.queued), (pb::SessionState::Exited, 0));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(w.claude_prompts().is_empty(), "the limit turn did not run again");
+        w.turn(&chat.chat_id, "two", 2).await;
+        let prompts = w.claude_prompts();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(claude_texts(&prompts[0]).last().map(String::as_str), Some("two"));
+        assert_eq!(w.c.notes(&chat.chat_id, "turn").len(), 2);
+        w.c.w.engine.stop_agents().await;
     }
 }

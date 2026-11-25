@@ -8,8 +8,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use pitwall_agent::decode::{AnyDecoder, decoder_version};
+use pitwall_agent::decode::{AgentKind, ChatDecoder, decoder_version};
 use pitwall_agent::journal::{self, Journal};
+use pitwall_agent::notes::AgentNote;
 use pitwall_agent::tools::Family;
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::limits::JOURNAL_RECORD_HEAD;
@@ -17,12 +18,13 @@ use pitwall_core::limits::SUBAGENTS_ARG_MAX_BYTES;
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_store::chats::ChatSessionRow;
 use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store, SubAgentRow};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::read::{Origin, blocks_at, rebuild_usage};
-use super::{Chat, NEW_SESSION, Queued, State, family_of, journal_error, preview_of, read_kind};
+use super::read::{Origin, Stretch, agent_notes, blocks_at, first_stretch, newest_agent_note, rebuild_usage, stretch_of, takes_handoff};
+use super::{Chat, NEW_SESSION, Queued, State, Swap, family_of, journal_error, pb_kind, preview_of};
 use crate::engine::{Engine, now_ms};
 use crate::tool_memory::ChatFacts;
 
@@ -105,20 +107,35 @@ fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap
 const UNFINISHED: &str = "The change to account";
 
 /// Numbers the stored events of one record, and keeps what the chat row and
-/// the next process need of them.
-fn count(events: Vec<pb::AgentEvent>, seq: &mut u64, row: &mut ChatRow, agent_version: &mut String) {
+/// the next process need of them: the newest turn, and the session of a
+/// `session_started` when `sessions` (CONTRACTS-14.md 3.3 rule 4).
+fn count(events: Vec<pb::AgentEvent>, seq: &mut u64, kept: &mut Kept, sessions: bool) {
     for event in events.into_iter().filter(|event| event.raw_ref.is_some()) {
         *seq += 1;
-        if let Some(EventBody::SessionStarted(started)) = event.body {
-            row.native_session_id = started.native_session_id;
-            *agent_version = started.agent_version;
+        match event.body {
+            Some(EventBody::SessionStarted(started)) if sessions => {
+                kept.session = started.native_session_id;
+                kept.agent_version = started.agent_version;
+            }
+            Some(EventBody::TurnStarted(_)) => kept.newest_turn = event.turn_id,
+            _ => {}
         }
     }
 }
 
+/// What a read of a journal keeps of its events for the chat.
+#[derive(Default)]
+struct Kept {
+    /// `native_session_id` of the chat row.
+    session: String,
+    agent_version: String,
+    /// The ID of the newest turn (CONTRACTS-14.md 2.2 step 4).
+    newest_turn: String,
+}
+
 /// What the journal of a chat gave when it was read at the start.
 struct Reread {
-    decoder: AnyDecoder,
+    decoder: ChatDecoder,
     /// The number of the last stored event.
     seq: u64,
     turn_no: u32,
@@ -133,32 +150,59 @@ struct Reread {
     /// A process of the chat started before (a turn row, or a `process`
     /// note in the part that was read).
     had_process: bool,
+    /// The ID of the newest turn.
+    newest_turn: String,
+    /// The newest note `agent` of the part that was read, with its place,
+    /// and whether a turn after it took its handoff (4.4 rule 2).
+    agent_note: Option<(RecordRef, AgentNote, bool)>,
+    /// The kinds of the rows of `chat_turn` (CONTRACTS-14.md 3.4).
+    kinds: HashSet<AgentKind>,
 }
 
 /// Steps 2, 3 and 5 of section 6.5: reads the journal from the newest turn
 /// to its end, and makes the rows that it finds no row for. After a cut it
 /// reads from the start, and every row of `chat_turn` is made again.
-fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool) -> Result<Reread, EngineError> {
-    let kind = read_kind(store, &row.agent)?;
-    let version = decoder_version(kind);
+///
+/// Part 14 (CONTRACTS-14.md 3.3): every row is checked against the version
+/// of the kind of its own agent; a read from the start begins with the
+/// first stretch (`first`), a read from a row with the agent and the kind
+/// of that row; each row made has the agent and the kind of the decoder at
+/// its note; and the session of the chat row follows rule 4.
+fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, first: &Stretch, cut: bool) -> Result<Reread, EngineError> {
     let mut rebuild = false;
-    // 2. The rows of another decoder hold states that this one cannot read.
-    // After a cut the journal is read from its start too: a `turn` note or
-    // a `cancel` note can be in the lost end while the row of its prompt
-    // has its state, and only the notes say what is true.
+    // 2. A row of another decoder holds a state that this one cannot read:
+    // every row goes. After a cut the journal is read from its start too:
+    // a `turn` note or a `cancel` note can be in the lost end while the row
+    // of its prompt has its state, and only the notes say what is true.
+    let agents = store.turn_agents(chat_id)?;
+    let versions: HashMap<String, u32> = store
+        .chat_turns(chat_id, 0, u32::MAX)?
+        .into_iter()
+        .map(|turn| (turn.turn_id, turn.decoder_version))
+        .collect();
+    let stale = agents
+        .iter()
+        .any(|agent| versions.get(&agent.turn_id) != Some(&decoder_version(stretch_of(first, Some(agent)).1)));
     let mut newest = store.newest_chat_turn(chat_id)?;
-    let origin = match newest.as_ref().filter(|turn| turn.decoder_version == version && !cut) {
-        Some(turn) => Origin::of(kind, Some(turn)).ok(),
+    let origin = match newest.as_ref().filter(|_| !stale && !cut) {
+        Some(turn) => {
+            let agent = agents.iter().find(|agent| agent.turn_id == turn.turn_id);
+            Origin::of(first, Some(turn), agent).ok()
+        }
         None => None,
     };
+    let mut kinds: HashSet<AgentKind> = HashSet::new();
     let origin = match origin {
-        Some(origin) => origin,
+        Some(origin) => {
+            kinds.extend(agents.iter().map(|agent| stretch_of(first, Some(agent)).1));
+            origin
+        }
         None => {
             if newest.take().is_some() {
                 store.delete_chat_turns(chat_id)?;
                 rebuild = true;
             }
-            Origin::start(kind)
+            Origin::first(first)
         }
     };
     // 3. From the newest turn to the end.
@@ -166,16 +210,22 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         segment: turn.segment,
         offset: turn.offset,
     });
-    let mut turn_no = newest.map_or(0, |turn| turn.turn_no);
+    let mut turn_no = newest.as_ref().map_or(0, |turn| turn.turn_no);
     let (mut decoder, mut seq) = (origin.decoder, origin.seq);
     // A `turn` note is written to a process that runs.
     let mut in_process = known.is_some();
     let mut had_process = known.is_some();
-    let mut agent_version = String::new();
+    let mut kept = Kept {
+        session: row.native_session_id.clone(),
+        newest_turn: newest.map(|turn| turn.turn_id).unwrap_or_default(),
+        ..Kept::default()
+    };
     let mut changed_to = None;
     // The owner asked for a new session (CONTRACTS-5.md 5.5): the process
     // of before reports the old session until a `process` note.
     let mut forgotten = false;
+    // CONTRACTS-14.md 3.3 rule 4: the newest note `agent` of the read.
+    let mut agent_note: Option<(RecordRef, AgentNote, bool)> = None;
     for record in journal::read(dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
         let note: Value = match record.source {
@@ -185,20 +235,26 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         let prompt_id = note["prompt_id"].as_str().unwrap_or_default();
         let state_of = |prompt_id: &str| Ok::<_, EngineError>(store.chat_prompt(chat_id, prompt_id)?.map(|prompt| prompt.state));
         match note["pitwall"].as_str() {
-            // A `turn` note that has no row gets its row now.
+            // A `turn` note that has no row gets its row now, with the
+            // agent and the kind of its stretch.
             Some("turn") => {
                 if known != Some(record.at) {
                     turn_no += 1;
-                    store.insert_chat_turn(&ChatTurnRow {
+                    let turn = ChatTurnRow {
                         chat_id: chat_id.to_string(),
                         turn_no,
                         turn_id: note["turn_id"].as_str().unwrap_or_default().to_string(),
                         first_seq: seq + 1,
                         segment: record.at.segment,
                         offset: record.at.offset,
-                        decoder_version: version,
+                        decoder_version: decoder_version(decoder.kind()),
                         decoder_state: decoder.state(),
-                    })?;
+                    };
+                    store.insert_chat_turn_of(&turn, decoder.agent(), pb_kind(decoder.kind()))?;
+                    kinds.insert(decoder.kind());
+                }
+                if let Some((_, _, used)) = agent_note.as_mut() {
+                    *used |= takes_handoff(&notes::blocks_of(&note["blocks"]));
                 }
                 // The engine was killed between the note and the row of the prompt.
                 if state_of(prompt_id)? == Some(pb::PromptState::Accepted) {
@@ -232,25 +288,83 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
                 forgotten = false;
             }
             Some("exit") => in_process = false,
+            Some("agent") => {
+                if let Some(agent) = notes::agent_of(&note) {
+                    // Rule 4: the agent of now takes its session from a
+                    // `session_started` after its note, else from its row
+                    // of `chat_session`. A change that did not finish
+                    // leaves the row as it is (2.5 rule 1).
+                    if agent.to == row.agent {
+                        kept.session = store
+                            .chat_sessions(chat_id)?
+                            .into_iter()
+                            .find(|session| session.agent == agent.to)
+                            .map(|session| session.native_session_id)
+                            .unwrap_or_default();
+                        kept.agent_version.clear();
+                    }
+                    agent_note = Some((record.at, agent, false));
+                }
+            }
             _ => {}
         }
         row.active_ms = record.ts_ms;
         let events = decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
-        count(events, &mut seq, row, &mut agent_version);
+        let sessions = agent_note.as_ref().is_none_or(|(_, agent, _)| agent.to == row.agent);
+        count(events, &mut seq, &mut kept, sessions);
         if forgotten {
-            row.native_session_id.clear();
+            kept.session.clear();
         }
     }
+    row.native_session_id = kept.session;
     Ok(Reread {
         decoder,
         seq,
         turn_no,
         in_process,
-        agent_version,
+        agent_version: kept.agent_version,
         rebuild,
         changed_to,
         had_process,
+        newest_turn: kept.newest_turn,
+        agent_note,
+        kinds,
     })
+}
+
+/// CONTRACTS-14.md section 6 rule 1: a chat that a move brought in has an
+/// empty `first_agent` and no row of `chat_session`. Before its journal is
+/// read, the notes `agent` of it (the records of the source 3 only) give
+/// `first_agent` (the `from` of the first one, else the agent of the
+/// chat), and each agent that a note names, other than the agent of the
+/// chat, with no row gets one with every value empty. The answer is
+/// `first_agent`.
+fn find_agents(store: &Store, dir: &Path, row: &ChatRow) -> Result<String, EngineError> {
+    let notes = agent_notes(dir)?;
+    let first = notes
+        .first()
+        .map(|(_, note)| note.from.clone())
+        .filter(|from| !from.is_empty())
+        .unwrap_or_else(|| row.agent.clone());
+    let mut known: HashSet<String> = store
+        .chat_sessions(&row.chat_id)?
+        .into_iter()
+        .map(|session| session.agent)
+        .collect();
+    for (_, note) in &notes {
+        for agent in [&note.from, &note.to] {
+            if agent.is_empty() || *agent == row.agent || !known.insert(agent.clone()) {
+                continue;
+            }
+            store.put_chat_session(&ChatSessionRow {
+                chat_id: row.chat_id.clone(),
+                agent: agent.clone(),
+                ..ChatSessionRow::default()
+            })?;
+        }
+    }
+    store.set_first_agent(&row.chat_id, &first)?;
+    Ok(first)
 }
 
 /// The five steps of section 6.5 for one chat. Blocking: it reads the
@@ -272,10 +386,18 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         + store.delete_chat_prompts_from(&chat_id, end.segment, end.offset)?;
     let mut cut = journal.cut_at_open() != 0 || past_the_end != 0;
     let counted = row.last_seq;
-    let mut read = reread(&store, &dir, &chat_id, &mut row, cut)?;
+    // CONTRACTS-14.md section 6: a chat that a move brought in finds its
+    // agents first. Then the first stretch of its journal (3.3 rule 2).
+    let agents = store.chat_agents(&chat_id)?;
+    let first_agent = match agents.first_agent.as_str() {
+        "" => find_agents(&store, &dir, &row)?,
+        named => named.to_string(),
+    };
+    let first = first_stretch(&store, &dir, &row, &first_agent)?;
+    let mut read = reread(&store, &dir, &chat_id, &mut row, &first, cut)?;
     if !cut && read.seq < counted {
         cut = true;
-        read = reread(&store, &dir, &chat_id, &mut row, cut)?;
+        read = reread(&store, &dir, &chat_id, &mut row, &first, cut)?;
     }
     if cut {
         row.cuts += 1;
@@ -289,14 +411,24 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         mut agent_version,
         changed_to,
         had_process,
+        newest_turn,
+        agent_note,
+        kinds,
         ..
     } = read;
-    let mut own_note = |decoder: &mut AnyDecoder, row: &mut ChatRow, seq: &mut u64, agent_version: &mut String, note: &[u8]| {
+    let mut own_note = |decoder: &mut ChatDecoder, row: &mut ChatRow, seq: &mut u64, agent_version: &mut String, note: &[u8]| {
         let ts = now_ms();
         let at = journal.append(Source::Engine, ts, note).map_err(journal_error)?;
         journal.sync().map_err(journal_error)?;
         row.active_ms = ts;
-        count(decoder.push(Source::Engine, ts, note, Some(at)), seq, row, agent_version);
+        let mut kept = Kept {
+            session: std::mem::take(&mut row.native_session_id),
+            agent_version: std::mem::take(agent_version),
+            newest_turn: String::new(),
+        };
+        count(decoder.push(Source::Engine, ts, note, Some(at)), seq, &mut kept, true);
+        row.native_session_id = kept.session;
+        *agent_version = kept.agent_version;
         Ok::<(), EngineError>(())
     };
     // 4. The engine was killed while a process ran: the process is gone.
@@ -338,8 +470,32 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         queue.push(Queued { row: prompt, preview });
     }
     let capabilities = store.chat_capabilities(&chat_id)?;
+    // CONTRACTS-14.md 2.5 rule 1 and 4.4 rule 2: the newest note `agent`.
+    // When the part that was read holds none, the whole journal is looked
+    // at, but only for a chat whose agent may have changed (its first agent
+    // is another one, or it has a row of `chat_session`).
+    let agent_note = match agent_note {
+        Some(found) => Some(found),
+        None if first_agent != row.agent || !store.chat_sessions(&chat_id)?.is_empty() => newest_agent_note(&dir)?,
+        None => None,
+    };
     let kind = decoder.kind();
     let mut state = State::new(row, journal, kind);
+    state.first = first;
+    state.next_agent = agents.next_agent;
+    state.newest_turn = newest_turn;
+    state.kinds = kinds;
+    if let Some((at, note, used)) = agent_note {
+        // The engine died between the note and the rows, or step 3 or 4
+        // of the change failed: the open finishes it (2.5 rule 1).
+        if note.to != state.row.agent {
+            state.unfinished = Some(note.clone());
+        }
+        state.swap = Swap {
+            due: note.turns > 0 && !used,
+            note: Some((at, note)),
+        };
+    }
     state.had_process = had_process;
     state.model_provider = model_provider;
     state.capabilities = capabilities;
@@ -588,7 +744,8 @@ impl Engine {
             match self.load_row(row).await? {
                 Ok(mut state) => {
                     state.parent_chat_id = parents.remove(&chat_id).unwrap_or_default();
-                    self.add_chat(state)?;
+                    let chat = self.add_chat(state)?;
+                    self.open_change(&chat).await;
                 }
                 Err(error) => tracing::error!(%error, chat = %chat_id, "a chat could not be read at the start of the engine"),
             }
@@ -616,6 +773,7 @@ impl Engine {
         let mut state = self.load_row(row).await??;
         state.parent_chat_id = parent;
         let chat = self.add_chat(state)?;
+        self.open_change(&chat).await;
         self.publish_chat(&mut *chat.state.lock().await);
         Ok(())
     }
