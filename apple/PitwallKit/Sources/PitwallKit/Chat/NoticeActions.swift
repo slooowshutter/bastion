@@ -127,6 +127,9 @@ public enum NoticeActions {
     /// - "retry": "Retry": `.stopThenRetry` when the text is "The tools of
     ///   Bastion did not start in this chat." and `context.processLives`,
     ///   else `.retry`.
+    /// - "agent_changed" (part 14, CONTRACTS-14.md 8.1 point 3): the line
+    ///   of a change of agent. With a `subject` (the handoff file): "Show
+    ///   what it got" (`.openFile(subject)`). Without one: no button.
     /// - Any other action that is not empty (of a newer engine): "Retry"
     ///   (`.retry`), so no notice is a dead end.
     /// - An empty action: no button.
@@ -178,6 +181,10 @@ public enum NoticeActions {
                 NoticeButton(title: "Remove it", action: .removeNestedRepo(subject)),
                 NoticeButton(title: "Keep it", action: .keepNestedRepo),
             ]
+        case "agent_changed":
+            // The change is done: the only thing to do is to read what the
+            // new agent got.
+            return subject.isEmpty ? [] : [NoticeButton(title: "Show what it got", action: .openFile(subject))]
         case "retry":
             let stops = text == "The tools of Bastion did not start in this chat." && context.processLives
             return [NoticeButton(title: "Retry", action: stops ? .stopThenRetry : .retry)]

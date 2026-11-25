@@ -260,6 +260,10 @@ public struct LimitWaitModel: Equatable, Sendable {
     public var text = ""
     /// `ChatAccounts.others(names, current:)`: one button for each.
     public var otherAccounts: [String] = []
+    /// Part 14 (CONTRACTS-14.md 8.2 point 3). The other agents that can go
+    /// on (`AgentChoices.limitAgents`), in order: one button for each,
+    /// after the accounts.
+    public var otherAgents: [LimitAgent] = []
     /// False: no button is enabled (the host is not connected, or a
     /// choice is on its way).
     public var isEnabled = true
@@ -271,10 +275,26 @@ public struct LimitWaitModel: Equatable, Sendable {
     public init() {}
 }
 
+/// Part 14. An agent that the line of a limit offers.
+public struct LimitAgent: Equatable, Sendable {
+    public var agentID: String
+    /// `AgentChoices.name(of:in:)`.
+    public var name: String
+
+    public init(agentID: String, name: String) {
+        self.agentID = agentID
+        self.name = name
+    }
+}
+
 public enum LimitWaitAction: Equatable, Sendable {
     /// "Continue on account <x>": `update_chat` with that account, then
     /// `retry_chat` (CONTRACTS-6.md 9.2).
     case continueOn(account: String)
+    /// Part 14. "Continue on <name>": `update_chat` with that agent and no
+    /// model. The engine changes the agent and starts the turn on it
+    /// (CONTRACTS-14.md 2.2 step 6).
+    case continueOnAgent(String)
     /// "Wait": the owner of the view hides the line. Nothing starts by itself.
     case wait
 }
@@ -282,6 +302,8 @@ public enum LimitWaitAction: Equatable, Sendable {
 public enum LimitWaitID {
     public static let text = "limit.text"
     public static func continueOn(_ account: String) -> String { "limit.continue.\(account)" }
+    /// Part 14. "Continue on <name>" of the agent with this ID.
+    public static func continueOnAgent(_ agentID: String) -> String { "limit.agent.\(agentID)" }
     public static let wait = "limit.wait"
 }
 
@@ -300,11 +322,15 @@ public enum LimitWaitID {
 ///    one for each name of `otherAccounts`, in order
 ///    (`LimitWaitID.continueOn(name)`, the title "Continue on account
 ///    <name>"; the first one is a main button, `text` behind and its
-///    title in `bg`), then "Wait" (`LimitWaitID.wait`). Buttons that do
-///    not fit in the width go on to a next row, 6 under.
+///    title in `bg`), then, part 14, one for each of `otherAgents`, in
+///    order (`LimitWaitID.continueOnAgent(agentID)`, the title "Continue on
+///    <name>"; the first one is the main button when there is no account),
+///    then "Wait" (`LimitWaitID.wait`). Buttons that do not fit in the
+///    width go on to a next row, 6 under.
 ///
-/// They send `.continueOn(account:)` and `.wait`. With `isEnabled` false
-/// none is enabled.
+/// They send `.continueOn(account:)`, `.continueOnAgent(_:)` and `.wait`.
+/// With `isEnabled` false none is enabled; a moved workspace turns off
+/// each "Continue on" (`continueOffReason`).
 @MainActor
 public final class LimitWaitView: NSView {
     private var storedModel = LimitWaitModel()
@@ -409,12 +435,13 @@ public final class LimitWaitView: NSView {
             attributes: [.font: font, .foregroundColor: Theme.Color.body, .paragraphStyle: style]
         )
         var entries = storedModel.otherAccounts.map { (LimitWaitID.continueOn($0), "Continue on account \($0)") }
+        entries += storedModel.otherAgents.map { (LimitWaitID.continueOnAgent($0.agentID), "Continue on \($0.name)") }
         entries.append((LimitWaitID.wait, "Wait"))
         for (index, entry) in entries.enumerated() {
             let isContinue = entry.0 != LimitWaitID.wait
             let off = isContinue && !storedModel.continueOffReason.isEmpty
             let button = makeButton(
-                id: entry.0, title: entry.1, main: index == 0 && !storedModel.otherAccounts.isEmpty, enabled: storedModel.isEnabled && !off)
+                id: entry.0, title: entry.1, main: index == 0 && isContinue, enabled: storedModel.isEnabled && !off)
             if off { button.toolTip = storedModel.continueOffReason }
             addSubview(button)
             buttons.append(button)
@@ -453,7 +480,7 @@ public final class LimitWaitView: NSView {
         return ceil((button.title as NSString).size(withAttributes: [.font: font]).width) + 2 * Theme.Sheet.buttonPaddingX
     }
 
-    /// The buttons of `otherAccounts` and "Wait", split in the rows that fit `width`.
+    /// The buttons of `otherAccounts`, `otherAgents` and "Wait", split in the rows that fit `width`.
     private func buttonRows(for width: CGFloat) -> [[NSButton]] {
         var rows: [[NSButton]] = []
         var row: [NSButton] = []
@@ -499,6 +526,8 @@ public final class LimitWaitView: NSView {
         guard let id = sender.identifier?.rawValue else { return }
         if id == LimitWaitID.wait {
             onAction?(.wait)
+        } else if id.hasPrefix("limit.agent.") {
+            onAction?(.continueOnAgent(String(id.dropFirst("limit.agent.".count))))
         } else if id.hasPrefix("limit.continue.") {
             onAction?(.continueOn(account: String(id.dropFirst("limit.continue.".count))))
         }

@@ -56,6 +56,9 @@ public enum ChatListID {
     public static func noticeButton(_ id: String, _ index: Int) -> String { "chat.noticeButton.\(id).\(index)" }
     /// Card A41. The text of a `.notice` row with buttons: an `NSTextView`.
     public static func noticeText(_ id: String) -> String { "chat.noticeText.\(id)" }
+    /// Part 14. The line across the list of a notice `agent_changed`: the
+    /// view that holds its rules, its text and its button.
+    public static func agentLine(_ id: String) -> String { "chat.agentLine.\(id)" }
     /// Card A912. The title of an empty chat in the web's look.
     public static let emptyTitle = "chat.emptyTitle"
 }
@@ -229,6 +232,21 @@ public struct ChatListChange: Equatable, Sendable {
 ///   its text + `noticeButtonsTop` + the rows of buttons times
 ///   `noticeButtonHeight` + (rows - 1) times `noticeButtonGap`; with the
 ///   ID in `keptNotices`, or with no button, the height of its text.
+///   **Part 14** (CONTRACTS-14.md 8.2 point 2). A notice whose `action` is
+///   "agent_changed" is one line across the column, not a block of text:
+///   a view with the identifier `ChatListID.agentLine(row.id)` that holds
+///   its text (`ChatListID.noticeText(row.id)`, in `noticeSize`, `mute`,
+///   on one line of `noticeLineHeight`) and its button
+///   (`ChatListID.noticeButton(row.id, 0)`, as a button under a notice,
+///   `raised` behind and its title in `text`: "Show what it got", when the
+///   notice has a `subject`), `noticeButtonGap` apart and centered in the
+///   column, with a rule of `ruleHeight` in `line` from each edge of the
+///   column to `noticeButtonGap` before them. The row is
+///   `noticeButtonHeight` high with a button, else `noticeLineHeight`.
+///   When the text, the button and two rules of at least 2 times
+///   `noticeButtonGap` do not fit the column, the rule is across the top,
+///   then `ruleSpace`, then the text, centered, on the lines it needs, then
+///   `noticeButtonsTop` and the button, centered.
 /// - `.restored`: its text, as a notice of the level `info`.
 /// - `.working`: a row of the height `workingLineHeight`: an arc of
 ///   `workingDot` in `soft` that turns once in 1.6 seconds (still when the
@@ -1051,6 +1069,7 @@ public final class ChatListView: NSView {
             return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row), chatSize: look.chatSize)
         case .turnEnd: return scaled(Theme.Chat.turnEndLineHeight)
         case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
+        case .notice(let notice) where notice.action == Self.agentChanged: return agentLineLayout(notice).height
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
@@ -1115,6 +1134,7 @@ public final class ChatListView: NSView {
                 view.onOpen = { [weak self] chatID in self?.onAction?(.openChat(chatID)) }
                 return view
             }
+            if notice.action == Self.agentChanged { return makeAgentLine(notice) }
             if !notice.action.isEmpty { return makeNoticeWithButtons(notice) }
             return makeNotice(notice.text, level: notice.level)
         case .restored(let restored): return makeNotice(restored.text, level: .info)
@@ -1558,6 +1578,107 @@ public final class ChatListView: NSView {
     }
 
     private var noticeButtonFont: NSFont { Theme.Font.ui(Theme.Chat.noticeButtonSize, .medium) }
+
+    // MARK: - The line of a change of agent (part 14)
+
+    /// `Notice.action` of the line of a change of agent (CONTRACTS-14.md 3.1).
+    static let agentChanged = "agent_changed"
+
+    /// Where the parts of the line of a change of agent go, in the content
+    /// of its row (y from the top): see `.notice` in the doc comment of the
+    /// view.
+    private struct AgentLineLayout {
+        var height: CGFloat
+        var text: NSRect
+        var button: NSRect?
+        var rules: [NSRect]
+        /// False: the text wraps, under a rule across the top.
+        var oneLine: Bool
+    }
+
+    private func agentLineText(_ notice: NoticeRow, centered: Bool) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = Theme.Chat.noticeLineHeight
+        style.maximumLineHeight = Theme.Chat.noticeLineHeight
+        if centered { style.alignment = .center }
+        return NSAttributedString(string: notice.text, attributes: [
+            .font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: Theme.Color.mute, .paragraphStyle: style,
+        ])
+    }
+
+    private func agentLineLayout(_ notice: NoticeRow) -> AgentLineLayout {
+        let width = contentWidth
+        let gap = Theme.Chat.noticeButtonGap
+        let rule = Theme.Chat.ruleHeight
+        let button = shownNoticeButtons(notice).first
+        let buttonWidth = button.map { ceil(measuredLabelWidth($0.title, font: noticeButtonFont)) + 2 * Theme.Chat.noticeButtonPaddingX } ?? 0
+        let textWidth = ceil(measuredTextWidth(agentLineText(notice, centered: false)))
+        let middle = textWidth + (button == nil ? 0 : gap + buttonWidth)
+        if middle + 2 * (gap + 2 * gap) <= width {
+            let height = button == nil ? Theme.Chat.noticeLineHeight : Theme.Chat.noticeButtonHeight
+            let left = ((width - middle) / 2).rounded()
+            let center = height / 2
+            var layout = AgentLineLayout(
+                height: height,
+                text: NSRect(x: left, y: ((height - Theme.Chat.noticeLineHeight) / 2).rounded(), width: textWidth, height: Theme.Chat.noticeLineHeight),
+                button: nil,
+                rules: [
+                    NSRect(x: 0, y: (center - rule / 2).rounded(), width: left - gap, height: rule),
+                    NSRect(x: left + middle + gap, y: (center - rule / 2).rounded(), width: width - left - middle - gap, height: rule),
+                ],
+                oneLine: true)
+            if button != nil {
+                layout.button = NSRect(x: left + textWidth + gap, y: 0, width: buttonWidth, height: Theme.Chat.noticeButtonHeight)
+            }
+            return layout
+        }
+        // A narrow column: the rule on top, the text on its lines under it.
+        let top = rule + Theme.Chat.ruleSpace
+        let textHeight = measuredTextHeight(agentLineText(notice, centered: true), width: width)
+        var layout = AgentLineLayout(
+            height: top + textHeight, text: NSRect(x: 0, y: top, width: width, height: textHeight), button: nil,
+            rules: [NSRect(x: 0, y: 0, width: width, height: rule)], oneLine: false)
+        if button != nil {
+            // In a column narrower than the button, its padding gives way, as under a notice.
+            let fitted = max(ceil(measuredLabelWidth(button?.title ?? "", font: noticeButtonFont)), min(buttonWidth, width))
+            let y = top + textHeight + Theme.Chat.noticeButtonsTop
+            layout.button = NSRect(x: ((width - fitted) / 2).rounded(), y: y, width: fitted, height: Theme.Chat.noticeButtonHeight)
+            layout.height = y + Theme.Chat.noticeButtonHeight
+        }
+        return layout
+    }
+
+    /// Part 14. The view of the line of a change of agent, of the height of
+    /// `agentLineLayout`.
+    private func makeAgentLine(_ notice: NoticeRow) -> NSView {
+        let layout = agentLineLayout(notice)
+        let container = NoticeBlockView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: layout.height))
+        container.identifier = NSUserInterfaceItemIdentifier(ChatListID.agentLine(notice.id))
+        for frame in layout.rules where frame.width > 0 {
+            let line = ChatFlipView(frame: frame)
+            line.wantsLayer = true
+            line.layer?.backgroundColor = Theme.Color.line.cgColor
+            container.addSubview(line)
+        }
+        let text = makeTextView(agentLineText(notice, centered: !layout.oneLine), width: layout.text.width, height: layout.text.height, wrap: !layout.oneLine)
+        text.frame = layout.text
+        text.identifier = NSUserInterfaceItemIdentifier(ChatListID.noticeText(notice.id))
+        container.addSubview(text)
+        if let frame = layout.button, let button = shownNoticeButtons(notice).first {
+            let label = oneLineLabel(button.title, font: noticeButtonFont, color: Theme.Color.text)
+            let control = NoticeButtonControl(id: ChatListID.noticeButton(notice.id, 0), frame: frame, label: label, fill: Theme.Color.raised)
+            let rowID = notice.id
+            let action = button.action
+            control.onClick = { [weak self] in self?.onAction?(.notice(rowID: rowID, action)) }
+            if let off = currentOffReason, action.sendsForTheWorkspace {
+                control.isEnabled = false
+                control.alphaValue = Theme.Chat.approvalOffOpacity
+                control.toolTip = off
+            }
+            container.addSubview(control)
+        }
+        return container
+    }
 
     private func noticeAttributed(_ notice: NoticeRow) -> NSAttributedString {
         let color: NSColor

@@ -70,7 +70,9 @@ public enum ChatRow: Equatable, Sendable, Identifiable {
 
 /// A message of the owner.
 public struct UserRow: Equatable, Sendable, Identifiable {
-    /// The ID of the item: `prompt-<prompt_id>`.
+    /// The ID of the entry: the ID of the item, `prompt-<prompt_id>`
+    /// (`<turn_id>/<item_id>` for an ID that repeats, CONTRACTS-14.md 8.1
+    /// point 4).
     public var id: String
     public var gapAbove: ChatGap
     /// The time of the entry (`tsMs`), as `ChatRows.time` gives it: "2:21 PM".
@@ -119,7 +121,9 @@ public struct AttachmentChip: Equatable, Sendable {
 /// One block of a text of the agent. A text item gives one row for each
 /// block of its markdown.
 public struct TextRow: Equatable, Sendable, Identifiable {
-    /// `<item_id>#<k>`: `k` counts the blocks of the item from 0.
+    /// `<entry id>#<k>`: `k` counts the blocks of the item from 0. The ID of
+    /// the entry is the ID of the item, unless it repeats (CONTRACTS-14.md
+    /// 8.1 point 4).
     public var id: String
     public var gapAbove: ChatGap
     public var block: ChatTextBlock
@@ -137,7 +141,7 @@ public struct TextRow: Equatable, Sendable, Identifiable {
 /// The reasoning of the agent. Closed, it is one line: the title and the
 /// preview.
 public struct ReasoningRow: Equatable, Sendable, Identifiable {
-    /// The ID of the item.
+    /// The ID of the entry: the ID of the item, unless it repeats.
     public var id: String
     public var gapAbove: ChatGap
     /// The text of the item. Empty when `redacted`.
@@ -167,8 +171,8 @@ public struct ReasoningRow: Equatable, Sendable, Identifiable {
 /// A group of tool calls: the calls that follow each other with no other
 /// row between them.
 public struct ToolsRow: Equatable, Sendable, Identifiable {
-    /// The item ID of the first call of the group. So the ID stays when
-    /// more calls join the group.
+    /// The entry ID of the first call of the group (the ID of its item,
+    /// unless it repeats). So the ID stays when more calls join the group.
     public var id: String
     public var gapAbove: ChatGap
     /// One line for each call, in the order of `entries`. Never empty.
@@ -213,7 +217,8 @@ public enum ToolLineStatus: Equatable, Sendable {
 
 /// One tool call.
 public struct ToolLine: Equatable, Sendable, Identifiable {
-    /// The ID of the item.
+    /// The ID of the entry: the ID of the item, unless it repeats
+    /// (CONTRACTS-14.md 8.1 point 4).
     public var id: String
     /// By `tool_kind`: `read` "Read", `edit` "Edited", `search` "Searched",
     /// `execute` "Ran", `fetch` "Fetched", `agent` "Asked an agent",
@@ -416,7 +421,8 @@ public struct TurnEndRow: Equatable, Sendable, Identifiable {
 /// A notice of the host or of the agent.
 public struct NoticeRow: Equatable, Sendable, Identifiable {
     /// The ID of the entry: `notice-<seq>`. For a message that the agent
-    /// made (`synthetic`): the ID of the item.
+    /// made (`synthetic`): the ID of its entry, the ID of the item unless
+    /// it repeats.
     public var id: String
     public var gapAbove: ChatGap
     /// The level of the notice. `info` for a message that the agent made.
@@ -468,7 +474,8 @@ public struct WorkingRow: Equatable, Sendable, Identifiable {
     /// Always "working".
     public var id: String
     public var gapAbove: ChatGap
-    /// "Starting Claude" in the state `starting`, "Working" in the state `running`.
+    /// "Starting <agent>" in the state `starting` (the name that the caller
+    /// of `make` gives, "Claude" by default), "Working" in the state `running`.
     public var text: String
 
     public init(id: String, gapAbove: ChatGap, text: String) {
@@ -515,8 +522,9 @@ public enum ChatRows {
     ///   of `ChatMarkdown.blocks(text)`. No block: no row.
     /// - An item of the kind `reasoning`: one `.reasoning` row.
     /// - An item of the kind `toolCall`: when an entry of `state.approvals`
-    ///   has its `itemID`, one `.approval` row for that approval. Else one
-    ///   line of a `.tools` row.
+    ///   has its `itemID`, and no later tool call has that item ID (part
+    ///   14: an ID can repeat in another turn), one `.approval` row for that
+    ///   approval. Else one line of a `.tools` row.
     /// - An item of any other kind: no row.
     /// - A notice: one `.notice` row.
     /// - A checkpoint with `restored` true: one `.restored` row. Any other
@@ -533,7 +541,8 @@ public enum ChatRows {
     ///   `entries` has: one `.approval` row, in the order of `approvals`.
     /// - One `.working` row when the state of the chat is `starting` or
     ///   `running`, unless the last row so far is a `.text` or a
-    ///   `.reasoning` row with `isStreaming` true.
+    ///   `.reasoning` row with `isStreaming` true. Its text in `starting`
+    ///   is "Starting <agentName>".
     ///
     /// **The gap above a row** is the first of these that fits:
     /// 1. The first row: `.none`.
@@ -563,7 +572,10 @@ public enum ChatRows {
     /// comes before the first entry whose `tsMs` is above the `tsMs` of the
     /// event; with none, after the rows of every entry and before the
     /// approvals that no tool call holds. Its gap is the one of a notice.
-    public static func make(_ state: ChatState, nestedRuns: [PWAgentEvent], timeZone: TimeZone, locale: Locale) -> [ChatRow] {
+    ///
+    /// `agentName`: the name of the agent of the chat, for "Starting
+    /// <agentName>" (part 14: the agent of a chat can change).
+    public static func make(_ state: ChatState, nestedRuns: [PWAgentEvent], timeZone: TimeZone, locale: Locale, agentName: String = "Claude") -> [ChatRow] {
         let formatter = dateFormatter(timeZone: timeZone, locale: locale)
         func formatTime(_ tsMs: UInt64) -> String {
             formatter.string(from: Date(timeIntervalSince1970: Double(tsMs) / 1000))
@@ -579,6 +591,12 @@ public enum ChatRows {
         nested = nested.enumerated().sorted { ($0.element.tsMs, $0.offset) < ($1.element.tsMs, $1.offset) }.map(\.element)
 
         let approvalsByItem = Dictionary(state.approvals.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
+        // Part 14: an approval waits in the newest turn, so it goes to the
+        // newest call of its item ID.
+        var approvalPlaces: [String: String] = [:]
+        for entry in state.entries {
+            if case .item(let item) = entry.body, item.kind == .toolCall { approvalPlaces[item.itemID] = entry.id }
+        }
         let firstApprovalID = state.approvals.first?.id
 
         var rows: [ChatRow] = []
@@ -597,7 +615,7 @@ public enum ChatRows {
             }
             let failed = lines.count { $0.status == .failed || $0.status == .declined }
             let running = lines.contains { $0.status == .running }
-            rows.append(.tools(ToolsRow(id: first.item.itemID, gapAbove: .none, lines: lines, title: title, failed: failed, running: running)))
+            rows.append(.tools(ToolsRow(id: first.line.id, gapAbove: .none, lines: lines, title: title, failed: failed, running: running)))
             group = []
         }
 
@@ -617,16 +635,16 @@ public enum ChatRows {
             case .item(let item):
                 switch item.kind {
                 case .toolCall:
-                    if let approval = approvalsByItem[item.itemID] {
+                    if let approval = approvalsByItem[item.itemID], approvalPlaces[item.itemID] == entry.id {
                         flush()
                         rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
                     } else {
-                        group.append((item, toolLine(item)))
+                        group.append((item, toolLine(item, id: entry.id)))
                     }
                 case .userMessage:
                     flush()
                     if item.synthetic {
-                        rows.append(.notice(syntheticNotice(item)))
+                        rows.append(.notice(syntheticNotice(item, id: entry.id)))
                     } else {
                         rows.append(.user(userRow(entry: entry, item: item, entries: state.entries, time: formatTime(entry.tsMs))))
                     }
@@ -636,7 +654,7 @@ public enum ChatRows {
                         flush()
                         for (k, block) in blocks.enumerated() {
                             let streaming = entry.isStreaming && k == blocks.count - 1
-                            rows.append(.text(TextRow(id: "\(item.itemID)#\(k)", gapAbove: .none, block: block, isStreaming: streaming)))
+                            rows.append(.text(TextRow(id: "\(entry.id)#\(k)", gapAbove: .none, block: block, isStreaming: streaming)))
                         }
                     }
                 case .reasoning:
@@ -685,7 +703,7 @@ public enum ChatRows {
                 }
             } ?? false
             if !quiet {
-                rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: session == .starting ? "Starting Claude" : "Working")))
+                rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: session == .starting ? "Starting \(agentName)" : "Working")))
             }
         }
 
@@ -751,7 +769,7 @@ public enum ChatRows {
                 break
             }
         }
-        return UserRow(id: item.itemID, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint(entries: entries, forID: entry.id))
+        return UserRow(id: entry.id, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint(entries: entries, forID: entry.id))
     }
 
     private static func restorePoint(entries: [ChatEntry], forID id: String) -> UInt32? {
@@ -787,7 +805,7 @@ public enum ChatRows {
             title = "Thought"
         }
         return ReasoningRow(
-            id: item.itemID, gapAbove: .none, text: redacted ? "" : item.text, redacted: redacted, isStreaming: entry.isStreaming, title: title, preview: preview(item.text))
+            id: entry.id, gapAbove: .none, text: redacted ? "" : item.text, redacted: redacted, isStreaming: entry.isStreaming, title: title, preview: preview(item.text))
     }
 
     private static func preview(_ text: String) -> String {
@@ -809,12 +827,12 @@ public enum ChatRows {
         return text[start..<end]
     }
 
-    private static func syntheticNotice(_ item: PWItem) -> NoticeRow {
+    private static func syntheticNotice(_ item: PWItem, id: String) -> NoticeRow {
         let text = item.blocks.compactMap { block -> String? in
             if case .text(let text)? = block.block { return text }
             return nil
         }.joined(separator: "\n")
-        return NoticeRow(id: item.itemID, gapAbove: .none, level: .info, text: text)
+        return NoticeRow(id: id, gapAbove: .none, level: .info, text: text)
     }
 
     private static func turnEndRow(entry: ChatEntry, turn: ChatTurn, completed: PWTurnCompleted, entries: [ChatEntry], time: String) -> TurnEndRow {
@@ -846,12 +864,12 @@ public enum ChatRows {
         "Files restored to checkpoint \(checkpoint.n). What was there before is checkpoint \(checkpoint.savedAs)."
     }
 
-    private static func toolLine(_ item: PWItem) -> ToolLine {
+    private static func toolLine(_ item: PWItem, id: String) -> ToolLine {
         let input = jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
         return ToolLine(
-            id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
+            id: id, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
             status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
     }
 

@@ -122,8 +122,13 @@ public final class ChatController {
     private var limitBusy: Set<String> = []
     /// The account that each waiting chat was on when it reached its
     /// limit: the line names it, also after the chat moved to another one
-    /// (the engine keeps `LIMIT_WAIT` over a change of account).
-    private var limitAccounts: [String: String] = [:]
+    /// (the engine keeps `LIMIT_WAIT` over a change of account). Part 14:
+    /// dropped when the chat changes agent (`agentChanged`).
+    private(set) var limitAccounts: [String: String] = [:]
+    /// Part 14 (CONTRACTS-14.md 8.2 point 4): the agent of each chat, as
+    /// the `host` stream told it last. What an agent gave a chat goes when
+    /// the chat changes agent.
+    private var knownAgents: [String: String] = [:]
     /// Called at the end of a turn that edited files, with the workspace.
     var turnEdited: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
     /// For the limit line. The fixture mode pins it.
@@ -463,7 +468,11 @@ public final class ChatController {
         if slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
-            list.setRows(ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && slot.model != nil)
+            // Part 14: "Starting <agent>" names the agent of now.
+            let registry = agents(onHost: shown.hostID)
+            let agentName = registry.isEmpty ? "Claude" : AgentChoices.name(of: record.agent, in: registry)
+            list.setRows(
+                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agentName: agentName), hasOlder: state.hasOlder && slot.model != nil)
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
@@ -474,7 +483,12 @@ public final class ChatController {
         composer.draft = draft(of: shown.chatID)
         composer.modelID = record.model
         let freshModels = freshModelChoices(inWorkspace: shown.workspaceID, onHost: shown.hostID)
-        composer.newChatModels = freshModels.filter { $0.agent != record.agent }
+        // Part 14 (CONTRACTS-14.md 8.2 point 1): the models of the other
+        // agents change the agent of this chat. A nested chat keeps its agent.
+        let keepsAgent = !record.parentChatID.isEmpty
+        composer.newChatModels = keepsAgent ? [] : freshModels.filter { $0.agent != record.agent }
+        composer.changesAgent = true
+        composer.nextAgent = nextAgentChoice(of: shown, record: record, choices: freshModels)
         if self.shown == shown { chatSettings.setModelCatalog(freshModels) }
         composer.effort = record.effort
         // The account picker (card A36a): only an agent `claude` changes
@@ -606,8 +620,13 @@ public final class ChatController {
         }
         // The account at its limit is the one the chat was on when it
         // began to wait, not the one the owner moved it to since.
+        let appears = limitAccounts[chat.chatID] == nil
         let limited = limitAccounts[chat.chatID] ?? record.account
         limitAccounts[chat.chatID] = limited
+        // Part 14 (CONTRACTS-14.md 8.2 point 3): the card offers the other
+        // agents that can go on. A nested chat keeps its agent.
+        let changesAgent = record.parentChatID.isEmpty
+        if appears, changesAgent, connection(chat.hostID) != nil { checkAgents(onHost: chat.hostID, workspaceID: chat.workspaceID) }
         let resets = max(record.resetsAtMs, state.chat.resetsAtMs)
         if limitsHidden[chat.chatID] == resets { return nil }
         var model = LimitWaitModel()
@@ -616,6 +635,13 @@ public final class ChatController {
         // now, when it was moved and its turn did not start ("try again").
         let all = names.contains(record.account) ? names : [record.account] + names
         model.otherAccounts = ChatAccounts.others(all, current: limited)
+        if changesAgent {
+            let registry = agents(onHost: chat.hostID)
+            let current = record.agent.isEmpty ? "claude" : record.agent
+            model.otherAgents = AgentChoices.limitAgents(agents: registry, statuses: part5.statuses[chat.hostID] ?? [:], current: current).map {
+                LimitAgent(agentID: $0.agentID, name: AgentChoices.name(of: $0.agentID, in: registry))
+            }
+        }
         model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
         model.continueOffReason = movedReason(of: chat) ?? ""
         return model
@@ -757,6 +783,7 @@ public final class ChatController {
     /// A message of the `host` stream of a host: the record of a chat with
     /// a pane may be in it.
     public func receive(_ message: PWHostMessage, from hostID: String) {
+        noteAgents(message)
         for slot in slots.values where slot.chat.hostID == hostID {
             guard let model = slot.model else { continue }
             let before = model.state
@@ -764,6 +791,38 @@ public final class ChatController {
             if model.state != before { slot.rowsAreStale = true }
         }
         receiveFollowed(message, from: hostID)
+    }
+
+    /// Part 14 (CONTRACTS-14.md 8.2 point 4): the records of the chats that
+    /// a message of the `host` stream holds. A chat whose agent is not the
+    /// one known before changed agent: `agentChanged`.
+    private func noteAgents(_ message: PWHostMessage) {
+        var chats: [PWChat] = []
+        switch message.body {
+        case .hostEvent(let event)?:
+            if case .chatUpserted(let chat)? = event.event { chats = [chat] }
+        case .resumeReset(let reset)?:
+            if case .host(let host)? = reset.state { chats = host.snapshot.chats }
+        default:
+            break
+        }
+        for chat in chats {
+            // An empty agent is a chat of part 3: Claude Code.
+            let agent = chat.agent.isEmpty ? "claude" : chat.agent
+            if let known = knownAgents[chat.chatID], known != agent { agentChanged(chat.chatID) }
+            knownAgents[chat.chatID] = agent
+        }
+    }
+
+    /// Part 14. A chat changed agent: what its old agent gave goes, so
+    /// nothing of one agent shows for another. Its model list (also in the
+    /// lists of a new chat, `knownModelLists`), the account that it waited
+    /// on at a limit, and the pick that waited for the change. The Tools
+    /// drawer keys its list by the agent itself (`AppModel`).
+    func agentChanged(_ chatID: String) {
+        part5.modelLists[chatID] = nil
+        part5.agentPicks[chatID] = nil
+        limitAccounts[chatID] = nil
     }
 
     /// What the shell model shows of a chat with a pane.
@@ -1107,6 +1166,8 @@ public final class ChatController {
             pick(model: id, in: shown)
         case .newChatModel(let choice):
             Task { await self.newChat(inWorkspace: shown.workspaceID, onHost: shown.hostID, agent: choice.agent, model: choice.model) }
+        case .switchAgent(let choice):
+            switchAgent(to: choice, in: shown)
         case .newChatMenuOpened:
             askFreshModels(inWorkspace: shown.workspaceID, onHost: shown.hostID)
         case .pickEffort(let id):
@@ -1242,6 +1303,29 @@ public final class ChatController {
                     if changes { try await self.enqueue(on: connection, ofHost: shown.hostID) { try await $0.retryChat(shown.chatID) }.value }
                 } catch {
                     self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error, in: shown)
+                }
+                self.limitBusy.remove(shown.chatID)
+                self.renderPane(of: shown)
+            }
+        case .continueOnAgent(let agentID):
+            // Part 14 (CONTRACTS-14.md 8.2 point 3): the change alone. The
+            // chat has no process at a limit, so the engine changes the
+            // agent at once and starts the turn on it (2.2 step 6).
+            guard !limitBusy.contains(shown.chatID), movedReason(of: shown) == nil else { return }
+            let name = AgentChoices.name(of: agentID, in: agents(onHost: shown.hostID))
+            guard let connection = connection(shown.hostID) else {
+                fail("The chat did not go on with \(name)", "no connection to this host", in: shown)
+                return
+            }
+            limitBusy.insert(shown.chatID)
+            renderPane(slot)
+            part5.agentPicks[shown.chatID] = nil
+            let update = enqueue(on: connection, ofHost: shown.hostID) { _ = try await $0.updateChat(shown.chatID, agent: agentID) }
+            Task {
+                do {
+                    try await update.value
+                } catch {
+                    self.fail("The chat did not go on with \(name)", error, in: shown)
                 }
                 self.limitBusy.remove(shown.chatID)
                 self.renderPane(of: shown)
