@@ -36,7 +36,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use pitwall_agent::hub::CallOutcome;
@@ -95,6 +95,8 @@ const REFUSED: &str = "The server refused the login.";
 const REDIRECT: &str = "The server answered with a redirect.";
 const LOG_IN: &str = "Log in to use this server.";
 const LOGIN_EXPIRED: &str = "The login expired. Log in again.";
+/// `set_mcp_secret` whose `seen_target` is no longer the server's (7.2).
+const SERVER_CHANGED: &str = "This server changed on another device. Check where it points, then enter the secret again.";
 
 /// The running servers of the engine.
 pub(crate) struct Servers {
@@ -173,7 +175,7 @@ impl Servers {
     }
 
     fn entries(&self) -> MutexGuard<'_, Entries> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::helpers::lock(&self.entries)
     }
 
     /// Tells the runner of a server to stop, and takes its right to write the
@@ -607,6 +609,11 @@ impl Engine {
             end_runner(task, &row.name, runner_deadline()).await;
         }
         let memory = self.tool_memory().await?;
+        // From the delete of the row to the removal of its secrets: a
+        // `set_mcp_secret` comes whole before (its secret is removed) or
+        // after (no row), never leaving a secret that a new server with the
+        // same ID would get.
+        let trust = self.inner.servers.trust.lock().await;
         self.store(|s| {
             s.remove_mcp_server(server_id)?;
             memory.remove_server(server_id);
@@ -622,6 +629,7 @@ impl Engine {
             }
             Err(error) => tracing::error!(%error, server = %row.name, "the secrets of a removed server were not removed"),
         }
+        drop(trust);
         let folder = self.server_folder(server_id);
         match tokio::fs::remove_dir_all(&folder).await {
             Ok(()) => {}
@@ -630,7 +638,7 @@ impl Engine {
         }
         {
             // The list is made under the lock: a state published meanwhile is in it.
-            let _one = self.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+            let _one = crate::helpers::lock(&self.inner.servers.publishing);
             let list = self.server_list(self.inner.secrets.get())?;
             self.registry().publish(|snapshot| {
                 snapshot.mcp_servers = list;
@@ -669,6 +677,14 @@ impl Engine {
         }
         if set.value.contains('\0') {
             return Err(EngineError::invalid("a secret holds no NUL"));
+        }
+        // Where the client saw the secret going, checked on the row of now.
+        let target = match slot.strip_prefix("env:") {
+            Some(_) => row.command.first().map_or("", String::as_str),
+            None => row.url.as_str(),
+        };
+        if !set.seen_target.is_empty() && set.seen_target != target {
+            return Err(EngineError::new(ErrorCode::FailedPrecondition, SERVER_CHANGED));
         }
         let secrets = self.secrets().await?;
         if set.value.is_empty() {
@@ -1080,12 +1096,12 @@ fn http_cause(error: &HttpError) -> &str {
 }
 
 fn http_failure(seen: &Seen, error: &McpClientError) -> Failure {
-    let login = *seen.login.lock().unwrap_or_else(PoisonError::into_inner);
+    let login = *crate::helpers::lock(&seen.login);
     match login {
         Some(LoginFault::Expired) => Failure::waits_for_owner(State::NeedsLogin, LOGIN_EXPIRED),
         Some(LoginFault::Unreachable) => Failure::failed(UNREACHABLE),
         None => {
-            let recorded = seen.error.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let recorded = crate::helpers::lock(&seen.error).clone();
             let text = recorded.unwrap_or_else(|| client_error_text(error, true));
             if text == LOG_IN {
                 Failure::waits_for_owner(State::NeedsLogin, LOG_IN)
@@ -1113,7 +1129,7 @@ impl<T: McpTransport> McpTransport for Watched<T> {
         async move {
             let got = self.inner.recv().await;
             if let Err(error) = &got {
-                *self.seen.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(client_error_text(error, true));
+                *crate::helpers::lock(&self.seen.error) = Some(client_error_text(error, true));
             }
             got
         }
@@ -1508,7 +1524,7 @@ impl Engine {
                 None
             }
         };
-        let _one = self.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = crate::helpers::lock(&self.inner.servers.publishing);
         let list = self.server_list(secrets)?;
         let server = list
             .iter()
@@ -1627,9 +1643,10 @@ impl Engine {
     }
 
     async fn read_login_path(&self) -> Result<String, String> {
-        let shell = tokio::task::spawn_blocking(login_shell)
+        let shell = tokio::task::spawn_blocking(crate::helpers::login_shell)
             .await
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
         let child = tokio::process::Command::new(shell)
             .arg("-l")
             .arg("-c")
@@ -1652,23 +1669,6 @@ impl Engine {
             Some((_, path)) if !path.is_empty() => Ok(path.to_string()),
             _ => Err("the login shell printed no PATH".to_string()),
         }
-    }
-}
-
-/// The login shell of the user from the user database, as a terminal finds
-/// it (CONTRACTS.md 8.2). It blocks: called on a blocking thread.
-fn login_shell() -> Result<PathBuf, String> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    let lookup = if cfg!(target_os = "macos") {
-        std::process::Command::new("id").arg("-P").arg(&uid).output()
-    } else {
-        std::process::Command::new("getent").arg("passwd").arg(&uid).output()
-    }
-    .map_err(|error| format!("the user database lookup failed: {error}"))?;
-    let entry = String::from_utf8_lossy(&lookup.stdout);
-    match entry.trim().rsplit(':').next() {
-        Some(shell) if lookup.status.success() && !shell.is_empty() => Ok(PathBuf::from(shell)),
-        _ => Err(format!("the user database gave no shell ({})", lookup.status)),
     }
 }
 
@@ -1765,19 +1765,22 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
     }
 }
 
-/// The secrets, and each line of a secret with line breaks (a PEM key):
-/// `stderr.log` is read in lines, so no line holds such a secret whole. A
-/// line shorter than `MCP_SECRET_LINE_MIN_BYTES` stays out: it would hide
-/// ordinary text.
+/// The secrets, and each line of a secret of two lines or more (a PEM
+/// key): `stderr.log` is read in lines, so no line holds such a secret
+/// whole. A line shorter than `MCP_SECRET_LINE_MIN_BYTES` stays out: it
+/// would hide ordinary text. A secret of one line and a line break
+/// (`abc1234\n`) is that one line, hidden whatever its length.
 fn with_lines(secrets: Vec<Secret>) -> Vec<Secret> {
-    let lines: Vec<Secret> = secrets
-        .iter()
-        .filter(|secret| secret.expose().contains('\n'))
-        .flat_map(|secret| secret.expose().lines())
-        .map(str::trim)
-        .filter(|line| line.len() >= MCP_SECRET_LINE_MIN_BYTES)
-        .map(|line| Secret::new(line.to_string()))
-        .collect();
+    let mut lines = Vec::new();
+    for secret in secrets.iter().filter(|secret| secret.expose().contains('\n')) {
+        let own: Vec<&str> = secret.expose().lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        let short_too = own.len() == 1;
+        lines.extend(
+            own.into_iter()
+                .filter(|line| short_too || line.len() >= MCP_SECRET_LINE_MIN_BYTES)
+                .map(|line| Secret::new(line.to_string())),
+        );
+    }
     secrets.into_iter().chain(lines).collect()
 }
 
@@ -1912,7 +1915,7 @@ impl OAuthTokens {
     }
 
     fn fault(&self, fault: LoginFault) {
-        *self.seen.login.lock().unwrap_or_else(PoisonError::into_inner) = Some(fault);
+        *crate::helpers::lock(&self.seen.login) = Some(fault);
     }
 
     /// One refresh at a time. The token is read again after the wait: a
@@ -2121,6 +2124,19 @@ mod tests {
         assert_eq!(hidden.len(), 4);
     }
 
+    /// The check of "chats": a secret of one line and a line break is that
+    /// line, hidden whatever its length. The old code kept out its line as
+    /// shorter than `MCP_SECRET_LINE_MIN_BYTES`, so it was written in clear.
+    #[test]
+    fn fix_agents_engine_a_one_line_secret_with_a_line_break_is_hidden_whole() {
+        let hidden = with_lines(vec![Secret::new("abc1234\n".to_string())]);
+        let shown = |line: &str| String::from_utf8(redact(b"", line.as_bytes(), &hidden)).expect("UTF-8");
+        assert_eq!(shown("key abc1234"), "key <secret>");
+        // Two short lines are still not hidden one by one.
+        let hidden = with_lines(vec![Secret::new("abc\ndef\n".to_string())]);
+        assert_eq!(String::from_utf8(redact(b"", b"abc def", &hidden)).expect("UTF-8"), "abc def");
+    }
+
     /// Code check 3, finding 9: a line full of one secret is kept up to
     /// `AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES`, so its last copy there is
     /// cut and never matches. The old code wrote the text cut at the limit
@@ -2243,7 +2259,7 @@ mod tests {
                 .await
                 .expect("made");
         }
-        let publishing = engine.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+        let publishing = crate::helpers::lock(&engine.inner.servers.publishing);
         let remove = tokio::spawn({
             let engine = engine.clone();
             let server_id = gone.server_id.clone();
@@ -2260,6 +2276,89 @@ mod tests {
         let snapshot = engine.registry().host_snapshot();
         let listed: Vec<(&str, i32)> = snapshot.mcp_servers.iter().map(|s| (s.name.as_str(), s.state)).collect();
         assert_eq!(listed, [("stays", State::Failed as i32)]);
+        engine.stop_agents().await;
+    }
+
+    /// The check of "chats": a secret whose `seen_target` is no longer
+    /// where the server points is refused with the text of CONTRACTS-4.md;
+    /// the same target or an empty one is taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_secret_for_a_target_that_changed_is_refused() {
+        let dir = tempfile::Builder::new().prefix("pwae1").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let program = off_server("program", &["A"]);
+        let site = pb::McpServer {
+            server_id: pitwall_protocol::ids::new_id(),
+            name: "site".into(),
+            transport: pb::McpTransport::Http as i32,
+            url: "https://a.example.com/mcp".into(),
+            auth: pb::McpAuth::Header as i32,
+            header_name: "X-Api-Key".into(),
+            enabled: false,
+            ..Default::default()
+        };
+        for server in [&program, &site] {
+            engine
+                .upsert_mcp_server(pb::UpsertMcpServer {
+                    server: Some(server.clone()),
+                })
+                .await
+                .expect("made");
+        }
+        let set = |server: &pb::McpServer, slot: &str, seen: &str| pb::SetMcpSecret {
+            server_id: server.server_id.clone(),
+            slot: slot.into(),
+            value: "value".into(),
+            seen_target: seen.into(),
+        };
+        for (server, slot, other, same) in [
+            (&program, "env:A", "/bin/other", "/bin/cat"),
+            (&site, "header", "https://b.example.com/mcp", "https://a.example.com/mcp"),
+        ] {
+            let refused = engine.set_mcp_secret(set(server, slot, other)).await.expect_err("it changed");
+            assert_eq!(refused.code, ErrorCode::FailedPrecondition, "{slot}");
+            assert_eq!(refused.message, SERVER_CHANGED);
+            let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
+            assert!(slots.is_empty(), "{slot}: {slots:?}");
+            engine.set_mcp_secret(set(server, slot, same)).await.expect("the same target");
+            engine.set_mcp_secret(set(server, slot, "")).await.expect("not checked");
+        }
+        engine.stop_agents().await;
+    }
+
+    /// The check of "chats": `remove_mcp_server` holds `trust` from the
+    /// delete of the row to the removal of its secrets, so a secret written
+    /// under `trust` meanwhile (here: by the test, as `set_mcp_secret` does)
+    /// is removed too. The old code removed them before that write, and
+    /// the secret stayed for a new server with the same ID.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_a_secret_set_during_a_remove_does_not_stay() {
+        let dir = tempfile::Builder::new().prefix("pwae2").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let server = off_server("gone", &["A"]);
+        engine
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(server.clone()),
+            })
+            .await
+            .expect("made");
+        let trust = engine.inner.servers.trust.lock().await;
+        let remove = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move { engine.remove_mcp_server(&server_id).await }
+        });
+        // Time for the old code to remove the row and the secrets.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let secrets = engine.secrets().await.expect("secrets");
+        secrets
+            .put(&server.server_id, "env:A", &Secret::new("value".to_string()))
+            .await
+            .expect("written");
+        drop(trust);
+        remove.await.expect("the task").expect("removed");
+        let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
+        assert!(slots.is_empty(), "{slots:?}");
         engine.stop_agents().await;
     }
 
