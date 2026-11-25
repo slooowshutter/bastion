@@ -1,0 +1,477 @@
+import PitwallKit
+import SwiftUI
+
+#if os(iOS)
+import UIKit
+#endif
+
+// Card A1803 (CONTRACTS-18.md 7). One post bookmarked on X, as X draws it,
+// in one column: the author, the text with its links, `@names` and `#tags`,
+// the photos (a tap opens them full screen, as the photos of an idea), a
+// video played inline, the quoted post, the date and the counts as plain
+// text, the folders, then Open on X and Build it.
+
+private typealias C = PhoneTheme.Color
+private typealias H = PhoneTheme.Head
+private typealias I = PhoneTheme.Ideas
+private typealias T = PhoneTheme.Talks
+private typealias X = PhoneTheme.X
+
+/// What the screen of a post does.
+struct XPostActions: Sendable {
+    var back: @MainActor @Sendable () -> Void = {}
+    /// Loads a picture at a size: the photos of the screen, then full screen.
+    var load: @MainActor @Sendable (_ id: String, _ size: PhotoSize) async -> Void = { _, _ in }
+    var videoFile: @MainActor @Sendable (_ key: String) async throws -> URL = { _ in throw XMediaError.unknown }
+    /// `start_build` with the ask's ID (5.1).
+    var startBuild: @MainActor @Sendable (_ request: BuildRequest, _ askID: String) async throws -> Void = { _, _ in }
+    /// The link of "Started in <project>": the Asks page.
+    var showAsks: @MainActor @Sendable () -> Void = {}
+    /// The tile of a picture at full size, for the viewer.
+    var fullTile: @MainActor @Sendable (_ tile: IdeaPhotoTile) -> IdeaPhotoTile = { $0 }
+}
+
+struct XPostScreen: View {
+    var values: XPostValues
+    var build: BuildItChoices
+    var actions = XPostActions()
+    /// The Build it sheet shows at first: the pictures.
+    var building = false
+
+    @State private var sheet: Bool
+    @State private var viewing: Int?
+    @State private var started: String?
+
+    init(values: XPostValues, build: BuildItChoices, actions: XPostActions = XPostActions(), building: Bool = false) {
+        self.values = values
+        self.build = build
+        self.actions = actions
+        self.building = building
+        _sheet = State(initialValue: building)
+    }
+
+    private var post: XPostContent { values.post }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            head
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    author
+                        .padding(.top, X.postTop)
+                    if !post.text.isEmpty {
+                        XPostText(post: post, size: X.postTextSize, line: X.postTextLine)
+                            .padding(.top, X.postTextTop)
+                            .accessibilityIdentifier("xPost.text")
+                    }
+                    if !post.media.isEmpty {
+                        XMediaGrid(media: post.media, tiles: values.media, actions: mediaActions)
+                            .padding(.top, X.mediaTop)
+                    }
+                    if let quoted = post.quoted {
+                        XQuotedCard(post: quoted, avatar: values.quotedAvatar, media: values.quotedMedia, date: values.quotedDate, actions: mediaActions)
+                            .padding(.top, X.quoteTop)
+                    }
+                    dateLine
+                        .padding(.top, X.dateTop)
+                    stats
+                    folders
+                    Text(values.saved)
+                        .phoneFont(I.metaSize)
+                        .foregroundStyle(C.mute)
+                        .padding(.top, values.folders.isEmpty ? X.foldersTop : X.savedTop)
+                        .accessibilityIdentifier("xPost.saved")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .padding(.bottom, I.bottom)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(C.bg.ignoresSafeArea())
+        .phoneKeepsSwipeBack()
+        .sheet(isPresented: $sheet) {
+            BuildItSheet(
+                source: source, choices: build,
+                start: { request, askID in
+                    try await actions.startBuild(request, askID)
+                    show(started: build.projects.first { $0.id == request.projectID }?.name ?? "")
+                })
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
+            let photos = values.photos
+            IdeaPhotoViewer(
+                values: IdeaPhotoViewerValues(
+                    photos: photos.map { actions.fullTile($0.tile) }, start: photos.firstIndex { $0.place == viewing } ?? 0),
+                close: { viewing = nil }, load: { await actions.load($0, .full) })
+        }
+        #endif
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.xPost")
+    }
+
+    private var mediaActions: XMediaActions {
+        XMediaActions(
+            open: { [$viewing] place in $viewing.wrappedValue = place }, load: { [actions] in await actions.load($0, .large) },
+            videoFile: actions.videoFile)
+    }
+
+    private var source: BuildItSource {
+        .post(
+            id: post.id, name: post.authorName, username: post.username, verified: post.verified,
+            line: post.shown.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", avatar: values.avatar)
+    }
+
+    private func show(started project: String) {
+        withAnimation(.spring(duration: 0.35)) { started = project }
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            withAnimation(.easeOut(duration: 0.25)) { if started == project { started = nil } }
+        }
+    }
+
+    // MARK: Parts
+
+    private var head: some View {
+        HStack(spacing: 0) {
+            Button { actions.back() } label: {
+                HStack(spacing: 0) {
+                    Image(systemName: "chevron.left")
+                        .phoneFont(H.backIcon, .semibold)
+                        .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                    Text("Ideas")
+                        .phoneFont(H.titleSize, .medium)
+                }
+                .foregroundStyle(C.soft)
+                .padding(.trailing, PhoneTheme.Metric.side)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("Back to the ideas")
+            .accessibilityIdentifier("back")
+            Spacer(minLength: 0)
+            ShareLink(item: post.link) {
+                Image(systemName: "square.and.arrow.up")
+                    .phoneFont(H.terminalIcon, .medium)
+                    .foregroundStyle(C.soft)
+                    .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .padding(.trailing, PhoneTheme.Metric.side - 12)
+            .accessibilityLabel("Share the post")
+            .accessibilityIdentifier("xPost.share")
+        }
+        .frame(minHeight: H.height)
+    }
+
+    /// The photo, the name with its check, and `@username` under it; X's
+    /// mark at the right.
+    private var author: some View {
+        HStack(alignment: .center, spacing: X.avatarGap) {
+            XAvatar(tile: values.avatar, name: post.authorName, size: X.headAvatar, ring: C.bg, load: { [actions] in await actions.load($0, .thumb) })
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: X.checkGap + 1) {
+                    Text(verbatim: post.authorName)
+                        .phoneFont(X.headNameSize, .bold)
+                        .foregroundStyle(C.text)
+                        .lineLimit(1)
+                    if post.verified { XVerified(size: X.headCheck) }
+                }
+                Text(verbatim: "@\(post.username)")
+                    .phoneFont(X.headHandleSize)
+                    .foregroundStyle(C.mute)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            XLogo().mark(C.soft)
+                .frame(width: X.headLogo, height: X.headLogo)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(post.authorName)\(post.verified ? ", verified" : ""), @\(post.username)")
+        .accessibilityIdentifier("xPost.author")
+    }
+
+    /// "09:12 · 24 Nov 2026 · 112K Views".
+    private var dateLine: some View {
+        var line = Text(values.posted).foregroundColor(C.mute)
+        if post.metrics.views > 0 {
+            line = line + Text(" · ").foregroundColor(C.mute) + Text(XFormat.count(post.metrics.views)).foregroundColor(C.text).fontWeight(.semibold)
+                + Text(" Views").foregroundColor(C.mute)
+        }
+        return line
+            .phoneFont(X.dateSize)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("xPost.date")
+    }
+
+    /// The counts of the day it was saved, as text: never buttons.
+    @ViewBuilder private var stats: some View {
+        let counts = XPostScreen.counts(post.metrics)
+        if !counts.isEmpty {
+            counts.enumerated().reduce(Text("")) { line, item in
+                let (index, count) = item
+                return line + Text(index == 0 ? "" : "    ") + Text(count.value).foregroundColor(C.text).fontWeight(.semibold)
+                    + Text("\u{00A0}\(count.label)").foregroundColor(C.mute)
+            }
+            .phoneFont(X.statsSize, lineHeight: 22)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, X.statsVertical)
+            .overlay(alignment: .top) { PhoneHairline() }
+            .overlay(alignment: .bottom) { PhoneHairline() }
+            .padding(.top, X.statsTop)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(counts.map { "\($0.value) \($0.label)" }.joined(separator: ", "))
+            .accessibilityIdentifier("xPost.stats")
+        }
+    }
+
+    /// Each count that is not zero, with its name as X writes it.
+    nonisolated static func counts(_ metrics: XPostContent.Metrics) -> [(value: String, label: String)] {
+        [
+            (metrics.replies, "Replies", "Reply"), (metrics.reposts, "Reposts", "Repost"), (metrics.quotes, "Quotes", "Quote"),
+            (metrics.likes, "Likes", "Like"), (metrics.bookmarks, "Bookmarks", "Bookmark"),
+        ]
+        .filter { $0.0 > 0 }
+        .map { (XFormat.count($0.0), $0.0 == 1 ? $0.2 : $0.1) }
+    }
+
+    @ViewBuilder private var folders: some View {
+        if !values.folders.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(values.folders, id: \.self) { name in
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder")
+                            .phoneFont(X.folderSize - 1)
+                            .foregroundStyle(C.mute)
+                        Text(verbatim: name)
+                            .phoneFont(X.folderSize, .medium)
+                            .foregroundStyle(C.body)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .phoneMinHeight(X.folderHeight, text: X.folderSize)
+                    .background {
+                        Capsule().fill(C.raised)
+                        Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
+                    }
+                    .clipShape(Capsule())
+                }
+            }
+            .padding(.top, X.foldersTop)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Folders: " + values.folders.joined(separator: ", "))
+            .accessibilityIdentifier("xPost.folders")
+        }
+    }
+
+    /// Open on X and Build it, pinned at the bottom; "Started in <project>"
+    /// over them after a Build it.
+    private var bar: some View {
+        VStack(spacing: 0) {
+            if let started {
+                BuildStartedBanner(project: started, showAsks: actions.showAsks)
+                    .padding(.bottom, X.bannerBottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            HStack(spacing: X.barGap) {
+                OpenOnXButton(link: post.link)
+                Button { sheet = true } label: {
+                    HStack(spacing: I.talkGap - 2) {
+                        Image(systemName: "hammer.fill")
+                            .phoneFont(X.barIcon, .semibold)
+                        Text("Build it")
+                            .phoneFont(T.barSize, .semibold)
+                    }
+                    .foregroundStyle(C.bg)
+                    .frame(maxWidth: .infinity)
+                    .phoneMinHeight(T.barHeight, text: T.barSize)
+                    .background(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous).fill(C.accent))
+                    .contentShape(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous))
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityHint("Starts an agent on this post in one of your projects")
+                .accessibilityIdentifier("xPost.build")
+            }
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.top, T.barTop)
+        .padding(.bottom, T.barBottom)
+        .background(C.bg.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [C.bg.opacity(0), C.bg], startPoint: .top, endPoint: .bottom)
+                .frame(height: PhoneTheme.Chat.fade)
+                .offset(y: -PhoneTheme.Chat.fade)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The text of a post with its links, `@names` and `#tags` in the color of
+/// links; a tap opens them (a link in the browser, a name or a tag on X).
+struct XPostText: View {
+    var post: XPostContent
+    var size: CGFloat
+    var line: CGFloat
+    var lines: Int? = nil
+
+    var body: some View {
+        Text(Self.attributed(post.segments))
+            .phoneFont(size, lineHeight: line)
+            .foregroundStyle(C.text)
+            .tint(X.link)
+            .lineLimit(lines)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The segments as one text: the plain parts as they are (never read
+    /// as Markdown), the others as links.
+    nonisolated static func attributed(_ segments: [XPostContent.Segment]) -> AttributedString {
+        var text = AttributedString()
+        for segment in segments {
+            switch segment {
+            case .text(let plain):
+                text += AttributedString(plain)
+            case .link(let shown, let url), .mention(let shown, let url), .hashtag(let shown, let url):
+                var part = AttributedString(shown)
+                part.link = url
+                part.foregroundColor = X.link
+                text += part
+            }
+        }
+        return text
+    }
+}
+
+/// A post quoted inside another: its author in one line, its text, its
+/// media; a tap opens it on X.
+struct XQuotedCard: View {
+    var post: XPostContent
+    var avatar: IdeaPhotoTile?
+    var media: [IdeaPhotoTile]
+    var date: String
+    var actions: XMediaActions
+
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { XOpen.onX(post.link, openURL: openURL) } label: {
+                VStack(alignment: .leading, spacing: X.quoteGap) {
+                    HStack(spacing: X.quoteGap) {
+                        XAvatar(tile: avatar, name: post.authorName, size: X.quoteAvatar, load: actions.load)
+                        XAuthorLine(name: post.authorName, username: post.username, verified: post.verified, date: date, size: X.quoteTextSize)
+                    }
+                    if !post.text.isEmpty {
+                        Text(verbatim: post.shown)
+                            .phoneFont(X.quoteTextSize, lineHeight: X.quoteTextLine)
+                            .foregroundStyle(C.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(X.quoteInside)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens the quoted post on X")
+            if !post.media.isEmpty {
+                XMediaGrid(media: post.media, tiles: media, radius: 0, actions: XMediaActions(load: actions.load, videoFile: actions.videoFile))
+                    .overlay(alignment: .top) { PhoneHairline() }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: X.mediaRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: X.mediaRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("xPost.quoted")
+    }
+}
+
+/// Opens a post on X: in the app of X when the phone has it, else in Safari.
+enum XOpen {
+    @MainActor static func onX(_ link: URL, openURL: OpenURLAction) {
+        #if os(iOS)
+        UIApplication.shared.open(link, options: [.universalLinksOnly: true]) { opened in
+            if !opened { UIApplication.shared.open(link) }
+        }
+        #else
+        openURL(link)
+        #endif
+    }
+}
+
+/// "Open on X", beside Build it.
+struct OpenOnXButton: View {
+    var link: URL
+
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button { XOpen.onX(link, openURL: openURL) } label: {
+            HStack(spacing: I.talkGap - 2) {
+                XLogo().mark(C.text)
+                    .frame(width: X.barIcon - 1, height: X.barIcon - 1)
+                Text("Open on X")
+                    .phoneFont(T.barSize, .semibold)
+            }
+            .foregroundStyle(C.text)
+            .frame(maxWidth: .infinity)
+            .phoneMinHeight(T.barHeight, text: T.barSize)
+            .background(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous).fill(C.raised))
+            .overlay(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
+            .contentShape(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous))
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityHint("Opens the post in the app of X, or in Safari")
+        .accessibilityIdentifier("xPost.openOnX")
+    }
+}
+
+/// "Started in <project>" with a link to Asks, after a Build it (6.3).
+struct BuildStartedBanner: View {
+    var project: String
+    var showAsks: @MainActor @Sendable () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .phoneFont(X.bannerSize + 2)
+                .foregroundStyle(C.add)
+            Text(project.isEmpty ? "Started" : "Started in \(project)")
+                .phoneFont(X.bannerSize, .medium)
+                .foregroundStyle(C.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            Button { showAsks() } label: {
+                HStack(spacing: 3) {
+                    Text("Asks")
+                        .phoneFont(X.bannerSize, .semibold)
+                    Image(systemName: "chevron.right")
+                        .phoneFont(X.bannerSize - 3, .bold)
+                }
+                .foregroundStyle(C.accent)
+                .tapTarget()
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel("See the asks")
+            .accessibilityIdentifier("build.started.asks")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 16)
+        .phoneMinHeight(X.bannerHeight, text: X.bannerSize)
+        .background(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).fill(C.surface))
+        .overlay(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("build.started")
+    }
+}
