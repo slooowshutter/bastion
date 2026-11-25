@@ -55,7 +55,9 @@ fn sync_folder_of(path: &Path) {
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    if let Err(error) = File::open(folder).and_then(|opened| opened.sync_all()) {
+    // A plain `fsync`: `sync_all` is `F_FULLFSYNC` on a Mac, a full flush
+    // of the disk at each write.
+    if let Err(error) = File::open(folder).and_then(|opened| Ok(rustix::fs::fsync(&opened)?)) {
         tracing::error!(folder = %folder.display(), %error, "the folder of a written file was not synced");
     }
 }
