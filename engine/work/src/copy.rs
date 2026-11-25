@@ -10,6 +10,8 @@ use pitwall_core::limits::{COPY_FILE_MAX_BYTES, COPY_FILES_MAX};
 use pitwall_protocol::pb::ErrorCode;
 use tracing::warn;
 
+use crate::moves::stays_inside;
+
 /// Folder names that a command can build again (ARCHITECTURE.md 22.6). The
 /// copy list never searches inside them. The list is `REBUILD_FOLDERS`.
 pub const REBUILDABLE_DEFAULT: [&str; 11] = pitwall_core::limits::REBUILD_FOLDERS;
@@ -102,7 +104,8 @@ struct Found {
 /// relative path of `worktree`, by the rules of the contract. The place in the
 /// worktree is looked at without following a link: anything there that is not
 /// a plain file (a link, also a broken one, or a folder) is left alone, also
-/// with `replace`, and goes into `left_alone`. A copy is written as a new file
+/// with `replace`, and goes into `left_alone`; so does a path with a link or a
+/// file on the way to it, which would lead out of the worktree. A copy is written as a new file
 /// beside its target and renamed over it, never into an open old file. A file keeps
 /// its mode, and folders that are missing are made. A symbolic link is never
 /// copied and never followed, also when it is a folder.
@@ -126,6 +129,11 @@ pub fn copy_files(main: &Path, worktree: &Path, options: &CopyOptions) -> Result
         if item.size > COPY_FILE_MAX_BYTES {
             warn!(path = %item.relative, "copy list: file over the size limit, left out");
             report.too_big.push(item.relative.clone());
+            continue;
+        }
+        if !no_link_on_the_way(worktree, &item.relative)? {
+            warn!(path = %item.relative, "copy list: a folder on the way in the worktree is a link or a file, left alone");
+            report.left_alone.push(item.relative.clone());
             continue;
         }
         match std::fs::symlink_metadata(worktree.join(&item.relative)) {
@@ -161,6 +169,28 @@ pub fn copy_files(main: &Path, worktree: &Path, options: &CopyOptions) -> Result
     report.too_big.sort();
     report.left_alone.sort();
     Ok(report)
+}
+
+/// True when no folder on the way from `worktree` to the last part of
+/// `relative` is a link or a file: `create_dir_all` and `rename` would
+/// follow a linked folder out of the worktree. A missing folder is fine:
+/// `copy_one` makes it.
+fn no_link_on_the_way(worktree: &Path, relative: &str) -> Result<bool, EngineError> {
+    let mut here = worktree.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        here.push(part);
+        match std::fs::symlink_metadata(&here) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(EngineError::internal(relative, error)),
+        }
+    }
+    Ok(true)
 }
 
 /// Walks the main folder with `read_dir`, never following a link: a folder
@@ -204,6 +234,11 @@ fn copy_one(worktree: &Path, item: &Found) -> Result<(), EngineError> {
     let target = worktree.join(&item.relative);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|error| EngineError::internal(&item.relative, error))?;
+    }
+    // Again once the folders are there: a link put on the way meanwhile
+    // would take the file out of the worktree.
+    if !stays_inside(worktree, Path::new(&item.relative)) {
+        return Err(EngineError::internal(&item.relative, "a folder on the way is a link"));
     }
     let temp = temp_path(&target);
     let result = (|| -> std::io::Result<()> {
@@ -319,5 +354,36 @@ mod tests {
         let report = copy_files(&main, &worktree, &options(&["config"])).expect("copy");
         assert!(report.copied.is_empty());
         assert!(!worktree.join("config").exists());
+    }
+
+    /// Fix wave "work", item 3: a link to a folder higher up in the path of
+    /// the worktree (tracked, or made by an agent) is left alone: nothing is
+    /// written or made outside the worktree through it.
+    #[test]
+    fn fix_work_a_linked_folder_on_the_way_is_never_written_through() {
+        let (dir, main, worktree) = two_folders();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        write(&main.join("conf/.env"), "A=1\n");
+        write(&main.join("deep/sub/.env"), "B=2\n");
+        write(&main.join("real/.env"), "C=3\n");
+        std::os::unix::fs::symlink(&outside, worktree.join("conf")).expect("link");
+        std::os::unix::fs::symlink(&outside, worktree.join("deep")).expect("link");
+        for replace in [false, true] {
+            let report = copy_files(
+                &main,
+                &worktree,
+                &CopyOptions {
+                    replace,
+                    ..options(&[".env"])
+                },
+            )
+            .expect("copy");
+            assert_eq!(report.copied, ["real/.env"]);
+            assert_eq!(report.left_alone, ["conf/.env", "deep/sub/.env"]);
+            let written: Vec<_> = std::fs::read_dir(&outside).expect("outside").collect();
+            assert!(written.is_empty(), "{written:?}");
+        }
+        assert_eq!(std::fs::read_to_string(worktree.join("real/.env")).expect("copied"), "C=3\n");
     }
 }
