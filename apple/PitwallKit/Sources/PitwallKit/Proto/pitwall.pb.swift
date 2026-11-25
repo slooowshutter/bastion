@@ -9219,6 +9219,9 @@ public nonisolated struct PWModelChoice: Sendable {
 
   public var isDefault: Bool = false
 
+  /// One short line under the name in the picker ("Deep work"). Empty: none.
+  public var note: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -24803,7 +24806,7 @@ nonisolated extension PWListModels: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ModelChoice"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{3}is_default\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{3}is_default\0\u{1}note\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -24814,6 +24817,7 @@ nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
       case 3: try { try decoder.decodeSingularBoolField(value: &self.isDefault) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.note) }()
       default: break
       }
     }
@@ -24829,6 +24833,9 @@ nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if self.isDefault != false {
       try visitor.visitSingularBoolField(value: self.isDefault, fieldNumber: 3)
     }
+    if !self.note.isEmpty {
+      try visitor.visitSingularStringField(value: self.note, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -24836,6 +24843,7 @@ nonisolated extension PWModelChoice: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.id != rhs.id {return false}
     if lhs.name != rhs.name {return false}
     if lhs.isDefault != rhs.isDefault {return false}
+    if lhs.note != rhs.note {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

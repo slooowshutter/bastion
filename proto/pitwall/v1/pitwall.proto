@@ -2176,6 +2176,8 @@ message ModelChoice {
   string id = 1;
   string name = 2;
   bool is_default = 3;
+  // One short line under the name in the picker ("Deep work"). Empty: none.
+  string note = 4;
 }
 
 message ModelList {
