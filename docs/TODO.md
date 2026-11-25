@@ -4029,6 +4029,48 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
 4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else. **Decided on 20 Nov (52.6, decision 3):** off by default everywhere, on for a project only when the score of the reviewer shows that the pair finds more.
 
+### 33.1 An adversarial review of every workspace: by the other vendor, or by the same model with an attacker's prompt (25 Nov)
+
+Asked by the owner on 25 Nov, in a chat, in the owner's words:
+
+> we should make claude and codex do advesarial reviews on workspaces
+
+And right after:
+
+> yeah or even same model vs same model but different system prompt
+
+Idea only, no build. It reopens decision 3 of 52.6 (pair review off by default), so the owner decides between the two.
+
+**What is new next to 33.** 33 pairs the agents on one task. This runs on a whole workspace, once its work is ready, and the reviewer's job is to break it, not to grade it: question the approach and its assumptions, and find the input, the state or the step that makes it fail. Codex already ships this as `/codex:adversarial-review` (its plugin is installed on the owner's Mac). Claude has no adversarial mode of its own: a prompt gives it one.
+
+**How it goes.**
+
+1. **When.** The workspace agent (99) says the work is done, the owner presses Review, or a PR opens. Never at the end of each turn: the Codex plugin's stop-time gate does that, and one review takes up to 15 minutes.
+2. **Who.** One of three seats, set per project:
+   - **The other vendor.** Work built by Claude is attacked by Codex, work built by Codex by Claude. Two models trained apart miss different things.
+   - **The same model, with an attacker's prompt.** Claude attacks Claude's work, or Codex attacks Codex's. Most of an agent's bias toward its own work comes from reading its own reasoning, and a fresh context with another goal removes it. It needs one login only, and it is how the Claude Code team works: Claude writes and Claude reviews (52).
+   - **Both**, each without seeing the other. The findings are merged and duplicates dropped. A finding that both raise ranks first.
+
+   When the builder used both vendors (20), the attacker is the one that wrote less of the diff.
+3. **The attacker's prompt.** One prompt with four angles: the approach (is this the right design, what does it assume: the framing of `/codex:adversarial-review`), the breaker (the input, the state or the step that makes it fail), the spec (does it do what the owner asked, word by word, as 101.3), and safety (secrets, tokens, deletion, as 7.2). Split into four attackers in parallel, one angle each, only when the score shows that four find more than one.
+4. **A fresh context, read only.** The attacker gets the diff against the base branch, the task, and the project's `REVIEW.md` read from the main branch (52.3). Not the builder's chat. It changes no code in the workspace. It may write a test or run a command in a scratch copy, to prove a finding.
+5. **Proof, or it is an opinion.** Each finding comes with a failing test, a command and its output, or a screenshot, and a tag: Important, Nit or Pre-existing (52.1). A finding with no proof shows as "opinion" and blocks nothing. This is the answer to the article of 52: a second reviewer is worse when it adds noise, and proof is what keeps the noise out.
+6. **The builder answers each finding.** Fixed, with proof, or refuted, with proof. A test that proved a real bug is offered to the builder to keep.
+7. **Three rounds, then "Needs you"** (30, 52.4). What is still open shows both sides in one line each, and the owner decides.
+8. **A push makes the review stale** (52.4). The next review starts from what the last one found.
+
+**The score decides, per project.** Each finding ends as fixed, refuted, or dismissed by the owner, and each change that the review passed can still be reverted later (49 C). That is the score of the reviewer of 52.4, for each seat and each project. It tells whether the adversarial review finds more than one tuned reviewer, which is the test that decision 3 asked for, and which seat finds the most real bugs for the least noise and money.
+
+**Proposed, to replace decision 3 of 52.6:** on by default for every workspace, in "observe" for 2 weeks: the findings show on the workspace card and in the PR feed (8), and nothing is blocked. After 2 weeks, the score of each project sets it to off, observe or enforce, as the commit gate of 52.4.
+
+**First test, before any code, in this repository.** Before each merge of a builder's workspace, the lead runs two attackers on the same diff: `/codex:adversarial-review --wait --base origin/develop` (the other vendor), and a Claude sub-agent with the attacker's prompt of point 3 and none of the builder's chat (the same model). Each finding, which seat raised it, and its end (fixed, refuted, dismissed) go into the card's review notes. After 10 merges, count for each seat the real bugs that the gate and the lead's review missed, and the findings that were noise.
+
+**Open questions, each with a proposal.**
+
+1. The seat's vendor is at its limit (23, 96). Proposed: fall back to the other seat, marked on the card, rather than a wait for the reset.
+2. Does the attacker also see the builder's final report? Proposed: yes, as a list of claims to attack, never the chat.
+3. Which login pays? Proposed: the owner's subscriptions, as in 33 (each agent on its own login).
+
 ## 34. A new workspace shows each step of its setup in a terminal, not one wait
 
 Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
@@ -6299,6 +6341,8 @@ Given as a list on 17 Nov, where silence means agreed. On 20 Nov the owner asked
 | 2 | The same loop goes into Pitwall for every project: the verify skill at setup, the commit gate with three modes, the stamp, three rounds then "Needs you", misses that become rules, and the score of the reviewer (52.4) | Each feature still needs a part of PLAN.md |
 | 3 | The pair review of section 33 is off by default, everywhere. It is turned on for a project only when the score of the reviewer shows that the pair finds more than one reviewer. The article: a second reviewer on top of the first is often worse than tuning the first | Section 33, question 4, which proposed it on by default for "PR, AI review" repositories |
 | 4 | Yes to `proptest`, as a dev-dependency only, in `engine/`. First on the round trip of frames, the resume (49 B4), and the masking of secrets of the finder (12.12: masked text never holds the secret) | The open points of 47 (where it fits, 2) and 49 B4 |
+
+On 25 Nov the owner asked for adversarial reviews by Claude and Codex on every workspace. That reopens decision 3: 33.1 proposes on by default in "observe", with the score deciding per project after 2 weeks.
 
 ### 52.7 First step, before any code
 
@@ -10680,3 +10724,4 @@ Idea only. Not started. Not in PLAN.md. It points at 59.1, 62, 73, 77, 82.4 and 
 - Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
 - Idea added 25 Nov, idea only and not started: 105, ask about a part of an answer: the owner highlights words in an answer, and a small side chat answers next to them, from a fork of the chat with no tools, with nothing sent in the chat. Not in PLAN.md. 103 is PR #130 and 104 was this list, so it took 105. 105 points at 59.1, 62, 73, 77, 82.4 and 84, and at ARCHITECTURE.md 19. One sentence in 82.4 points at 105. "Still to do for this list" moved from 104 to 106.
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
+- Idea added 25 Nov, idea only and not started: 33.1, an adversarial review of every workspace by the other vendor, by the same model with an attacker's prompt, or both, in a fresh context, with proof for each finding, three rounds, then "Needs you". It reopens decision 3 of 52.6 and proposes "observe" by default for 2 weeks, then the score decides per project. Not in PLAN.md. A subsection of 33, so no new number. 33.1 points at 7.2, 8, 20, 23, 30, 49 C, 52, 52.1, 52.3, 52.4, 96, 99 and 101.3. One sentence after the table of 52.6 points at 33.1.
