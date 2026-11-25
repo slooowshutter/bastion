@@ -31,6 +31,8 @@ public enum OAuthCatcherError: Error, Equatable, Sendable {
     case expired
     /// `stop` was called, or `redirect` before `start`.
     case stopped
+    /// Card A1801. Another listener holds the fixed port of `start(port:path:page:)`.
+    case busy(UInt16)
 }
 
 /// One catcher for one login. One at a time in the app (8.5 rule 4).
@@ -96,9 +98,27 @@ public final class OAuthCatcher: Sendable {
     /// Throws `.listen` when the listener does not start, and `.stopped` after
     /// `stop` or a first `start` (card A971c): one listener per catcher.
     public func start() async throws -> UInt16 {
+        try await listen(port: .any, path: "/callback", page: { _ in Self.closeTabText })
+    }
+
+    /// Card A1801 (CONTRACTS-18.md 3.2). As `start()`, on `port` only (never
+    /// another), with the callback at `path` instead of `/callback`, and the
+    /// browser's page after the redirect of the flow saying `page(redirect)`
+    /// (plain text, escaped here). Another listener holds the port: `.busy`.
+    /// The sign-in to X: `Limits.xLoginPort` and `/x/callback`.
+    public func start(port: UInt16, path: String, page: @escaping @Sendable (OAuthRedirect) -> String = { _ in OAuthCatcher.closeTabText })
+        async throws -> UInt16
+    {
+        try await listen(port: NWEndpoint.Port(rawValue: port) ?? .any, path: path, page: page)
+    }
+
+    /// What the browser's page says after the redirect of an MCP login.
+    public static let closeTabText = "You can close this tab and go back to Bastion."
+
+    private func listen(port: NWEndpoint.Port, path: String, page: @escaping @Sendable (OAuthRedirect) -> String) async throws -> UInt16 {
         let parameters = NWParameters.tcp
         // No address reuse: no other process may bind the same port beside us.
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
         let listener: NWListener
         do {
             listener = try NWListener(using: parameters)
@@ -106,7 +126,7 @@ public final class OAuthCatcher: Sendable {
             throw OAuthCatcherError.listen(String(describing: error))
         }
         return try await withCheckedThrowingContinuation { continuation in
-            state.begin(listener: listener, wait: wait, continuation: continuation)
+            state.begin(listener: listener, port: port.rawValue, path: path, page: page, wait: wait, continuation: continuation)
         }
     }
 
@@ -176,6 +196,10 @@ private final class CatcherState: @unchecked Sendable {
 
     private var listener: NWListener?
     private var wait: TimeInterval = 0
+    /// The port asked for (0: the system's choice), the path of the callback, and the page after the redirect.
+    private var port: UInt16 = 0
+    private var path = "/callback"
+    private var page: @Sendable (OAuthRedirect) -> String = { _ in "" }
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     /// The connections in the order they opened: the oldest silent one makes room for a new one (card A971c).
     private var order: [ObjectIdentifier] = []
@@ -210,7 +234,10 @@ private final class CatcherState: @unchecked Sendable {
         return started && listener != nil && !stopped && !expired && !closed
     }
 
-    func begin(listener: NWListener, wait: TimeInterval, continuation: CheckedContinuation<UInt16, Error>) {
+    func begin(
+        listener: NWListener, port: UInt16, path: String, page: @escaping @Sendable (OAuthRedirect) -> String, wait: TimeInterval,
+        continuation: CheckedContinuation<UInt16, Error>
+    ) {
         lock.lock()
         // Card A971c. One listener per catcher: a second `start`, or one after `stop`, never opens a port.
         if started || stopped {
@@ -220,6 +247,9 @@ private final class CatcherState: @unchecked Sendable {
             return
         }
         self.listener = listener
+        self.port = port
+        self.path = path
+        self.page = page
         self.wait = wait
         startContinuation = continuation
         started = true
@@ -318,10 +348,22 @@ private final class CatcherState: @unchecked Sendable {
             continuation?.resume(returning: port)
         case .failed(let error):
             lock.lock()
-            let continuation = startContinuation
+            let failure: OAuthCatcherError
+            if case .posix(.EADDRINUSE) = error, port != 0 {
+                failure = .busy(port)
+            } else {
+                failure = .listen(String(describing: error))
+            }
+            // Card A1801. A listener that failed is over: the catcher is not open, and a `redirect` that waits ends.
+            let over = stopped || expired || closed
+            closed = true
+            let (listener, connections, start, redirect) = over ? (nil, [], startContinuation, nil) : closeLocked()
             startContinuation = nil
             lock.unlock()
-            continuation?.resume(throwing: OAuthCatcherError.listen(String(describing: error)))
+            listener?.cancel()
+            for connection in connections { connection.cancel() }
+            start?.resume(throwing: failure)
+            redirect?.resume(throwing: failure)
         default:
             break
         }
@@ -426,7 +468,10 @@ private final class CatcherState: @unchecked Sendable {
         let method = String(parts[0])
         let target = String(parts[1])
         let path = target.firstIndex(of: "?").map { String(target[target.startIndex..<$0]) } ?? target
-        guard method == "GET", path == "/callback" else {
+        lock.lock()
+        let callback = self.path
+        lock.unlock()
+        guard method == "GET", path == callback else {
             send(status: 404, body: "", on: connection)
             return
         }
@@ -455,7 +500,10 @@ private final class CatcherState: @unchecked Sendable {
     /// Answers one callback once the state of the flow is known.
     private func answer(_ redirect: OAuthRedirect, on connection: NWConnection) {
         if accept(redirect) {
-            send(status: 200, body: Self.page, on: connection) { [weak self] in
+            lock.lock()
+            let page = self.page
+            lock.unlock()
+            send(status: 200, body: Self.html(page(redirect)), on: connection) { [weak self] in
                 self?.finish()
             }
         } else {
@@ -546,8 +594,22 @@ private final class CatcherState: @unchecked Sendable {
         text.removingPercentEncoding ?? text
     }
 
-    private static let page = """
-    <!doctype html><html><head><meta charset="utf-8"><title>Bastion</title></head>\
-    <body><p>You can close this tab and go back to Bastion.</p></body></html>
-    """
+    /// The page of an accepted redirect: `text` in one paragraph, escaped (card A1801: X's error comes from the URL).
+    private static func html(_ text: String) -> String {
+        var escaped = ""
+        for character in text {
+            switch character {
+            case "&": escaped += "&amp;"
+            case "<": escaped += "&lt;"
+            case ">": escaped += "&gt;"
+            case "\"": escaped += "&quot;"
+            case "'": escaped += "&#39;"
+            default: escaped.append(character)
+            }
+        }
+        return """
+            <!doctype html><html><head><meta charset="utf-8"><title>Bastion</title></head>\
+            <body><p>\(escaped)</p></body></html>
+            """
+    }
 }
