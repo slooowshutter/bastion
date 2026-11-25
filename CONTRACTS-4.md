@@ -577,7 +577,7 @@ A change counts from the next start of each process (10.6).
   "required":["agent","task"]}}
 ```
 
-The list in the description is the registry of the host (CONTRACTS-5.md section 3; before part 5 only `claude`).
+The list in the description is the registry of the host (CONTRACTS-5.md section 3; before part 5 only `claude`). Changed 25 Nov 2026: the list is the host's registry; every entry, Codex and OpenCode too.
 
 ### 13.2 The run
 

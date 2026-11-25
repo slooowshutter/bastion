@@ -464,12 +464,6 @@ pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_i
     env
 }
 
-/// The registry of agents for `run_agent` (CONTRACTS-4.md 13.1): id and
-/// name. Before part 5 only `claude`; part 5 gives its registry here.
-fn agents() -> Vec<(String, String)> {
-    vec![("claude".to_string(), "Claude Code".to_string())]
-}
-
 fn done(_: ()) -> Outcome {
     Outcome::Done(pb::Done {})
 }
@@ -653,9 +647,11 @@ impl Engine {
         self.inner
             .tool_memory
             .get_or_try_init(|| async {
-                let memory = self.store(ToolMemory::load)?;
-                memory.set_agents(agents());
-                Ok(memory)
+                self.store(|s| {
+                    let memory = ToolMemory::load(s)?;
+                    memory.set_agents(crate::agents::run_agent_names(&s.agents()?));
+                    Ok(memory)
+                })
             })
             .await
     }

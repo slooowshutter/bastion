@@ -23,6 +23,7 @@ impl Engine {
     pub(crate) async fn upsert_agent(&self, upsert: pb::UpsertAgent) -> Result<pb::Agent, EngineError> {
         let agent = upsert.agent.ok_or_else(|| EngineError::invalid("upsert_agent needs an agent"))?;
         let stored = self.store(|s| s.upsert_agent(&agent, now_ms()))?;
+        self.tool_agents_changed();
         self.registry().publish(|snapshot| {
             match snapshot.agents.iter_mut().find(|old| old.agent_id == stored.agent_id) {
                 Some(old) => *old = stored.clone(),
@@ -39,6 +40,7 @@ impl Engine {
     /// of the command, with nothing published.
     pub(crate) async fn remove_agent(&self, remove: pb::RemoveAgent) -> Result<(), EngineError> {
         self.store(|s| s.remove_agent(&remove.agent_id))?;
+        self.tool_agents_changed();
         self.registry().publish(|snapshot| {
             snapshot.agents.retain(|old| old.agent_id != remove.agent_id);
             Some(pb::host_event::Event::AgentRemoved(pb::Removed {
@@ -54,6 +56,7 @@ impl Engine {
     /// start of the engine, as every other read of the store at a start.
     pub(crate) fn publish_agents(&self) -> Result<(), EngineError> {
         self.store(|s| s.add_built_in_agents(now_ms()))?;
+        self.tool_agents_changed();
         let agents = self.store(|s| s.agents())?;
         self.registry().publish(|snapshot| {
             snapshot.agents = agents;
@@ -61,4 +64,23 @@ impl Engine {
         });
         Ok(())
     }
+
+    /// The agents that `run_agent` lists and takes follow the registry
+    /// (CONTRACTS-4.md 13.1): the memory of the tools, once loaded, gets
+    /// the entries of now. A store that fails leaves the list it had.
+    fn tool_agents_changed(&self) {
+        let Some(memory) = self.inner.tool_memory.get() else {
+            return;
+        };
+        match self.store(|s| s.agents()) {
+            Ok(agents) => memory.set_agents(run_agent_names(&agents)),
+            Err(error) => tracing::error!(%error, "the agents of run_agent were not read again"),
+        }
+    }
+}
+
+/// The agents of `run_agent` (CONTRACTS-4.md 13.1): the ID and the name of
+/// each entry of the registry, in its order.
+pub(crate) fn run_agent_names(agents: &[pb::Agent]) -> Vec<(String, String)> {
+    agents.iter().map(|agent| (agent.agent_id.clone(), agent.name.clone())).collect()
 }

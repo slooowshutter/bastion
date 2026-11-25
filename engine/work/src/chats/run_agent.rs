@@ -341,3 +341,59 @@ mod tests {
         assert_eq!(status_name(pb::TurnStatus::Interrupted), "interrupted");
     }
 }
+
+#[cfg(test)]
+mod registry_tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// Item 2 of brief "agents-engine": `run_agent` takes every entry of the
+    /// registry, Codex too, and follows its changes. The old list held
+    /// `claude` only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_agents_engine_run_agent_takes_every_entry_of_the_registry() {
+        let dir = tempfile::Builder::new().prefix("pwae3").tempdir_in("/tmp").expect("temp dir");
+        let paths = pitwall_core::Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
+        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        let chat = pb::Chat {
+            chat_id: new_id(),
+            workspace_id: new_id(),
+            ..Default::default()
+        };
+        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+        let entry = pb::Agent {
+            agent_id: "codex-work".into(),
+            kind: pb::AgentKind::Codex as i32,
+            name: "Codex at work".into(),
+            command: vec!["codex".into()],
+            ..Default::default()
+        };
+        engine.upsert_agent(pb::UpsertAgent { agent: Some(entry) }).await.expect("added");
+        assert!(engine.registry_agents(&chat).await.iter().any(|id| id == "codex-work"));
+        engine
+            .remove_agent(pb::RemoveAgent {
+                agent_id: "codex-work".into(),
+            })
+            .await
+            .expect("removed");
+        assert_eq!(engine.registry_agents(&chat).await, ["claude", "codex", "opencode"]);
+        engine.stop_agents().await;
+    }
+}
