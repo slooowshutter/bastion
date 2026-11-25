@@ -111,12 +111,7 @@ final class ApprovalModesFeed: ObservableObject {
 
     private init(app: AppModel) {
         self.app = app
-        // After the app's other followers, as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
-            self?.refresh()
-        }
+        app.followChanges { [weak self] in self?.refresh() }
     }
 
     // MARK: What the page asks

@@ -367,9 +367,7 @@ final class FilesAndLogsFeed: ObservableObject {
         let feed = FilesAndLogsFeed(source: .app(app))
         feed.app = app
         feeds[ObjectIdentifier(app)] = feed
-        let previous = app.onChange
-        app.onChange = { [weak feed] in
-            previous?()
+        app.followChanges { [weak feed] in
             guard let feed, feed.showing > 0 else { return }
             feed.hostsChanged()
         }

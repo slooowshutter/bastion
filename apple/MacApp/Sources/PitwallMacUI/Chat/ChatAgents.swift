@@ -52,8 +52,8 @@ struct AgentWiring {
     /// Opens the Settings window at Agents. The app sets it; with none, the
     /// page shows the host the next time it is opened.
     var openAgentsPage: (@MainActor (_ hostID: String) -> Void)?
-    /// The Agents page reads its rows again. The page sets it.
-    var agentsPageChanged: (@MainActor () -> Void)?
+    /// The Agents pages read their rows again: each page adds its own.
+    var agentsPageChanged: [@MainActor () -> Void] = []
 }
 
 /// A terminal that `open_agent_login` opened.
@@ -347,7 +347,7 @@ extension ChatController {
     }
 
     private func agentsPageChanged() {
-        part5.agentsPageChanged?()
+        for changed in part5.agentsPageChanged { changed() }
     }
 
     /// The reason of the last refusal of a row; nil clears it.

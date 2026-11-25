@@ -1834,6 +1834,7 @@ public final class AppModel {
                 host.window?.makeFirstResponder(view)
             }
         }
+        for follower in changeFollowers { follower() }
         onChange?()
     }
 
@@ -1873,6 +1874,14 @@ public final class AppModel {
 
     /// Called after each change of the model. For tests.
     public var onChange: (@MainActor () -> Void)?
+    /// What reads the app again after each change of the model (the
+    /// Settings pages, the status bar, the Dashboard), in the order they
+    /// came, before `onChange`. Each holds what it reads weakly.
+    private var changeFollowers: [@MainActor () -> Void] = []
+
+    func followChanges(_ follower: @escaping @MainActor () -> Void) {
+        changeFollowers.append(follower)
+    }
 
     // MARK: Part 4 (card A408)
 

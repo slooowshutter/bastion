@@ -136,17 +136,8 @@ final class AgentsFeed: ObservableObject {
         servers = McpServersState(model: facts.servers) { _ in }
         subAgents = SubAgentsState(model: facts.subAgents ?? SubAgentsModel(organizationID: "")) { _ in }
         loads = AgentLoadsState(app: app)
-        // After the app's other followers, as they chain theirs.
-        let previous = app.onChange
-        app.onChange = { [weak self] in
-            previous?()
-            self?.refresh()
-        }
-        let before = app.chat.part5.agentsPageChanged
-        app.chat.part5.agentsPageChanged = { [weak self] in
-            before?()
-            self?.refresh()
-        }
+        app.followChanges { [weak self] in self?.refresh() }
+        app.chat.part5.agentsPageChanged.append { [weak self] in self?.refresh() }
         servers.sender = { [weak self] in self?.send($0) }
         subAgents.sender = { [weak self] in self?.send($0) }
         loads.follow(hostID: facts.hostID)
