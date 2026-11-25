@@ -9,10 +9,11 @@
 //!
 //! What differs from one kind to another is one row of `AGENTS`: its name,
 //! its decoder and that decoder's version, the rule of what is journaled,
-//! the family of its built-in tools, and whether its turns end at a usage
-//! limit.
+//! the family of its built-in tools, whether its turns end at a usage
+//! limit, and the host's own model list of the kind.
 
 use pitwall_protocol::pb;
+use pitwall_store::chats::CLAUDE_CAPABILITIES;
 use serde_json::Value;
 
 pub use crate::decoder_core::LimitTurn;
@@ -70,10 +71,53 @@ pub struct AgentSpec {
     /// `flavor`, or of every flavor when `flavor` is empty.
     pub family: Family,
     pub flavor: &'static str,
+    /// The host's own model list of the kind (CONTRACTS-5.md 11), in its
+    /// order. Empty: the agent gives its list.
+    pub models: &'static [HostModel],
+    /// The efforts of that list, for a chat with the capability `effort`.
+    pub efforts: &'static [&'static str],
+    /// The capabilities of a new chat, the column "from the start" of
+    /// CONTRACTS-5.md 3.6 (`capability`). An entry with a model provider
+    /// has no `account` and no `limits` (17.2).
+    pub capabilities: &'static [&'static str],
     /// False for a line of the agent that the journal does not keep.
     journaled: fn(&[u8]) -> bool,
     new: fn() -> Box<dyn KindDecoder>,
     from_state: fn(&str) -> Result<Box<dyn KindDecoder>, DecodeError>,
+}
+
+/// One model of a host's own list (`pb::ModelChoice`).
+#[derive(Debug)]
+pub struct HostModel {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// One short line under the name in the picker.
+    pub note: &'static str,
+    pub is_default: bool,
+}
+
+impl AgentSpec {
+    /// `list_models` of a chat or an entry of this kind when the host holds
+    /// the list; `effort`: the chat has the capability `effort`. `None`
+    /// when the agent gives its own list.
+    pub fn host_models(&self, effort: bool) -> Option<pb::ModelList> {
+        let models = self
+            .models
+            .iter()
+            .map(|model| pb::ModelChoice {
+                id: model.id.to_string(),
+                name: model.name.to_string(),
+                is_default: model.is_default,
+                note: model.note.to_string(),
+            })
+            .collect::<Vec<_>>();
+        let efforts = self.efforts.iter().filter(|_| effort).map(|effort| effort.to_string()).collect();
+        (!models.is_empty()).then_some(pb::ModelList {
+            models,
+            efforts,
+            cut: false,
+        })
+    }
 }
 
 /// The kinds of agent, one row each, in the order of `AgentKind`.
@@ -85,6 +129,42 @@ pub static AGENTS: [AgentSpec; 3] = [
         limits: true,
         family: Family::Claude,
         flavor: "",
+        // An alias lets Claude Code pick its newest model of that family.
+        models: &[
+            HostModel {
+                id: "",
+                name: "Default",
+                note: "The model of your Claude settings",
+                is_default: true,
+            },
+            HostModel {
+                id: "fable",
+                name: "Fable 5.2",
+                note: "For the hardest work",
+                is_default: false,
+            },
+            HostModel {
+                id: "opus",
+                name: "Opus 5.5",
+                note: "Deep work",
+                is_default: false,
+            },
+            HostModel {
+                id: "sonnet",
+                name: "Sonnet 5.5",
+                note: "Everyday work",
+                is_default: false,
+            },
+            HostModel {
+                id: "haiku",
+                name: "Haiku 5.5",
+                note: "Fast and light",
+                is_default: false,
+            },
+        ],
+        // The values of `claude --effort`.
+        efforts: &["low", "medium", "high", "xhigh", "max"],
+        capabilities: &CLAUDE_CAPABILITIES,
         journaled: claude_journaled,
         new: || Box::new(claude::decode::Decoder::new()),
         from_state: |state| Ok(Box::new(claude::decode::Decoder::from_state(state)?)),
@@ -96,6 +176,15 @@ pub static AGENTS: [AgentSpec; 3] = [
         limits: true,
         family: Family::Codex,
         flavor: "",
+        models: &[],
+        efforts: &[],
+        capabilities: &[
+            capability::IMAGES,
+            capability::MODEL_LIST,
+            capability::EFFORT,
+            capability::ACCOUNT,
+            capability::LIMITS,
+        ],
         journaled: codex_journaled,
         new: || Box::new(codex::decode::Decoder::new()),
         from_state: |state| Ok(Box::new(codex::decode::Decoder::from_state(state)?)),
@@ -107,6 +196,9 @@ pub static AGENTS: [AgentSpec; 3] = [
         limits: false,
         family: Family::OpenCode,
         flavor: "opencode",
+        models: &[],
+        efforts: &[],
+        capabilities: &[capability::MODEL_LIST],
         // Every line of an ACP agent is journaled.
         journaled: |_| true,
         new: || Box::new(acp::decode::Decoder::new()),
@@ -119,6 +211,7 @@ pub mod capability {
     pub const IMAGES: &str = "images";
     pub const MODEL_LIST: &str = "model_list";
     pub const EFFORT: &str = "effort";
+    pub const DENY_MESSAGE: &str = "deny_message";
     pub const ACCOUNT: &str = "account";
     pub const LIMITS: &str = "limits";
 }
@@ -407,6 +500,33 @@ mod table_tests {
             assert_eq!(decoder.limit_turn().is_some(), spec.limits, "{}", spec.name);
             assert_eq!(decoder.kind(), spec.kind);
         }
+    }
+
+    #[test]
+    fn fix_agents_engine_only_claude_has_the_host_s_model_list() {
+        let list = AgentKind::Claude.spec().host_models(true).expect("the list of Claude");
+        let rows: Vec<(&str, &str, &str, bool)> = list
+            .models
+            .iter()
+            .map(|model| (model.id.as_str(), model.name.as_str(), model.note.as_str(), model.is_default))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("", "Default", "The model of your Claude settings", true),
+                ("fable", "Fable 5.2", "For the hardest work", false),
+                ("opus", "Opus 5.5", "Deep work", false),
+                ("sonnet", "Sonnet 5.5", "Everyday work", false),
+                ("haiku", "Haiku 5.5", "Fast and light", false),
+            ]
+        );
+        assert_eq!(list.efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert!(!list.cut);
+        let no_effort = AgentKind::Claude.spec().host_models(false).expect("the list");
+        assert!(no_effort.efforts.is_empty());
+        assert_eq!(no_effort.models, list.models);
+        assert!(AgentKind::Codex.spec().host_models(true).is_none());
+        assert!(AgentKind::Acp.spec().host_models(true).is_none());
     }
 
     #[test]

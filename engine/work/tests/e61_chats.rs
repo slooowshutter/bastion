@@ -165,8 +165,16 @@ fn session_started(events: &[pb::AgentEvent]) -> Option<pb::SessionStarted> {
 async fn e61_create_chat_with_each_agent() {
     let c = CodexWorld::new("text", &FLAGS).await;
     let cases = [
-        ("", "claude", vec!["images", "effort", "deny_message", "account", "limits"]),
-        ("claude", "claude", vec!["images", "effort", "deny_message", "account", "limits"]),
+        (
+            "",
+            "claude",
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+        ),
+        (
+            "claude",
+            "claude",
+            vec!["images", "model_list", "effort", "deny_message", "account", "limits"],
+        ),
         ("codex", "codex", vec!["images", "model_list", "effort", "account", "limits"]),
         ("opencode", "opencode", vec!["model_list"]),
     ];

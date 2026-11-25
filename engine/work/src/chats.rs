@@ -52,7 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
-use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
+use pitwall_agent::decode::{AgentKind, AnyDecoder, capability, decoder_version, journaled};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
 use pitwall_agent::tools::{Family, is_model_name};
@@ -71,7 +71,6 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_store::chats::CLAUDE_CAPABILITIES;
 use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow, Store};
 use pitwall_term::procinfo;
 use pitwall_term::pty::ProcessIdentity;
@@ -967,7 +966,7 @@ fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
 /// the start of every process read the family of a chat from the entry of
 /// its agent through it (`Engine::tool_facts`).
 pub(crate) fn family_of(agent: &pb::Agent) -> Option<Family> {
-    Family::of(kind_of_entry(agent)?.name(), &agent.flavor)
+    kind_of_entry(agent)?.family(&agent.flavor)
 }
 
 /// The kind of the agent of a chat, from the registry (`Store::agent`,
@@ -997,17 +996,17 @@ fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
 }
 
 /// The capabilities of a new chat of an entry: the column "from the start"
-/// of CONTRACTS-5.md 3.6. A Codex entry with a model provider has no
-/// account and no limits; after a handshake `take_capabilities` keeps the
-/// answer of the agent.
+/// of CONTRACTS-5.md 3.6, in the row of its kind. An entry with a model
+/// provider has no account and no limits; after a handshake
+/// `take_capabilities` keeps the answer of the agent.
 fn first_capabilities(agent: &pb::Agent, kind: AgentKind) -> Vec<String> {
-    let names: Vec<&str> = match kind {
-        AgentKind::Claude => CLAUDE_CAPABILITIES.to_vec(),
-        AgentKind::Codex if agent.model_provider.is_some() => vec!["images", "model_list", "effort"],
-        AgentKind::Codex => vec!["images", "model_list", "effort", "account", "limits"],
-        AgentKind::Acp => vec!["model_list"],
-    };
-    names.into_iter().map(String::from).collect()
+    let provider = agent.model_provider.is_some();
+    kind.spec()
+        .capabilities
+        .iter()
+        .filter(|name| !(provider && [capability::ACCOUNT, capability::LIMITS].contains(name)))
+        .map(|name| name.to_string())
+        .collect()
 }
 
 impl State {
@@ -1466,7 +1465,7 @@ impl Engine {
         let provider = st.model_provider && st.decoder.kind() == AgentKind::Codex;
         let now: Vec<String> = given
             .iter()
-            .filter(|name| !(provider && matches!(name.as_str(), "account" | "limits")))
+            .filter(|name| !(provider && [capability::ACCOUNT, capability::LIMITS].contains(&name.as_str())))
             .cloned()
             .collect();
         if now == st.capabilities {
@@ -3578,7 +3577,7 @@ impl Engine {
             return Ok(());
         };
         let (input, request) = (st.pending[index].input.clone(), st.pending[index].request.clone());
-        let message = match st.capabilities.iter().any(|name| name == "deny_message") {
+        let message = match st.capabilities.iter().any(|name| name == capability::DENY_MESSAGE) {
             true => answer.message.as_str(),
             false => "",
         };

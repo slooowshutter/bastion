@@ -80,3 +80,99 @@ async fn fix_agents_engine_a_claude_entry_of_the_owner_starts_its_own_program() 
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// `list_models` with a chat or an entry, as an app sends it.
+async fn list_models(c: &CodexWorld, chat_id: &str, agent_id: &str) -> Result<pb::ModelList, pb::Error> {
+    let list = Body::ListModels(pb::ListModels {
+        chat_id: chat_id.to_string(),
+        agent_id: agent_id.to_string(),
+    });
+    match c.run(list).await {
+        Ok(Outcome::Models(models)) => Ok(models),
+        Ok(other) => panic!("list_models: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+/// The rows of a list: id, name, note, is_default.
+fn rows(list: &pb::ModelList) -> Vec<(&str, &str, &str, bool)> {
+    list.models
+        .iter()
+        .map(|model| (model.id.as_str(), model.name.as_str(), model.note.as_str(), model.is_default))
+        .collect()
+}
+
+/// The Claude list of the brief, in its order.
+const CLAUDE: [(&str, &str, &str, bool); 5] = [
+    ("", "Default", "The model of your Claude settings", true),
+    ("fable", "Fable 5.2", "For the hardest work", false),
+    ("opus", "Opus 5.5", "Deep work", false),
+    ("sonnet", "Sonnet 5.5", "Everyday work", false),
+    ("haiku", "Haiku 5.5", "Fast and light", false),
+];
+
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn code(error: &pb::Error) -> pb::ErrorCode {
+    pb::ErrorCode::try_from(error.code).unwrap_or(pb::ErrorCode::Unspecified)
+}
+
+/// Item 1: every row of the table of `list_models` in the brief.
+#[tokio::test(flavor = "multi_thread")]
+async fn fix_agents_engine_the_host_holds_every_model_list() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    c.set("side-mode", "ok");
+    // A Claude chat, and a Claude entry with no chat: the host's list.
+    let claude = create(&c, "claude").await.expect("a Claude chat");
+    let list = list_models(&c, &claude.chat_id, "").await.expect("the list of the chat");
+    assert_eq!(rows(&list), CLAUDE);
+    assert_eq!(list.efforts, EFFORTS);
+    assert!(!list.cut);
+    // `agent_id` is read only when `chat_id` is empty.
+    assert_eq!(list_models(&c, &claude.chat_id, "opencode").await.expect("the chat's"), list);
+    assert_eq!(list_models(&c, "", "claude").await.expect("the list of the entry"), list);
+    // A Codex entry: what the codex path gives a chat of the default account with no model.
+    let codex = list_models(&c, "", "codex").await.expect("the list of the entry");
+    assert_eq!(codex.models[0].id, "gpt-5.6");
+    let chat = c.chat().await;
+    assert_eq!(chat.account, "a");
+    assert_eq!(list_models(&c, &chat.chat_id, "").await.expect("the list of the chat"), codex);
+    // An ACP entry with no chat, nothing named, an entry that is not there.
+    let acp = list_models(&c, "", "opencode").await.expect_err("no chat");
+    assert_eq!(
+        (code(&acp), acp.message.as_str()),
+        (
+            pb::ErrorCode::FailedPrecondition,
+            "An ACP agent lists its models only inside a chat."
+        )
+    );
+    assert_eq!(
+        code(&list_models(&c, "", "").await.expect_err("nothing")),
+        pb::ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        code(&list_models(&c, "", "nobody").await.expect_err("no entry")),
+        pb::ErrorCode::NotFound
+    );
+}
+
+/// Item 1: a Claude chat stored before 25 Nov 2026, with no `model_list`,
+/// gets it when the engine loads it, in the order of 3.6, and keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn fix_agents_engine_an_old_claude_chat_gets_model_list() {
+    let mut c = CodexWorld::new("text", &FLAGS).await;
+    let chat = create(&c, "claude").await.expect("a Claude chat");
+    let old: Vec<String> = ["images", "effort", "deny_message", "account", "limits"].map(String::from).to_vec();
+    c.w.store
+        .lock()
+        .expect("the store")
+        .set_chat_capabilities(&chat.chat_id, &old)
+        .expect("stored");
+    c.w.restart(true).await;
+    let six = ["images", "model_list", "effort", "deny_message", "account", "limits"];
+    assert_eq!(c.listed(&chat.chat_id).capabilities, six);
+    let stored = c.w.store.lock().expect("the store").chat_capabilities(&chat.chat_id).expect("read");
+    assert_eq!(stored, six);
+    let list = list_models(&c, &chat.chat_id, "").await.expect("the list");
+    assert_eq!(rows(&list), CLAUDE);
+}

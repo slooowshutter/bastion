@@ -699,7 +699,7 @@ The session states are those of CONTRACTS-3.md 6.1 for every kind. One addition:
 
 ## 11. The model and the effort
 
-`list_models { chat_id }` gives `models { models, efforts, cut }`: each model with `id`, `name` and `is_default`; `efforts` are the efforts of the model that the chat has now (of the default model when `Chat.model` is empty). At most `MODEL_LIST_MAX` models and `MODEL_LIST_BYTES`, `cut` when more. A chat of kind `claude`: `FAILED_PRECONDITION` (it has no capability `model_list`).
+`list_models { chat_id }` gives `models { models, efforts, cut }`: each model with `id`, `name`, `is_default` and `note`; `efforts` are the efforts of the model that the chat has now (of the default model when `Chat.model` is empty). At most `MODEL_LIST_MAX` models and `MODEL_LIST_BYTES`, `cut` when more. A chat of kind `claude` (changed 25 Nov 2026): the host's own list, one row of the agent table of the engine, in this order: `""` "Default" (note "The model of your Claude settings", `is_default`), `fable` "Fable 5.2" ("For the hardest work"), `opus` "Opus 5.5" ("Deep work"), `sonnet` "Sonnet 5.5" ("Everyday work"), `haiku` "Haiku 5.5" ("Fast and light"); `efforts` `low`, `medium`, `high`, `xhigh`, `max` when the chat has `effort`, else none. Every Claude chat has `model_list`: one stored before without it gets it when the engine loads it. `list_models { agent_id }` with an empty `chat_id` gives the list of a new chat of that entry: Claude's as above (with the efforts), Codex's as 11.1 gives it for the account `a` and no model, and for an ACP entry `FAILED_PRECONDITION` "An ACP agent lists its models only inside a chat.". Both empty: `INVALID_ARGUMENT`; an entry that is not there: `NOT_FOUND`.
 
 ### 11.1 Codex
 

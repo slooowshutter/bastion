@@ -85,7 +85,8 @@ pub struct CheckpointRow {
 
 /// The capabilities of a chat of kind `claude`, in the order of the table of
 /// CONTRACTS-5.md 3.6. A chat row of part 3 gets them (section 21 rule 3).
-pub const CLAUDE_CAPABILITIES: [&str; 5] = ["images", "effort", "deny_message", "account", "limits"];
+/// `model_list` since 25 Nov 2026: the host holds Claude's model list.
+pub const CLAUDE_CAPABILITIES: [&str; 6] = ["images", "model_list", "effort", "deny_message", "account", "limits"];
 
 /// A list of texts as the JSON text of its column.
 pub(crate) fn list_text(list: &[String]) -> String {
