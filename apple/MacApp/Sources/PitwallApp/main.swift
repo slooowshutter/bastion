@@ -385,7 +385,8 @@ MainActor.assumeIsolated {
             kept = [controller]
         } else {
             // The window of Graphite Dock (v11), card A905; the only one since card A920.
-            let dock = try Fixture.dockWindow(style: style, newerHost: arguments.contains("--newer-host"))
+            let dock = try Fixture.dockWindow(
+                style: style, newerHost: arguments.contains("--newer-host"), agentChange: arguments.contains("--agent-change"))
             if let text = value(after: "--palette") {
                 // Card A922. The sample's file is open, as after a click in Files, with the chat in front again: the
                 // bar has a file in front for `:` and `@`, and a recent file.

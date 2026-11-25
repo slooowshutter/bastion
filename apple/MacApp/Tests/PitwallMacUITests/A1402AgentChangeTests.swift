@@ -500,7 +500,7 @@ private func agentLine(_ id: String, subject: String) -> NoticeRow {
     let suite = "pitwall.test.a1402.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-    let dock = try Fixture.dockWindow(style: StyleModel(defaults: defaults))
+    let dock = try Fixture.dockWindow(style: StyleModel(defaults: defaults), agentChange: true)
     let chat = try #require(dock.chat)
     let rows = ChatRows.make(chat.state, timeZone: chat.timeZone, locale: chat.locale)
     let lines = rows.compactMap { row -> NoticeRow? in

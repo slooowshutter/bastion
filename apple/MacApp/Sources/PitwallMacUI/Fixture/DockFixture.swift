@@ -32,13 +32,15 @@ extension Fixture {
     /// Card A725. `newerHost`: Home Mac is newer than this app
     /// (`--newer-host`): its banner under the title bar, and the approval
     /// of the first chat with an option that this build does not know.
-    public static func dockWindow(style: StyleModel, newerHost: Bool = false) throws -> DockWindowController {
+    public static func dockWindow(style: StyleModel, newerHost: Bool = false, agentChange: Bool = false) throws -> DockWindowController {
         let chips = try shellModel().hosts
         let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var sample = chatWorkState()
         var states = chatStates()
         // Card A1402: a change of agent in the chat in front, and one that waits.
-        addAgentChangeSample(&sample, &states)
+        // Off by default: other tests count the rows and the tool groups of
+        // the chat in front.
+        if agentChange { addAgentChangeSample(&sample, &states) }
         if newerHost, var first = states[chatIDs[0]] {
             for index in first.approvals.indices { first.approvals[index].request.options.append(.UNRECOGNIZED(9)) }
             states[chatIDs[0]] = first
