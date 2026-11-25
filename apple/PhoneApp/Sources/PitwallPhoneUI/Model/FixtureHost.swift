@@ -457,9 +457,10 @@ actor FixtureWorld {
     /// kept. Every photo must be on the host with this idea first.
     func save(_ save: PWSaveIdea, now: Date) -> Result<PWIdea, FixtureRefusal> {
         let title = save.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PitwallID.isValid(save.ideaID), !title.isEmpty, save.createdMs > 0, save.editedMs >= 0,
+        guard PitwallID.isLowerUUID(save.ideaID), !title.isEmpty, save.createdMs > 0, save.editedMs >= 0,
             [PhoneIdea.Source.voice, PhoneIdea.Source.typed, PhoneIdea.Source.shared].contains(save.source),
-            save.photoIds.count <= Limits.ideaPhotosMax, Set(save.photoIds).count == save.photoIds.count,
+            save.photoIds.count <= Limits.ideaPhotosMax, save.photoIds.allSatisfy(PitwallID.isLowerUUID),
+            Set(save.photoIds).count == save.photoIds.count,
             save.url.utf8.count <= Limits.ideaURLMaxBytes
         else {
             return .failure(FixtureRefusal(code: .invalidArgument, message: "The fixture host keeps an idea with a UUID, a title and a source."))
@@ -508,7 +509,7 @@ actor FixtureWorld {
     /// retry answers the stored photo.
     func putPhoto(_ put: PWPutIdeaPhoto) -> Result<PWIdeaPhoto, FixtureRefusal> {
         let edge = UInt32(Limits.ideaPhotoMaxEdge)
-        guard PitwallID.isValid(put.photoID), PitwallID.isValid(put.ideaID), put.mediaType == "image/jpeg", !put.data.isEmpty,
+        guard PitwallID.isLowerUUID(put.photoID), PitwallID.isLowerUUID(put.ideaID), put.mediaType == "image/jpeg", !put.data.isEmpty,
             put.data.count <= Limits.ideaPhotoMaxBytes, put.data.prefix(3) == Data([0xFF, 0xD8, 0xFF]), (1...edge).contains(put.width),
             (1...edge).contains(put.height)
         else {

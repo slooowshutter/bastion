@@ -11,6 +11,14 @@ public enum PitwallID {
     /// True when `id` has exactly the form that `make` gives: 36 characters,
     /// lower-case hex digits, hyphens at 8, 13, 18 and 23, version digit 4.
     public static func isValid(_ id: String) -> Bool {
+        isLowerUUID(id) && Array(id.utf8)[14] == UInt8(ascii: "4")
+    }
+
+    /// True for a UUID of any version in lower case: 36 characters, hyphens
+    /// at 8, 13, 18 and 23, lower-case hex digits elsewhere. The rule of the
+    /// host's `is_lower_uuid`, for the IDs that a phone makes: an idea, a
+    /// photo of an idea, a talk (CONTRACTS-15.md 3, CONTRACTS-11.md 3.1).
+    public static func isLowerUUID(_ id: String) -> Bool {
         let chars = Array(id.utf8)
         guard chars.count == 36 else { return false }
         let hyphen = UInt8(ascii: "-")
@@ -24,7 +32,7 @@ public enum PitwallID {
                 guard digit || hex else { return false }
             }
         }
-        return chars[14] == UInt8(ascii: "4")
+        return true
     }
 }
 

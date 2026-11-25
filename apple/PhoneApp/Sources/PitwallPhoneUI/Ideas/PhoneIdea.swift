@@ -87,11 +87,13 @@ struct PhoneIdea: Codable, Equatable, Sendable, Identifiable {
             photos: Self.valid(try fields.decodeIfPresent([PhoneIdeaPhoto].self, forKey: .photos) ?? [], of: "the pending file"))
     }
 
-    /// The photos whose ID is a lower-case UUID, as the host makes them: a
-    /// photo ID becomes the name of a file, so any other is dropped, and
-    /// the drop logged with where it came from.
+    /// The photos whose ID is a lower-case UUID of any version, as the host
+    /// takes them (`PitwallID.isLowerUUID`): a photo ID becomes the name of
+    /// a file, so any other is dropped, and the drop logged with where it
+    /// came from. A stricter rule would drop a photo the host keeps, and the
+    /// next save of the idea would delete it there.
     static func valid(_ photos: [PhoneIdeaPhoto], of origin: String) -> [PhoneIdeaPhoto] {
-        let kept = photos.filter { PitwallID.isValid($0.photoID) }
+        let kept = photos.filter { PitwallID.isLowerUUID($0.photoID) }
         if kept.count < photos.count {
             ideasLog.error("\(photos.count - kept.count, privacy: .public) photo(s) from \(origin, privacy: .public) dropped: not a lower-case UUID")
         }
