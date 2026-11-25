@@ -26,6 +26,8 @@ fn save(idea_id: &str, created_ms: i64) -> Body {
         transcript: "Owner: a walk app\nAgent: why?".into(),
         source: "voice".into(),
         created_ms,
+        // Part 15 added fields to `SaveIdea` (CONTRACTS-15.md): none matters here.
+        ..Default::default()
     })
 }
 

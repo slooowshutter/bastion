@@ -42,6 +42,8 @@ import PitwallMacUI
 //                                              looking, organization, moving, done or failed
 //   PitwallApp --fixture --add-machine [state] the dock window with "Add a machine" over it (card A926): start, ready (the default,
 //                                              a probe that passed), failing (checks that need you), installing or installed
+//   PitwallApp --fixture --newer-host          the dock window with Home Mac newer than this app (card A725): the banner
+//                                              under the title bar, and the approval's note of an option this build cannot show
 //   PitwallApp --fixture --moved-rows [sheet]  the dock window with a workspace that moves and one that moved in its list (card
 //                                              A926); old-copy opens "Remove the old copy…" of the moved one, old-copy-changed
 //                                              its second question
@@ -383,7 +385,7 @@ MainActor.assumeIsolated {
             kept = [controller]
         } else {
             // The window of Graphite Dock (v11), card A905; the only one since card A920.
-            let dock = try Fixture.dockWindow(style: style)
+            let dock = try Fixture.dockWindow(style: style, newerHost: arguments.contains("--newer-host"))
             if let text = value(after: "--palette") {
                 // Card A922. The sample's file is open, as after a click in Files, with the chat in front again: the
                 // bar has a file in front for `:` and `@`, and a recent file.

@@ -306,7 +306,7 @@ The engine has its own event model (session, turn, item, approval, tasks, usage,
 - A model can be missing on the other plan. The engine passes the model at each resume.
 - Mitigation: offer "compact, then switch", and show the costs in the confirmation.
 
-**Automatic change (owner decision of 11 Nov 2026):** sequential failover. Each organization has an ordered list of accounts. A chat stays on one account until the agent reports a usage limit, then the engine resumes the chat on the next account that has usage, at a turn boundary. If none has usage, the chat waits for the first reset. The chat shows a line for each change. A setting makes the change manual. **Not built:** rotation, pooling, or a choice of the account with the most unused limit for each request. See section 15.
+**Automatic change (owner decision of 11 Nov 2026):** sequential failover. Each organization has an ordered list of accounts. A chat stays on one account until the agent reports a usage limit, then the engine resumes the chat on the next account that has usage, at a turn boundary. If none has usage, the chat waits for the first reset. A full account is skipped until the reset that its limit gave, by every chat, and when it resets a chat on a later account goes back to it at its next start of a process (CONTRACTS-6.md 9.3, 23 Nov 2026). The chat shows a line for each change. A setting makes the change manual. **Not built:** rotation, pooling, or a choice of the account with the most unused limit for each request. See section 15.
 
 ## 9. Workspaces, files, git and review (parts 2 and 6)
 
@@ -623,7 +623,7 @@ This section replaces two field lists in `research/02-agent-integration.md`, sec
 - At most one probe every 30 seconds for each account. Turns inside that time share the sample. Reason: with 20 chats, the vendor program must not call its usage service many times each minute.
 - The probe runs beside the prompt. A prompt never waits for a sample.
 - The change of one turn is the sample at its end minus the sample at its start. If another turn on the same account ran in that time, the row is marked `shared`. Use on another device or on claude.ai also moves the percent.
-- Samples are for display and history only. They never choose an account. The sequential failover of section 8 keeps its own signal, the limit message in the stream. A choice of the account with the most room stays in the "must not" list of section 15.
+- Samples are for display and history, and since CONTRACTS-6.md 9.2 and 9.3 they also choose an account: a full window, until its reset. The sequential failover of section 8 still starts only at the limit message in the stream; samples only say which account is full, never which has the most room. A choice of the account with the most room stays in the "must not" list of section 15.
 
 **Dashboard (part 6).** It only reads the three tables.
 

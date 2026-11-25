@@ -12,7 +12,7 @@
 #
 # ElevenLabs keeps client tools apart from the agent (POST /v1/convai/tools,
 # then `prompt.tool_ids`; the inline `prompt.tools` is deprecated). agent.json
-# keeps the three tools under `prompt.tools`, where a reader finds them; this
+# keeps its client tools under `prompt.tools`, where a reader finds them; this
 # script creates or updates each tool by its name and gives the agent their
 # IDs. Then: pitwall voice key --agent <id>
 set -euo pipefail
