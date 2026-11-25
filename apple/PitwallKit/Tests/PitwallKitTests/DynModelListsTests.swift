@@ -86,3 +86,28 @@ import Testing
     lists.remember(newer, host: "home", agent: "claude")
     #expect(lists.name(of: "opus", agent: "claude", host: "home") == "Opus 6", "the last list wins")
 }
+
+@Test func dyn_aHostThatConnectsAgainLosesItsListsOnly() {
+    var lists = ModelLists()
+    lists.remember(AgentSamples.claudeModels, host: "home", agent: "claude")
+    lists.remember(AgentSamples.claudeModels, host: "work", agent: "claude")
+    lists.forget(host: "home")
+    #expect(lists.list(host: "home", agent: "claude") == nil && lists.list(host: "work", agent: "claude") != nil)
+}
+
+// The head of the open steps of a start is the working row's own text: the agent's name in the host's registry.
+@Test func dyn_theHeadOfAStartNamesItsAgent() throws {
+    func head(agent: String, agents: [PWAgent]) throws -> String {
+        var state = try #require(StartStepsSamples.state("collapsed"))
+        state.chat.agent = agent
+        let rows = ChatRows.make(state, nestedRuns: [], timeZone: .gmt, locale: Locale(identifier: "en_US_POSIX"), agents: agents)
+        for row in rows {
+            if case .working(let working) = row, working.id == "working", let start = working.start { return start.head }
+        }
+        return ""
+    }
+    #expect(try head(agent: "claude", agents: AgentSamples.agents) == "Starting Claude Code")
+    #expect(try head(agent: "", agents: AgentSamples.agents) == "Starting Claude Code", "an empty agent is Claude Code")
+    #expect(try head(agent: "codex", agents: AgentSamples.agents) == "Starting Codex")
+    #expect(try head(agent: "claude", agents: []) == "Starting Claude", "a host with no registry")
+}

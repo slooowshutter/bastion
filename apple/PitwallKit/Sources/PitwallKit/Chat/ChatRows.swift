@@ -555,8 +555,9 @@ public enum ChatRows {
     ///   start runs (`state.startSteps`, not `done`), whatever the state of
     ///   the chat (CONTRACTS-12.md 8.7: no blank chat while the engine
     ///   prepares). Then its `start` is `StartSteps.row(state.startSteps,
-    ///   eventTsMs: state.startStepsTsMs)` and its text the `title` of
-    ///   that.
+    ///   eventTsMs: state.startStepsTsMs)` with `head` the text of a start
+    ///   with no steps ("Starting <name>", below), and its text the `title`
+    ///   of that.
     ///
     /// **The gap above a row** is the first of these that fits:
     /// 1. The first row: `.none`.
@@ -712,7 +713,8 @@ public enum ChatRows {
         }
 
         let session = state.chat.state
-        if let live = state.startSteps.flatMap({ $0.done ? nil : StartSteps.row($0, eventTsMs: state.startStepsTsMs) }), !live.title.isEmpty {
+        if var live = state.startSteps.flatMap({ $0.done ? nil : StartSteps.row($0, eventTsMs: state.startStepsTsMs) }), !live.title.isEmpty {
+            live.head = starting(state.chat, agents: agents)
             rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: live.title, start: live)))
         } else if session == .starting || session == .running {
             let quiet = rows.last.map { row -> Bool in
