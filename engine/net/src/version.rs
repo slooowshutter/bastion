@@ -241,8 +241,9 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
 /// 8 says `BEFORE_ARCHIVE` (CONTRACTS-8.md 3.3); a transient `start_steps`
 /// of part 12 is not sent, and a stored one is a `raw` event with the
 /// native type `start_steps`, so the numbers have no gap (CONTRACTS-12.md,
-/// "Protocol rules"). False: the event is not sent. Nothing changes on
-/// version 2.
+/// "Protocol rules"); an `api_retry` of to-do 24 is the `raw` event
+/// `system/api_retry` that it was before (CONTRACTS-3.md 5.11). False: the
+/// event is not sent. Nothing changes on version 2.
 pub fn rewrite_agent_event(version: u32, event: &mut pb::AgentEvent) -> bool {
     use pb::agent_event::Body as Event;
     if version >= 2 {
@@ -254,6 +255,13 @@ pub fn rewrite_agent_event(version: u32, event: &mut pb::AgentEvent) -> bool {
         Some(Event::StartSteps(_)) => {
             event.body = Some(Event::Raw(pb::RawEvent {
                 native_type: "start_steps".to_string(),
+            }))
+        }
+        // To-do 24 (CONTRACTS-3.md 5.11): what version 1 got for the frame
+        // before, with the same number.
+        Some(Event::ApiRetry(_)) => {
+            event.body = Some(Event::Raw(pb::RawEvent {
+                native_type: "system/api_retry".to_string(),
             }))
         }
         _ => {}
@@ -358,6 +366,32 @@ mod tests {
         };
         assert_eq!(check_command(1, &list).expect_err("version 1").code, pb::ErrorCode::InvalidArgument);
         assert!(check_command(2, &list).is_ok());
+    }
+
+    #[test]
+    fn e1901_version_1_gets_an_api_retry_as_the_raw_event_of_before() {
+        let retry = |seq: u64| pb::AgentEvent {
+            seq,
+            turn_id: "t1".to_string(),
+            body: Some(pb::agent_event::Body::ApiRetry(pb::ApiRetry {
+                attempt: 3,
+                max_retries: 10,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut old = retry(7);
+        assert!(rewrite_agent_event(1, &mut old));
+        let raw = pb::AgentEvent {
+            body: Some(pb::agent_event::Body::Raw(pb::RawEvent {
+                native_type: "system/api_retry".to_string(),
+            })),
+            ..retry(7)
+        };
+        assert_eq!(old, raw, "the same number and turn");
+        let mut kept = retry(7);
+        assert!(rewrite_agent_event(2, &mut kept));
+        assert_eq!(kept, retry(7), "version 2 gets it as it is");
     }
 
     #[test]

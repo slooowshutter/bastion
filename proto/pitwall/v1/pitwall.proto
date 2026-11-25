@@ -1190,6 +1190,10 @@ message Chat {
   // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
   // section 13). Empty: a chat of the owner. Number 16 is part 5.
   string parent_chat_id = 17;
+  // To-do 24: the newest try of a model request that the agent retries now
+  // (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
+  // 14, 19 and 20 are to-do 23.
+  ApiRetry retry = 21;
 }
 
 // The place of a record in the journal of its chat.
@@ -1571,6 +1575,28 @@ message RawEvent {
   string native_type = 1;
 }
 
+// To-do 24: one try of a model request that the agent retries by itself
+// (CONTRACTS-3.md 5.11). Stored. The next frame of the model ends the retry:
+// an item event, `turn_completed` or `session_exited`. Protocol 2 only.
+message ApiRetry {
+  // The try that comes next, from 1. 0: the agent gave no count.
+  uint32 attempt = 1;
+  // The tries that the agent makes in all. 0: not known.
+  uint32 max_retries = 2;
+  // The wait before that try. 0: not known (Codex does not say).
+  uint64 retry_delay_ms = 3;
+  // The HTTP status of the request that failed. 0: none, the connection
+  // broke before an answer.
+  uint32 error_status = 4;
+  // The error as the agent gave it: Claude's kind ("overloaded",
+  // "rate_limit"), or Codex's details. For the detail of the line.
+  string error = 5;
+  // The words of the agent for the line, when it has some: the text of a
+  // Codex `error` notification ("Reconnecting... 2/5"). Empty for Claude:
+  // the app makes its words from `error_status`.
+  string message = 6;
+}
+
 // One event of a chat (CONTRACTS-3.md section 5).
 message AgentEvent {
   // From 1, with no gap, for a stored event. 0: a transient event.
@@ -1603,6 +1629,9 @@ message AgentEvent {
     // Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
     // while the start runs, stored once when it ends. Protocol 2 only.
     StartSteps start_steps = 28;
+    // To-do 24: the agent retries a model request (CONTRACTS-3.md 5.11).
+    // Stored. Protocol 2 only.
+    ApiRetry api_retry = 29;
   }
 }
 

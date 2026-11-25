@@ -1279,3 +1279,24 @@ pub const RESTART_STALL: Duration = Duration::from_secs(300);
 /// The app says a Mac that restarts did not come back after this (client
 /// only, 79.4).
 pub const RESTART_BACK_WAIT: Duration = Duration::from_secs(600);
+
+// ------------------------- to-do 24, the retries (CONTRACTS-3.md 5.11)
+// `RETRY_SHOW_DELAY`, `RETRY_SHOW_ATTEMPT` and `RETRY_BANNER_CHATS` are the
+// app's: they are also in `Limits.swift`, and no engine code reads them.
+
+/// `CLAUDE_CODE_MAX_RETRIES` of a Claude process, unless the variables of
+/// the workspace set it: the most that Claude Code takes (it cuts a larger
+/// value to 15).
+pub const CLAUDE_MAX_RETRIES: u32 = 15;
+
+/// The app shows the retry line of a try whose wait is at least this, so a
+/// retry that works in a second does not flash (client too).
+pub const RETRY_SHOW_DELAY: Duration = Duration::from_secs(3);
+
+/// The app shows the retry line from this try on, whatever the wait
+/// (client too).
+pub const RETRY_SHOW_ATTEMPT: u32 = 2;
+
+/// Chats of all hosts that show the retry line at once, from which the
+/// window shows one line at its top (client too).
+pub const RETRY_BANNER_CHATS: usize = 2;

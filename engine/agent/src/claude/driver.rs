@@ -22,7 +22,8 @@ pub struct Spec {
     /// The folder of the workspace.
     pub cwd: PathBuf,
     /// Variables on top of the environment of the engine. Of the engine's
-    /// own, `CLAUDECODE` and every `CLAUDE_CODE_*` are removed.
+    /// own, `CLAUDECODE` and every `CLAUDE_CODE_*` that this list does not
+    /// set are removed.
     pub env: Vec<(String, String)>,
     /// `CLAUDE_CONFIG_DIR`. `None`: the default folder of the agent, and
     /// the variable is not set at all (CONTRACTS-3.md 3.2).
@@ -152,10 +153,12 @@ impl AgentProcess {
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
         // An engine that was started inside another agent must not pass
-        // the settings of that agent on.
+        // the settings of that agent on. A variable of `env` is the
+        // engine's choice, or the workspace's: it stays.
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
+            let given = spec.env.iter().any(|(key, _)| *key == text);
+            if (text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_")) && !given {
                 command.env_remove(&name);
             }
         }

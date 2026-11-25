@@ -484,4 +484,15 @@ public enum Limits {
     public static let machineTurnStep: TimeInterval = 5
     /// The app says a Mac that restarts did not come back after this, in seconds (`RESTART_BACK_WAIT`).
     public static let restartBackWait: TimeInterval = 600
+
+    // To-do 24, the retries (CONTRACTS-3.md 5.11).
+
+    /// The retry line shows for a try whose wait is at least this, in
+    /// seconds (`RETRY_SHOW_DELAY`).
+    public static let retryShowDelay: TimeInterval = 3
+    /// The retry line shows from this try on, whatever the wait (`RETRY_SHOW_ATTEMPT`).
+    public static let retryShowAttempt: UInt32 = 2
+    /// Chats that show the retry line at once, from which the window shows
+    /// one line at its top (`RETRY_BANNER_CHATS`).
+    public static let retryBannerChats = 2
 }

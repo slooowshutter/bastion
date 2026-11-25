@@ -61,9 +61,9 @@ use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
-    AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, HUB_CALL_MAX, HUB_READY_WAIT, OPEN_ITEM_TEXT_MAX_BYTES,
-    PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
-    TOOL_TIMEOUT,
+    AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, CLAUDE_MAX_RETRIES, HUB_CALL_MAX, HUB_READY_WAIT,
+    OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES,
+    SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -410,6 +410,9 @@ pub(crate) struct State {
     /// (CONTRACTS-12.md section 2): from `begin_start` to the first output
     /// of the agent, a failure or a stop.
     start: Option<steps::Start>,
+    /// `Chat.retry` (CONTRACTS-3.md 5.11, to-do 24): the newest `api_retry`
+    /// of the model request that the agent retries now.
+    retry: Option<pb::ApiRetry>,
 }
 
 /// What a start of a process made beside the lock, before its program runs
@@ -959,6 +962,15 @@ fn kind_of_agent(store: &Store, agent: &str) -> Result<Option<AgentKind>, Engine
     Ok(store.agent(agent)?.as_ref().and_then(kind_of_entry))
 }
 
+/// `CLAUDE_CODE_MAX_RETRIES` of a Claude process (CONTRACTS-3.md 5.11): the
+/// most tries that Claude takes, so a short outage costs no turn; or the
+/// value that the owner gave the engine's own environment, which wins.
+fn max_retries(owner: Option<String>) -> String {
+    owner
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| CLAUDE_MAX_RETRIES.to_string())
+}
+
 /// The kind whose decoder reads a chat. A chat of an agent that is gone
 /// still opens and reads: every journal of part 3 is of `claude`.
 fn read_kind(store: &Store, agent: &str) -> Result<AgentKind, EngineError> {
@@ -1015,6 +1027,26 @@ impl State {
             },
             capabilities: self.capabilities.clone(),
             parent_chat_id: self.parent_chat_id.clone(),
+            retry: self.retry.clone(),
+        }
+    }
+
+    /// CONTRACTS-3.md 5.11: a stored `api_retry` is the retry of now, until
+    /// the next frame of the model ends it: an item event (also a transient
+    /// one, the first text that streams), `turn_completed` or
+    /// `session_exited`.
+    fn follow_retry(&mut self, event: &pb::AgentEvent) {
+        match &event.body {
+            Some(EventBody::ApiRetry(retry)) if event.raw_ref.is_some() => self.retry = Some(retry.clone()),
+            Some(
+                EventBody::ItemStarted(_)
+                | EventBody::ItemDelta(_)
+                | EventBody::ItemUpdated(_)
+                | EventBody::ItemCompleted(_)
+                | EventBody::TurnCompleted(_)
+                | EventBody::SessionExited(_),
+            ) => self.retry = None,
+            _ => {}
         }
     }
 
@@ -1343,6 +1375,7 @@ impl Engine {
         let mut listed = false;
         let mut stored = Vec::new();
         for mut event in events {
+            st.follow_retry(&event);
             if event.raw_ref.is_none() {
                 st.keep_open(&event);
                 let _ = chat.events.send(event);
@@ -1507,6 +1540,10 @@ impl Engine {
         let login = self.login_of(&project.organization_id)?;
         let mut env = workspace_env(self.paths(), &project, &workspace, &login);
         env.push(("MCP_TOOL_TIMEOUT".to_string(), HUB_CALL_MAX.as_millis().to_string()));
+        env.push((
+            "CLAUDE_CODE_MAX_RETRIES".to_string(),
+            max_retries(std::env::var("CLAUDE_CODE_MAX_RETRIES").ok()),
+        ));
         Ok(Spec {
             program: vec![program],
             cwd: workspace_folder(self.paths(), &project, &workspace),
@@ -2205,8 +2242,9 @@ impl Engine {
                 self.begin_stop(chat, &mut st, "stopped");
             }
         }
-        // A partial frame changes nothing that the `host` stream holds.
-        if recorded.at.is_some() {
+        // A partial frame changes nothing that the `host` stream holds,
+        // except that its first text ends a retry (CONTRACTS-3.md 5.11).
+        if recorded.at.is_some() || st.published.as_ref().is_some_and(|chat| chat.retry != st.retry) {
             self.publish_chat(&mut st);
         }
     }
@@ -4040,6 +4078,7 @@ impl State {
             stops_seen: 0,
             model_provider: false,
             start: None,
+            retry: None,
         }
     }
 }
@@ -4114,6 +4153,56 @@ mod tests {
         while chat.state.lock().await.starting.is_some() {
             assert!(Instant::now() < deadline, "a busy lock was never freed");
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    fn e1901_claude_retries_15_times_unless_the_owner_set_it() {
+        assert_eq!(CLAUDE_MAX_RETRIES, 15);
+        assert_eq!(max_retries(None), "15");
+        assert_eq!(max_retries(Some(String::new())), "15", "an empty value is no choice");
+        assert_eq!(max_retries(Some("3".to_string())), "3");
+    }
+
+    /// CONTRACTS-3.md 5.11: `Chat.retry` is the newest stored `api_retry`,
+    /// until an item event, `turn_completed` or `session_exited`.
+    #[tokio::test]
+    async fn e1901_the_retry_of_the_record_ends_at_the_next_frame_of_the_model() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chat = bare_chat(dir.path());
+        let mut st = chat.state.lock().await;
+        let at = Some(pb::RecordRef { segment: 1, offset: 9 });
+        let event = |body: EventBody, raw_ref: Option<pb::RecordRef>| pb::AgentEvent {
+            body: Some(body),
+            raw_ref,
+            ..Default::default()
+        };
+        let retry = |attempt: u32| pb::ApiRetry {
+            attempt,
+            max_retries: 10,
+            retry_delay_ms: 8_000,
+            error_status: 529,
+            error: "overloaded".to_string(),
+            message: String::new(),
+        };
+        st.follow_retry(&event(EventBody::ApiRetry(retry(3)), None));
+        assert_eq!(st.chat().retry, None, "a transient one is no retry of the record");
+        for ends in [
+            EventBody::ItemStarted(pb::ItemStarted::default()),
+            EventBody::ItemDelta(pb::ItemDelta::default()),
+            EventBody::ItemUpdated(pb::ItemUpdated::default()),
+            EventBody::ItemCompleted(pb::ItemCompleted::default()),
+            EventBody::TurnCompleted(pb::TurnCompleted::default()),
+            EventBody::SessionExited(pb::SessionExited::default()),
+        ] {
+            st.follow_retry(&event(EventBody::ApiRetry(retry(2)), at));
+            st.follow_retry(&event(EventBody::ApiRetry(retry(3)), at));
+            st.follow_retry(&event(EventBody::Notice(pb::Notice::default()), at));
+            st.follow_retry(&event(EventBody::RatelimitUpdated(pb::RateLimitUpdated::default()), at));
+            assert_eq!(st.chat().retry, Some(retry(3)), "the newest try, over other events");
+            // A streamed text has no place: it ends the retry all the same.
+            st.follow_retry(&event(ends.clone(), None));
+            assert_eq!(st.chat().retry, None, "{ends:?}");
         }
     }
 
