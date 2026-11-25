@@ -10037,8 +10037,6 @@ Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief
 
 Sources: [Anthropic: effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents); [Claude Code docs: hooks](https://code.claude.com/docs/en/hooks); [Claude plugins: Ralph Loop](https://claude.com/plugins/ralph-loop); [DeepWiki: the Ralph Wiggum plugin of Claude Code](https://deepwiki.com/anthropics/claude-code/4.5-ralph-wiggum-plugin); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
 
-## 102. Still to do for this list
-
 ## 103. Profiles: a saved setup that a chat starts with: the model, how often it asks, each tool, each MCP server and each of its tools, the server's own permissions, and the skills (24 Nov)
 
 Asked by the owner on 24 Nov, in a chat (notes `2026-11-24-owner-notes-profiles.md`, note pf-1). Idea only, no build. Not started. Not in PLAN.md. It makes the modes of 7.1 concrete: 7.1 listed what a mode holds, and this section says how the owner makes one, picks it, and how the engine holds each agent to it. It builds on the tool switches of part 4 (built: CONTRACTS-4.md sections 9, 10 and 12), the MCP page (1), the agents' own settings (22), the skills (27), "Auto by default" (81.6 in PR #129, not merged), and the level of each workspace (97).
