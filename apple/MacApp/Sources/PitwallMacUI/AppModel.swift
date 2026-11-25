@@ -240,7 +240,7 @@ public final class AppModel {
         // Card A949: "New login" of the Account page opened its terminal in the window, which comes in front.
         work.bringForward = { [weak self] in self?.bringAppForward(self?.host.window) }
         work.chatSheetIsOpen = { [weak self] in
-            (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
+            (self?.chat.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
                 || (self?.archive.hasSheet ?? false) || (self?.pairing.hasSheet ?? false)
                 || (self?.moveSheetIsOpen ?? false)
         }
@@ -256,7 +256,7 @@ public final class AppModel {
             self?.chat.showNotice(text)
         }
         archive.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
+            self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true
                 || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         archive.terminalTitle = { [weak self] hostID, terminalID in
@@ -273,7 +273,7 @@ public final class AppModel {
         // Card A948: the agents of a host are the Settings window's Agents page.
         chat.part5.openAgentsPage = { [weak self] _ in self?.openSettings(.agents) }
         chat.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.review.hasSheet == true || self?.usage.hasSheet == true
+            self?.work.sheet != nil || self?.usage.hasSheet == true
                 || self?.archive.hasSheet == true || self?.pairing.hasSheet == true || self?.moveSheetIsOpen == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
@@ -305,15 +305,11 @@ public final class AppModel {
         }
         review.ports = { [weak self] hostID in self?.hosts[hostID]?.ports ?? PortsState() }
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
-        review.chatTitles = { [weak self] in
-            guard let self, let selected = self.work.selected else { return [] }
-            // The newest chat first: its title is the title of the pull request.
-            return self.chat.chats(ofWorkspace: selected.workspace.workspaceID, onHost: selected.hostID)
-                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
-        }
         review.sendPrompt = { [weak self] text, selection in
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
+        // Card A28c: "Archive" of the action button opens what the menu's "Archive Workspace…" opens.
+        review.archiveWorkspace = { [weak self] in self?.archive.open() }
         review.forwardProblem = { [weak self] hostID in self?.forwardProblem(hostID) }
         review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
         // Card A949: the Settings window's Account page, with the organization of the workspace on the screen.
@@ -1912,7 +1908,7 @@ public final class AppModel {
         }
         pairing.otherSheetIsOpen = { [weak self] in
             guard let self else { return false }
-            return self.work.sheet != nil || self.chat.hasSheet || self.review.hasSheet || self.usage.hasSheet || self.archive.hasSheet
+            return self.work.sheet != nil || self.chat.hasSheet || self.usage.hasSheet || self.archive.hasSheet
                 || self.moveSheetIsOpen
         }
         return pairing
@@ -3372,7 +3368,7 @@ extension AppModel {
     // MARK: The old copy sheet
 
     private func openOldCopy(_ kind: OldCopyModel.Kind, _ workspace: PWWorkspace, on hostID: String) {
-        let otherSheet = work.sheet != nil || chat.hasSheet || review.hasSheet || usage.hasSheet || archive.hasSheet
+        let otherSheet = work.sheet != nil || chat.hasSheet || usage.hasSheet || archive.hasSheet
         guard !moveSheetIsOpen, !otherSheet, !pairing.hasSheet else {
             NSSound.beep()
             return
@@ -3498,7 +3494,7 @@ extension AppModel {
 
     /// Opens the sheet, unless another sheet is over the window.
     func openAddMachine() {
-        guard addMachine == nil, !moveSheetIsOpen, work.sheet == nil, !chat.hasSheet, !review.hasSheet, !usage.hasSheet, !archive.hasSheet,
+        guard addMachine == nil, !moveSheetIsOpen, work.sheet == nil, !chat.hasSheet, !usage.hasSheet, !archive.hasSheet,
             !pairing.hasSheet
         else { return }
         let controller = AddMachineController(hostsFile: config.hostsFile, tokens: tokens, deviceName: Self.deviceName) { [weak self] command in

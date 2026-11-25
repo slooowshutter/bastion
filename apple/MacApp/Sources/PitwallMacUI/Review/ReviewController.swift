@@ -4,7 +4,7 @@ import PitwallKit
 // Card A35 (lead). The review of the selected workspace joined to its host:
 // the Files, Changes and Checks drawers and the editor, and the state of
 // the workspace in the header (the counts of the diff, the pull
-// request, "Push", "Behind", the port links). `AppModel` owns one
+// request and its action button, "Behind", the port links). `AppModel` owns one
 // controller and gives it the hosts. The fixture mode gives it sample data.
 // CONTRACTS-6.md sections 3 to 6 and 11.
 //
@@ -65,11 +65,13 @@ public final class ReviewController {
     /// Where a forward of a port of a workspace goes. `nil`: the host is
     /// this Mac, and the port is on its own `localhost` already.
     var forwardTarget: @MainActor (_ hostID: String, _ workspaceID: String, _ port: UInt16) -> ForwardTarget? = { _, _, _ in nil }
-    /// The titles of the chats of the selected workspace, the newest first.
-    var chatTitles: @MainActor () -> [String] = { [] }
-    /// Sends a prompt of the app to the chat on the screen ("Rebase").
-    /// It answers when the prompt was sent or refused.
+    /// Sends a prompt of the app to the chat on the screen ("Rebase", and
+    /// card A28c's action button). It answers when the prompt was sent or
+    /// refused.
     var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) async -> Void = { _, _ in }
+    /// Card A28c. "Archive" of the action button: the archive sheet of the
+    /// selected workspace, as the menu "Archive Workspace…" opens it.
+    var archiveWorkspace: @MainActor () -> Void = {}
     /// Why no forward can go to a host (it has no token on this Mac), for
     /// the owner. `nil`: nothing stands in the way.
     var forwardProblem: @MainActor (_ hostID: String) -> String? = { _ in nil }
@@ -174,15 +176,12 @@ public final class ReviewController {
     private var fileDiff: (path: String, text: String, cut: Bool)?
     private var fileDiffError = ""
 
-    private var isPushing = false
-    private var pushError = ""
-    public private(set) var pullRequestSheet: PullRequestSheetModel?
-    public private(set) var forcePush: ForcePushModel?
-    /// The key of the workspace that a sheet belongs to.
-    private var sheetKey: Key?
     private var forwards: [Key: [UInt16: Forward]] = [:]
     /// The workspaces whose "Rebase" prompt is on its way: one at a time.
     private var rebasing: Set<Key> = []
+    /// Card A28c. The workspaces whose action button's prompt is on its
+    /// way: one at a time, the button off until then.
+    private var sendingAction: Set<Key> = []
 
     private var filesView: FilesDrawerView?
     private var changesView: ChangesDrawerView?
@@ -190,7 +189,6 @@ public final class ReviewController {
     /// The hint of each drawer: in the dock, several show at once.
     private var hintViews: [DrawerKind: DrawerHintView] = [:]
     private let header = HeaderPartsView()
-    private var overlay: SheetOverlay?
 
     public init(shell: any ReviewHost) {
         self.shell = shell
@@ -255,8 +253,6 @@ public final class ReviewController {
             selectedChange = nil
             fileDiff = nil
             fileDiffError = ""
-            isPushing = false
-            pushError = ""
             shownDrawers = []
             filesView = nil
             changesView = nil
@@ -354,14 +350,13 @@ public final class ReviewController {
 
     // MARK: - The shell
 
-    /// Puts the parts of the header, the bodies of the drawers, the editor
-    /// and the sheets into the window, as the state says now.
+    /// Puts the parts of the header, the bodies of the drawers and the
+    /// editor into the window, as the state says now.
     public func render() {
         closeStaleForwards()
         renderHeader()
         renderDrawer()
         renderEditor()
-        renderSheet()
         keepPolling()
     }
 
@@ -392,18 +387,39 @@ public final class ReviewController {
         var bar = PullRequestBarModel()
         guard let git else { return bar }
         if git.hasPullRequest { bar.pullRequest = PullRequestInfo(git.pullRequest) }
-        bar.canCreate = canCreatePullRequest(selection) && isReady(selection.hostID)
-        // Only a GitHub origin is ever pushed (5.1): else the button could
-        // only answer "this project has no GitHub origin".
-        bar.unpushed = Self.isGitHub(selection.project?.originURL ?? "") ? git.unpushed : 0
-        bar.isPushing = isPushing
-        bar.error = pushError.isEmpty ? git.prError : pushError
+        bar.error = git.prError
+        guard let action = nextAction(selection) else { return bar }
+        let off = action.offReason(git)
+        bar.action = action
+        bar.isEnabled = off == nil
+        bar.isSending = key.map(sendingAction.contains) ?? false
+        bar.tooltip = off ?? action.tooltip(base: Self.baseBranch(selection), number: git.pullRequest.number, failedChecks: Self.failedChecks(git))
         return bar
+    }
+
+    /// Card A28c. The step of the action button (CONTRACTS-6.md 5.6): only
+    /// for a GitHub origin with a login, on a connected host, else every
+    /// step could only fail. `nil`: no button.
+    private func nextAction(_ selection: WorkSelection) -> WorkspaceAction? {
+        guard let git, hasGitHubLogin(selection), isReady(selection.hostID) else { return nil }
+        return WorkspaceAction.next(git)
+    }
+
+    /// The base branch of the project as the prompts name it: "main" when
+    /// it has none.
+    private static func baseBranch(_ selection: WorkSelection) -> String {
+        let branch = selection.project?.settings.baseBranch ?? ""
+        return branch.isEmpty ? "main" : branch
+    }
+
+    /// The names of the failed checks of the pull request, for "Fix checks".
+    private static func failedChecks(_ git: PWGitState) -> [String] {
+        git.pullRequest.checks.filter { $0.state == .failed }.map(\.name)
     }
 
     /// CONTRACTS-6.md 5.1: a GitHub origin, and an organization with a
     /// GitHub login.
-    private func canCreatePullRequest(_ selection: WorkSelection) -> Bool {
+    private func hasGitHubLogin(_ selection: WorkSelection) -> Bool {
         guard let project = selection.project, project.kind == .git, Self.isGitHub(project.originURL) else { return false }
         let work = hosts().first { $0.chip.id == selection.hostID }?.work
         let organization = work?.organizations.first { $0.organizationID == project.organizationID }
@@ -536,7 +552,7 @@ public final class ReviewController {
             }
             shell.setDrawerBody(filesView, of: .files)
             // The owner types a name at once (the file finder of the drawer).
-            if opened, filesView?.window != nil, !hasSheet, !otherSheetIsOpen() { filesView?.focusFilter() }
+            if opened, filesView?.window != nil, !otherSheetIsOpen() { filesView?.focusFilter() }
         case .changes:
             guard isGit(selection) else {
                 hint("This project is a plain folder, with no git: there is nothing to compare.", button: "Show its files") { [weak self] in
@@ -570,15 +586,16 @@ public final class ReviewController {
                 hint("The state of the branch was not read: \(gitEnded)", button: "Try again") { [weak self] in self?.retryGit() }
                 return
             }
-            // A branch with no pull request: the drawer says the next step.
+            // A branch with no pull request: the drawer says the next step,
+            // the header's action button (card A28c) when there is one.
             if let git, !git.hasPullRequest {
-                if canCreatePullRequest(selection) {
-                    let pushes = git.unpushed > 0 || git.ahead > 0
+                if hasGitHubLogin(selection) {
+                    let action = WorkspaceAction.next(git)
                     hint(
-                        pushes ? "This branch has no pull request." : "This branch has no pull request, and no commit to propose yet.",
-                        button: pushes ? "Open PR" : "Show changes"
+                        action != nil ? "This branch has no pull request." : "This branch has no pull request, and no commit to propose yet.",
+                        button: action?.label ?? "Show changes"
                     ) { [weak self] in
-                        if pushes { self?.send(PullRequestBarAction.createPullRequest) } else { self?.openDrawer(.changes) }
+                        if let action { self?.send(PullRequestBarAction.run(action)) } else { self?.openDrawer(.changes) }
                     }
                 } else if Self.isGitHub(selection.project?.originURL ?? ""), let organizationID = selection.project?.organizationID {
                     hint(
@@ -1224,7 +1241,7 @@ public final class ReviewController {
         }
     }
 
-    // MARK: - The pull request, the push and the checks
+    // MARK: - The pull request, its action button and the checks
 
     func send(_ action: ChecksDrawerAction) {
         if case .openURL(let url) = action { open(url) }
@@ -1237,189 +1254,34 @@ public final class ReviewController {
     }
 
     func send(_ action: PullRequestBarAction) {
+        // Card A945c: only a `READY` workspace (`ready`) has the header; one
+        // that moves or moved sends nothing (CONTRACTS-8.md 7.12).
         guard let key, let selection = ready else { return }
         switch action {
         case .openURL(let url):
             open(url)
-        case .push:
-            push(force: false, key)
-        case .createPullRequest:
-            guard !otherSheetIsOpen() else { return }
-            var model = PullRequestSheetModel()
-            model.draft = PullRequestDraft.make(chatTitles: chatTitles())
-            model.branch = selection.workspace.branch
-            model.baseBranch = selection.project?.settings.baseBranch ?? ""
-            model.uncommitted = listing?.uncommitted ?? 0
-            pullRequestSheet = model
-            sheetKey = key
-            changed()
-            // The count of files that are not committed: the list of now.
-            guard let connection = connection(key.hostID), sample == nil else { return }
-            Task {
-                guard let listing = try? await connection.listFiles(workspaceID: key.workspaceID), self.sheetKey == key,
-                    self.pullRequestSheet != nil
-                else { return }
-                if self.key == key { self.listing = listing }
-                self.pullRequestSheet?.uncommitted = listing.uncommitted
-                self.renderSheet()
-            }
-        }
-    }
-
-    /// The text of `push_branch` when origin moved (CONTRACTS-6.md 5.2).
-    /// The app offers "Push with force" for it, and for no other refusal:
-    /// a project with no GitHub origin has the same code.
-    static let originMoved = "origin has commits that this branch does not have"
-
-    private func push(force: Bool, _ key: Key) {
-        // Card A945c: nothing is pushed for a workspace that moves or moved
-        // (CONTRACTS-8.md 7.12); its sheet shows "Push with force" off, with why.
-        guard !isPushing, movedReason(key) == nil else { return }
-        guard let connection = connection(key.hostID) else {
-            pushFailed("no connection to this host", key)
-            return
-        }
-        isPushing = true
-        pushError = ""
-        forcePush?.isPushing = true
-        forcePush?.error = ""
-        changed()
-        let branch = selection()?.workspace.branch ?? ""
-        Task {
-            let result = await Self.attempt { try await connection.pushBranch(workspaceID: key.workspaceID, force: force) }
-            // The sheet belongs to the workspace of the push (`sheetKey`),
-            // the header to the one on the screen: the owner may look at
-            // another workspace by now, and the sheet must still close.
-            let onScreen = self.key == key
-            let hasSheet = self.sheetKey == key && self.forcePush != nil
-            if onScreen { self.isPushing = false }
-            if hasSheet { self.forcePush?.isPushing = false }
-            switch result {
-            case .success(let pullRequest):
-                if hasSheet { self.forcePush = nil }
-                if onScreen {
-                    // The stream says the same a moment later.
-                    self.git?.unpushed = 0
-                    if let pullRequest { self.git?.pullRequest = pullRequest }
-                }
-            case .failure(let failure):
-                if failure.code == .failedPrecondition, failure.message == Self.originMoved, !force {
-                    guard onScreen else { break }
-                    var model = ForcePushModel()
-                    model.branch = branch
-                    self.forcePush = model
-                    self.sheetKey = key
-                } else if hasSheet {
-                    self.forcePush?.error = failure.message
-                } else if onScreen {
-                    self.pushFailed(failure.message, key)
-                    return
-                } else {
-                    self.notice("The push failed: \(failure.message)")
-                }
-            }
-            self.changed()
-        }
-    }
-
-    private func pushFailed(_ message: String, _ key: Key) {
-        pushError = "The push failed: \(message)"
-        notice(pushError)
-        changed()
-    }
-
-    func send(_ action: ForcePushAction) {
-        guard let key = sheetKey, forcePush != nil else { return }
-        switch action {
-        case .cancel:
-            guard forcePush?.isPushing != true else { return }
-            forcePush = nil
-            changed()
-        case .forcePush:
-            push(force: true, key)
-        }
-    }
-
-    func send(_ action: PullRequestSheetAction) {
-        guard let key = sheetKey, let model = pullRequestSheet else { return }
-        switch action {
-        case .cancel:
-            guard !model.isCreating else { return }
-            pullRequestSheet = nil
-            changed()
-        case .create(let draft):
-            // Card A945c: no pull request for a workspace that moves or moved
-            // (CONTRACTS-8.md 7.12); "Create" is off, with why.
-            guard !model.isCreating, movedReason(key) == nil else { return }
-            guard let connection = connection(key.hostID) else {
-                pullRequestSheet?.error = "no connection to this host"
-                renderSheet()
+        case .run(let step):
+            // Card A28c: only the step that the button shows now, and not
+            // "Merge" while a check runs.
+            guard let git, step == nextAction(selection), step.offReason(git) == nil else { return }
+            guard step != .archive else {
+                archiveWorkspace()
                 return
             }
-            pullRequestSheet?.isCreating = true
-            pullRequestSheet?.error = ""
-            renderSheet()
+            // One at a time: a second click would send the step twice, and
+            // two turns would commit or merge at once.
+            guard !sendingAction.contains(key),
+                let prompt = step.prompt(base: Self.baseBranch(selection), number: git.pullRequest.number, failedChecks: Self.failedChecks(git))
+            else { return }
+            sendingAction.insert(key)
             Task {
-                let result = await Self.attempt {
-                    try await connection.createPullRequest(workspaceID: key.workspaceID, title: draft.title, body: draft.body, draft: draft.isDraft)
-                }
-                guard self.sheetKey == key, self.pullRequestSheet != nil else { return }
-                switch result {
-                case .success(let pullRequest):
-                    self.pullRequestSheet = nil
-                    if self.key == key {
-                        self.git?.unpushed = 0
-                        if let pullRequest { self.git?.pullRequest = pullRequest }
-                    }
-                    self.changed()
-                case .failure(let failure):
-                    // The sheet stays with what the owner wrote, and the reason.
-                    self.pullRequestSheet?.isCreating = false
-                    self.pullRequestSheet?.error = failure.message
-                    self.renderSheet()
-                }
+                // The button is off while the prompt is on its way.
+                self.renderHeader()
+                await self.sendPrompt(prompt, selection)
+                self.sendingAction.remove(key)
+                self.changed()
             }
         }
-    }
-
-    /// True while a sheet of this controller is over the window.
-    public var hasSheet: Bool { pullRequestSheet != nil || forcePush != nil }
-
-    private func renderSheet() {
-        // Card A945c: a sheet opened before its workspace began to move keeps
-        // what the owner wrote; the button that sends is off, with why.
-        let off = sheetKey.flatMap(movedReason)
-        if var model = forcePush {
-            model.offReason = off
-            if let sheet = overlay?.content as? ForcePushSheet {
-                if sheet.model != model { sheet.model = model }
-            } else {
-                let sheet = ForcePushSheet(model: model)
-                sheet.onAction = { [weak self] action in self?.send(action) }
-                present(sheet, size: ForcePushSheet.size) { [weak self] in self?.send(ForcePushAction.cancel) }
-            }
-        } else if var model = pullRequestSheet {
-            model.offReason = off
-            if let sheet = overlay?.content as? PullRequestSheet {
-                if sheet.model != model { sheet.model = model }
-            } else {
-                let sheet = PullRequestSheet(model: model)
-                sheet.onAction = { [weak self] action in self?.send(action) }
-                present(sheet, size: PullRequestSheet.size) { [weak self] in self?.send(PullRequestSheetAction.cancel) }
-                if let title = Self.view(in: sheet, withID: PullRequestSheetID.title) { shell.window?.makeFirstResponder(title) }
-            }
-        } else if overlay != nil {
-            overlay = nil
-            shell.setSheet(nil)
-        }
-    }
-
-    private func present(_ content: NSView, size: NSSize, cancel: @escaping @MainActor () -> Void) {
-        let view = SheetOverlay(content: content, size: size)
-        view.onCancel = cancel
-        overlay = view
-        shell.setSheet(view)
-        shell.window?.makeFirstResponder(view)
     }
 
     private static func view(in root: NSView, withID id: String) -> NSView? {

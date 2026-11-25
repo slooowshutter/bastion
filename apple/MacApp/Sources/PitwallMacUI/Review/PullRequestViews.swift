@@ -2,11 +2,11 @@ import AppKit
 import PitwallKit
 import QuartzCore
 
-// Card A28b. The pull request in the header (its chip, "Open PR" and
-// "Push"), the confirmation of a push with force, and the body of the
-// Checks drawer. Every size, font and color is in `Theme.Review`,
-// `Theme.Sheet` and `Theme.Color`. CONTRACTS-6.md 5.2, 5.4 and 5.5,
-// `design/reference/v15-drawer-checks.png`.
+// Card A28b. The pull request in the header (its chip) and the body of the
+// Checks drawer. Card A28c: one action button beside the chip, in place of
+// "Create PR", "Push" and the confirmation of a push with force. Every
+// size, font and color is in `Theme.Review` and `Theme.Color`.
+// CONTRACTS-6.md 5.4 to 5.6, `design/reference/v15-drawer-checks.png`.
 
 /// One check of a pull request (`Check` of the schema).
 public struct CheckInfo: Equatable, Sendable, Identifiable {
@@ -82,13 +82,16 @@ public func isOpenableURL(_ url: String) -> Bool {
 public struct PullRequestBarModel: Equatable, Sendable {
     /// `GitState.pull_request`. `nil`: the branch has none.
     public var pullRequest: PullRequestInfo?
-    /// The project has a GitHub origin and a GitHub login, and the
-    /// workspace is ready: "Open PR" can show.
-    public var canCreate = false
-    /// `GitState.unpushed`.
-    public var unpushed: UInt32 = 0
-    /// A `push_branch` is on its way.
-    public var isPushing = false
+    /// Card A28c. The step of the action button (CONTRACTS-6.md 5.6).
+    /// `nil`: no button.
+    public var action: WorkspaceAction?
+    /// The button takes a click. False for "Merge" while a check runs.
+    public var isEnabled = false
+    /// The tooltip of the button: the first sentence of its prompt, or why
+    /// it is off. `nil`: none.
+    public var tooltip: String?
+    /// The prompt of the button is on its way: it is off until then.
+    public var isSending = false
     /// `GitState.pr_error`. Empty: the last ask worked.
     public var error = ""
 
@@ -99,17 +102,16 @@ public enum PullRequestBarAction: Equatable, Sendable {
     /// A click on the chip: its URL. The owner of the view opens it in the
     /// browser.
     case openURL(String)
-    /// "Create PR": the owner of the view shows the pull request sheet.
-    case createPullRequest
-    /// "Push": `push_branch` with no force.
-    case push
+    /// A click on the action button: its step. The owner sends its prompt
+    /// to the chat, or opens the archive sheet.
+    case run(WorkspaceAction)
 }
 
 public enum PullRequestBarID {
     /// The chip "PR #<number>".
     public static let chip = "prbar.chip"
-    public static let create = "prbar.create"
-    public static let push = "prbar.push"
+    /// Card A28c. The one action button.
+    public static let action = "prbar.action"
     /// The warning mark of `error`.
     public static let error = "prbar.error"
 }
@@ -133,16 +135,13 @@ public enum PullRequestBarID {
 ///    "Pull request #<number>, <state>" with the state as "open", "draft",
 ///    "merged" or "closed". A click sends `.openURL(url)`. With a URL that
 ///    `isOpenableURL` refuses, the chip is not enabled.
-/// 3. **"Create PR"** (`PullRequestBarID.create`), when there is no pull
-///    request, or the one there is merged or closed, and `canCreate` is
-///    true: on `raised` (`barHover` under the pointer), `barPaddingX` at
-///    each side, the glyph in `soft` and the words in `text`. A click
-///    sends `.createPullRequest`.
-/// 4. **"Push"** (`PullRequestBarID.push`), when `unpushed` is above 0:
-///    "Push" on `raised`, in `text`; its tooltip is "1 commit is not on
-///    origin" or "<n> commits are not on origin". While `isPushing` its
-///    title is "Pushing…", in `mute`, and it is not enabled. A click sends
-///    `.push`.
+/// 3. **The action button** (`PullRequestBarID.action`, card A28c), when
+///    `action` is set: drawn as the web's "Create PR", on `raised`
+///    (`barHover` under the pointer), `barPaddingX` at each side, the glyph
+///    of its step (`glyph(for:)`) in `soft` and `action.label` in `text`;
+///    its tooltip is `tooltip`. Off (`isEnabled` false, or `isSending`),
+///    the glyph and the words are in `mute` and the pointer lights
+///    nothing. A click sends `.run(action)`.
 ///
 /// With nothing to show the view is empty and its width is 0.
 @MainActor
@@ -152,8 +151,7 @@ public final class PullRequestBarView: NSView {
     private var storedModel: PullRequestBarModel
     private let errorView = NSImageView()
     private let chipButton = BarChipButton()
-    private let createButton = BarChipButton()
-    private let pushButton = BarChipButton()
+    private let actionButton = BarChipButton()
 
     /// What the view shows. A new value never sends an action. The view
     /// calls `invalidateIntrinsicContentSize()` when its width changes.
@@ -184,13 +182,12 @@ public final class PullRequestBarView: NSView {
         }
         addSubview(chipButton)
 
-        createButton.identifier = NSUserInterfaceItemIdentifier(PullRequestBarID.create)
-        createButton.onClick = { [weak self] in self?.onAction?(.createPullRequest) }
-        addSubview(createButton)
-
-        pushButton.identifier = NSUserInterfaceItemIdentifier(PullRequestBarID.push)
-        pushButton.onClick = { [weak self] in self?.onAction?(.push) }
-        addSubview(pushButton)
+        actionButton.identifier = NSUserInterfaceItemIdentifier(PullRequestBarID.action)
+        actionButton.onClick = { [weak self] in
+            guard let self, let action = self.storedModel.action else { return }
+            self.onAction?(.run(action))
+        }
+        addSubview(actionButton)
 
         applyModel()
     }
@@ -236,14 +233,25 @@ public final class PullRequestBarView: NSView {
         }
     }
 
+    /// Card A28c. The glyph before the words of the action button: Lucide's
+    /// shape of its step, so the eye reads the step before the words.
+    static func glyph(for action: WorkspaceAction) -> DockGlyph {
+        switch action {
+        case .archive: .archive
+        case .commitAndPush: .commit
+        case .push: .push
+        case .createPullRequest: .pullRequest
+        case .resolveConflicts, .merge: .merge
+        case .fixChecks: .failed
+        }
+    }
+
     /// Card A916. The colors of a new theme, which `Theme.style` holds already.
     func applyColors() {
         applyModel()
         needsLayout = true
     }
 
-    /// Writes the model into the chips, their titles, colors, tooltips and
-    /// enabled state. Sends no action.
     /// Writes the model into the chips, their titles, colors, tooltips and
     /// enabled state, in the web's words and colors (card A916). Sends no
     /// action.
@@ -267,29 +275,25 @@ public final class PullRequestBarView: NSView {
             chipButton.isEnabled = false
         }
 
-        let leavesRoom = storedModel.pullRequest == nil || storedModel.pullRequest?.state == .merged || storedModel.pullRequest?.state == .closed
-        let showsCreate = storedModel.canCreate && leavesRoom
-        createButton.isHidden = !showsCreate
-        createButton.isEnabled = showsCreate
-        createButton.setChipTitle("Create PR", font: font, color: Theme.Color.text)
-        createButton.useTheWebsLook(glyph: Theme.Color.soft, fill: Theme.Color.raised, hover: look.barHover, paddingX: look.barPaddingX)
-
-        let showsPush = storedModel.unpushed > 0
-        pushButton.isHidden = !showsPush
-        pushButton.useTheWebsLook(glyph: nil, fill: Theme.Color.raised, hover: look.barHover, paddingX: look.barPaddingX)
-        if showsPush {
-            pushButton.setChipTitle(storedModel.isPushing ? "Pushing…" : "Push", font: font, color: storedModel.isPushing ? Theme.Color.mute : Theme.Color.text)
-            pushButton.isEnabled = !storedModel.isPushing
-            pushButton.toolTip = storedModel.unpushed == 1 ? "1 commit is not on origin" : "\(storedModel.unpushed) commits are not on origin"
+        if let action = storedModel.action {
+            let on = storedModel.isEnabled && !storedModel.isSending
+            actionButton.isHidden = false
+            actionButton.isEnabled = on
+            actionButton.toolTip = storedModel.tooltip
+            actionButton.setChipTitle(action.label, font: font, color: on ? Theme.Color.text : Theme.Color.mute)
+            actionButton.useTheWebsLook(
+                glyph: on ? Theme.Color.soft : Theme.Color.mute, shape: Self.glyph(for: action), fill: Theme.Color.raised, hover: look.barHover,
+                paddingX: look.barPaddingX)
         } else {
-            pushButton.isEnabled = false
-            pushButton.toolTip = nil
+            actionButton.isHidden = true
+            actionButton.isEnabled = false
+            actionButton.toolTip = nil
         }
     }
 
     /// The shown parts from the left with the size each takes.
     private func parts() -> [(view: NSView, size: NSSize)] {
-        [errorView, chipButton, createButton, pushButton].filter { !$0.isHidden }.map { view in
+        [errorView, chipButton, actionButton].filter { !$0.isHidden }.map { view in
             (view, view === errorView ? NSSize(width: Self.warningWidth, height: Self.warningWidth) : (view as? BarChipButton)?.webSize ?? .zero)
         }
     }
@@ -326,15 +330,16 @@ private final class BarChipButton: ShellButton {
 
     /// Card A916. The web's look of the title bar: `fill` behind, `hover`
     /// under the pointer, corners of `barRadius`, `paddingX` at each side;
-    /// with a `glyph` color, Lucide's `git-pull-request` in it before the
-    /// title, `barGap` apart. `nil` until `applyModel` sets it.
-    private(set) var web: (glyph: NSColor?, fill: NSColor, hover: NSColor, paddingX: CGFloat)?
+    /// with a `glyph` color, `shape` in it before the title, `barGap`
+    /// apart (Lucide's `git-pull-request` unless card A28c's button gives
+    /// the shape of its step). `nil` until `applyModel` sets it.
+    private(set) var web: (glyph: NSColor?, shape: DockGlyph, fill: NSColor, hover: NSColor, paddingX: CGFloat)?
     private var hovered = false
 
-    func useTheWebsLook(glyph: NSColor?, fill: NSColor, hover: NSColor, paddingX: CGFloat) {
-        web = (glyph, fill, hover, paddingX)
+    func useTheWebsLook(glyph: NSColor?, shape: DockGlyph = .pullRequest, fill: NSColor, hover: NSColor, paddingX: CGFloat) {
+        web = (glyph, shape, fill, hover, paddingX)
         layer?.cornerRadius = Theme.Review.barRadius
-        layer?.backgroundColor = (hovered ? hover : fill).cgColor
+        layer?.backgroundColor = (hovered && isEnabled ? hover : fill).cgColor
         needsDisplay = true
     }
 
@@ -355,6 +360,8 @@ private final class BarChipButton: ShellButton {
 
     override func mouseEntered(with event: NSEvent) {
         hovered = true
+        // Card A28c: a button that is off does not light up under the pointer.
+        guard isEnabled else { return }
         layer?.backgroundColor = (web?.hover ?? Theme.Color.hover).cgColor
     }
 
@@ -374,261 +381,13 @@ private final class BarChipCell: NSButtonCell {
             var x = cellFrame.minX + web.paddingX
             if let glyph = web.glyph {
                 let box = NSRect(x: x, y: cellFrame.midY - look.barGlyph / 2, width: look.barGlyph, height: look.barGlyph)
-                DockGlyph.pullRequest.draw(in: box, size: look.barGlyph, color: glyph)
+                web.shape.draw(in: box, size: look.barGlyph, color: glyph)
                 x = box.maxX + look.barGap
             }
             let size = attributedTitle.size()
             attributedTitle.draw(in: NSRect(x: x, y: cellFrame.midY - size.height / 2, width: size.width, height: size.height))
             return
         }
-        _ = drawTitle(attributedTitle, withFrame: cellFrame, in: controlView)
-    }
-
-    override func drawBezel(withFrame frame: NSRect, in controlView: NSView) {}
-
-    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
-        let own = attributedTitle
-        let size = own.size()
-        let rect = NSRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width, height: size.height)
-        own.draw(in: rect)
-        return rect
-    }
-}
-
-// MARK: - The push with force
-
-/// What the confirmation of a push with force shows. The app offers it
-/// when a push answered `FAILED_PRECONDITION` (CONTRACTS-6.md 5.2, 5.5).
-public struct ForcePushModel: Equatable, Sendable {
-    public var branch = ""
-    public var isPushing = false
-    /// Why the push with force failed. Empty: it did not.
-    public var error = ""
-    /// Card A945c. Not `nil`: the workspace moves or moved, and its host
-    /// takes no push (CONTRACTS-8.md 7.12). "Push with force" is off, with
-    /// this reason as its tooltip.
-    public var offReason: String?
-
-    public init() {}
-}
-
-public enum ForcePushAction: Equatable, Sendable {
-    /// "Push with force": `push_branch` with `force` true.
-    case forcePush
-    case cancel
-}
-
-public enum ForcePushID {
-    public static let heading = "force.heading"
-    public static let text = "force.text"
-    public static let branch = "force.branch"
-    public static let problem = "force.problem"
-    public static let push = "force.push"
-    public static let cancel = "force.cancel"
-}
-
-/// The confirmation of a push with force: a view of `ForcePushSheet.size`,
-/// on `surface`, "dumb", with `Theme.Sheet.padding` around. From the top:
-/// 1. The heading (`ForcePushID.heading`): "Push with force?", as the
-///    title of a sheet (`titleSize`, semibold, `text`, `titleHeight`).
-///    Then `titleBottom`.
-/// 2. The text (`ForcePushID.text`), in `Theme.Font.ui(textSize)`, `body`,
-///    with the line height `textLineHeight`, on as many lines as it needs
-///    at the width of the sheet: `ForcePushSheet.warning`.
-/// 3. `gap`, then the branch (`ForcePushID.branch`): `model.branch` in
-///    `Theme.Font.mono(metaSize)`, `soft`, cut in its middle when too long.
-/// 4. When `error` is not empty: `gap`, and the error
-///    (`ForcePushID.problem`) in `Theme.Font.ui(problemSize)`, `del`, cut
-///    with "…".
-/// 5. At the bottom right: "Push with force" (`ForcePushID.push`: a button
-///    that destroys, `del` behind and its title in `bg`) and, `buttonGap`
-///    to its left, "Cancel" (`ForcePushID.cancel`). While `isPushing` the
-///    first one reads "Pushing…" and is not enabled; with an `offReason`
-///    it is not enabled either, is drawn `raised` with its title in `mute`,
-///    and that reason is its tooltip and the problem's line. "Cancel" is always
-///    enabled. They send `.forcePush` and `.cancel`.
-@MainActor
-public final class ForcePushSheet: NSView {
-    public static let size = NSSize(width: 440, height: 220)
-
-    /// The text of the confirmation: it says that the commits of origin
-    /// that this branch does not have are replaced (CONTRACTS-6.md 5.5).
-    public static let warning =
-        "Origin has commits that this branch does not have. A push with force replaces them with the commits of this branch. Git refuses it when origin moved again since this workspace last saw it."
-
-    private var storedModel: ForcePushModel
-    private let headingField = shellLabel("Push with force?", font: Theme.Font.ui(Theme.Sheet.titleSize, .semibold), color: Theme.Color.text)
-    private let textField = NSTextField(wrappingLabelWithString: ForcePushSheet.warning)
-    private let branchField = shellLabel("", font: Theme.Font.mono(Theme.Sheet.metaSize), color: Theme.Color.soft)
-    private let problemField = shellLabel("", font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
-    private let pushButton = SheetActionButton()
-    private let cancelButton = SheetActionButton()
-
-    public var model: ForcePushModel {
-        get { storedModel }
-        set {
-            storedModel = newValue
-            applyModel()
-            needsLayout = true
-        }
-    }
-
-    public var onAction: (@MainActor (ForcePushAction) -> Void)?
-
-    public init(model: ForcePushModel) {
-        storedModel = model
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = Theme.Color.surface.cgColor
-        appearance = NSAppearance(named: .darkAqua)
-
-        headingField.identifier = NSUserInterfaceItemIdentifier(ForcePushID.heading)
-        addSubview(headingField)
-
-        textField.identifier = NSUserInterfaceItemIdentifier(ForcePushID.text)
-        textField.font = Theme.Font.ui(Theme.Sheet.textSize)
-        textField.textColor = Theme.Color.body
-        textField.isEditable = false
-        textField.isSelectable = false
-        textField.drawsBackground = false
-        textField.isBezeled = false
-        textField.lineBreakMode = .byWordWrapping
-        textField.maximumNumberOfLines = 0
-        textField.attributedStringValue = warningText()
-        addSubview(textField)
-
-        branchField.identifier = NSUserInterfaceItemIdentifier(ForcePushID.branch)
-        branchField.lineBreakMode = .byTruncatingMiddle
-        addSubview(branchField)
-
-        problemField.identifier = NSUserInterfaceItemIdentifier(ForcePushID.problem)
-        addSubview(problemField)
-
-        pushButton.identifier = NSUserInterfaceItemIdentifier(ForcePushID.push)
-        pushButton.onClick = { [weak self] in self?.onAction?(.forcePush) }
-        addSubview(pushButton)
-
-        cancelButton.identifier = NSUserInterfaceItemIdentifier(ForcePushID.cancel)
-        cancelButton.onClick = { [weak self] in self?.onAction?(.cancel) }
-        addSubview(cancelButton)
-
-        applyModel()
-    }
-
-    @available(*, unavailable)
-    public required init?(coder: NSCoder) {
-        fatalError("ForcePushSheet is made in code")
-    }
-
-    public override var isFlipped: Bool { true }
-
-    public override func layout() {
-        super.layout()
-        let padding = Theme.Sheet.padding
-        let width = bounds.width
-        let height = bounds.height
-        let contentWidth = max(0, width - 2 * padding)
-
-        var y = padding
-        let headingSize = fittedSize(headingField)
-        headingField.frame = NSRect(x: padding, y: y, width: min(headingSize.width, contentWidth), height: Theme.Sheet.titleHeight)
-        y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
-
-        let textHeight = warningHeight(width: contentWidth)
-        textField.frame = NSRect(x: padding, y: y, width: contentWidth, height: textHeight)
-        y += textHeight + Theme.Sheet.gap
-
-        let branchSize = fittedSize(branchField)
-        branchField.frame = NSRect(x: padding, y: y, width: contentWidth, height: branchSize.height)
-        y += branchSize.height
-
-        if !problemField.isHidden {
-            y += Theme.Sheet.gap
-            let problemSize = fittedSize(problemField)
-            problemField.frame = NSRect(x: padding, y: y, width: contentWidth, height: problemSize.height)
-        }
-
-        let buttonTop = height - padding - Theme.Sheet.buttonHeight
-        let pushWidth = buttonWidth(pushButton.attributedTitle.string)
-        let cancelWidth = buttonWidth(cancelButton.attributedTitle.string)
-        pushButton.frame = NSRect(x: width - padding - pushWidth, y: buttonTop, width: pushWidth, height: Theme.Sheet.buttonHeight)
-        cancelButton.frame = NSRect(
-            x: pushButton.frame.minX - Theme.Sheet.buttonGap - cancelWidth, y: buttonTop, width: cancelWidth,
-            height: Theme.Sheet.buttonHeight)
-    }
-
-    /// Writes the model into the views. Sends no action.
-    private func applyModel() {
-        branchField.stringValue = storedModel.branch
-        // Card A945c: the reason of a workspace that moves or moved shows in the line, as an error does.
-        let problem = storedModel.offReason ?? storedModel.error
-        problemField.stringValue = problem
-        problemField.isHidden = problem.isEmpty
-
-        // Off for a move, it looks off: `raised` behind and its title in `mute`, as the archive's button.
-        let off = storedModel.offReason != nil
-        pushButton.configure(
-            title: storedModel.isPushing ? "Pushing…" : "Push with force",
-            background: off ? Theme.Color.raised : Theme.Color.del, titleColor: off ? Theme.Color.mute : Theme.Color.bg)
-        pushButton.isEnabled = !storedModel.isPushing && !off
-        pushButton.toolTip = storedModel.offReason
-        cancelButton.configure(title: "Cancel", background: Theme.Color.raised, titleColor: Theme.Color.text)
-        cancelButton.isEnabled = true
-    }
-
-    /// The warning, with the line height of the contract.
-    private func warningText() -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = Theme.Sheet.textLineHeight
-        paragraph.maximumLineHeight = Theme.Sheet.textLineHeight
-        paragraph.lineBreakMode = .byWordWrapping
-        return NSAttributedString(
-            string: Self.warning,
-            attributes: [
-                .font: Theme.Font.ui(Theme.Sheet.textSize),
-                .foregroundColor: Theme.Color.body,
-                .paragraphStyle: paragraph,
-            ])
-    }
-
-    /// The height the warning needs at this width.
-    private func warningHeight(width: CGFloat) -> CGFloat {
-        guard let cell = textField.cell else { return Theme.Sheet.textLineHeight }
-        let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: CGFloat.greatestFiniteMagnitude))
-        return max(Theme.Sheet.textLineHeight, ceil(size.height))
-    }
-
-    /// The width of a button: its title, `buttonPaddingX` at each side.
-    private func buttonWidth(_ title: String) -> CGFloat {
-        shellTextSize(title, font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium)).width + 2 * Theme.Sheet.buttonPaddingX
-    }
-}
-
-/// A button of a sheet: its title centered, the background it was given.
-/// A click reports through `onClick` and changes nothing.
-@MainActor
-private final class SheetActionButton: ShellButton {
-    override class var cellClass: AnyClass? {
-        get { SheetActionCell.self }
-        set {}
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        bezelStyle = .regularSquare
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
-    }
-
-    func configure(title: String, background: NSColor, titleColor: NSColor) {
-        layer?.backgroundColor = background.cgColor
-        attributedTitle = NSAttributedString(
-            string: title, attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: titleColor])
-    }
-}
-
-/// Draws the attributed title as it is, centered, in every state.
-private final class SheetActionCell: NSButtonCell {
-    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
         _ = drawTitle(attributedTitle, withFrame: cellFrame, in: controlView)
     }
 

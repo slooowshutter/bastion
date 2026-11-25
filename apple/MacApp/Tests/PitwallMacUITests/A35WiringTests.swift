@@ -385,7 +385,7 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
     }
 }
 
-// MARK: - The git: stream, the pull request, the push and the checks
+// MARK: - The git: stream, the pull request, its action button and the checks
 
 private func gitState(unpushed: UInt32 = 0, behind: UInt32 = 0, pullRequest: PWPullRequest? = nil, prError: String = "") -> PWGitState {
     var state = PWGitState()
@@ -416,11 +416,19 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
     return pullRequest
 }
 
-@MainActor @Test func a35_theGitStreamFillsTheHeaderAndPushOffersForceOnlyWhenOriginMoved() async throws {
-    let pushAnswer = Shared<PWCommandResult.OneOf_Result?>(a35Error(.failedPrecondition, ReviewController.originMoved))
+/// The answer of a host to `send_prompt`: the prompt is taken.
+private func promptTaken(_ send: PWSendPrompt) -> PWCommandResult.OneOf_Result {
+    var status = PWPromptStatus()
+    status.promptID = send.promptID
+    return .prompt(status)
+}
+
+/// Card A28c: "Push" is the action button's step, a prompt to the chat on
+/// the screen (CONTRACTS-6.md 5.6); the app runs no `push_branch` itself.
+@MainActor @Test func a35_theGitStreamFillsTheHeaderAndPushSendsItsPromptToTheChat() async throws {
     try await withA35(git: gitState(unpushed: 2), answer: { command in
         switch command.body {
-        case .pushBranch: return pushAnswer.value
+        case .sendPrompt(let send): return promptTaken(send)
         case .diffWorkspace: return diff([], added: 0, removed: 0)
         default: return nil
         }
@@ -428,45 +436,34 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         let root = bench.root
         // The workspace on the screen is watched on its `git:` stream.
         try await a35Until("the stream is subscribed") { await bench.host.subscribed.contains("git:\(a35Workspace)") }
-        try await a35Until("Push shows") { isShown(root, PullRequestBarID.push) }
-        #expect(isShown(root, PullRequestBarID.create), "a GitHub origin and a login: Open PR")
+        try await a35Until("Push shows") { text(root, PullRequestBarID.action) == "Push" }
+        #expect(isOn(root, PullRequestBarID.action) && find(root, PullRequestBarID.action)?.toolTip == "Push this branch to origin.")
         #expect(find(root, PullRequestBarID.chip)?.isHidden != false)
 
-        // "Push": no force. Origin moved: the confirmation of a push with force.
-        #expect(press(root, PullRequestBarID.push))
-        try await a35Until("the confirmation shows") { find(root, ForcePushID.push) != nil }
-        var pushes = await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }
-        #expect(pushes.count == 1 && !pushes[0].force && pushes[0].workspaceID == a35Workspace)
-        #expect(text(root, ForcePushID.branch)?.contains("bern/standings-tie-break") == true && bench.review.hasSheet)
+        #expect(press(root, PullRequestBarID.action))
+        try await a35Until("the prompt was sent") { await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count == 1 }
+        let sent = await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }
+        #expect(sent[0].chatID == Fixture.chatIDs[0] && sent[0].blocks.map(\.text) == [WorkspaceAction.push.prompt(base: "main", number: 0, failedChecks: [])])
+        #expect(await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }.isEmpty, "the agent pushes, not the app")
         bench.layout()
-        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-force-push.png")
-
-        // "Push with force": `force` true. It works: the sheet closes and the button goes.
-        pushAnswer.value = .pullRequest(pullRequest(7))
-        #expect(press(root, ForcePushID.push))
-        try await a35Until("the push with force is done") { !bench.review.hasSheet }
-        pushes = await bench.commands { if case .pushBranch(let push) = $0 { push } else { nil } }
-        #expect(pushes.count == 2 && pushes[1].force)
-        #expect(find(root, WorkShellID.sheet) == nil)
-        #expect(text(root, PullRequestBarID.chip) == "PR #7" && !isShown(root, PullRequestBarID.push), "the answer of the push shows at once")
-
-        // Any other refusal is no offer of force: it is said, with its text.
-        await bench.host.sendGit(gitState(unpushed: 1), of: a35Workspace)
-        try await a35Until("Push shows again") { isShown(root, PullRequestBarID.push) }
-        pushAnswer.value = a35Error(.failedPrecondition, "this project has no GitHub origin")
-        #expect(press(root, PullRequestBarID.push))
-        try await a35Until("the refusal shows") { bench.chat.lastError == "The push failed: this project has no GitHub origin" }
-        #expect(!bench.review.hasSheet && find(root, ForcePushID.push) == nil)
-        #expect(isShown(root, PullRequestBarID.error))
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-push-prompt.png")
 
         // The stream: a pull request, behind, and an error of the ask.
         await bench.host.sendGit(
-            gitState(behind: 3, pullRequest: pullRequest(412, .draft, checks: [("ci / test", .failed, "https://ci.example/1"), ("lint", .passed, "http://plain.example/2")])),
+            gitState(
+                behind: 3, pullRequest: pullRequest(412, .draft, checks: [("ci / test", .failed, "https://ci.example/1"), ("lint", .passed, "http://plain.example/2")]),
+                prError: "GitHub did not answer"),
             of: a35Workspace)
-        try await a35Until("the chip of the pull request") { text(root, PullRequestBarID.chip) == "PR #412" }
+        // Shown: the hidden chip keeps the title of the fixture's sample, "PR #412".
+        try await a35Until("the chip of the pull request") { isShown(root, PullRequestBarID.chip) && text(root, PullRequestBarID.chip) == "PR #412" }
+        // Drawn again in the theme of now: a test beside this one may have changed it since.
+        (find(root, ReviewID.part("pr")) as? PullRequestBarView)?.applyColors()
         #expect(close((find(root, PullRequestBarID.chip) as? NSButton)?.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.Color.soft), "a draft is soft")
         #expect(text(root, BehindID.text) == "Behind origin/main by 3" && isShown(root, BehindID.rebase))
-        #expect(!isShown(root, PullRequestBarID.push) && !isShown(root, PullRequestBarID.create))
+        // A failed check: "Fix checks", whose tooltip names it.
+        #expect(text(root, PullRequestBarID.action) == "Fix checks" && isOn(root, PullRequestBarID.action))
+        #expect(find(root, PullRequestBarID.action)?.toolTip == "These checks failed on pull request #412: ci / test.")
+        #expect(isShown(root, PullRequestBarID.error) && find(root, PullRequestBarID.error)?.toolTip == "GitHub did not answer")
         bench.layout()
         #expect(cutLabels(try #require(find(root, ReviewID.header))).isEmpty)
 
@@ -491,53 +488,52 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         try await a35Until("the old stream is let go") { await bench.host.unsubscribed.contains("git:\(a35Workspace)") }
         try await a35Until("the new stream is watched") { await bench.host.subscribed.contains("git:ws-strava") }
         #expect(find(root, PullRequestBarID.chip)?.isHidden != false, "the state of the workspace before does not show")
+        #expect(find(root, PullRequestBarID.action)?.isHidden != false, "nor its step")
     }
 }
 
-@MainActor @Test func a35_openPRShowsTheSheetAndCreateSendsWhatTheOwnerWrote() async throws {
-    let answer = Shared<PWCommandResult.OneOf_Result?>(a35Error(.failedPrecondition, "the branch has no commit to propose"))
-    try await withA35(drawer: .checks, git: gitState(unpushed: 1), answer: { command in
+/// Card A28c. The Checks drawer of a branch with no pull request offers the
+/// header's step ("Create PR"); its click sends prompt 3 to the chat, and
+/// the pull request that the agent opens shows when the stream says so.
+@MainActor @Test func a35_theChecksDrawerOffersCreatePRAndItsClickSendsThePrompt() async throws {
+    var ahead = gitState()
+    ahead.ahead = 2
+    try await withA35(drawer: .checks, git: ahead, answer: { command in
         switch command.body {
-        case .createPullRequest: return answer.value
-        case .listFiles: return files([("a.ts", .modified), ("b.ts", .untracked), ("c.ts", .clean), (".env", .ignored)])
+        case .sendPrompt(let send): return promptTaken(send)
         case .diffWorkspace: return diff([], added: 0, removed: 0)
         default: return nil
         }
     }) { bench in
         let root = bench.root
-        // The Checks drawer of a branch with no pull request offers to make one.
         try await a35Until("the drawer offers a pull request") { text(root, ReviewID.hintText) == "This branch has no pull request." }
+        #expect(text(root, ReviewID.hintButton) == "Create PR" && text(root, PullRequestBarID.action) == "Create PR")
+        #expect(find(root, PullRequestBarID.action)?.toolTip == "Open a pull request of this branch into main with gh.")
         #expect(press(root, ReviewID.hintButton))
-        try await a35Until("the sheet counts the files that are not committed") { bench.review.pullRequestSheet?.uncommitted == 2 }
+        try await a35Until("the prompt was sent") { await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }.count == 1 }
+        let sent = await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }
+        #expect(
+            sent[0].blocks.map(\.text) == [
+                "Open a pull request of this branch into main with gh. First commit and push anything that is left. Give it a short title, and a body that says what changed and how it was tested. Then tell me its number."
+            ])
+        #expect(await bench.commands { if case .createPullRequest(let create) = $0 { create } else { nil } }.isEmpty, "the agent opens it, not the app")
+
+        // Files that are not committed: the drawer offers that step first.
+        var dirty = ahead
+        dirty.uncommitted = 2
+        await bench.host.sendGit(dirty, of: a35Workspace)
+        try await a35Until("the drawer offers to commit") { text(root, ReviewID.hintButton) == "Commit and push" }
+        #expect(text(root, PullRequestBarID.action) == "Commit and push")
+
+        // The agent opened it: the chip, the drawer of its checks, and "Merge".
+        var opened = gitState(pullRequest: pullRequest(9, .draft))
+        opened.ahead = 2
+        await bench.host.sendGit(opened, of: a35Workspace)
+        try await a35Until("the chip of the pull request") { isShown(root, PullRequestBarID.chip) && text(root, PullRequestBarID.chip) == "PR #9" }
         bench.layout()
-        // The title of the newest chat, and the titles of the chats in the body.
-        #expect((find(root, PullRequestSheetID.title) as? NSTextField)?.stringValue == "Tie badge copy")
-        let body = try #require(find(root, PullRequestSheetID.body) as? NSTextView)
-        #expect(body.string == "Made with Bastion.\n\n- `Tie badge copy`\n- `Review before merge`\n- `Tie-break rule`")
-        #expect(text(root, PullRequestSheetID.branches) == "bern/standings-tie-break into main")
-        #expect(text(root, PullRequestSheetID.uncommitted) == PullRequestDraft.uncommittedText(2))
-        try shoot(root, size: Theme.Metric.referenceSize, as: "a35-pr-sheet.png")
-
-        // The owner edits, and "Create" sends his text.
-        let title = try #require(find(root, PullRequestSheetID.title) as? NSTextField)
-        title.stringValue = "  Ties share a rank "
-        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: title)
-        #expect(press(root, PullRequestSheetID.draft))
-        #expect(press(root, PullRequestSheetID.create))
-        try await a35Until("the refusal shows in the sheet") { text(root, PullRequestSheetID.problem) == "the branch has no commit to propose" }
-        var creates = await bench.commands { if case .createPullRequest(let create) = $0 { create } else { nil } }
-        #expect(creates.count == 1 && creates[0].title == "Ties share a rank" && creates[0].draft && creates[0].workspaceID == a35Workspace)
-        #expect(creates[0].body == body.string)
-        #expect((find(root, PullRequestSheetID.title) as? NSTextField)?.stringValue == "  Ties share a rank ", "what the owner wrote stays")
-
-        // It works: the sheet closes and the chip shows before the stream says so.
-        answer.value = .pullRequest(pullRequest(9, .draft))
-        #expect(press(root, PullRequestSheetID.create))
-        try await a35Until("the sheet closes") { !bench.review.hasSheet }
-        creates = await bench.commands { if case .createPullRequest(let create) = $0 { create } else { nil } }
-        #expect(creates.count == 2 && find(root, WorkShellID.sheet) == nil)
-        #expect(text(root, PullRequestBarID.chip) == "PR #9")
         #expect(text(root, ChecksID.empty) == "This pull request has no check.")
+        #expect(text(root, PullRequestBarID.action) == "Merge" && isOn(root, PullRequestBarID.action))
+        #expect(find(root, PullRequestBarID.action)?.toolTip == "Merge pull request #9 with gh pr merge 9 --squash.")
     }
 }
 
@@ -882,17 +878,6 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
 }
 
 // MARK: - Round 2: what the checker's notes asked for
-
-/// The app offers "Push with force" for one text of the host. The engine
-/// has it as `pulls::ORIGIN_MOVED`: the two must be the same characters.
-@Test func a35_theForceTextOfTheAppIsTheTextOfTheEngine() async throws {
-    let source = try String(contentsOf: repoRoot.appendingPathComponent("engine/work/src/pulls.rs"), encoding: .utf8)
-    let line = try #require(source.split(separator: "\n").first { $0.contains("pub const ORIGIN_MOVED: &str =") })
-    let quoted = line.split(separator: "\"", omittingEmptySubsequences: false)
-    #expect(quoted.count == 3, "one text in quotes on the line: \(line)")
-    let engineText = await MainActor.run { ReviewController.originMoved }
-    #expect(String(quoted[1]) == engineText)
-}
 
 @MainActor @Test func a35_aFileDeletedOnDiskCanBeSavedAsANewFileAndAFailedReadCanBeTriedAgain() async throws {
     let exists = Shared(true)

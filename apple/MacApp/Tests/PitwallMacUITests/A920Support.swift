@@ -161,7 +161,7 @@ final class FixtureDock {
         work.changed = { [weak self] in self?.refresh() }
         work.notice = { text in NSLog("Pitwall: %@", text) }
         work.chatSheetIsOpen = { [weak self] in
-            (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.archive.hasSheet ?? false)
+            (self?.chat.hasSheet ?? false) || (self?.archive.hasSheet ?? false)
         }
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
         work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
@@ -173,7 +173,7 @@ final class FixtureDock {
             NSLog("Pitwall: %@", text)
             self?.chat.showNotice(text)
         }
-        archive.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true }
+        archive.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
         archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
         // The dates of the archived rows, on every Mac: 12 Nov 2026, UTC.
         archive.now = { Date(timeIntervalSince1970: 1_794_493_380) }
@@ -183,7 +183,7 @@ final class FixtureDock {
         chat.hosts = { hosts }
         chat.changed = { [weak self] in self?.refresh() }
         chat.notice = { text in NSLog("Pitwall: %@", text) }
-        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.review.hasSheet == true }
+        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         chat.sampleState = { chats[$0] }
         // The reference chat was written at 2:21 PM of 12 Nov 2026, UTC.
@@ -195,14 +195,11 @@ final class FixtureDock {
             NSLog("Pitwall: %@", text)
             self?.chat.showNotice(text)
         }
-        review.chatTitles = { [weak self] in
-            guard let self, let selected = self.work.selected else { return [] }
-            return self.chat.chats(ofWorkspace: selected.workspace.workspaceID, onHost: selected.hostID)
-                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
-        }
         review.sendPrompt = { [weak self] text, selection in
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
+        // Card A28c: "Archive" of the action button, as the app wires it.
+        review.archiveWorkspace = { [weak self] in self?.archive.open() }
         review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
         review.openOrganizationSettings = { [weak self] organizationID in
             self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))

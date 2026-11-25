@@ -179,7 +179,7 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         let hint = [text(content, ReviewID.hintText), text(content, DrawerHintView.detailID)].compactMap { $0 }.joined(separator: " ")
         #expect(hint.lowercased().contains("the origin of this project is not there"), "\(hint)")
         #expect(text(content, ReviewID.hintButton) == "Show changes" && isOn(content, ReviewID.hintButton))
-        #expect(find(content, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
+        #expect(find(content, PullRequestBarID.action)?.isHidden != false, "no action button (Create PR) without a GitHub origin")
 
         // The host chip of the Local engine has no Screen Sharing: this Mac is the screen.
         #expect(app.hostChipMenu() == nil && app.hostChipMenu(forHost: hostID) == nil)
