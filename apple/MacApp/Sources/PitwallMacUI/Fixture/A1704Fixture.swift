@@ -1,16 +1,16 @@
 import AppKit
 import PitwallKit
 
-// Card A1604. The empty state of the list on the fixture's dock window, for
+// Card A1704. The empty state of the list on the fixture's dock window, for
 // the picture (`PitwallApp --fixture --empty-project`): a git project that
 // was just added and has no workspace yet shows the row "New workspace"
 // under its heading. Sample texts only: no host, no tool, no token.
 
 extension DockWindowController {
-    /// The fixture's states of card A1604 that `arguments` ask for:
+    /// The fixture's states of card A1704 that `arguments` ask for:
     /// `--empty-project` adds the project "landing-page", with no workspace,
     /// to the organization "Personal" of Home Mac.
-    func showA1604Samples(_ arguments: [String]) {
+    func showA1704Samples(_ arguments: [String]) {
         if arguments.contains("--empty-project") { showEmptyProjectSample() }
     }
 
@@ -22,7 +22,7 @@ extension DockWindowController {
             hosts().map { host in
                 guard host.chip.id == Fixture.workHostID else { return host }
                 var state = host.work
-                state.projects.append(A1604Sample.emptyProject)
+                state.projects.append(A1704Sample.emptyProject)
                 state.projects.sort { ($0.name.lowercased(), $0.projectID) < ($1.name.lowercased(), $1.projectID) }
                 return WorkHost(chip: host.chip, work: state)
             }
@@ -31,8 +31,8 @@ extension DockWindowController {
     }
 }
 
-/// The sample of card A1604.
-enum A1604Sample {
+/// The sample of card A1704.
+enum A1704Sample {
     /// A git project of "Personal" that was just added: no workspace yet.
     static var emptyProject: PWProject {
         var project = PWProject()

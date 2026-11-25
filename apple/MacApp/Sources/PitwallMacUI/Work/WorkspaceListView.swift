@@ -24,7 +24,7 @@ public enum WorkID {
     public static func project(_ id: String) -> String { "work.project.\(id)" }
     public static func projectSettings(_ id: String) -> String { "work.projectSettings.\(id)" }
     public static func newWorkspace(_ projectID: String) -> String { "work.newWorkspace.\(projectID)" }
-    /// Card A1604. The row "New workspace" under the heading of a git project with no workspace.
+    /// Card A1704. The row "New workspace" under the heading of a git project with no workspace.
     public static func firstWorkspace(_ projectID: String) -> String { "work.firstWorkspace.\(projectID)" }
     public static func row(_ workspaceID: String) -> String { "work.row.\(workspaceID)" }
     public static func rowDetail(_ workspaceID: String) -> String { "work.rowDetail.\(workspaceID)" }
@@ -238,7 +238,7 @@ public final class WorkspaceListView: NSView {
                 addWeb(heading, key: key, height: Theme.List.headingHeight, gap: index == 0 ? 0 : Theme.List.projectGap)
                 guard open else { continue }
 
-                // Card A1604 (CONTRACTS-16.md 4.3 rule 2). A git project with no workspace says what comes next
+                // Card A1704 (CONTRACTS-17.md 4.3 rule 2). A git project with no workspace says what comes next
                 // with a row that is always there, not only the heading's "+" under the pointer.
                 if project.rows.isEmpty, project.isGit {
                     let first = PlusRow(title: "New workspace", id: WorkID.firstWorkspace(project.id), label: "New workspace in \(project.name)")
@@ -867,7 +867,7 @@ private final class ArchivedListRow: HoverButton {
 
 /// Card A914. "Add a project" as the last row of the list: a "+" in the
 /// slot of the marks and the words in `mute`; under the pointer on `tint`,
-/// in `text`. Card A1604: the same row says "New workspace" under the
+/// in `text`. Card A1704: the same row says "New workspace" under the
 /// heading of a git project that has no workspace.
 @MainActor
 private final class PlusRow: HoverButton {

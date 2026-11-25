@@ -1745,7 +1745,7 @@ public final class AppModel {
             if let name = names[tab.id] { tab.title = name }
             return tab
         }
-        // Card A1604 (CONTRACTS-16.md 4.3 rule 4). The terminal "Setup" of a new workspace shows by itself one time
+        // Card A1704 (CONTRACTS-17.md 4.3 rule 4). The terminal "Setup" of a new workspace shows by itself one time
         // for each workspace, as soon as it appears: the engine opens it at the end of the step WORKTREE for every
         // project (3.3), and the owner sees each step of the setup. A workspace is new when the app saw it being
         // made: an old one does not bring its Setup tab forward again after a launch.
@@ -1837,9 +1837,9 @@ public final class AppModel {
         onChange?()
     }
 
-    /// The workspaces whose "Setup" terminal showed by itself already (card A1604).
+    /// The workspaces whose "Setup" terminal showed by itself already (card A1704).
     private var setupsShown: Set<String> = []
-    /// Card A1604. The workspaces that the app saw being made (`CREATING`): their Setup tab may show by itself.
+    /// Card A1704. The workspaces that the app saw being made (`CREATING`): their Setup tab may show by itself.
     private var workspacesMade: Set<String> = []
     /// Card A42: the terminals of `open_agent_login` with their line.
     private var loginViews: [String: LoginTerminalView] = [:]

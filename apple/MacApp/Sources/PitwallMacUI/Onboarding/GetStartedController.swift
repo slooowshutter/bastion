@@ -105,8 +105,8 @@ public final class GetStartedController {
     private var waiting: [String: Set<GetStartedToolID>] = [:]
     /// The GitHub login that the tab made on each Mac, and its terminal.
     private var githubLogin: [String: (loginID: String, terminalID: String)] = [:]
-    /// Card A1604. The GitHub login that the tab made on each Mac, until it works: it then becomes the login of the
-    /// organization when that one has none (CONTRACTS-16.md 4.3 rule 1).
+    /// Card A1704. The GitHub login that the tab made on each Mac, until it works: it then becomes the login of the
+    /// organization when that one has none (CONTRACTS-17.md 4.3 rule 1).
     private var loginForOrganization: [String: String] = [:]
     /// The Macs whose `gh` was looked for with `check_git_login`, and those where it is missing.
     private var githubChecked: Set<String> = []
@@ -298,7 +298,7 @@ public final class GetStartedController {
         giveLoginsToOrganizations()
     }
 
-    /// Card A1604. A GitHub login that the tab made and that works now becomes the login of the organization when it
+    /// Card A1704. A GitHub login that the tab made and that works now becomes the login of the organization when it
     /// has none, so "Clone from GitHub" needs no visit to its settings. The organization is the first one, whose
     /// accounts the tab checks (`account(of:in:)`). A login that never works is never given.
     private func giveLoginsToOrganizations() {
