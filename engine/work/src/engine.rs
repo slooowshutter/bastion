@@ -678,6 +678,18 @@ impl Engine {
         Ok(call(&store)?)
     }
 
+    /// A store call that can take long, on a blocking thread: the wait for
+    /// the store lock and the query hold no async thread of the engine.
+    pub(crate) async fn store_blocking<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
+    ) -> Result<T, EngineError> {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || call(&engine))
+            .await
+            .map_err(|error| EngineError::internal("a long store call", error))?
+    }
+
     pub(crate) fn project(&self, project_id: &str) -> Result<ProjectRow, EngineError> {
         self.store(|s| s.project(project_id))?
             .ok_or_else(|| EngineError::not_found(format!("no project {project_id}")))
@@ -1210,7 +1222,10 @@ impl Engine {
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
-            Body::UsageQuery(query) => self.store(|s| s.usage_query(&query)).map(Outcome::UsageReport),
+            Body::UsageQuery(query) => self
+                .store_blocking(move |engine| engine.store(|s| s.usage_query(&query)))
+                .await
+                .map(Outcome::UsageReport),
             Body::LimitHistory(query) => self.store(|s| s.limit_history(&query)).map(Outcome::LimitSamples),
             // Card E45: `archive.rs`.
             Body::PreviewArchive(ask) => self.preview_archive(ask).await.map(Outcome::ArchivePreview),
@@ -1302,7 +1317,7 @@ impl Engine {
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
-            Body::ListIdeas(_) => self.list_ideas().map(Outcome::Ideas),
+            Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
             Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
             Body::PutIdeaPhoto(put) => self.put_idea_photo(put, caller).map(Outcome::IdeaPhoto),
             Body::ReadIdeaPhoto(read) => self.read_idea_photo(&read.photo_id).map(Outcome::IdeaPhotoData),
@@ -1311,7 +1326,7 @@ impl Engine {
             Body::SetVoiceKey(set) => self.set_voice_key(set, caller).await.map(done),
             Body::StartVoice(_) => self.start_voice().await.map(Outcome::VoiceSession),
             // Part 11 (CONTRACTS-11.md section 5), card E1101: `talk.rs` and `voice.rs`.
-            Body::ListTalks(_) => self.list_talks().map(Outcome::Talks),
+            Body::ListTalks(_) => self.store_blocking(Engine::list_talks).await.map(Outcome::Talks),
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
             Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
             Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
