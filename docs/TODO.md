@@ -65,6 +65,7 @@ Asked by the owner on 11 Nov (notes, note 24).
 - The page shows names and addresses only. It never shows a token, a header or the value of an environment variable.
 - MCP servers belong to a host, because the agents run there. The page has the same machine chip as a workspace.
 - It needs the tool hub (part 4). A read-only version of the table is possible before that.
+- **Each tool of a server, for each job (section 103, 24 Nov).** A profile sets each server on or off, each of its tools on Allow, Ask or Deny, and the server's own limits (read only, one project). Idea only, not started.
 
 ## 2. Settings: what Conductor has, and what we want
 
@@ -865,6 +866,7 @@ Other ideas:
 - The owner can change the mode of a running chat. The new tools and rules start at the next turn.
 - Modes are files, so they can be copied between Macs (idea 3.3) and kept in git.
 - A mode can come with a project, for example a `pitwall/modes/` folder in the repo, like Conductor's scripts.
+- **Profiles (section 103, 24 Nov).** The owner asked again, as profiles that he creates and names, with Allow, Ask or Deny for each tool of each MCP server and the server's own permissions. Section 103 makes a mode concrete: what it holds, the screen, how each agent gets it, and the rules. Idea only, not started.
 
 ### 7.2 Roles
 
@@ -10035,7 +10037,158 @@ Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief
 
 Sources: [Anthropic: effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents); [Claude Code docs: hooks](https://code.claude.com/docs/en/hooks); [Claude plugins: Ralph Loop](https://claude.com/plugins/ralph-loop); [DeepWiki: the Ralph Wiggum plugin of Claude Code](https://deepwiki.com/anthropics/claude-code/4.5-ralph-wiggum-plugin); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
 
-## 102. Still to do for this list
+## 103. Profiles: a saved setup that a chat starts with: the model, how often it asks, each tool, each MCP server and each of its tools, the server's own permissions, and the skills (24 Nov)
+
+Asked by the owner on 24 Nov, in a chat (notes `2026-11-24-owner-notes-profiles.md`, note pf-1). Idea only, no build. Not started. Not in PLAN.md. It makes the modes of 7.1 concrete: 7.1 listed what a mode holds, and this section says how the owner makes one, picks it, and how the engine holds each agent to it. It builds on the tool switches of part 4 (built: CONTRACTS-4.md sections 9, 10 and 12), the MCP page (1), the agents' own settings (22), the skills (27), "Auto by default" (81.6 in PR #129, not merged), and the level of each workspace (97).
+
+In the owner's words:
+
+> Hey, can you add something that we need to create profiles. I think we already added something like in a PR or something like this or inside the to-do, but we need to have, we need to be able to create profiles of where we can choose the models, like which model do we want, which access does it has, like fine-grained access to, like, you know, MCPs. If the MCP have specific permissions or stuff like this, we can also modify them. Skills, tools, all that stuff, yeah.
+
+**What he asked.** Profiles that the owner creates and names. In each he picks the model, and what the agent may reach, finely: each MCP server, and inside a server each of its tools. When a server has permissions of its own, the profile sets those too. And the skills and the tools.
+
+**What he remembered.** Two things exist. The modes of 7.1 (11 Nov) have the same parts, as a list of ideas: no screen, no rules. Part 4 (built, PR #28 and PR #58) has the switches: in the Tools drawer of a chat and the "Tools" tab of an organization, each built-in tool, each MCP server of the hub and each of its tools is On or Off, and a tool of an outside server is "Ask each time" or "Always". Those switches belong to a place (an organization or a workspace), not to a job. They have no name, and they hold no model, no skill and no approval level. A profile is the same switches, saved under a name and chosen for the job, with everything else that a chat starts with.
+
+**The word.** Three things in this file are called a profile. The "tool profile" of part 4 (the rows of `tool_state`) becomes the tools part of a profile. The profile of section 70 is how the owner builds a project (the framework, no `src/`): it is about the code, not the agent, and its question 3 already proposes the page name "My stack". Codex has profiles of its own (103.7), named sets of its config keys. In the app, this one is "Profile".
+
+### 103.1 What a profile holds
+
+| Part | What the owner picks | Example ("Review") | In Bastion today |
+|---|---|---|---|
+| Name, icon, color, one line | Shown on the chat, as the model is today | "Review", a magnifier, blue: "Reads and comments, changes nothing" | Nothing |
+| Agent | Claude Code, Codex or OpenCode | Claude Code | The arrow beside **+** (part 5), and the picker of PR #120 |
+| Model and effort | From the host's own list of that agent's models (`list_models`), never made up. Fast mode and thinking where the agent has them | Sonnet 5.5, high effort | The composer's picker for one chat; a default in Settings → Chat (PR #120) |
+| Account | Automatic, in the order of Settings → Account (79.8), or one account | Automatic | Settings → Account, for every chat |
+| How often it asks | **Auto**, **Ask for risky**, **Ask for each change**, or **Plan first** (it reads only until the owner says yes) | Auto: it can change nothing anyway | Auto or Ask for each agent, in Settings → Approvals (81.6, PR #129) |
+| Sandbox and network | Write in the workspace, or read only. Network on or off | Read only, network off | Codex: Bastion's own sandbox, the same for every chat (CONTRACTS-5.md 5.7). Claude: none |
+| Built-in tools | Each tool of the agent: Allow, Ask or Deny. For commands and paths, rules by prefix: `git status` Allow, `git push` Ask, writes only under `research/` | `Read`, `Grep`, `Glob` Allow; `Bash` only `git diff`, `git log`, `git show` and the tests; `Edit` and `Write` Deny | On or Off for each tool, by organization or workspace (CONTRACTS-4.md 10) |
+| MCP servers | Each server on or off, and which connection of it (103.2) | GitHub on, Supabase off, Gmail off | On or Off for each server of the hub (part 4). Claude's own servers sit outside it |
+| MCP tools | Each tool of each server: Allow, Ask or Deny | GitHub: the tools that read Allow, a review comment Ask, `merge_pull_request` Deny | On or Off, and "Ask each time" or "Always" (part 4) |
+| The server's own permissions | What the server itself offers: a read-only mode, the groups of tools, the project it may touch, the login it uses (103.2) | GitHub read only (`X-MCP-Readonly`) | Nothing |
+| Skills | Which skills load | `code-review` | Nothing (27) |
+| Other agents | Which sub-agents it may start, and whether `run_agent` may start another agent, and with which profile | None | The sub-agents editor and the `run_agent` switch (CONTRACTS-4.md 12) |
+| Bastion's own tools | `device_run`, driving the Mac (`agent-desktop`, 6 and 9), the browser | Off | On or Off (part 4) |
+| Instructions | A short text added to the start instruction, and an output style | "Write review comments. Never change a file." | One start instruction for every chat (ARCHITECTURE.md 22.3) |
+| Limits | A cap on turns, time, or the share of the 5-hour limit, for one task | 30 turns | Nothing (7.1, 97.4) |
+
+### 103.2 The MCP part, in detail
+
+The part the owner asked for by name: "fine-grained access to MCPs".
+
+1. **One list, three depths.** Each server is a row with a switch and its state dot, as in the Tools drawer of part 4. Open it: first the server's own settings (point 3), then each of its tools with **Allow**, **Ask** or **Deny**. Deny takes the tool out of the list the agent sees, so the model does not try it (CONTRACTS-4.md 5.3); Ask is the engine's card (CONTRACTS-4.md 9), on the Mac and the phone; Allow runs with no card.
+2. **The server's marks help, and never decide.** An MCP tool can carry hints: `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. The editor shows them as small marks ("only reads", "can delete", "reaches outside") and offers one click: "Allow the tools that only read, ask for the rest". The owner still sees every line it set. The hub already keeps `readOnlyHint` for each tool (`mcp_tool.read_only`, card E417).
+3. **The server's own permissions.** Many servers have limits of their own. They are the strongest guard, because the server itself refuses, whatever the agent tries. Checked on 24 Nov:
+
+   | Server | Its own permissions | Set by a profile through |
+   |---|---|---|
+   | GitHub (`github-mcp-server`) | `--read-only` skips every tool that writes, even one named in `--tools`. `--toolsets repos,issues,pull_requests` picks groups of tools (23 groups, `default` and `all`), and `--tools` single tools; also as `GITHUB_TOOLSETS` and `GITHUB_TOOLS`. The remote server takes the headers `X-MCP-Readonly`, `X-MCP-Toolsets` and `X-MCP-Tools` | A flag or a variable of the program, or a header of the remote server |
+   | Supabase | `read_only=true` runs every query as a Postgres user that can only read. `project_ref=<id>` limits it to one project and removes the account tools (`list_projects`, `create_project`). `features=database,docs` picks groups of tools | Parameters of the URL |
+   | A server with an OAuth login | The scopes asked at the login | A second login with fewer scopes |
+
+   So a profile does not name a server, it names a **connection**: the server, its settings and its login. "Supabase, staging, read only" and "Supabase, prod, read and write" are two connections of one server. The hub has one connection for each server today (CONTRACTS-4.md 6), so this is a change of the hub: it runs a client for each connection that a live chat uses. The secrets stay in the protected store (CONTRACTS-4.md 7), one slot for each connection, and never in a profile.
+4. **A new tool asks.** A tool that a server adds later (an update of the server) is **Ask** in every profile, until the owner sets it. An update of a server must never add a tool that runs with no card.
+5. **Rules on the arguments, later.** Every call of an outside tool already passes through the engine, so the engine can also check its arguments: `create_issue` only in the owner's own repositories, `send_email` only to the owner. A few kinds of rule only (an argument is equal to, starts with, or is in a list), never a script. Proposal: after the three depths work (103.8, question 6).
+6. **Where the server lives decides who can hold the agent to it.**
+
+   | Where the server is | Who holds Allow, Ask and Deny | The same for every agent |
+   |---|---|---|
+   | In Bastion's hub (part 4) | The engine, at each call (CONTRACTS-4.md 5.3 and 9) | Yes |
+   | In Claude Code's own settings | Claude's own permission rules, given at the start of its process (103.5), and its permission prompt | Claude only. Codex and OpenCode chats in Bastion do not get the agent's own servers (CONTRACTS-5.md 14) |
+
+   So a server outside the hub shows "Move to the hub, to set it for every agent", the button of section 1.
+
+### 103.3 Profiles to start with
+
+Suggestions, from the ideas of 7.1. The owner changes or deletes any of them. Only "Normal" cannot be deleted.
+
+| Profile | Agent and model | How often it asks | Tools and MCP | Skills |
+|---|---|---|---|---|
+| **Normal** | The default model of Settings → Chat | As Settings → Approvals (81.6) | As today: the switches of the organization and the workspace (part 4) | All |
+| **Review** | Claude Code, Sonnet 5.5 | Auto | Reads, and `git diff`, `git log`, `git show`, the tests. `Edit` and `Write` Deny. GitHub read only, a review comment Ask | `code-review` |
+| **Plan** | The default | Plan first | Reads only until the owner says yes. Then as Normal | All |
+| **Desktop** | Claude Code, Opus 5.5, high | Ask for risky | `agent-desktop` in the background Allow, `--headed` Ask (it takes the owner's screen). The browser on. `device_run` Ask | `agent-desktop` |
+| **Research** | A fast model | Auto | Web search and fetch on. Writes only under `research/`. Every MCP server off, but documentation servers | `research` |
+| **Database, read only** | The default | Auto | Supabase on its staging connection, `read_only=true`. The data browser read only (12) | None |
+| **Quick** | Haiku 5.5, or fast mode | Auto | As Normal | None |
+| **Night shift** | Opus 5.5, high | Auto within the sandbox. What 7.3 marks "Asks" waits for the morning on "Needs you" (30) | As Normal | All |
+
+### 103.4 Where the owner makes and picks one
+
+1. **Settings → Profiles.** The list on the left, the editor on the right, with the parts of 103.1 in that order. "New profile", "Duplicate", "Delete". One search over every tool of every server: "merge" finds `merge_pull_request` of GitHub. Each part says what this agent cannot do (103.5), greyed, with the reason, as in 22.4.
+2. **From a chat.** "Save as profile" in the composer's menu takes the chat's agent, model, effort and its Tools drawer as they are.
+3. **In the composer.** A chip beside the model: "Review". A pick starts a new chat with it, or changes the chat on screen from its next prompt: the agent starts again with `--resume`, and its prompt cache starts cold (CONTRACTS-4.md 10.6). The chat says so. A change of the model, or of a switch in the drawer, turns the chip into "Review · changed", with "Save to Review" and "Save as a new profile".
+4. **Defaults.** The narrowest wins: the pick for a chat, then the workspace, the project, the organization, then "Normal". Chief, a reviewer (7.2) and a nested chat of `run_agent` have a default each.
+5. **On the iPhone.** Pick a profile in New chat and in the composer. Edit it on the Mac only, at first (103.8, question 3).
+6. **By voice and through Chief.** "Review beijing" picks Review. Chief picks a profile when it hands out work (7, "How the three fit", and 93).
+
+### 103.5 How a profile reaches each agent
+
+A profile is applied when the agent's process starts, the way part 4 applies its switches (CONTRACTS-4.md 10.5), and a change counts from the next prompt (10.6). Bastion never writes the agent's own settings file for a profile: that is section 22, and the owner's terminal stays as it is. The flags and keys are from the vendors' docs, read on 24 Nov (103.7). None was tried in a chat of Bastion.
+
+| Part | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| Model and effort | `--model`, `--effort` | `model` of `thread/start`, and `-c model_reasoning_effort` | `model` of the agent entry in `OPENCODE_CONFIG_CONTENT` (CONTRACTS-5.md 7.1) |
+| How often it asks | `--permission-mode` (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` and others), as 81.6 maps Auto and Ask | `approvalPolicy`: `on-request`, `never`, or a granular one | `ask` or `allow` in the rules of the agent entry |
+| Plan first | `--permission-mode plan` | A read-only sandbox until the owner says yes | OpenCode's own `plan` agent |
+| Sandbox and network | No sandbox in Bastion (CONTRACTS-5.md 5.7, rule 6). Read only is `Edit` and `Write` on Deny, and the rules on `Bash` | Bastion's own sandbox `permissions.pitwall`: its folders "read" in place of "write", and `network.enabled` | No sandbox key found. Read only is `edit` on Deny |
+| Built-in tools, and rules by prefix | `--allowedTools` and `--disallowedTools`, and `permissions` `allow`, `ask`, `deny` in `--settings`, for example `Bash(git push *)` on Ask. Deny wins, then Ask, then Allow | On or Off only, through its `features` (CONTRACTS-4.md 10.5). Commands ask through the sandbox and `approvalPolicy`. **No Ask for each built-in tool** | Rules `allow`, `ask`, `deny` with patterns, the last match wins (`bash` is `shell` in OpenCode's V2 config) |
+| Tools of the hub (every outside MCP server, `run_agent`, `device_run`) | The engine, the same for the three: Deny is not in `tools/list`, Ask is the engine's card, Allow runs (CONTRACTS-4.md 5.3 and 9) | The same | The same |
+| The agent's own MCP servers | `--mcp-config` with `--strict-mcp-config` keeps only the servers of the profile. Rules `mcp__<server>` or `mcp__<server>__<tool>`, with `*` after the server name | Off in Bastion (CONTRACTS-5.md 14). Codex itself has `enabled_tools`, `disabled_tools` and `tools.<tool>.approval_mode` for each server | Off in Bastion (CONTRACTS-5.md 14). OpenCode itself has rules on `<server>_<tool>`, with globs |
+| Skills | Rules on Claude's `Skill` tool deny the skills that the profile leaves out (the exact form of the rule to check before the build) | `skills.config`, `enabled` false for each skill left out | The permission of the `skill` tool (a rule for each skill name: not checked) |
+| Instructions | Added to the start instruction that each agent already gets (ARCHITECTURE.md 22.3) | The same, in `developerInstructions` | The same, in `instructions` |
+| Limits | The engine counts turns, time and the share of the limit, and stops at the cap. The same for the three | The same | The same |
+
+**What an agent cannot hold is greyed, with the reason.** For Codex, Ask on a built-in tool is greyed: "Codex asks for commands through its sandbox, not for each tool." A part that none of the three holds, the engine holds, or the editor does not offer it.
+
+**Why the hub matters here.** Claude Code is the only agent that keeps its own MCP servers in a chat of Bastion, and its rules are its own. The rules of Codex and OpenCode for their own servers are never used, since those servers are off. So every Allow, Ask and Deny on an MCP tool that must hold for all three agents is the engine's, at the hub.
+
+### 103.6 Rules
+
+- **The engine holds the agent to the profile, not the prompt** (7.3). A tool on Deny is not in the agent's list and is refused if called. Ask is the engine's card. A line of the profile that the agent itself must apply (103.5) is given as a flag at its start, never as a sentence in the prompt.
+- **What is off in a place stays off in every profile.** A tool or a server turned off for the organization or the workspace (the switches of part 4) is off in every profile there, as 81.6 says of Auto. The "never" lines of 7.3 (see a secret) hold in every profile. A profile picks inside what the place allows.
+- **No profile goes past the ship level (7.4) or the level of the workspace (97).** "Auto" in a profile does not push to main on a "You review" repository.
+- **An agent never changes its own profile,** and never starts another agent with a freer one (7.3: it never gives another agent more than it has). The engine compares the two profiles line by line when `run_agent` asks for one. A freer line is the engine's card.
+- **Chief proposes, the owner saves.** Chief may propose a new profile or a change, as an item on "Needs you" (30), with the lines that change. Only the owner saves it (7.3: "Change settings, modes or roles").
+- **A profile holds no secret.** It names a connection (103.2, point 3), and the secret stays in the protected store. So a profile can be exported, copied to another Mac ("Set up this Mac", 3.3), or kept in git.
+- **A profile in a repository can only narrow.** A file of `.bastion/profiles/` (the idea of 7.1) can turn tools off and ask more often. It can never turn a tool on, choose Auto, or open the network. Anyone who can push to the repository writes that file.
+- **A model that is gone is said.** When the model of a profile is no longer in the host's list, the chat start says which one, and offers the default. It never picks another model silently.
+- **A log of each change** of a profile, and of each change of profile on a chat, with the lines that changed (the log of 7.3).
+- **A profile belongs to a host,** since it names the host's agents and servers, with the machine chip of section 1. A copy to another host matches the connections by name and lists the ones that are missing there.
+
+### 103.7 What others do, and what we take
+
+Read on 24 Nov, in each vendor's docs.
+
+| Who | What they have | What we take |
+|---|---|---|
+| Claude Code, sub-agents and permissions | A sub-agent is a file `.claude/agents/<name>.md`: `model`, `effort`, `tools` and `disallowedTools`, `permissionMode`, `mcpServers`, `skills`, `hooks`, `maxTurns`. A whole session starts as one with `claude --agent <name>`. Permission rules `allow`, `ask`, `deny`, for MCP `mcp__<server>` or `mcp__<server>__<tool>`. An output style is only instructions: "nothing enforces it". A sub-agent's `permissionMode` is ignored when its parent runs in `bypassPermissions`, `acceptEdits` or `auto` | The closest thing to a profile: its parts are our list (103.1), its rules are how a profile reaches a Claude chat (103.5). The engine compares a nested chat's profile with its parent's, line by line (103.6) |
+| Codex | Profiles are files, `~/.codex/<name>.config.toml`, picked with `--profile` for one run; since 0.134.0 the `[profiles.<name>]` tables are no longer read. For each MCP server: `enabled_tools`, `disabled_tools`, `default_tools_approval_mode` and `tools.<tool>.approval_mode` (`auto`, `prompt`, `writes`, `approve`; `writes` asks for the tools not marked read-only). Its custom agents (`.codex/agents/`) cannot change the sandbox, the approvals or the MCP servers | Ask for each MCP tool, and "ask for the tools that write" as one click (103.2, point 2). A profile picked for each chat in the app, not a flag for each run |
+| OpenCode | Agents in the config or in `.opencode/agents/<name>.md`: `mode`, `model`, a prompt, `steps`, and permission rules (an action, a resource, `allow`, `ask` or `deny`; the last match wins). MCP tools are `<server>_<tool>`, with globs (`context7_*`). Tab changes the agent | Ordered rules with patterns, for commands and paths |
+| Cursor | Custom modes were removed in 2.1 (Nov 2025), exported as commands, which hold no tool control. Its sub-agents (`.cursor/agents/`) have a model and `readonly`, and "inherit all tools". MCP servers on or off, for each server. Its CLI has `Mcp(server:tool)` in `allow` and `deny`, and no ask | A warning: a mode that held only a prompt was dropped. A profile holds what the engine enforces |
+| VS Code and Copilot | Custom agents, `.agent.md` in `.github/agents`: `tools` (with `<server>/*`), `model`, `mcp-servers`, handoffs, picked in the Agent menu. Its Tools picker turns on and off each tool of a server. Approvals are kept for each tool, not for each agent | The picker of each tool of a server, and the pick in the composer |
+| Conductor | Model, plan mode, fast mode and thinking for one chat. Defaults in `~/.conductor/settings.toml`. No saved set | What Bastion adds |
+| MCP (spec of 28 Jul 2026) | The hints `readOnlyHint`, `destructiveHint` (true by default), `idempotentHint` and `openWorldHint` (true by default). Clients "MUST consider tool annotations to be untrusted unless they come from trusted servers", and a human "SHOULD" be able to deny a call | The marks of 103.2, point 2: they fill in a choice that the owner sees, and never decide alone |
+
+**What nobody does.** One named set, picked for each chat, that holds the model, Allow, Ask or Deny for each MCP tool, the skills, the approvals and the sandbox, and that holds the same on every agent. Each vendor writes an MCP tool its own way in its rules (`mcp__s__t`, `tools.t` of `mcp_servers.s`, `s_t`, `Mcp(s:t)`, `s/*`), so no rule carries from one agent to the next. Bastion's hub sees every call of every agent, so one rule holds for all three.
+
+Sources: [Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents), [Claude Code permissions](https://code.claude.com/docs/en/permissions), [Claude Code settings](https://code.claude.com/docs/en/settings), [Claude Code output styles](https://code.claude.com/docs/en/output-styles), [Codex advanced config](https://learn.chatgpt.com/docs/config-file/config-advanced), [Codex config reference](https://learn.chatgpt.com/docs/config-file/config-reference), [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp.md), [Codex sub-agents](https://learn.chatgpt.com/docs/agent-configuration/subagents.md), [OpenCode agents](https://opencode.ai/docs/agents/), [OpenCode permissions](https://opencode.ai/docs/permissions/), [OpenCode MCP servers](https://opencode.ai/docs/mcp-servers/), [Cursor 2.1](https://cursor.com/changelog/2-1), [Cursor sub-agents](https://cursor.com/docs/subagents), [Cursor CLI permissions](https://cursor.com/docs/cli/reference/permissions), [VS Code custom agents](https://code.visualstudio.com/docs/agents/reference/custom-agent-file-reference), [VS Code agent tools](https://code.visualstudio.com/docs/copilot/agents/agent-tools), [Conductor modes](https://www.conductor.build/docs/concepts/agent-modes), [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools), [MCP schema](https://modelcontextprotocol.io/specification/2026-07-28/schema), [GitHub MCP server](https://github.com/github/github-mcp-server), [its remote server](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md), [Supabase MCP](https://supabase.com/docs/guides/getting-started/mcp).
+
+### 103.8 Open questions, each with a proposal
+
+1. A profile, a mode and a role: one thing or three? Proposal: a profile is the mode of 7.1, under the owner's word. A role (7.2) is a profile plus what the engine lets it do outside its chat: "Reviewer" becomes a profile, Chief stays a role. This answers the first question of 7.5.
+2. One agent for each profile, or one profile for every agent? Proposal: one agent each. "Copy for Codex" maps each line that Codex can hold and lists the rest.
+3. Edit on the iPhone? Proposal: pick on the phone, edit on the Mac, at first.
+4. The switches of part 4: limits under every profile (the proposal of 103.6), or replaced by the profiles?
+5. A profile for each chat, or for each workspace? Proposal: for each chat, with a default for each workspace.
+6. Rules on the arguments of a tool (103.2, point 5): in the first version or later? Proposal: later.
+7. Connections, two logins or two settings of one server (103.2, point 3): in the first version? Proposal: yes for the server's own read-only setting, the strongest guard there is. A second login later.
+8. Where in PLAN.md? Proposal: with part 4 (tools) and part 5 (agents), after PR #129, whose Settings → Approvals becomes the line "How often it asks".
+
+### 103.9 Status
+
+Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check.
+
+## 104. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -10059,6 +10212,7 @@ Sources: [Anthropic: effective harnesses for long-running agents](https://anthro
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
+- Idea added 24 Nov, idea only and not started: 103, profiles: a saved setup that the owner names and picks for a chat, with the agent and model, how often it asks, each built-in tool, each MCP server and each of its tools on Allow, Ask or Deny, the server's own permissions as connections (GitHub read only, Supabase `read_only` and `project_ref`), the skills, the other agents, the instructions and the limits. It makes the modes of 7.1 concrete. Not in PLAN.md. 99 and 100 are held by PR #122 and PR #123, and 101 and 102 by another workspace, none merged yet. 103 points at 1, 3.3, 6, 7, 7.1, 7.2, 7.3, 7.4, 7.5, 9, 12, 22, 22.4, 27, 30, 70, 79.8, 81.6 (PR #129), 93 and 97, at ARCHITECTURE.md 22.3, at CONTRACTS-4.md sections 5.3, 6, 7, 9, 10 and 12, and at CONTRACTS-5.md 5.7, 7.1 and 14. One sentence in 1 and one in 7.1 point at 103. "Still to do for this list" moved from 98 to 104.
 - Idea added 23 Nov, idea only and not started: 82, "Needs you" as a workbench: the card on the right is a draft that the owner fills (text, voice notes, pins, files, a talk with Chief), sent with one Send at the top right; PRs from GitHub as items, with their message, files, a visual and the running server; and a visual for each item, made as data by plain code, the agent or one small call (83). Not in PLAN.md. 82 points at 5, 8, 30, 35, 41, 56 and 73. One sentence in section 30 points at 82.
 - Idea added 23 Nov, idea only and not started: 83, small calls: one structured answer from a small model, the same through Claude Code (`--json-schema`), Codex (`--output-schema`) and OpenCode (to check); a chat's title from its first message, and a summary at the top right of the chat after every 3 messages of the owner. Not in PLAN.md. 83 points at 5.2, 30, 44, 82 and ARCHITECTURE.md 19 and 21. 82.7 now makes its visuals with it, not with Chief. One sentence in 5.2 points at 83.
 - Idea added 23 Nov (asked 21 Nov), idea only and not started: 99, three levels of agent: the agent of a chat, an agent of each workspace over its chats, and Chief over everything, and talking to just one workspace. Not in PLAN.md. 98 was "Still to do for this list", so 99 was the next free number. 99 points at 5, 5.2, 5.3, 5.4, 5.5, 5.8.4, 5.8.5, 7.1, 7.2, 7.3, 30, 32, 35, 37, 45, 73, 93 and 97. One sentence in 7.2 and one in 97.7 point at 99. "Still to do for this list" moved from 98 to 100; PR #132 then took 101 and moved it to 102.
