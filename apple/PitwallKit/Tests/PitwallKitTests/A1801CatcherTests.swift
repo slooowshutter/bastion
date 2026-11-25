@@ -74,7 +74,8 @@ private let a1801Page: @Sendable (OAuthRedirect) -> String = { redirect in
 }
 
 /// A catcher of X on its fixed port, once the port is free: a catcher that a test before stopped lets it go a few
-/// milliseconds later (its listener closes on its own queue).
+/// milliseconds later (its listener closes on its own queue), and a run of these tests in another process (a gate of
+/// another workspace) may hold it for a moment.
 private func a1801Listen(wait: TimeInterval = 10) async throws -> OAuthCatcher {
     let start = ContinuousClock.now
     while true {
@@ -82,7 +83,7 @@ private func a1801Listen(wait: TimeInterval = 10) async throws -> OAuthCatcher {
         do {
             #expect(try await catcher.start(port: Limits.xLoginPort, path: "/x/callback", page: a1801Page) == Limits.xLoginPort)
             return catcher
-        } catch OAuthCatcherError.busy where ContinuousClock.now - start < .seconds(2) {
+        } catch OAuthCatcherError.busy where ContinuousClock.now - start < .seconds(60) {
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -117,15 +118,17 @@ struct A1801FixedPortTests {
     @Test func a1801_aCatcherSaysWhenItsPortIsFreeAgain() async throws {
         // Never started: nothing to wait for.
         await OAuthCatcher(wait: 10).released()
-        // Stopped while it listens: once `released` returns, another catcher takes the port at the first try.
-        for _ in 1...5 {
-            let catcher = try await a1801Listen()
+        // Stopped while it listens: once `released` returns, another catcher takes the same port at the first try (a
+        // port of the system's choice, made fixed here: no other test asks for it by its number).
+        let probe = OAuthCatcher(wait: 10)
+        let port = try await probe.start()
+        probe.stop()
+        await probe.released()
+        for _ in 1...6 {
+            let catcher = OAuthCatcher(wait: 10)
+            #expect(try await catcher.start(port: port, path: "/x/callback", page: a1801Page) == port)
             catcher.stop()
             await catcher.released()
-            let next = OAuthCatcher(wait: 10)
-            #expect(try await next.start(port: Limits.xLoginPort, path: "/x/callback", page: a1801Page) == Limits.xLoginPort)
-            next.stop()
-            await next.released()
         }
         // Closed at the end of its sign-in, and failed on a busy port: free too.
         let catcher = try await a1801Listen()

@@ -768,11 +768,35 @@ private func a1801State(of page: URL?) throws -> String {
     return try #require(URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
 }
 
+/// One GET of the test's browser: its status and page, nil when nothing answered. Its answer comes from URLSession's
+/// own queue to the main actor: no thread of Swift's pool is needed, which the whole suite holds for minutes.
+@MainActor
+private func a1801Get(_ url: URL) async -> (status: Int, body: String)? {
+    await withCheckedContinuation { continuation in
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            guard error == nil, let response = response as? HTTPURLResponse else { return continuation.resume(returning: nil) }
+            continuation.resume(returning: (response.statusCode, String(decoding: data ?? Data(), as: UTF8.self)))
+        }.resume()
+    }
+}
+
 /// What the browser does after X: it goes to the redirect, on the test's port; the page's status and text.
+@MainActor
 private func a1801Follow(port: UInt16, query: String) async throws -> (status: Int, body: String) {
     let url = try #require(URL(string: "http://127.0.0.1:\(port)\(VaultX.callbackPath)?\(query)"))
-    let (data, response) = try await URLSession.shared.data(from: url)
-    return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
+    let answer = await a1801Get(url)
+    return try #require(answer)
+}
+
+/// A port of the system's choice, free again: the fixed port of a test, as 47615 is the app's (which the tests of
+/// PitwallKit take, in another process that may run beside this one).
+@MainActor
+private func a1801FreePort() async throws -> UInt16 {
+    let probe = OAuthCatcher(wait: 10)
+    let port = try await probe.start()
+    probe.stop()
+    await probe.released()
+    return port
 }
 
 @MainActor @Test func a1801_signInWithXGoesThroughTheCatcherAndTheHostFinishesIt() async throws {
@@ -823,7 +847,7 @@ private func a1801Follow(port: UInt16, query: String) async throws -> (status: I
     #expect(try await a1801Follow(port: port, query: "code=evil").status == 400)
     // Another path of the port is not the sign-in's.
     let other = try #require(URL(string: "http://127.0.0.1:\(port)/callback?state=x&code=y"))
-    #expect((try await URLSession.shared.data(from: other).1 as? HTTPURLResponse)?.statusCode == 404)
+    #expect(await a1801Get(other)?.status == 404)
     #expect(bench.feed.facts.account == .waiting && bench.hosts.finishes().isEmpty)
     // Cancel: the catcher closes, nothing goes to the host, and Sign in with X is back.
     bench.feed.cancelSignIn()
@@ -843,30 +867,22 @@ private func a1801Follow(port: UInt16, query: String) async throws -> (status: I
     #expect(feed.facts.accountError == "This sign-in is too old. Sign in again." && feed.facts.account == .signedOut(problem: ""))
 }
 
-/// The tests that take X's own port, 47615, one after the other.
-@Suite(.serialized)
-@MainActor
-struct A1801FixedPortTests {
-    @Test func a1801_aBusyPortSaysWhatToDoAndXsRefusalSaysWhatXSaid() async throws {
-        try await a1801BusyPortAndXsRefusal()
+@MainActor @Test func a1801_aSignInRightAfterACancelWaitsUntilThePortIsFree() async throws {
+    let bench = A1801Bench()
+    bench.hosts.home.clientID = a1801ClientID
+    // A catcher on one fixed port, as the app's on 47615: Cancel, and Sign in with X again at once, on the same port.
+    let port = try await a1801FreePort()
+    bench.feed.actions.listen = { catcher in _ = try await catcher.start(port: port, path: VaultX.callbackPath, page: VaultX.browserText) }
+    bench.shown()
+    let opened = bench.opened
+    let feed = bench.feed
+    for round in 1...3 {
+        bench.feed.signIn(hostID: "home")
+        try await waitUntil("X's page opens, round \(round)", seconds: 60) { opened.values.count == round || feed.facts.accountError != nil }
+        #expect(feed.facts.accountError == nil && feed.facts.account == .waiting, "round \(round): \(feed.facts.accountError ?? "")")
+        bench.feed.cancelSignIn()
     }
-
-    @Test func a1801_aSignInRightAfterACancelWaitsUntilThePortIsFree() async throws {
-        let bench = A1801Bench()
-        bench.hosts.home.clientID = a1801ClientID
-        // The app's own catcher, on 47615, as the app's sign-in: Cancel, and Sign in with X again at once.
-        bench.feed.actions.listen = VaultActions().listen
-        bench.shown()
-        let opened = bench.opened
-        let feed = bench.feed
-        for round in 1...3 {
-            bench.feed.signIn(hostID: "home")
-            try await waitUntil("X's page opens, round \(round)", seconds: 60) { opened.values.count == round || feed.facts.accountError != nil }
-            #expect(feed.facts.accountError == nil && feed.facts.account == .waiting, "round \(round): \(feed.facts.accountError ?? "")")
-            bench.feed.cancelSignIn()
-        }
-        #expect(bench.hosts.begins().count == 3 && bench.hosts.finishes().isEmpty)
-    }
+    #expect(bench.hosts.begins().count == 3 && bench.hosts.finishes().isEmpty)
 }
 
 /// A door a test opens: what waits at it goes on then.
@@ -926,27 +942,21 @@ private final class A1801Door {
     bench.feed.cancelSignIn()
 }
 
-@MainActor
-private func a1801BusyPortAndXsRefusal() async throws {
-    // Another app holds X's port: the app's own catcher says so, and nothing goes to the host. (The holder takes it
-    // once a catcher of a test before has let it go.)
-    var held: OAuthCatcher?
-    let start = ContinuousClock.now
-    while held == nil, ContinuousClock.now - start < .seconds(5) {
-        let holder = OAuthCatcher(wait: 30)
-        if (try? await holder.start(port: Limits.xLoginPort, path: "/held", page: { _ in "" })) != nil { held = holder }
-        try await Task.sleep(for: .milliseconds(20))
-    }
-    let holder = try #require(held)
+@MainActor @Test func a1801_aBusyPortSaysWhatToDoAndXsRefusalSaysWhatXSaid() async throws {
+    // Another app holds the port of the sign-in: the catcher says so, with the port, and nothing goes to the host. (A
+    // port of the test's: the app's, 47615, is the PitwallKit tests'.)
+    #expect(VaultX.busyText(port: Limits.xLoginPort) == "Another app holds port 47615. Close it and try again.")
+    let holder = OAuthCatcher(wait: 30)
     defer { holder.stop() }
+    let port = try await holder.start()
     let bench = A1801Bench()
     bench.hosts.home.clientID = a1801ClientID
-    bench.feed.actions.listen = VaultActions().listen
+    bench.feed.actions.listen = { catcher in _ = try await catcher.start(port: port, path: VaultX.callbackPath, page: VaultX.browserText) }
     bench.shown()
     bench.feed.signIn(hostID: "home")
     let feed = bench.feed
     try await waitUntil("the sign-in stops", seconds: 60) { feed.facts.accountError != nil }
-    #expect(feed.facts.accountError == "Another app holds port 47615. Close it and try again.")
+    #expect(feed.facts.accountError == "Another app holds port \(port). Close it and try again.")
     #expect(feed.facts.account == .signedOut(problem: "") && bench.hosts.begins().isEmpty)
     holder.stop()
     await holder.released()
@@ -985,7 +995,7 @@ private func a1801BusyPortAndXsRefusal() async throws {
     // The redirect finds no catcher; nothing reaches either host.
     let port = try #require(catchers.ports.first)
     let url = try #require(URL(string: "http://127.0.0.1:\(port)\(VaultX.callbackPath)?state=\(state)&code=good-code"))
-    _ = try? await URLSession.shared.data(from: url)
+    #expect(await a1801Get(url) == nil)
     try await Task.sleep(for: .milliseconds(200))
     #expect(bench.hosts.finishes().isEmpty && bench.feed.facts.account == .noClientID && bench.feed.facts.accountError == nil)
 }

@@ -97,8 +97,12 @@ public final class OAuthCatcher: Sendable {
     ///
     /// Throws `.listen` when the listener does not start, and `.stopped` after
     /// `stop` or a first `start` (card A971c): one listener per catcher.
-    public func start() async throws -> UInt16 {
-        try await listen(port: .any, path: "/callback", page: { _ in Self.closeTabText })
+    ///
+    /// Card A1801. On the caller's actor (`isolation`), as the waits below: no
+    /// thread of Swift's pool, which other work can hold for long, is needed
+    /// to start the listener or to wait for it.
+    public func start(isolation: isolated (any Actor)? = #isolation) async throws -> UInt16 {
+        try await listen(port: .any, path: "/callback", page: { _ in Self.closeTabText }, isolation: isolation)
     }
 
     /// Card A1801 (CONTRACTS-18.md 3.2). As `start()`, on `port` only (never
@@ -106,23 +110,26 @@ public final class OAuthCatcher: Sendable {
     /// browser's page after the redirect of the flow saying `page(redirect)`
     /// (plain text, escaped here). Another listener holds the port: `.busy`.
     /// The sign-in to X: `Limits.xLoginPort` and `/x/callback`.
-    public func start(port: UInt16, path: String, page: @escaping @Sendable (OAuthRedirect) -> String = { _ in OAuthCatcher.closeTabText })
-        async throws -> UInt16
-    {
-        try await listen(port: NWEndpoint.Port(rawValue: port) ?? .any, path: path, page: page)
+    public func start(
+        port: UInt16, path: String, page: @escaping @Sendable (OAuthRedirect) -> String = { _ in OAuthCatcher.closeTabText },
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> UInt16 {
+        try await listen(port: NWEndpoint.Port(rawValue: port) ?? .any, path: path, page: page, isolation: isolation)
     }
 
     /// Card A1801. Returns once the catcher holds no port: its listener has stopped (closed, or failed), or it never
     /// had one. A listener lets its port go a moment after the catcher closes, on its own queue: a new catcher on the
     /// same fixed port waits for this first.
-    public func released() async {
-        await state.released()
+    public func released(isolation: isolated (any Actor)? = #isolation) async {
+        await withCheckedContinuation(isolation: isolation) { state.whenReleased($0) }
     }
 
     /// What the browser's page says after the redirect of an MCP login.
     public static let closeTabText = "You can close this tab and go back to Bastion."
 
-    private func listen(port: NWEndpoint.Port, path: String, page: @escaping @Sendable (OAuthRedirect) -> String) async throws -> UInt16 {
+    private func listen(
+        port: NWEndpoint.Port, path: String, page: @escaping @Sendable (OAuthRedirect) -> String, isolation: isolated (any Actor)?
+    ) async throws -> UInt16 {
         let parameters = NWParameters.tcp
         // No address reuse: no other process may bind the same port beside us.
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
@@ -132,7 +139,7 @@ public final class OAuthCatcher: Sendable {
         } catch {
             throw OAuthCatcherError.listen(String(describing: error))
         }
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation(isolation: isolation) { continuation in
             state.begin(listener: listener, port: port.rawValue, path: path, page: page, wait: wait, continuation: continuation)
         }
     }
@@ -143,8 +150,8 @@ public final class OAuthCatcher: Sendable {
     /// its `state` is this one and `400` when not. Throws `.expired` after
     /// the wait, `.stopped` after `stop`, with no `start`, or while another
     /// `redirect` waits.
-    public func redirect(forState state: String) async throws -> OAuthRedirect {
-        try await self.state.waitForRedirect(state: state)
+    public func redirect(forState state: String, isolation: isolated (any Actor)? = #isolation) async throws -> OAuthRedirect {
+        try await withCheckedThrowingContinuation(isolation: isolation) { self.state.waitForRedirect(state: state, continuation: $0) }
     }
 
     /// Closes the listener and its connections. A `redirect` that waits
@@ -280,17 +287,16 @@ private final class CatcherState: @unchecked Sendable {
         }
     }
 
-    func released() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            guard started, !listenerGone else {
-                lock.unlock()
-                continuation.resume()
-                return
-            }
-            releaseWaiters.append(continuation)
+    /// Resumes `continuation` once the listener has stopped, or at once when it has, or never started.
+    func whenReleased(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        guard started, !listenerGone else {
             lock.unlock()
+            continuation.resume()
+            return
         }
+        releaseWaiters.append(continuation)
+        lock.unlock()
     }
 
     /// The listener stopped: its port is free.
@@ -303,33 +309,32 @@ private final class CatcherState: @unchecked Sendable {
         for waiter in waiters { waiter.resume() }
     }
 
-    func waitForRedirect(state expected: String) async throws -> OAuthRedirect {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            // A second wait would leave the first one hanging.
-            if !started || stopped || closed || expectedState != nil || redirectContinuation != nil {
-                lock.unlock()
-                continuation.resume(throwing: OAuthCatcherError.stopped)
-                return
-            }
-            if expired {
-                lock.unlock()
-                continuation.resume(throwing: OAuthCatcherError.expired)
-                return
-            }
-            expectedState = expected
-            redirectContinuation = continuation
-            let waiting = early
-            early.removeAll()
-            let wait = self.wait
+    /// Card A1801: given the caller's continuation, so the wait needs no thread of Swift's pool (`redirect`).
+    func waitForRedirect(state expected: String, continuation: CheckedContinuation<OAuthRedirect, Error>) {
+        lock.lock()
+        // A second wait would leave the first one hanging.
+        if !started || stopped || closed || expectedState != nil || redirectContinuation != nil {
             lock.unlock()
-            // Card A971. The login's wait, from now: the page is open, the redirect may come.
-            queue.asyncAfter(deadline: .now() + wait) {
-                self.expire()
-            }
-            for (redirect, connection) in waiting {
-                answer(redirect, on: connection)
-            }
+            continuation.resume(throwing: OAuthCatcherError.stopped)
+            return
+        }
+        if expired {
+            lock.unlock()
+            continuation.resume(throwing: OAuthCatcherError.expired)
+            return
+        }
+        expectedState = expected
+        redirectContinuation = continuation
+        let waiting = early
+        early.removeAll()
+        let wait = self.wait
+        lock.unlock()
+        // Card A971. The login's wait, from now: the page is open, the redirect may come.
+        queue.asyncAfter(deadline: .now() + wait) {
+            self.expire()
+        }
+        for (redirect, connection) in waiting {
+            answer(redirect, on: connection)
         }
     }
 
