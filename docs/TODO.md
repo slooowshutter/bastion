@@ -217,6 +217,8 @@ The owner asked to see "everything that is connected on the network, the account
 
 Nothing else on the network is scanned.
 
+**Where the list opens (note hp-1, 25 Nov).** A tap on the host pill at the top right of the iPhone's Workspaces ("● 14-inch") opens the list as a sheet; on the Mac, the click on the Machine item of the status bar, which lists the Macs today. The dot of the pill becomes the state of the host (green connected, amber connecting, grey or red "can't reach"), not only the color of the machine. Today the pill does nothing on a tap. What the apps show today for a host that does not answer is in `notes/2026-11-25-owner-notes-host-pill.md`. Not started.
+
 ### 3.2 "Make this Mac a server"
 
 - One button. The engine of that Mac starts to listen to the owner's other devices. The phone and the other Macs can then start and continue work on it.
@@ -322,6 +324,7 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | A list of every computer that is connected, the iPhone too | 3.1, "Every device, the phone too" |
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
+| A tap on the pill top right ("● 14") opens the list of devices (25 Nov) | 3.1, "Where the list opens" |
 
 ### 3.6 Open a device to see what it can do, and what it cannot
 
