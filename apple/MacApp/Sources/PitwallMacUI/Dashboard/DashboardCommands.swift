@@ -9,7 +9,8 @@ import PitwallKit
 // is not asked: the page names it. The app's commands go through its
 // connections (`Connection.run`); the fixture's (`PitwallApp --fixture`) are
 // answered at once by a host in memory (`DashboardSampleHost`, with its talks
-// since card A1102: `DashboardTalksSampleHost`), so a picture drawn before any
+// since card A1102: `DashboardTalksSampleHost`; its posts from X and its asks
+// since card A1802: `DashboardXSampleHost`), so a picture drawn before any
 // task runs shows its sample.
 
 /// A row of a list read from several hosts: its host and its ID there.
@@ -67,9 +68,14 @@ struct DashboardCommands {
         }
     }
 
-    /// The fixture's: its window's hosts, each connected, answered by `host` at once.
-    static func sample(_ host: DashboardTalksSampleHost, hosts: @escaping @MainActor () -> [WorkHost]) -> DashboardCommands {
-        DashboardCommands(hosts: hosts, isReady: { _ in true }, send: { hostID, command, done in done(host.answer(command, onHost: hostID)) })
+    /// The fixture's: its window's hosts, each connected, answered by `host` at once; the commands of part 18 by
+    /// `x` (card A1802).
+    static func sample(
+        _ host: DashboardTalksSampleHost, x: DashboardXSampleHost = .fixture(), hosts: @escaping @MainActor () -> [WorkHost]
+    ) -> DashboardCommands {
+        DashboardCommands(
+            hosts: hosts, isReady: { _ in true },
+            send: { hostID, command, done in done(x.answer(command, onHost: hostID) ?? host.answer(command, onHost: hostID)) })
     }
 
     // Which commands a Dashboard sends.
