@@ -28,6 +28,7 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
 use crate::engine::Engine;
+use crate::helpers::Group;
 
 /// The program of an agent (3.4), in this order:
 ///
@@ -315,7 +316,7 @@ async fn run_check(
             return None;
         }
     };
-    let pid = child.id();
+    let mut group = Group::of(&child);
     let stdout = child.stdout.take();
     let ended = tokio::time::timeout(wait, async {
         let line = match stdout {
@@ -326,17 +327,17 @@ async fn run_check(
     })
     .await;
     match ended {
-        Ok((line, Ok(status))) => Some((status, line)),
+        Ok((line, Ok(status))) => {
+            group.ended();
+            Some((status, line))
+        }
         Ok((_, Err(error))) => {
+            group.ended();
             tracing::warn!(agent = %agent_id, command = %what, %error, "a command of check_agent could not be waited for");
             None
         }
         Err(_) => {
-            if let Some(group) = pid.and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-                && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            {
-                tracing::warn!(agent = %agent_id, command = %what, %error, "a command of check_agent could not be killed at its limit");
-            }
+            group.kill();
             tracing::warn!(agent = %agent_id, command = %what, wait_ms = wait.as_millis() as u64, "a command of check_agent did not end in time");
             None
         }

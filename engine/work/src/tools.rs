@@ -11,6 +11,8 @@ use pitwall_core::limits::{TOOL_OUTPUT_MAX_BYTES, TOOL_WHOLE_OUTPUT_MAX_BYTES};
 use pitwall_protocol::pb::ErrorCode;
 use tokio::io::AsyncReadExt;
 
+use crate::helpers::{Group, drain};
+
 /// Where the two programs are. A test puts a script in the place of `gh`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tools {
@@ -325,36 +327,19 @@ async fn run_with(
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| EngineError::new(ErrorCode::ToolFailed, format!("{what} did not start: {error}")))?;
-    let pid = child.id();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let mut group = Group::of(&child);
     // Both pipes are read while the tool runs: a full pipe would stop it.
     // The readers are tasks of their own that fill a shared buffer, because
-    // the end of the tool is not the end of its pipes: a process that it left
-    // behind (ssh keeps one for its shared connection) can hold them open.
+    // the end of the tool is not the end of its pipes (`drain`).
     let (out, err) = (Kept::default(), Kept::default());
-    let readers = [
-        tokio::spawn(read_end(stdout, out.clone(), whole)),
-        tokio::spawn(read_end(stderr, err.clone(), None)),
-    ];
+    let mut readers = tokio::task::JoinSet::new();
+    readers.spawn(read_end(child.stdout.take(), out.clone(), whole));
+    readers.spawn(read_end(child.stderr.take(), err.clone(), None));
     let ended = tokio::time::timeout(timeout, child.wait()).await;
-    if ended.is_ok() {
-        // The tool ended. Its output gets `TOOL_DRAIN` more to arrive.
-        let all = async {
-            for reader in &readers {
-                while !reader.is_finished() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            }
-        };
-        let _ = tokio::time::timeout(pitwall_core::limits::TOOL_DRAIN, all).await;
-    }
-    let read_to_end = readers[0].is_finished();
-    for reader in &readers {
-        reader.abort();
-    }
     match ended {
         Ok(status) => {
+            group.ended();
+            drain(&mut readers).await;
             let status = status.map_err(|error| EngineError::new(ErrorCode::ToolFailed, format!("{what}: {error}")))?;
             let run = ToolRun {
                 status: status.code(),
@@ -371,7 +356,7 @@ async fn run_with(
                     format!("{what} printed more than {max} bytes, the most that is read of a whole output"),
                 ));
             }
-            if pipe.broken || !read_to_end {
+            if pipe.broken || !pipe.done {
                 return Err(EngineError::new(
                     ErrorCode::ToolFailed,
                     format!("the output of {what} could not be read to its end"),
@@ -380,11 +365,7 @@ async fn run_with(
             Ok((run, std::mem::take(&mut pipe.bytes)))
         }
         Err(_) => {
-            if let Some(group) = pid.and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-                && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            {
-                tracing::warn!(%error, tool = %what, "the tool could not be killed at its time limit");
-            }
+            group.kill();
             Err(EngineError::new(
                 ErrorCode::ToolFailed,
                 format!("{what} did not end in {} seconds", timeout.as_secs()),
@@ -404,6 +385,8 @@ struct Pipe {
     over: bool,
     /// The read failed before the end.
     broken: bool,
+    /// The pipe was read to its end.
+    done: bool,
 }
 
 fn text_of(kept: &Kept) -> String {
@@ -424,7 +407,12 @@ async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, w
     let mut buf = [0u8; 8192];
     loop {
         match pipe.read(&mut buf).await {
-            Ok(0) => break,
+            Ok(0) => {
+                if let Ok(mut kept) = kept.lock() {
+                    kept.done = true;
+                }
+                break;
+            }
             Ok(n) => {
                 let Ok(mut kept) = kept.lock() else { break };
                 match whole {

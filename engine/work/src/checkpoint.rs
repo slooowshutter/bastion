@@ -19,6 +19,7 @@ use pitwall_protocol::pb::ErrorCode;
 use tracing::Instrument;
 
 use crate::git::Env;
+use crate::helpers::Group;
 use crate::tools::{ToolRun, Tools, run, run_to_file, run_to_vec};
 
 /// What `take` made or found.
@@ -1133,33 +1134,6 @@ pub async fn check_objects_within(
                 wait.as_secs()
             ),
         )),
-    }
-}
-
-/// The process group of one git command of a check, killed when this is
-/// dropped: at the limit of `check_objects`, or when a damaged object ends
-/// the check while git still runs. Each command runs in a group of its own.
-struct Group(Option<rustix::process::Pid>);
-
-impl Group {
-    fn of(child: &tokio::process::Child) -> Group {
-        Group(child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32)))
-    }
-
-    /// The command ended and was waited for: nothing is left to kill.
-    fn ended(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Some(group) = self.0
-            && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            && error != rustix::io::Errno::SRCH
-        {
-            tracing::warn!(%error, "a git command of the check of a checkpoint could not be killed");
-        }
     }
 }
 

@@ -1,10 +1,15 @@
 //! Small helpers that several files of the crate had each written again
-//! (fix wave "work", 25 Nov 2026): the atomic write of a file.
+//! (fix wave "work", 25 Nov 2026): the atomic write of a file, and the
+//! process group of a child with the drain of its pipes.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+use pitwall_core::limits::TOOL_DRAIN;
+use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::task::JoinSet;
 
 /// Makes the new file `path` (never an existing one, and no link followed)
 /// with `mode`, less the umask as `open` does, fills it with `fill`, and
@@ -52,6 +57,62 @@ fn remove_left(path: &Path) {
     {
         tracing::warn!(path = %path.display(), %error, "a file of a failed write could not be removed");
     }
+}
+
+/// The process group of a child started with `process_group(0)`. Dropped
+/// while armed, it gets `SIGKILL`: a run that was cancelled, or that passed
+/// its time limit, leaves nothing of what it started. `ended` disarms it
+/// once the leader was waited for: its ID can then be given again.
+pub(crate) struct Group(Option<Pid>);
+
+impl Group {
+    pub(crate) fn of(child: &tokio::process::Child) -> Group {
+        Group(child.id().and_then(|pid| Pid::from_raw(pid as i32)))
+    }
+
+    /// Sends `signal` to the group. A group that is gone already is no error.
+    pub(crate) fn signal(&self, signal: Signal) {
+        if let Some(group) = self.0
+            && let Err(error) = kill_process_group(group, signal)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::warn!(%error, ?signal, "a process group could not be signalled");
+        }
+    }
+
+    /// `SIGKILL` now, and nothing more at the drop.
+    pub(crate) fn kill(&mut self) {
+        self.signal(Signal::KILL);
+        self.0 = None;
+    }
+
+    /// The leader was waited for: nothing is killed at the drop.
+    pub(crate) fn ended(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Gives the readers of the pipes of a child that ended `TOOL_DRAIN` more,
+/// then stops those that are left: a process that the child left behind
+/// (ssh keeps one for its shared connection) can hold a pipe open. True
+/// when every reader ended.
+pub(crate) async fn drain(readers: &mut JoinSet<()>) -> bool {
+    let all = async {
+        while let Some(done) = readers.join_next().await {
+            if let Err(error) = done {
+                tracing::warn!(%error, "a reader of the pipe of a child failed");
+            }
+        }
+    };
+    let ended = tokio::time::timeout(TOOL_DRAIN, all).await.is_ok();
+    readers.abort_all();
+    ended
 }
 
 #[cfg(test)]
@@ -108,5 +169,46 @@ mod tests {
         write_new(&outside, 0o600, |file| file.write_all(b"x")).expect_err("there");
         assert_eq!(std::fs::read_to_string(&outside).expect("read"), "the owner's");
         assert!(std::fs::symlink_metadata(&link).expect("still there").is_symlink());
+    }
+
+    #[tokio::test]
+    async fn fix_work_a_group_dropped_armed_is_killed_and_a_drain_ends_at_its_limit() {
+        use tokio::io::AsyncReadExt;
+        // A shell that leaves a child behind with its stdout.
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & echo started"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn");
+        let group = Group::of(&child);
+        let Some(mut stdout) = child.stdout.take() else {
+            panic!("no stdout")
+        };
+        let mut readers = JoinSet::new();
+        readers.spawn(async move {
+            let mut out = Vec::new();
+            if let Err(error) = stdout.read_to_end(&mut out).await {
+                panic!("read: {error}");
+            }
+        });
+        child.wait().await.expect("the shell ends");
+        let started = std::time::Instant::now();
+        assert!(!drain(&mut readers).await, "the sleep holds the pipe");
+        assert!(started.elapsed() < TOOL_DRAIN * 3);
+        let Group(Some(pid)) = &group else { panic!("no group") };
+        let pid = *pid;
+        drop(group);
+        // The group is gone once its last process is reaped by init.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rustix::process::test_kill_process_group(pid).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "the group still lives");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // A drain of readers that ended is at once.
+        let mut done = JoinSet::new();
+        done.spawn(async {});
+        assert!(drain(&mut done).await);
     }
 }
