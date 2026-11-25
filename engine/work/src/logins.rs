@@ -1,6 +1,7 @@
 //! Card E25. GitHub logins and the git config of an organization: the folder
 //! of a login, the question to `gh` if it works, and the file that
-//! `GIT_CONFIG_GLOBAL` names (CONTRACTS-2.md section 7).
+//! `GIT_CONFIG_GLOBAL` names (CONTRACTS-2.md section 7). Card E1603: the
+//! login "GitHub on this machine" (CONTRACTS-16.md 4.1).
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -135,6 +136,43 @@ pub fn make_login_folder(folder: &Path) -> Result<(), EngineError> {
     std::fs::create_dir_all(folder).map_err(|error| EngineError::internal("the folder of the login", error))?;
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
         .map_err(|error| EngineError::internal("the mode of the folder of the login", error))
+}
+
+/// The ID of the login "GitHub on this machine" (CONTRACTS-16.md 4.1): a
+/// fixed UUID v4.
+pub const HOST_LOGIN_ID: &str = "00000000-0000-4000-8000-00000000c1a0";
+
+/// Its name in the lists of the app.
+pub const HOST_LOGIN_NAME: &str = "GitHub on this machine";
+
+/// The folder of the login "GitHub on this machine": `link`, its folder in
+/// `state/gh/`, is a link to `own`, the `~/.config/gh` of the host user, so
+/// every path that sets `GH_CONFIG_DIR` works unchanged. False, and nothing
+/// is touched, when `own` is not a folder. True when the link is made, or
+/// when something is at `link` already: that stays as it is, and the engine
+/// never removes it or what it points to.
+pub async fn link_host_login(own: &Path, link: &Path) -> Result<bool, EngineError> {
+    match tokio::fs::metadata(own).await {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(EngineError::internal("the gh folder of the host user", error)),
+    }
+    match tokio::fs::symlink_metadata(link).await {
+        Ok(_) => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(EngineError::internal("the folder of the GitHub login of this machine", error)),
+    }
+    if let Some(parent) = link.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| EngineError::internal("the folder of the GitHub logins", error))?;
+    }
+    match tokio::fs::symlink(own, link).await {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
+        Err(error) => Err(EngineError::internal("the link of the GitHub login of this machine", error)),
+    }
 }
 
 /// The variable that a process gets for this login: `GH_CONFIG_DIR`.

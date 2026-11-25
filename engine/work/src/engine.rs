@@ -564,6 +564,11 @@ impl Engine {
         for orphan in engine.orphans()? {
             tracing::warn!(%orphan, "an orphan of a workspace. Nothing is deleted");
         }
+        // The login "GitHub on this machine" (CONTRACTS-16.md 4.1), before
+        // the git config of the organizations that get it.
+        if let Err(error) = engine.host_login().await {
+            tracing::warn!(%error, "the GitHub login of this machine could not be offered");
+        }
         // 3. The git config of every organization.
         for organization in engine.store(|s| s.organizations())? {
             if let Err(error) = engine.write_gitconfig(&organization) {
@@ -1090,7 +1095,7 @@ impl Engine {
         }
     }
 
-    async fn run(&self, body: Body, caller: &Caller) -> Result<Outcome, EngineError> {
+    async fn run(&self, body: Body, caller: &Caller, command_id: &str) -> Result<Outcome, EngineError> {
         let local = caller.local;
         match body {
             Body::ListFolder(list) => {
@@ -1118,23 +1123,7 @@ impl Engine {
                 .await?;
                 Ok(Outcome::Repos(pb::RepoList { repos }))
             }
-            Body::CloneProject(clone) => {
-                let mut env = self.logged_in_env(&clone.git_login_id).await?;
-                env.extend(organization_env(
-                    self.paths(),
-                    &self.organization_or_first(&clone.organization_id)?,
-                    "",
-                ));
-                let row = add_clone::clone_project(
-                    &self.add_context()?,
-                    &env,
-                    &clone.repo,
-                    &self.checked_projects_folder().await?,
-                    &clone.organization_id,
-                )
-                .await?;
-                self.added(&row).await
-            }
+            Body::CloneProject(clone) => self.clone_project(command_id, clone).await,
             Body::CreateProject(create) => {
                 let login_env = if create.git_login_id.is_empty() {
                     None
@@ -1410,6 +1399,40 @@ impl Engine {
         Ok(logins::login_env(&folder))
     }
 
+    /// `clone_project` with its steps on the `host` stream (CONTRACTS-16.md
+    /// 3.2): `check` from the start (the login, the projects folder), then
+    /// `clone` and `open`. The steps change no snapshot.
+    async fn clone_project(&self, command_id: &str, clone: pb::CloneProject) -> Result<Outcome, EngineError> {
+        let registry = self.registry().clone();
+        let steps = add_clone::Steps::begin(
+            command_id,
+            &add_clone::CLONE_STEPS,
+            &self.inner.options.home,
+            Arc::new(move |steps| registry.publish(|_| Some(Event::CommandSteps(steps)))),
+        );
+        let result = async {
+            let mut env = self.logged_in_env(&clone.git_login_id).await?;
+            env.extend(organization_env(
+                self.paths(),
+                &self.organization_or_first(&clone.organization_id)?,
+                "",
+            ));
+            let row = add_clone::clone_with_steps(
+                &self.add_context()?,
+                &env,
+                &clone.repo,
+                &self.checked_projects_folder().await?,
+                &clone.organization_id,
+                Some(&steps),
+            )
+            .await?;
+            self.added(&row).await
+        }
+        .await;
+        steps.end(&result);
+        result
+    }
+
     /// After a project was added: its event, and the workspace of a plain folder.
     async fn added(&self, row: &ProjectRow) -> Result<Outcome, EngineError> {
         let project = self.publish_project(row).await;
@@ -1564,6 +1587,40 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    /// The login "GitHub on this machine" (CONTRACTS-16.md 4.1): the host
+    /// user's own `gh`, so a login that the machine has needs no new one.
+    /// When `~/.config/gh` is a folder, its folder in `state/gh/` is a link
+    /// to it and its row is there, and every organization with no login
+    /// gets it, with its event. Made at each start; never removed.
+    async fn host_login(&self) -> Result<(), EngineError> {
+        let own = self.inner.options.home.join(".config/gh");
+        if !logins::link_host_login(&own, &self.paths().gh_login(logins::HOST_LOGIN_ID)).await? {
+            return Ok(());
+        }
+        if self.store(|s| s.git_login(logins::HOST_LOGIN_ID))?.is_none() {
+            self.store(|s| {
+                s.insert_git_login(&GitLoginRow {
+                    git_login_id: logins::HOST_LOGIN_ID.to_string(),
+                    name: logins::HOST_LOGIN_NAME.to_string(),
+                    created_ms: now_ms(),
+                })
+            })?;
+        }
+        for mut organization in self.store(|s| s.organizations())? {
+            if !organization.git_login_id.is_empty() {
+                continue;
+            }
+            organization.git_login_id = logins::HOST_LOGIN_ID.to_string();
+            match self.store(|s| s.update_organization(&organization)) {
+                Ok(()) => self.publish_organization(&organization),
+                Err(error) => {
+                    tracing::warn!(%error, organization = %organization.name, "an organization did not get the GitHub login of this machine")
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn create_git_login(&self, name: &str) -> Result<pb::GitLogin, EngineError> {
@@ -1831,7 +1888,7 @@ impl Engine {
         let ran = again.is_none();
         let result = match again {
             Some(result) => result,
-            None => answer(self.run(body, caller).await),
+            None => answer(self.run(body, caller, &command_id).await),
         };
         if ran
             && stored

@@ -80,7 +80,27 @@ impl ToolRun {
 /// is `TOOL_FAILED`. A program that cannot start is `TOOL_FAILED` too, with
 /// the cause.
 pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)], timeout: Duration) -> Result<ToolRun, EngineError> {
-    run_with(program, args, cwd, env, timeout, None, false).await
+    run_with(program, args, cwd, env, timeout, None, false, None).await
+}
+
+/// What gets each line of stderr while a tool runs (`run_with_lines`).
+pub type Lines = Box<dyn FnMut(&str) + Send>;
+
+/// As `run`, and each line that the tool prints on stderr goes to `lines`
+/// while it runs: the text between two `\r` or `\n`, not empty, at most
+/// `TOOL_OUTPUT_MAX_BYTES` of it. The last one comes at the end of the
+/// pipe even with no line end. For git's progress (CONTRACTS-16.md 3.2),
+/// which rewrites its line with `\r`. `stderr` of the answer is as `run`
+/// gives it.
+pub async fn run_with_lines(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    lines: Lines,
+) -> Result<ToolRun, EngineError> {
+    run_with(program, args, cwd, env, timeout, None, false, Some(lines)).await
 }
 
 /// As `run`, and everything that the tool prints on stdout goes to the new
@@ -94,7 +114,7 @@ pub async fn run_to_file(
     timeout: Duration,
     out: &Path,
 ) -> Result<ToolRun, EngineError> {
-    run_with(program, args, cwd, env, timeout, Some(out), false).await
+    run_with(program, args, cwd, env, timeout, Some(out), false, None).await
 }
 
 /// Global options of git that take the next argument as their value.
@@ -255,9 +275,20 @@ pub(crate) async fn add_update_excluding(
     timeout: Duration,
 ) -> Result<ToolRun, EngineError> {
     let from = format!("--pathspec-from-file={}", pathspecs.display());
-    run_with(git, &["add", "-u", &from, "--pathspec-file-nul"], cwd, env, timeout, None, true).await
+    run_with(
+        git,
+        &["add", "-u", &from, "--pathspec-file-nul"],
+        cwd,
+        env,
+        timeout,
+        None,
+        true,
+        None,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_with(
     program: &Path,
     args: &[&str],
@@ -266,6 +297,7 @@ async fn run_with(
     timeout: Duration,
     to_file: Option<&Path>,
     magic: bool,
+    lines: Option<Lines>,
 ) -> Result<ToolRun, EngineError> {
     let name = program
         .file_name()
@@ -295,8 +327,8 @@ async fn run_with(
     // behind (ssh keeps one for its shared connection) can hold them open.
     let (out, err) = (Kept::default(), Kept::default());
     let readers = [
-        tokio::spawn(read_end(stdout, out.clone())),
-        tokio::spawn(read_end(stderr, err.clone())),
+        tokio::spawn(read_end(stdout, out.clone(), None)),
+        tokio::spawn(read_end(stderr, err.clone(), lines)),
     ];
     let ended = tokio::time::timeout(timeout, child.wait()).await;
     if ended.is_ok() {
@@ -349,25 +381,54 @@ fn text_of(kept: &Kept) -> String {
 }
 
 /// Reads a pipe to its end into `kept`, which never holds much more than
-/// `TOOL_OUTPUT_MAX_BYTES`: the start of a long output is dropped.
-async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) {
+/// `TOOL_OUTPUT_MAX_BYTES`: the start of a long output is dropped. With
+/// `lines`, each line goes there too, as `run_with_lines` says.
+async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept, mut lines: Option<Lines>) {
     let Some(mut pipe) = pipe else { return };
     let mut buf = [0u8; 8192];
+    let mut line = Vec::new();
     loop {
         match pipe.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
-                let Ok(mut bytes) = kept.lock() else { break };
-                bytes.extend_from_slice(&buf[..n]);
-                if bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
-                    let cut = bytes.len() - TOOL_OUTPUT_MAX_BYTES;
-                    bytes.drain(..cut);
+                {
+                    let Ok(mut bytes) = kept.lock() else { break };
+                    bytes.extend_from_slice(&buf[..n]);
+                    if bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
+                        let cut = bytes.len() - TOOL_OUTPUT_MAX_BYTES;
+                        bytes.drain(..cut);
+                    }
+                }
+                if let Some(hand) = lines.as_mut() {
+                    split_lines(&buf[..n], &mut line, hand);
                 }
             }
             Err(error) => {
                 tracing::warn!(%error, "the output of a tool could not be read to its end");
                 break;
             }
+        }
+    }
+    if let Some(hand) = lines.as_mut()
+        && !line.is_empty()
+    {
+        hand(&String::from_utf8_lossy(&line));
+    }
+}
+
+/// Gives `hand` each line of `chunk` that ends in it, with what `line` held
+/// from the chunks before; keeps the rest in `line`. `\r` and `\n` end a
+/// line, and an empty line is no line. A UTF-8 character never holds either
+/// byte, so no character is cut here.
+fn split_lines(chunk: &[u8], line: &mut Vec<u8>, hand: &mut Lines) {
+    for &byte in chunk {
+        if byte == b'\r' || byte == b'\n' {
+            if !line.is_empty() {
+                hand(&String::from_utf8_lossy(line));
+                line.clear();
+            }
+        } else if line.len() < TOOL_OUTPUT_MAX_BYTES {
+            line.push(byte);
         }
     }
 }
@@ -670,5 +731,44 @@ mod tests {
         .expect_err("missing");
         assert_eq!(error.code, ErrorCode::ToolFailed);
         assert!(error.message.contains("did not start"), "{}", error.message);
+    }
+
+    /// CONTRACTS-16.md 3.2: each line of stderr comes while the tool runs,
+    /// split on `\r` and `\n`, and the answer keeps its stderr whole.
+    #[tokio::test]
+    async fn e1603_each_line_of_stderr_comes_while_the_tool_runs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+        let (into, mark) = (seen.clone(), dir.path().join("ended"));
+        // The first three lines come while the tool sleeps, before it
+        // writes the file `ended`; "two" comes in two writes, "last" with
+        // no line end.
+        let script = "printf 'one 1%%\\rone 2%%\\r\\n' >&2; printf 'two' >&2; printf '\\n' >&2; sleep 0.3; touch ended; printf 'last' >&2";
+        let run = run_with_lines(
+            &sh(),
+            &["-c", script],
+            dir.path(),
+            &[],
+            Duration::from_secs(10),
+            Box::new(move |line| {
+                if let Ok(mut seen) = into.lock() {
+                    seen.push((line.to_string(), mark.exists()));
+                }
+            }),
+        )
+        .await
+        .expect("it ran");
+        assert!(run.success());
+        assert_eq!(run.stderr, "one 1%\rone 2%\r\ntwo\nlast");
+        let seen = seen.lock().expect("lock").clone();
+        assert_eq!(
+            seen,
+            [
+                ("one 1%".to_string(), false),
+                ("one 2%".to_string(), false),
+                ("two".to_string(), false),
+                ("last".to_string(), true),
+            ]
+        );
     }
 }

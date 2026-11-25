@@ -295,6 +295,7 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 - A value of `git_name` or `git_email` with a line end or a control character is `INVALID_ARGUMENT`. The engine writes the values with the quoting of git config (a `"` and a `\` get a `\` before them, and the value stands in quotes).
 - Every tool that the engine runs for a project (`git fetch`, `gh repo clone`, ...) gets `GIT_CONFIG_GLOBAL` of the organization of that project, `GH_CONFIG_DIR` of its login when it has one, and `GIT_TERMINAL_PROMPT=0`.
 - A login belongs to one host.
+- **The login "GitHub on this machine"** (part 16): the host user's own `gh` (`~/.config/gh`) is offered at each start with a fixed ID, and given to every organization with no login: CONTRACTS-16.md 4.1.
 - Not tested until the home Mac has two logins: ARCHITECTURE.md section 17, item 20. One point of that test is named here, because it decides how the owner logs in: `gh` keeps its token in the Keychain of macOS, and it is not known if two folders of `gh` get two entries there. If they share one, the second login replaces the first. Then the login must be `gh auth login --insecure-storage`, which keeps the token in the folder of the login (mode 0700). The lead tests this with the owner at the first two logins (section 12, item 23).
 - Not in part 2: one SSH key for each organization through `GIT_SSH_COMMAND` (ARCHITECTURE.md 22.7). A project with an SSH origin uses the keys of the host user.
 
