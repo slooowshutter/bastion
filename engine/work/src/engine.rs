@@ -956,6 +956,10 @@ impl Engine {
             upsert(&mut snapshot.workspaces, workspace, |old| {
                 old.workspace_id == workspace.workspace_id
             });
+            // Part 17 (CONTRACTS-17.md 7.6): an archived workspace has no progress.
+            if !crate::progress::has_progress_state(workspace) {
+                snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
+            }
             Some(Event::WorkspaceUpserted(workspace.clone()))
         });
         // Part 17 (CONTRACTS-17.md 7.6): its `workspace_progress` follows.
@@ -1531,6 +1535,8 @@ impl Engine {
             })?;
             self.registry().publish(|snapshot| {
                 snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
+                // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
+                snapshot.workspace_progress.retain(|old| old.workspace_id != workspace.workspace_id);
                 Some(Event::WorkspaceRemoved(pb::Removed {
                     id: workspace.workspace_id.clone(),
                 }))

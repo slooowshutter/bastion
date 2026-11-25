@@ -29,7 +29,9 @@ use pitwall_protocol::pb::{
     CheckState, ErrorCode, LeftState, LeftWho, PullRequestState, SessionState, TestAnswer, WaitsOn, WorkspaceStage,
 };
 use pitwall_store::test_answers::TestAnswerRow;
-use pitwall_work::progress::{Facts, READING_GIT, Review, ReviewItem, fix_prompt, progress, read_review, test_items};
+use pitwall_work::progress::{
+    Facts, READING_GIT, Review, ReviewError, ReviewItem, TEST_STEPS_MAX, fix_prompt, progress, read_review, test_items,
+};
 use serde_json::json;
 
 // ------------------------------------------------------- the table (7.1 to 7.3)
@@ -248,18 +250,50 @@ fn e1712_the_table_of_stages_marks_and_rows() {
         700,
         &no_pr(agent_done, committed, questions),
     );
-    let mut alone = facts(vec![], git_state(1, 0, 1, None), vec![]);
-    if let Some(git) = alone.git.as_mut() {
-        git.no_origin = true;
-    }
+    // With no origin, git gives `ahead` 0 (no `origin/<base>`) and the
+    // commits since the base as `unpushed`.
+    let alone = |uncommitted: u32, unpushed: u32| {
+        let mut alone = facts(vec![], git_state(0, uncommitted, unpushed, None), vec![]);
+        if let Some(git) = alone.git.as_mut() {
+            git.no_origin = true;
+        }
+        alone
+    };
     expect(
-        "no origin: no PR, no merge, and nowhere to push",
-        &alone,
+        "no origin, no commit: an idea, with no PR and no merge",
+        &alone(0, 0),
+        S::Idea,
+        W::Idle,
+        "",
+        100,
+        &[agent_done, committed, questions],
+    );
+    expect(
+        "no origin, two commits: ready, and nowhere to push",
+        &alone(0, 2),
         S::ReadyForPr,
         W::Idle,
         "",
         100,
         &[agent_done, committed, questions],
+    );
+    expect(
+        "no origin, a change not committed",
+        &alone(2, 1),
+        S::Building,
+        W::Idle,
+        "next: commit and push",
+        100,
+        &[agent_done, ("committed", N, A, "2 files not committed", ""), questions],
+    );
+    expect(
+        "an agent compacts: it works",
+        &facts(vec![chat(SessionState::Compacting, 0, 900)], git_state(1, 0, 0, None), vec![]),
+        S::Building,
+        W::Working,
+        "next: the agent finishes",
+        0,
+        &no_pr(("agent_done", N, A, "An agent is working", ""), committed, questions),
     );
     expect(
         "a draft whose checks fail, whose preview builds, with changes asked and conflicts",
@@ -395,6 +429,44 @@ fn e1712_the_table_of_stages_marks_and_rows() {
             ("merge", N, Y, "Merge it", PR),
         ],
     );
+    let preview_only = |state: CheckState| {
+        facts(
+            vec![],
+            git_state(1, 0, 0, pull(Open, vec![check("Vercel", state, "https://vercel/x")], "", "", false)),
+            vec![],
+        )
+    };
+    let with_preview = |preview: Expected<'static>| {
+        vec![
+            agent_done,
+            committed,
+            questions,
+            ("pr_open", D, X, "", PR),
+            preview,
+            ("up_to_date", D, X, "", PR),
+            ("merge", N, Y, "Merge it", PR),
+        ]
+    };
+    expect(
+        "a cancelled preview failed",
+        &preview_only(Cancelled),
+        S::InReview,
+        W::Idle,
+        "next: fix the preview",
+        100,
+        &with_preview(("preview", N, A, "The preview failed", "https://vercel/x")),
+    );
+    for state in [Skipped, CheckState::Unspecified] {
+        expect(
+            "a preview that only skipped is not done",
+            &preview_only(state),
+            S::InReview,
+            W::Idle,
+            "next: fix the preview",
+            100,
+            &with_preview(("preview", N, A, "The preview was skipped", PR)),
+        );
+    }
     expect(
         "one check runs",
         &facts(
@@ -759,7 +831,11 @@ fn e1712_the_review_file_is_read_by_its_rules() {
     review_file(folder, &fits);
     assert_eq!(read_review(folder).expect("at the limit").items.len(), 1);
     review_file(folder, &format!("{fits} "));
-    assert!(read_review(folder).is_err(), "a file above the limit is no items");
+    assert_eq!(
+        read_review(folder),
+        Err(ReviewError::TooBig(REVIEW_FILE_MAX_BYTES + 1)),
+        "a file above the limit is no items"
+    );
 
     // Not JSON, and JSON of another shape.
     for bad in [
@@ -773,8 +849,80 @@ fn e1712_the_review_file_is_read_by_its_rules() {
         r#"{"items": ["a"]}"#,
     ] {
         review_file(folder, bad);
-        assert!(read_review(folder).is_err(), "{bad} is no items");
+        assert!(matches!(read_review(folder), Err(ReviewError::Shape(_))), "{bad} is no items");
     }
+    // The parser's words in the log are cut.
+    review_file(folder, &format!(r#"{{"items": [{{"title": "a", "{}": }}]}}"#, "k".repeat(5_000)));
+    let Err(ReviewError::Shape(words)) = read_review(folder) else {
+        panic!("not JSON")
+    };
+    assert!(words.len() <= 200, "{} bytes", words.len());
+}
+
+#[test]
+fn e1712_an_address_of_the_agent_never_leads_to_another_host() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path();
+    let urls = [
+        ("/signup", "/signup"),
+        ("/settings/billing?tab=2#plan", "/settings/billing?tab=2#plan"),
+        ("https://preview.example.com/a", "https://preview.example.com/a"),
+        ("http://localhost:4312/x", "http://localhost:4312/x"),
+        // A browser reads these as another host.
+        ("//evil.com/x", ""),
+        ("/\\evil.com", ""),
+        ("/\t/evil.com", ""),
+        // A control, a space or a bidi character anywhere.
+        ("/sign up", ""),
+        ("/signup\n", ""),
+        ("https://a.example.com/\u{0}x", ""),
+        ("https://a.example.com/\u{202e}x", ""),
+        ("/x\u{a0}y", ""),
+        // Not an address of the rule.
+        ("javascript:alert(1)", ""),
+        ("signup", ""),
+        ("ftp://a.example.com/", ""),
+        ("HTTPS://A.EXAMPLE.COM/", ""),
+    ];
+    let items: Vec<_> = urls
+        .iter()
+        .enumerate()
+        .map(|(n, (url, _))| json!({"id": format!("u{n}"), "title": "t", "url": url}))
+        .collect();
+    review_file(folder, &json!({ "items": items }).to_string());
+    let got: Vec<String> = read_review(folder).expect("read").items.into_iter().map(|item| item.url).collect();
+    let want: Vec<String> = urls.iter().map(|(_, kept)| kept.to_string()).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn e1712_the_texts_of_the_agent_are_cleaned_and_its_items_capped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path();
+    let steps: Vec<String> = (0..TEST_STEPS_MAX + 3).map(|n| format!("Step {n}")).collect();
+    let file = json!({
+        "items": [
+            {"id": format!("{}\u{1b}", "i".repeat(100)), "title": "  Sign\nup\tform \u{202e}evil\u{7}  ",
+             "steps": steps, "expect": "Line one\nLine\ttwo\r\u{2066}\u{1b}[31m"},
+            {"id": "same", "title": "First"},
+            {"id": "same", "title": "Second, dropped"},
+            {"title": "Index id"},
+            {"id": "\u{200f}", "title": "Only a bidi id"}
+        ]
+    });
+    review_file(folder, &file.to_string());
+    let items = read_review(folder).expect("read").items;
+    assert_eq!(items[0].id, "i".repeat(64), "an id is cut to 64 bytes, its control taken out");
+    assert_eq!(items[0].title, "Sign up form evil", "one line, no control, no bidi");
+    assert_eq!(items[0].steps.len(), TEST_STEPS_MAX);
+    assert_eq!(items[0].steps[TEST_STEPS_MAX - 1], format!("Step {}", TEST_STEPS_MAX - 1));
+    assert_eq!(items[0].expect, "Line one\nLine two[31m", "a line break stays");
+    let ids: Vec<(&str, &str)> = items.iter().map(|item| (item.id.as_str(), item.title.as_str())).collect();
+    assert_eq!(
+        ids[1..],
+        [("same", "First"), ("3", "Index id"), ("4", "Only a bidi id")],
+        "the first of two items with one ID counts"
+    );
 }
 
 #[test]
@@ -788,19 +936,23 @@ fn e1712_the_review_file_is_never_followed_through_a_link() {
     let one = dir.path().join("one");
     std::fs::create_dir_all(one.join(".context")).expect("folder");
     std::os::unix::fs::symlink(elsewhere.join("review.json"), one.join(".context/review.json")).expect("link");
-    assert!(read_review(&one).is_err(), "a link is no items");
+    assert_eq!(read_review(&one), Err(ReviewError::Link), "a link is no items");
 
     // The folder `.context` is a link.
     let two = dir.path().join("two");
     std::fs::create_dir_all(&two).expect("folder");
     std::os::unix::fs::symlink(&elsewhere, two.join(".context")).expect("link");
-    assert!(read_review(&two).is_err(), "a linked .context is no items");
+    assert_eq!(read_review(&two), Err(ReviewError::NotAFolder), "a linked .context is no items");
+    // `.context` is a file.
+    let five = dir.path().join("five");
+    write(&five.join(".context"), "a file");
+    assert_eq!(read_review(&five), Err(ReviewError::NotAFolder));
 
     // Not a regular file: a folder, and a pipe that nobody writes to (the
     // read must not wait for a writer).
     let three = dir.path().join("three");
     std::fs::create_dir_all(three.join(".context/review.json")).expect("folder");
-    assert!(read_review(&three).is_err(), "a folder is no items");
+    assert_eq!(read_review(&three), Err(ReviewError::NotAFile), "a folder is no items");
     let four = dir.path().join("four");
     std::fs::create_dir_all(four.join(".context")).expect("folder");
     let made = std::process::Command::new("mkfifo")
@@ -810,13 +962,18 @@ fn e1712_the_review_file_is_never_followed_through_a_link() {
     assert!(made.success());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read_review(&four).is_err());
+        let _ = tx.send(read_review(&four) == Err(ReviewError::NotAFile));
     });
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "a pipe is no items, at once");
 }
 
 #[test]
 fn e1712_the_prompt_of_an_item_that_does_not_work() {
+    // A quote in the title cannot end the quote of the prompt.
+    assert_eq!(
+        fix_prompt("The \"Save\" button", ""),
+        "The owner tested \"The \\\"Save\\\" button\" and it does not work. Fix it, then write .context/review.json again."
+    );
     assert_eq!(
         fix_prompt("Test the new sign-up form", "The button does nothing"),
         "The owner tested \"Test the new sign-up form\" and it does not work: The button does nothing. \

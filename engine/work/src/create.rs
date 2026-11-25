@@ -774,6 +774,8 @@ impl Engine {
         })?;
         self.registry().publish(|snapshot| {
             snapshot.workspaces.retain(|old| old.workspace_id != workspace_id);
+            // Part 17 (CONTRACTS-17.md 6.1): its progress goes with it.
+            snapshot.workspace_progress.retain(|old| old.workspace_id != workspace_id);
             Some(Event::WorkspaceRemoved(pb::Removed {
                 id: workspace_id.to_string(),
             }))

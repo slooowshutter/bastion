@@ -16,7 +16,9 @@ use pitwall_core::limits::{REVIEW_FILE_MAX_BYTES, TEST_ITEMS_MAX, TEST_LATER_FOR
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::prompt_block::Block;
-use pitwall_protocol::pb::{CheckState, LeftState, LeftWho, PullRequestState, SessionState, TestAnswer, WaitsOn, WorkspaceStage};
+use pitwall_protocol::pb::{
+    CheckState, LeftState, LeftWho, PullRequestState, SessionState, TestAnswer, WaitsOn, WorkspaceStage, WorkspaceState,
+};
 use pitwall_store::test_answers::TestAnswerRow;
 
 use crate::engine::{Engine, now_ms};
@@ -243,8 +245,9 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
     if git.is_none() {
         rows.push(unknown(PREVIEW));
     } else if !previews.is_empty() {
-        let with = |state: CheckState| previews.iter().find(|check| check.state() == state);
-        rows.push(if let Some(failed) = with(CheckState::Failed) {
+        let with = |states: &[CheckState]| previews.iter().find(|check| states.contains(&check.state()));
+        // Done only when a preview passed: a skipped one built nothing.
+        rows.push(if let Some(failed) = with(&[CheckState::Failed, CheckState::Cancelled]) {
             not_done(
                 PREVIEW,
                 LeftWho::Agent,
@@ -252,7 +255,7 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
                 "fix the preview".into(),
                 &link(Some(failed)),
             )
-        } else if let Some(building) = with(CheckState::Pending) {
+        } else if let Some(building) = with(&[CheckState::Pending]) {
             not_done(
                 PREVIEW,
                 LeftWho::Github,
@@ -260,8 +263,16 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
                 "the preview builds".into(),
                 &link(Some(building)),
             )
+        } else if let Some(passed) = with(&[CheckState::Passed]) {
+            done(PREVIEW, &link(Some(passed)))
         } else {
-            done(PREVIEW, &link(with(CheckState::Passed)))
+            not_done(
+                PREVIEW,
+                LeftWho::Agent,
+                "The preview was skipped".into(),
+                "fix the preview".into(),
+                pull_url,
+            )
         });
     }
 
@@ -349,11 +360,16 @@ pub fn progress(facts: &Facts) -> pb::WorkspaceProgress {
         .filter(|row| [AGENT_DONE, COMMITTED, QUESTIONS].contains(&row.row.id.as_str()))
         .all(is_done);
     let before_merge_done = rows.iter().filter(|row| row.row.id != MERGE).all(is_done);
-    let ahead = git.map(|git| git.ahead);
+    // With no origin there is no `origin/<base>`, so `ahead` is 0: git
+    // gives the commits since the base as `unpushed`.
+    let ahead = git.map(|git| match git.no_origin {
+        true => git.ahead.max(git.unpushed),
+        false => git.ahead,
+    });
     let stage = match pull_state {
         Some(PullRequestState::Merged) => WorkspaceStage::Merged,
         Some(PullRequestState::Closed) => WorkspaceStage::Closed,
-        _ if pull.is_none() && git.is_some_and(|git| git.ahead == 0 && git.uncommitted == 0) => WorkspaceStage::Idea,
+        _ if pull.is_none() && ahead == Some(0) && git.is_some_and(|git| git.uncommitted == 0) => WorkspaceStage::Idea,
         Some(PullRequestState::Open) if before_merge_done => WorkspaceStage::ReadyToMerge,
         _ if open => WorkspaceStage::InReview,
         _ if first_three_done && ahead.is_some_and(|ahead| ahead > 0) => WorkspaceStage::ReadyForPr,
@@ -468,6 +484,58 @@ fn cut(text: &str, max: usize) -> String {
     text[..end].to_string()
 }
 
+/// The `id` of an item, in bytes. A number of this card, as asked by the
+/// lead's review: CONTRACTS-17.md cuts the texts, not the ID.
+const TEST_ID_MAX_BYTES: usize = 64;
+
+/// The steps of one item that are kept. A number of this card, as asked by
+/// the lead's review.
+pub const TEST_STEPS_MAX: usize = 10;
+
+/// What a warning keeps of the parser's words, in bytes. A number of this
+/// card, as asked by the lead's review.
+const PARSE_ERROR_MAX_BYTES: usize = 200;
+
+/// A bidirectional control: it can make a text read in another order than
+/// it is written.
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A text of the agent for the owner's screen: no control and no bidi
+/// character. On one line, every other space (a line break, a tab) is a
+/// plain space; else a line break stays and a tab is a space.
+fn clean(text: &str, one_line: bool) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter_map(|c| match c {
+            '\n' if !one_line => Some('\n'),
+            c if one_line && c.is_whitespace() => Some(' '),
+            '\t' => Some(' '),
+            c if c.is_control() || is_bidi(c) => None,
+            c => Some(c),
+        })
+        .collect();
+    match one_line {
+        true => cleaned.trim().to_string(),
+        false => cleaned,
+    }
+}
+
+/// The address of an item, kept only when it is a full http(s) address or
+/// a path on the workspace's dev server. Never one that a browser reads as
+/// another host (`//host`, `/\host`), and never one with a control, a
+/// space or a bidi character in it.
+fn kept_url(url: &str) -> String {
+    let path = url.starts_with('/') && !url.starts_with("//") && !url.starts_with("/\\");
+    let full = url.starts_with("http://") || url.starts_with("https://");
+    let plain = !url.chars().any(|c| c.is_control() || c.is_whitespace() || is_bidi(c));
+    match (path || full) && plain {
+        true => cut(url, TEST_TEXT_MAX_BYTES),
+        false => String::new(),
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct FileShape {
     items: Vec<ItemShape>,
@@ -486,85 +554,165 @@ struct ItemShape {
     expect: String,
 }
 
-/// The milliseconds since the epoch of a modification time.
-fn ms_of(time: std::io::Result<std::time::SystemTime>) -> u64 {
-    time.ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_millis() as u64)
+/// Why a review file is read as no items (7.4 rule 2).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReviewError {
+    #[error(".context is not a folder")]
+    NotAFolder,
+    #[error("the file is a link")]
+    Link,
+    #[error("the file is not a regular file")]
+    NotAFile,
+    #[error("the file has {0} bytes, above {REVIEW_FILE_MAX_BYTES}")]
+    TooBig(u64),
+    /// The parser's words, cut to `PARSE_ERROR_MAX_BYTES`.
+    #[error("the file is not the JSON of CONTRACTS-17.md 7.4: {0}")]
+    Shape(String),
+    #[error("the file could not be read: {0}")]
+    Unreadable(String),
+}
+
+/// What a look at the review file saw. It changes when the file changes;
+/// a change of anything else in `.context` is no change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stamp {
+    /// No `.context`, or no file in it.
+    Missing,
+    /// `.context` is not a folder: a link or a file.
+    NotAFolder,
+    /// The file (or what has its name): its type, size and modification time.
+    File {
+        kind: rustix::fs::FileType,
+        size: u64,
+        modified_ns: i128,
+    },
+    /// The look itself failed, with this error number.
+    Failed(i32),
+}
+
+fn stamp_of(stat: &rustix::fs::Stat) -> Stamp {
+    Stamp::File {
+        kind: rustix::fs::FileType::from_raw_mode(stat.st_mode),
+        size: u64::try_from(stat.st_size).unwrap_or_default(),
+        modified_ns: i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec),
+    }
 }
 
 /// Reads `.context/review.json` of the worktree `folder` (7.4 rule 2). Not
-/// async: it reads the disk. No `.context` or no file: no items, `Ok`. A
-/// file that breaks a rule (a link, not a regular file, above
-/// `REVIEW_FILE_MAX_BYTES`, not JSON, another shape): `Err` with why, and
-/// the caller reads it as no items. Neither the folder `.context` nor the
-/// file is followed through a link.
-pub fn read_review(folder: &Path) -> Result<Review, String> {
-    let context = folder.join(".context");
-    match std::fs::symlink_metadata(&context) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err(".context is not a folder".to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Review::default()),
-        Err(error) => return Err(format!(".context could not be looked at: {error}")),
-    }
-    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC;
-    let fd = match rustix::fs::open(context.join("review.json"), flags, rustix::fs::Mode::empty()) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(Review::default()),
-        Err(rustix::io::Errno::LOOP) => return Err("the file is a link".to_string()),
-        Err(error) => return Err(format!("the file could not be opened: {}", std::io::Error::from(error))),
+/// async: it reads the disk. No `.context` or no file: no items. A file
+/// that breaks a rule: `Err`, read as no items.
+pub fn read_review(folder: &Path) -> Result<Review, ReviewError> {
+    look_review(folder, None).1.unwrap_or_else(|| Ok(Review::default()))
+}
+
+/// A look at the review file of `folder`: its stamp, and the file read
+/// when the stamp is not `seen` (`None`: unchanged). `.context` is opened
+/// with no follow of a link, and the file is opened in that open folder
+/// with no follow of a link and no wait on a pipe: no path is walked again
+/// between the look and the read. Not async.
+pub(crate) fn look_review(folder: &Path, seen: Option<Stamp>) -> (Stamp, Option<Result<Review, ReviewError>>) {
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    use rustix::io::Errno;
+    let changed = |stamp: Stamp, read: Result<Review, ReviewError>| (stamp, (Some(stamp) != seen).then_some(read));
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let context = match rustix::fs::open(folder.join(".context"), flags, Mode::empty()) {
+        Ok(context) => context,
+        Err(Errno::NOENT) => return changed(Stamp::Missing, Ok(Review::default())),
+        Err(Errno::LOOP | Errno::NOTDIR) => return changed(Stamp::NotAFolder, Err(ReviewError::NotAFolder)),
+        Err(error) => return changed(Stamp::Failed(error.raw_os_error()), Err(ReviewError::Unreadable(error.to_string()))),
     };
-    let file = std::fs::File::from(fd);
-    let meta = file
-        .metadata()
-        .map_err(|error| format!("the file could not be looked at: {error}"))?;
-    if !meta.is_file() {
-        return Err("not a regular file".to_string());
+    let stamp = match rustix::fs::statat(&context, "review.json", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stamp_of(&stat),
+        Err(Errno::NOENT) => return changed(Stamp::Missing, Ok(Review::default())),
+        Err(error) => return changed(Stamp::Failed(error.raw_os_error()), Err(ReviewError::Unreadable(error.to_string()))),
+    };
+    if Some(stamp) == seen {
+        return (stamp, None);
     }
-    if meta.len() > REVIEW_FILE_MAX_BYTES {
-        return Err(format!("{} bytes, above {REVIEW_FILE_MAX_BYTES}", meta.len()));
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = match rustix::fs::openat(&context, "review.json", flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return (Stamp::Missing, Some(Ok(Review::default()))),
+        Err(Errno::LOOP) => return (stamp, Some(Err(ReviewError::Link))),
+        Err(error) => return (stamp, Some(Err(ReviewError::Unreadable(error.to_string())))),
+    };
+    // What was opened is what counts: it may have changed since the look.
+    let stat = match rustix::fs::fstat(&fd) {
+        Ok(stat) => stat,
+        Err(error) => return (stamp, Some(Err(ReviewError::Unreadable(error.to_string())))),
+    };
+    let stamp = stamp_of(&stat);
+    (stamp, Some(read_open(std::fs::File::from(fd), &stat)))
+}
+
+/// The items of the open review file whose `fstat` is `stat`.
+fn read_open(file: std::fs::File, stat: &rustix::fs::Stat) -> Result<Review, ReviewError> {
+    if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
+        return Err(ReviewError::NotAFile);
+    }
+    let size = u64::try_from(stat.st_size).unwrap_or_default();
+    if size > REVIEW_FILE_MAX_BYTES {
+        return Err(ReviewError::TooBig(size));
     }
     let mut bytes = Vec::new();
     // The file can grow between the look and the read.
     file.take(REVIEW_FILE_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("the file could not be read: {error}"))?;
+        .map_err(|error| ReviewError::Unreadable(error.to_string()))?;
     if bytes.len() as u64 > REVIEW_FILE_MAX_BYTES {
-        return Err(format!("above {REVIEW_FILE_MAX_BYTES} bytes"));
+        return Err(ReviewError::TooBig(bytes.len() as u64));
     }
-    let shape: FileShape = serde_json::from_slice(&bytes).map_err(|error| format!("not the JSON of 7.4: {error}"))?;
+    let shape: FileShape =
+        serde_json::from_slice(&bytes).map_err(|error| ReviewError::Shape(cut(&error.to_string(), PARSE_ERROR_MAX_BYTES)))?;
+    let mut ids = std::collections::HashSet::new();
     let items = shape
         .items
         .into_iter()
-        .take(TEST_ITEMS_MAX)
         .enumerate()
         .map(|(index, item)| {
-            let url = match ["http://", "https://", "/"].iter().any(|start| item.url.starts_with(start)) {
-                true => cut(&item.url, TEST_TEXT_MAX_BYTES),
-                false => String::new(),
-            };
+            let id = cut(&clean(&item.id, true), TEST_ID_MAX_BYTES);
             ReviewItem {
-                id: if item.id.is_empty() { index.to_string() } else { item.id },
-                title: cut(&item.title, TEST_TEXT_MAX_BYTES),
-                url,
-                steps: item.steps.iter().map(|step| cut(step, TEST_TEXT_MAX_BYTES)).collect(),
-                expect: cut(&item.expect, TEST_TEXT_MAX_BYTES),
+                id: if id.is_empty() { index.to_string() } else { id },
+                title: cut(&clean(&item.title, true), TEST_TEXT_MAX_BYTES),
+                url: kept_url(&item.url),
+                steps: item
+                    .steps
+                    .iter()
+                    .take(TEST_STEPS_MAX)
+                    .map(|step| cut(&clean(step, false), TEST_TEXT_MAX_BYTES))
+                    .collect(),
+                expect: cut(&clean(&item.expect, false), TEST_TEXT_MAX_BYTES),
             }
         })
+        // Two items with one ID: the first one counts.
+        .filter(|item| ids.insert(item.id.clone()))
+        .take(TEST_ITEMS_MAX)
         .collect();
+    let modified_ns = i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec);
     Ok(Review {
         items,
-        modified_ms: ms_of(meta.modified()),
+        modified_ms: u64::try_from(modified_ns / 1_000_000).unwrap_or_default(),
     })
 }
 
-/// The prompt of 7.4 rule 4 for an item that does not work.
+/// The prompt of 7.4 rule 4 for an item that does not work. A `"` of the
+/// title is escaped, so the quote holds the whole title.
 pub fn fix_prompt(title: &str, note: &str) -> String {
+    let title = title.replace('"', "\\\"");
     let saw = match note.is_empty() {
         true => String::new(),
         false => format!(": {note}"),
     };
     format!("The owner tested \"{title}\" and it does not work{saw}. Fix it, then write .context/review.json again.")
+}
+
+/// A workspace in this state has a progress: as `not_archived`, every
+/// state but these five (CONTRACTS-17.md 7.6).
+pub(crate) fn has_progress_state(workspace: &pb::Workspace) -> bool {
+    !matches!(
+        workspace.state(),
+        WorkspaceState::Archiving | WorkspaceState::Archived | WorkspaceState::Restoring | WorkspaceState::Moving | WorkspaceState::Moved
+    )
 }
 
 impl Engine {
@@ -667,6 +815,25 @@ mod tests {
         assert_eq!(cut("abcdef", 3), "abc");
         // "é" is two bytes: a cut in its middle goes before it.
         assert_eq!(cut("aé", 2), "a");
+    }
+
+    #[test]
+    fn e1712_the_file_is_read_again_only_when_it_changed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let context = dir.path().join(".context");
+        std::fs::create_dir(&context).expect("folder");
+        let (missing, read) = look_review(dir.path(), None);
+        assert_eq!((missing, read), (Stamp::Missing, Some(Ok(Review::default()))));
+        assert_eq!(look_review(dir.path(), Some(missing)), (Stamp::Missing, None));
+        std::fs::write(context.join("review.json"), "not json").expect("write");
+        let (stamp, read) = look_review(dir.path(), Some(missing));
+        assert!(matches!(read, Some(Err(ReviewError::Shape(_)))));
+        // Another file of `.context` changes: the review file did not.
+        std::fs::write(context.join("notes.md"), "a note").expect("write");
+        assert_eq!(look_review(dir.path(), Some(stamp)), (stamp, None));
+        std::fs::write(context.join("review.json"), r#"{"items": []}"#).expect("write");
+        let (_, read) = look_review(dir.path(), Some(stamp));
+        assert!(matches!(read, Some(Ok(_))), "{read:?}");
     }
 
     #[test]

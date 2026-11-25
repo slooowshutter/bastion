@@ -15,23 +15,24 @@
 //! neither.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::FileType;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
-use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{GIT_STATE_INTERVAL, PROGRESS_EVERY};
+use pitwall_core::limits::{FOLDER_ACCESS_WAIT, GIT_STATE_INTERVAL, PROGRESS_EVERY};
 use pitwall_protocol::pb;
-use pitwall_protocol::pb::WorkspaceState;
 use pitwall_protocol::pb::host_event::Event;
+use pitwall_store::ProjectRow;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::{Facts, REVIEW_FILE, Review, progress, read_review, test_items};
+use super::{Facts, Review, Stamp, has_progress_state, look_review, progress, test_items};
 use crate::engine::{Engine, Inner, now_ms};
+
+/// A loop that ended with a panic starts again, at most this often. A
+/// number of this card ("at most once per minute", the lead's review).
+const RESTART_EVERY: Duration = Duration::from_secs(60);
 
 /// The workspaces whose facts changed since the loop looked.
 #[derive(Default)]
@@ -41,20 +42,10 @@ struct Dirty {
     all: bool,
 }
 
-/// What `lstat` says of a path, or `None` when it cannot say: the file
-/// changed when this changed.
-type Mark = Option<(u64, FileType, u64, Option<SystemTime>)>;
-
-fn mark(path: &Path) -> Mark {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some((meta.ino(), meta.file_type(), meta.len(), meta.modified().ok()))
-}
-
-/// The review file of a workspace as last read, and the marks of
-/// `.context` and of the file then.
+/// The review file of a workspace as last read.
 #[derive(Clone)]
 struct Seen {
-    marks: (Mark, Mark),
+    stamp: Stamp,
     review: Review,
 }
 
@@ -65,22 +56,27 @@ struct Shared {
     /// When the progress of each workspace was last published.
     sent: Mutex<HashMap<String, Instant>>,
     reviews: Mutex<HashMap<String, Seen>>,
+    /// The workspaces whose review file is being looked at: a folder that
+    /// does not answer holds one thread, never one more for each look.
+    looking: Mutex<HashSet<String>>,
     /// One computation and publish at a time: an older result never
     /// takes the place of a newer one.
     turn: tokio::sync::Mutex<()>,
 }
 
+/// A lock that a panic did not make useless: the data of these maps stays
+/// right when a holder panicked (each change is one call).
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Shared {
     fn mark_dirty(&self, workspace_id: String) {
-        if let Ok(mut dirty) = self.dirty.lock() {
-            dirty.ids.insert(workspace_id);
-        }
+        lock(&self.dirty).ids.insert(workspace_id);
     }
 
     fn mark_all(&self) {
-        if let Ok(mut dirty) = self.dirty.lock() {
-            dirty.all = true;
-        }
+        lock(&self.dirty).all = true;
     }
 }
 
@@ -98,9 +94,29 @@ impl ProgressWatch {
     }
 }
 
-/// Starts the loop of the engine, beside it. It ends with the engine.
+/// Starts the loop of the engine, beside it. It ends with the engine. A
+/// loop that panicked starts again with a warning, at most once per
+/// `RESTART_EVERY`.
 pub(crate) fn start(engine: &Engine) {
-    tokio::spawn(run(Arc::downgrade(&engine.inner), engine.inner.progress.shared.clone()));
+    let engine_of = Arc::downgrade(&engine.inner);
+    let shared = engine.inner.progress.shared.clone();
+    tokio::spawn(async move {
+        loop {
+            let started = Instant::now();
+            match tokio::spawn(run(engine_of.clone(), shared.clone())).await {
+                Err(error) if error.is_panic() => {
+                    tracing::warn!(%error, "the loop of the workspaces' progress panicked; it starts again");
+                    tokio::time::sleep_until(started + RESTART_EVERY).await;
+                    if engine_of.strong_count() == 0 {
+                        return;
+                    }
+                    shared.mark_all();
+                }
+                // The engine is gone, or the runtime stops.
+                _ => return,
+            }
+        }
+    });
 }
 
 /// The next workspace whose git state changed; never with no receiver.
@@ -170,13 +186,14 @@ fn same(old: &pb::WorkspaceProgress, new: &pb::WorkspaceProgress) -> bool {
     }
 }
 
+/// A workspace that has a progress, as the `host` snapshot has it, with its
+/// chats, and its project.
+type Seen3 = (pb::Workspace, Vec<pb::Chat>, ProjectRow);
+
 impl Engine {
     /// The workspaces to look at now, taken out of `dirty`.
     fn take_dirty(&self, shared: &Shared) -> HashSet<String> {
-        let dirty = match shared.dirty.lock() {
-            Ok(mut dirty) => std::mem::take(&mut *dirty),
-            Err(_) => Dirty::default(),
-        };
+        let dirty = std::mem::take(&mut *lock(&shared.dirty));
         let mut ids = dirty.ids;
         if dirty.all {
             self.registry().publish(|snapshot| {
@@ -189,9 +206,10 @@ impl Engine {
         ids
     }
 
-    /// The facts of a workspace (7.1), or `None` when it has no progress.
-    /// The workspace and its chats as the `host` snapshot has them.
-    async fn progress_facts(&self, workspace_id: &str) -> Result<Option<Facts>, EngineError> {
+    /// The workspace, its chats and its project when it has a progress:
+    /// a git workspace that is not archived. The workspace and its chats
+    /// as the `host` snapshot has them.
+    fn with_progress(&self, workspace_id: &str) -> Result<Option<Seen3>, EngineError> {
         let mut seen = None;
         self.registry().publish(|snapshot| {
             if let Some(workspace) = snapshot.workspaces.iter().find(|w| w.workspace_id == workspace_id) {
@@ -205,26 +223,26 @@ impl Engine {
             }
             None
         });
-        let Some((workspace, chats)) = seen else { return Ok(None) };
-        // As `not_archived`: these four and an archived one have none.
-        if matches!(
-            workspace.state(),
-            WorkspaceState::Archiving
-                | WorkspaceState::Archived
-                | WorkspaceState::Restoring
-                | WorkspaceState::Moving
-                | WorkspaceState::Moved
-        ) {
+        let Some((workspace, chats)) = seen.filter(|(workspace, _)| has_progress_state(workspace)) else {
             return Ok(None);
-        }
+        };
         let Some(project) = self.store(|s| s.project(&workspace.project_id))? else {
             return Ok(None);
         };
-        if project.kind != pb::ProjectKind::Git {
+        Ok((project.kind == pb::ProjectKind::Git).then_some((workspace, chats, project)))
+    }
+
+    /// The facts of a workspace (7.1), or `None` when it has no progress.
+    /// Its review file as last looked at (`review_of`).
+    fn progress_facts(&self, workspace_id: &str) -> Result<Option<Facts>, EngineError> {
+        let Some((workspace, chats, project)) = self.with_progress(workspace_id)? else {
             return Ok(None);
-        }
+        };
         let git = self.inner.git.latest(workspace_id);
-        let review = self.review_of(workspace_id).await;
+        let review = lock(&self.inner.progress.shared.reviews)
+            .get(workspace_id)
+            .map(|seen| seen.review.clone())
+            .unwrap_or_default();
         let answers = self.store(|s| s.test_answers(workspace_id))?;
         let now = now_ms();
         Ok(Some(Facts {
@@ -237,44 +255,55 @@ impl Engine {
         }))
     }
 
-    /// The review file of a git workspace (7.4 rule 2): read again only
-    /// when `.context` or the file changed, with one warning in the log
-    /// for each change to a file that breaks a rule.
+    /// Looks at the review file of a git workspace (7.4 rule 2) and gives
+    /// its items. The file is read again only when it changed, with one
+    /// warning in the log for each change to a file that breaks a rule. A
+    /// look waits at most `FOLDER_ACCESS_WAIT`, and only one runs for a
+    /// workspace: while one has not ended, the items of the last look count.
     pub(crate) async fn review_of(&self, workspace_id: &str) -> Review {
         let shared = self.inner.progress.shared.clone();
+        let before = lock(&shared.reviews).get(workspace_id).cloned();
+        let last = || before.as_ref().map(|seen| seen.review.clone()).unwrap_or_default();
+        if !lock(&shared.looking).insert(workspace_id.to_string()) {
+            return last();
+        }
         let folder = self.paths().workspace(workspace_id);
-        let before = shared.reviews.lock().ok().and_then(|seen| seen.get(workspace_id).cloned());
-        let looked = tokio::task::spawn_blocking(move || {
-            let marks = (mark(&folder.join(".context")), mark(&folder.join(REVIEW_FILE)));
-            match before {
-                Some(seen) if seen.marks == marks => (seen, None),
-                _ => match read_review(&folder) {
-                    Ok(review) => (Seen { marks, review }, None),
-                    Err(why) => (
-                        Seen {
-                            marks,
-                            review: Review::default(),
-                        },
-                        Some(why),
-                    ),
-                },
-            }
-        })
-        .await;
-        let (seen, refused) = match looked {
-            Ok(looked) => looked,
-            Err(error) => {
+        let (ended, id) = (shared.clone(), workspace_id.to_string());
+        let seen = before.as_ref().map(|seen| seen.stamp);
+        let look = tokio::task::spawn_blocking(move || {
+            let looked = look_review(&folder, seen);
+            lock(&ended.looking).remove(&id);
+            looked
+        });
+        let (stamp, read) = match tokio::time::timeout(FOLDER_ACCESS_WAIT, look).await {
+            Ok(Ok(looked)) => looked,
+            Ok(Err(error)) => {
+                lock(&shared.looking).remove(workspace_id);
                 tracing::warn!(%error, workspace = %workspace_id, "the review file of a workspace could not be looked at");
-                return Review::default();
+                return last();
+            }
+            // The look goes on alone; the next one starts after it.
+            Err(_) => {
+                tracing::warn!(workspace = %workspace_id, "the folder .context of a workspace did not answer in time");
+                return last();
             }
         };
-        if let Some(why) = refused {
-            tracing::warn!(workspace = %workspace_id, %why, "the review file of a workspace is read as no items");
-        }
-        if let Ok(mut reviews) = shared.reviews.lock() {
-            reviews.insert(workspace_id.to_string(), seen.clone());
-        }
-        seen.review
+        let review = match read {
+            None => return last(),
+            Some(Ok(review)) => review,
+            Some(Err(why)) => {
+                tracing::warn!(workspace = %workspace_id, %why, "the review file of a workspace is read as no items");
+                Review::default()
+            }
+        };
+        lock(&shared.reviews).insert(
+            workspace_id.to_string(),
+            Seen {
+                stamp,
+                review: review.clone(),
+            },
+        );
+        review
     }
 
     /// Computes the progress of a workspace and publishes it when it
@@ -282,8 +311,20 @@ impl Engine {
     /// `PROGRESS_EVERY` (7.6). `Some(when)`: it differs and waits until then.
     async fn refresh_progress(&self, workspace_id: &str) -> Option<Instant> {
         let shared = self.inner.progress.shared.clone();
+        // The disk first, outside `turn`: a folder that does not answer
+        // holds no other workspace.
+        match self.with_progress(workspace_id) {
+            Ok(Some(_)) => {
+                self.review_of(workspace_id).await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, workspace = %workspace_id, "the progress of a workspace could not be computed");
+                return None;
+            }
+        }
         let _turn = shared.turn.lock().await;
-        let computed = match self.progress_facts(workspace_id).await {
+        let computed = match self.progress_facts(workspace_id) {
             Ok(facts) => facts.as_ref().map(progress),
             // The progress sent last stays.
             Err(error) => {
@@ -296,24 +337,22 @@ impl Engine {
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace_id);
                 None
             });
-            if let Ok(mut sent) = shared.sent.lock() {
-                sent.remove(workspace_id);
-            }
-            if let Ok(mut reviews) = shared.reviews.lock() {
-                reviews.remove(workspace_id);
-            }
+            lock(&shared.sent).remove(workspace_id);
+            lock(&shared.reviews).remove(workspace_id);
             return None;
         };
-        let due = shared
-            .sent
-            .lock()
-            .ok()
-            .and_then(|sent| sent.get(workspace_id).map(|at| *at + PROGRESS_EVERY))
+        let due = lock(&shared.sent)
+            .get(workspace_id)
+            .map(|at| *at + PROGRESS_EVERY)
             .filter(|due| *due > Instant::now());
         let (mut waits, mut published) = (None, false);
         self.registry().publish(|snapshot| {
-            // Removed since its facts were read.
-            if !snapshot.workspaces.iter().any(|workspace| workspace.workspace_id == workspace_id) {
+            // Removed or archived since its facts were read.
+            let has = snapshot
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.workspace_id == workspace_id && has_progress_state(workspace));
+            if !has {
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace_id);
                 return None;
             }
@@ -333,8 +372,8 @@ impl Engine {
             published = true;
             Some(Event::WorkspaceProgressUpserted(computed))
         });
-        if published && let Ok(mut sent) = shared.sent.lock() {
-            sent.insert(workspace_id.to_string(), Instant::now());
+        if published {
+            lock(&shared.sent).insert(workspace_id.to_string(), Instant::now());
         }
         waits
     }
