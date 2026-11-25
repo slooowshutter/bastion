@@ -109,3 +109,17 @@ private func validForm(family: String = "claude") -> SubAgentForm {
     #expect(form.tools == ["Read", "Grep"])
     #expect(form.subagent().tools == ["Read", "Grep"])
 }
+
+// From the check of the "mac" work: `a405_codexIsShownOff` went with the old editor, and with it the only test of
+// the families that the form refuses. Codex has its own sentence; any other family names the two it takes.
+@MainActor @Test func dyn_theFormRefusesCodexAndAnUnknownFamily() {
+    #expect(validForm(family: "opencode").validate().isEmpty)
+    #expect(validForm(family: "codex").validate() == ["Codex is not supported yet."])
+    for family in ["", "gemini", "Claude"] {
+        #expect(validForm(family: family).validate() == ["The family is claude or opencode."], "\(family)")
+    }
+    // The family's sentence comes in its place, with the others.
+    var form = validForm(family: "codex")
+    form.name = ""
+    #expect(form.validate() == ["The name is 1 to \(Limits.subagentNameMax) characters of a-z, 0-9 and -, the first a letter.", "Codex is not supported yet."])
+}
