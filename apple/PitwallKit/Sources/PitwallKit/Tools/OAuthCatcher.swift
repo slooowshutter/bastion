@@ -112,6 +112,13 @@ public final class OAuthCatcher: Sendable {
         try await listen(port: NWEndpoint.Port(rawValue: port) ?? .any, path: path, page: page)
     }
 
+    /// Card A1801. Returns once the catcher holds no port: its listener has stopped (closed, or failed), or it never
+    /// had one. A listener lets its port go a moment after the catcher closes, on its own queue: a new catcher on the
+    /// same fixed port waits for this first.
+    public func released() async {
+        await state.released()
+    }
+
     /// What the browser's page says after the redirect of an MCP login.
     public static let closeTabText = "You can close this tab and go back to Bastion."
 
@@ -215,6 +222,9 @@ private final class CatcherState: @unchecked Sendable {
     /// their answer until the state is known (8.5 rule 3).
     private var early: [(OAuthRedirect, NWConnection)] = []
     private var startContinuation: CheckedContinuation<UInt16, Error>?
+    /// The listener reported that it stopped (cancelled or failed): its port is free. And who waits for that.
+    private var listenerGone = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
     private var redirectContinuation: CheckedContinuation<OAuthRedirect, Error>?
 
     init(idle: TimeInterval, startListener: @escaping @Sendable (NWListener, DispatchQueue) -> Void) {
@@ -268,6 +278,29 @@ private final class CatcherState: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + wait) {
             self.expire(unlessWaiting: true)
         }
+    }
+
+    func released() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            guard started, !listenerGone else {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            releaseWaiters.append(continuation)
+            lock.unlock()
+        }
+    }
+
+    /// The listener stopped: its port is free.
+    private func listenerStopped() {
+        lock.lock()
+        listenerGone = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        lock.unlock()
+        for waiter in waiters { waiter.resume() }
     }
 
     func waitForRedirect(state expected: String) async throws -> OAuthRedirect {
@@ -364,6 +397,9 @@ private final class CatcherState: @unchecked Sendable {
             for connection in connections { connection.cancel() }
             start?.resume(throwing: failure)
             redirect?.resume(throwing: failure)
+            listenerStopped()
+        case .cancelled:
+            listenerStopped()
         default:
             break
         }

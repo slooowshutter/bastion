@@ -57,11 +57,9 @@ struct VaultActions {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
-    /// The catcher of a sign-in, listening: on `X_LOGIN_PORT` at `/x/callback`, for `X_LOGIN_WAIT`.
-    var listen: @MainActor () async throws -> OAuthCatcher = {
-        let catcher = OAuthCatcher(wait: Limits.xLoginWait)
+    /// Starts the catcher of a sign-in: on `X_LOGIN_PORT` at `/x/callback`. A test listens on a port of its own.
+    var listen: @MainActor (OAuthCatcher) async throws -> Void = { catcher in
         _ = try await catcher.start(port: Limits.xLoginPort, path: VaultX.callbackPath, page: VaultX.browserText)
-        return catcher
     }
     /// The bytes of the account's photo, nil when it cannot be read.
     var photo: @MainActor (URL) async -> Data? = { url in try? await URLSession.shared.data(from: url).0 }
@@ -91,6 +89,19 @@ enum VaultX {
     }
 
     static func busyText(port: UInt16) -> String { "Another app holds port \(port). Close it and try again." }
+
+    static let refusedPage = "The host gave a sign-in page that Bastion does not open."
+
+    /// X's page of a sign-in and its `state`, or nil when the host gave another address: only
+    /// `https://x.com/i/oauth2/authorize`, with no port and no user, and a `state` to wait for (CONTRACTS-18.md 3.2).
+    static func signInPage(_ address: String) -> (page: URL, state: String)? {
+        guard let page = URL(string: address), let parts = URLComponents(url: page, resolvingAgainstBaseURL: false),
+            parts.scheme == "https", parts.host == "x.com", parts.port == nil, parts.user == nil, parts.password == nil,
+            parts.path == "/i/oauth2/authorize",
+            let state = parts.queryItems?.first(where: { $0.name == "state" })?.value, !state.isEmpty
+        else { return nil }
+        return (page, state)
+    }
 }
 
 /// One row of the Vault as the page draws it.
@@ -237,7 +248,9 @@ final class VaultFeed: ObservableObject {
 
     private var signIn: SignIn?
     private var signIns = 0
+    /// The catcher of the sign-in that runs, and the one made last: a new sign-in waits until it let X's port go.
     private var catcher: OAuthCatcher?
+    private var lastCatcher: OAuthCatcher?
     /// The photos read, by address.
     private var photos: [String: NSImage] = [:]
     private var photosAsked: Set<String> = []
@@ -550,18 +563,21 @@ final class VaultFeed: ObservableObject {
     }
 
     private func runSignIn(number: Int, hostID: String) async {
-        let catcher: OAuthCatcher
-        do {
-            catcher = try await actions.listen()
-        } catch {
-            signInFailed(Self.text(ofCatcher: error), number: number)
-            return
-        }
-        guard isCurrent(number) else {
-            catcher.stop()
-            return
-        }
+        guard isCurrent(number) else { return }
+        // The catcher is the sign-in's from now: a Cancel stops it, also while it starts. A catcher before it (a sign-in
+        // cancelled a moment ago) lets the port go first.
+        let catcher = OAuthCatcher(wait: Limits.xLoginWait)
+        let before = lastCatcher
+        lastCatcher = catcher
         self.catcher = catcher
+        await before?.released()
+        guard isCurrent(number) else { return catcher.stop() }
+        do {
+            try await actions.listen(catcher)
+        } catch {
+            return signInFailed(Self.text(ofCatcher: error), number: number)
+        }
+        guard isCurrent(number) else { return catcher.stop() }
         var begin = PWBeginXLogin()
         begin.redirectPort = UInt32(Limits.xLoginPort)
         let login: PWXLogin
@@ -571,22 +587,18 @@ final class VaultFeed: ObservableObject {
         case .failure(let failure): return signInFailed(failure.text, number: number)
         }
         guard isCurrent(number) else { return }
-        // X's page, over https only.
-        guard let page = URL(string: login.authorizeURL), let x = URL(string: "https://x.com"), OAuthCatcher.mayOpen(page, serverURL: x) else {
-            return signInFailed("The host gave a sign-in page that Bastion does not open.", number: number)
-        }
+        // X's own page, or nothing is opened.
+        guard let (page, state) = VaultX.signInPage(login.authorizeURL) else { return signInFailed(VaultX.refusedPage, number: number) }
         // The host answered after the catcher's wait: a page opened now would send the owner to a port that no
         // longer listens (card A971c).
         guard catcher.isOpen else { return signInFailed(McpLoginFlow.LateHost().description, number: number) }
-        let state = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
         actions.open(page)
         let redirect: OAuthRedirect
         do {
             redirect = try await catcher.redirect(forState: state)
-        } catch OAuthCatcherError.stopped {
-            // Cancelled, or another host: nothing to say.
-            return
         } catch {
+            // Cancelled, or another host: no longer current, nothing to say. Else the catcher ended under the sign-in:
+            // the page never stays on "Waiting for X…".
             return signInFailed(Self.text(ofCatcher: error), number: number)
         }
         guard isCurrent(number) else { return }
@@ -634,9 +646,10 @@ final class VaultFeed: ObservableObject {
         signIn?.number == number && signIn?.visit == visit
     }
 
+    /// The sign-in `number` ends with `text` under the X row, if it is still the one that runs.
     private func signInFailed(_ text: String, number: Int) {
-        vaultLogger.error("a sign-in to X failed: \(text, privacy: .private)")
         guard isCurrent(number) else { return }
+        vaultLogger.error("a sign-in to X failed: \(text, privacy: .private)")
         stopSignIn()
         accountError = text
         publish()

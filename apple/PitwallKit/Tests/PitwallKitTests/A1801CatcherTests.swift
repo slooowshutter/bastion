@@ -114,6 +114,35 @@ struct A1801FixedPortTests {
         again.stop()
     }
 
+    @Test func a1801_aCatcherSaysWhenItsPortIsFreeAgain() async throws {
+        // Never started: nothing to wait for.
+        await OAuthCatcher(wait: 10).released()
+        // Stopped while it listens: once `released` returns, another catcher takes the port at the first try.
+        for _ in 1...5 {
+            let catcher = try await a1801Listen()
+            catcher.stop()
+            await catcher.released()
+            let next = OAuthCatcher(wait: 10)
+            #expect(try await next.start(port: Limits.xLoginPort, path: "/x/callback", page: a1801Page) == Limits.xLoginPort)
+            next.stop()
+            await next.released()
+        }
+        // Closed at the end of its sign-in, and failed on a busy port: free too.
+        let catcher = try await a1801Listen()
+        let waiting = Task { try await catcher.redirect(forState: "st") }
+        _ = await a1801Get(Limits.xLoginPort, "/x/callback?code=c&state=st")
+        _ = try await waiting.value
+        await catcher.released()
+        let holder = try await a1801Listen()
+        let busy = OAuthCatcher(wait: 10)
+        await #expect(throws: OAuthCatcherError.busy(Limits.xLoginPort)) {
+            try await busy.start(port: Limits.xLoginPort, path: "/x/callback", page: a1801Page)
+        }
+        await busy.released()
+        holder.stop()
+        await holder.released()
+    }
+
     @Test func a1801_aBusyPortIsSaidAsSuch() async throws {
         let holder = try await a1801Listen()
         defer { holder.stop() }
