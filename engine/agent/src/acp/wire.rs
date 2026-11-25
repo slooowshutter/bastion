@@ -537,6 +537,7 @@ pub fn config_models(options: &Value) -> pb::ModelList {
                 id: id.clone(),
                 name: name.clone(),
                 is_default: false,
+                note: String::new(),
             };
             let bytes = prost::Message::encoded_len(&choice);
             if used + bytes > MODEL_LIST_BYTES {

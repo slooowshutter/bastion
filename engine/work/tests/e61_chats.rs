@@ -1122,6 +1122,7 @@ async fn e61_side_processes_one_at_a_time_and_a_shared_answer() {
             command_id: new_id(),
             body: Some(Body::ListModels(pb::ListModels {
                 chat_id: chat.chat_id.clone(),
+                agent_id: String::new(),
             })),
         };
         let engine = c.w.engine.clone();
@@ -1298,6 +1299,7 @@ fn list_models(c: &CodexWorld, chat_id: &str) -> tokio::task::JoinHandle<Result<
         command_id: new_id(),
         body: Some(Body::ListModels(pb::ListModels {
             chat_id: chat_id.to_string(),
+            agent_id: String::new(),
         })),
     };
     let engine = c.w.engine.clone();

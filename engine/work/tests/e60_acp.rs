@@ -344,6 +344,7 @@ impl Acp {
     async fn list_models(&self, chat_id: &str) -> Result<pb::ModelList, pb::Error> {
         let list = Body::ListModels(pb::ListModels {
             chat_id: chat_id.to_string(),
+            agent_id: String::new(),
         });
         match self.c.run(list).await {
             Ok(Outcome::Models(models)) => Ok(models),

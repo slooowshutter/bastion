@@ -214,6 +214,7 @@ pub fn model_list(models: &[CodexModel], chat_model: &str, cut: bool) -> pb::Mod
             id: model.id.clone(),
             name: model.name.clone(),
             is_default: model.is_default,
+            note: String::new(),
         };
         let size = prost::Message::encoded_len(&choice);
         if bytes + size > MODEL_LIST_BYTES {
@@ -253,6 +254,7 @@ pub fn provider_models(provider: &pb::ModelProvider) -> pb::ModelList {
             id: name.clone(),
             name: name.clone(),
             is_default: index == 0,
+            note: String::new(),
         })
         .collect();
     pb::ModelList {

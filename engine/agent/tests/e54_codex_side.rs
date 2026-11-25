@@ -127,7 +127,8 @@ fn e54_the_answer_of_list_models_and_the_efforts_of_the_chat_model() {
         pb::ModelChoice {
             id: "gpt-6-astra".into(),
             name: "GPT-6-Astra".into(),
-            is_default: true
+            is_default: true,
+            note: String::new(),
         }
     );
     assert_eq!(list.efforts, ["low", "medium", "high", "xhigh", "max"]);
@@ -162,6 +163,7 @@ fn choice_len(model: &CodexModel) -> usize {
         id: model.id.clone(),
         name: model.name.clone(),
         is_default: model.is_default,
+        note: String::new(),
     })
 }
 
@@ -212,12 +214,14 @@ fn e54_the_models_of_a_model_provider() {
             pb::ModelChoice {
                 id: "qwen-coder".into(),
                 name: "qwen-coder".into(),
-                is_default: true
+                is_default: true,
+                note: String::new(),
             },
             pb::ModelChoice {
                 id: "llama".into(),
                 name: "llama".into(),
-                is_default: false
+                is_default: false,
+                note: String::new(),
             },
         ]
     );
