@@ -270,6 +270,8 @@ public struct LimitWaitModel: Equatable, Sendable {
     /// To-do 23: the switch "Go on by itself" (`LimitWaitID.goOn`): on when
     /// the chat goes on by itself after the reset (`ChatAccounts.goesOn`).
     public var goesOn = false
+    /// The words beside it: `ChatAccounts.goOnText(...)`.
+    public var goOnText = "Go on by itself"
 
     public init() {}
 }
@@ -311,7 +313,7 @@ public enum LimitWaitID {
 ///    title in `bg`), then "Wait" (`LimitWaitID.wait`). Buttons that do
 ///    not fit in the width go on to a next row, 6 under.
 ///
-/// 3. To-do 23: at the right of the last row of buttons, "Go on by itself"
+/// 3. To-do 23: at the right of the last row of buttons, `goOnText`
 ///    (`LimitWaitID.goOnLabel`, `mute`) and a switch (`LimitWaitID.goOn`)
 ///    that shows `goesOn`, centered on the buttons' height. When they do not
 ///    fit beside the buttons, they take a row of their own, 6 under.
@@ -445,6 +447,7 @@ public final class LimitWaitView: NSView {
             string: storedModel.text,
             attributes: [.font: font, .foregroundColor: Theme.Color.body, .paragraphStyle: style]
         )
+        goOnLabel.stringValue = storedModel.goOnText
         goOnLabel.textColor = Theme.Color.mute
         goOnSwitch.isOn = storedModel.goesOn
         goOnSwitch.isEnabled = storedModel.isEnabled

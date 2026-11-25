@@ -21,17 +21,22 @@ extension ChatAccounts {
     ///   time zone and this locale.
     /// - With `resetsAtMs` 0: "Account <account> is at its limit. The
     ///   time of its reset is not known."
-    /// - With `continuesAtMs` above 0 (to-do 23, `Chat.continues_at_ms`),
-    ///   one more sentence: "It goes on by itself at <time>.", in the same
-    ///   format.
-    public static func limitText(
-        account: String, resetsAtMs: UInt64, continuesAtMs: UInt64 = 0, now: Date, timeZone: TimeZone, locale: Locale
-    ) -> String {
-        let goesOn = continuesAtMs > 0 ? " It goes on by itself at \(at(continuesAtMs, now: now, timeZone: timeZone, locale: locale))." : ""
+    public static func limitText(account: String, resetsAtMs: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
         guard resetsAtMs > 0 else {
-            return "Account \(account) is at its limit. The time of its reset is not known.\(goesOn)"
+            return "Account \(account) is at its limit. The time of its reset is not known."
         }
-        return "Account \(account) is at its limit. It resets at \(at(resetsAtMs, now: now, timeZone: timeZone, locale: locale)).\(goesOn)"
+        return "Account \(account) is at its limit. It resets at \(at(resetsAtMs, now: now, timeZone: timeZone, locale: locale))."
+    }
+
+    /// To-do 23: the words beside the switch of the limit line, "Go on by
+    /// itself at 3:41 PM" (the format of `limitText`). The time is
+    /// `continuesAtMs` when the engine armed the wait, else a minute after
+    /// `resetsAtMs` (`LIMIT_RESET_GRACE`, what a switch turned on arms).
+    /// With neither: "Go on by itself".
+    public static func goOnText(continuesAtMs: UInt64, resetsAtMs: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+        let time = continuesAtMs > 0 ? continuesAtMs : resetsAtMs > 0 ? resetsAtMs + 60_000 : 0
+        guard time > 0 else { return "Go on by itself" }
+        return "Go on by itself at \(at(time, now: now, timeZone: timeZone, locale: locale))"
     }
 
     /// "3:40 PM" on the day of `now`, else "Tue 3:40 PM".

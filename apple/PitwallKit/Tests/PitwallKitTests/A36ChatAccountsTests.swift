@@ -50,23 +50,22 @@ private func account(_ agent: String, _ name: String) -> PWAgentAccount {
     #expect(ChatAccounts.limitText(account: "a", resetsAtMs: late, now: now, timeZone: newYork, locale: posix) == "Account a is at its limit. It resets at 11:30 PM.")
 }
 
-/// To-do 23: the line says when the chat goes on by itself.
-@Test func t23_theLineSaysWhenTheChatGoesOnByItself() throws {
+/// To-do 23: the words of the switch say when the chat goes on by itself.
+@Test func t23_theSwitchSaysWhenTheChatGoesOn() throws {
     let utc = try #require(TimeZone(identifier: "UTC"))
     let posix = Locale(identifier: "en_US_POSIX")
     // 12 Nov 2026 14:00:00 UTC, a Thursday.
     let now = Date(timeIntervalSince1970: 1_794_492_000)
     let reset = UInt64((now.timeIntervalSince1970 + 100 * 60) * 1000)
-    #expect(
-        ChatAccounts.limitText(account: "a", resetsAtMs: reset, continuesAtMs: reset + 60_000, now: now, timeZone: utc, locale: posix)
-            == "Account a is at its limit. It resets at 3:40 PM. It goes on by itself at 3:41 PM.")
+    // Armed by the engine: its time.
+    #expect(ChatAccounts.goOnText(continuesAtMs: reset + 60_000, resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Go on by itself at 3:41 PM")
+    // Off: a minute after the reset, what turning it on arms.
+    #expect(ChatAccounts.goOnText(continuesAtMs: 0, resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Go on by itself at 3:41 PM")
     let weekly = UInt64((now.timeIntervalSince1970 + 4 * 86_400) * 1000)
-    #expect(
-        ChatAccounts.limitText(account: "b", resetsAtMs: weekly, continuesAtMs: weekly + 60_000, now: now, timeZone: utc, locale: posix)
-            == "Account b is at its limit. It resets at Mon 2:00 PM. It goes on by itself at Mon 2:01 PM.")
-    #expect(
-        ChatAccounts.limitText(account: "a", resetsAtMs: 0, continuesAtMs: reset, now: now, timeZone: utc, locale: posix)
-            == "Account a is at its limit. The time of its reset is not known. It goes on by itself at 3:40 PM.")
+    #expect(ChatAccounts.goOnText(continuesAtMs: weekly + 60_000, resetsAtMs: weekly, now: now, timeZone: utc, locale: posix) == "Go on by itself at Mon 2:01 PM")
+    #expect(ChatAccounts.goOnText(continuesAtMs: 0, resetsAtMs: 0, now: now, timeZone: utc, locale: posix) == "Go on by itself")
+    // The line itself no longer says it.
+    #expect(ChatAccounts.limitText(account: "a", resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Account a is at its limit. It resets at 3:40 PM.")
 }
 
 @Test func a36b_theSettingOfTheOrganization() {
