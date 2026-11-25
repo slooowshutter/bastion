@@ -485,11 +485,17 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     state.next_agent = agents.next_agent;
     state.newest_turn = newest_turn;
     state.kinds = kinds;
-    if let Some((at, note, used)) = agent_note {
+    if let Some((at, mut note, used)) = agent_note {
         // The engine died between the note and the rows, or step 3 or 4
         // of the change failed: the open finishes it (2.5 rule 1).
         if note.to != state.row.agent {
             state.unfinished = Some(note.clone());
+        }
+        // A refused resume emptied the session of the agent of now, and its
+        // second note is missing (section 5 rule 2): the handoff is of the
+        // whole chat, as that note would say.
+        if note.to == state.row.agent && note.resume && state.row.native_session_id.is_empty() {
+            note.resume = false;
         }
         state.swap = Swap {
             due: note.turns > 0 && !used,

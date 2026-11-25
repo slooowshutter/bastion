@@ -54,6 +54,23 @@ fn handoff_file(w: &SwapWorld, note: &Value) -> String {
     std::fs::read_to_string(w.c.folder().join(path)).expect("the handoff file")
 }
 
+/// Section 5 rule 2: the places of the warning of a refused resume and of
+/// the note `process` of the start after it.
+fn refusal_order(w: &SwapWorld, chat_id: &str, name: &str) -> (usize, usize) {
+    let text = format!("{name} could not find its session of this chat. It starts a new one, with the whole chat as text.");
+    let journal = w.c.journal(chat_id);
+    let engine = |at: usize, kind: &str| journal[at].0 == pitwall_agent::Source::Engine && journal[at].1["pitwall"] == kind;
+    let warning_at = (0..journal.len())
+        .rfind(|at| engine(*at, "notice") && journal[*at].1["text"] == text.as_str())
+        .expect("the warning");
+    assert_eq!(journal[warning_at].1["level"], "warning");
+    assert_eq!(journal[warning_at].1["action"].as_str().unwrap_or(""), "", "no action");
+    let process_at = (warning_at..journal.len())
+        .find(|at| engine(*at, "process"))
+        .expect("the start after it");
+    (warning_at, process_at)
+}
+
 /// 2.1 rules 1 to 5, each error, and `account` while `next_agent` is set.
 #[tokio::test(flavor = "multi_thread")]
 async fn e1402_update_chat_with_agent_refuses_in_the_order_of_the_rules() {
@@ -454,6 +471,8 @@ async fn e1402_a_refused_resume_starts_a_new_session_with_the_whole_chat() {
         (Some("codex"), Some("codex"), Some(false), Some(2))
     );
     assert_eq!(second["handoff"], format!(".context/handoff/{}-3.md", chat.chat_id));
+    // The new start ended at `initialize`: its note `process` is there.
+    w.c.notice(&chat.chat_id, "ended before it answered").await;
     let journal = w.c.journal(&chat.chat_id);
     let second_at = journal
         .iter()
@@ -477,11 +496,15 @@ async fn e1402_a_refused_resume_starts_a_new_session_with_the_whole_chat() {
         })
         .await;
     assert!(notices(&events).iter().all(|notice| notice.action != "new_session"));
-    assert!(notices(&events).iter().any(|notice| notice.text
-        == "Codex could not find its session of this chat. It starts a new one, with the whole chat as text."
-        && notice.level() == pb::NoticeLevel::Warning));
+    let (warning_at, process_at) = refusal_order(&w, &chat.chat_id, "Codex");
+    assert!(
+        resume_at < warning_at && warning_at < second_at && second_at < process_at,
+        "the refusal, the warning, the note, the new start: {resume_at} {warning_at} {second_at} {process_at}"
+    );
+    // The process of the new start never had a session: both rows are empty.
     assert_eq!(w.session_of(&chat.chat_id, "codex").expect("its row").native_session_id, "");
     assert_eq!(w.row(&chat.chat_id).native_session_id, "");
+    assert_eq!(journal[process_at].1["resume"], false, "the new start resumes nothing");
 
     // A restart before the turn.
     w.c.w.restart(true).await;
@@ -516,17 +539,63 @@ async fn e1402_a_refused_resume_of_an_acp_agent() {
     w.turn(&chat.chat_id, "two", 2).await;
     w.change(&chat.chat_id, PLAIN, None).await.expect("back");
     w.on_agent(&chat.chat_id, PLAIN).await;
+    let refused = w.row(&chat.chat_id).native_session_id;
+    assert!(!refused.is_empty());
     w.flag("acp-refuse", true);
     w.turn(&chat.chat_id, "three", 3).await;
     let prompts = w.acp_prompts();
-    let texts = acp_texts(prompts.last().expect("the prompt"));
+    let last = prompts.last().expect("the prompt");
+    let texts = acp_texts(last);
     // A new session of a plain agent: the instruction, the whole chat, the prompt.
     assert!(texts[0].starts_with("<pitwall>"), "{texts:?}");
-    assert!(texts[1].starts_with(NEW_HEAD) && texts[1].contains("> one"), "{}", texts[1]);
+    assert!(texts[1].starts_with(NEW_HEAD), "{}", texts[1]);
+    assert!(
+        texts[1].contains("> one") && texts[1].contains("> two"),
+        "the whole chat: {}",
+        texts[1]
+    );
     assert_eq!(texts[2], "three");
-    assert_ne!(prompts[0]["session"], prompts.last().expect("the prompt")["session"]);
+    assert_ne!(last["session"], refused.as_str());
     let events = w.c.events(&chat.chat_id).await;
     assert!(notices(&events).iter().all(|notice| notice.action != "new_session"));
+    let notes = w.c.notes(&chat.chat_id, "agent");
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        (
+            notes[2]["from"].as_str(),
+            notes[2]["to"].as_str(),
+            notes[2]["resume"].as_bool(),
+            notes[2]["turns"].as_u64()
+        ),
+        (Some(PLAIN), Some(PLAIN), Some(false), Some(2))
+    );
+    let note_at = w
+        .place(&chat.chat_id, |source, note| {
+            source == pitwall_agent::Source::Engine && note["pitwall"] == "agent"
+        })
+        .expect("the note");
+    let resume_at = w
+        .place(&chat.chat_id, |source, line| {
+            source == pitwall_agent::Source::Sent && line["method"] == "session/resume"
+        })
+        .expect("the refused resume");
+    let (warning_at, process_at) = refusal_order(&w, &chat.chat_id, "Plain");
+    assert!(resume_at < warning_at && warning_at < note_at && note_at < process_at);
+    let journal = w.c.journal(&chat.chat_id);
+    let exits = journal[resume_at..note_at]
+        .iter()
+        .filter(|(source, note)| *source == pitwall_agent::Source::Engine && note["pitwall"] == "exit")
+        .count();
+    assert_eq!(exits, 1, "the note after the note `exit` of the refused process");
+    assert_eq!(journal[process_at].1["resume"], false);
+    assert_eq!(w.session_of(&chat.chat_id, PLAIN).expect("its row").native_session_id, "");
+    assert_ne!(w.row(&chat.chat_id).native_session_id, refused);
+    let resumes = w
+        .acp_received()
+        .into_iter()
+        .filter(|line| line["method"] == "session/resume")
+        .count();
+    assert_eq!(resumes, 1, "the refused session never comes back");
     w.c.w.engine.stop_agents().await;
 }
 
@@ -603,12 +672,24 @@ async fn e1402_a_restart_with_a_change_waiting_and_before_the_next_turn() {
     w.flag("claude-hold", true);
     w.send(&chat.chat_id, &["two"]).await;
     w.lines_of("prompts.jsonl", 2).await;
-    w.change(&chat.chat_id, "codex", None).await.expect("a pick");
+    let pick = pb::UpdateChat {
+        chat_id: chat.chat_id.clone(),
+        agent: Some("codex".to_string()),
+        model: Some("gpt-5.6".to_string()),
+        effort: Some("high".to_string()),
+        ..Default::default()
+    };
+    w.update(pick).await.expect("a pick");
     assert_eq!(w.agents(&chat.chat_id).next_agent, "codex");
     // A kill: the turn never ended. Its process stays held, silent, to the
     // end of the test, so the engine of before writes nothing more.
     w.c.w.restart(false).await;
-    assert_eq!(w.row(&chat.chat_id).agent, "codex");
+    let row = w.row(&chat.chat_id);
+    assert_eq!(
+        (row.agent.as_str(), row.model.as_str(), row.effort.as_str()),
+        ("codex", "gpt-5.6", "high"),
+        "the pick held across the restart"
+    );
     assert_eq!(w.agents(&chat.chat_id).next_agent, "");
     assert_eq!(w.c.listed(&chat.chat_id).agent, "codex");
     assert_eq!(w.c.notes(&chat.chat_id, "agent").len(), 1);
@@ -726,9 +807,11 @@ async fn e1402_usage_of_each_turn_after_a_rebuild() {
     let paths = Paths::new(w.c.w.top.join("root"));
     {
         let store = w.c.w.store.lock().expect("lock");
+        store.delete_usage_of_chat(&chat.chat_id).expect("clear");
+        assert!(store.usage_turns_of(&chat.chat_id).expect("read").is_empty());
         pitwall_work::chats::rebuild_usage(&store, &paths, &chat.chat_id).expect("rebuild");
     }
-    assert_eq!(rows(&w), live);
+    assert_eq!(rows(&w), live, "the agent and the account of each turn, not of the chat now");
     w.c.w.engine.stop_agents().await;
 }
 
@@ -747,8 +830,32 @@ async fn e1402_remove_agent_counts_every_chat_that_used_it() {
     };
     let upsert = Body::UpsertAgent(pb::UpsertAgent { agent: Some(entry) });
     assert!(matches!(w.c.run(upsert).await, Ok(Outcome::Agent(_))));
-    let chat = w.chat("other").await;
-    w.change(&chat.chat_id, "claude", None).await.expect("away from it");
+    // One chat names it only as its first agent, another only in a row of
+    // `chat_session` (a pick that waited).
+    let claude = w.chat("claude").await;
+    let only_first = ChatRow {
+        chat_id: new_id(),
+        ..w.row(&claude.chat_id)
+    };
+    let only_session = ChatRow {
+        chat_id: new_id(),
+        ..w.row(&claude.chat_id)
+    };
+    {
+        let store = w.c.w.store.lock().expect("lock");
+        for row in [&only_first, &only_session] {
+            store.insert_chat(row).expect("a chat");
+        }
+        store.set_first_agent(&only_first.chat_id, "other").expect("first agent");
+        store.set_first_agent(&only_session.chat_id, "claude").expect("first agent");
+        store
+            .put_chat_session(&ChatSessionRow {
+                chat_id: only_session.chat_id.clone(),
+                agent: "other".to_string(),
+                ..ChatSessionRow::default()
+            })
+            .expect("a row");
+    }
     let remove = || {
         Body::RemoveAgent(pb::RemoveAgent {
             agent_id: "other".to_string(),
@@ -756,8 +863,8 @@ async fn e1402_remove_agent_counts_every_chat_that_used_it() {
     };
     let error = w.c.run(remove()).await.expect_err("used");
     assert_eq!(code(&error), ErrorCode::FailedPrecondition, "{error:?}");
-    assert!(error.message.contains("used by 1 chats"), "{error:?}");
-    // Its only chat goes with its workspace.
+    assert!(error.message.contains("used by 2 chats"), "{error:?}");
+    // Its chats go with their workspace.
     w.c.w
         .store
         .lock()
@@ -844,4 +951,314 @@ async fn e1402_a_client_of_protocol_1_gets_the_notice_as_text() {
         })),
     };
     assert!(pitwall_net::version::check_command(1, &command).is_ok());
+}
+
+/// Waits until a file of the stand-ins is there.
+async fn file_there(w: &SwapWorld, name: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !w.c.bin.join(name).exists() {
+        assert!(std::time::Instant::now() < deadline, "never: {name}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// 2.4 with a second account of Codex free, so that the automatic change of
+/// account (CONTRACTS-6.md 9.2) could run: with `next_agent` set it does not;
+/// the note `limit_wait` comes before the note `agent`, and the turn goes on
+/// on the new agent with the same prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_limit_with_another_account_free_and_a_change_waiting() {
+    let w = SwapWorld::new().await;
+    w.accounts(&[("codex", "b"), ("codex", "c")]).await;
+    let chat = w.chat("codex").await;
+    assert_eq!(chat.account, "b");
+    w.flag("codex-hold", true);
+    w.flag("limit", true);
+    w.send(&chat.chat_id, &["one"]).await;
+    w.lines_of("codex-turns.jsonl", 1).await;
+    w.change(&chat.chat_id, "claude", None).await.expect("a pick");
+    w.flag("codex-hold", false);
+    w.c.turns(&chat.chat_id, 2).await;
+    assert!(w.c.notes(&chat.chat_id, "account").is_empty(), "no change of account");
+    let engine = |kind: &'static str| {
+        move |source: pitwall_agent::Source, note: &Value| source == pitwall_agent::Source::Engine && note["pitwall"] == kind
+    };
+    let wait_at = w.place(&chat.chat_id, engine("limit_wait")).expect("the note limit_wait");
+    let agent_at = w.place(&chat.chat_id, engine("agent")).expect("the note agent");
+    assert!(wait_at < agent_at, "limit_wait before agent");
+    assert_eq!(claude_texts(&w.claude_prompts()[0]).last().map(String::as_str), Some("one"));
+    assert_eq!(w.session_of(&chat.chat_id, "codex").expect("its row").account, "b");
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 2.1 rule 6 and 2.4 (review, finding 1): the automatic change of account
+/// began at a limit (its process is being stopped, the prompt of the limit
+/// waits in memory, no note `limit_wait`), and the owner picks another agent
+/// before the process ended. The change of account is dropped, and the turn
+/// goes on on the new agent at once, once, with the prompt of the limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_pick_while_the_account_changes_at_a_limit_continues_on_the_new_agent() {
+    let w = SwapWorld::new().await;
+    w.accounts(&[("codex", "b"), ("codex", "c")]).await;
+    let chat = w.chat("codex").await;
+    w.flag("limit", true);
+    w.flag("exit-hold", true);
+    w.send(&chat.chat_id, &["one"]).await;
+    // The engine stops the process for the change of account: it holds at its end.
+    file_there(&w, "eof").await;
+    assert!(w.c.notes(&chat.chat_id, "limit_wait").is_empty());
+    let picked = w.change(&chat.chat_id, "claude", None).await.expect("a pick");
+    assert_eq!(picked.next_agent, "claude");
+    w.flag("exit-hold", false);
+    w.c.turns(&chat.chat_id, 2).await;
+    assert!(w.c.notes(&chat.chat_id, "account").is_empty(), "the change of account was dropped");
+    let prompts = w.claude_prompts();
+    assert_eq!(prompts.len(), 1);
+    let texts = claude_texts(&prompts[0]);
+    assert!(texts[0].starts_with(NEW_HEAD), "{}", texts[0]);
+    assert_eq!(texts[1], "one");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(w.claude_prompts().len(), 1, "once");
+    assert_eq!(w.c.listed(&chat.chat_id).queued, 0);
+    assert_eq!(w.session_of(&chat.chat_id, "codex").expect("its row").account, "b");
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 2.2 step 1 and CONTRACTS-6.md 9.2: a limit turn that made an item goes on
+/// on the new agent with `Continue.`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_limit_turn_that_made_an_item_continues_with_continue() {
+    let w = SwapWorld::new().await;
+    let chat = w.chat("codex").await;
+    w.flag("codex-hold", true);
+    w.flag("limit-after-item", true);
+    w.send(&chat.chat_id, &["one"]).await;
+    w.lines_of("codex-turns.jsonl", 1).await;
+    w.change(&chat.chat_id, "claude", None).await.expect("a pick");
+    w.flag("codex-hold", false);
+    w.c.turns(&chat.chat_id, 2).await;
+    let texts = claude_texts(&w.claude_prompts()[0]);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].starts_with(NEW_HEAD) && texts[0].contains("> pong"), "{}", texts[0]);
+    assert_eq!(texts[1], "Continue.");
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 4.4 rule 5 for the kind `CLAUDE`: the handoff is the first block of the
+/// user frame (and of its `sent` record), the note `turn` holds the owner's
+/// blocks only, and no event carries the handoff.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_claude_turn_keeps_the_owners_blocks_and_no_event_carries_the_handoff() {
+    let w = SwapWorld::new().await;
+    let chat = w.chat("codex").await;
+    w.turn(&chat.chat_id, "one", 1).await;
+    w.change(&chat.chat_id, "claude", None).await.expect("to Claude");
+    w.on_agent(&chat.chat_id, "claude").await;
+    let events = w.turn(&chat.chat_id, "two", 2).await;
+    let texts = claude_texts(&w.claude_prompts()[0]);
+    assert!(texts[0].starts_with(NEW_HEAD) && texts[1] == "two", "{texts:?}");
+    assert_eq!(turn_note_texts(&w, &chat.chat_id), ["two"]);
+    let sent =
+        w.c.sent(&chat.chat_id)
+            .into_iter()
+            .rfind(|line| line["type"] == "user")
+            .expect("the user frame");
+    assert!(
+        sent["message"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(NEW_HEAD))
+    );
+    let mut prompts = Vec::new();
+    for event in &events {
+        let Some(EventBody::ItemCompleted(done)) = &event.body else {
+            continue;
+        };
+        let Some(item) = &done.item else { continue };
+        assert!(!item.text.contains(NEW_HEAD), "an item holds the handoff: {item:?}");
+        for block in &item.blocks {
+            if let Some(pb::prompt_block::Block::Text(text)) = &block.block {
+                assert!(!text.contains(NEW_HEAD), "a user_message holds the handoff: {item:?}");
+            }
+        }
+        if item.kind() == pb::ItemKind::UserMessage {
+            prompts.push(item.blocks.clone());
+        }
+    }
+    assert_eq!(prompts.last().map(Vec::len), Some(1), "the owner's one block");
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 2.1 rule 6: a pick drops a change of account that waits for the end of
+/// the turn; a second pick replaces the first; the pick's model and effort
+/// go into the row of `chat_session` of its agent, whose session stays; the
+/// agent then resumes that session with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_pick_drops_a_waiting_account_and_a_second_pick_replaces_it() {
+    let w = SwapWorld::new().await;
+    w.accounts(&[("claude", "b")]).await;
+    let chat = w.chat("codex").await;
+    w.turn(&chat.chat_id, "one", 1).await;
+    let thread = w.row(&chat.chat_id).native_session_id;
+    w.change(&chat.chat_id, "claude", None).await.expect("to Claude");
+    w.on_agent(&chat.chat_id, "claude").await;
+    assert_eq!(w.row(&chat.chat_id).account, "b");
+    w.flag("claude-hold", true);
+    w.send(&chat.chat_id, &["two"]).await;
+    w.lines_of("prompts.jsonl", 1).await;
+    let account = pb::UpdateChat {
+        chat_id: chat.chat_id.clone(),
+        account: Some("a".to_string()),
+        ..Default::default()
+    };
+    w.update(account).await.expect("a change of account that waits");
+    w.change(&chat.chat_id, PLAIN, None).await.expect("a first pick");
+    let second = pb::UpdateChat {
+        chat_id: chat.chat_id.clone(),
+        agent: Some("codex".to_string()),
+        model: Some("gpt-5.6-luna".to_string()),
+        effort: Some("high".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(w.update(second).await.expect("a second pick").next_agent, "codex");
+    let row = w.session_of(&chat.chat_id, "codex").expect("its row");
+    assert_eq!(
+        (row.native_session_id.as_str(), row.model.as_str(), row.effort.as_str()),
+        (thread.as_str(), "gpt-5.6-luna", "high"),
+        "the pick keeps the session of the row"
+    );
+    w.flag("claude-hold", false);
+    w.on_agent(&chat.chat_id, "codex").await;
+    assert!(w.c.notes(&chat.chat_id, "account").is_empty(), "the change of account was dropped");
+    assert_eq!(w.session_of(&chat.chat_id, "claude").expect("its row").account, "b");
+    let tos: Vec<String> =
+        w.c.notes(&chat.chat_id, "agent")
+            .iter()
+            .map(|note| note["to"].as_str().unwrap_or_default().to_string())
+            .collect();
+    assert_eq!(tos, ["claude", "codex"], "the first pick never ran");
+    w.turn(&chat.chat_id, "three", 3).await;
+    let turn = w.codex_turns().pop().expect("the turn");
+    assert_eq!(turn["thread"], thread.as_str());
+    assert_eq!(
+        (turn["params"]["model"].as_str(), turn["params"]["effort"].as_str()),
+        (Some("gpt-5.6-luna"), Some("high"))
+    );
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 2.3 and review finding 4: an agent that comes back when the account of
+/// its session left the organization comes back on the account of 2.3, and
+/// its transcript goes there (CONTRACTS-6.md 9.1 step 2), so its resume
+/// finds the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_an_agent_that_comes_back_on_another_account_takes_its_session_along() {
+    let w = SwapWorld::new().await;
+    w.accounts(&[("claude", "b")]).await;
+    let chat = w.chat("claude").await;
+    assert_eq!(chat.account, "b");
+    w.turn(&chat.chat_id, "one", 1).await;
+    let session = w.row(&chat.chat_id).native_session_id;
+    let folder = w.c.folder().canonicalize().expect("the folder");
+    let encoded: String = folder
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcript = |account: &str| {
+        let config = if account == "a" {
+            ".claude".to_string()
+        } else {
+            format!(".claude-{account}")
+        };
+        w.c.w
+            .top
+            .join("home")
+            .join(config)
+            .join("projects")
+            .join(&encoded)
+            .join(format!("{session}.jsonl"))
+    };
+    common::write(&transcript("b"), "{\"the\":\"transcript\"}\n");
+    w.change(&chat.chat_id, "codex", None).await.expect("to Codex");
+    w.on_agent(&chat.chat_id, "codex").await;
+    let mut organization = w.c.w.store.lock().expect("lock").first_organization().expect("read");
+    organization.accounts.retain(|account| account.name != "b");
+    w.organization(organization).await;
+    // The account `a` logged in on this host: it has its config folder.
+    std::fs::create_dir_all(w.c.w.top.join("home/.claude")).expect("its folder");
+    w.change(&chat.chat_id, "claude", None).await.expect("back to Claude");
+    let row = w.row(&chat.chat_id);
+    assert_eq!(
+        (row.agent.as_str(), row.account.as_str(), row.native_session_id.as_str()),
+        ("claude", "a", session.as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(transcript("a")).expect("the transcript moved"),
+        "{\"the\":\"transcript\"}\n"
+    );
+    w.turn(&chat.chat_id, "two", 2).await;
+    let argv: Vec<String> = w.claude_starts().last().expect("a start")["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|arg| arg.as_str().expect("text").to_string())
+        .collect();
+    let at = argv.iter().position(|arg| arg == "--resume").expect("--resume");
+    assert_eq!(argv[at + 1], session);
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 3.4: a stretch with no turn is left out of the epoch; the kind of now
+/// counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_stretch_with_no_turn_is_left_out_of_the_epoch() {
+    let w = SwapWorld::new().await;
+    let claude = pitwall_agent::decode::decoder_version(pitwall_agent::decode::AgentKind::Claude);
+    let acp = pitwall_agent::decode::decoder_version(pitwall_agent::decode::AgentKind::Acp);
+    let chat = w.chat("claude").await;
+    w.turn(&chat.chat_id, "one", 1).await;
+    let epoch = || async {
+        Upper::watch_session(&w.c.w.engine, chat.chat_id.clone(), None, false)
+            .await
+            .expect("subscribe")
+            .epoch
+    };
+    w.change(&chat.chat_id, "codex", None).await.expect("to Codex");
+    w.on_agent(&chat.chat_id, "codex").await;
+    w.change(&chat.chat_id, PLAIN, None)
+        .await
+        .expect("to the plain agent, no turn of Codex");
+    assert_eq!(epoch().await, (claude + acp) * 65_536, "Codex had no turn");
+    w.change(&chat.chat_id, "claude", None).await.expect("back to Claude");
+    assert_eq!(epoch().await, claude * 65_536);
+    w.c.w.engine.stop_agents().await;
+}
+
+/// 3.3 rule 3: a row of `chat_turn` whose version is not the one of its kind
+/// makes every row go, also when it is not the newest.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1402_a_stale_row_that_is_not_the_newest_makes_every_row_go() {
+    let mut w = SwapWorld::new().await;
+    let chat = w.chat("claude").await;
+    w.turn(&chat.chat_id, "one", 1).await;
+    w.change(&chat.chat_id, "codex", None).await.expect("to Codex");
+    w.on_agent(&chat.chat_id, "codex").await;
+    w.turn(&chat.chat_id, "two", 2).await;
+    let before = w.turn_agents(&chat.chat_id);
+    let mut stale = w.row_of_newest_turn(&chat.chat_id);
+    stale.turn_no = 0;
+    stale.turn_id = new_id();
+    stale.decoder_version = 0;
+    w.c.w
+        .store
+        .lock()
+        .expect("lock")
+        .insert_chat_turn(&stale)
+        .expect("an old stale row");
+    w.c.w.restart(true).await;
+    let rows = w.c.w.store.lock().expect("lock").chat_turns(&chat.chat_id, 0, 10).expect("read");
+    let numbers: Vec<u32> = rows.iter().map(|row| row.turn_no).collect();
+    assert_eq!(numbers, [1, 2], "the rows were made again from the journal");
+    assert_eq!(w.turn_agents(&chat.chat_id), before);
+    w.c.w.engine.stop_agents().await;
 }
