@@ -267,11 +267,11 @@ public struct LimitWaitModel: Equatable, Sendable {
     /// 7.12), and each "Continue on" is off with this reason as its
     /// tooltip. "Wait" stays as `isEnabled` says: it only hides the line.
     public var continueOffReason = ""
-    /// To-do 23: the switch "Go on by itself" (`LimitWaitID.goOn`): on when
+    /// To-do 23: the switch "Automatically restart" (`LimitWaitID.goOn`): on when
     /// the chat goes on by itself after the reset (`ChatAccounts.goesOn`).
     public var goesOn = false
     /// The words beside it: `ChatAccounts.goOnText(...)`.
-    public var goOnText = "Go on by itself"
+    public var goOnText = "Automatically restart"
 
     public init() {}
 }
@@ -282,7 +282,7 @@ public enum LimitWaitAction: Equatable, Sendable {
     case continueOn(account: String)
     /// "Wait": the owner of the view hides the line. Nothing starts by itself.
     case wait
-    /// To-do 23: the switch "Go on by itself" was pressed: `update_chat`
+    /// To-do 23: the switch "Automatically restart" was pressed: `update_chat`
     /// with `continue_at_reset` this value, for this chat.
     case goOn(Bool)
 }
@@ -325,7 +325,7 @@ public final class LimitWaitView: NSView {
     private var storedModel = LimitWaitModel()
     private let text = NSTextField(wrappingLabelWithString: "")
     private var buttons: [NSButton] = []
-    private let goOnLabel = NSTextField(labelWithString: "Go on by itself")
+    private let goOnLabel = NSTextField(labelWithString: "Automatically restart")
     private let goOnSwitch = ProjectsSwitchButton()
 
     /// A new value never sends an action. The view calls
@@ -361,8 +361,8 @@ public final class LimitWaitView: NSView {
         goOnLabel.font = Theme.Font.ui(Theme.Chat.noticeSize)
         addSubview(goOnLabel)
         goOnSwitch.identifier = NSUserInterfaceItemIdentifier(LimitWaitID.goOn)
-        goOnSwitch.setAccessibilityLabel("Go on by itself after the reset")
-        goOnSwitch.toolTip = "After the reset, this chat goes on by itself"
+        goOnSwitch.setAccessibilityLabel("Automatically restart after the reset")
+        goOnSwitch.toolTip = "After the reset, this chat restarts by itself"
         goOnSwitch.target = self
         goOnSwitch.action = #selector(goOnPressed(_:))
         addSubview(goOnSwitch)

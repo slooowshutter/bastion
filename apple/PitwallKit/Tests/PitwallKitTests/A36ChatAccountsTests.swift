@@ -58,12 +58,12 @@ private func account(_ agent: String, _ name: String) -> PWAgentAccount {
     let now = Date(timeIntervalSince1970: 1_794_492_000)
     let reset = UInt64((now.timeIntervalSince1970 + 100 * 60) * 1000)
     // Armed by the engine: its time.
-    #expect(ChatAccounts.goOnText(continuesAtMs: reset + 60_000, resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Go on by itself at 3:41 PM")
+    #expect(ChatAccounts.goOnText(continuesAtMs: reset + 60_000, resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Automatically restart at 3:41 PM")
     // Off: a minute after the reset, what turning it on arms.
-    #expect(ChatAccounts.goOnText(continuesAtMs: 0, resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Go on by itself at 3:41 PM")
+    #expect(ChatAccounts.goOnText(continuesAtMs: 0, resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Automatically restart at 3:41 PM")
     let weekly = UInt64((now.timeIntervalSince1970 + 4 * 86_400) * 1000)
-    #expect(ChatAccounts.goOnText(continuesAtMs: weekly + 60_000, resetsAtMs: weekly, now: now, timeZone: utc, locale: posix) == "Go on by itself at Mon 2:01 PM")
-    #expect(ChatAccounts.goOnText(continuesAtMs: 0, resetsAtMs: 0, now: now, timeZone: utc, locale: posix) == "Go on by itself")
+    #expect(ChatAccounts.goOnText(continuesAtMs: weekly + 60_000, resetsAtMs: weekly, now: now, timeZone: utc, locale: posix) == "Automatically restart at Mon 2:01 PM")
+    #expect(ChatAccounts.goOnText(continuesAtMs: 0, resetsAtMs: 0, now: now, timeZone: utc, locale: posix) == "Automatically restart")
     // The line itself no longer says it.
     #expect(ChatAccounts.limitText(account: "a", resetsAtMs: reset, now: now, timeZone: utc, locale: posix) == "Account a is at its limit. It resets at 3:40 PM.")
 }

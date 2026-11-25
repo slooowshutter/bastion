@@ -114,14 +114,14 @@ private let boxWidth = Theme.Chat.composerMaxWidth
     await rig.stop()
 }
 
-/// To-do 23: the switch "Go on by itself at 3:41 PM" sits at the right of the buttons; in a narrow pane it takes a
+/// To-do 23: the switch "Automatically restart at 3:41 PM" sits at the right of the buttons; in a narrow pane it takes a
 /// row of its own, and nothing is cut or overlaps.
 @MainActor @Test func t23_theCardSaysWhenTheChatGoesOnAndHasItsSwitch() throws {
     var model = LimitWaitModel()
     model.text = "Account a is at its limit. It resets at 3:40 PM."
     model.otherAccounts = ["b"]
     model.goesOn = true
-    model.goOnText = "Go on by itself at 3:41 PM"
+    model.goOnText = "Automatically restart at 3:41 PM"
     for (width, ownRow) in [(boxWidth, false), (340, true)] {
         let view = LimitWaitView(model: model)
         let seen = Seen<LimitWaitAction>()
@@ -133,7 +133,7 @@ private let boxWidth = Theme.Chat.composerMaxWidth
         #expect(strays(view).isEmpty && cutLabels(view).isEmpty, "\(width): \(cutLabels(view))")
         let toggle = try #require(find(view, LimitWaitID.goOn) as? ProjectsSwitchButton)
         let label = try #require(find(view, LimitWaitID.goOnLabel) as? NSTextField)
-        #expect(label.stringValue == "Go on by itself at 3:41 PM")
+        #expect(label.stringValue == "Automatically restart at 3:41 PM")
         let wait = topFrame(try #require(find(view, LimitWaitID.wait)), in: view)
         let switchFrame = topFrame(toggle, in: view)
         #expect(toggle.isOn && toggle.isEnabled)

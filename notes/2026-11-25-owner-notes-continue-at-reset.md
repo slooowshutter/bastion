@@ -19,3 +19,9 @@ Answer: Codex goes through the same rules (its reset comes from `account/rateLim
 > 'go on by itself at 3:41' isnted
 
 Answer: read "isnted" as "instead". The switch now says "Go on by itself at 3:41 PM", and the line above it no longer has the sentence "It goes on by itself at 3:41 PM." (CONTRACTS-6.md 9.4 rule 7).
+
+## cr-4, 25 Nov 2026: the words of the switch
+
+> actually 'automatically restart at'
+
+Answer: the switch now says "Automatically restart at 3:41 PM", and "Automatically restart" when the time of the reset is not known.

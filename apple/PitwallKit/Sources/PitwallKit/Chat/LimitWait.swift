@@ -32,11 +32,11 @@ extension ChatAccounts {
     /// itself at 3:41 PM" (the format of `limitText`). The time is
     /// `continuesAtMs` when the engine armed the wait, else a minute after
     /// `resetsAtMs` (`LIMIT_RESET_GRACE`, what a switch turned on arms).
-    /// With neither: "Go on by itself".
+    /// With neither: "Automatically restart".
     public static func goOnText(continuesAtMs: UInt64, resetsAtMs: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String {
         let time = continuesAtMs > 0 ? continuesAtMs : resetsAtMs > 0 ? resetsAtMs + 60_000 : 0
-        guard time > 0 else { return "Go on by itself" }
-        return "Go on by itself at \(at(time, now: now, timeZone: timeZone, locale: locale))"
+        guard time > 0 else { return "Automatically restart" }
+        return "Automatically restart at \(at(time, now: now, timeZone: timeZone, locale: locale))"
     }
 
     /// "3:40 PM" on the day of `now`, else "Tue 3:40 PM".
