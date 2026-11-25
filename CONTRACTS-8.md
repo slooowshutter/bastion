@@ -1143,6 +1143,10 @@ Rust in `engine/core/src/limits.rs`; the client's in `Limits.swift`.
 | `KEEP_AWAKE_CHECK_EVERY` | 30 seconds | Between two looks at the work for Keep awake |
 | `RESTART_STALL` | 5 minutes | An engine still running this long after the ask: the restart did not happen |
 | `RESTART_BACK_WAIT` | 10 minutes | Client only: a Mac with no answer this long after it left has not come back |
+| `RESTART_SEND_TIMEOUT` | 60 seconds | The run of `osascript` that asks loginwindow to restart |
+| `HOT_IN_WEEKS_FROM` | 14 days | A hot run this long is said in weeks ("18 weeks") |
+| `HOT_IN_DAYS_FROM` | 2 days | A hot run this long is said in days |
+| `HOT_IN_HOURS_FROM` | 2 hours | A hot run this long is said in hours; below it, "over an hour" |
 
 Reused: `MACHINE_TURN_WAIT` and `MACHINE_TURN_STEP` (client too: the app says the wait, and looks again at a restart that waits), `AGENT_INIT_WAIT`, `DISK_LOW_BYTES`, `MACHINE_DISK_MIN_BYTES`.
 

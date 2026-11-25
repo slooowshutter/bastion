@@ -272,6 +272,8 @@ The agent retries a model request that failed for a short-lived reason by itself
 | `RETRY_SHOW_DELAY` | 3 s | The app shows the line for a try with at least this wait (rule 7) |
 | `RETRY_SHOW_ATTEMPT` | 2 | The app shows the line from this try on, whatever the wait |
 | `RETRY_BANNER_CHATS` | 2 | Chats retrying at once from which the window shows its top line |
+| `CHAT_RETRY_TEXT_MAX_BYTES` | 512 | `error` and `message` of `Chat.retry` are cut to this, on a character boundary. The stored `api_retry` event keeps the whole text. Engine only |
+| `retryTickSlack` | 0.01 s | Client only: the countdown's timer fires this late, so the second it shows is the new one |
 
 `DECODER_VERSION` is 6 for Claude and 3 for Codex since this section.
 
