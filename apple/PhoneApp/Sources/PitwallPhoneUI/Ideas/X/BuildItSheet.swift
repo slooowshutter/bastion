@@ -225,11 +225,12 @@ struct BuildItSheet: View {
         .buttonStyle(PhonePlainStyle())
         .disabled(!canStart)
         .opacity(canStart || sending ? 1 : T.dimmed)
+        // On the button, not on its bar: the bar's ground runs under the keyboard.
+        .accessibilityIdentifier("build.start")
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.top, T.barTop)
         .padding(.bottom, T.barBottom)
         .background(C.surface.ignoresSafeArea(edges: .bottom))
-        .accessibilityIdentifier("build.start")
     }
 
     private func send() {
