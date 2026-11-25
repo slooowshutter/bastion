@@ -602,3 +602,22 @@ actor A1803Fetched {
     #expect(XPostText.tap(spoofed, in: segments) == .ignore)
     #expect(XPostText.tap(try #require(URL(string: "https://elsewhere.example/")), in: segments) == .ignore)
 }
+
+@MainActor @Test func a1803_aTargetSharedByTwoPartsShowsFirstIfEitherReadsOtherwise() throws {
+    let target = try #require(URL(string: "https://example.com/a"))
+    let other = try #require(URL(string: "https://example.com/b"))
+    let link = try #require(SafeLink(target))
+    // The first part reads as its target, the second does not: the target shows first.
+    let mixed: [XPostContent.Segment] = [
+        .link(shown: "https://example.com/a", url: target), .text(" and "), .link(shown: "your bank", url: target),
+        .text(" and "), .link(shown: "https://example.com/b", url: other),
+    ]
+    #expect(XPostText.tap(target, in: mixed) == .confirm(link))
+    // In the other order too.
+    let reversed: [XPostContent.Segment] = [.link(shown: "your bank", url: target), .text(" "), .link(shown: "https://example.com/a", url: target)]
+    #expect(XPostText.tap(target, in: reversed) == .confirm(link))
+    // Every part reads as its target: it opens.
+    let plain: [XPostContent.Segment] = [.link(shown: "https://example.com/a", url: target), .text(" "), .link(shown: "https://example.com/a", url: target)]
+    #expect(XPostText.tap(target, in: plain) == .open(link))
+    #expect(XPostText.tap(other, in: mixed) == .open(try #require(SafeLink(other))))
+}

@@ -386,21 +386,22 @@ struct XPostText: View {
     }
 
     /// A tap on `url` in the text: only a link of the post that `SafeLink`
-    /// takes, through `SafeLink.activate`.
+    /// takes, through `SafeLink.activate`. A tap names its target, not its
+    /// part: when several parts go to it, the target shows first if any of
+    /// them reads otherwise.
     @MainActor static func tap(_ url: URL, in segments: [XPostContent.Segment]) -> Tap {
-        for segment in segments {
-            let shown: String
-            let target: URL
+        let shown = segments.compactMap { segment -> String? in
             switch segment {
-            case .text: continue
-            case .link(let text, let link), .mention(let text, let link), .hashtag(let text, let link): (shown, target) = (text, link)
+            case .text: nil
+            case .link(let text, let target), .mention(let text, let target), .hashtag(let text, let target): target == url ? text : nil
             }
-            guard target == url, let link = SafeLink(target) else { continue }
-            var result = Tap.ignore
-            link.activate(shown: shown, open: { _ in result = .open(link) }, confirm: { result = .confirm($0) })
-            return result
         }
-        return .ignore
+        guard let first = shown.first, let link = SafeLink(url) else { return .ignore }
+        var result = Tap.ignore
+        link.activate(
+            shown: shown.first { link.needsConfirmation(shown: $0) } ?? first, open: { _ in result = .open(link) },
+            confirm: { result = .confirm($0) })
+        return result
     }
 }
 
