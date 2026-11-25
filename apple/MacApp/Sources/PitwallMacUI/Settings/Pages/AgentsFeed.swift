@@ -169,7 +169,7 @@ final class AgentsFeed: ObservableObject {
         guard let hostID = chosen ?? app.work.currentHostID.flatMap({ known.contains($0) ? $0 : nil }) ?? machines.first?.id else { return facts }
         facts.hostID = hostID
         facts.installed = app.chat.agentsSection(onHost: hostID)
-        let work = app.work.hosts().first { $0.chip.id == hostID }?.work
+        let work = app.work.work(ofHost: hostID)
         facts.organizations = (work?.organizations ?? []).map { AgentsPageFacts.Organization(id: $0.organizationID, name: $0.name) }
         facts.subAgents = app.subAgentsModel(onHost: hostID)
         facts.servers = app.serversModel(onHost: hostID)

@@ -117,11 +117,15 @@ private final class Count {
             reads.value += 1
             return hosts()
         }
+        let hostID = try #require(bench.chat.shown?.hostID)
         let events: UInt64 = 20
-        for seq in 1...events { await bench.host.sendSession(textEvent(seq), of: live.chatID) }
-        try await a35Until("every event reached the chat") { bench.chat.state.lastSeq == events }
-        // One read for each event's pass; before, about eight.
-        #expect(reads.value <= Int(events) + 2, "\(reads.value) reads of the hosts for \(events) events")
+        // Each event handled at once, as the connection hands it over: one read of the hosts in it, where each lookup read them again before.
+        for seq in 1...events {
+            let before = reads.value
+            bench.chat.receive(ChatEvent.event(chatID: live.chatID, textEvent(seq)), from: hostID)
+            #expect(reads.value - before <= 1, "\(reads.value - before) reads of the hosts for event \(seq)")
+        }
+        #expect(bench.chat.state.lastSeq == events)
         #expect(bench.chat.state.entries.count >= Int(events), "every line is in the chat")
     }
 }
