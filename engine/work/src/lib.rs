@@ -61,6 +61,7 @@ pub mod move_package;
 pub mod moves;
 pub mod names;
 pub mod ports;
+pub mod progress;
 pub mod project_file;
 pub mod pulls;
 mod starts;

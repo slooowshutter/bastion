@@ -151,6 +151,7 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::LogFileAction(_)
                 | Body::SetLogSettings(_)
                 | Body::ReadLogFile(_)
+                | Body::AnswerTestItem(_)
         )
     );
     if version < 2 && new_in_2 {
@@ -186,6 +187,7 @@ impl HostNumbers {
         if version < 2 {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
+            snapshot.workspace_progress.clear();
         }
         HostNumbers { version, last: seq }
     }
@@ -199,7 +201,7 @@ impl HostNumbers {
         }
         if matches!(
             event,
-            Event::PairOfferUpserted(_) | Event::PairOfferEnded(_) | Event::CommandSteps(_)
+            Event::PairOfferUpserted(_) | Event::PairOfferEnded(_) | Event::CommandSteps(_) | Event::WorkspaceProgressUpserted(_)
         ) {
             return None;
         }
@@ -218,13 +220,21 @@ pub fn rewrite_host_event(version: u32, event: &mut Event) {
     }
 }
 
+/// A pull request as protocol 1 knows it: no `conflicts` (CONTRACTS-6.md
+/// 5.6 rule 4), no `review_decision` and no `merge_state` (CONTRACTS-17.md 6.1).
+fn old_pull_request(pull_request: &mut pb::PullRequest) {
+    pull_request.conflicts = false;
+    pull_request.review_decision.clear();
+    pull_request.merge_state.clear();
+}
+
 /// A `git:` state as a connection of `version` gets it: protocol 1 has no
 /// `uncommitted` and no `conflicts` (CONTRACTS-6.md 5.6 rule 4).
 pub fn rewrite_git_state(version: u32, state: &mut pb::GitState) {
     if version < 2 {
         state.uncommitted = 0;
         if let Some(pull_request) = &mut state.pull_request {
-            pull_request.conflicts = false;
+            old_pull_request(pull_request);
         }
     }
 }
@@ -241,7 +251,7 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
         Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
         Some(Outcome::Checkpoints(list)) => list.checkpoints.iter_mut().for_each(old_checkpoint),
         Some(Outcome::Events(list)) => list.events.retain_mut(|event| rewrite_agent_event(version, event)),
-        Some(Outcome::PullRequest(pull_request)) => pull_request.conflicts = false,
+        Some(Outcome::PullRequest(pull_request)) => old_pull_request(pull_request),
         _ => {}
     }
 }

@@ -1015,6 +1015,8 @@ impl Engine {
             | Body::LogFileAction(_)
             | Body::SetLogSettings(_)
             | Body::ReadLogFile(_)
+            // Part 17 (CONTRACTS-17.md 7.4): the owner's tests are his own.
+            | Body::AnswerTestItem(_)
                 if cli =>
             {
                 refused("Use the app.")
@@ -1338,6 +1340,8 @@ impl Engine {
             Body::LogFileAction(action) => self.log_file_action(action).await.map(Outcome::LogFiles),
             Body::SetLogSettings(set) => self.set_log_settings(set).await.map(Outcome::LogFiles),
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
+            // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
+            Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -2154,6 +2158,7 @@ fn body_name(body: &Body) -> &'static str {
         Body::LogFileAction(_) => "log_file_action",
         Body::SetLogSettings(_) => "set_log_settings",
         Body::ReadLogFile(_) => "read_log_file",
+        Body::AnswerTestItem(_) => "answer_test_item",
     }
 }
 

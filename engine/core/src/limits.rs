@@ -1231,15 +1231,39 @@ pub const LOG_VIEW_MAX_BYTES: u64 = 16_777_216;
 /// `pending` (CONTRACTS-12.md 9.1).
 pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
 
-// Part 16 (CONTRACTS-16.md 1): the steps of long commands, and waits that say why.
+// Part 17 (CONTRACTS-17.md 1): the steps of long commands, and waits that say why.
 
 /// At most one `command_steps` of a command in this time; the latest state is
-/// always sent at the end of each period (CONTRACTS-16.md 3.2).
+/// always sent at the end of each period (CONTRACTS-17.md 3.2).
 pub const COMMAND_STEPS_EVERY: Duration = Duration::from_millis(250);
 
-/// `detail` of one `CommandStep`, in bytes (CONTRACTS-16.md 3.2).
+/// `detail` of one `CommandStep`, in bytes (CONTRACTS-17.md 3.2).
 pub const COMMAND_STEP_DETAIL_MAX_BYTES: usize = 200;
 
 /// A wait of the app with no answer yet says what it waits for at once, and
-/// adds how long and why after this time (CONTRACTS-16.md 2.3).
+/// adds how long and why after this time (CONTRACTS-17.md 2.3).
 pub const SLOW_HINT_AFTER: Duration = Duration::from_secs(5);
+
+// Part 17, wave 2 (CONTRACTS-17.md 6.2): where each workspace is, and its tests.
+
+/// At most one `workspace_progress_upserted` of a workspace in this time;
+/// the latest state is always sent at the end of each period.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// An Idle workspace shows amber after this time since `idle_since_ms`.
+pub const IDLE_AMBER_AFTER: Duration = Duration::from_secs(3_600);
+
+/// `.context/review.json`, in bytes; a bigger file is read as no items.
+pub const REVIEW_FILE_MAX_BYTES: u64 = 65_536;
+
+/// Test items read from one file; the rest are dropped.
+pub const TEST_ITEMS_MAX: usize = 20;
+
+/// `title`, `url`, `expect` and each step of a test item, each, in bytes.
+pub const TEST_TEXT_MAX_BYTES: usize = 500;
+
+/// The owner's note with "Does not work", in bytes.
+pub const TEST_NOTE_MAX_BYTES: usize = 4_000;
+
+/// "Later" hides a test item from "Needs you" this long.
+pub const TEST_LATER_FOR: Duration = Duration::from_secs(43_200);

@@ -51,6 +51,24 @@ pub(crate) struct GitWatch {
     fetched: Notify,
 }
 
+// ponytail: the stubs of S17b; E1711 builds them and E1712 calls them.
+#[allow(dead_code)]
+impl GitWatch {
+    /// Part 17 (CONTRACTS-17.md 8.3), card E1711: the last state sent for
+    /// this workspace, or `None` before its first.
+    pub(crate) fn latest(&self, workspace_id: &str) -> Option<pb::GitState> {
+        let _ = (self, workspace_id);
+        pitwall_protocol::not_built("E1711")
+    }
+
+    /// Part 17 (CONTRACTS-17.md 8.3), card E1711: the ID of each workspace
+    /// whose state changed, from now on.
+    pub(crate) fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
+        let _ = self;
+        pitwall_protocol::not_built("E1711")
+    }
+}
+
 /// The three texts of `GitState.fetch_error` (CONTRACTS-6.md decision 24).
 pub(crate) const FETCH_UNREACHABLE: &str = "origin could not be reached";
 pub(crate) const FETCH_REFUSED: &str = "origin refused the login";

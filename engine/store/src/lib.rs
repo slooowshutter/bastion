@@ -90,6 +90,8 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("../../migrations/0011_part12_servers.sql"),
     include_str!("../../migrations/0012_part12_modes.sql"),
     include_str!("../../migrations/0013_part12_logs.sql"),
+    // Part 17 (CONTRACTS-17.md 7.5): the answers to the test items.
+    include_str!("../../migrations/0021_part17.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md

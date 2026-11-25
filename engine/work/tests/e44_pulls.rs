@@ -802,6 +802,8 @@ async fn e44_create_pushes_the_branch_and_makes_the_pull_request() {
             checks_failed: 0,
             checks_pending: 1,
             conflicts: false,
+            review_decision: String::new(),
+            merge_state: String::new(),
         }
     );
     assert_eq!(branch_at(&w.origin, "caracas"), Some(head), "the branch was pushed first");

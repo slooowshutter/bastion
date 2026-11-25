@@ -461,6 +461,7 @@ fn change_arm(event: Option<&HostChange>) -> &'static str {
         Some(HostChange::PairOfferUpserted(_)) => "pairOfferUpserted",
         Some(HostChange::PairOfferEnded(_)) => "pairOfferEnded",
         Some(HostChange::CommandSteps(_)) => "commandSteps",
+        Some(HostChange::WorkspaceProgressUpserted(_)) => "workspaceProgressUpserted",
         None => "",
     }
 }

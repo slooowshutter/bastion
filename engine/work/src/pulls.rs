@@ -888,6 +888,9 @@ fn view_pull_request(json: &str) -> Result<pb::PullRequest, EngineError> {
         checks_failed: counts.failed,
         checks_pending: counts.pending,
         conflicts: conflicts_of(json, state),
+        // Part 17 (CONTRACTS-17.md 8.2): card E1711 reads them.
+        review_decision: String::new(),
+        merge_state: String::new(),
     })
 }
 

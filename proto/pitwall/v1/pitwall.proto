@@ -299,6 +299,9 @@ message HostSnapshot {
   // Part 7: the pairing offer that lives, if any (CONTRACTS-7.md 4.5). Never
   // sent on a connection of protocol 1.
   PairOfferInfo pair_offer = 20;
+  // Part 17 (CONTRACTS-17.md 6.1, 7.6): the progress of every workspace that
+  // is not archived. Empty on a connection of protocol 1.
+  repeated WorkspaceProgress workspace_progress = 21;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -337,14 +340,17 @@ message HostEvent {
     PairOfferInfo pair_offer_upserted = 30;
     // The offer ended, with the reason.
     PairOfferEnded pair_offer_ended = 31;
-    // Part 16 (CONTRACTS-16.md 3). The live steps of a command that takes
+    // Part 17 (CONTRACTS-17.md 3). The live steps of a command that takes
     // long, such as `clone_project`. Not kept in the snapshot or the
     // history. Never sent on a connection of protocol 1.
     CommandSteps command_steps = 32;
+    // Part 17 (CONTRACTS-17.md 7.6): where a workspace is. Never sent on a
+    // connection of protocol 1.
+    WorkspaceProgress workspace_progress_upserted = 33;
   }
 }
 
-// The live steps of one command that takes long (CONTRACTS-16.md 3). Each
+// The live steps of one command that takes long (CONTRACTS-17.md 3). Each
 // event holds the whole list, not a change.
 message CommandSteps {
   // The `command_id` of the command that these steps belong to.
@@ -356,7 +362,7 @@ message CommandSteps {
 }
 
 message CommandStep {
-  // A fixed ID among the steps of its command (CONTRACTS-16.md 3.1).
+  // A fixed ID among the steps of its command (CONTRACTS-17.md 3.1).
   string id = 1;
   StartStepState state = 2;
   // One line for the owner, for example "Receiving objects 42% (1,204/2,866)".
@@ -564,6 +570,8 @@ message Command {
     LogFileAction log_file_action = 118;
     SetLogSettings set_log_settings = 119;
     ReadLogFile read_log_file = 120;
+    // Part 17 (CONTRACTS-17.md 7.4): answered with `done`. Protocol 2 only.
+    AnswerTestItem answer_test_item = 160;
   }
 }
 
@@ -1921,6 +1929,13 @@ message PullRequest {
   // with its base (`mergeable` is `CONFLICTING`, CONTRACTS-6.md 5.6). Not
   // sent on protocol 1.
   bool conflicts = 9;
+  // Part 17 (CONTRACTS-17.md 8.2): GitHub's `reviewDecision` ("APPROVED",
+  // "CHANGES_REQUESTED", "REVIEW_REQUIRED") or empty when no review is
+  // required. Not sent on protocol 1.
+  string review_decision = 20;
+  // Part 17: GitHub's `mergeStateStatus`, for example "BEHIND", "CLEAN",
+  // "BLOCKED", or empty. Not sent on protocol 1.
+  string merge_state = 21;
 }
 
 message PreviewArchive {
@@ -4202,4 +4217,111 @@ message LogChunk {
   bytes data = 3;
   // The size of the file now.
   uint64 size = 4;
+}
+
+// ------------------------------------------------- part 17: daily use, wave 2
+
+// Where a workspace is in its life (CONTRACTS-17.md 7.3, docs/TODO.md 35.2).
+enum WorkspaceStage {
+  WORKSPACE_STAGE_UNSPECIFIED = 0;
+  WORKSPACE_STAGE_IDEA = 1;
+  WORKSPACE_STAGE_BUILDING = 2;
+  WORKSPACE_STAGE_READY_FOR_PR = 3;
+  WORKSPACE_STAGE_IN_REVIEW = 4;
+  WORKSPACE_STAGE_READY_TO_MERGE = 5;
+  WORKSPACE_STAGE_MERGED = 6;
+  WORKSPACE_STAGE_CLOSED = 7;
+}
+
+// Who has the ball (CONTRACTS-17.md 7.3).
+enum WaitsOn {
+  WAITS_ON_UNSPECIFIED = 0;
+  WAITS_ON_WORKING = 1;
+  WAITS_ON_YOU = 2;
+  WAITS_ON_GITHUB = 3;
+  WAITS_ON_STOPPED = 4;
+  WAITS_ON_IDLE = 5;
+  WAITS_ON_NOBODY = 6;
+}
+
+enum LeftState {
+  LEFT_STATE_UNSPECIFIED = 0;
+  LEFT_STATE_DONE = 1;
+  LEFT_STATE_NOT_DONE = 2;
+  // Not known: never shown as done. `text` says why.
+  LEFT_STATE_UNKNOWN = 3;
+}
+
+enum LeftWho {
+  LEFT_WHO_UNSPECIFIED = 0;
+  LEFT_WHO_AGENT = 1;
+  LEFT_WHO_YOU = 2;
+  LEFT_WHO_GITHUB = 3;
+}
+
+enum TestAnswer {
+  TEST_ANSWER_UNSPECIFIED = 0;
+  TEST_ANSWER_OPEN = 1;
+  TEST_ANSWER_WORKS = 2;
+  TEST_ANSWER_DOES_NOT_WORK = 3;
+  TEST_ANSWER_LATER = 4;
+}
+
+// One row of "left before merge" (CONTRACTS-17.md 7.2).
+message LeftRow {
+  // "agent_done", "committed", "questions", "pr_open", "ci", "preview",
+  // "tested", "reviews", "up_to_date" or "merge".
+  string id = 1;
+  LeftState state = 2;
+  // Who does it when not done. Unspecified when done.
+  LeftWho who = 3;
+  // One line for the owner, for example "2 checks fail: lint, test".
+  string text = 4;
+  // An https address of the row (the PR, a check, the preview), or empty.
+  string url = 5;
+}
+
+// One thing that the owner should test, from `.context/review.json`
+// (CONTRACTS-17.md 7.4).
+message TestItem {
+  string id = 1;
+  string title = 2;
+  // A full http(s) address, or a path that starts with "/" on the
+  // workspace's dev server.
+  string url = 3;
+  repeated string steps = 4;
+  string expect = 5;
+  TestAnswer answer = 6;
+  // The owner's note with DOES_NOT_WORK.
+  string note = 7;
+  uint64 answered_ms = 8;
+  // With LATER: hidden from "Needs you" until then.
+  uint64 later_until_ms = 9;
+}
+
+// Where a workspace is, who it waits on, and what is left before merge
+// (CONTRACTS-17.md 7).
+message WorkspaceProgress {
+  string workspace_id = 1;
+  WorkspaceStage stage = 2;
+  WaitsOn waits_on = 3;
+  // Only the rows that apply to this workspace, in the order of 7.2.
+  repeated LeftRow left = 4;
+  // "next: ..." for the owner, or empty when nothing is left.
+  string next = 5;
+  repeated TestItem tests = 6;
+  // With WAITS_ON_IDLE: since when nobody has the ball. Else 0.
+  uint64 idle_since_ms = 7;
+  // When the engine computed it, on the clock of the host.
+  uint64 updated_ms = 8;
+}
+
+// The owner's answer to a test item (CONTRACTS-17.md 7.4).
+message AnswerTestItem {
+  string workspace_id = 1;
+  string item_id = 2;
+  // WORKS, DOES_NOT_WORK or LATER. OPEN takes the answer back.
+  TestAnswer answer = 3;
+  // With DOES_NOT_WORK: what the owner saw.
+  string note = 4;
 }
