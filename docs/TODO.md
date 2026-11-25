@@ -866,6 +866,7 @@ Other ideas:
 - The owner can change the mode of a running chat. The new tools and rules start at the next turn.
 - Modes are files, so they can be copied between Macs (idea 3.3) and kept in git.
 - A mode can come with a project, for example a `pitwall/modes/` folder in the repo, like Conductor's scripts.
+- A secure profile (section 90, 23 Nov) is a mode with walls: the logins, the agents, the models and the MCP tools that its chats may use.
 - **Profiles (section 103, 24 Nov).** The owner asked again, as profiles that he creates and names, with Allow, Ask or Deny for each tool of each MCP server and the server's own permissions. Section 103 makes a mode concrete: what it holds, the screen, how each agent gets it, and the rules. Idea only, not started.
 
 ### 7.2 Roles
@@ -2614,12 +2615,15 @@ Builds on Chief (section 5) and the iPhone app (part 7).
 
 **The content is kept, not only the link.** The host fetches the page text and a picture of it at save time, because pages change and vanish. For a post on X, the X app shares only the address, and x.com shows little to a program with no login. Proposed: X's public embed address (`publish.twitter.com/oembed`) for the text of a public post (to check before any build), and a screenshot from the share sheet as a fallback.
 
+Since 23 Nov, part 15 builds the share sheet of the iPhone, with links, text and images, and the screenshots taken in Bastion. Other places to send to (a chat, a new workspace, Chief) are section 89.
+
 ### 19.3 The Ideas screen
 
 - A list, newest first. Each row: the comment, the source (an X post, a page, a voice note) with its picture, the date, and a state.
 - States: New, Planned, In progress, Done, Dropped. An idea is never deleted by itself.
 - Search and a tag or two. No folders.
 - On the Mac, a tab beside the Pit wall board (5.2). On the phone, one of the main tabs.
+- Section 88 (23 Nov) proposes a badge that follows the workspaces of an idea in place of these states set by hand.
 
 ### 19.4 Giving ideas to Chief
 
@@ -7338,6 +7342,16 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
 
+### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
+
+On 22 Nov at 14:22 the owner told the voice agent of section 73, which saved it as the idea "Twitter API: turn bookmarked tweets into things to implement" (the transcription):
+
+> Can you add just one idea for today, which is to add the Twitter API inside the app?
+
+> Uh, it just uses the bookmark, uh, tweet for the thing to implement.
+
+This is (a) of 63.2, with one more point: a bookmark is a thing to build, not only a thing to read. So a bookmark that comes in is also an idea, ready for the button of section 88 ("Start a workspace"). Proposed: the first read of 63.2 (a) puts each new bookmark both in this library and in Ideas, with its link, and 63.5 point 4 (noise) decides later whether every bookmark or only a chosen folder goes to Ideas.
+
 ## 64. Franprix images on grocery suggestions (17 Nov)
 
 Asked by the owner on 17 Nov (note 67). Idea only, no build. Not started. Not in PLAN.md.
@@ -7415,6 +7429,8 @@ None of these is decided.
 ### 66.2 Status
 
 Idea only. Not started. Not in PLAN.md. No screen on the Mac, and none on the iPhone.
+
+The whole Dashboard of the Mac on the iPhone is section 91 (23 Nov).
 
 ## 67. Usage and conversations on the user dashboard (20 Nov)
 
@@ -7881,6 +7897,7 @@ Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What t
 - The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
 - The voice agent **only talks to Chief**.
 
+Asked again by voice on 22 Nov at 13:57, and saved by the voice agent as two ideas: "Chief: main agent on top of all workspace agents" ("create the chief, which is kind of like a main agent that is sitting, uh, on top of, like, all the workspace agents") and "Connect the voice agent to the Chief" ("we need to connect the voice agent to the chief"). Nothing new to design here: section 5 is Chief, and this section is the link.
 Ten things said in one talk, which Chief turns into a plan of tasks, queues and review steps that the owner changes by voice and starts with one yes, are section 93. Idea only, not started.
 
 ### 74.4 The voice vendor: settled
@@ -9146,6 +9163,161 @@ Idea only. Not started. Not in PLAN.md. The numbers were measured on this Mac on
 
 Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-codex-rate-card); [OpenAI, Codex pricing](https://developers.openai.com/codex/pricing); [Cursor forum: the "start new chat" button replaced by a usage bar](https://forum.cursor.com/t/question-about-changes-to-long-conversation-handling-old-start-new-chat-button-is-gone-replaced-by-a-token-usage-bar-wondering-if-this-affects-speed-token-usage-or-context-continuity/129017); [Claude Code issue 63003: a context indicator and a warning before auto-compact](https://claudeissues.com/issue/63003-feature-add-context-window-usage-indicator-and-warning-before-auto-compaction); [Claude Code issue 48956: warn when the context is nearly full](https://claudeissues.com/issue/48956-feature-request-warn-user-when-context-window-is-nearly-full); [morphllm.com, Codex pricing](https://www.morphllm.com/codex-pricing); [CloudZero, OpenAI Codex pricing](https://www.cloudzero.com/blog/openai-codex-pricing/).
 
+## 88. An idea becomes work: "Start a workspace" inside an idea, links both ways, and a badge for where it stands (23 Nov)
+
+Asked by the owner on 23 Nov at 05:11 and 05:12, by voice, to the voice agent of section 73, which saved them as the ideas "Send idea to a new workspace, with two-way links" and "Stage badge on each idea in the ideas list". In the owner's words (the transcription; "ID" is "idea"):
+
+> Can you make me a new ID that is, uh, from the IDs list? When we click inside them, we should have a button that is sent to a new workspace, and then we should have the link of the workspace, plus the workspace to be able to click on it. And in the metadata of the workspace, we should have the link of the ID.
+
+> Also, in your ID, which is the-- is it the ID list? We should have a badge that is currently the step of this ID. Is it just an ID? Did we build it? What, what is happening with this?
+
+**What the owner wants.** From an idea, one button starts the work. After that, the idea and the workspace point at each other, and the list of ideas shows how far each idea got. Section 19.4 plans the same through Chief ("give it to Chief, Chief writes the cards"). This is the direct way, with no Chief, and it works today.
+
+### 88.1 The button
+
+- **Where.** On the screen of one idea, on the iPhone and on the Mac: "Start a workspace".
+- **What it asks.** The project (the last one used first), the agent and the model (the project's defaults), and the name of the workspace (made from the title of the idea; the owner can change it). One screen, one "Start" button. Nothing starts before Start: the idea may hold a link or a screenshot of a stranger, which is data, never an order (19.4).
+- **What the agent gets.** The idea as its first prompt: the title, the body, the summary, the link, and each photo as an attachment (`upload_attachment`, CONTRACTS-3.md section 15). The transcript of a voice idea goes to `.context/idea.md`, with one line in the prompt that points at it, so a long talk does not fill the prompt.
+- **More than once.** One idea can start several workspaces, in one project or in several (19.4, "a list of projects"). Each one is linked.
+
+### 88.2 The links both ways
+
+- **On the idea.** Each workspace it started, as a row: the project, the name, the stage (88.3). A tap opens the workspace, on the phone and on the Mac.
+- **On the workspace.** The idea it came from, in the workspace's own row of the store (the "metadata" the owner named), shown in the header of the workspace: "From the idea: <title>". A tap opens the idea.
+- **Kept by the engine.** A table of links, `idea_id` and `workspace_id`, written when the button starts the workspace. An archived workspace keeps its link, so the idea still says what happened.
+
+### 88.3 The badge
+
+The stage of an idea comes from its workspaces, with no model and no tokens, from the stages of section 35:
+
+| Badge | When |
+|---|---|
+| Idea | No workspace yet |
+| Building | A workspace is in Building or Ready for PR |
+| In review | A workspace is in In review or Ready to merge, and none is building |
+| Built | Every workspace of the idea is merged |
+| Dropped | The owner marked it so, by hand, or every workspace was archived with nothing merged |
+
+The badge is on each row of the list of ideas, and the list can be filtered by it. Until section 35 exists, the stage comes from the PR of the workspace: no PR is Building, an open PR is In review, a merged PR is Built.
+
+Section 19.3 had states set by hand (New, Planned, In progress, Done, Dropped). Proposed: the badge follows the workspaces, and the owner sets only Dropped. "Planned" is gone: an idea that the owner plans to build is an idea with no workspace yet.
+
+### 88.4 First step
+
+The button on the phone's screen of one idea, the link table, the line "From the idea" in the header of the workspace, and the badge from the PR of each workspace.
+
+### 88.5 Open questions, each with a proposal
+
+1. One idea, several workspaces? Proposed: yes, as 19.4.
+2. The agent and the model: asked each time, or the project's default with no question? Proposed: the default, shown on the screen, and changeable there.
+3. When Chief exists (section 5), does this button stay? Proposed: yes. "Give it to Chief" (19.4) sits beside it for the cases that need a plan or several projects.
+
+### 88.6 Status
+
+Idea only. Not started. Not in PLAN.md. It points at 19.3, 19.4 and 35. One sentence in 19.3 points here.
+
+## 89. Share to anywhere, like Instagram's story, post and reel: an idea, a chat, a new workspace or Chief, from the share sheet and from a screenshot (23 Nov)
+
+Typed by the owner on 23 Nov at 05:41, 05:43 and 05:44 into the Ideas tab of the iPhone, word for word:
+
+> Ideas should have option to add photo would be great if we can detect screenshot with text field below and dictation too that will directly send button to idea agent or anything
+
+> Not just idea any app screenshot should do that same for share share sheet I talked about it but when I share on ig I have multiple options story post reels no? We should have that too with send to chief to a workspace to a idea list anything
+
+> And screenshot inside the app be detected and proposed similar sharing options.
+
+Then, in a chat the same day, the owner picked what to build first on the iPhone (the transcription):
+
+> But then for at least for the iPhone app add screenshots when it's detected to share the option. The option to have the share sheet also to share anything to this app. The editable body also so I can edit like a like an editor is already existing. Option to add also an photo inside the editable when I create one. Those I think would be already like a great things that we can add on the iPhone. And then the rest would be nice to add inside the to-do.md
+
+### 89.1 Built first, as part 15 (`CONTRACTS-15.md`)
+
+- **An editor for an idea.** A new idea and an existing one open in the same editor: a title, a body, and photos. An idea that was already saved on charlot can be changed.
+- **Photos in an idea.** From the photo library, from the screenshots, or from the camera. Kept on charlot with the idea.
+- **The share sheet.** "Bastion" in the share sheet of every app: a link, a text, or images (a screenshot from its own Share button). It becomes an idea, with an optional note.
+- **A screenshot in Bastion.** Bastion sees it and offers: New idea, Add to an idea, or Share.
+
+A plan of the share sheet was also written in another workspace on 23 Nov, as its to-do 86, not merged yet. Part 15 builds its first step, and the images and the text of its step 4.
+
+### 89.2 The rest: more places to send to
+
+Instagram's share screen offers a row of places for the same photo: Story, Post, Reel, a message. The owner wants the same row for whatever is shared or screenshotted. Part 15 gives the first places: a new idea and an existing idea. Still to add, on the screenshot card of the app, on the card of the share sheet, and in the share menu of the Mac (19.2):
+
+| Place | What it does | Needs |
+|---|---|---|
+| A chat | The photo and the note go into the composer of a chat that the owner picks, ready to send. The owner sends it | The composer of the phone's chat with attachments: `AttachmentUpload` of PitwallKit, which the Mac app uses already |
+| A new workspace | As the button of section 88, with the photo as an attachment | Section 88 |
+| Chief | The note is an order to Chief, and the photo goes with it. Any work waits for the owner's yes (19.4) | Chief, section 5 |
+
+**A screenshot in another app.** iOS tells an app only of the screenshots taken while it is open. In another app, the owner taps the screenshot's preview, then Share, then Bastion: that is part 15. A chip "Your latest screenshot" inside Bastion would need to read the whole photo library (the full Photos permission). Proposed: no. The editor of part 15 has a Screenshots picker that needs no permission.
+
+### 89.3 Status
+
+89.1 is being built as part 15. 89.2 is an idea only, not started, not in PLAN.md. It points at 5, 19.2, 19.4 and 88. One sentence in 19.2 points here.
+
+## 90. Secure profiles: the logins, the agents, the models and the MCP tools that each one may use (23 Nov)
+
+Asked by the owner on 23 Nov at 05:30 and 05:32, by voice, to the voice agent of section 73, which saved them as the ideas "Secured profiles for models, logins and MCP access" and "Per-tool MCP permissions in secure model profile". In the owner's words (the transcription; "open code" is OpenCode):
+
+> Um, something else I want you to log, uh, as a new idea is that I want to create some profiles of models, okay? So some profiles of models will have maybe, um, specific agents, specific logins, specific authentication, for example, my work and personal. But they will also have, like, specific models, and specific model like this can access only specific MCP or something. It's because I don't want to use open code with all permission on general for everything, and use DeepSeek, uh, like another model justto test. So I want to create profiles like this that are secured. You know what I mean or no?
+
+> Can you add also in, in the secure profile for models, um, the ID? Can you please add that we need to give, if we can, specific permission for MCP, uh, per tools or per thing? I don't know. We need to figure out something.
+
+**What the owner wants.** A profile is a name, such as Work, Personal or Sandbox, and what a chat of that profile may use:
+
+- **The logins.** Which Claude account, which Codex account, which GitHub login (the `git_login` rows of the store).
+- **The agents and the models.** For example, Sandbox runs only OpenCode, and only with DeepSeek.
+- **The MCP servers and their tools.** Each server is on or off, and inside a server each tool is on or off.
+- **The permissions.** The approval mode of the agent, and the actions of 7.3.
+
+A chat runs under one profile, and its header says which one. The point is safety: a model that the owner is only testing must not get every tool and every login.
+
+### 90.1 Per tool or per server
+
+The owner asked how fine the MCP rule should be. Each agent has its own way, and none of them is enforced by Bastion:
+
+| Agent | Its own rule |
+|---|---|
+| Claude Code | `permissions.allow` and `deny` take a whole server (`mcp__<server>`) or one tool (`mcp__<server>__<tool>`) |
+| Codex | A whole server in `[mcp_servers]`. To check: a list of tools for each server |
+| OpenCode | `tools` and `permission` in `opencode.json`, with a wildcard such as `"<server>_*": false` |
+
+The engine already keeps a state for each MCP tool, in the tables `mcp_tool` and `tool_state` of part 4, and the agents reach the outside MCP servers through the tool hub of the engine. Proposed: the rule is per tool, kept by the engine in the hub, so the same rule holds for every agent and a tricked agent cannot talk its way around it (7.3, "the engine enforces the rules, not the prompt"). "Every tool of a server" is a shortcut on the screen. The agent's own setting is a second layer.
+
+### 90.2 Beside the other sections
+
+Section 7 has modes, roles and permissions: a mode of 7.1 is close to a profile. Section 1 is the MCP page, 4.1 any endpoint and any model, 22 the agents' own settings. Section 70 is another kind of profile: how the owner builds a new project, not what an agent may use. Proposed: one word, "profile", for this section, and section 70 renamed "the stack of a new project" when it is built.
+
+### 90.3 First step
+
+One profile, Sandbox: OpenCode with DeepSeek only, no login of the owner, and one MCP server with one tool on. A chat started in Sandbox shows it in its header, and a call to any other tool is refused by the hub with the reason.
+
+### 90.4 Open questions, each with a proposal
+
+1. Is a profile chosen for each chat, each workspace or each project? Proposed: each workspace, with a default for each project.
+2. Can a chat change its profile? Proposed: only to a stricter one. A wider one needs a new chat.
+3. The secrets of a profile (an API key of DeepSeek): where? Proposed: the protected store of section 4, used through a tool and never read by the agent (7.3).
+
+### 90.5 Status
+
+Idea only. Not started. Not in PLAN.md. It points at 1, 4.1, 7, 7.3, 22 and 70. One sentence in 7.1 points here.
+
+## 91. The Dashboard of the Mac on the iPhone (23 Nov)
+
+Typed by the owner on 23 Nov at 05:39 into the Ideas tab of the iPhone, word for word:
+
+> Home dashboard from desktop on iPhone
+
+**What the owner wants.** The Dashboard of the Mac app, on the phone. The Mac's Dashboard has eleven pages: Overview, Needs you, Building, Agents, Machines, Tools, Habits, Usage, Memory, Ideas and Feedback. The phone has two tabs, Workspaces and Ideas.
+
+**Proposed.** A third tab, Home, first in the tab bar. It opens on the Overview laid out in one column for the phone, with the other pages one tap away in a list. Read only at first: what needs a decision opens the matching screen that the phone already has (a chat, an approval). The pages call the same commands as the Mac, so most of them need no new work in the engine.
+
+**To check before any build.** Which pages of the Mac's Dashboard read the host, and which still show sample data (`DashboardSample.swift`). Only the pages that read the host come to the phone.
+
+**First step.** Overview and Needs you on the phone.
+
+**Status.** Idea only. Not started. Not in PLAN.md. It points at 3.1, 30 and 66. One sentence in 66 points here.
+
 ## 93. Ten things at once: Chief splits a message or a voice talk into tasks, shows the plan as a graph with parallel lanes, queues and review steps, and runs it on one yes (23 Nov)
 
 Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-chief-plan.md`, cp-1):
@@ -10208,6 +10380,7 @@ Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub,
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
 - Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
+- Ideas added 23 Nov, from the ideas that the owner saved on charlot by voice and by typing on 22 and 23 Nov: 88 (an idea becomes work: a button, links both ways, a badge), 89 (share to anywhere, and what part 15 builds first: the editor, photos, the share sheet and screenshots), 90 (secure profiles) and 91 (the Dashboard of the Mac on the iPhone). Two ideas were already here and got a dated line, not a section: 63.7 (each bookmark on X is a thing to build) and 74.3 (the voice agent and Chief). 85 is held by PR #110, and 86 and 87 by two other workspaces, none merged yet. 88 points at 19.3, 19.4 and 35; 89 at 5, 19.2, 19.4 and 88; 90 at 1, 4.1, 7, 7.3, 22 and 70; 91 at 3.1, 30 and 66. One sentence in 7.1, 19.2, 19.3 and 66 points at them. "Still to do for this list" moved from 85 to 92.
 - Idea added 23 Nov, idea only and not started: 93, ten things at once: Chief splits a message or a voice talk into tasks, ideas and questions, groups small tasks into one queue, puts review steps and tests by the owner in the middle, and shows the plan as a graph that the owner changes by hand or by voice before one yes; the engine runs it with no model. Not in PLAN.md. PR #110 holds 85, PR #111 holds 88 to 91 and its list at 92, two PRs hold 86, and PR #116 holds 94. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3, 82.2, 88 and 89, and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93. "Still to do for this list" moved from 85 to 95.
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
