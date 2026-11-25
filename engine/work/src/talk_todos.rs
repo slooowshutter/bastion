@@ -151,10 +151,15 @@ impl Engine {
         let main = Path::new(&project.main_path);
         let fetched = run(&tools.git, &["fetch", "origin", "--", branch], main, env, left).await;
         drop(turn);
-        // What git printed can hold a remote with a token: the log only.
+        // What git printed can hold a remote with a token: the log only, with
+        // the token masked (the log is sent to paired devices).
         match fetched.and_then(|done| done.ok("git fetch origin")) {
             Ok(_) => {}
-            Err(error) => tracing::warn!(project = %project.name, %error, "the fetch of the to-do file failed: the clone's copy is read"),
+            Err(error) => tracing::warn!(
+                project = %project.name,
+                error = %crate::logs::redact::hide(&error.to_string()),
+                "the fetch of the to-do file failed: the clone's copy is read"
+            ),
         }
     }
 }

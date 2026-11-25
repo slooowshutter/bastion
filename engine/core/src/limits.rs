@@ -1250,3 +1250,8 @@ pub const MCP_SECRET_LINE_MIN_BYTES: usize = 8;
 /// is read whole (a list of refs or of tracked paths): about a million ref
 /// names. Past it the run fails: a list is never cut.
 pub const TOOL_WHOLE_OUTPUT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A log of the engine is judged with this many bytes of the file on each
+/// side of the chunk that `read_log_file` sends: a token cut by the edge of
+/// the chunk is still masked whole.
+pub const LOG_MASK_CONTEXT_BYTES: usize = 16 * 1024;

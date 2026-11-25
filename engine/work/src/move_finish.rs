@@ -333,7 +333,10 @@ impl Repo<'_> {
         .and_then(|done| done.ok("git fetch origin"));
         match fetched {
             Ok(_) => tracing::info!("git fetch origin for the commits of a package"),
-            Err(error) => tracing::warn!(%error, "git fetch origin failed: the package is checked with the commits here"),
+            Err(error) => tracing::warn!(
+                error = %crate::logs::redact::hide(&error.to_string()),
+                "git fetch origin failed: the package is checked with the commits here"
+            ),
         }
     }
 

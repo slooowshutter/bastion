@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pitwall_core::limits::{DEBUG_FILES_KEPT, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
+use pitwall_core::limits::{DEBUG_FILES_KEPT, LOG_MASK_CONTEXT_BYTES, LOG_READ_MAX_BYTES, LOG_WRITING_WINDOW};
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -659,7 +659,8 @@ pub(super) fn limit_bytes(keep_mb: u32) -> u64 {
 }
 
 /// The read of a log or of a Claude debug file: at most `LOG_READ_MAX_BYTES`
-/// from `offset`, and the size now. A log is read as it is. A Claude debug
+/// from `offset`, and the size now. A log is read as it is, but for its
+/// bare tokens, masked in place (`read_at`). A Claude debug
 /// file is read as its redacted text (10.2), and `offset` and the size count
 /// the bytes of that text, not of the file: the redaction changes the length
 /// of a line, and a reader that asks again from `offset` plus what it got,
@@ -681,13 +682,24 @@ pub(super) fn read(paths: &Paths, entry: &Entry, offset: u64) -> Result<(Vec<u8>
     read.map_err(|error| EngineError::internal("the log to read", error))
 }
 
+/// A log, from `offset`, with each bare token masked in place (the log is
+/// sent to paired devices): the offsets stay those of the file. The chunk
+/// is judged with `LOG_MASK_CONTEXT_BYTES` of the file on each side, so a
+/// token cut by its edge is found.
 fn read_at(file: &File, offset: u64) -> io::Result<(Vec<u8>, u64)> {
     let size = file.metadata()?.len();
+    let start = offset.saturating_sub(LOG_MASK_CONTEXT_BYTES as u64);
     let mut reader = file;
-    reader.seek(SeekFrom::Start(offset))?;
-    let mut data = Vec::new();
-    reader.take(LOG_READ_MAX_BYTES as u64).read_to_end(&mut data)?;
-    Ok((data, size))
+    reader.seek(SeekFrom::Start(start))?;
+    let mut window = Vec::new();
+    let before = (offset - start) as usize;
+    reader
+        .take((before + LOG_READ_MAX_BYTES + LOG_MASK_CONTEXT_BYTES) as u64)
+        .read_to_end(&mut window)?;
+    redact::mask(&mut window);
+    let from = before.min(window.len());
+    let to = (from + LOG_READ_MAX_BYTES).min(window.len());
+    Ok((window[from..to].to_vec(), size))
 }
 
 /// The redacted text of a Claude debug file from `offset`, and the size of
@@ -1133,6 +1145,29 @@ mod tests {
         std::fs::write(paths.log_file(), "0123456789").expect("log");
         let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
         assert_eq!(read(&paths, &entry, 4).expect("read"), (b"456789".to_vec(), 10));
+    }
+
+    /// Fix wave "work", item 4: the log of the engine is sent with each bare
+    /// token masked in place, also when a chunk starts or ends inside it;
+    /// its offsets and size stay those of the file.
+    #[test]
+    fn fix_work_a_token_in_the_engine_log_is_masked_in_every_chunk() {
+        let (_dir, paths) = root();
+        let token = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        let filler = "x".repeat(LOG_READ_MAX_BYTES - 10);
+        let text = format!("{filler} token {token} after\n");
+        std::fs::write(paths.log_file(), &text).expect("write");
+        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        let (first, size) = read(&paths, &entry, 0).expect("read");
+        assert_eq!((first.len(), size), (LOG_READ_MAX_BYTES, text.len() as u64));
+        let (rest, _) = read(&paths, &entry, first.len() as u64).expect("read");
+        let whole = [first, rest].concat();
+        let masked = format!("{filler} token ghp_{} after\n", "*".repeat(36));
+        assert_eq!(String::from_utf8(whole).expect("text"), masked);
+        // A chunk that starts inside the token.
+        let inside = (LOG_READ_MAX_BYTES + 10) as u64;
+        let (tail, _) = read(&paths, &entry, inside).expect("read");
+        assert_eq!(tail, masked.as_bytes()[inside as usize..]);
     }
 
     #[test]
