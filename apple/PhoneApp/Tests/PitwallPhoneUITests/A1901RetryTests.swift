@@ -64,6 +64,20 @@ private func state(_ tries: [(PWApiRetry, UInt64)], then more: [PWAgentEvent.One
     #expect(PhoneRoot.retryRow(of: state([(retry(3, wait: 8_000), at)], then: [.turnCompleted(PWTurnCompleted())])) == nil)
 }
 
+/// Review fix: the line wakes at each second of the countdown, as the Mac's
+/// timer does, and no more once it says "trying now".
+@MainActor @Test func a1901_theCountdownTicksEachSecondThenStopsAtTryingNow() {
+    let start = Date(timeIntervalSince1970: Double(at) / 1000)
+    let ticks = Array(RetryTicks(attempt: ChatRetry.Try(retry: retry(3, wait: 2_500), tsMs: at)).entries(from: start, mode: .normal))
+    #expect(ticks.count == 4, "the start, then 2, 1 and trying now: \(ticks)")
+    #expect(ticks.first == start)
+    let shown = ticks.map { RetryLineBar.text(RetryRow(newest: ChatRetry.Try(retry: retry(3, wait: 2_500), tsMs: at), tries: [], key: ""), at: $0) }
+    #expect(shown.map { $0.components(separatedBy: " · ").last ?? "" } == ["next try in 3 s", "next try in 2 s", "next try in 1 s", "trying now"])
+    let due = Date(timeIntervalSince1970: Double(at + 2_500) / 1000)
+    #expect(Array(RetryTicks(attempt: ChatRetry.Try(retry: retry(3, wait: 2_500), tsMs: at)).entries(from: due, mode: .normal)) == [due])
+    #expect(Array(RetryTicks(attempt: ChatRetry.Try(retry: retry(2, wait: 0), tsMs: at)).entries(from: start, mode: .normal)) == [start])
+}
+
 @Test func a1901_aRetryIsNothingThatNeedsYou() {
     var chat = PWChat()
     chat.chatID = "c"

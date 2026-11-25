@@ -61,9 +61,9 @@ use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
-    AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, CLAUDE_MAX_RETRIES, HUB_CALL_MAX, HUB_READY_WAIT,
-    OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES,
-    SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
+    AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_RETRY_TEXT_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, CLAUDE_MAX_RETRIES, HUB_CALL_MAX,
+    HUB_READY_WAIT, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX,
+    PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE, TOOL_TIMEOUT,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -411,7 +411,8 @@ pub(crate) struct State {
     /// of the agent, a failure or a stop.
     start: Option<steps::Start>,
     /// `Chat.retry` (CONTRACTS-3.md 5.11, to-do 24): the newest `api_retry`
-    /// of the model request that the agent retries now.
+    /// of the model request that the agent retries now, its texts cut at
+    /// `CHAT_RETRY_TEXT_MAX_BYTES`.
     retry: Option<pb::ApiRetry>,
 }
 
@@ -990,6 +991,19 @@ fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
     }
 }
 
+/// `Chat.retry` of a stored `api_retry`: `error` and `message` cut at
+/// `CHAT_RETRY_TEXT_MAX_BYTES`, at a character, because every
+/// `chat_upserted` and every list carries it. The stored event keeps its
+/// whole text.
+fn chat_retry(retry: &pb::ApiRetry) -> pb::ApiRetry {
+    let mut shown = retry.clone();
+    for text in [&mut shown.error, &mut shown.message] {
+        let end = text.floor_char_boundary(CHAT_RETRY_TEXT_MAX_BYTES);
+        text.truncate(end);
+    }
+    shown
+}
+
 /// The capabilities of a new chat of an entry: the column "from the start"
 /// of CONTRACTS-5.md 3.6. A Codex entry with a model provider has no
 /// account and no limits; after a handshake `take_capabilities` keeps the
@@ -1037,7 +1051,7 @@ impl State {
     /// `session_exited`.
     fn follow_retry(&mut self, event: &pb::AgentEvent) {
         match &event.body {
-            Some(EventBody::ApiRetry(retry)) if event.raw_ref.is_some() => self.retry = Some(retry.clone()),
+            Some(EventBody::ApiRetry(retry)) if event.raw_ref.is_some() => self.retry = Some(chat_retry(retry)),
             Some(
                 EventBody::ItemStarted(_)
                 | EventBody::ItemDelta(_)
@@ -4204,6 +4218,55 @@ mod tests {
             st.follow_retry(&event(ends.clone(), None));
             assert_eq!(st.chat().retry, None, "{ends:?}");
         }
+    }
+
+    /// Review fix: `Chat.retry` goes with every `chat_upserted` and list, so
+    /// its `error` and `message` are cut at `CHAT_RETRY_TEXT_MAX_BYTES`, at a
+    /// character; the stored event keeps its whole text.
+    #[tokio::test]
+    async fn e1901_the_retry_of_a_chat_cuts_its_texts_and_the_event_keeps_them() {
+        use pitwall_core::limits::EVENT_TEXT_MAX_BYTES;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chat = bare_chat(dir.path());
+        let mut st = chat.state.lock().await;
+        // Two bytes a character, and one byte before: the cut falls inside one.
+        let long = "é".repeat(EVENT_TEXT_MAX_BYTES / 2);
+        let stored = pb::ApiRetry {
+            attempt: 4,
+            max_retries: 5,
+            retry_delay_ms: 2_000,
+            error_status: 0,
+            error: long.clone(),
+            message: format!("x{long}"),
+        };
+        let event = pb::AgentEvent {
+            body: Some(EventBody::ApiRetry(stored.clone())),
+            raw_ref: Some(pb::RecordRef { segment: 1, offset: 9 }),
+            ..Default::default()
+        };
+        st.follow_retry(&event);
+        let shown = st.chat().retry.expect("a retry");
+        assert_eq!(shown.error.len(), CHAT_RETRY_TEXT_MAX_BYTES);
+        assert_eq!(shown.message.len(), CHAT_RETRY_TEXT_MAX_BYTES - 1, "cut at a character");
+        assert!(long.starts_with(&shown.error) && format!("x{long}").starts_with(&shown.message));
+        assert_eq!(
+            (shown.attempt, shown.max_retries, shown.retry_delay_ms, shown.error_status),
+            (4, 5, 2_000, 0)
+        );
+        let Some(EventBody::ApiRetry(kept)) = &event.body else {
+            panic!("the event");
+        };
+        assert_eq!(kept, &stored, "the event keeps its whole text");
+        // A short text stays whole.
+        let short = pb::ApiRetry {
+            error: "overloaded".to_string(),
+            ..stored
+        };
+        st.follow_retry(&pb::AgentEvent {
+            body: Some(EventBody::ApiRetry(short)),
+            ..event
+        });
+        assert_eq!(st.chat().retry.map(|retry| retry.error), Some("overloaded".to_string()));
     }
 
     fn project(kind: pb::ProjectKind, shared: &[&str]) -> ProjectRow {

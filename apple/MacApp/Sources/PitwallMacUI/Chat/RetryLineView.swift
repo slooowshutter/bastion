@@ -220,7 +220,7 @@ final class RetryLineView: NSView {
     /// The next whole second of the countdown, while there is one.
     private func schedule() {
         guard let wait = RetryLine.nextTick(retry.newest, nowMs: Self.nowMs()) else { return }
-        let timer = Timer(timeInterval: Double(wait) / 1000 + 0.01, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: Double(wait) / 1000 + Limits.retryTickSlack, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.window != nil else { return }
                 self.showText()

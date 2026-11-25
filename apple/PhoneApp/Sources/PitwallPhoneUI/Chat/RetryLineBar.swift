@@ -27,8 +27,7 @@ struct RetryLineBar: View {
 
     /// The words of the line at `date`.
     static func text(_ retry: RetryRow, at date: Date) -> String {
-        let seconds = date.timeIntervalSince1970
-        return RetryLine.text(retry.newest, nowMs: seconds > 0 ? UInt64(seconds * 1000) : 0)
+        RetryLine.text(retry.newest, nowMs: RetryTicks.ms(date))
     }
 
     var body: some View {
@@ -36,9 +35,11 @@ struct RetryLineBar: View {
             Button {
                 open.toggle()
             } label: {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                TimelineView(RetryTicks(attempt: retry.newest)) { _ in
                     line(Self.text(retry, at: now()))
                 }
+                // A new try starts its own countdown.
+                .id(retry.newest.tsMs)
             }
             .buttonStyle(PhonePlainStyle())
             .accessibilityHint(open ? "Hides the tries" : "Shows each try")
@@ -107,6 +108,26 @@ struct RetryLineBar: View {
         .padding(.top, R.rowTop)
     }
 
+}
+
+/// The times at which the countdown of the line changes, as the Mac's timer
+/// takes them: each whole second of the wait, and none after "trying now"
+/// or with no wait (`RetryLine.nextTick`).
+struct RetryTicks: TimelineSchedule {
+    var attempt: ChatRetry.Try
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
+        let attempt = attempt
+        return sequence(first: start) { date in
+            RetryLine.nextTick(attempt, nowMs: Self.ms(date)).map { date.addingTimeInterval(Double($0) / 1000 + Limits.retryTickSlack) }
+        }
+    }
+
+    /// `date` in milliseconds, as the host's times are.
+    static func ms(_ date: Date) -> UInt64 {
+        let seconds = date.timeIntervalSince1970
+        return seconds > 0 ? UInt64(seconds * 1000) : 0
+    }
 }
 
 extension PhoneChatSample {

@@ -1316,3 +1316,8 @@ pub const RETRY_SHOW_ATTEMPT: u32 = 2;
 /// Chats of all hosts that show the retry line at once, from which the
 /// window shows one line at its top (client too).
 pub const RETRY_BANNER_CHATS: usize = 2;
+
+/// The most of `error` and of `message` in `Chat.retry`, in bytes, cut at a
+/// character: every `chat_upserted` and list carries it. The stored
+/// `api_retry` keeps its text, up to `EVENT_TEXT_MAX_BYTES` (5.11 rule 5).
+pub const CHAT_RETRY_TEXT_MAX_BYTES: usize = 512;

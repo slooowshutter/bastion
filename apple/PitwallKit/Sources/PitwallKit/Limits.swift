@@ -495,4 +495,8 @@ public enum Limits {
     /// Chats that show the retry line at once, from which the window shows
     /// one line at its top (`RETRY_BANNER_CHATS`).
     public static let retryBannerChats = 2
+    /// The countdown of the retry line wakes this long after its second
+    /// changes, in seconds (`RetryLine.nextTick`), so the text it reads then
+    /// is the new one. Client only.
+    public static let retryTickSlack: TimeInterval = 0.01
 }
