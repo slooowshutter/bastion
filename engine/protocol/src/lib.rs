@@ -22,6 +22,7 @@ impl std::fmt::Debug for pb::SetMcpSecret {
     }
 }
 
+pub mod commands;
 pub mod frame;
 pub mod ids;
 pub mod message;

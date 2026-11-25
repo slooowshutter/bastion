@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use pitwall_core::{EngineError, Paths, limits};
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
+use pitwall_protocol::commands::Answerer;
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -983,87 +984,18 @@ impl Engine {
     /// app changes the tools"; 14.5 rule 1), and of part 8 (CONTRACTS-8.md
     /// 3.2). `execute_command` runs them before `run`, so before the arm of
     /// the command. `approver` is `DeviceStore::is_approver` of the caller,
-    /// read before (`is_approver`) for a command of a move only.
-    /// The texts are fixed: no field of the command goes into them.
+    /// read before (`is_approver`) for a command of a move only. The
+    /// commands that the device `cli` may not send are the rows `app_only`
+    /// of `Body::rule`. The texts are fixed: no field of the command goes
+    /// into them.
     fn guard(&self, body: &Body, caller: &Caller, approver: bool) -> Result<(), EngineError> {
         let cli = caller.device_id == CLI_DEVICE_ID;
+        let rule = body.rule();
         let refused = |text: &str| Err(EngineError::new(ErrorCode::FailedPrecondition, text));
         match body {
-            // `pitwall chat allow` speaks as the device `cli`, and an agent on the host can run it.
-            Body::UpsertMcpServer(_)
-            | Body::RemoveMcpServer(_)
-            | Body::SetMcpSecret(_)
-            | Body::BeginMcpLogin(_)
-            | Body::FinishMcpLogin(_)
-            | Body::ReconnectMcpServer(_)
-            | Body::SetToolState(_)
-            | Body::UpsertSubagent(_)
-            | Body::RemoveSubagent(_)
-            // Part 5, by the same rule: an agent entry names the program that
-            // the engine starts, and an allowed project config runs programs
-            // outside the sandbox (CONTRACTS-5.md 3.1, 5.10; lead decision at
-            // the merge of part 4).
-            | Body::UpsertAgent(_)
-            | Body::RemoveAgent(_)
-            | Body::AllowProjectConfig(_)
-                if cli =>
-            {
-                refused("Use the app.")
-            }
+            // An agent on the host speaks as `cli`.
+            _ if cli && rule.app_only => refused("Use the app."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
-            // Part 10 (CONTRACTS-10.md 2.2): the ideas and the feedback are
-            // the owner's, and a voice session talks for him. An agent sends
-            // feedback only through the hub tool `send_feedback`. The rule of
-            // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
-            // Part 12 (CONTRACTS-12.md 9.2, 9.3, 9.6, 10.2): what an agent
-            // loads, its approval mode and the logs are the owner's; an agent
-            // on the host speaks as `cli` and must never change its own mode
-            // or read a log.
-            Body::ListAgentInventory(_)
-            | Body::AgentInventoryAction(_)
-            | Body::FinishAgentSignIn(_)
-            | Body::SetApprovalMode(_)
-            | Body::ListLogFiles(_)
-            | Body::LogFileAction(_)
-            | Body::SetLogSettings(_)
-            | Body::ReadLogFile(_)
-                if cli =>
-            {
-                refused("Use the app.")
-            }
-            Body::SaveIdea(_)
-            | Body::ListIdeas(_)
-            | Body::ReadIdea(_)
-            | Body::ListFeedback(_)
-            | Body::UpdateFeedback(_)
-            | Body::StartVoice(_)
-            // Part 11 (CONTRACTS-11.md, "Protocol rules"): the talks and the voice, by the same rule.
-            | Body::ListTalks(_)
-            | Body::ReadTalk(_)
-            | Body::ReadVoiceSettings(_)
-            | Body::SetVoiceSettings(_)
-            | Body::ListVoices(_)
-            // Part 15 (CONTRACTS-15.md, "Protocol rules"): the photos of ideas, by the same rule.
-            | Body::PutIdeaPhoto(_)
-            | Body::ReadIdeaPhoto(_)
-                if cli =>
-            {
-                refused("Use the app.")
-            }
-            // Part 13 (CONTRACTS-13.md 3.1 rule 1): an agent speaks as `cli`;
-            // it has the project's files, and the owner's databases are not
-            // its tool.
-            Body::ListDataConnections(_)
-            | Body::ReadDataSchema(_)
-            | Body::ReadDataStructure(_)
-            | Body::ReadDataRows(_)
-            | Body::RunDataQuery(_)
-            | Body::ReadDataCell(_)
-            | Body::StopDataRun(_)
-                if cli =>
-            {
-                refused("Use the app.")
-            }
             // A device is a Mac in front of the owner that reaches the host over the tailnet.
             Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
                 refused("the device tool is only for a device over the tailnet")
@@ -1072,10 +1004,8 @@ impl Engine {
             Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
                 refused("only the app runs a device command, on the local socket of its Local engine")
             }
-            // Part 8: a move is the Mac app's. An agent on the host can speak as `cli`.
-            _ if needs_approver(body) && cli => refused("Use the app."),
             // A keyed device, or any device when the file cannot be read.
-            _ if needs_approver(body) && !approver => refused("Move a workspace from a Mac."),
+            _ if rule.needs_approver && !approver => refused("Move a workspace from a Mac."),
             _ => Ok(()),
         }
     }
@@ -1703,38 +1633,7 @@ impl Engine {
 
     /// The commands whose result is stored for 7 days (section 5).
     fn is_stored(body: &Body) -> bool {
-        matches!(
-            body,
-            Body::OpenProject(_)
-                | Body::CloneProject(_)
-                | Body::CreateProject(_)
-                | Body::RemoveProject(_)
-                | Body::CreateWorkspace(_)
-                | Body::RetryWorkspace(_)
-                | Body::DiscardWorkspace(_)
-                | Body::CopyAgain(_)
-                | Body::CreateOrganization(_)
-                | Body::CreateGitLogin(_)
-                | Body::OpenTerminal(_)
-                | Body::CreateChat(_)
-                | Body::RestoreCheckpoint(_)
-                // Part 6 (the table of CONTRACTS-6.md section 2).
-                | Body::WriteFile(_)
-                | Body::PushBranch(_)
-                | Body::CreatePullRequest(_)
-                | Body::ArchiveWorkspace(_)
-                | Body::RestoreWorkspace(_)
-                | Body::DeleteWorkspace(_)
-                // Part 5 (the table of CONTRACTS-5.md section 2).
-                | Body::OpenAgentLogin(_)
-                // Part 4 (the table of CONTRACTS-4.md section 2).
-                | Body::FinishMcpLogin(_)
-                | Body::RunDeviceCommand(_)
-                // Part 8 (the table of CONTRACTS-8.md 3.1).
-                | Body::MoveOutPrepare(_)
-                | Body::MoveOutFinish(_)
-                | Body::MoveInFinish(_)
-        )
+        body.rule().stored
     }
 
     async fn execute_command(&self, command: pb::Command, caller: &Caller) -> pb::CommandResult {
@@ -1755,7 +1654,7 @@ impl Engine {
         };
         // Before the guard, off the async threads: it reads `devices.json`
         // (CONTRACTS-8.md 3.2).
-        let approver = needs_approver(&body) && self.is_approver(caller).await;
+        let approver = body.rule().needs_approver && self.is_approver(caller).await;
         // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
@@ -1824,86 +1723,11 @@ impl Engine {
 
 impl Upper for Engine {
     fn takes(&self, command: &pb::Command, _local: bool) -> bool {
-        !matches!(
-            command.body,
-            Some(Body::ResizeTerminal(_)) | Some(Body::CloseTerminal(_)) | Some(Body::ListTerminals(_)) | None
-        )
+        command.body.as_ref().is_some_and(|body| body.rule().answerer != Answerer::Registry)
     }
 
     fn beside(&self, command: &pb::Command) -> bool {
-        matches!(
-            command.body,
-            Some(Body::ListRepos(_))
-                | Some(Body::CloneProject(_))
-                | Some(Body::CreateProject(_))
-                | Some(Body::CheckGitLogin(_))
-                | Some(Body::CopyAgain(_))
-                | Some(Body::DiscardWorkspace(_))
-                | Some(Body::RestoreCheckpoint(_))
-                // A process that does not listen takes seconds to stop.
-                | Some(Body::StopChat(_))
-                // Part 6 (the table of CONTRACTS-6.md section 2): git and
-                // `gh` take their time, and a big query of the usage too.
-                | Some(Body::ListFiles(_))
-                | Some(Body::DiffWorkspace(_))
-                | Some(Body::DiffFile(_))
-                | Some(Body::PushBranch(_))
-                | Some(Body::CreatePullRequest(_))
-                | Some(Body::UsageQuery(_))
-                | Some(Body::LimitHistory(_))
-                // An archive waits for the agents to stop, and moves files.
-                | Some(Body::PreviewArchive(_))
-                | Some(Body::ArchiveWorkspace(_))
-                | Some(Body::RestoreWorkspace(_))
-                | Some(Body::DeleteWorkspace(_))
-                // Part 5 (the table of CONTRACTS-5.md section 2): a program
-                // of an agent, the files of a workspace, git, a side process.
-                | Some(Body::CheckAgent(_))
-                | Some(Body::ReadProjectConfig(_))
-                | Some(Body::RemoveNestedRepo(_))
-                | Some(Body::ListModels(_))
-                // Part 4 (the "yes" rows of CONTRACTS-4.md section 2): a
-                // call of the hub can wait many minutes, a login asks a
-                // server, a device command runs.
-                | Some(Body::HubCall(_))
-                | Some(Body::RemoveMcpServer(_))
-                | Some(Body::BeginMcpLogin(_))
-                | Some(Body::FinishMcpLogin(_))
-                | Some(Body::ReconnectMcpServer(_))
-                | Some(Body::ListChatTools(_))
-                | Some(Body::ReadSubagent(_))
-                | Some(Body::RunDeviceCommand(_))
-                // Part 8 (the table of CONTRACTS-8.md 3.1): a move stops
-                // agents, packs and unpacks files, and runs git; a chunk is
-                // a disk read or an `fsync`.
-                | Some(Body::PreviewMove(_))
-                | Some(Body::MoveOutPrepare(_))
-                | Some(Body::MoveRead(_))
-                | Some(Body::MoveOutFinish(_))
-                | Some(Body::MoveCancel(_))
-                | Some(Body::MoveInBegin(_))
-                | Some(Body::MoveWrite(_))
-                | Some(Body::MoveInFinish(_))
-                // Search (CONTRACTS-9.md section 1): git or a walk of the
-                // folder, up to `SEARCH_TIMEOUT`.
-                | Some(Body::SearchFiles(_))
-                // Part 10 (CONTRACTS-10.md section 4): a call to ElevenLabs,
-                // up to `VOICE_START_TIMEOUT`.
-                | Some(Body::StartVoice(_))
-                // Part 11 (CONTRACTS-11.md section 5): the same call, for the voices.
-                | Some(Body::ListVoices(_))
-                // Part 13 (CONTRACTS-13.md 3.1 rule 2): a walk of the
-                // workspace, a session that opens, a statement of up to
-                // `DATA_QUERY_TIMEOUT`; and the stop of one, which must not
-                // wait behind it.
-                | Some(Body::ListDataConnections(_))
-                | Some(Body::ReadDataSchema(_))
-                | Some(Body::ReadDataStructure(_))
-                | Some(Body::ReadDataRows(_))
-                | Some(Body::RunDataQuery(_))
-                | Some(Body::ReadDataCell(_))
-                | Some(Body::StopDataRun(_))
-        )
+        command.body.as_ref().is_some_and(|body| body.rule().beside)
     }
 
     fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
@@ -1983,21 +1807,6 @@ impl Upper for Engine {
     }
 }
 
-/// The commands of a move that only an approver that is not `cli` sends:
-/// every command of CONTRACTS-8.md 3.1 but `preview_move` (3.2).
-fn needs_approver(body: &Body) -> bool {
-    matches!(
-        body,
-        Body::MoveOutPrepare(_)
-            | Body::MoveRead(_)
-            | Body::MoveOutFinish(_)
-            | Body::MoveCancel(_)
-            | Body::MoveInBegin(_)
-            | Body::MoveWrite(_)
-            | Body::MoveInFinish(_)
-    )
-}
-
 /// The kinds of the intents of a move (CONTRACTS-8.md 7.3, 7.8, 10.1).
 pub(crate) const MOVE_OUT: &str = "move_out";
 pub(crate) const MOVE_IN: &str = "move_in";
@@ -2012,126 +1821,7 @@ fn is_move_intent(kind: &str) -> bool {
 /// of the command (CONTRACTS-4.md 21.2: the value of `set_mcp_secret` is a
 /// secret).
 fn body_name(body: &Body) -> &'static str {
-    match body {
-        Body::OpenTerminal(_) => "open_terminal",
-        Body::ResizeTerminal(_) => "resize_terminal",
-        Body::CloseTerminal(_) => "close_terminal",
-        Body::ListTerminals(_) => "list_terminals",
-        Body::ListFolder(_) => "list_folder",
-        Body::OpenProject(_) => "open_project",
-        Body::ListRepos(_) => "list_repos",
-        Body::CloneProject(_) => "clone_project",
-        Body::CreateProject(_) => "create_project",
-        Body::UpdateProject(_) => "update_project",
-        Body::RemoveProject(_) => "remove_project",
-        Body::CreateWorkspace(_) => "create_workspace",
-        Body::RetryWorkspace(_) => "retry_workspace",
-        Body::DiscardWorkspace(_) => "discard_workspace",
-        Body::CopyAgain(_) => "copy_again",
-        Body::CreateOrganization(_) => "create_organization",
-        Body::UpdateOrganization(_) => "update_organization",
-        Body::CreateGitLogin(_) => "create_git_login",
-        Body::CheckGitLogin(_) => "check_git_login",
-        Body::CreateChat(_) => "create_chat",
-        Body::UpdateChat(_) => "update_chat",
-        Body::SendPrompt(_) => "send_prompt",
-        Body::CancelPrompt(_) => "cancel_prompt",
-        Body::InterruptChat(_) => "interrupt_chat",
-        Body::AnswerApproval(_) => "answer_approval",
-        Body::StopChat(_) => "stop_chat",
-        Body::RetryChat(_) => "retry_chat",
-        Body::ReadEvents(_) => "read_events",
-        Body::ListCheckpoints(_) => "list_checkpoints",
-        Body::RestoreCheckpoint(_) => "restore_checkpoint",
-        Body::UploadAttachment(_) => "upload_attachment",
-        Body::HubCall(_) => "hub_call",
-        Body::ListFiles(_) => "list_files",
-        Body::ReadFile(_) => "read_file",
-        Body::WriteFile(_) => "write_file",
-        Body::DiffWorkspace(_) => "diff_workspace",
-        Body::DiffFile(_) => "diff_file",
-        Body::CreatePullRequest(_) => "create_pull_request",
-        Body::PreviewArchive(_) => "preview_archive",
-        Body::ArchiveWorkspace(_) => "archive_workspace",
-        Body::RestoreWorkspace(_) => "restore_workspace",
-        Body::DeleteWorkspace(_) => "delete_workspace",
-        Body::UsageQuery(_) => "usage_query",
-        Body::LimitHistory(_) => "limit_history",
-        Body::PushBranch(_) => "push_branch",
-        Body::UpsertAgent(_) => "upsert_agent",
-        Body::RemoveAgent(_) => "remove_agent",
-        Body::CheckAgent(_) => "check_agent",
-        Body::OpenAgentLogin(_) => "open_agent_login",
-        Body::ListModels(_) => "list_models",
-        Body::AllowProjectConfig(_) => "allow_project_config",
-        Body::RemoveNestedRepo(_) => "remove_nested_repo",
-        Body::ReadProjectConfig(_) => "read_project_config",
-        Body::UpsertMcpServer(_) => "upsert_mcp_server",
-        Body::RemoveMcpServer(_) => "remove_mcp_server",
-        Body::SetMcpSecret(_) => "set_mcp_secret",
-        Body::BeginMcpLogin(_) => "begin_mcp_login",
-        Body::FinishMcpLogin(_) => "finish_mcp_login",
-        Body::ReconnectMcpServer(_) => "reconnect_mcp_server",
-        Body::ListChatTools(_) => "list_chat_tools",
-        Body::SetToolState(_) => "set_tool_state",
-        Body::UpsertSubagent(_) => "upsert_subagent",
-        Body::RemoveSubagent(_) => "remove_subagent",
-        Body::ReadSubagent(_) => "read_subagent",
-        Body::RegisterDevice(_) => "register_device",
-        Body::UnregisterDevice(_) => "unregister_device",
-        Body::AnswerDeviceRun(_) => "answer_device_run",
-        Body::RunDeviceCommand(_) => "run_device_command",
-        Body::AnswerPair(_) => "answer_pair",
-        Body::RegisterPush(_) => "register_push",
-        Body::RemovePush(_) => "remove_push",
-        Body::SetPresence(_) => "set_presence",
-        Body::SetPushKey(_) => "set_push_key",
-        Body::BeginPairing(_) => "begin_pairing",
-        Body::EndPairing(_) => "end_pairing",
-        // Part 8 (CONTRACTS-8.md 3.1).
-        Body::PreviewMove(_) => "preview_move",
-        Body::MoveOutPrepare(_) => "move_out_prepare",
-        Body::MoveRead(_) => "move_read",
-        Body::MoveOutFinish(_) => "move_out_finish",
-        Body::MoveCancel(_) => "move_cancel",
-        Body::MoveInBegin(_) => "move_in_begin",
-        Body::MoveWrite(_) => "move_write",
-        Body::MoveInFinish(_) => "move_in_finish",
-        Body::SearchFiles(_) => "search_files",
-        // Part 10 (CONTRACTS-10.md 2.2).
-        Body::SaveIdea(_) => "save_idea",
-        Body::ListIdeas(_) => "list_ideas",
-        Body::ListFeedback(_) => "list_feedback",
-        Body::UpdateFeedback(_) => "update_feedback",
-        Body::SetVoiceKey(_) => "set_voice_key",
-        Body::StartVoice(_) => "start_voice",
-        Body::ReadIdea(_) => "read_idea",
-        Body::PutIdeaPhoto(_) => "put_idea_photo",
-        Body::ReadIdeaPhoto(_) => "read_idea_photo",
-        Body::ListTalks(_) => "list_talks",
-        Body::ReadTalk(_) => "read_talk",
-        Body::ReadVoiceSettings(_) => "read_voice_settings",
-        Body::SetVoiceSettings(_) => "set_voice_settings",
-        Body::ListVoices(_) => "list_voices",
-        // Part 13 (CONTRACTS-13.md section 3).
-        Body::ListDataConnections(_) => "list_data_connections",
-        Body::ReadDataSchema(_) => "read_data_schema",
-        Body::ReadDataStructure(_) => "read_data_structure",
-        Body::ReadDataRows(_) => "read_data_rows",
-        Body::RunDataQuery(_) => "run_data_query",
-        Body::ReadDataCell(_) => "read_data_cell",
-        Body::StopDataRun(_) => "stop_data_run",
-        Body::ListChatStarts(_) => "list_chat_starts",
-        Body::ListAgentInventory(_) => "list_agent_inventory",
-        Body::AgentInventoryAction(_) => "agent_inventory_action",
-        Body::FinishAgentSignIn(_) => "finish_agent_sign_in",
-        Body::ListApprovalModes(_) => "list_approval_modes",
-        Body::SetApprovalMode(_) => "set_approval_mode",
-        Body::ListLogFiles(_) => "list_log_files",
-        Body::LogFileAction(_) => "log_file_action",
-        Body::SetLogSettings(_) => "set_log_settings",
-        Body::ReadLogFile(_) => "read_log_file",
-    }
+    body.rule().name
 }
 
 impl Engine {
