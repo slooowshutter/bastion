@@ -9318,8 +9318,6 @@ Typed by the owner on 23 Nov at 05:39 into the Ideas tab of the iPhone, word for
 
 **Status.** Idea only. Not started. Not in PLAN.md. It points at 3.1, 30 and 66. One sentence in 66 points here.
 
-## 92. Still to do for this list
-
 ## 93. Ten things at once: Chief splits a message or a voice talk into tasks, shows the plan as a graph with parallel lanes, queues and review steps, and runs it on one yes (23 Nov)
 
 Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-chief-plan.md`, cp-1):
