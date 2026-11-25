@@ -2208,6 +2208,7 @@ mod tests {
                         server_id,
                         slot: "env:A".into(),
                         value: "value".into(),
+                        seen_target: String::new(),
                     })
                     .await
             }

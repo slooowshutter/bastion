@@ -2358,6 +2358,12 @@ message SetMcpSecret {
   string slot = 2;
   // At most SECRET_MAX_BYTES. Empty: the secret is removed.
   string value = 3;
+  // Where the secret goes, as the client showed it: the server's `url` for
+  // "header" and "oauth", its `command[0]` for an "env:" slot. When set and
+  // the server no longer matches (another device changed it meanwhile), the
+  // host refuses with FAILED_PRECONDITION, so a secret meant for one site
+  // never reaches another. Empty (an older client): not checked.
+  string seen_target = 4;
 }
 
 // Starts an OAuth login of a server (CONTRACTS-4.md 8.2). The result is `mcp_login`.

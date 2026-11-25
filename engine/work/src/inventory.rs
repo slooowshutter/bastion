@@ -535,6 +535,7 @@ impl Engine {
                     server_id: made.server_id.clone(),
                     slot: slot.clone(),
                     value: value.expose().to_string(),
+                    seen_target: String::new(),
                 };
                 self.set_mcp_secret(set).await?;
             }

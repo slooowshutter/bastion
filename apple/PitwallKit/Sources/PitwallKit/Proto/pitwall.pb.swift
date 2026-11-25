@@ -9486,6 +9486,13 @@ public nonisolated struct PWSetMcpSecret: Sendable {
   /// At most SECRET_MAX_BYTES. Empty: the secret is removed.
   public var value: String = String()
 
+  /// Where the secret goes, as the client showed it: the server's `url` for
+  /// "header" and "oauth", its `command[0]` for an "env:" slot. When set and
+  /// the server no longer matches (another device changed it meanwhile), the
+  /// host refuses with FAILED_PRECONDITION, so a secret meant for one site
+  /// never reaches another. Empty (an older client): not checked.
+  public var seenTarget: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -25325,7 +25332,7 @@ nonisolated extension PWRemoveMcpServer: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SetMcpSecret"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{1}slot\0\u{1}value\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{1}slot\0\u{1}value\0\u{3}seen_target\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -25336,6 +25343,7 @@ nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.slot) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.seenTarget) }()
       default: break
       }
     }
@@ -25351,6 +25359,9 @@ nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.value.isEmpty {
       try visitor.visitSingularStringField(value: self.value, fieldNumber: 3)
     }
+    if !self.seenTarget.isEmpty {
+      try visitor.visitSingularStringField(value: self.seenTarget, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -25358,6 +25369,7 @@ nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.serverID != rhs.serverID {return false}
     if lhs.slot != rhs.slot {return false}
     if lhs.value != rhs.value {return false}
+    if lhs.seenTarget != rhs.seenTarget {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
