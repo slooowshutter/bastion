@@ -15,6 +15,8 @@ public enum ChatShellID {
     public static let notice = "chatPane.notice"
     /// The "x" of that line.
     public static let noticeClose = "chatPane.notice.close"
+    /// Card A1704b. The button "Connect again" of the line of a machine that does not answer.
+    public static let noticeConnectAgain = "chatPane.notice.connectAgain"
     /// The chat tabs with their rename field, in the center of the header.
     public static let header = "chatTabs"
     /// The field over a tab that renames its chat.
@@ -61,6 +63,83 @@ private final class ParentLinkButton: NSButton {
     required init?(coder: NSCoder) { fatalError("ParentLinkButton is made in code") }
 
     @objc private func fire() { onClick?() }
+}
+
+/// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notice of a machine that
+/// does not answer (`AppModel.warnWhenUnreachable`), whose line has the
+/// button "Connect again": above the composer of the chat in front, or at
+/// the top of the Workspaces list when no chat was in front.
+struct UnansweredNotice: Equatable {
+    /// The machine, as the item "Connect again" of its host chip's menu names it.
+    var hostID: String
+    /// "<machine> does not answer (<cause>). Check that Tailscale is connected on both Macs."
+    var text: String
+    /// A connection attempt to the machine runs: the button says
+    /// "Connecting…" and takes no click ("Connect again" would do nothing
+    /// then); it says "Connect again" again when the attempt ends.
+    var connecting = false
+}
+
+/// Card A1704b. The button of an `UnansweredNotice`, as the second button
+/// under a notice of the chat (`Theme.Chat.noticeButton…`): "Connect again"
+/// in `text` on `raised`, on `hover` under the pointer; "Connecting…" in
+/// `mute`, off.
+@MainActor
+final class ConnectAgainButton: ShellButton {
+    static let title = "Connect again"
+    static let connectingTitle = "Connecting…"
+    private let titleFont = Theme.Font.ui(Theme.Chat.noticeButtonSize, .medium)
+    private var pointed = false
+
+    /// A connection attempt runs: "Connecting…", off.
+    var connecting = false {
+        didSet { if connecting != oldValue { applyColors() } }
+    }
+
+    init(id: String) {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        layer?.cornerRadius = Theme.Chat.noticeButtonRadius
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ConnectAgainButton is made in code") }
+
+    /// As wide as its longer title and its padding: never cut, and the same
+    /// in both states, so the text beside it does not wrap again at each
+    /// attempt.
+    var measuredWidth: CGFloat {
+        let widest = [Self.title, Self.connectingTitle].map { shellTextSize($0, font: titleFont).width }.max() ?? 0
+        return widest + 2 * Theme.Chat.noticeButtonPaddingX
+    }
+
+    /// Its title and the colors of `Theme.Color`, again: after a change of
+    /// the attempt, of the pointer, or of the theme.
+    func applyColors() {
+        let title = connecting ? Self.connectingTitle : Self.title
+        isEnabled = !connecting
+        layer?.backgroundColor = (pointed && !connecting ? Theme.Color.hover : Theme.Color.raised).cgColor
+        attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: titleFont, .foregroundColor: connecting ? Theme.Color.mute : Theme.Color.text])
+        setAccessibilityLabel(title)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        pointed = true
+        applyColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        pointed = false
+        applyColors()
+    }
 }
 
 /// The middle pane of a workspace that shows a chat: the list from the top
@@ -146,10 +225,36 @@ final class ChatPaneView: FlippedView {
             guard notice != oldValue else { return }
             noticeField.stringValue = notice ?? ""
             noticeField.toolTip = notice
-            noticeField.isHidden = notice == nil
-            noticeClose.isHidden = notice == nil
-            needsLayout = true
+            showNoticeParts()
         }
+    }
+
+    /// Card A1704b. The line is the notice of a machine that does not
+    /// answer: it has the button "Connect again" ("Connecting…" while an
+    /// attempt runs), and its text wraps, so what to check shows. `nil`: no
+    /// button.
+    var connectAgain: UnansweredNotice? {
+        didSet {
+            guard connectAgain != oldValue else { return }
+            connectButton.connecting = connectAgain?.connecting ?? false
+            showNoticeParts()
+        }
+    }
+    /// A click on "Connect again": the machine of the line.
+    var onConnectAgain: (@MainActor (String) -> Void)?
+    private let connectButton = ConnectAgainButton(id: ChatShellID.noticeConnectAgain)
+
+    /// The parts of the line that show: its text and its "x" with a notice,
+    /// and the button with the notice of a machine that does not answer.
+    /// Another notice keeps one line, cut at its end.
+    private func showNoticeParts() {
+        let button = notice != nil && connectAgain != nil
+        noticeField.isHidden = notice == nil
+        noticeClose.isHidden = notice == nil
+        connectButton.isHidden = !button
+        noticeField.maximumNumberOfLines = button ? 0 : 1
+        noticeField.lineBreakMode = button ? .byWordWrapping : .byTruncatingTail
+        needsLayout = true
     }
 
     init() {
@@ -169,6 +274,12 @@ final class ChatPaneView: FlippedView {
         noticeClose.onClick = { [weak self] in self?.onCloseNotice?() }
         noticeClose.isHidden = true
         addSubview(noticeClose)
+        connectButton.onClick = { [weak self] in
+            guard let self, let hostID = self.connectAgain?.hostID else { return }
+            self.onConnectAgain?(hostID)
+        }
+        connectButton.isHidden = true
+        addSubview(connectButton)
         parentButton.onClick = { [weak self] in
             guard let self, let parent = self.parent, parent.title != nil else { return }
             self.onOpenParent?(parent.chatID)
@@ -189,6 +300,7 @@ final class ChatPaneView: FlippedView {
         layer?.backgroundColor = Theme.Color.bg.cgColor
         noticeField.textColor = Theme.Color.del
         noticeClose.configure(symbol: "xmark", size: Theme.Chat.queueCancelIcon, color: Theme.Color.mute)
+        connectButton.applyColors()
         parentButton.contentTintColor = Theme.Color.soft
         parentButton.attributedTitle = parentTitle(parentButton.attributedTitle.string)
         limitView?.applyColors()
@@ -238,14 +350,33 @@ final class ChatPaneView: FlippedView {
             let left = ((width - boxWidth) / 2).rounded() + Theme.Chat.composerPaddingX
             let right = ((width + boxWidth) / 2).rounded() - Theme.Chat.composerPaddingX
             let closeSide: CGFloat = 20
-            let lineHeight = Theme.Chat.noticeLineHeight
-            let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
-            let size = fittedSize(noticeField)
-            noticeField.frame = NSRect(
-                x: left, y: top + ((lineHeight - size.height) / 2).rounded(), width: max(0, min(size.width, right - closeSide - 8 - left)),
-                height: size.height)
-            noticeClose.frame = NSRect(x: noticeField.frame.maxX + 8, y: top, width: closeSide, height: closeSide)
-            listBottom = top - Theme.Chat.queueBottom
+            if connectAgain != nil {
+                // Card A1704b. The text wraps in the room before the button
+                // and the "x", which stand in the middle of its lines.
+                let gap = Theme.Chat.noticeButtonGap
+                let buttonWidth = connectButton.measuredWidth
+                let room = max(0, right - closeSide - gap - buttonWidth - gap - left)
+                let textWidth = min(fittedSize(noticeField).width, room)
+                let textHeight = ceil(noticeField.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 10_000)).height ?? 0)
+                let lineHeight = max(Theme.Chat.noticeLineHeight, Theme.Chat.noticeButtonHeight, textHeight)
+                let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
+                noticeField.frame = NSRect(x: left, y: top + ((lineHeight - textHeight) / 2).rounded(), width: textWidth, height: textHeight)
+                connectButton.frame = NSRect(
+                    x: noticeField.frame.maxX + gap, y: top + ((lineHeight - Theme.Chat.noticeButtonHeight) / 2).rounded(), width: buttonWidth,
+                    height: Theme.Chat.noticeButtonHeight)
+                noticeClose.frame = NSRect(
+                    x: connectButton.frame.maxX + gap, y: top + ((lineHeight - closeSide) / 2).rounded(), width: closeSide, height: closeSide)
+                listBottom = top - Theme.Chat.queueBottom
+            } else {
+                let lineHeight = Theme.Chat.noticeLineHeight
+                let top = composer.frame.minY - Theme.Chat.queueBottom - lineHeight
+                let size = fittedSize(noticeField)
+                noticeField.frame = NSRect(
+                    x: left, y: top + ((lineHeight - size.height) / 2).rounded(), width: max(0, min(size.width, right - closeSide - 8 - left)),
+                    height: size.height)
+                noticeClose.frame = NSRect(x: noticeField.frame.maxX + 8, y: top, width: closeSide, height: closeSide)
+                listBottom = top - Theme.Chat.queueBottom
+            }
         }
         if let limitView {
             // As wide as the box of the composer.

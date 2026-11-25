@@ -1345,18 +1345,65 @@ public final class AppModel {
         let wait = unreachableNoticeAfter
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
-            guard let self, !self.stopping, let host = self.hosts[hostID] else { return }
-            switch host.connectionState {
-            case .ready, .rejected: return
-            default: break
-            }
+            guard let self, !self.stopping, let host = self.hosts[hostID], Self.doesNotAnswer(host.connectionState) else { return }
             let failure = await host.connection.lastFailure
-            self.chat.showNotice(
-                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs."
-            )
-            self.notice(
-                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor)."
-            )
+            // Card A1704b: the machine may have answered during the read.
+            guard !self.stopping, let now = self.hosts[hostID], now.connection === host.connection, Self.doesNotAnswer(now.connectionState)
+            else { return }
+            let what = "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? "")."
+            // Card A1704b (CONTRACTS-17.md 4.3 rule 3): the line has the button
+            // "Connect again". With no chat in front (a first run), it shows at
+            // the top of the Workspaces list.
+            let notice = UnansweredNotice(
+                hostID: hostID, text: "\(what) Check that Tailscale is connected on both Macs.",
+                connecting: !Self.canConnectAgain(now.connectionState))
+            let shown = self.chat.showNotice(notice)
+            self.unanswered[hostID] = (notice, !shown)
+            self.notice("\(what) Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor).")
+            self.render()
+        }
+    }
+
+    // MARK: A machine that does not answer (card A1704b)
+
+    /// The notice of each machine that does not answer, by its ID, until it
+    /// answers or leaves the app. `onList`: no chat was in front to show it
+    /// (a first run), so it shows at the top of the Workspaces list, until
+    /// the owner closes it there.
+    private var unanswered: [String: (notice: UnansweredNotice, onList: Bool)] = [:]
+
+    /// The states of a machine that its notice "does not answer" is about:
+    /// not ready, and not refused (a refusal is an answer, which the
+    /// machine's item tells). `nil`: the machine left the app.
+    static func doesNotAnswer(_ state: ConnectionState?) -> Bool {
+        switch state {
+        case .ready?, .rejected?, nil: false
+        case .disconnected?, .connecting?, .handshaking?, .unverified?, .keyMissing?: true
+        }
+    }
+
+    /// The notices of the machines that do not answer, each button as its
+    /// machine's state has it now: "Connecting…" while an attempt runs, else
+    /// "Connect again", which does what the item of the host chip's menu
+    /// does. A machine that answers now, or that left the app, takes its
+    /// notice away: above the chat that shows it, and at the top of the
+    /// Workspaces list. Called by `render`, before the chat draws its panes.
+    private func showUnanswered() {
+        unanswered = unanswered.filter { Self.doesNotAnswer(hosts[$0.key]?.connectionState) }
+        var notices: [String: UnansweredNotice] = [:]
+        for (hostID, shown) in unanswered {
+            var notice = shown.notice
+            notice.connecting = !Self.canConnectAgain(hosts[hostID]?.connectionState)
+            notices[hostID] = notice
+        }
+        chat.showUnanswered(notices) { [weak self] hostID in self?.connectAgain(hostID) }
+        guard let list = (dock.workShell.view.list as? WorkPanelView)?.list else { return }
+        let onList = order.compactMap { id in unanswered[id]?.onList == true ? notices[id] : nil }
+        if list.unanswered != onList { list.unanswered = onList }
+        list.onConnectAgain = { [weak self] hostID in self?.connectAgain(hostID) }
+        list.onCloseUnanswered = { [weak self] hostID in
+            self?.unanswered[hostID] = nil
+            self?.render()
         }
     }
 
@@ -1808,6 +1855,8 @@ public final class AppModel {
         // forward once, and the next ask does it again.
         drawer = nil
         work.render()
+        // Card A1704b: the notice of a machine that does not answer, above a chat or at the top of the list.
+        showUnanswered()
         chat.render()
         if host.shownDrawers.contains(.tools), let shown = chat.shown, toolsAsked != shown.chatID {
             readChatTools()

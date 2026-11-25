@@ -116,6 +116,8 @@ extension Fixture {
         window.showA1704Samples(CommandLine.arguments)
         // Card A1703. `--add-project <state>`: "Add a project" over the window, for its pictures.
         window.showAddProjectSampleFromArguments()
+        // Card A1704b: `--not-answering [state]`, from its own file.
+        window.showA1704bSamples(CommandLine.arguments)
         return window
     }
 

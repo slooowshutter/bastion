@@ -146,6 +146,13 @@ public final class ChatController {
     private var restoring: (chat: ShownChat, n: UInt32)?
     /// The last error of a command of the chat in front.
     public var lastError: String? { frontSlot?.lastError }
+    /// Card A1704b. The machines that do not answer now, each with the state
+    /// of its button, as the owner gives them at each render
+    /// (`showUnanswered`).
+    private(set) var unanswered: [String: UnansweredNotice] = [:]
+    /// Card A1704b. What "Connect again" of such a line does: what the item
+    /// of the host chip's menu does.
+    private(set) var connectAgain: @MainActor (String) -> Void = { _ in }
     /// `watchChat` and `unwatchChat` go to the connection in their order.
     private var watching: Task<Void, Never>?
     /// The chat in front is a new one: its composer gets the keyboard.
@@ -537,6 +544,8 @@ public final class ChatController {
         // Card A945: the reason stays above the composer while the
         // workspace moves or moved, a draft in the box or not.
         pane.notice = moved ?? slot.lastError
+        // Card A1704b: the line of a machine that does not answer has its button while it is that line.
+        pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
     }
 
@@ -1685,6 +1694,33 @@ public final class ChatController {
         guard let slot = chat.flatMap({ slots[$0.chatID] }) ?? frontSlot else { return }
         slot.lastError = text
         renderPane(slot)
+    }
+
+    /// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notice of a machine that
+    /// does not answer, above the composer of the chat in front as
+    /// `showNotice`, with the button "Connect again" while it is the line and
+    /// the machine is in `unanswered`. False with no chat in front (a first
+    /// run): nothing here shows it.
+    @discardableResult
+    func showNotice(_ notice: UnansweredNotice) -> Bool {
+        guard let slot = frontSlot else { return false }
+        slot.lastError = notice.text
+        slot.unanswered = notice
+        renderPane(slot)
+        return true
+    }
+
+    /// Card A1704b. The machines that do not answer now, each with the state
+    /// of its button, and what the button does. A line of a machine that is
+    /// not among them (it answers now) goes. The owner draws the panes next.
+    func showUnanswered(_ notices: [String: UnansweredNotice], connectAgain: @escaping @MainActor (String) -> Void) {
+        unanswered = notices
+        self.connectAgain = connectAgain
+        for slot in slots.values {
+            guard let shown = slot.unanswered, notices[shown.hostID] == nil else { continue }
+            if slot.lastError == shown.text { slot.lastError = nil }
+            slot.unanswered = nil
+        }
     }
 
     func fail(_ what: String, _ error: any Error, in chat: ShownChat? = nil) {

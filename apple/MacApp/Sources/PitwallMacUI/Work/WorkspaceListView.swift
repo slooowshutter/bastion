@@ -37,6 +37,12 @@ public enum WorkID {
     public static func rowMachine(_ workspaceID: String) -> String { "work.rowMachine.\(workspaceID)" }
     public static let footer = "work.footer"
     public static let footerName = "work.footerName"
+    /// Card A1704b. The line of a machine that does not answer at the top of
+    /// the list, its text, its button "Connect again" and its "x".
+    public static func unanswered(_ hostID: String) -> String { "work.unanswered.\(hostID)" }
+    public static func unansweredText(_ hostID: String) -> String { "work.unansweredText.\(hostID)" }
+    public static func connectAgain(_ hostID: String) -> String { "work.connectAgain.\(hostID)" }
+    public static func unansweredClose(_ hostID: String) -> String { "work.unansweredClose.\(hostID)" }
 }
 
 /// The color of a workspace's status, as the header of a failed or setting
@@ -120,6 +126,20 @@ public final class WorkspaceListView: NSView {
     /// its workspace. `nil`: none.
     var rowMenu: ((String) -> NSMenu?)?
 
+    /// Card A1704b (CONTRACTS-17.md 4.3 rule 3). The notices of the machines
+    /// that do not answer that no chat was in front to show (a first run):
+    /// at the top of the list, above what scrolls, the line that shows above
+    /// a chat's composer, with its button "Connect again" and its "x". The
+    /// app takes one away when its machine answers.
+    var unanswered: [UnansweredNotice] = [] {
+        didSet { if unanswered != oldValue { showUnanswered() } }
+    }
+    /// "Connect again" of a line: its machine.
+    var onConnectAgain: (@MainActor (String) -> Void)?
+    /// The "x" of a line: its machine.
+    var onCloseUnanswered: (@MainActor (String) -> Void)?
+    private var unansweredLines: [UnansweredLine] = []
+
     /// Card A914. The groups folded by their heading, in the web's look:
     /// "o:" or "p:" and the ID of the organization or the project.
     private var folded: Set<String> = []
@@ -158,14 +178,22 @@ public final class WorkspaceListView: NSView {
     /// are made again.
     func applyColors() {
         layer?.backgroundColor = Theme.Color.bg.cgColor
+        for line in unansweredLines { line.applyColors() }
         rebuild()
     }
 
     override public func layout() {
         super.layout()
-        scrollView.frame = bounds
+        // Card A1704b: the lines of the machines that do not answer stay at the top while the list scrolls.
+        var below: CGFloat = 0
+        for line in unansweredLines {
+            let lineWidth = max(0, bounds.width - 2 * Theme.List.inset)
+            line.frame = NSRect(x: Theme.List.inset, y: below + Theme.List.top, width: lineWidth, height: line.height(for: lineWidth))
+            below = line.frame.maxY
+        }
+        scrollView.frame = NSRect(x: 0, y: below, width: bounds.width, height: max(0, bounds.height - below))
         let width = bounds.width
-        content.frame = NSRect(x: 0, y: 0, width: width, height: max(contentHeight(), bounds.height))
+        content.frame = NSRect(x: 0, y: 0, width: width, height: max(contentHeight(), scrollView.frame.height))
 
         var y = Theme.List.top
         for block in blocks {
@@ -198,6 +226,24 @@ public final class WorkspaceListView: NSView {
 
     private func send(_ action: WorkspaceListAction) {
         onAction?(action)
+    }
+
+    /// Card A1704b. A line for each machine of `unanswered`, in its order:
+    /// the same machines keep their lines, which take their new state.
+    private func showUnanswered() {
+        if unansweredLines.map(\.notice.hostID) == unanswered.map(\.hostID) {
+            for (line, notice) in zip(unansweredLines, unanswered) { line.notice = notice }
+        } else {
+            for line in unansweredLines { line.removeFromSuperview() }
+            unansweredLines = unanswered.map { notice in
+                let line = UnansweredLine(notice: notice)
+                line.onConnectAgain = { [weak self] hostID in self?.onConnectAgain?(hostID) }
+                line.onClose = { [weak self] hostID in self?.onCloseUnanswered?(hostID) }
+                addSubview(line)
+                return line
+            }
+        }
+        needsLayout = true
     }
 
     // MARK: - The web's look (card A914)
@@ -909,6 +955,106 @@ private final class PlusRow: HoverButton {
         let left = Theme.List.rowPaddingX + Theme.List.markSlot + Theme.List.rowInnerGap
         let size = fittedSize(label)
         label.frame = NSRect(x: left, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+    }
+}
+
+/// Card A1704b. The notice of a machine that does not answer at the top of
+/// the list: the line that shows above a chat's composer (its text in `del`,
+/// the button "Connect again", the "x"), here in a box with the corners of a
+/// row and the border of a floating panel (`lineStrong`), so the button keeps
+/// its fill (`raised`) as above a chat; its text wraps in the width of the
+/// list, its button under it.
+@MainActor
+private final class UnansweredLine: FlippedView {
+    var notice: UnansweredNotice {
+        didSet { if notice != oldValue { show() } }
+    }
+    var onConnectAgain: (@MainActor (String) -> Void)?
+    var onClose: (@MainActor (String) -> Void)?
+
+    private let field = NSTextField(wrappingLabelWithString: "")
+    private let button: ConnectAgainButton
+    private let close = IconButton(frame: .zero)
+    private let textFont = Theme.Font.ui(Theme.Chat.noticeSize)
+
+    init(notice: UnansweredNotice) {
+        self.notice = notice
+        button = ConnectAgainButton(id: WorkID.connectAgain(notice.hostID))
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkID.unanswered(notice.hostID))
+        wantsLayer = true
+        layer?.cornerRadius = Theme.List.rowRadius
+        layer?.borderWidth = 1
+        field.identifier = NSUserInterfaceItemIdentifier(WorkID.unansweredText(notice.hostID))
+        field.font = textFont
+        field.isSelectable = false
+        button.onClick = { [weak self] in
+            guard let self else { return }
+            self.onConnectAgain?(self.notice.hostID)
+        }
+        close.identifier = NSUserInterfaceItemIdentifier(WorkID.unansweredClose(notice.hostID))
+        close.toolTip = "Hide this message"
+        close.onClick = { [weak self] in
+            guard let self else { return }
+            self.onClose?(self.notice.hostID)
+        }
+        addSubview(field)
+        addSubview(button)
+        addSubview(close)
+        applyColors()
+        show()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("UnansweredLine is made in code")
+    }
+
+    func applyColors() {
+        layer?.borderColor = Theme.Color.lineStrong.cgColor
+        field.textColor = Theme.Color.del
+        close.configure(symbol: "xmark", size: Theme.Chat.queueCancelIcon, color: Theme.Color.mute)
+        button.applyColors()
+    }
+
+    private func show() {
+        field.stringValue = notice.text
+        button.connecting = notice.connecting
+        needsLayout = true
+    }
+
+    /// Its height at `width`: the padding of a row, the text wrapped, the
+    /// button under it as under a notice of the chat, and the padding again.
+    func height(for width: CGFloat) -> CGFloat {
+        let padding = Theme.List.rowPaddingX
+        return padding + textHeight(textWidth(width)) + Theme.Chat.noticeButtonsTop + Theme.Chat.noticeButtonHeight + padding
+    }
+
+    /// The room of the text: from the padding of a row to the "x", which
+    /// stands at the right in half that padding.
+    private func textWidth(_ width: CGFloat) -> CGFloat {
+        max(0, closeX(width) - Theme.List.buttonGap - Theme.List.rowPaddingX)
+    }
+
+    private func closeX(_ width: CGFloat) -> CGFloat {
+        width - Theme.List.rowPaddingX / 2 - Theme.List.headingButton
+    }
+
+    private func textHeight(_ width: CGFloat) -> CGFloat {
+        ceil(field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height ?? 0)
+    }
+
+    override func layout() {
+        super.layout()
+        let padding = Theme.List.rowPaddingX
+        let width = textWidth(bounds.width)
+        field.frame = NSRect(x: padding, y: padding, width: width, height: textHeight(width))
+        // The "x" in the middle of the first line of the text.
+        let line = shellTextSize(" ", font: textFont).height
+        let side = Theme.List.headingButton
+        close.frame = NSRect(x: closeX(bounds.width), y: padding + ((line - side) / 2).rounded(), width: side, height: side)
+        button.frame = NSRect(
+            x: padding, y: field.frame.maxY + Theme.Chat.noticeButtonsTop, width: button.measuredWidth, height: Theme.Chat.noticeButtonHeight)
     }
 }
 
