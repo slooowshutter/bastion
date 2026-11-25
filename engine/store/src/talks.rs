@@ -96,10 +96,11 @@ impl Store {
 
     /// `agent_response_correction` (3.3): the last `agent` line of the part
     /// whose text is `original` gets `corrected`, and keeps its `seq`.
-    /// `None`: no such line, and nothing changed.
+    /// `None`: no such line, and nothing changed. The find and the change
+    /// are one transaction.
     pub fn correct_talk_line(&self, talk_id: &str, part: u32, original: &str, corrected: &str) -> Result<Option<pb::TalkLine>> {
-        let found = self
-            .conn
+        let tx = self.conn.unchecked_transaction()?;
+        let found = tx
             .query_row(
                 "SELECT seq, at_ms FROM talk_line WHERE talk_id = ?1 AND part = ?2 AND who = 'agent' AND text = ?3
                  ORDER BY seq DESC LIMIT 1",
@@ -108,10 +109,11 @@ impl Store {
             )
             .optional()?;
         let Some((seq, at_ms)) = found else { return Ok(None) };
-        self.conn.execute(
+        tx.execute(
             "UPDATE talk_line SET text = ?3 WHERE talk_id = ?1 AND seq = ?2",
             params![talk_id, seq, corrected],
         )?;
+        tx.commit()?;
         Ok(Some(pb::TalkLine {
             seq,
             who: "agent".to_string(),
