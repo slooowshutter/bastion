@@ -1623,3 +1623,65 @@ async fn t23_a_wait_is_armed_again_after_a_restart_of_the_engine() {
     assert_eq!(listed.continues_at_ms, reset + 60_000, "the grace of the engine's own waits");
     w.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_reset_that_passed_while_the_engine_was_down_continues_at_the_start() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    // The old engine's grace is long: its own timer never fires here.
+    let reset = w.reset_in(8, Duration::from_secs(3_600));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| {
+        chat.state() == SessionState::LimitWait && chat.continues_at_ms > 0
+    })
+    .await;
+    w.stop().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_millis() as u64;
+    tokio::time::sleep(Duration::from_millis((reset + 500).saturating_sub(now))).await;
+    w.restart().await;
+    let listed = w.listed(&chat);
+    assert_eq!(listed.state(), SessionState::LimitWait);
+    assert!(
+        listed.continues_at_ms >= reset + 60_000,
+        "armed from the wait's own reset: {}",
+        listed.continues_at_ms
+    );
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t23_a_chat_that_the_owner_stopped_does_not_go_on_by_itself() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    let reset = w.reset_in(10, Duration::from_millis(100));
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| {
+        chat.state() == SessionState::LimitWait && chat.continues_at_ms > 0
+    })
+    .await;
+    w.stop_chat(&chat).await;
+    let listed = w
+        .listed_when(&chat, "it waits for the owner", |chat| chat.continues_at_ms == 0)
+        .await;
+    assert_eq!(listed.state(), SessionState::LimitWait);
+    w.unflag("limit-a");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_millis() as u64;
+    tokio::time::sleep(Duration::from_millis((reset + 1_500).saturating_sub(now))).await;
+    assert_eq!(w.prompts().len(), 1, "nothing starts by itself after a stop");
+    let shown = notices(&w.events(&chat).await);
+    assert!(!shown.iter().any(|text| text.contains("did not go on")), "{shown:?}");
+    // His retry continues it.
+    w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    w.stop().await;
+}

@@ -3323,6 +3323,13 @@ impl Engine {
         st.want_start = false;
         st.codex.restart = false;
         st.acp.models_only = false;
+        // 9.4: a chat that the owner stopped does not go on by itself at a
+        // reset, also when the engine was continuing it; his retry does.
+        if st.limit_wait().is_some() || st.at_reset == AtReset::Continued {
+            st.at_reset = AtReset::Stopped;
+            st.wait_no += 1;
+            st.continues_at = 0;
+        }
         self.park_again(chat, st);
         st.acp.kill_side()
     }
@@ -3603,26 +3610,38 @@ impl Engine {
             return;
         }
         let kind = st.decoder.kind();
-        let mut accounts = match self.kind_accounts_of(&chat.workspace_id, kind) {
+        let now = now_ms();
+        let ahead = self
+            .reset_accounts(chat, st)
+            .iter()
+            .map(|account| accounts::ready_at(&self.fresh_limits(kind, account)))
+            .filter(|at| *at > now)
+            .min();
+        // No reset ahead, but the wait's own reset passed (the engine was
+        // down at that moment): its full sample no longer counts, so the
+        // chat goes on now, once.
+        let passed = st.limit_wait().filter(|at| *at != 0 && *at <= now);
+        let Some(reset) = ahead.or(passed) else {
+            return;
+        };
+        let grace = u64::try_from(self.agent_waits().reset_grace.as_millis()).unwrap_or(u64::MAX);
+        st.continues_at = reset.saturating_add(grace).max(now);
+        let (engine, chat_id, wait_no) = (self.clone(), chat.chat_id.clone(), st.wait_no);
+        tokio::spawn(async move { engine.continue_at_reset(chat_id, wait_no).await });
+    }
+
+    /// The accounts that a chat at a limit may go on with (9.4): every
+    /// account of its kind in the order with the automatic change and an
+    /// account that the owner did not choose, else none; and always its own.
+    fn reset_accounts(&self, chat: &Chat, st: &State) -> Vec<String> {
+        let mut accounts = match self.kind_accounts_of(&chat.workspace_id, st.decoder.kind()) {
             Ok((accounts, true)) if !st.owner_account => accounts,
             _ => Vec::new(),
         };
         if !accounts.contains(&st.row.account) {
             accounts.push(st.row.account.clone());
         }
-        let now = now_ms();
-        let Some(reset) = accounts
-            .iter()
-            .map(|account| accounts::ready_at(&self.fresh_limits(kind, account)))
-            .filter(|at| *at > now)
-            .min()
-        else {
-            return;
-        };
-        let grace = u64::try_from(self.agent_waits().reset_grace.as_millis()).unwrap_or(u64::MAX);
-        st.continues_at = reset.saturating_add(grace);
-        let (engine, chat_id, wait_no) = (self.clone(), chat.chat_id.clone(), st.wait_no);
-        tokio::spawn(async move { engine.continue_at_reset(chat_id, wait_no).await });
+        accounts
     }
 
     /// Arms 9.4 for every chat that waits at a limit, at the start of the
@@ -3687,14 +3706,11 @@ impl Engine {
         // the limit is still there, and the chat waits for its new reset.
         st.limited.clear();
         let kind = st.decoder.kind();
-        let mut accounts = match self.kind_accounts_of(&chat.workspace_id, kind) {
-            Ok((accounts, true)) if !st.owner_account => accounts,
-            _ => Vec::new(),
-        };
-        if accounts.is_empty() {
-            accounts.push(st.row.account.clone());
-        }
-        let Some(to) = accounts.into_iter().find(|account| self.can_take(kind, account)) else {
+        let Some(to) = self
+            .reset_accounts(&chat, &st)
+            .into_iter()
+            .find(|account| self.can_take(kind, account))
+        else {
             self.wait_at_limit(&chat, &mut st);
             self.publish_chat(&mut st);
             return;
