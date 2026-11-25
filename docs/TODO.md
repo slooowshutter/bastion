@@ -2,6 +2,39 @@
 
 Date: 11 Nov 2026. Each idea stays here until the owner puts it in a part of PLAN.md. Nothing here is designed in ARCHITECTURE.md yet, and no review agent checked this file.
 
+## The order: every idea ranked (24 Nov)
+
+Ranked by the planning chat on 21 Nov and again on 24 Nov, with 54 to 68 added. The ranking is a proposal: the owner moves any idea up or down. The order follows four rules:
+
+1. Keep the chats and the daily loop working while Conductor shuts down.
+2. Save the owner's attention across about 20 workspaces.
+3. Check the work of the agents.
+4. Everything else.
+
+| Tier | Ideas, most important first |
+|---|---|
+| 1. Next | 20, 23, 18, 35, 30, 5 (with 68), 24, 34, 2, 13 |
+| 2. Big multipliers | 51, 52, 49, 56, 58, 37 (with 36 and 67), 15, 53, 42, 41, 44, 33, 8, 11, 28, 40 (with 65) |
+| 3. Useful, later | 17, 59 (with 60), 27, 1, 22, 54 (with 15.12 and 55), 19, 32, 45, 61, 26, 47, 7, 3, 21, 4, 43, 31, 16 |
+| 4. Extras | 12, 46, 14, 50, 25, 48, 57, 62, 6, 9, 10, 29, 38, 63, 39, 64, 66 |
+
+**Why tier 1, and its size.** On 24 Nov, none of the ten ideas below is in the code. The phone shows "needs you" as the state of a chat, but the page of section 30 does not exist.
+
+| # | Why it comes first | Size |
+|---|---|---|
+| 20 | Conductor deletes its data in early 2027, and about 14 GB of chats live only in the agents' own folders. The copy of Claude's sessions can come before part 5 | Medium. The change of agent waits for part 5 |
+| 23 | A chat stuck at a limit waits for the owner to press Retry. The engine already has the reset time (card E46) | Small to medium |
+| 18 | The owner called his first try "horrendous". 6 of the 10 problems he hit are still open, and he planned this pass for the end of the build, which is close | Medium |
+| 35 | "I never know when a workspace is ready for a PR." Plain code with no tokens: the stage, who it waits on, and what is left before merge | Medium |
+| 30 | One list of what waits on the owner, from every workspace, with a link that opens each new page | Medium. Needs 35 |
+| 5 | Chief, the main agent. It reads the screens of 35 and 30, so it comes after them | Large: part 9 |
+| 24 | Claude Code already sends each retry. The engine stores the frame and the app shows nothing | About a day |
+| 34 | A new workspace shows one amber line. Each step goes to the Setup terminal | Small |
+| 2 | 18 small settings that Conductor has, for example auto-archive: the owner archived 1,210 of his 1,262 workspaces by hand | Small each |
+| 13 | The database has had 7 migrations since 13.4 was written, and none can be undone. Its rules apply from the next migration on | Small now, larger with each migration |
+
+**Sections that say the same thing.** Each group could become one section: 36, 37 and 67 · 30, 35 and 44 · 5 and 68 · 29, 38, 43 and 63 · 17, 42 and 48 · 47, 49 and 52 · 45, 59 and 60 · 15.12, 54 and 55 · 40 and 65 · 56 and 62.
+
 ## 1. An MCP page in the settings
 
 Asked by the owner on 11 Nov (notes, note 24).
@@ -32,6 +65,7 @@ Asked by the owner on 11 Nov (notes, note 24).
 - The page shows names and addresses only. It never shows a token, a header or the value of an environment variable.
 - MCP servers belong to a host, because the agents run there. The page has the same machine chip as a workspace.
 - It needs the tool hub (part 4). A read-only version of the table is possible before that.
+- **Each tool of a server, for each job (section 103, 24 Nov).** A profile sets each server on or off, each of its tools on Allow, Ask or Deny, and the server's own limits (read only, one project). Idea only, not started.
 
 ## 2. Settings: what Conductor has, and what we want
 
@@ -832,6 +866,8 @@ Other ideas:
 - The owner can change the mode of a running chat. The new tools and rules start at the next turn.
 - Modes are files, so they can be copied between Macs (idea 3.3) and kept in git.
 - A mode can come with a project, for example a `pitwall/modes/` folder in the repo, like Conductor's scripts.
+- A secure profile (section 90, 23 Nov) is a mode with walls: the logins, the agents, the models and the MCP tools that its chats may use.
+- **Profiles (section 103, 24 Nov).** The owner asked again, as profiles that he creates and names, with Allow, Ask or Deny for each tool of each MCP server and the server's own permissions. Section 103 makes a mode concrete: what it holds, the screen, how each agent gets it, and the rules. Idea only, not started.
 
 ### 7.2 Roles
 
@@ -859,6 +895,7 @@ Ideas:
 - The name is **Chief** (from crew chief), chosen by the owner on 11 Nov. It replaces "Big Bro", the first working name. The Big Bro bot of Grok Bot (idea 6) is a separate bot.
 - Each role has an icon and a color, so the owner sees at a glance who is talking.
 - A role can be given to any agent (Claude Code, Codex, OpenCode). Chief can be swapped like any other agent (idea 5).
+- A third level between the two, an agent for each workspace over its chats, that the owner can also talk to directly (section 99, 23 Nov). Idea only, not started.
 
 ### 7.3 Permissions
 
@@ -2578,12 +2615,15 @@ Builds on Chief (section 5) and the iPhone app (part 7).
 
 **The content is kept, not only the link.** The host fetches the page text and a picture of it at save time, because pages change and vanish. For a post on X, the X app shares only the address, and x.com shows little to a program with no login. Proposed: X's public embed address (`publish.twitter.com/oembed`) for the text of a public post (to check before any build), and a screenshot from the share sheet as a fallback.
 
+Since 23 Nov, part 15 builds the share sheet of the iPhone, with links, text and images, and the screenshots taken in Bastion. Other places to send to (a chat, a new workspace, Chief) are section 89.
+
 ### 19.3 The Ideas screen
 
 - A list, newest first. Each row: the comment, the source (an X post, a page, a voice note) with its picture, the date, and a state.
 - States: New, Planned, In progress, Done, Dropped. An idea is never deleted by itself.
 - Search and a tag or two. No folders.
 - On the Mac, a tab beside the Pit wall board (5.2). On the phone, one of the main tabs.
+- Section 88 (23 Nov) proposes a badge that follows the workspaces of an idea in place of these states set by hand.
 
 ### 19.4 Giving ideas to Chief
 
@@ -4531,6 +4571,8 @@ The role determines which projects a participant can access and whether they can
 The app's AI can bring a person's request to Chief, answer follow-up questions with that person, and receive progress and results. Chief can delegate the work to other agents. Extend this into a shared way for multiple agents to talk and coordinate work, with the origin of each request preserved and the loop prevention of section 38 carried forward.
 
 **Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
+
+Feedback from the users of an app built with this SDK, sorted by an agent and ranked by effort and impact, is section 71.
 
 ## 40. An agent tool to report app bugs and send feedback to Chief
 
@@ -7300,6 +7342,16 @@ None of these is decided.
 
 Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
 
+### 63.7 Asked again by voice, 22 Nov: each bookmark is a thing to build
+
+On 22 Nov at 14:22 the owner told the voice agent of section 73, which saved it as the idea "Twitter API: turn bookmarked tweets into things to implement" (the transcription):
+
+> Can you add just one idea for today, which is to add the Twitter API inside the app?
+
+> Uh, it just uses the bookmark, uh, tweet for the thing to implement.
+
+This is (a) of 63.2, with one more point: a bookmark is a thing to build, not only a thing to read. So a bookmark that comes in is also an idea, ready for the button of section 88 ("Start a workspace"). Proposed: the first read of 63.2 (a) puts each new bookmark both in this library and in Ideas, with its link, and 63.5 point 4 (noise) decides later whether every bookmark or only a chosen folder goes to Ideas.
+
 ## 64. Franprix images on grocery suggestions (17 Nov)
 
 Asked by the owner on 17 Nov (note 67). Idea only, no build. Not started. Not in PLAN.md.
@@ -7364,7 +7416,7 @@ The owner wants sections 64 and 65 in one place, in the Pitwall app, on the Mac 
 
 **Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 63) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 63.4 points here.
 
-**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Both are idea only, not started. What the page shows first stays open (66.1).
+**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Feedback from the users of the owner's apps, through the SDK, ranked by effort and impact, is section 71. All three are idea only, not started. What the page shows first stays open (66.1).
 
 ### 66.1 Open questions
 
@@ -7377,6 +7429,8 @@ None of these is decided.
 ### 66.2 Status
 
 Idea only. Not started. Not in PLAN.md. No screen on the Mac, and none on the iPhone.
+
+The whole Dashboard of the Mac on the iPhone is section 91 (23 Nov).
 
 ## 67. Usage and conversations on the user dashboard (20 Nov)
 
@@ -7514,6 +7568,54 @@ One profile for each kind of project. The first is "Web app". Others, an iPhone 
 
 Idea only. Not started. Not in PLAN.md. No profile, no page and no check.
 
+## 71. Feedback from the users of an app, through the SDK: an agent sorts it, and the dashboard ranks it by effort and impact (21 Nov)
+
+Also in sections 39 (the SDK), 40 (an agent tool that sends feedback about Pitwall itself), 43 (every ask carries its door, `sdk` among them), 65 (feedback as a tool of the agent) and 66 (the user dashboard).
+
+Asked by the owner on 21 Nov, in a chat (typed quickly: typos fixed, one false start left out):
+
+> It would be nice if the app also has, when we have the SDK available, it would be nice if we can make also like a feedback thing, so that you can receive like feedback from people like on the app, and everything will get analyzed and automatically connected to your agent that would do classification of feedback inside this app directly, and we can make a nice design API for the SDK, something very cool where they can just make a SDK design, and we can even make that for them. And then in the dashboard we could see stuff about it with most feedback received and classified either effort and impact score
+
+Idea only, no build. Not started. Not in PLAN.md. It waits for the SDK of section 39, which does not exist yet.
+
+**What is new compared with sections 39, 40 and 65.** Section 39 lets a user of the owner's app talk to Chief. Section 40 sends bug reports about Pitwall itself. Section 65 is the owner's own feedback on a suggestion. This section is feedback from the people who use an app built with the SDK: many short messages, not one conversation, sorted by an agent and ranked on a dashboard.
+
+**What he asked.**
+
+1. **Collect.** Once the SDK exists, an app built with it can receive feedback from its users, inside that app.
+2. **Analyse and classify.** Every piece of feedback is analysed automatically and goes to an agent in Pitwall that classifies it, inside Pitwall.
+3. **A well-designed SDK API.** The feedback part of the SDK should be simple and "very cool" to use. Pitwall could also design the feedback UI for the app, so the app's developer does not have to.
+4. **The dashboard.** On the dashboard (section 66), the feedback received, classified, with the most common first, and an effort score and an impact score for each.
+
+### 71.1 What others do
+
+Read on 21 Nov, from each tool's own page.
+
+| Tool | What it does with feedback | What we could take |
+|---|---|---|
+| Sentry User Feedback | A widget in the app, bottom right by default, with a screenshot on by default and, when Session Replay is on, up to 30 seconds of the session before the widget opened. An API (`captureFeedback`) for an app that builds its own form: only the message is required. No AI sorting on that page ([docs](https://docs.sentry.io/platforms/javascript/user-feedback/)) | A ready widget and an API for a custom form, side by side. Context sent with the message, not asked from the user |
+| Linear, customer requests | Feedback from Intercom, Zendesk, Front, Slack or Asks becomes a "customer request" on an issue, with the user's own words, the source link, the name and the time. Views sort by number of customers, revenue or tier ([docs](https://linear.app/docs/customer-requests)) | The user's original words kept on the item. "Most feedback received" as a count of people on one item |
+| Canny Autopilot | AI pulls feedback from sources (Intercom, Zendesk, app stores, Gong, an API) into an inbox. The admin approves each one as a new post or as a vote on an existing post. It spots likely duplicates and suggests a merge, and can run without review ([help](https://help.canny.io/en/articles/8202451-autopilot)) | The agent proposes, the owner approves. Duplicates merged into one item that counts votes |
+| RICE scoring (Intercom) | Reach, Impact, Confidence, Effort. Impact on a scale from 0.25 (minimal) to 3 (massive), effort in person-months. Effort divides the total, so the score is impact per time worked ([Intercom](https://www.intercom.com/blog/rice-simple-prioritization-for-product-managers/)) | One known way to turn effort and impact into one order. Not chosen |
+
+### 71.2 Open questions
+
+None of these is decided.
+
+1. Which SDK. Proposed reading: the SDK of section 39, for the owner's own apps. Whether it is also for apps that are not his is not said.
+2. What the SDK offers: a ready feedback widget, an API for the app's own form, or both. What "Pitwall designs it for them" means: a generated component in the app's own code (a PR, through section 39), a widget that Pitwall hosts, or a design the developer copies.
+3. What is sent with a message: a screenshot, the screen or route, the app version, the device, the user's identity and role (39.2). What the end user agrees to, and what is redacted (17.6).
+4. Which agent classifies: Chief, or a separate agent that Chief starts. When it runs: on each message, or in batches.
+5. The classes. Bug, feature request, praise, question, and the part of the app it is about, are possible ones. Not chosen. Whether the owner can edit the list.
+6. Duplicates. Whether the agent merges two messages that ask for the same thing into one item, and whether the owner approves each merge.
+7. Effort and impact. Who scores them, the agent or the owner. On what scale. Whether effort comes from the code (the agent reads the repository) or is a guess. Whether "most feedback received" is a third number, or part of impact as RICE's reach is.
+8. What happens next. Whether a sorted item can become an issue (as in section 40), a task in "Needs you" (section 30) or a request to Chief (section 39), and whether the user who sent it hears back.
+9. The dashboard. Whether this is a block of the dashboard of section 66, one page per app, or both. How it sits beside the owner's own feedback of section 65.
+
+### 71.3 Status
+
+Idea only. Not started. Not in PLAN.md. No SDK, no widget, no classifying agent, no scores and no dashboard block.
+
 ## 72. Choose the stack by seeing it: the options of a new project drawn side by side, a short lesson on the one picked, and a map of the app (22 Nov)
 
 Asked by the owner on 22 Nov, in two messages (sg-1 and sg-2 in `notes/2026-11-22-owner-notes-stack-guide.md`). In the owner's words:
@@ -7587,6 +7689,7 @@ A short lesson on the stack picked, built from this project, not from a generic 
 - **Try it.** On a switch: one small piece to write by hand in each step, as the Learning style of Claude Code, which leaves one `TODO(human)` for the person to write.
 - **Check yourself.** One question at the end of a step, on a button, never in the way.
 - **Kept.** The lesson is kept on the project's page in Bastion and opens again from the map (72.5).
+- **Drawn and animated.** Section 100 turns this lesson into explainers: pictures, a request that travels on the drawing, and four levels of understanding.
 
 ### 72.5 The map of the app
 
@@ -7595,6 +7698,7 @@ Once the project exists, the same drawings stay as its map: what runs where, the
 - **True to the code, not to the plan.** The map is drawn again from the code when a PR merges into the base branch, for the parts that changed only, with a cheap model. It says "as of" a commit. When the code left the plan, it says so: "The plan had no queue. The code has one since PR #12."
 - **Each box opens.** A file opens in the viewer (16). A server opens its bar of what runs (41).
 - **One drawing for every project.** It works the same for a project made before this section: "Draw the map" reads the code.
+- **Explained.** Section 100 adds explainers on top of the map: one for each topic (front, back, data, auth), animated, at the owner's level, with comments.
 
 ### 72.6 What goes into the repo
 
@@ -7704,7 +7808,7 @@ vercel.json       the daily cron
 4. Where is the lesson kept? Proposed: in Bastion, on the project's page. Only the decision (`docs/STACK.md`) goes into the repo.
 5. Which model? Proposed: the owner's default model for the options, once for each project. A cheap model to keep the map true.
 6. Web apps only, or native apps and command-line tools too? Proposed: web first, the owner's most common kind (70). The data shape already has the places "phone" and "desktop".
-7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later.
+7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later. Section 100.6 draws the "what if" in pictures.
 
 ### 72.11 Status
 
@@ -7715,6 +7819,15 @@ Idea only. Not started. Not in PLAN.md. No options sheet, no drawing, no measure
 Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in a chat (`notes/2026-11-21-owner-notes-voice.md`). **Built and merged on 22 Nov (PR #93, CONTRACTS-10.md); on TestFlight from build 202611221716.** The parts that take longer are in section 74. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 73 and 74 say where and how the owner uses it.
 
 **The goal, in his words.** On the call: "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." In the chat: "I just want to be able to talk to an agent that IDs brainstorm with it and then it to write all those stuff so I can access them later on because I'll do all my ideas." Mid effort, very high impact: "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
+
+**Why it matters: creativity. Hyper important.** Added by the owner on 21 Nov, as the reason for the whole voice agent. In his words: "we keep saying AI cannot be creative as us, so then maybe they can help us extract our creativity by having voice." And: "The voice agent can help the user be more creative by talking to them and exploring ideas, going on walk, putting music on."
+
+- **A partner that pulls ideas out of you.** It talks, encourages, explores, and makes you think further about an idea in real time, with more knowledge than you have alone.
+- **Hit the wall early, not after 6 months.** It knows the known limits of a field, so it can tell you on day one that a path is impossible, before you spend months on it.
+- **Your ideas stay yours.** It pushes on ideas that AI does not know yet. It helps you be more creative; it does not replace your creativity.
+- **For everyone, not only the owner.** Any user of Bastion can go for a walk with music on and think out loud with it.
+
+This is the bar for every choice in 73 and 74: the agent asks back and pushes on the idea (73.1) because the goal is more and better ideas, not a transcript.
 
 **Why version 1 first.** With it, "at least the backbone of the app is usable", so the rest of the app can be built through the app.
 
@@ -7765,7 +7878,7 @@ Asked by the owner on 21 Nov, on the same call as 73. He split the voice agent i
 
 ### 74.1 A local voice model
 
-On the device, in place of the cloud voice of version 1. Free, private, works with a bad network. The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice.
+On the device, in place of the cloud voice of version 1. Free, private, works with a bad network. The owner thinks the latency and the quality would not be good enough. Apple SpeechAnalyzer (5.8.1) does local speech to text, so a mix is possible: local ears, a cloud brain, a local voice. What runs on a Mac with 64 GB today, with tool calls, is in 74.7.
 
 ### 74.2 Lock-screen views
 
@@ -7784,6 +7897,7 @@ Version 1 has no Chief (73): it only saves ideas and reads the dashboard. What t
 - The voice agent has **some** of Chief's tools, as in version 1 ("save an idea", "what is being done"), and asks Chief for the rest.
 - The voice agent **only talks to Chief**.
 
+Asked again by voice on 22 Nov at 13:57, and saved by the voice agent as two ideas: "Chief: main agent on top of all workspace agents" ("create the chief, which is kind of like a main agent that is sitting, uh, on top of, like, all the workspace agents") and "Connect the voice agent to the Chief" ("we need to connect the voice agent to the chief"). Nothing new to design here: section 5 is Chief, and this section is the link.
 Ten things said in one talk, which Chief turns into a plan of tasks, queues and review steps that the owner changes by voice and starts with one yes, are section 93. Idea only, not started.
 
 ### 74.4 The voice vendor: settled
@@ -7805,6 +7919,49 @@ The owner, after using version 1: "technically everything should be stored on th
 - Charlot runs the tools itself and keeps every conversation, not only the saved ideas.
 - Every setting lives on charlot, including the music level of version 1 (today on the phone only): the app pulls them when it opens and writes each change back.
 - To design first in a new workspace: the extra delay on 4G over Tailscale, and what the phone shows when charlot cannot be reached.
+
+### 74.7 A local voice stack on the Mac: what runs today on 64 GB (23 Nov)
+
+Asked by the owner on 23 Nov, in a chat: "what local voice agent could run on Mac right now? With 64gb of ram and can do tool calls (how many?)". This is the Mac side of 74.1: the whole voice runs on a Mac with 64 GB (the owner's M1 Max), in place of ElevenLabs (73.2), and the phone stays mic, speaker and screen (74.6). Idea only, not started. Not tried on any Mac of the owner.
+
+**What came out in November.**
+
+| Model | What it is | On this Mac | Tool calls |
+|---|---|---|---|
+| Haru-4B ([model card](https://huggingface.co/hyperakrep/Haru-4B), [release note](https://ai-tldr.dev/releases/higurashi-haru-4b/)) | True speech to speech: one model listens and talks at the same time. Out mid-November, Apache 2.0 | Yes, through MLX, with a native app. About 65 ms on an M1 Max (from the release, not measured here) | **None.** And it is a base model: weak on instructions and facts. It cannot save an idea or read the dashboard, so it cannot replace version 1 |
+| Hugging Face speech-to-speech ([repo](https://github.com/huggingface/speech-to-speech), [PyPI](https://pypi.org/project/speech-to-speech/)) | A pipeline of open models: Silero for the voice detection, Parakeet to listen, a Qwen model to think, Qwen3-TTS to speak. Each part can be swapped | Yes, all on MLX. The default needs 16 GB, so 64 GB leaves room for a much bigger Qwen | **Yes.** The model streams tool calls as events of the OpenAI Realtime protocol |
+| Sophon-Realtime ([Pipecat docs](https://docs.pipecat.ai/api-reference/server/services/s2s/sophon-realtime)) | The other big voice model of November, with tool calls | **No.** It needs an Nvidia GPU with 80 GB | Yes |
+
+**The proposal: Hugging Face's pipeline, on the Mac.** It is the only one of the three that runs on a Mac and calls tools. Checked in its README on 23 Nov:
+
+- **It speaks the OpenAI Realtime protocol**, over WebSocket and WebRTC. So Bastion talks to it like a cloud voice API, and a later move between local and cloud is a change of address, not a new client.
+- **To start:** `pip install speech-to-speech`, then `speech-to-speech local` (server and mic in one process). The first run downloads the models. After that it works offline, with no API key.
+- **Server mode:** `speech-to-speech serve` listens on `ws://127.0.0.1:8765/v1/realtime`. `--host 0.0.0.0` opens it to the network, so the iPhone app reaches the Mac over Tailscale.
+- **No login of its own.** The README says the server does no authentication and no throttling. So it stays on the tailnet, never open to the internet, or behind the engine.
+- **A bigger brain:** `--model_name mlx-community/Qwen3.5-9B-4bit`, or any MLX model, or a local server like llama.cpp.
+- **Our tools:** `--tool-module` loads Python functions, but only for its own packaged client (`talk` and `local`). Bastion would be its own Realtime client, so the tools (`save_idea`, `find_ideas`, `workspaces_status`, 73.2) stay in the engine on charlot (74.6), as they are with ElevenLabs. To check in its Realtime README how a client sends its tools.
+- **You can cut it off mid-sentence:** by default the owner's voice stops the answer. On speakers it needs `--echo-cancellation`; headphones do not.
+- **French works:** Parakeet covers 25 European languages and Qwen3-TTS is multilingual. Not tried.
+
+**How fast the brain is, on an M1 Max with 64 GB.** Voice needs little: speech is about 3 words a second, so 20 or 30 tokens a second is enough. These are estimates from a chat on 23 Nov, not measured on the owner's Mac, except the 125B line.
+
+| Model (4-bit) | Tokens a second | Memory | For voice |
+|---|---|---|---|
+| Qwen 3.5 35B-A3B | About 33 | 29 GB | **The pick.** It uses only 3B of its weights per token, so it is fast with a big model's smarts |
+| Qwen3-VL 30B-A3B | About 65 | 27 GB | Twice as fast, a little smaller |
+| Qwen 3.5 27B (dense) | About 8 | | Too slow for a quick voice |
+| Qwen3.8-Flash-Next 125B | 18, measured by someone else on an M1 Max with 64 GB | More than the Mac has | It spills into swap, so not for an agent that is always on |
+| Qwen3.5 4B and 9B (the pipeline's defaults) | No published numbers. A rough guess: 80 to 100, and 50 to 60 | | Fast, but small for a thinking partner |
+
+**What it would change.** Free, private, and no account at ElevenLabs. But the brain is a local Qwen, not Claude: weaker as a thinking partner, and Claude would still be needed for Chief's work (74.3). A mix stays possible: local ears and voice, Claude as the brain, which the pipeline allows with its OpenAI-compatible backends.
+
+**First test, before any code.** Run `speech-to-speech local` on the Mac with Qwen 3.5 35B-A3B, and brainstorm ten minutes in French, with headphones. Then the same from the iPhone over Tailscale and 4G. Compare the delay and the quality with ElevenLabs.
+
+**Open questions.**
+
+1. Is charlot the M1 Max with 64 GB, or another Mac? Not checked here. A model of 29 GB, always loaded, also takes memory from the agents and the builds (note 42).
+2. Is a local Qwen good enough as a thinking partner, or is local only for the ears and the voice, with Claude as the brain? The owner thought in 74.1 that the latency and the quality would not be good enough. Still open: decide after the first test.
+3. Local by default, ElevenLabs as the fallback, or the reverse (74.5, question 1)?
 
 ## 75. Every file Bastion keeps on a disk, explained in Settings: what it is for, how it works, and whether it can be deleted or copied
 
@@ -9181,6 +9338,161 @@ Idea only. Not started. Not in PLAN.md. The numbers were measured on this Mac on
 
 Sources: [OpenAI, Codex rate card](https://help.openai.com/en/articles/20001106-codex-rate-card); [OpenAI, Codex pricing](https://developers.openai.com/codex/pricing); [Cursor forum: the "start new chat" button replaced by a usage bar](https://forum.cursor.com/t/question-about-changes-to-long-conversation-handling-old-start-new-chat-button-is-gone-replaced-by-a-token-usage-bar-wondering-if-this-affects-speed-token-usage-or-context-continuity/129017); [Claude Code issue 63003: a context indicator and a warning before auto-compact](https://claudeissues.com/issue/63003-feature-add-context-window-usage-indicator-and-warning-before-auto-compaction); [Claude Code issue 48956: warn when the context is nearly full](https://claudeissues.com/issue/48956-feature-request-warn-user-when-context-window-is-nearly-full); [morphllm.com, Codex pricing](https://www.morphllm.com/codex-pricing); [CloudZero, OpenAI Codex pricing](https://www.cloudzero.com/blog/openai-codex-pricing/).
 
+## 88. An idea becomes work: "Start a workspace" inside an idea, links both ways, and a badge for where it stands (23 Nov)
+
+Asked by the owner on 23 Nov at 05:11 and 05:12, by voice, to the voice agent of section 73, which saved them as the ideas "Send idea to a new workspace, with two-way links" and "Stage badge on each idea in the ideas list". In the owner's words (the transcription; "ID" is "idea"):
+
+> Can you make me a new ID that is, uh, from the IDs list? When we click inside them, we should have a button that is sent to a new workspace, and then we should have the link of the workspace, plus the workspace to be able to click on it. And in the metadata of the workspace, we should have the link of the ID.
+
+> Also, in your ID, which is the-- is it the ID list? We should have a badge that is currently the step of this ID. Is it just an ID? Did we build it? What, what is happening with this?
+
+**What the owner wants.** From an idea, one button starts the work. After that, the idea and the workspace point at each other, and the list of ideas shows how far each idea got. Section 19.4 plans the same through Chief ("give it to Chief, Chief writes the cards"). This is the direct way, with no Chief, and it works today.
+
+### 88.1 The button
+
+- **Where.** On the screen of one idea, on the iPhone and on the Mac: "Start a workspace".
+- **What it asks.** The project (the last one used first), the agent and the model (the project's defaults), and the name of the workspace (made from the title of the idea; the owner can change it). One screen, one "Start" button. Nothing starts before Start: the idea may hold a link or a screenshot of a stranger, which is data, never an order (19.4).
+- **What the agent gets.** The idea as its first prompt: the title, the body, the summary, the link, and each photo as an attachment (`upload_attachment`, CONTRACTS-3.md section 15). The transcript of a voice idea goes to `.context/idea.md`, with one line in the prompt that points at it, so a long talk does not fill the prompt.
+- **More than once.** One idea can start several workspaces, in one project or in several (19.4, "a list of projects"). Each one is linked.
+
+### 88.2 The links both ways
+
+- **On the idea.** Each workspace it started, as a row: the project, the name, the stage (88.3). A tap opens the workspace, on the phone and on the Mac.
+- **On the workspace.** The idea it came from, in the workspace's own row of the store (the "metadata" the owner named), shown in the header of the workspace: "From the idea: <title>". A tap opens the idea.
+- **Kept by the engine.** A table of links, `idea_id` and `workspace_id`, written when the button starts the workspace. An archived workspace keeps its link, so the idea still says what happened.
+
+### 88.3 The badge
+
+The stage of an idea comes from its workspaces, with no model and no tokens, from the stages of section 35:
+
+| Badge | When |
+|---|---|
+| Idea | No workspace yet |
+| Building | A workspace is in Building or Ready for PR |
+| In review | A workspace is in In review or Ready to merge, and none is building |
+| Built | Every workspace of the idea is merged |
+| Dropped | The owner marked it so, by hand, or every workspace was archived with nothing merged |
+
+The badge is on each row of the list of ideas, and the list can be filtered by it. Until section 35 exists, the stage comes from the PR of the workspace: no PR is Building, an open PR is In review, a merged PR is Built.
+
+Section 19.3 had states set by hand (New, Planned, In progress, Done, Dropped). Proposed: the badge follows the workspaces, and the owner sets only Dropped. "Planned" is gone: an idea that the owner plans to build is an idea with no workspace yet.
+
+### 88.4 First step
+
+The button on the phone's screen of one idea, the link table, the line "From the idea" in the header of the workspace, and the badge from the PR of each workspace.
+
+### 88.5 Open questions, each with a proposal
+
+1. One idea, several workspaces? Proposed: yes, as 19.4.
+2. The agent and the model: asked each time, or the project's default with no question? Proposed: the default, shown on the screen, and changeable there.
+3. When Chief exists (section 5), does this button stay? Proposed: yes. "Give it to Chief" (19.4) sits beside it for the cases that need a plan or several projects.
+
+### 88.6 Status
+
+Idea only. Not started. Not in PLAN.md. It points at 19.3, 19.4 and 35. One sentence in 19.3 points here.
+
+## 89. Share to anywhere, like Instagram's story, post and reel: an idea, a chat, a new workspace or Chief, from the share sheet and from a screenshot (23 Nov)
+
+Typed by the owner on 23 Nov at 05:41, 05:43 and 05:44 into the Ideas tab of the iPhone, word for word:
+
+> Ideas should have option to add photo would be great if we can detect screenshot with text field below and dictation too that will directly send button to idea agent or anything
+
+> Not just idea any app screenshot should do that same for share share sheet I talked about it but when I share on ig I have multiple options story post reels no? We should have that too with send to chief to a workspace to a idea list anything
+
+> And screenshot inside the app be detected and proposed similar sharing options.
+
+Then, in a chat the same day, the owner picked what to build first on the iPhone (the transcription):
+
+> But then for at least for the iPhone app add screenshots when it's detected to share the option. The option to have the share sheet also to share anything to this app. The editable body also so I can edit like a like an editor is already existing. Option to add also an photo inside the editable when I create one. Those I think would be already like a great things that we can add on the iPhone. And then the rest would be nice to add inside the to-do.md
+
+### 89.1 Built first, as part 15 (`CONTRACTS-15.md`)
+
+- **An editor for an idea.** A new idea and an existing one open in the same editor: a title, a body, and photos. An idea that was already saved on charlot can be changed.
+- **Photos in an idea.** From the photo library, from the screenshots, or from the camera. Kept on charlot with the idea.
+- **The share sheet.** "Bastion" in the share sheet of every app: a link, a text, or images (a screenshot from its own Share button). It becomes an idea, with an optional note.
+- **A screenshot in Bastion.** Bastion sees it and offers: New idea, Add to an idea, or Share.
+
+A plan of the share sheet was also written in another workspace on 23 Nov, as its to-do 86, not merged yet. Part 15 builds its first step, and the images and the text of its step 4.
+
+### 89.2 The rest: more places to send to
+
+Instagram's share screen offers a row of places for the same photo: Story, Post, Reel, a message. The owner wants the same row for whatever is shared or screenshotted. Part 15 gives the first places: a new idea and an existing idea. Still to add, on the screenshot card of the app, on the card of the share sheet, and in the share menu of the Mac (19.2):
+
+| Place | What it does | Needs |
+|---|---|---|
+| A chat | The photo and the note go into the composer of a chat that the owner picks, ready to send. The owner sends it | The composer of the phone's chat with attachments: `AttachmentUpload` of PitwallKit, which the Mac app uses already |
+| A new workspace | As the button of section 88, with the photo as an attachment | Section 88 |
+| Chief | The note is an order to Chief, and the photo goes with it. Any work waits for the owner's yes (19.4) | Chief, section 5 |
+
+**A screenshot in another app.** iOS tells an app only of the screenshots taken while it is open. In another app, the owner taps the screenshot's preview, then Share, then Bastion: that is part 15. A chip "Your latest screenshot" inside Bastion would need to read the whole photo library (the full Photos permission). Proposed: no. The editor of part 15 has a Screenshots picker that needs no permission.
+
+### 89.3 Status
+
+89.1 is being built as part 15. 89.2 is an idea only, not started, not in PLAN.md. It points at 5, 19.2, 19.4 and 88. One sentence in 19.2 points here.
+
+## 90. Secure profiles: the logins, the agents, the models and the MCP tools that each one may use (23 Nov)
+
+Asked by the owner on 23 Nov at 05:30 and 05:32, by voice, to the voice agent of section 73, which saved them as the ideas "Secured profiles for models, logins and MCP access" and "Per-tool MCP permissions in secure model profile". In the owner's words (the transcription; "open code" is OpenCode):
+
+> Um, something else I want you to log, uh, as a new idea is that I want to create some profiles of models, okay? So some profiles of models will have maybe, um, specific agents, specific logins, specific authentication, for example, my work and personal. But they will also have, like, specific models, and specific model like this can access only specific MCP or something. It's because I don't want to use open code with all permission on general for everything, and use DeepSeek, uh, like another model justto test. So I want to create profiles like this that are secured. You know what I mean or no?
+
+> Can you add also in, in the secure profile for models, um, the ID? Can you please add that we need to give, if we can, specific permission for MCP, uh, per tools or per thing? I don't know. We need to figure out something.
+
+**What the owner wants.** A profile is a name, such as Work, Personal or Sandbox, and what a chat of that profile may use:
+
+- **The logins.** Which Claude account, which Codex account, which GitHub login (the `git_login` rows of the store).
+- **The agents and the models.** For example, Sandbox runs only OpenCode, and only with DeepSeek.
+- **The MCP servers and their tools.** Each server is on or off, and inside a server each tool is on or off.
+- **The permissions.** The approval mode of the agent, and the actions of 7.3.
+
+A chat runs under one profile, and its header says which one. The point is safety: a model that the owner is only testing must not get every tool and every login.
+
+### 90.1 Per tool or per server
+
+The owner asked how fine the MCP rule should be. Each agent has its own way, and none of them is enforced by Bastion:
+
+| Agent | Its own rule |
+|---|---|
+| Claude Code | `permissions.allow` and `deny` take a whole server (`mcp__<server>`) or one tool (`mcp__<server>__<tool>`) |
+| Codex | A whole server in `[mcp_servers]`. To check: a list of tools for each server |
+| OpenCode | `tools` and `permission` in `opencode.json`, with a wildcard such as `"<server>_*": false` |
+
+The engine already keeps a state for each MCP tool, in the tables `mcp_tool` and `tool_state` of part 4, and the agents reach the outside MCP servers through the tool hub of the engine. Proposed: the rule is per tool, kept by the engine in the hub, so the same rule holds for every agent and a tricked agent cannot talk its way around it (7.3, "the engine enforces the rules, not the prompt"). "Every tool of a server" is a shortcut on the screen. The agent's own setting is a second layer.
+
+### 90.2 Beside the other sections
+
+Section 7 has modes, roles and permissions: a mode of 7.1 is close to a profile. Section 1 is the MCP page, 4.1 any endpoint and any model, 22 the agents' own settings. Section 70 is another kind of profile: how the owner builds a new project, not what an agent may use. Proposed: one word, "profile", for this section, and section 70 renamed "the stack of a new project" when it is built.
+
+### 90.3 First step
+
+One profile, Sandbox: OpenCode with DeepSeek only, no login of the owner, and one MCP server with one tool on. A chat started in Sandbox shows it in its header, and a call to any other tool is refused by the hub with the reason.
+
+### 90.4 Open questions, each with a proposal
+
+1. Is a profile chosen for each chat, each workspace or each project? Proposed: each workspace, with a default for each project.
+2. Can a chat change its profile? Proposed: only to a stricter one. A wider one needs a new chat.
+3. The secrets of a profile (an API key of DeepSeek): where? Proposed: the protected store of section 4, used through a tool and never read by the agent (7.3).
+
+### 90.5 Status
+
+Idea only. Not started. Not in PLAN.md. It points at 1, 4.1, 7, 7.3, 22 and 70. One sentence in 7.1 points here.
+
+## 91. The Dashboard of the Mac on the iPhone (23 Nov)
+
+Typed by the owner on 23 Nov at 05:39 into the Ideas tab of the iPhone, word for word:
+
+> Home dashboard from desktop on iPhone
+
+**What the owner wants.** The Dashboard of the Mac app, on the phone. The Mac's Dashboard has eleven pages: Overview, Needs you, Building, Agents, Machines, Tools, Habits, Usage, Memory, Ideas and Feedback. The phone has two tabs, Workspaces and Ideas.
+
+**Proposed.** A third tab, Home, first in the tab bar. It opens on the Overview laid out in one column for the phone, with the other pages one tap away in a list. Read only at first: what needs a decision opens the matching screen that the phone already has (a chat, an approval). The pages call the same commands as the Mac, so most of them need no new work in the engine.
+
+**To check before any build.** Which pages of the Mac's Dashboard read the host, and which still show sample data (`DashboardSample.swift`). Only the pages that read the host come to the phone.
+
+**First step.** Overview and Needs you on the phone.
+
+**Status.** Idea only. Not started. Not in PLAN.md. It points at 3.1, 30 and 66. One sentence in 66 points here.
+
 ## 93. Ten things at once: Chief splits a message or a voice talk into tasks, shows the plan as a graph with parallel lanes, queues and review steps, and runs it on one yes (23 Nov)
 
 Asked by the owner on 23 Nov, in a chat, typed, in the owner's words (`notes/2026-11-23-owner-notes-chief-plan.md`, cp-1):
@@ -9643,12 +9955,317 @@ None of these is decided.
 3. On "You steer", may Chief still do what only keeps the workspace healthy and changes nothing that the agent sees, such as a rebase of a branch that is behind or a restart of a dev server that crashed? Proposal: no, it puts them on "Needs you".
 4. The default budget of a workspace that Chief steers, and whether it counts turns, time or the share of the limit.
 5. When the owner types in a workspace that Chief steers: does it stay with Chief (the proposal in 97.5), or go back to "You steer" by itself?
-6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69.
+6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69. An agent for each workspace, which could hold this level, is section 99.
 7. Where it goes in PLAN.md: with part 9 "Pit wall" (5.7, decision 1), since it needs Chief.
 
 ### 97.8 Status
 
 Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+
+## 99. Three levels of agent: the agent of a chat, the agent of a workspace, and Chief over everything, and talking to just one workspace (23 Nov)
+
+Asked by the owner on 21 Nov, by voice, in a chat (lost to a usage limit and picked up again on 23 Nov). Idea only, no build. Not started. Not in PLAN.md. It belongs with Chief (section 5), its threads (5.8.4), the roles and permissions of 7.2 and 7.3, the level of each workspace (97) and Chief's plan of tasks (93).
+
+In the owner's words:
+
+> Can you make please a new PR also that we should have different type of movement of agents? Maybe we should have the agent of the conversation, the agent of the workspace. And maybe, I don't know if you want to talk just with the workspace, and then maybe the agent, the global chief. I don't know, what do you think?
+
+**What he asked.** Not one kind of agent and one Chief, but three levels: the agent of a chat, which does the work; an agent of the workspace, over all the chats of one workspace; and Chief, over every workspace. And maybe a way to talk to just one workspace, without going through Chief. He asked what we think, so 99.5 gives a proposal. His questions stay open in 99.7.
+
+**Why two levels are not enough.** 7.2 has two roles today: the chat agent, inside one workspace on one task, and Chief, which sees and steers everything. That leaves a gap in the middle:
+
+- **A workspace often has more than one chat:** the builder, a reviewer (7.2), a chat that writes tests, a chat that fixes a failed check. Nobody inside the workspace holds them together. Chief does it today, from far away, for every workspace at once.
+- **Chief's context fills up.** For Chief to steer ten workspaces, it reads the briefs of every chat of every workspace (5.2). With one agent for each workspace, Chief reads one line for each workspace, and asks the workspace when it needs more.
+- **The owner thinks in workspaces** (97.7, question 6). "Where is the login fix?" is a question to the workspace, not to one chat and not to Chief.
+- **A workspace that Chief steers (97) needs someone close by** who answers the agent's questions every few minutes. Chief can, but each answer costs a turn of Chief, with all of Chief's context loaded.
+
+### 99.1 The three levels
+
+| Level | Who it is | What it sees | What it does | What it never does |
+|---|---|---|---|---|
+| **Chat agent** (today) | Every normal chat. Claude Code, Codex or OpenCode | Its own chat and the files of its workspace | The work: code, tests, commits, within its mode (7.1) and its permissions (7.3) | Start, stop or talk to other chats. It asks the level above |
+| **Workspace agent** (new, the name is open, 99.7 question 2) | One for each workspace, only when the workspace needs one (99.3) | Every chat of its workspace, the diff, the terminals, the ports, the stage (35) and the card (5.3) | Holds the chats of the workspace together: gives the task to the builder, starts a reviewer, answers the builder's questions from the card, says when the workspace is done, and writes the brief of the workspace. The owner can talk to it directly (99.2) | Write code itself. Read or touch another workspace. Change its own level (97) |
+| **Chief** (today, section 5) | One for the owner, with its threads (5.8.4) | Every workspace, through one line from each workspace agent, the board and "Needs you" | Plans across workspaces (93), starts and archives workspaces, warns about clashes, talks to the owner by text and voice | Write code itself. Talk to a chat over the head of its workspace agent, except when the owner asks |
+
+The rule of thumb: **the chat agent does, the workspace agent holds one workspace together, Chief holds the whole factory together.** Each level talks to the level next to it, and the owner can talk to any of them.
+
+### 99.2 Talking to just one workspace
+
+The owner asked whether he can talk "just with the workspace". Proposal: yes, in three places.
+
+- **In the workspace.** A "Workspace" tab next to its chats (on the Mac and the phone). It is the chat with the workspace agent. "Where are we?", "stop the reviewer, I like the design", "tell the builder to use Supabase auth, not our own".
+- **By voice.** "Talk to beijing" moves the voice (73) to that workspace's agent, the way "Switch to FitFight" moves it to a Chief thread (5.8.4). "Back to Chief" moves it back.
+- **From Chief.** "Ask beijing why the build fails" goes to that workspace agent, which answers from what it sees. Chief does not need to load the chats.
+
+What the owner says to the workspace agent is kept in the brief of the workspace, so Chief sees it the next time it reads the workspace. Nothing goes behind Chief's back, and nothing goes behind the owner's back either.
+
+The owner can still type in any chat directly, at any level, as today (97.5). The workspace agent reads it and steers with it from then on.
+
+### 99.3 When a workspace gets its own agent
+
+Not every workspace needs one. A workspace with one chat that the owner is in the middle of has nobody to hold together. An agent there costs part of the limit and adds a voice for nothing (5.5, 5.8.5).
+
+| Case | Workspace agent? |
+|---|---|
+| One chat, the owner steers it (97, "You steer") | No. The brief of the chat is the brief of the workspace, as today |
+| The owner opens the "Workspace" tab or says "talk to beijing" | Yes, started then, and it stops when the workspace goes quiet |
+| Two chats or more in the workspace (a builder and a reviewer, for example) | Yes |
+| The workspace is handed to Chief ("Chief steers", 97) | Yes. Chief hands the workspace to its agent and waits for the final result (97.3) |
+| A task from Chief's plan (93), the night shift (5.2) | Yes |
+
+When it stops, the workspace agent leaves a short "workspace notes" file in the workspace (next to `.context/brief.md`), so the next one starts where it left.
+
+### 99.4 How the three talk to each other
+
+- **Up:** a chat agent that is blocked asks its workspace agent. The workspace agent answers from the card, the owner's notes (45) and his memory (32). If it cannot, it asks Chief, and Chief asks the owner on "Needs you" (30). Each step answers if it can, so the owner only gets what nobody below could answer.
+- **Down:** Chief sends a task to a workspace, not to a chat. The workspace agent decides which chat does it, or starts one.
+- **Sideways:** two workspace agents never talk to each other. A clash between two workspaces (5.2) goes up to Chief.
+- **Every message shows who wrote it**, with the icon and the color of its role (7.2): the owner, Chief, the workspace agent or a chat agent.
+- **The engine carries the messages, not the prompt** (7.3). A workspace agent's tool that sends to a chat only works on the chats of its own workspace, and only at the level of 97 that the workspace has.
+
+### 99.5 What we think (proposal, not decided)
+
+Yes to three levels, built the cheap way:
+
+1. **The workspace agent is a Chief thread pinned to one workspace.** 5.8.4 already proposes Chief threads pinned to a project, each its own Claude Code chat with Chief's tools. The workspace agent is the same thing pinned one step lower, to a workspace, with its tools cut to that workspace. No new kind of agent to build, only a pin and a smaller set of tools.
+2. **Started only when needed** (99.3), so a quiet workspace costs nothing.
+3. **The owner can talk to it directly** (99.2), and Chief sees what was said through the brief.
+4. **Chief talks to workspaces, not chats.** Chief's context stays small, which matters most when it steers ten things at once (93).
+5. **A cheaper model is enough** for the workspace agent most of the time (Sonnet 5.5, or Haiku 5.5 for a quiet workspace), since it coordinates and answers from the card and writes no code. To test (99.6).
+
+### 99.6 What others do, and what we take
+
+From sections 5.4 and 97.6, and from memory. Not checked on the web again on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code agent teams (2026) | One lead session that plans and hands tasks to teammate sessions, with a shared task list. The user can also talk to a teammate directly | The workspace agent as a lead over the chats of one workspace, and talking to any level directly |
+| Cursor Projects (Sep 2026, 5.4) | A coordinator agent plans and hands the work to other agents, and writes no code itself | No level above the chat agent writes code |
+| Gas Town (Steve Yegge, Jan 2026, 5.4) | A "Mayor" agent the user talks to, over workers, with agents in between that watch the workers of one project | Three levels already work in practice, with one in the middle for each unit of work |
+| Formula 1 (the name of the app) | On the pit wall, the chief strategist sees every car. Each car has a race engineer who talks to its driver. The driver drives | Chief is the strategist, the workspace agent is the race engineer, the chat agent is the driver. "Engineer" is one name for the workspace agent (99.7, question 2) |
+
+### 99.7 Open questions
+
+None of these is decided.
+
+1. Three levels or two. Two (today's 7.2) is simpler; three keeps Chief's context small and gives the owner one voice for each workspace.
+2. The name of the workspace agent: "Workspace agent", "Lead", or "Engineer" (the race engineer of 99.6).
+3. Does the owner talk to the workspace agent directly (the proposal in 99.2), or only through Chief, so that he keeps one voice?
+4. Does every workspace get one, or only the ones in 99.3?
+5. Which model it runs on, and whether it counts against the same 5-hour and weekly limits as the chats (37).
+6. Is it the same thing as a Chief thread pinned to a workspace (the proposal in 99.5), or its own role in 7.2 and 7.3 with its own column of permissions?
+7. With a workspace agent, does the level of 97 belong to it ("the workspace agent steers") rather than to Chief?
+
+### 99.8 Status
+
+Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+
+## 100. See how the app works, at your own level: the stack and the architecture explained in pictures and animations, not in a chat, in a file the owner comments on (21 Nov, hyper important)
+
+Asked by the owner on 21 Nov, by voice, in the same message as the levels of agents (99). Written on 23 Nov. **Hyper important**: the owner, "this is mega important". In the owner's words:
+
+> make a new PR after that, just about the learning about, like, when you start a new project, they should have like visual recommendation of like why they choose which language and system and architecture for this app that they want to build. And if they don't care, they just don't care, whatever. If they care, they can have like some tutorial […] because technically also you need to make like an agent empty, or like maybe like a new file with the what we call in front of the chart. You know, the chart of the thing, because we try to move away from chat UI. So we need to have dashboard, so we need to have explainer diagram, like in a nice UI, very pretty UI with like shape and illustration. How code and how one, for example, like changing one backend architecture versus another one with the backend, and then having visuals rather than text. Also, maybe we can comment and refine and give more knowledge to refine those things, but maybe we can have some sort of animation explaining us the architecture, the front end, the back end, the authentication, what documents we do for like a normal user level, you know. Maybe that doesn't understand, maybe we can make different level of understanding.
+
+Idea only, no build. Not started. Not in PLAN.md. It builds on 72 (choose the stack by seeing it), and on the viewer (16), the memory of the owner (32), the MCP server (38), the canvas of agents (42), the workspace card (44), the sheet and the Compare page (56), the user dashboard (66), the profile of how the owner builds (70), the voice agent (73), the plan as a graph (93) and the screens people make (94).
+
+**What the owner asked.**
+
+- When a project starts, a recommendation in pictures: why this language, this system, this architecture.
+- Skip it when you do not care. A tutorial when you do.
+- Away from chat: a dashboard, and explainer diagrams in a pretty UI, with shapes and illustrations.
+- How the code works, and what changes from one backend architecture to another, shown, not written.
+- Animations of the architecture: the front, the back, the authentication.
+- Levels of understanding, down to a person who has never built an app.
+- Comments on an explainer, to refine it and to give it more knowledge.
+- An agent, or a new file, that holds these drawings.
+
+**What 72 already covers, and what this section adds.** Section 72 chooses the stack of a new project: options side by side, a short lesson, and a map of the app. It has no animation, no level, no comment, and it ends once the stack is picked. This section turns those drawings into explainers that last for the whole life of the project.
+
+| Asked on 21 Nov | In 72 | Added here |
+|---|---|---|
+| A recommendation, and why | Yes: options, "Why?" and the proposal (72.1 to 72.3) | Nothing |
+| Skip it when you do not care | "I know my stack" | "Just pick for me": no option shown, no lesson. The explainers can still open later (100.11) |
+| A tutorial | A lesson in text, on the project's files (72.4) | The lesson drawn and animated, at a level (100.4, 100.7) |
+| Away from chat | Cards and columns | An explainer is a file and a screen, never a chat message (100.2) |
+| Shapes and illustrations | Lanes and boxes | One visual language for all of Bastion (100.3) |
+| Animation | None | A request that travels on the drawing, step by step (100.4) |
+| Front, back, auth | "What runs where" and one request | A set of topics, auth included (100.5) |
+| One architecture against another | For a new project only | Also for a project that exists: "What if" (100.6) |
+| Levels of understanding | Skips what the owner knows | Four levels on a slider (100.7) |
+| Comment and refine | None | Comments on any shape, and a new version after each one (100.8) |
+| An agent or a new file | None | The explainer file, and an Explainer role that returns data (100.9) |
+
+**The problem today.** An agent explains the architecture in a chat, in paragraphs. The paragraphs scroll away and nobody keeps them. They have one level, the agent's. Nothing can be pointed at or commented. A person who did not study software reads "the JWT is checked by the middleware before the route handler" and learns nothing. The diagrams that exist (72, and DeepWiki or Codemaps for other tools) are still pictures: they show the boxes, not what moves between them.
+
+### 100.1 The flow
+
+1. **At the start of a project.** After "What are you building?" (72.1), three buttons: "Help me choose" (72), "I know my stack" (72 and 70), and "Just pick for me". The last one shows nothing and builds with the proposal.
+2. **After the pick.** With "Help me choose", the lesson of 72.4 is now an explainer: the Overview and the topic the owner asks for, at the owner's level (100.7).
+3. **For the life of the project.** A tab "How it works" on the project's page. Each topic is one explainer. They are drawn again from the code when a PR merges, as the map of 72.5.
+4. **Any time.** "Explain this" on a file, a folder, a route or a box of the map opens the explainer of the topic it belongs to, at that place.
+
+### 100.2 An explainer is a file, not a message
+
+The owner: "a new file". An explainer is a kind of document in Bastion, like a notebook (51, 60), not a chat.
+
+- **What it holds.** One topic, a set of scenes, and the flows that animate them. A scene is one drawing and one or two sentences. A flow is a list of steps over the drawing (100.4).
+- **Where it opens.** In the viewer (16), full screen, on the project's page, on the workspace card (44) and on the dashboard (66). On the phone, one scene at a time, swiped.
+- **Where it is kept.** In Bastion, for each project, as data, as the map of 72.5. A chat can link to an explainer, never hold it.
+- **Export.** On ask: a Markdown page with pictures into `docs/explain/`, for people who do not use Bastion. Not by default: pictures in git age (72.6).
+
+### 100.3 One visual language: shapes, colors and illustrations
+
+The owner asked for "a very pretty UI with shape and illustration". Pretty here means the same shapes everywhere, so a person learns them once.
+
+| Kind | Shape | Example |
+|---|---|---|
+| A device of the user | A phone or a browser window | The member's phone |
+| A server or functions | A rounded box with the language's color | Next.js on Vercel |
+| A database | A cylinder | Postgres |
+| A queue or a scheduled job | A pipe, or a box with a clock | The reminder of the day before |
+| An outside service | A cloud with a plain icon and the name, no logo | Payments (Stripe), Email |
+| Auth | A key for a secret, a badge for a session, a lock on a route | The session cookie |
+| Data that moves | A small card that travels on an arrow | The booking form, a token |
+
+- **Colors by place.** The lanes of 72.2: the user's device, the edge, the server, the data, the outside. The same colors in light and dark mode.
+- **Illustrations.** A small drawn set made for Bastion, one for each topic and each kind, plus SF Symbols on the Apple apps. Fixed, not generated: a generated image changes each time, invents text, and cannot be checked against the code.
+- **One grammar.** The same shapes in 72, in this section, in the plan as a graph (93) and on the canvas of agents (42).
+
+### 100.4 Animations: watch a request travel
+
+- **A dot that travels.** "Play" moves a dot along the arrows, one hop at a time: from the phone to the server, to the database, and back. Each hop lights up its box and shows its caption: "The server asks the database for the free courts of Tuesday."
+- **What it carries.** The data rides on the arrow as a small card: the form, the cookie, the row. A card that changes on the way changes in front of the person: the password becomes a hash before it reaches the database.
+- **Controls.** Play, pause, one step forward, one step back, and the speed. The arrow keys step, as the Compare page (56.3).
+- **Branches.** A step can fork: "The password is right" and "The password is wrong". The person picks the branch, or plays both, one after the other.
+- **Time.** When 72.3 measured the route, each hop shows its time in milliseconds, solid. Otherwise none, or an estimate drawn grey with its reason.
+- **Reduce Motion.** With the system setting on, the steps change with no movement.
+- **Made from data.** A flow is a list of steps: from, to, what it carries, the caption, the branch. The app animates it natively. The agent never makes a video.
+
+### 100.5 The topics
+
+For a web app, one explainer for each topic. Each one has one drawing and one flow of its main path. A topic the project does not have is not shown.
+
+| Topic | The drawing | The flow that plays |
+|---|---|---|
+| Overview | What runs where (72.2) | The main action, end to end |
+| Frontend | The pages, the shared parts, where state lives | A tap that changes the page |
+| Backend | The routes and the jobs | One route, from the request to the answer |
+| Data | The tables and their links | A row written, then read |
+| Authentication | The sign-up, the login, the session, who may do what | A login, then a call that needs it |
+| Outside services | Payments, email, files | A payment, with its webhook |
+| Deploy | From `git push` to the live app | A push that goes live |
+| Errors and logs | Where an error goes and who sees it | A request that fails |
+
+**Authentication, for the padel club of 72.9.**
+
+1. The member types an email on the phone. The card "email" travels to the server.
+2. The server sends a link by email (Email service). The arrow goes out, then comes back when the member taps the link.
+3. The server checks the link, then gives the phone a badge: a session cookie. The badge travels back and stays on the phone.
+4. The member books a court. The badge travels with the booking. The lock on `POST /api/bookings` opens.
+5. Branch: no badge, or an old one. The lock stays shut and the phone goes back to the login page.
+
+### 100.6 One architecture against another, in pictures
+
+- **Side by side, played at once.** Two drawings, and the same request plays in both at the same time. The one that takes more hops is seen to take more hops. What one adds is in the accent color, with its cost in one line, as 72.3: "B adds a Python server: one more deploy, one more language."
+- **For a project that exists: "What if".** Today's drawing, from the code (72.5), next to the one proposed. For example, "the API as functions" next to "one server that runs all the time", or "sessions in a cookie" next to "tokens in the app". It shows what changes: the boxes, the files touched (a count, with the list), one more deploy or one less, the cost of hosting (72.2). This brings forward question 7 of 72.10.
+- **Nothing changes by itself.** "Make this change" starts a workspace with the plan, on the owner's click only.
+
+### 100.7 Levels of understanding
+
+A slider on every explainer, four steps. The drawing and the words change together.
+
+| Level | For | The drawing | The words |
+|---|---|---|---|
+| 1. Everyone | A person who uses apps and has never built one | Few boxes: "the phone", "the server", "the booking book" | Pictures from daily life, no jargon |
+| 2. Builder | A person who builds with agents and reads a little code | The real boxes, named | The real names, each new word explained once |
+| 3. Developer | A person who writes code | The files and the routes on each box | Libraries, trade-offs, where each thing lives |
+| 4. Expert | A person who runs it in production | Every box split: the edge, the functions, the pool of connections | Times, limits, how it fails, with sources |
+
+- **The same step at two levels.** Step 3 of the login above. Level 1: "The server checks the link and gives the phone a pass, like a wristband at a festival. The phone shows it each time." Level 3: "`app/api/auth/callback/route.ts` checks the token of the link, makes a session row, and sets an `HttpOnly` cookie. `middleware.ts` reads it on each request."
+- **A word, tapped.** Any word of the field opens its meaning at the current level, in one or two sentences.
+- **The default level.** From the memory of the owner (32), for each topic. A person can be level 4 in data and level 2 in auth. Bastion asks once, at the first explainer, and then learns from the slider.
+- **Kept the same.** Only the level changes. The facts under it come from the same data, so level 1 never says something that level 4 contradicts.
+
+### 100.8 Comment and refine
+
+- **A comment on anything.** On a shape, an arrow, a step, a caption, as on a design file. Typed, or spoken (73).
+- **Three kinds, each answered differently.**
+  - *A question*: "Why is this here?" The answer goes under the comment. If the question comes back, it becomes a scene.
+  - *A correction*: "We use Resend, not SendGrid." The agent checks the code first. If the code agrees with the owner, the explainer is drawn again. If not, it says so: "The code still calls SendGrid in `lib/email.ts`."
+  - *Knowledge*: "Our members are often offline at the club." It is kept as a note of the project (59), and the explainers it changes are drawn again, for example a scene on what happens with no network.
+- **A new version each time.** The old one stays. "What changed" shows the drawing with the boxes added in green and the boxes removed struck out.
+
+### 100.9 Who makes them: an Explainer role, not a chat
+
+The owner asked for "an agent" or "a new file". Both: the file of 100.2, made by one role.
+
+- **One role, its own prompt.** The Explainer reads the code, `docs/STACK.md` (72.6) and the map (72.5). Its prompt is one of the prompts that the owner can change (28).
+- **It returns data, never a picture.** As 72.7: one fixed shape for the nodes, the arrows, the scenes, the captions at each level and the flows. A tool of the MCP server (38), `propose_explainer`, takes it.
+- **True to the code.** Each box points at a file or a source. A box with no file yet is marked "planned". After a merge, only the topics whose files changed are drawn again, with a cheap model (72.5).
+- **It never writes code.** "Make this change" (100.6) goes to a workspace.
+- **Only when opened.** An explainer is made the first time someone opens it, then kept fresh. A project where nobody opens one costs nothing.
+
+### 100.10 Where it shows
+
+- The start of a new project (72), with the three buttons of 100.1.
+- A tab "How it works" on the project's page, with one card for each topic.
+- The workspace card (44): the topics that the workspace changed, before and after.
+- The dashboard (66): "How it works" for each project, at a glance.
+- The phone: one scene at a time, swiped, with Play.
+
+### 100.11 Skip it
+
+The owner: "if they don't care, they just don't care". "Just pick for me" shows nothing and asks nothing. No nudge, no badge, no "you have not read". The tab stays, empty until opened.
+
+### 100.12 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The data shape: nodes, arrows, scenes, captions at four levels, flows | Engine, MCP server (38) |
+| 2 | The shapes of 100.3 and the drawing of a scene, shared with 72 and 93 | App |
+| 3 | The flows: Play, steps, branches, Reduce Motion | App |
+| 4 | The Explainer role and its prompt; the topics of 100.5 | Engine, prompt (28) |
+| 5 | The slider of levels and the words to tap | App, engine |
+| 6 | Comments and versions | App, engine |
+| 7 | "What if": two drawings played at once | App, engine |
+
+Native in SwiftUI on the Mac and the phone, as 72.7. No web view, no Mermaid, no video.
+
+### 100.13 What others do
+
+Checked on 23 Nov. The tools of 72.8 (DeepWiki, Code Wiki, Codemaps, Kiro, the C4 model) still apply.
+
+| Who | What they do | What we take |
+|---|---|---|
+| IcePanel, Flows | Steps of messages over a C4 diagram, played with a button, Back and Next, or the arrow keys. Steps can branch (one path or another) or run in parallel. A step can go to a flow at another C4 level | Flows played step by step over the drawing, with branches (100.4). IcePanel moves step to step; Bastion also moves the data on the arrow |
+| Eraser, AI diagrams | A diagram from a prompt or a code snippet, edited by hand or by another prompt. Comments on a diagram or a shape, which move with it, with @-mentions | Comments pinned to a shape (100.8), and a new version from a prompt |
+| NotebookLM, Video Overviews (29 July 2025) | Narrated slides made from the person's own documents, with visuals pulled from them. The person sets the topic, the goals and the audience | Explaining from the person's own material, steered by who reads. Not a video: Bastion stays live and checked against the code |
+| Google, Learn Your Way (16 Sep 2025) | A textbook re-leveled to the learner's grade, with examples from their interests, as text, slides, audio, mind maps and quizzes. In Google's study of 60 students, 78 % against 67 % on a test 3 to 5 days later | Levels (100.7), and examples from the person's own world: here, their own project |
+| Claude Code, output styles | "Explanatory" adds insights on choices. "Learning" leaves one `TODO(human)` | Already in 72.4 |
+
+**What nobody does.** Explainers of one project's own architecture that are animated (the data travels on the drawing), at four levels with the same facts under each, with comments that the agent checks against the code before it redraws, and kept true after each merge. And the same request played on two architectures at once, for a project that already exists.
+
+Sources:
+
+- [IcePanel: Flows](https://docs.icepanel.io/features/flows)
+- [Eraser: AI diagrams](https://docs.eraser.io/ai-diagrams), [Eraser: comments](https://docs.eraser.io/comments)
+- [Google: NotebookLM Video Overviews](https://blog.google/technology/google-labs/notebooklm-video-overviews-studio-upgrades/)
+- [Google Research: Learn Your Way](https://research.google/blog/learn-your-way-reimagining-textbooks-with-generative-ai/)
+- [Claude Code: output styles](https://code.claude.com/docs/en/output-styles)
+
+### 100.14 Open questions, each with a proposal
+
+1. One section with 72, or two? Proposed: two. 72 chooses the stack once. 100 explains the app for its whole life. 72.4 and 72.5 point here.
+2. How many levels? Proposed: four, on a slider. Fewer cannot reach both a person who never built an app and an expert.
+3. Who decides the level? Proposed: the owner's memory (32) for each topic, asked once, then learned from the slider.
+4. Kept in Bastion or in the repo? Proposed: in Bastion, with a Markdown export on ask (100.2).
+5. Drawn by the app or by a library in a web view? Proposed: by the app, natively, as 72.7, so the Mac and the phone match and no web dependency comes in.
+6. Made up front or when opened? Proposed: when opened, then kept fresh after each merge. It saves the model's cost on projects nobody looks at.
+7. For other people too, not only the owner? Proposed: yes. Every user of Bastion who builds with agents and is not an engineer is who this is for, as the voice agent (73).
+
+### 100.15 Status
+
+Idea only. Not started. Not in PLAN.md. No explainer, no animation, no level slider and no comments exist yet. Hyper important, by the owner's word.
 
 ## 101. Every point of a voice note done: a numbered list that the agent works through to the end, and a check of each point by the agent above it (23 Nov)
 
@@ -9767,7 +10384,158 @@ Idea only. Not started. Not in PLAN.md. Unlike 93 and 99, it does not need Chief
 
 Sources: [Anthropic: effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents); [Claude Code docs: hooks](https://code.claude.com/docs/en/hooks); [Claude plugins: Ralph Loop](https://claude.com/plugins/ralph-loop); [DeepWiki: the Ralph Wiggum plugin of Claude Code](https://deepwiki.com/anthropics/claude-code/4.5-ralph-wiggum-plugin); [Anthropic: building effective agents](https://www.anthropic.com/engineering/building-effective-agents).
 
-## 102. Still to do for this list
+## 103. Profiles: a saved setup that a chat starts with: the model, how often it asks, each tool, each MCP server and each of its tools, the server's own permissions, and the skills (24 Nov)
+
+Asked by the owner on 24 Nov, in a chat (notes `2026-11-24-owner-notes-profiles.md`, note pf-1). Idea only, no build. Not started. Not in PLAN.md. It makes the modes of 7.1 concrete: 7.1 listed what a mode holds, and this section says how the owner makes one, picks it, and how the engine holds each agent to it. It builds on the tool switches of part 4 (built: CONTRACTS-4.md sections 9, 10 and 12), the MCP page (1), the agents' own settings (22), the skills (27), "Auto by default" (81.6 in PR #129, not merged), and the level of each workspace (97).
+
+In the owner's words:
+
+> Hey, can you add something that we need to create profiles. I think we already added something like in a PR or something like this or inside the to-do, but we need to have, we need to be able to create profiles of where we can choose the models, like which model do we want, which access does it has, like fine-grained access to, like, you know, MCPs. If the MCP have specific permissions or stuff like this, we can also modify them. Skills, tools, all that stuff, yeah.
+
+**What he asked.** Profiles that the owner creates and names. In each he picks the model, and what the agent may reach, finely: each MCP server, and inside a server each of its tools. When a server has permissions of its own, the profile sets those too. And the skills and the tools.
+
+**What he remembered.** Two things exist. The modes of 7.1 (11 Nov) have the same parts, as a list of ideas: no screen, no rules. Part 4 (built, PR #28 and PR #58) has the switches: in the Tools drawer of a chat and the "Tools" tab of an organization, each built-in tool, each MCP server of the hub and each of its tools is On or Off, and a tool of an outside server is "Ask each time" or "Always". Those switches belong to a place (an organization or a workspace), not to a job. They have no name, and they hold no model, no skill and no approval level. A profile is the same switches, saved under a name and chosen for the job, with everything else that a chat starts with.
+
+**The word.** Three things in this file are called a profile. The "tool profile" of part 4 (the rows of `tool_state`) becomes the tools part of a profile. The profile of section 70 is how the owner builds a project (the framework, no `src/`): it is about the code, not the agent, and its question 3 already proposes the page name "My stack". Codex has profiles of its own (103.7), named sets of its config keys. In the app, this one is "Profile".
+
+### 103.1 What a profile holds
+
+| Part | What the owner picks | Example ("Review") | In Bastion today |
+|---|---|---|---|
+| Name, icon, color, one line | Shown on the chat, as the model is today | "Review", a magnifier, blue: "Reads and comments, changes nothing" | Nothing |
+| Agent | Claude Code, Codex or OpenCode | Claude Code | The arrow beside **+** (part 5), and the picker of PR #120 |
+| Model and effort | From the host's own list of that agent's models (`list_models`), never made up. Fast mode and thinking where the agent has them | Sonnet 5.5, high effort | The composer's picker for one chat; a default in Settings → Chat (PR #120) |
+| Account | Automatic, in the order of Settings → Account (79.8), or one account | Automatic | Settings → Account, for every chat |
+| How often it asks | **Auto**, **Ask for risky**, **Ask for each change**, or **Plan first** (it reads only until the owner says yes) | Auto: it can change nothing anyway | Auto or Ask for each agent, in Settings → Approvals (81.6, PR #129) |
+| Sandbox and network | Write in the workspace, or read only. Network on or off | Read only, network off | Codex: Bastion's own sandbox, the same for every chat (CONTRACTS-5.md 5.7). Claude: none |
+| Built-in tools | Each tool of the agent: Allow, Ask or Deny. For commands and paths, rules by prefix: `git status` Allow, `git push` Ask, writes only under `research/` | `Read`, `Grep`, `Glob` Allow; `Bash` only `git diff`, `git log`, `git show` and the tests; `Edit` and `Write` Deny | On or Off for each tool, by organization or workspace (CONTRACTS-4.md 10) |
+| MCP servers | Each server on or off, and which connection of it (103.2) | GitHub on, Supabase off, Gmail off | On or Off for each server of the hub (part 4). Claude's own servers sit outside it |
+| MCP tools | Each tool of each server: Allow, Ask or Deny | GitHub: the tools that read Allow, a review comment Ask, `merge_pull_request` Deny | On or Off, and "Ask each time" or "Always" (part 4) |
+| The server's own permissions | What the server itself offers: a read-only mode, the groups of tools, the project it may touch, the login it uses (103.2) | GitHub read only (`X-MCP-Readonly`) | Nothing |
+| Skills | Which skills load | `code-review` | Nothing (27) |
+| Other agents | Which sub-agents it may start, and whether `run_agent` may start another agent, and with which profile | None | The sub-agents editor and the `run_agent` switch (CONTRACTS-4.md 12) |
+| Bastion's own tools | `device_run`, driving the Mac (`agent-desktop`, 6 and 9), the browser | Off | On or Off (part 4) |
+| Instructions | A short text added to the start instruction, and an output style | "Write review comments. Never change a file." | One start instruction for every chat (ARCHITECTURE.md 22.3) |
+| Limits | A cap on turns, time, or the share of the 5-hour limit, for one task | 30 turns | Nothing (7.1, 97.4) |
+
+### 103.2 The MCP part, in detail
+
+The part the owner asked for by name: "fine-grained access to MCPs".
+
+1. **One list, three depths.** Each server is a row with a switch and its state dot, as in the Tools drawer of part 4. Open it: first the server's own settings (point 3), then each of its tools with **Allow**, **Ask** or **Deny**. Deny takes the tool out of the list the agent sees, so the model does not try it (CONTRACTS-4.md 5.3); Ask is the engine's card (CONTRACTS-4.md 9), on the Mac and the phone; Allow runs with no card.
+2. **The server's marks help, and never decide.** An MCP tool can carry hints: `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. The editor shows them as small marks ("only reads", "can delete", "reaches outside") and offers one click: "Allow the tools that only read, ask for the rest". The owner still sees every line it set. The hub already keeps `readOnlyHint` for each tool (`mcp_tool.read_only`, card E417).
+3. **The server's own permissions.** Many servers have limits of their own. They are the strongest guard, because the server itself refuses, whatever the agent tries. Checked on 24 Nov:
+
+   | Server | Its own permissions | Set by a profile through |
+   |---|---|---|
+   | GitHub (`github-mcp-server`) | `--read-only` skips every tool that writes, even one named in `--tools`. `--toolsets repos,issues,pull_requests` picks groups of tools (23 groups, `default` and `all`), and `--tools` single tools; also as `GITHUB_TOOLSETS` and `GITHUB_TOOLS`. The remote server takes the headers `X-MCP-Readonly`, `X-MCP-Toolsets` and `X-MCP-Tools` | A flag or a variable of the program, or a header of the remote server |
+   | Supabase | `read_only=true` runs every query as a Postgres user that can only read. `project_ref=<id>` limits it to one project and removes the account tools (`list_projects`, `create_project`). `features=database,docs` picks groups of tools | Parameters of the URL |
+   | A server with an OAuth login | The scopes asked at the login | A second login with fewer scopes |
+
+   So a profile does not name a server, it names a **connection**: the server, its settings and its login. "Supabase, staging, read only" and "Supabase, prod, read and write" are two connections of one server. The hub has one connection for each server today (CONTRACTS-4.md 6), so this is a change of the hub: it runs a client for each connection that a live chat uses. The secrets stay in the protected store (CONTRACTS-4.md 7), one slot for each connection, and never in a profile.
+4. **A new tool asks.** A tool that a server adds later (an update of the server) is **Ask** in every profile, until the owner sets it. An update of a server must never add a tool that runs with no card.
+5. **Rules on the arguments, later.** Every call of an outside tool already passes through the engine, so the engine can also check its arguments: `create_issue` only in the owner's own repositories, `send_email` only to the owner. A few kinds of rule only (an argument is equal to, starts with, or is in a list), never a script. Proposal: after the three depths work (103.8, question 6).
+6. **Where the server lives decides who can hold the agent to it.**
+
+   | Where the server is | Who holds Allow, Ask and Deny | The same for every agent |
+   |---|---|---|
+   | In Bastion's hub (part 4) | The engine, at each call (CONTRACTS-4.md 5.3 and 9) | Yes |
+   | In Claude Code's own settings | Claude's own permission rules, given at the start of its process (103.5), and its permission prompt | Claude only. Codex and OpenCode chats in Bastion do not get the agent's own servers (CONTRACTS-5.md 14) |
+
+   So a server outside the hub shows "Move to the hub, to set it for every agent", the button of section 1.
+
+### 103.3 Profiles to start with
+
+Suggestions, from the ideas of 7.1. The owner changes or deletes any of them. Only "Normal" cannot be deleted.
+
+| Profile | Agent and model | How often it asks | Tools and MCP | Skills |
+|---|---|---|---|---|
+| **Normal** | The default model of Settings → Chat | As Settings → Approvals (81.6) | As today: the switches of the organization and the workspace (part 4) | All |
+| **Review** | Claude Code, Sonnet 5.5 | Auto | Reads, and `git diff`, `git log`, `git show`, the tests. `Edit` and `Write` Deny. GitHub read only, a review comment Ask | `code-review` |
+| **Plan** | The default | Plan first | Reads only until the owner says yes. Then as Normal | All |
+| **Desktop** | Claude Code, Opus 5.5, high | Ask for risky | `agent-desktop` in the background Allow, `--headed` Ask (it takes the owner's screen). The browser on. `device_run` Ask | `agent-desktop` |
+| **Research** | A fast model | Auto | Web search and fetch on. Writes only under `research/`. Every MCP server off, but documentation servers | `research` |
+| **Database, read only** | The default | Auto | Supabase on its staging connection, `read_only=true`. The data browser read only (12) | None |
+| **Quick** | Haiku 5.5, or fast mode | Auto | As Normal | None |
+| **Night shift** | Opus 5.5, high | Auto within the sandbox. What 7.3 marks "Asks" waits for the morning on "Needs you" (30) | As Normal | All |
+
+### 103.4 Where the owner makes and picks one
+
+1. **Settings → Profiles.** The list on the left, the editor on the right, with the parts of 103.1 in that order. "New profile", "Duplicate", "Delete". One search over every tool of every server: "merge" finds `merge_pull_request` of GitHub. Each part says what this agent cannot do (103.5), greyed, with the reason, as in 22.4.
+2. **From a chat.** "Save as profile" in the composer's menu takes the chat's agent, model, effort and its Tools drawer as they are.
+3. **In the composer.** A chip beside the model: "Review". A pick starts a new chat with it, or changes the chat on screen from its next prompt: the agent starts again with `--resume`, and its prompt cache starts cold (CONTRACTS-4.md 10.6). The chat says so. A change of the model, or of a switch in the drawer, turns the chip into "Review · changed", with "Save to Review" and "Save as a new profile".
+4. **Defaults.** The narrowest wins: the pick for a chat, then the workspace, the project, the organization, then "Normal". Chief, a reviewer (7.2) and a nested chat of `run_agent` have a default each.
+5. **On the iPhone.** Pick a profile in New chat and in the composer. Edit it on the Mac only, at first (103.8, question 3).
+6. **By voice and through Chief.** "Review beijing" picks Review. Chief picks a profile when it hands out work (7, "How the three fit", and 93).
+
+### 103.5 How a profile reaches each agent
+
+A profile is applied when the agent's process starts, the way part 4 applies its switches (CONTRACTS-4.md 10.5), and a change counts from the next prompt (10.6). Bastion never writes the agent's own settings file for a profile: that is section 22, and the owner's terminal stays as it is. The flags and keys are from the vendors' docs, read on 24 Nov (103.7). None was tried in a chat of Bastion.
+
+| Part | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| Model and effort | `--model`, `--effort` | `model` of `thread/start`, and `-c model_reasoning_effort` | `model` of the agent entry in `OPENCODE_CONFIG_CONTENT` (CONTRACTS-5.md 7.1) |
+| How often it asks | `--permission-mode` (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` and others), as 81.6 maps Auto and Ask | `approvalPolicy`: `on-request`, `never`, or a granular one | `ask` or `allow` in the rules of the agent entry |
+| Plan first | `--permission-mode plan` | A read-only sandbox until the owner says yes | OpenCode's own `plan` agent |
+| Sandbox and network | No sandbox in Bastion (CONTRACTS-5.md 5.7, rule 6). Read only is `Edit` and `Write` on Deny, and the rules on `Bash` | Bastion's own sandbox `permissions.pitwall`: its folders "read" in place of "write", and `network.enabled` | No sandbox key found. Read only is `edit` on Deny |
+| Built-in tools, and rules by prefix | `--allowedTools` and `--disallowedTools`, and `permissions` `allow`, `ask`, `deny` in `--settings`, for example `Bash(git push *)` on Ask. Deny wins, then Ask, then Allow | On or Off only, through its `features` (CONTRACTS-4.md 10.5). Commands ask through the sandbox and `approvalPolicy`. **No Ask for each built-in tool** | Rules `allow`, `ask`, `deny` with patterns, the last match wins (`bash` is `shell` in OpenCode's V2 config) |
+| Tools of the hub (every outside MCP server, `run_agent`, `device_run`) | The engine, the same for the three: Deny is not in `tools/list`, Ask is the engine's card, Allow runs (CONTRACTS-4.md 5.3 and 9) | The same | The same |
+| The agent's own MCP servers | `--mcp-config` with `--strict-mcp-config` keeps only the servers of the profile. Rules `mcp__<server>` or `mcp__<server>__<tool>`, with `*` after the server name | Off in Bastion (CONTRACTS-5.md 14). Codex itself has `enabled_tools`, `disabled_tools` and `tools.<tool>.approval_mode` for each server | Off in Bastion (CONTRACTS-5.md 14). OpenCode itself has rules on `<server>_<tool>`, with globs |
+| Skills | Rules on Claude's `Skill` tool deny the skills that the profile leaves out (the exact form of the rule to check before the build) | `skills.config`, `enabled` false for each skill left out | The permission of the `skill` tool (a rule for each skill name: not checked) |
+| Instructions | Added to the start instruction that each agent already gets (ARCHITECTURE.md 22.3) | The same, in `developerInstructions` | The same, in `instructions` |
+| Limits | The engine counts turns, time and the share of the limit, and stops at the cap. The same for the three | The same | The same |
+
+**What an agent cannot hold is greyed, with the reason.** For Codex, Ask on a built-in tool is greyed: "Codex asks for commands through its sandbox, not for each tool." A part that none of the three holds, the engine holds, or the editor does not offer it.
+
+**Why the hub matters here.** Claude Code is the only agent that keeps its own MCP servers in a chat of Bastion, and its rules are its own. The rules of Codex and OpenCode for their own servers are never used, since those servers are off. So every Allow, Ask and Deny on an MCP tool that must hold for all three agents is the engine's, at the hub.
+
+### 103.6 Rules
+
+- **The engine holds the agent to the profile, not the prompt** (7.3). A tool on Deny is not in the agent's list and is refused if called. Ask is the engine's card. A line of the profile that the agent itself must apply (103.5) is given as a flag at its start, never as a sentence in the prompt.
+- **What is off in a place stays off in every profile.** A tool or a server turned off for the organization or the workspace (the switches of part 4) is off in every profile there, as 81.6 says of Auto. The "never" lines of 7.3 (see a secret) hold in every profile. A profile picks inside what the place allows.
+- **No profile goes past the ship level (7.4) or the level of the workspace (97).** "Auto" in a profile does not push to main on a "You review" repository.
+- **An agent never changes its own profile,** and never starts another agent with a freer one (7.3: it never gives another agent more than it has). The engine compares the two profiles line by line when `run_agent` asks for one. A freer line is the engine's card.
+- **Chief proposes, the owner saves.** Chief may propose a new profile or a change, as an item on "Needs you" (30), with the lines that change. Only the owner saves it (7.3: "Change settings, modes or roles").
+- **A profile holds no secret.** It names a connection (103.2, point 3), and the secret stays in the protected store. So a profile can be exported, copied to another Mac ("Set up this Mac", 3.3), or kept in git.
+- **A profile in a repository can only narrow.** A file of `.bastion/profiles/` (the idea of 7.1) can turn tools off and ask more often. It can never turn a tool on, choose Auto, or open the network. Anyone who can push to the repository writes that file.
+- **A model that is gone is said.** When the model of a profile is no longer in the host's list, the chat start says which one, and offers the default. It never picks another model silently.
+- **A log of each change** of a profile, and of each change of profile on a chat, with the lines that changed (the log of 7.3).
+- **A profile belongs to a host,** since it names the host's agents and servers, with the machine chip of section 1. A copy to another host matches the connections by name and lists the ones that are missing there.
+
+### 103.7 What others do, and what we take
+
+Read on 24 Nov, in each vendor's docs.
+
+| Who | What they have | What we take |
+|---|---|---|
+| Claude Code, sub-agents and permissions | A sub-agent is a file `.claude/agents/<name>.md`: `model`, `effort`, `tools` and `disallowedTools`, `permissionMode`, `mcpServers`, `skills`, `hooks`, `maxTurns`. A whole session starts as one with `claude --agent <name>`. Permission rules `allow`, `ask`, `deny`, for MCP `mcp__<server>` or `mcp__<server>__<tool>`. An output style is only instructions: "nothing enforces it". A sub-agent's `permissionMode` is ignored when its parent runs in `bypassPermissions`, `acceptEdits` or `auto` | The closest thing to a profile: its parts are our list (103.1), its rules are how a profile reaches a Claude chat (103.5). The engine compares a nested chat's profile with its parent's, line by line (103.6) |
+| Codex | Profiles are files, `~/.codex/<name>.config.toml`, picked with `--profile` for one run; since 0.134.0 the `[profiles.<name>]` tables are no longer read. For each MCP server: `enabled_tools`, `disabled_tools`, `default_tools_approval_mode` and `tools.<tool>.approval_mode` (`auto`, `prompt`, `writes`, `approve`; `writes` asks for the tools not marked read-only). Its custom agents (`.codex/agents/`) cannot change the sandbox, the approvals or the MCP servers | Ask for each MCP tool, and "ask for the tools that write" as one click (103.2, point 2). A profile picked for each chat in the app, not a flag for each run |
+| OpenCode | Agents in the config or in `.opencode/agents/<name>.md`: `mode`, `model`, a prompt, `steps`, and permission rules (an action, a resource, `allow`, `ask` or `deny`; the last match wins). MCP tools are `<server>_<tool>`, with globs (`context7_*`). Tab changes the agent | Ordered rules with patterns, for commands and paths |
+| Cursor | Custom modes were removed in 2.1 (Nov 2025), exported as commands, which hold no tool control. Its sub-agents (`.cursor/agents/`) have a model and `readonly`, and "inherit all tools". MCP servers on or off, for each server. Its CLI has `Mcp(server:tool)` in `allow` and `deny`, and no ask | A warning: a mode that held only a prompt was dropped. A profile holds what the engine enforces |
+| VS Code and Copilot | Custom agents, `.agent.md` in `.github/agents`: `tools` (with `<server>/*`), `model`, `mcp-servers`, handoffs, picked in the Agent menu. Its Tools picker turns on and off each tool of a server. Approvals are kept for each tool, not for each agent | The picker of each tool of a server, and the pick in the composer |
+| Conductor | Model, plan mode, fast mode and thinking for one chat. Defaults in `~/.conductor/settings.toml`. No saved set | What Bastion adds |
+| MCP (spec of 28 Jul 2026) | The hints `readOnlyHint`, `destructiveHint` (true by default), `idempotentHint` and `openWorldHint` (true by default). Clients "MUST consider tool annotations to be untrusted unless they come from trusted servers", and a human "SHOULD" be able to deny a call | The marks of 103.2, point 2: they fill in a choice that the owner sees, and never decide alone |
+
+**What nobody does.** One named set, picked for each chat, that holds the model, Allow, Ask or Deny for each MCP tool, the skills, the approvals and the sandbox, and that holds the same on every agent. Each vendor writes an MCP tool its own way in its rules (`mcp__s__t`, `tools.t` of `mcp_servers.s`, `s_t`, `Mcp(s:t)`, `s/*`), so no rule carries from one agent to the next. Bastion's hub sees every call of every agent, so one rule holds for all three.
+
+Sources: [Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents), [Claude Code permissions](https://code.claude.com/docs/en/permissions), [Claude Code settings](https://code.claude.com/docs/en/settings), [Claude Code output styles](https://code.claude.com/docs/en/output-styles), [Codex advanced config](https://learn.chatgpt.com/docs/config-file/config-advanced), [Codex config reference](https://learn.chatgpt.com/docs/config-file/config-reference), [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp.md), [Codex sub-agents](https://learn.chatgpt.com/docs/agent-configuration/subagents.md), [OpenCode agents](https://opencode.ai/docs/agents/), [OpenCode permissions](https://opencode.ai/docs/permissions/), [OpenCode MCP servers](https://opencode.ai/docs/mcp-servers/), [Cursor 2.1](https://cursor.com/changelog/2-1), [Cursor sub-agents](https://cursor.com/docs/subagents), [Cursor CLI permissions](https://cursor.com/docs/cli/reference/permissions), [VS Code custom agents](https://code.visualstudio.com/docs/agents/reference/custom-agent-file-reference), [VS Code agent tools](https://code.visualstudio.com/docs/copilot/agents/agent-tools), [Conductor modes](https://www.conductor.build/docs/concepts/agent-modes), [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools), [MCP schema](https://modelcontextprotocol.io/specification/2026-07-28/schema), [GitHub MCP server](https://github.com/github/github-mcp-server), [its remote server](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md), [Supabase MCP](https://supabase.com/docs/guides/getting-started/mcp).
+
+### 103.8 Open questions, each with a proposal
+
+1. A profile, a mode and a role: one thing or three? Proposal: a profile is the mode of 7.1, under the owner's word. A role (7.2) is a profile plus what the engine lets it do outside its chat: "Reviewer" becomes a profile, Chief stays a role. This answers the first question of 7.5.
+2. One agent for each profile, or one profile for every agent? Proposal: one agent each. "Copy for Codex" maps each line that Codex can hold and lists the rest.
+3. Edit on the iPhone? Proposal: pick on the phone, edit on the Mac, at first.
+4. The switches of part 4: limits under every profile (the proposal of 103.6), or replaced by the profiles?
+5. A profile for each chat, or for each workspace? Proposal: for each chat, with a default for each workspace.
+6. Rules on the arguments of a tool (103.2, point 5): in the first version or later? Proposal: later.
+7. Connections, two logins or two settings of one server (103.2, point 3): in the first version? Proposal: yes for the server's own read-only setting, the strongest guard there is. A second login later.
+8. Where in PLAN.md? Proposal: with part 4 (tools) and part 5 (agents), after PR #129, whose Settings → Approvals becomes the line "How often it asks".
+
+### 103.9 Status
+
+Idea only. Not started. Not in PLAN.md. What exists: the tool switches, the hub, the engine's card and the sub-agents editor of part 4, the model picker of part 5. Not merged: the default model (PR #120), Auto by default and "What each agent loads" (PR #129). No profile, no page and no check.
+
+## 104. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
@@ -9787,12 +10555,18 @@ Sources: [Anthropic: effective harnesses for long-running agents](https://anthro
 - Idea added 22 Nov, idea only and not started: 79, a server Mac that comes back by itself: its uptime and health, a start after a power cut, a login by itself, and "Restart this Mac". Not in PLAN.md. 78 is taken by PR #103 (the Activity page of each machine), not merged yet. 79 points at 3.1, 3.2, 3.4, 3.5, 3.6 and 78. One sentence in 3.1, one in 3.4 and one in 3.5 point at 79. 79.8 is the list of onboarding steps. "Still to do for this list" moved from 78 to 80.
 - Idea added 23 Nov, idea only and not started: 80, a second Mac as a spare: the owner's Mac mini in the US takes over a workspace when charlot is down, from a copy that charlot sends after each turn. No sync of the database. Not in PLAN.md. 80 points at 3.1, 3.2, 3.3, 3.6, 73, 75, 79 and 40, at ARCHITECTURE.md 1, 4.5, 22.4 and 22.10, and at CONTRACTS-7.md D5 and CONTRACTS-8.md sections 2 and 7. One sentence in 3.2 points at 80. "Still to do for this list" moved from 80 to 81.
 - Idea added 23 Nov, idea only and not started: 84, what a long chat costs: the curve of its context and the curve of its price across the messages sent, from the credits and the limits of Codex, and a nudge to start a new chat with a summary. Not in PLAN.md. PR #105 took 80. PR #106, not merged yet, also holds 80 and will likely move to 81; 82 and 83 are held by PR #107, not merged yet. 84 points at 20, 36, 37, 59 and 67, and at CONTRACTS-5.md 12.1 and 12.2. One sentence in 37.4 points at 84. "Still to do for this list" moved from 81 to 85.
+- Ideas added 23 Nov, from the ideas that the owner saved on charlot by voice and by typing on 22 and 23 Nov: 88 (an idea becomes work: a button, links both ways, a badge), 89 (share to anywhere, and what part 15 builds first: the editor, photos, the share sheet and screenshots), 90 (secure profiles) and 91 (the Dashboard of the Mac on the iPhone). Two ideas were already here and got a dated line, not a section: 63.7 (each bookmark on X is a thing to build) and 74.3 (the voice agent and Chief). 85 is held by PR #110, and 86 and 87 by two other workspaces, none merged yet. 88 points at 19.3, 19.4 and 35; 89 at 5, 19.2, 19.4 and 88; 90 at 1, 4.1, 7, 7.3, 22 and 70; 91 at 3.1, 30 and 66. One sentence in 7.1, 19.2, 19.3 and 66 points at them. "Still to do for this list" moved from 85 to 92.
 - Idea added 23 Nov, idea only and not started: 93, ten things at once: Chief splits a message or a voice talk into tasks, ideas and questions, groups small tasks into one queue, puts review steps and tests by the owner in the middle, and shows the plan as a graph that the owner changes by hand or by voice before one yes; the engine runs it with no model. Not in PLAN.md. PR #110 holds 85, PR #111 holds 88 to 91 and its list at 92, two PRs hold 86, and PR #116 holds 94. 93 points at 5, 5.2, 5.3, 5.5, 7.2, 7.4, 19, 19.4, 30, 30.4, 35, 36, 37, 73, 74.3, 82.2, 88 and 89, and at CONTRACTS-11.md. One sentence in 19.4 and one in 74.3 point at 93. "Still to do for this list" moved from 85 to 95.
 - Idea added 23 Nov, idea only and not started: 94, make your own screen: a prompt that people give to their agent, and the agent builds a web panel that plugs into Bastion, with live data from the engine through a small library, in a sandbox. Not in PLAN.md. 85 to 92 are held by other workspaces, not merged yet (85 and 86 twice, 87, 88 to 91), and 93 is PR #117. 94 points at 8, 14, 27, 28, 30, 31, 36, 37, 38, 69, 73 and 77, and at CONTRACTS-4.md section 9. One sentence in 14 points at 94. "Still to do for this list" stays at 95.
 - On 23 Nov, section 80 was rewritten after the owner's second message (sm-2): spare Macs in order, who keeps a copy, logins checked every hour in place of a copy, the takeover by itself with a witness, the return of charlot, and Exo. Its title changed. One sentence in 3.2 and one in 21.5 point at it.
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
+- Idea added 24 Nov, idea only and not started: 103, profiles: a saved setup that the owner names and picks for a chat, with the agent and model, how often it asks, each built-in tool, each MCP server and each of its tools on Allow, Ask or Deny, the server's own permissions as connections (GitHub read only, Supabase `read_only` and `project_ref`), the skills, the other agents, the instructions and the limits. It makes the modes of 7.1 concrete. Not in PLAN.md. 99 and 100 are held by PR #122 and PR #123, and 101 and 102 by another workspace, none merged yet. 103 points at 1, 3.3, 6, 7, 7.1, 7.2, 7.3, 7.4, 7.5, 9, 12, 22, 22.4, 27, 30, 70, 79.8, 81.6 (PR #129), 93 and 97, at ARCHITECTURE.md 22.3, at CONTRACTS-4.md sections 5.3, 6, 7, 9, 10 and 12, and at CONTRACTS-5.md 5.7, 7.1 and 14. One sentence in 1 and one in 7.1 point at 103. "Still to do for this list" moved from 98 to 104.
 - Idea added 23 Nov, idea only and not started: 82, "Needs you" as a workbench: the card on the right is a draft that the owner fills (text, voice notes, pins, files, a talk with Chief), sent with one Send at the top right; PRs from GitHub as items, with their message, files, a visual and the running server; and a visual for each item, made as data by plain code, the agent or one small call (83). Not in PLAN.md. 82 points at 5, 8, 30, 35, 41, 56 and 73. One sentence in section 30 points at 82.
 - Idea added 23 Nov, idea only and not started: 83, small calls: one structured answer from a small model, the same through Claude Code (`--json-schema`), Codex (`--output-schema`) and OpenCode (to check); a chat's title from its first message, and a summary at the top right of the chat after every 3 messages of the owner. Not in PLAN.md. 83 points at 5.2, 30, 44, 82 and ARCHITECTURE.md 19 and 21. 82.7 now makes its visuals with it, not with Chief. One sentence in 5.2 points at 83.
+- Idea added 23 Nov (asked 21 Nov), idea only and not started: 99, three levels of agent: the agent of a chat, an agent of each workspace over its chats, and Chief over everything, and talking to just one workspace. Not in PLAN.md. 98 was "Still to do for this list", so 99 was the next free number. 99 points at 5, 5.2, 5.3, 5.4, 5.5, 5.8.4, 5.8.5, 7.1, 7.2, 7.3, 30, 32, 35, 37, 45, 73, 93 and 97. One sentence in 7.2 and one in 97.7 point at 99. "Still to do for this list" moved from 98 to 100; PR #132 then took 101 and moved it to 102.
 - Idea added 23 Nov, idea only and not started: 101, every point of a voice note done: the owner's recorded feedback becomes a numbered list with the owner's words, the engine keeps it in the agent's context and pushes the agent until every point is marked with its proof, then the agent above it checks each point in a fresh context and sends the misses back, up to 3 rounds. Not in PLAN.md. 98 was this list; 99 and 100 are held by PR #122 and PR #123, not merged yet, so it took 101. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 83, 93 and 99, and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101. "Still to do for this list" moved from 98 to 102.
 - Added and built on 23 Nov: 96, the order of the Claude accounts: skip a full account until its reset, and move chats back to the first account after it. Not in PLAN.md; its rule is CONTRACTS-6.md 9.3. 96 points at 23, 79.1 and 79.8, at ARCHITECTURE.md 8, 15 and 21, and at CONTRACTS-6.md 9.1 and 9.2. One sentence in 23.2 point 2 points at 96. 85 to 95 are held by other sections and PRs. 97 to 101 are held by other sections; "Still to do for this list" stays at 102.
+- Idea added 23 Nov, idea only and not started: 74.7, a local voice stack on the Mac: Hugging Face's speech-to-speech pipeline with a Qwen model on MLX, as a free and private alternative to ElevenLabs, with what came out in November and the speed of each model on an M1 Max with 64 GB. Not in PLAN.md. A subsection of 74, so no new number. 74.7 points at 73.2, 74.1, 74.3, 74.5, 74.6 and note 42. One sentence in 74.1 points at 74.7.
+- Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is held by PR #122, the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" stays at 102, where PR #132 moved it.
+- Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
 - Idea added 22 Nov, agreed and built 22 to 23 Nov (part 12, PR #129): 81, a Claude start that is fast, shown step by step and fully logged (parts A to E, and the approval mode of each agent in 81.6). Not in PLAN.md. First written as 71, then 76; develop took both numbers first. 81 extends 48, its part C is the logs of 75's Files page, and 2 points at 81.6.
