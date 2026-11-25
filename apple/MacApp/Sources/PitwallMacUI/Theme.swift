@@ -921,12 +921,13 @@ public enum Theme {
         /// reads as centred.
         public static let quietRise: CGFloat = 0.42
         /// Its button as the web's quiet button ("Always allow", 526):
-        /// `h-[30px] rounded-[8px] px-3 text-[13px]` on `press`, `mt-3`.
-        public static let buttonHeight: CGFloat = 30
-        public static let buttonRadius: CGFloat = 8
-        public static let buttonPaddingX: CGFloat = 12
-        public static let buttonSize: CGFloat = 13
-        public static let buttonTop: CGFloat = 12
+        /// `h-[30px] rounded-[8px] px-3 text-[13px]` on `press`, `mt-3`, the
+        /// same as the second button of a chat's approval card.
+        public static let buttonHeight = Chat.approvalButtonHeight
+        public static let buttonRadius = Chat.approvalButtonRadius
+        public static let buttonPaddingX = Chat.approvalSecondaryPaddingX
+        public static let buttonSize = Chat.approvalButtonSize
+        public static let buttonTop = Chat.approvalButtonsTop
 
         // MARK: Card A916: the title bar's right side (1667 to 1686)
 
@@ -1235,10 +1236,10 @@ public enum Theme {
 
         // MARK: The header (1845)
 
-        /// `h-[46px] px-4`, its line under it, the title 14.5 medium.
-        public static let header = SettingsMetrics.header
+        /// `h-[46px] px-4`, its line under it, the title 14.5 medium: the
+        /// Settings window's (`SettingsMetrics.header`, `titleFont`), with
+        /// this padding.
         public static let headerPadding: CGFloat = 16
-        public static let titleSize = SettingsMetrics.titleFont
         /// The close button (1847): `size-7 rounded-lg`, an X of 17 in
         /// `soft`; under the pointer `text` on `tint`.
         public static let close: CGFloat = 28
@@ -1247,30 +1248,21 @@ public enum Theme {
 
         // MARK: The page (1910)
 
-        /// `px-6 pt-[18px]`.
+        /// `px-6 pt-[18px]`: the Settings page's (`SettingsMetrics.pageInset`,
+        /// `pageTop`), which the dialogs read. The tests read `inset` here.
         public static let inset = SettingsMetrics.pageInset
-        public static let top = SettingsMetrics.pageTop
         /// Ours: a paragraph of the dialog, 13 in `soft`, lines of 20.
         public static let textSize: CGFloat = 13
         public static let textLine: CGFloat = 20
 
         // MARK: A heading (1259) and a row (1203)
 
-        /// `text-[14px] font-medium`, `mt-7 pb-1`; its aside 12.5 in `mute`.
-        public static let headingSize = SettingsMetrics.headingFont
+        /// A heading (`text-[14px] font-medium`, `mt-7 pb-1`, its aside 12.5
+        /// in `mute`) and a row (`py-3 gap-6`, the label 13.5 with lines of
+        /// 20 in `text`, what it does 12.5 in `mute`, `mt-0.5`) are the
+        /// Settings page's (`SettingsMetrics`); ours, their line heights.
         public static let headingLine: CGFloat = 20
-        public static let headingTop = SettingsMetrics.headingTop
-        public static let headingBottom = SettingsMetrics.headingBottom
-        public static let asideSize = SettingsMetrics.noteFont
-        /// `py-3 gap-6`: the label 13.5 with lines of 20 in `text`, what it
-        /// does 12.5 with lines of 1.5 in `mute`, `mt-0.5`.
-        public static let rowPadding = SettingsMetrics.rowPadding
-        public static let rowGap = SettingsMetrics.rowSpacing
-        public static let labelSize = SettingsMetrics.labelFont
-        public static let labelLine = SettingsMetrics.labelLeading
-        public static let detailSize = SettingsMetrics.descriptionFont
         public static let detailLine: CGFloat = 19
-        public static let detailGap = SettingsMetrics.descriptionGap
         /// Code in a row (a path, a check's name), as the web's code
         /// colors' rows: 12.5.
         public static let codeSize: CGFloat = 12.5
@@ -1290,35 +1282,28 @@ public enum Theme {
         public static let markSlot: CGFloat = 16
         public static let markGap: CGFloat = 10
         public static let nameWidth: CGFloat = 92
-        /// The line between rows (`Divider`, 1303).
-        public static let line = SettingsMetrics.line
 
         // MARK: The controls
 
-        /// `Button` (1003): `h-[30px] rounded-[8px] px-3 text-[13px]` on
-        /// white at 8 percent, 12 under the pointer. Ours, as card A906's
+        /// `Button` (1003): `h-[30px] rounded-[8px] px-3` as the Settings
+        /// page's (`SettingsMetrics`), `text-[13px]` on white at 8 percent,
+        /// 12 under the pointer. Ours, as card A906's
         /// question: the main button in the blue of the switches with its
         /// words white and medium, a button that destroys in `del` with its
         /// words in the window's color; a button that is off at 40 percent.
-        public static let buttonHeight = SettingsMetrics.buttonHeight
-        public static let buttonRadius = SettingsMetrics.buttonRadius
-        public static let buttonPadding = SettingsMetrics.buttonPadding
         public static let buttonSize: CGFloat = 13
         public static let buttonAlpha: CGFloat = 0.08
         public static let buttonHoverAlpha: CGFloat = 0.12
-        public static let buttonGap = SettingsMetrics.buttonSpacing
-        public static let offAlpha = SettingsMetrics.offAlpha
-        /// The one blue of the Claude app's settings (44), and the web's
-        /// own white and black (a knob, the main button's words, shadows).
+        /// The one blue of the Claude app's settings (44). The web's own
+        /// white and black (a knob, the main button's words, shadows) are
+        /// `SettingsMetrics.white` and `black`. The tests read `blue` here.
         public static let blue = SettingsMetrics.blue
-        public static let light = SettingsMetrics.white
-        public static let dark = SettingsMetrics.black
         /// Ours: under the pointer, the main button is white at this share over its color.
         public static let mainHoverShare: CGFloat = 0.1
         /// Card A958. The scrim of the dock's sheets, under a dialog: the web's own dark at 60 percent, as
         /// `SheetOverlay` draws it (the web's dialog backdrop is a near black at 72 percent, 2028).
         public static let scrimAlpha: CGFloat = 0.6
-        public static var scrim: NSColor { dark.color(scrimAlpha) }
+        public static var scrim: NSColor { SettingsMetrics.black.color(scrimAlpha) }
         /// `TextField` (980): `h-8 w-[264px] rounded-[8px] px-3`, 13 (code
         /// 12.5) in `text` on `tint`, an inner ring of `line`, and of white
         /// at 22 percent while it has the keyboard; the placeholder `mute`.
@@ -1327,24 +1312,13 @@ public enum Theme {
         public static let fieldRadius: CGFloat = 8
         public static let fieldPadding: CGFloat = 12
         public static let fieldSize: CGFloat = 13
-        public static let focusAlpha = SettingsMetrics.focusAlpha
-        /// `Select` (902): `h-8 min-w-[132px] rounded-[8px] pl-3 pr-2 gap-2`,
-        /// 13, on white at 6 percent, the arrows 14 in `mute`.
-        public static let menuHeight = SettingsMetrics.menuHeight
+        /// `Select` (902): `h-8 rounded-[8px] pl-3 pr-2 gap-2`, 13, on white
+        /// at 6 percent, the arrows 14 in `mute`, as the Settings page's
+        /// (`SettingsMetrics`); ours wider than its `min-w-[132px]`.
         public static let menuWidth: CGFloat = 220
-        public static let menuRadius = SettingsMetrics.menuRadius
-        public static let menuLeading = SettingsMetrics.menuLeading
-        public static let menuTrailing = SettingsMetrics.menuTrailing
-        public static let menuGlyph = SettingsMetrics.menuGlyph
-        public static let menuAlpha = SettingsMetrics.menuAlpha
-        /// `Switch` (861): 34 by 20, blue when on, white at 16 percent when
-        /// off, its knob 16 white with a shadow; off and still at 50 percent.
-        public static let switchWidth = SettingsMetrics.switchWidth
-        public static let switchHeight = SettingsMetrics.switchHeight
-        public static let switchKnob = SettingsMetrics.switchKnob
-        public static let switchInset = SettingsMetrics.switchInset
-        public static let switchOffAlpha = SettingsMetrics.switchOffAlpha
-        public static let switchShadowAlpha = SettingsMetrics.switchShadowAlpha
+        /// `Switch` (861): the Settings page's (`SettingsMetrics`), 34 by 20,
+        /// blue when on, white at 16 percent when off, its knob 16 white with
+        /// a shadow; off and still at 50 percent.
         public static let switchDisabledAlpha: CGFloat = 0.5
         /// `Bar` (1011): `h-[5px] rounded-full` on white at 8 percent, the
         /// blue at least 1.5 percent wide once it moved.
@@ -1364,10 +1338,10 @@ public enum Theme {
 
         // MARK: The buttons at the foot (ours)
 
-        /// The buttons' row, at the right, `inset` from the edges, 16 under
-        /// the page; a line over it while the page scrolls under it.
+        /// The buttons' row, at the right, `SettingsMetrics.pageInset` from
+        /// the edges, 16 under the page; a line over it while the page
+        /// scrolls under it.
         public static let footTop: CGFloat = 16
-        public static let footBottom = SettingsMetrics.pageInset
 
         /// The ground of a dialog: the web's `--theme-sheet`.
         public static var ground: NSColor { palette.dialog }

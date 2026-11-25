@@ -172,7 +172,7 @@ public final class OldCopyView: NSView, DialogSizing {
 
     private let header = DialogHeader(closeID: OldCopyID.dismiss)
     private let textLabel = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.soft, line: Theme.Dialog.textLine)
-    private let nameLabel = DialogText.label("Type the name of the workspace to remove it", size: Theme.Dialog.labelSize, color: Theme.Color.text)
+    private let nameLabel = DialogText.label("Type the name of the workspace to remove it", size: SettingsMetrics.labelFont, color: Theme.Color.text)
     private let secondLabel = DialogText.wrapping(size: Theme.Dialog.textSize, color: Theme.Color.text, line: Theme.Dialog.textLine)
     private let problemLabel = DialogText.label("", size: Theme.Dialog.textSize, color: Theme.Color.del)
     private let nameBox: DialogField
@@ -241,7 +241,7 @@ public final class OldCopyView: NSView, DialogSizing {
         Theme.Color.amber.setFill()
         NSBezierPath(
             ovalIn: NSRect(
-                x: Theme.Dialog.inset + (Theme.Dialog.markSlot - dot) / 2, y: secondLabel.frame.minY + (Theme.Dialog.textLine - dot) / 2, width: dot,
+                x: SettingsMetrics.pageInset + (Theme.Dialog.markSlot - dot) / 2, y: secondLabel.frame.minY + (Theme.Dialog.textLine - dot) / 2, width: dot,
                 height: dot)
         ).fill()
     }
@@ -277,20 +277,20 @@ public final class OldCopyView: NSView, DialogSizing {
 
     /// The width of the dialog, and its column of text.
     private static let width: CGFloat = 480
-    private static var column: CGFloat { width - 2 * Theme.Dialog.inset }
+    private static var column: CGFloat { width - 2 * SettingsMetrics.pageInset }
     private static var noteX: CGFloat { Theme.Dialog.markSlot + Theme.Dialog.markGap }
 
     /// The height of the dialog for its texts.
     private static func height(changed: Bool, second: String, error: Bool, body: String = OldCopyView.longestBody) -> CGFloat {
-        var height = Theme.Dialog.header + Theme.Dialog.top
-        height += paragraphHeight(body, color: Theme.Color.soft, width: column) + Theme.Dialog.rowPadding + Theme.Dialog.rowPadding
-        height += Theme.Dialog.labelLine + Theme.Dialog.headingBottom + Theme.Dialog.fieldHeight
+        var height = SettingsMetrics.header + SettingsMetrics.pageTop
+        height += paragraphHeight(body, color: Theme.Color.soft, width: column) + SettingsMetrics.rowPadding + SettingsMetrics.rowPadding
+        height += SettingsMetrics.labelLeading + SettingsMetrics.headingBottom + Theme.Dialog.fieldHeight
         if changed {
-            height += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
-            height += paragraphHeight(second, color: Theme.Color.text, width: column - noteX) + Theme.Dialog.rowPadding + Theme.Dialog.fieldHeight
+            height += SettingsMetrics.headingTop - SettingsMetrics.rowPadding
+            height += paragraphHeight(second, color: Theme.Color.text, width: column - noteX) + SettingsMetrics.rowPadding + Theme.Dialog.fieldHeight
         }
-        if error { height += Theme.Dialog.rowPadding + Theme.Dialog.textLine }
-        return height + Theme.Dialog.rowPadding + DialogGround.foot
+        if error { height += SettingsMetrics.rowPadding + Theme.Dialog.textLine }
+        return height + SettingsMetrics.rowPadding + DialogGround.foot
     }
 
     /// The longer of the two bodies, for the size of a sheet with no model.
@@ -305,27 +305,27 @@ public final class OldCopyView: NSView, DialogSizing {
 
     public override func layout() {
         super.layout()
-        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Theme.Dialog.header)
-        let pad = Theme.Dialog.inset
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: SettingsMetrics.header)
+        let pad = SettingsMetrics.pageInset
         let content = max(0, bounds.width - 2 * pad)
 
-        var y = Theme.Dialog.header + Theme.Dialog.top
+        var y = SettingsMetrics.header + SettingsMetrics.pageTop
         let textHeight = textLabel.height(forWidth: content)
         textLabel.frame = NSRect(x: pad, y: y, width: content, height: textHeight)
-        y += textHeight + 2 * Theme.Dialog.rowPadding
+        y += textHeight + 2 * SettingsMetrics.rowPadding
 
         let label = fittedSize(nameLabel)
-        nameLabel.frame = NSRect(x: pad, y: y + ((Theme.Dialog.labelLine - label.height) / 2).rounded(), width: content, height: label.height)
-        y += Theme.Dialog.labelLine + Theme.Dialog.headingBottom
+        nameLabel.frame = NSRect(x: pad, y: y + ((SettingsMetrics.labelLeading - label.height) / 2).rounded(), width: content, height: label.height)
+        y += SettingsMetrics.labelLeading + SettingsMetrics.headingBottom
         nameBox.frame = NSRect(x: pad, y: y, width: content, height: Theme.Dialog.fieldHeight)
         y += Theme.Dialog.fieldHeight
 
         if model.changedFiles != nil {
-            y += Theme.Dialog.headingTop - Theme.Dialog.rowPadding
+            y += SettingsMetrics.headingTop - SettingsMetrics.rowPadding
             let x = pad + Self.noteX
             let height = secondLabel.height(forWidth: content - Self.noteX)
             secondLabel.frame = NSRect(x: x, y: y, width: content - Self.noteX, height: height)
-            y += height + Theme.Dialog.rowPadding
+            y += height + SettingsMetrics.rowPadding
             againBox.frame = NSRect(x: pad, y: y, width: content, height: Theme.Dialog.fieldHeight)
             y += Theme.Dialog.fieldHeight
         } else {
@@ -335,14 +335,14 @@ public final class OldCopyView: NSView, DialogSizing {
         if !problemLabel.isHidden {
             let text = fittedSize(problemLabel)
             problemLabel.frame = NSRect(
-                x: pad, y: y + Theme.Dialog.rowPadding + ((Theme.Dialog.textLine - text.height) / 2).rounded(), width: content, height: text.height)
+                x: pad, y: y + SettingsMetrics.rowPadding + ((Theme.Dialog.textLine - text.height) / 2).rounded(), width: content, height: text.height)
         }
 
-        let buttonsY = bounds.height - Theme.Dialog.footBottom - Theme.Dialog.buttonHeight
+        let buttonsY = bounds.height - SettingsMetrics.pageInset - SettingsMetrics.buttonHeight
         let removeWidth = max(DialogButton.width(of: "Remove", style: .destructive), DialogButton.width(of: "Removing…", style: .destructive))
-        removeButton.frame = NSRect(x: bounds.width - pad - removeWidth, y: buttonsY, width: removeWidth, height: Theme.Dialog.buttonHeight)
+        removeButton.frame = NSRect(x: bounds.width - pad - removeWidth, y: buttonsY, width: removeWidth, height: SettingsMetrics.buttonHeight)
         let cancelWidth = DialogButton.width(of: "Cancel")
         cancelButton.frame = NSRect(
-            x: removeButton.frame.minX - Theme.Dialog.buttonGap - cancelWidth, y: buttonsY, width: cancelWidth, height: Theme.Dialog.buttonHeight)
+            x: removeButton.frame.minX - SettingsMetrics.buttonSpacing - cancelWidth, y: buttonsY, width: cancelWidth, height: SettingsMetrics.buttonHeight)
     }
 }
