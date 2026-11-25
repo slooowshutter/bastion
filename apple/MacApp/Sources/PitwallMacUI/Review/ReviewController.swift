@@ -252,6 +252,7 @@ public final class ReviewController {
             diff = nil
             diffError = ""
             diffLoading = false
+            diffAsked = nil
             selectedChange = nil
             fileDiff = nil
             fileDiffError = ""
@@ -546,7 +547,22 @@ public final class ReviewController {
             }
             if opened { loadDiff() }
             if diff == nil, !diffError.isEmpty {
-                hint("The changes were not read: \(diffError)", button: "Try again") { [weak self] in self?.loadDiff() }
+                // Card A1601: the engine's message as it comes, with its cause
+                // (CONTRACTS-16.md 2.2), never cut or capitalized ("macOS").
+                hintView(drawer).show(title: "The changes were not read.", detail: diffError, button: "Try again") { [weak self] in
+                    // The drawer says at once that it reads again.
+                    self?.diffError = ""
+                    self?.loadDiff()
+                    self?.changed()
+                }
+                return
+            }
+            if diff == nil {
+                // Card A1601: what the drawer waits for, never a bare "Loading…".
+                let machine = hosts().first { $0.chip.id == selection.hostID }?.chip.name ?? "its machine"
+                let text = Self.readingText(machine: machine, waited: diffAsked.map { now().timeIntervalSince($0) })
+                hintView(drawer).show(title: text.title, detail: text.detail, button: nil, action: nil)
+                countWhileReading()
                 return
             }
             let model = changesModel()
@@ -1155,6 +1171,55 @@ public final class ReviewController {
 
     // MARK: - Changes
 
+    /// Card A1601. When the read of a diff began while none had come: the
+    /// Changes drawer counts its wait from there (CONTRACTS-16.md 2.3).
+    private(set) var diffAsked: Date?
+    /// Card A1601. The clock of that count. A test gives its own.
+    var now: @MainActor () -> Date = { Date() }
+    private var readingTicker: Task<Void, Never>?
+
+    /// Card A1601 (CONTRACTS-16.md 2.3 rule 1). What the Changes drawer says
+    /// while no diff has come: what it reads, at once, and after
+    /// `Limits.slowHintAfter` how long in whole seconds and the likely
+    /// cause. `waited`: the time since the read began, `nil` before one.
+    nonisolated static func readingText(machine: String, waited: TimeInterval?) -> (title: String, detail: String) {
+        let title = "Reading the changes on \(machine)…"
+        guard let waited, waited >= Limits.slowHintAfter else { return (title, "") }
+        return (title, "No answer from git for \(Int(waited)) s. macOS may be waiting for an approval on \(machine).")
+    }
+
+    /// Card A1601. While the Changes drawer says that it reads, it draws
+    /// again at each whole second of the wait: the count is live.
+    private func countWhileReading() {
+        guard readingTicker == nil else { return }
+        readingTicker = Task { [weak self] in
+            while let wait = self?.untilNextSecond() {
+                try? await Task.sleep(for: .seconds(wait))
+                guard let self, !Task.isCancelled, self.shownDrawers.contains(.changes) else { break }
+                self.renderDrawer(.changes, opened: false)
+            }
+            self?.readingTicker = nil
+        }
+    }
+
+    /// The time until the count of the wait grows by one. `nil`: no wait shows.
+    private func untilNextSecond() -> TimeInterval? {
+        guard diff == nil, diffError.isEmpty, let asked = diffAsked else { return nil }
+        let waited = max(0, now().timeIntervalSince(asked))
+        return waited.rounded(.down) + 1 - waited
+    }
+
+    /// Card A1601. The fixture's pictures (`PitwallApp --fixture
+    /// --quiet-waits`): the sample's Changes as while its diff is on its
+    /// way since `asked`, or after its read failed with `error`.
+    func showSampleRead(asked: Date?, error: String = "") {
+        guard sample != nil else { return }
+        diff = nil
+        diffAsked = asked
+        diffError = error
+        changed()
+    }
+
     /// `diff_workspace`, and the diff of the selected file while the
     /// Changes drawer is open (CONTRACTS-6.md 4.3).
     public func loadDiff() {
@@ -1164,6 +1229,7 @@ public final class ReviewController {
             return
         }
         diffLoading = true
+        if diff == nil { diffAsked = now() }
         let mine = generation
         Task {
             let result = await Self.attempt { try await connection.diffWorkspace(workspaceID: key.workspaceID) }

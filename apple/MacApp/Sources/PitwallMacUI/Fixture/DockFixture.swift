@@ -110,6 +110,8 @@ extension Fixture {
                 root?.setNewerHost(nil) {}
             }
         }
+        // Card A1601: `--quiet-waits [state]`, from its own file (the program is not this card's).
+        window.showQuietWaitsSample(arguments: CommandLine.arguments)
         return window
     }
 
