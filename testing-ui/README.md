@@ -20,6 +20,29 @@ node shot.mjs      # screenshots in shots/ (needs the dev server)
 - `BRIEF.md`: the brief each design was made from.
 - `shot.mjs`: screenshots of a design into `shots/`.
 
+## Show links: open what was built, lit up
+
+The owner's rule (23 Nov 2026): every report of something built here ends with a link that opens it in the app, with the part that changed lit up by a pulsing ring. One link for each part. The dev server's port is the one running (4318 by default, 4329 in the gwangju workspace).
+
+```
+http://localhost:4318/?show=settings:machines.load.every              a setting: Settings opens on its section, its row lights up
+http://localhost:4318/?show=settings:machines                         a section of Settings
+http://localhost:4318/?show=settings:vault/elevenlabs                a block of a section (data-demo "vault-elevenlabs"), lit up
+http://localhost:4318/?show=dashboard:machines/machines-history       a Dashboard page, and the block with data-demo="machines-history"
+http://localhost:4318/?show=data:postgres                             a page of the Data tab
+http://localhost:4318/?show=project:environment                       a tab inside the Settings tab of the dock (General, Scripts, Agent, Environment, Icon)
+http://localhost:4318/?show=project:project.check                     the Settings tab of the dock, that setting's row lit up
+...&layout=notion or &layout=classic                                  first picks how the pages are built
+```
+
+- A setting's id is its `id` in `app/variants/v11-settings.ts`. A block's name is its `data-demo` attribute, the one the landing tour uses: give every new block one.
+- The handler is `app/shared/show-link.tsx`. A new kind of place (a chat, a file, a tool panel) is one more branch there, then one more line above.
+- Check the link before sending it: open it, or shoot it with Playwright, and look at the ring.
+
+## The Vault (Settings → Vault)
+
+Every API key Bastion needs, in one list: a key is pasted once, then shows only its start and last four characters. On a Mac it is kept in the Keychain; a Linux VM has no Keychain, so there it is a file only Bastion can read. `app/variants/v11-vault.tsx`; fake values, nothing reaches an engine.
+
 ## Grok Bot mirror (/grok)
 
 TODO 29 as a working test: Grok Bot, drawn in Graphite, from Grok Bot's own accessibility tree. The page reads the window about once a second with `agent-desktop`, and each click, switch or message here is done in Grok Bot, headless (no focus taken, no mouse moved). "All controls" makes one button for every control in the tree.
@@ -33,15 +56,21 @@ node --experimental-strip-types app/grok/map.check.mts
 - `grok-mcp.mjs`: the same, as an MCP server for any agent (`grok_bots`, `grok_read`, `grok_send`, `grok_controls`, `grok_act`). It calls the bridge, so `npm run grok` must run. Add it with `claude mcp add grok-bot -- node <this folder>/grok-mcp.mjs`. What an agent sends starts with "@Marc's agent", and it cannot click Log out, Install, Delete or the window's Close.
 - Grok Bot must be open, on the current desktop, with the screen unlocked: the Mac gives no accessibility tree for a window on another desktop or behind the lock screen.
 
+## Notion (v12)
+
+`/preview/v12`: Bastion drawn as Notion draws a workspace. A chat is a page (big title, properties, toggles, a callout for the approval), the branch opens in a side peek, the window has Notion's desktop tabs, and Home shows every workspace as a database, on a board or in a table. `app/variants/v12-notion.tsx`.
+
 ## Graphite Dock (v11)
 
-Graphite, the chosen look, where every panel is a tab that can be dragged anywhere, as in VS Code. The docking is the library Dockview (`dockview-react`); `app/variants/v11-graphite-dock.tsx` gives it the Graphite look and feeds it the panels. The layout is kept in localStorage under `testing-ui.v11.layout`.
+Graphite, the chosen look, where every panel is a tab that can be dragged anywhere, as in VS Code. The docking is the library Dockview (`dockview-react`); `app/variants/v11-graphite-dock.tsx` gives it the Graphite look and feeds it the panels. The layout is kept in localStorage under `testing-ui.v11.layout`. The gear after Changes, Files, Checks and Search is the Settings tab: the settings of the workspace's project, one per line in five tabs (General, Scripts, Agent, Environment, Icon), the same values as Settings → Projects (`v11-project-settings.tsx`, TODO 50.2). An icon picked there shows at once in the Sidebar and Home.
 
 ## The status bar (v11)
 
 A bar along the whole bottom of the window, as in VS Code and Cursor. `app/variants/statusbar/`: `catalog.ts` lists its 22 items (each from a section of `docs/TODO.md` on main: the Mac, the branch, the checks, what runs in the workspace, who needs you, the model, the 5-hour window, an update…), the presets and the 20 looks; `items.tsx` makes the items from the shared state, so they follow the workspace (allow the dev server in the chat and the bar warns that web runs twice); `v01-classic.tsx` to `v20-well.tsx` are the looks; `index.tsx` holds the bar, its menus and its picker (the third floating picker, "Bar"). Settings (⌘,) → Status bar shows or hides it, picks its look, and turns each item on or off, with five sets in one click (Calm, Agents, Code, Usage, Everything) and the bar live on top. A right-click on the bar does the same, as in VS Code. The bar is off in the frame of the landing page.
 
 ## Themes and the Theme page of Settings
+
+The Notion theme (`notion`) is Notion's dark theme: its warm greys with the page darker than the sidebar, flush panels, and its own tab shape, quiet tabs with a line in the text color under the one in front (`theme-explorer.css`). The first panel of the dock is the Sidebar (`v11-sidebar.tsx`, panel id still `workspaces`): a search of the branch, Home and Needs you, which open Home (the Dashboard) as a tab in the middle, then every workspace with its project's icon and its agent's state on that icon's corner.
 
 `app/variants/theme-explorer.tsx` holds the themes, the picker beside the versions, and what the owner changed of each theme (localStorage `pitwall-themes.custom`). A theme brings its own tab style and how its panels meet: apart by a gap, or flush with one line between them (Flush and Underline themes). Every theme has depth, made from its own colors (`surfacesOf`): the tab bars and side panels step back, chats and files are lit, cards lift. Settings (⌘,) → Theme changes any of it for the theme in front: gap or line, the depth (Flat is one color), the gap, the corners, the line color, the tab style, the six colors, and the colors of code by kind (variables, keywords, strings…, `customSyntax` in `app/shared/highlight.ts`). Every change shows at once in the preview at the top of the page and in the app. "Reset to defaults" at the top of the page gives the theme back as it was made, with the code colors. `node tests/theme/customize.mjs` proves it.
 

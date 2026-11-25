@@ -10,6 +10,8 @@ import { VariantB } from "./variant-b";
 import { VariantC } from "./variant-c";
 import { VariantD } from "./variant-d";
 import { VariantE } from "./variant-e";
+import { useLayout } from "../../../notion-layout/store";
+import { NotionData } from "../../../notion-layout/data";
 
 export const meta: PageMeta = {
     id: "home",
@@ -28,6 +30,8 @@ const views: Record<string, (props: { home: Home }) => React.ReactNode> = { a: V
 
 export function Page({ variant, state }: PageProps) {
     const home = useHome(state);
+    const layout = useLayout();
+    if (layout === "notion") return <NotionData home={home} />;
     const View = views[variant] ?? VariantA;
     return <View home={home} />;
 }

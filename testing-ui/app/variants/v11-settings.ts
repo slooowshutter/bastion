@@ -2,14 +2,15 @@
 // Fake values: nothing here reaches an engine. The rows that change the look of v11 say so in `live`.
 
 import type { LucideIcon } from "lucide-react";
-import { Bell, Bot, Code, FolderGit2, Gauge, Keyboard, Laptop, MessageSquare, Palette, PanelBottom, ShieldCheck, SquareTerminal, SwatchBook, User } from "lucide-react";
+import { Bell, Bot, Code, FolderGit2, Gauge, Keyboard, Laptop, MessageSquare, Palette, PanelBottom, ShieldCheck, SquareTerminal, SwatchBook, User, Vault } from "lucide-react";
 import { efforts, hosts, models, workspaces, type HostId } from "../shared/data";
 import { codeColors } from "../shared/code-colors";
 import { tokenRoles, type Syntax } from "../shared/highlight";
 import { DEPTH, tabStyles, themes } from "./theme-explorer";
 import { catalog, groups, itemKey, styles } from "./statusbar/catalog";
+import { layouts } from "../notion-layout/store";
 
-export type SectionId = "account" | "usage" | "appearance" | "theme" | "statusbar" | "chat" | "editor" | "terminal" | "notifications" | "approvals" | "projects" | "agents" | "machines" | "shortcuts";
+export type SectionId = "account" | "usage" | "appearance" | "theme" | "statusbar" | "chat" | "editor" | "terminal" | "notifications" | "approvals" | "projects" | "agents" | "machines" | "vault" | "shortcuts";
 
 export type Section = { id: SectionId; label: string; icon: LucideIcon; /** The word before the colon in the palette, as in "Editor: Font size". */ category: string };
 
@@ -33,6 +34,7 @@ export const sectionGroups: Section[][] = [
         { id: "projects", label: "Projects", icon: FolderGit2, category: "Project" },
         { id: "agents", label: "Agents", icon: Bot, category: "Agents" },
         { id: "machines", label: "Machines", icon: Laptop, category: "Machines" },
+        { id: "vault", label: "Vault", icon: Vault, category: "Vault" },
     ],
     [{ id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard, category: "Preferences" }],
 ];
@@ -203,6 +205,17 @@ export const settings: Setting[] = [
             { value: "system", label: "Match the system" },
             { value: "dark", label: "Dark" },
         ],
+    },
+    {
+        id: "appearance.layout",
+        section: "appearance",
+        label: "Layout",
+        description: "How pages are built. Notion draws them in Notion's style: clean rows, tags, callouts and toggles, with few boxes.",
+        keywords: "notion page design system cards table",
+        kind: "choice",
+        look: "segmented",
+        initial: "classic",
+        options: layouts.map((layout) => ({ value: layout.id, label: layout.label, note: layout.note })),
     },
     {
         id: "appearance.uiFont",
@@ -430,13 +443,40 @@ export const settings: Setting[] = [
 
     // Projects
     { id: "projects.folder", section: "projects", label: "Projects folder", description: "Where a clone or a new project goes, on each machine.", kind: "text", initial: "~/Code", mono: true },
-    { id: "project.baseBranch", section: "projects", project: true, label: "Base branch", description: "New workspaces start from it.", kind: "text", initial: "main", mono: true, byRepo: { fitfight: "develop" } },
-    { id: "project.branchPrefix", section: "projects", project: true, label: "Branch prefix", kind: "text", initial: "bern/", mono: true, byRepo: { "voice-agent": "amman-v2/" } },
-    { id: "project.copy", section: "projects", project: true, label: "Files to copy", description: "Copied from the main folder into each new workspace.", kind: "text", initial: ".env*", mono: true },
-    { id: "project.shared", section: "projects", project: true, label: "Shared folders", description: "Linked, not copied, so every workspace sees the same files.", kind: "text", initial: "", placeholder: "None", mono: true, byRepo: { fitfight: "FitFight/Pods" } },
+    { id: "project.remote", section: "projects", project: true, group: "Branches", label: "Remote", description: "Where branches are pushed and pull requests open.", kind: "text", initial: "origin", mono: true },
+    { id: "project.baseBranch", section: "projects", project: true, group: "Branches", label: "Base branch", description: "New workspaces start from it.", kind: "text", initial: "main", mono: true, byRepo: { fitfight: "develop" } },
+    { id: "project.branchPrefix", section: "projects", project: true, group: "Branches", label: "Branch prefix", kind: "text", initial: "bern/", mono: true, byRepo: { "voice-agent": "amman-v2/" } },
+    { id: "project.copy", section: "projects", project: true, group: "Files", label: "Files to copy", description: "Copied from the main folder into each new workspace.", kind: "text", initial: ".env*", mono: true },
+    { id: "project.shared", section: "projects", project: true, group: "Files", label: "Shared folders", description: "Linked, not copied, so every workspace sees the same files.", kind: "text", initial: "", placeholder: "None", mono: true, byRepo: { fitfight: "FitFight/Pods" } },
     { id: "project.setup", section: "projects", project: true, group: "Setup", label: "Setup command", description: "Typed into a Setup terminal when a workspace is made.", kind: "text", initial: "pnpm install", mono: true, byRepo: { pitwall: "cargo build", "voice-agent": "uv sync" } },
     { id: "project.setupAuto", section: "projects", project: true, group: "Setup", label: "Run it by itself", description: "Off: the command waits in the Setup tab for you to press Return.", kind: "toggle", initial: false, byRepo: { fitfight: true } },
     { id: "project.rebuildable", section: "projects", project: true, group: "Setup", label: "Rebuildable folders", description: "Left out of copies and backups, since the setup command makes them again.", kind: "text", initial: "node_modules, .next", mono: true, byRepo: { pitwall: "target", "voice-agent": ".venv" } },
+    { id: "project.run", section: "projects", project: true, group: "Run", label: "Run command", description: "The Run button of a workspace starts it, on the workspace's own port.", kind: "text", initial: "pnpm dev --port $PITWALL_PORT", mono: true, byRepo: { pitwall: "cargo run", "voice-agent": "uv run agent.py" } },
+    { id: "project.archive", section: "projects", project: true, group: "Run", label: "Archive command", description: "Runs before a workspace is archived, to stop what it started.", kind: "text", initial: "", placeholder: "None", mono: true, byRepo: { blend: "docker compose down" } },
+    { id: "project.check", section: "projects", project: true, group: "Run", label: "Check command", description: "Runs before a pull request opens. The branch is done when it passes.", kind: "text", initial: "pnpm test", mono: true, byRepo: { pitwall: "cargo test", "voice-agent": "uv run pytest" } },
+    { id: "project.preview", section: "projects", project: true, group: "Run", label: "Preview path", description: "Run opens the dev server at this path.", kind: "text", initial: "/", mono: true, byRepo: { fitfight: "/fights" } },
+    { id: "project.model", section: "projects", project: true, group: "New chats", label: "Model", description: "New chats of this project start with it.", kind: "choice", initial: models[0].id, options: models.map((model) => ({ value: model.id, label: model.name, note: model.agent })) },
+    { id: "project.effort", section: "projects", project: true, group: "New chats", label: "Effort", kind: "choice", initial: "Extra high", options: efforts.map((effort) => ({ value: effort, label: effort })), byRepo: { blend: "High" } },
+    { id: "project.prompt", section: "projects", project: true, group: "New chats", label: "Project prompt", description: "Added to the start of every chat of this project.", kind: "text", initial: "", placeholder: "None", byRepo: { fitfight: "Use pnpm. Ask before a database migration." } },
+    {
+        id: "project.done",
+        section: "projects",
+        project: true,
+        group: "Limits",
+        label: "When a chat is done",
+        description: "What the agent may do with its work. The engine holds it to this, not the prompt.",
+        keywords: "merge push pull request review level",
+        kind: "choice",
+        initial: "you",
+        options: [
+            { value: "main", label: "Push to main" },
+            { value: "ai", label: "PR, AI review" },
+            { value: "you", label: "PR, you review" },
+            { value: "locked", label: "Locked", note: "Asks before a push" },
+        ],
+        byRepo: { blend: "ai", pitlane: "main" },
+    },
+    { id: "project.ask", section: "projects", project: true, group: "Limits", label: "Ask before editing", description: "An agent stops and asks before it changes these paths, at any level.", kind: "text", initial: ".github/workflows, .env*", mono: true, byRepo: { fitfight: ".github/workflows, .env*, supabase/migrations" } },
 
     // Agents
     { id: "agents.claudePath", section: "agents", group: "Installed", label: "Claude Code program", kind: "text", initial: "/opt/homebrew/bin/claude", mono: true },
@@ -460,7 +500,84 @@ export const settings: Setting[] = [
     // Machines
     { id: "machines.newOn", section: "machines", group: "New workspaces", label: "Run new workspaces on", kind: "choice", initial: "home", options: hostChoices },
     { id: "machines.awake", section: "machines", group: "New workspaces", label: `Keep ${hosts.home.name} awake while agents work`, kind: "toggle", initial: true },
+    // The load of each Mac: read often, kept as minutes, and in full around a spike (docs/TODO.md 3.9).
+    {
+        id: "machines.load.every",
+        section: "machines",
+        group: "Load history",
+        label: "Read the load every",
+        description: "The processor, the memory, the disk, the network and the battery of each Mac. A Mac that sleeps is not read.",
+        keywords: "metrics sample interval poll ping cpu memory",
+        kind: "choice",
+        look: "segmented",
+        initial: "5",
+        options: ["1", "2", "5", "10", "30"].map((value) => ({ value, label: `${value} s` })),
+    },
+    {
+        id: "machines.load.readingsFor",
+        section: "machines",
+        group: "Load history",
+        label: "Keep every reading for",
+        description: "The Hour chart and the spike finder read them. After that, each minute keeps its mean and its peak.",
+        keywords: "metrics raw retention seconds",
+        kind: "choice",
+        look: "segmented",
+        initial: "1",
+        options: [
+            { value: "1", label: "1 hour" },
+            { value: "6", label: "6 hours" },
+            { value: "24", label: "1 day" },
+        ],
+    },
+    {
+        id: "machines.load.minutesFor",
+        section: "machines",
+        group: "Load history",
+        label: "Keep minutes for",
+        description: "The mean and the peak of each minute. The charts of the Machines page go back this far.",
+        keywords: "metrics retention history days",
+        kind: "choice",
+        look: "segmented",
+        initial: "90",
+        options: [
+            { value: "30", label: "30 days" },
+            { value: "90", label: "90 days" },
+            { value: "365", label: "1 year" },
+            { value: "always", label: "Always" },
+        ],
+    },
+    { id: "machines.load.spikes", section: "machines", group: "Load history", label: "Keep spikes in full", description: "A minute that jumps or swings keeps every reading, with the minute before and the minute after it. A quiet minute keeps only its mean and its peak.", keywords: "outlier anomaly detail variability", kind: "toggle", initial: true },
+    {
+        id: "machines.load.sensitivity",
+        section: "machines",
+        group: "Load history",
+        label: "What counts as a spike",
+        description: "Normal: a reading far from the 10 minutes before it, a minute that swings much more than usual, or the processor above 90%.",
+        keywords: "outlier anomaly threshold sensitivity",
+        kind: "choice",
+        look: "segmented",
+        initial: "normal",
+        showIf: { id: "machines.load.spikes", is: "true" },
+        options: [
+            { value: "low", label: "Big jumps" },
+            { value: "normal", label: "Normal" },
+            { value: "high", label: "Small ones too" },
+        ],
+    },
 ];
+
+/**
+ * About how much disk the load history takes on each Mac, in megabytes, with these settings. Eight numbers a reading:
+ * about 30 bytes a reading and 45 bytes a minute in SQLite. A spike keeps its readings on about 2, 5 or 12% of minutes.
+ * With "always", the size of one year.
+ */
+export function loadHistorySize(get: (id: string) => Value): number {
+    const perMinute = 60 / Number(get("machines.load.every"));
+    const days = get("machines.load.minutesFor") === "always" ? 365 : Number(get("machines.load.minutesFor"));
+    const spiky = get("machines.load.spikes") === true ? { low: 0.02, normal: 0.05, high: 0.12 }[String(get("machines.load.sensitivity"))] ?? 0.05 : 0;
+    const bytes = Number(get("machines.load.readingsFor")) * 60 * perMinute * 30 + days * 1440 * (45 + spiky * perMinute * 30);
+    return bytes / 1e6;
+}
 
 export const settingById = new Map(settings.map((setting) => [setting.id, setting]));
 

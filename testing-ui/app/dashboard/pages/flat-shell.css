@@ -1,0 +1,43 @@
+/*
+ * Habits and Memory use affectUI's app shell, which draws its page as a rounded box, and the item in front in a second
+ * rounded box under a tab with a close button. Inside Home that is a box in a box in a box. Here the shell is flat: the
+ * list stands on the page, and the item in front is a column beside it, set apart by one line. Nothing to close.
+ */
+
+.aui-theme.aui-theme :is([data-dashboard-page="habits"], [data-dashboard-page="memory"]) .ui-as__page {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+.aui-theme.aui-theme :is([data-dashboard-page="habits"], [data-dashboard-page="memory"]) .ui-as__bar--main {
+    padding-left: 0;
+    box-shadow: none !important;
+}
+.aui-theme.aui-theme :is([data-dashboard-page="habits"], [data-dashboard-page="memory"]) .ui-as__wa {
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: var(--ui-as-pw-open) !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: inset 1px 0 0 var(--ui-as-line) !important;
+}
+/* The tab of the item in front, its close button and the button that folds the column: one item, nothing to switch. */
+.aui-theme.aui-theme :is([data-dashboard-page="habits"], [data-dashboard-page="memory"]) .ui-as__wa-head {
+    display: none !important;
+}
+.aui-theme.aui-theme :is([data-dashboard-page="habits"], [data-dashboard-page="memory"]) .ui-as__wa-body {
+    margin: 0 !important;
+    padding-left: 8px;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+/* Home uses the whole width: the habits are not a narrow column in the middle of the page. */
+.aui-theme.aui-theme [data-dashboard-page="habits"] .ui-asch-col {
+    max-width: none;
+    margin: 0;
+    padding: 20px 28px 48px 21px;
+}

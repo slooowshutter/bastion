@@ -7,6 +7,7 @@
 // Settings live in one small store outside React (useSyncExternalStore), so any panel can read
 // them, including the ones the docking library draws through its own portals.
 
+import { setLayout, useLayout } from "../notion-layout/store";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "framer-motion";
@@ -22,6 +23,7 @@ import {
     initialOf,
     installedAgents,
     labelOf,
+    loadHistorySize,
     machines,
     repos,
     sectionGroups,
@@ -38,10 +40,11 @@ import {
     type Value,
 } from "./v11-settings";
 import { StatusBar } from "./statusbar";
+import { VaultSection } from "./v11-vault";
 import { catalog, itemKey, presets } from "./statusbar/catalog";
 
 // The Graphite palette of v11, plus the one blue of the Claude app's settings (switches, bars, matched letters).
-const c = {
+export const c = {
     window: "var(--theme-window, #161615)",
     dialog: "var(--theme-sheet, #212120)",
     menu: "var(--theme-menu, #2A2A29)",
@@ -58,7 +61,7 @@ const c = {
     blue: "#4F86EC",
     match: "#9DBDFF",
 };
-const stroke = 1.6;
+export const stroke = 1.6;
 const ease: [number, number, number, number] = [0.2, 0, 0, 1];
 const shadow = "0 0 0 1px rgba(255,255,255,0.08), 0 32px 64px -20px rgba(8,8,6,0.92), 0 8px 18px -8px rgba(8,8,6,0.6)";
 
@@ -113,7 +116,7 @@ const closePalette = () => update(() => ({ palette: null, preview: null }));
 /** Closes the palette and the Settings window, whichever is open. */
 export const closeOverlays = () => (current().palette || current().dialog ? update(() => ({ palette: null, dialog: null, preview: null })) : undefined);
 const closeSettings = () => update(() => ({ dialog: null }));
-const say = (text: string) => update(() => ({ toast: { text, key: Date.now() } }));
+export const say = (text: string) => update(() => ({ toast: { text, key: Date.now() } }));
 const setPreview = (preview: Store["preview"]) => update(() => ({ preview }));
 const remember = (id: string) => update((state) => ({ recent: [id, ...state.recent.filter((item) => item !== id)].slice(0, 6) }));
 
@@ -123,7 +126,9 @@ export function useSettings() {
     const { workspace, model, setModel, effort, setEffort } = useIde();
     const look = useThemeLook();
     const { code } = useCustoms();
+    const layout = useLayout();
     const get = (id: string, repo = workspace.repo): Value => {
+        if (id === "appearance.layout") return layout;
         if (id === "chat.model") return model.id;
         if (id === "chat.effort") return effort;
         if (state.preview?.id === id) return state.preview.value;
@@ -140,6 +145,7 @@ export function useSettings() {
         return valid ? saved : initialOf(setting, repo);
     };
     const set = (id: string, value: Value, repo = workspace.repo) => {
+        if (id === "appearance.layout") return setLayout(value === "notion" ? "notion" : "classic");
         if (id === "chat.model") return setModel(String(value));
         if (id === "chat.effort") return setEffort(value as Effort);
         if (id.startsWith("theme.")) return setThemeSetting(id, String(value));
@@ -858,7 +864,7 @@ function CommandPalette({ initial, actions }: { initial: string; actions: DockAc
 
 // The Settings window ------------------------------------------------------------------------------------
 
-function Switch({ on, label, onChange, disabled = false }: { on: boolean; label: string; onChange: (on: boolean) => void; disabled?: boolean }) {
+export function Switch({ on, label, onChange, disabled = false, small = false }: { on: boolean; label: string; onChange: (on: boolean) => void; disabled?: boolean; small?: boolean }) {
     return (
         <button
             type="button"
@@ -867,10 +873,10 @@ function Switch({ on, label, onChange, disabled = false }: { on: boolean; label:
             aria-label={label}
             disabled={disabled}
             onClick={() => onChange(!on)}
-            className="relative h-[20px] w-[34px] shrink-0 rounded-full transition-colors duration-150 disabled:opacity-50"
+            className={`relative shrink-0 rounded-full transition-colors duration-150 disabled:opacity-50 ${small ? "h-4 w-[28px]" : "h-[20px] w-[34px]"}`}
             style={{ background: on ? c.blue : "rgba(255,255,255,0.16)" }}
         >
-            <span className="absolute left-[2px] top-[2px] size-4 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.35)] transition-transform duration-150 motion-reduce:transition-none" style={{ transform: on ? "translateX(14px)" : "none" }} />
+            <span className={`absolute left-[2px] top-[2px] rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.35)] transition-transform duration-150 motion-reduce:transition-none ${small ? "size-3" : "size-4"}`} style={{ transform: on ? `translateX(${small ? 12 : 14}px)` : "none" }} />
         </button>
     );
 }
@@ -898,8 +904,8 @@ function Segmented({ options, value, label, onChange }: { options: Choice[]; val
     );
 }
 
-/** A choice from a list, drawn over the window so that the scroll of the pane does not cut it. */
-function Select({ options, value, label, onChange, fonts }: { options: Choice[]; value: string; label: string; onChange: (value: string) => void; fonts?: Record<string, string> }) {
+/** A choice from a list, drawn over the window so that the scroll of the pane does not cut it. `compact`: the small one of the Settings tab, which fills its row. */
+export function Select({ options, value, label, onChange, fonts, compact = false }: { options: Choice[]; value: string; label: string; onChange: (value: string) => void; fonts?: Record<string, string>; compact?: boolean }) {
     const [open, setOpen] = useState<DOMRect | null>(null);
     const ref = useDismiss<HTMLDivElement>(open !== null, () => setOpen(null));
     const listRef = useRef<HTMLDivElement>(null);
@@ -924,7 +930,7 @@ function Select({ options, value, label, onChange, fonts }: { options: Choice[];
     };
     const top = open ? Math.min(open.bottom + 6, window.innerHeight - Math.min(options.length * 32 + 12, 320) - 12) : 0;
     return (
-        <div ref={ref} className="shrink-0">
+        <div ref={ref} className={compact ? "min-w-0 flex-1" : "shrink-0"}>
             <button
                 ref={buttonRef}
                 type="button"
@@ -932,7 +938,7 @@ function Select({ options, value, label, onChange, fonts }: { options: Choice[];
                 aria-expanded={open !== null}
                 aria-label={`${label}: ${chosen?.label ?? value}`}
                 onClick={(event) => setOpen(open ? null : event.currentTarget.getBoundingClientRect())}
-                className="flex h-8 min-w-[132px] items-center gap-2 rounded-[8px] pl-3 pr-2 text-[13px] transition-colors duration-150 hover:bg-white/[0.09] aria-expanded:bg-white/[0.09]"
+                className={`flex items-center gap-2 transition-colors duration-150 hover:bg-white/[0.09] aria-expanded:bg-white/[0.09] ${compact ? "h-[26px] w-full rounded-[6px] pl-2 pr-1.5 text-[12.5px]" : "h-8 min-w-[132px] rounded-[8px] pl-3 pr-2 text-[13px]"}`}
                 style={{ background: "rgba(255,255,255,0.06)", color: c.text, fontFamily: fonts?.[value] }}
             >
                 <span className="flex-1 truncate text-left">{chosen?.label ?? value}</span>
@@ -977,7 +983,8 @@ function Select({ options, value, label, onChange, fonts }: { options: Choice[];
 }
 
 /** A text that saves when it loses focus or on Return. */
-function TextField({ value, label, mono, placeholder, onChange }: { value: string; label: string; mono?: boolean; placeholder?: string; onChange: (value: string) => void }) {
+/** `compact`: the small field of the Settings tab, which fills its row. */
+export function TextField({ value, label, mono, placeholder, compact = false, onChange }: { value: string; label: string; mono?: boolean; placeholder?: string; compact?: boolean; onChange: (value: string) => void }) {
     const [draft, setDraft] = useState(value);
     useEffect(() => setDraft(value), [value]);
     const save = () => {
@@ -994,13 +1001,13 @@ function TextField({ value, label, mono, placeholder, onChange }: { value: strin
             onKeyDown={(event) => {
                 if (event.key === "Enter") event.currentTarget.blur();
             }}
-            className={`h-8 w-[264px] shrink-0 rounded-[8px] px-3 outline-none transition-shadow duration-150 placeholder:text-[var(--mute)] focus:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)] ${mono ? "font-[family-name:var(--code-font)] text-[12.5px]" : "text-[13px]"}`}
+            className={`${compact ? "h-[26px] min-w-0 flex-1 rounded-[6px] px-2" : "h-8 w-[264px] shrink-0 rounded-[8px] px-3"} outline-none transition-shadow duration-150 placeholder:text-[var(--mute)] focus:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)] ${mono ? `font-[family-name:var(--code-font)] ${compact ? "text-[12px]" : "text-[12.5px]"}` : "text-[13px]"}`}
             style={{ background: c.field, color: c.text, boxShadow: `inset 0 0 0 1px ${c.line}` }}
         />
     );
 }
 
-function Button({ children, onClick }: { children: ReactNode; onClick?: () => void }) {
+export function Button({ children, onClick }: { children: ReactNode; onClick?: () => void }) {
     return (
         <button type="button" onClick={onClick} className="h-[30px] shrink-0 rounded-[8px] px-3 text-[13px] transition-colors duration-150 hover:bg-white/[0.12]" style={{ background: "rgba(255,255,255,0.08)", color: c.text }}>
             {children}
@@ -1099,7 +1106,7 @@ function ThemeSwatch({ id }: { id: string }) {
     const radius = lines ? 0 : Math.min(look.radius * 0.4, 7);
     // The frame on the left steps back; the work on the right is lit, under a tab bar in the frame's color.
     const { frame, work } = surfacesOf(look);
-    const tab = look.shape === "underline" ? { boxShadow: `inset 0 -2px ${accent}` } : look.shape === "cursor" || look.shape === "framed" ? { boxShadow: `inset 0 2px ${accent}`, background: look.shape === "cursor" ? work : raised } : { background: raised, borderRadius: look.shape === "capsule" ? 999 : 3 };
+    const tab = look.shape === "underline" ? { boxShadow: `inset 0 -2px ${accent}` } : look.shape === "notion" ? { boxShadow: `inset 0 -2px ${text}` } : look.shape === "cursor" || look.shape === "framed" ? { boxShadow: `inset 0 2px ${accent}`, background: look.shape === "cursor" ? work : raised } : { background: raised, borderRadius: look.shape === "capsule" ? 999 : 3 };
     const bar = (width: string, color: string) => <span className="block h-[3px] rounded-full" style={{ width, background: color }} />;
     return (
         <span className="flex h-[60px] overflow-hidden rounded-[7px]" style={{ background: windowColor, padding: lines ? 0 : "0 4px 4px", gap: lines ? 0 : 4, borderTop: lines ? `1px solid ${line}` : undefined }}>
@@ -1542,6 +1549,9 @@ function AgentsSection({ flash }: { flash?: string }) {
 }
 
 function MachinesSection({ flash }: { flash?: string }) {
+    const { get } = useSettings();
+    const size = loadHistorySize((id) => get(id, ""));
+    const always = get("machines.load.minutesFor", "") === "always";
     return (
         <>
             {machines.map((machine) => {
@@ -1569,7 +1579,7 @@ function MachinesSection({ flash }: { flash?: string }) {
                     </div>
                 );
             })}
-            <Rows section="machines" repo="" flash={flash} />
+            <Rows section="machines" repo="" flash={flash} asides={{ "Load history": `${size < 1 ? "Under 1 MB" : `About ${Math.round(size)} MB`} on each Mac${always ? " a year" : ""}` }} />
         </>
     );
 }
@@ -1637,7 +1647,7 @@ function ThemePreview() {
             </div>
             <div className="flex h-[150px]" style={lines ? { borderTop: `1px solid ${line}` } : { padding: `0 ${look.gap}px ${look.gap}px`, gap: look.gap }}>
                 <div className="flex w-[132px] shrink-0 flex-col overflow-hidden" style={panel(true)}>
-                    {tabs(["Workspaces"])}
+                    {tabs(["Sidebar"])}
                     <div className="flex flex-col gap-px px-1.5 pt-1 text-[11px]">
                         {["Standings tie-break", "Conductor IDE", "Strava TOS"].map((name, index) => (
                             <span key={name} className="flex h-[22px] items-center gap-1.5 truncate rounded-[5px] px-1.5" style={{ color: index === 0 ? text : soft, background: index === 0 ? "var(--theme-press)" : undefined }}>
@@ -1819,7 +1829,7 @@ function StatusBarSection({ flash }: { flash?: string }) {
     );
 }
 
-const sectionNotes: Partial<Record<SectionId, string>> = { usage: `${claudeAccounts.length} accounts` };
+const sectionNotes: Partial<Record<SectionId, string>> = { usage: `${claudeAccounts.length} accounts`, vault: "API keys" };
 
 function SettingsDialog() {
     const { dialog } = useStore();
@@ -1971,6 +1981,7 @@ function SettingsDialog() {
                                         {section === "projects" ? <ProjectsSection key={workspace.repo} flash={flash} /> : null}
                                         {section === "agents" ? <AgentsSection flash={flash} /> : null}
                                         {section === "machines" ? <MachinesSection flash={flash} /> : null}
+                                        {section === "vault" ? <VaultSection /> : null}
                                         {section === "shortcuts" ? <ShortcutsSection query="" /> : null}
                                         {section === "theme" ? <ThemeSection flash={flash} repo={workspace.repo} /> : null}
                                         {section === "statusbar" ? <StatusBarSection flash={flash} /> : null}

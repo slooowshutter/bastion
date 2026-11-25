@@ -21,6 +21,14 @@ export type KpiSeries = {
   values: (number | null)[];
 };
 
+/** A list under a point's values in the tooltip, e.g. what made them: a head line, a column name, rows */
+export type KpiTipList = {
+  head: string;
+  /** Name of the value column, at the right of the head line */
+  side?: string;
+  rows: { label: string; note?: string; value: string }[];
+};
+
 export type KpiChartProps = {
   /** Label above the number */
   title: string;
@@ -36,6 +44,8 @@ export type KpiChartProps = {
   series: KpiSeries[];
   /** Formats axis, tooltip and delta values – compact by default, e.g. 1.2k */
   format?: (n: number) => string;
+  /** A list under the values of a point – the tooltip gets wider */
+  tooltipList?: (index: number) => KpiTipList | null;
   /** Line under the chart */
   footer?: string;
   /** Point that stays highlighted while nobody hovers */
@@ -56,6 +66,7 @@ export function KpiChart({
   delta,
   labels: rawLabels,
   tooltipLabels,
+  tooltipList,
   series: rawSeries,
   format,
   footer,
@@ -246,6 +257,7 @@ export function KpiChart({
 
   const rows = shownAt === null ? [] : series.map((s, k) => ({ s, k, v: at(s, shownAt) })).sort((a, b) => (b.v ?? -Infinity) - (a.v ?? -Infinity) || a.k - b.k);
   const header = shownAt === null ? "" : (tooltipLabels?.[shownAt] ?? labels[shownAt] ?? "");
+  const list = shownAt === null || !tooltipList ? null : tooltipList(shownAt);
   const tone = typeof delta === "number" && Number.isFinite(delta) ? (delta > 0 ? "up" : delta < 0 ? "down" : "flat") : null;
 
   return (
@@ -324,7 +336,7 @@ export function KpiChart({
             </>
           )}
           <div ref={tipBox} className="ui-kpic__tipbox">
-            <div className="ui-kpic__tip" role="status" aria-live="polite" aria-atomic="true" data-on={index !== null || undefined}>
+            <div className="ui-kpic__tip" role="status" aria-live="polite" aria-atomic="true" data-on={index !== null || undefined} data-wide={tooltipList ? "" : undefined}>
               {shownAt !== null && (
                 <>
                   <p className="ui-kpic__tip-head" dir="auto">
@@ -341,6 +353,27 @@ export function KpiChart({
                       </li>
                     ))}
                   </ul>
+                  {list && (
+                    <div className="ui-kpic__tip-list">
+                      <p className="ui-kpic__tip-sub">
+                        <span dir="auto">{list.head}</span>
+                        {list.side && <span>{list.side}</span>}
+                      </p>
+                      {list.rows.length > 0 && (
+                        <ul className="ui-kpic__tip-rows">
+                          {list.rows.map((row, k) => (
+                            <li key={k} className="ui-kpic__tip-row">
+                              <span className="ui-kpic__tip-name">{row.label}</span>
+                              <span className="ui-kpic__tip-label" dir="auto">
+                                {row.note}
+                              </span>
+                              <span className="ui-kpic__tip-value">{row.value}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -608,6 +641,22 @@ const css = /* css */ `
 .ui-kpic__key { flex: none; width: 8px; height: 8px; border-radius: 2px; }
 .ui-kpic__tip-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-kpic-text); }
 .ui-kpic__tip-value { flex: none; margin-left: 12px; font-variant-numeric: tabular-nums; color: var(--ui-kpic-ink); }
+/* The list under the values: a fixed width, so the tooltip does not change size from point to point */
+.ui-kpic__tip[data-wide] { width: min(272px, 80cqw); min-width: 0; max-width: none; }
+.ui-kpic__tip-list { margin: 5px -10px 0; padding: 5px 10px 0; border-top: 0.5px solid var(--ui-kpic-line); }
+.ui-kpic__tip-sub { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 20px; color: var(--ui-kpic-muted); font-variant-numeric: tabular-nums; }
+.ui-kpic__tip-sub span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ui-kpic__tip-name {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--aui-font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--ui-kpic-ink);
+}
+.ui-kpic__tip-name:empty { display: none; }
 
 .ui-kpic__empty {
   position: absolute;

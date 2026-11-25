@@ -11,8 +11,8 @@ import { Avatar } from "@/components/ui/avatar";
 import type { DashAgent, ToolId } from "./data";
 import type { DashboardPageId } from "./index";
 
-/** The column the page list and every page share: centered, 1,180 px at most, so text and blocks keep one left edge. */
-export const column = "mx-auto w-full max-w-[1180px] px-5";
+/** The column the page list and every page share: the whole width of Home, so blocks can sit side by side and in corners. */
+export const column = "w-full px-6";
 
 /**
  * The frame of a page: it fills the tab, scrolls inside it, and names itself for the landing page's tour.

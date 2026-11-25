@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { TokenColors, TokenRole } from "../shared/highlight";
 import { VariantSwitcher } from "../shared/variant-switcher";
+import { setLayout } from "../notion-layout/store";
 import "./theme-explorer.css";
 
-export type Shape = "cursor" | "framed" | "soft" | "capsule" | "underline" | "affect";
+export type Shape = "cursor" | "framed" | "soft" | "capsule" | "underline" | "affect" | "notion";
 /** Panels apart on the window color, or flush with one line between them, as in VS Code and Cursor. */
 export type Split = "gap" | "line";
 export type Theme = {
@@ -62,6 +63,8 @@ export const themes: Theme[] = [
     { id: "rosewood", name: "Rosewood", note: "Dusty rose accents on warm, rounded charcoal.", shape: "soft", colors: ["#21191a", "#302326", "#463438", "#f3e9e9", "#bea9ac", "#e5a9ae"], display: "newsreader" },
     { id: "terminal", name: "Terminal", note: "Flat black panels, square tabs and a green edge.", shape: "cursor", colors: ["#101512", "#19211b", "#2b3a2d", "#e0eee1", "#a1b5a3", "#88dc98"], display: "jetbrains" },
     // affectUI's own dark palette, radii and face (Inter), so its blocks sit in the app as they were drawn.
+    // Notion's own dark theme: its warm greys (the page darker than the sidebar around it), flush panels, quiet tabs, one blue.
+    { id: "notion", name: "Notion", note: "Notion's warm greys, flush panels and quiet tabs with a line under the one in front.", shape: "notion", colors: ["#252525", "#191919", "#262626", "#d4d4d4", "#9b9b9b", "#2383e2"], display: "system" },
     { id: "affect", name: "Affect", note: "affectUI's near-black, soft 16 px cards, Inter and one blue.", shape: "affect", colors: ["#0c0c0d", "#141415", "#222225", "#ededed", "#a1a1a6", "#4d8dff"], display: "inter", ui: "inter" },
 ];
 
@@ -75,6 +78,8 @@ const shapes: Record<Shape, { label: string; note: string; panel: number; tab: s
     soft: { label: "Soft", note: "Rounded tabs on a lighter fill", panel: 14, tab: "8px", block: "8px", inline: "1px", button: "8px", shadow: "none", active: "var(--theme-raised)", split: "gap", gap: 8, bar: 44 },
     capsule: { label: "Pill", note: "Round outlined tabs", panel: 18, tab: "999px", block: "7px", inline: "3px", button: "999px", shadow: "inset 0 0 0 1px var(--theme-line)", active: "var(--theme-raised)", split: "gap", gap: 8, bar: 44 },
     affect: { label: "Card", note: "Outlined tabs with soft corners", panel: 16, tab: "9px", block: "8px", inline: "2px", button: "9px", shadow: "inset 0 0 0 1px var(--theme-line)", active: "var(--theme-raised)", split: "gap", gap: 8, bar: 44 },
+    // Notion's view tabs: a soft pill on hover, and a line in the text color under the tab in front (theme-explorer.css draws it in the dock).
+    notion: { label: "Notion", note: "Quiet tabs with a line in the text color under the one in front", panel: 0, tab: "6px", block: "6px", inline: "1px", button: "6px", shadow: "inset 0 -2px var(--theme-text)", active: "transparent", split: "line", gap: 8, bar: 40 },
     underline: { label: "Underline", note: "A colored line under the tab in front", panel: 6, tab: "0", block: "0px", inline: "2px", button: "5px", shadow: "inset 0 -1px var(--theme-accent), 0 1px var(--theme-accent)", active: "transparent", split: "line", gap: 8, bar: 35 },
 };
 
@@ -101,6 +106,8 @@ export function setTheme(id: string, persist = true) {
     if (!themes.some((theme) => theme.id === id)) return;
     chosen = id;
     if (persist) window.localStorage.setItem(STORAGE_KEY, id);
+    // The Notion theme is a preset of all three: its colors, its tabs, and the Notion layout. Another theme keeps the layout.
+    if (id === "notion" && persist) setLayout("notion");
     notify();
 }
 /** The id of the theme in front. */
@@ -337,12 +344,14 @@ export function ThemeExplorer({ hidden = false }: { hidden?: boolean }) {
         if (theme.ui) variables["--theme-font-ui"] = faces[theme.ui];
         root.dataset.pitwallTheme = theme.id;
         root.dataset.pitwallSplit = look.split;
+        root.dataset.pitwallShape = look.shape;
         if (shape.active === "surface") root.dataset.pitwallTabFill = "surface";
         else delete root.dataset.pitwallTabFill;
         Object.entries(variables).forEach(([key, value]) => root.style.setProperty(key, value));
         return () => {
             delete root.dataset.pitwallTheme;
             delete root.dataset.pitwallSplit;
+            delete root.dataset.pitwallShape;
             delete root.dataset.pitwallTabFill;
             Object.keys(variables).forEach((key) => root.style.removeProperty(key));
         };
