@@ -39,7 +39,7 @@ struct RunLock<'a> {
 impl<'a> RunLock<'a> {
     /// `None`: another run holds the workspace.
     fn take(engine: &'a Engine, workspace_id: &str) -> Option<RunLock<'a>> {
-        let mut locks = engine.inner.run_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = crate::helpers::lock(&engine.inner.run_locks);
         locks.insert(workspace_id.to_string()).then(|| RunLock {
             engine,
             workspace_id: workspace_id.to_string(),
@@ -49,12 +49,7 @@ impl<'a> RunLock<'a> {
 
 impl Drop for RunLock<'_> {
     fn drop(&mut self) {
-        let mut locks = self
-            .engine
-            .inner
-            .run_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = crate::helpers::lock(&self.engine.inner.run_locks);
         locks.remove(&self.workspace_id);
     }
 }

@@ -48,7 +48,6 @@ use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::TalkEndReason;
 use pitwall_protocol::pb::talk_event::Event as TalkEvent;
-use pitwall_store::{Store, StoreError};
 use pitwall_term::registry::{TalkEvents, TalkInput, TalkLetGo, TalkOut, TalkSender, talk_channel};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -144,12 +143,7 @@ struct Seat {
 impl Drop for Seat {
     fn drop(&mut self) {
         self.ended.send_replace(true);
-        let mut running = self
-            .engine
-            .talks()
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut running = crate::helpers::lock(&self.engine.talks().running);
         if running.as_ref().is_some_and(|running| running.run == self.run) {
             *running = None;
         }
@@ -263,11 +257,11 @@ impl Engine {
     /// on this Mac and short waits; the next part takes them.
     #[doc(hidden)]
     pub fn set_talk_setup(&self, setup: TalkSetup) {
-        *self.talks().setup.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = setup;
+        *crate::helpers::lock(&self.talks().setup) = setup;
     }
 
     pub(crate) fn talk_setup(&self) -> TalkSetup {
-        self.talks().setup.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        crate::helpers::lock(&self.talks().setup).clone()
     }
 
     fn talks(&self) -> &Talks {
@@ -342,12 +336,7 @@ impl Engine {
             replace,
             ended: ended_seen,
         };
-        let before = self
-            .talks()
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(mine);
+        let before = crate::helpers::lock(&self.talks().running).replace(mine);
         let before = before.map(|before| {
             // A run that ended already took its receiver with it: nothing to tell.
             let _ = before.replace.send(());

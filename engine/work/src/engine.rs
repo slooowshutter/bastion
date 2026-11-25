@@ -252,7 +252,7 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let mut looks = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut looks = crate::helpers::lock(&self.table);
         looks.threads = looks.threads.saturating_sub(1);
         if looks.by_folder.get(&self.folder).is_some_and(|look| look.id == self.id) {
             looks.by_folder.remove(&self.folder);
@@ -269,7 +269,7 @@ async fn look_at_folder(
     look: impl FnOnce() -> std::io::Result<()> + Send + 'static,
 ) -> Result<(), EngineError> {
     let (Look { until, mut answer, .. }, ending) = {
-        let mut looks = table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut looks = crate::helpers::lock(table);
         let now = tokio::time::Instant::now();
         let joined = looks.by_folder.get(folder).filter(|waiting| {
             // macOS can keep a read blocked after the owner allowed pitwalld:
@@ -2117,16 +2117,11 @@ mod a978_tests {
     }
 
     fn newest(table: &Mutex<Looks>, folder: &Path) -> Option<Look> {
-        table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .by_folder
-            .get(folder)
-            .cloned()
+        crate::helpers::lock(table).by_folder.get(folder).cloned()
     }
 
     fn threads(table: &Mutex<Looks>) -> usize {
-        table.lock().unwrap_or_else(std::sync::PoisonError::into_inner).threads
+        crate::helpers::lock(table).threads
     }
 
     /// Waits until the thread of `look` has returned and its `Ending` has

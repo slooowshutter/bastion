@@ -22,7 +22,7 @@
 //! (the decoder already ended it at a turn end or a process end).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use pitwall_agent::hub::CallOutcome;
 use pitwall_agent::journal::Source;
@@ -85,7 +85,7 @@ impl Questions {
     /// A poisoned lock only means that another thread panicked while it
     /// held it; the map is still whole.
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Waiter>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::helpers::lock(&self.waiting)
     }
 
     /// Takes the waiter of a question: true for the one that decides.
