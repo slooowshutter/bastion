@@ -1243,3 +1243,10 @@ pub const ACCEPT_RETRY_WAIT: Duration = Duration::from_millis(100);
 /// A line of a secret with line breaks (a PEM key) shorter than this is not
 /// hidden on its own in `stderr.log`: it would hide ordinary text.
 pub const MCP_SECRET_LINE_MIN_BYTES: usize = 8;
+
+// ---- Fix wave "work" (25 Nov 2026).
+
+/// The most that `tools::run_to_vec` reads of the output of one tool that
+/// is read whole (a list of refs or of tracked paths): about a million ref
+/// names. Past it the run fails: a list is never cut.
+pub const TOOL_WHOLE_OUTPUT_MAX_BYTES: usize = 64 * 1024 * 1024;
