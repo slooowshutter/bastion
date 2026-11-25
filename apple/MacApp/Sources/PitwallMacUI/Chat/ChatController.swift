@@ -488,7 +488,7 @@ public final class ChatController {
         let keepsAgent = !record.parentChatID.isEmpty
         composer.newChatModels = keepsAgent ? [] : freshModels.filter { $0.agent != record.agent }
         composer.changesAgent = true
-        composer.nextAgent = nextAgentChoice(of: shown, record: record, choices: freshModels)
+        (composer.nextAgentName, composer.nextAgent) = nextAgentChoice(of: shown, record: record)
         if self.shown == shown { chatSettings.setModelCatalog(freshModels) }
         composer.effort = record.effort
         // The account picker (card A36a): only an agent `claude` changes
@@ -938,7 +938,7 @@ public final class ChatController {
     /// The lists of models that a host gave for the chats of an agent, as the
     /// composer's model menu shows them, each with the model its chat had
     /// when it was asked. Empty: none came yet.
-    private func knownModelLists(of agentID: String, onHost hostID: String) -> [(list: PWModelList, model: String)] {
+    func knownModelLists(of agentID: String, onHost hostID: String) -> [(list: PWModelList, model: String)] {
         let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
         return chats.filter { $0.agent == agentID }.compactMap { chat in
             guard let known = part5.modelLists[chat.chatID], case .loaded(let list) = known.state else { return nil }

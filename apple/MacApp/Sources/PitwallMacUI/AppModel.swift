@@ -1786,7 +1786,7 @@ public final class AppModel {
         drawer = nil
         work.render()
         chat.render()
-        if host.shownDrawers.contains(.tools), let shown = chat.shown, toolsAsked != toolsKey(shown.chatID, onHost: shown.hostID) {
+        if host.shownDrawers.contains(.tools), let shown = chat.shown, chatTools.needsRead(toolsKey(shown.chatID, onHost: shown.hostID)) {
             readChatTools()
         }
         review.render()
@@ -1863,13 +1863,10 @@ public final class AppModel {
     /// Card A952. Puts a card of the device tool on the screen, above the
     /// other windows. A test sets its own: no window comes on its screen.
     var presentDeviceCard: @MainActor (DeviceCardPanel) -> Void = { $0.orderFrontRegardless() }
-    /// The list of the chat on the screen, as its host gave it last, with
-    /// the agent that the chat had when it was asked: part 14, another
-    /// agent has other tools (CONTRACTS-14.md 8.2 point 4).
-    private var chatTools: (chatID: String, agent: String, tools: PWChatTools)?
-    /// The chat whose list was asked last for the Tools drawer, with its
-    /// agent then (`toolsKey`): a change of agent asks again.
-    private var toolsAsked: String?
+    /// The list of the chat on the screen, as its host gave it last, and
+    /// the chat whose list was asked last for the Tools drawer, each with
+    /// the agent of the chat then (part 14).
+    private var chatTools = ChatToolsCache()
     /// The chats whose list is being read, and those to read once more.
     private var toolsReading: Set<String> = []
     private var toolsReadAgain: Set<String> = []
@@ -2114,28 +2111,24 @@ extension AppModel {
     }
 
     private func toolsDrawerModel() -> ToolsDrawerModel? {
-        guard let shown = chat.shown, let listed = chatTools, listed.chatID == shown.chatID, let host = hosts[shown.hostID] else { return nil }
-        let agent = host.work.chats.first { $0.chatID == shown.chatID }?.agent ?? ""
+        guard let shown = chat.shown, let host = hosts[shown.hostID] else { return nil }
+        let key = toolsKey(shown.chatID, onHost: shown.hostID)
         // Part 14: the list of the agent before is not this agent's.
-        guard listed.agent == agent else { return nil }
-        var model = ToolsDrawerModel(tools: listed.tools, agentName: Self.agentName(agent), servers: host.tools.servers)
+        guard let tools = chatTools.tools(for: key) else { return nil }
+        var model = ToolsDrawerModel(tools: tools, agentName: Self.agentName(key.agent), servers: host.tools.servers)
         model.changedKeys = toolsChanged.keys(of: shown.chatID)
         return model
     }
 
-    /// Part 14. The chat and its agent of now, for `toolsAsked`.
-    private func toolsKey(_ chatID: String, onHost hostID: String) -> String {
-        "\(chatID)/\(agentOfChat(chatID, onHost: hostID))"
-    }
-
-    private func agentOfChat(_ chatID: String, onHost hostID: String) -> String {
-        hosts[hostID]?.work.chats.first { $0.chatID == chatID }?.agent ?? ""
+    /// Part 14. The chat and its agent of now, for `chatTools`.
+    private func toolsKey(_ chatID: String, onHost hostID: String) -> ChatToolsCache.Key {
+        ChatToolsCache.Key(chatID: chatID, agent: hosts[hostID]?.work.chats.first { $0.chatID == chatID }?.agent ?? "")
     }
 
     /// Reads the list of the chat on the screen (11.3).
     private func readChatTools() {
         guard let shown = chat.shown else { return }
-        toolsAsked = toolsKey(shown.chatID, onHost: shown.hostID)
+        chatTools.ask(toolsKey(shown.chatID, onHost: shown.hostID))
         readTools(of: shown.chatID, workspaceID: shown.workspaceID, onHost: shown.hostID)
     }
 
@@ -2149,7 +2142,7 @@ extension AppModel {
         }
         toolsReading.insert(chatID)
         // Part 14: the list is of the agent that the chat has now.
-        let agent = agentOfChat(chatID, onHost: hostID)
+        let key = toolsKey(chatID, onHost: hostID)
         Task { [weak self] in
             let result: Result<PWChatTools, any Error>
             do {
@@ -2161,7 +2154,7 @@ extension AppModel {
             self.toolsReading.remove(chatID)
             switch result {
             case .success(let tools):
-                if self.chat.shown?.chatID == chatID { self.chatTools = (chatID, agent, tools) }
+                if self.chat.shown?.chatID == chatID { self.chatTools.received(tools, for: key) }
                 if let organizationID = self.organizationID(ofWorkspace: workspaceID, onHost: hostID) {
                     self.organizationTools["\(hostID)/\(organizationID)"] = (chatID, tools)
                 }
@@ -3836,5 +3829,37 @@ extension AppModel {
     /// The cards of the device tool of a host that show now.
     func deviceCards(ofHost hostID: String) -> [DeviceCard] {
         devices?.cards(hostRecord: hostID) ?? []
+    }
+}
+
+/// Part 14 (CONTRACTS-14.md 8.2 point 4). What the Tools drawer holds of the
+/// chat on the screen, keyed by the chat and its agent: another agent has
+/// other tools, so after a change of agent the drawer shows nothing of the
+/// agent before, and its list is asked again.
+struct ChatToolsCache {
+    /// A chat and the agent that it had.
+    struct Key: Equatable {
+        var chatID: String
+        var agent: String
+    }
+
+    /// The key whose list was asked last.
+    private(set) var asked: Key?
+    /// The list that the host gave last, with the key it was asked for.
+    private(set) var listed: (key: Key, tools: PWChatTools)?
+
+    /// True when the list of `key` was not the last one asked: a new chat
+    /// on the screen, or the same chat on another agent.
+    func needsRead(_ key: Key) -> Bool { asked != key }
+
+    mutating func ask(_ key: Key) { asked = key }
+
+    mutating func received(_ tools: PWChatTools, for key: Key) { listed = (key, tools) }
+
+    /// The list of `key`. `nil` while the host gave none for it: a list of
+    /// another chat or of the chat's agent before is never shown.
+    func tools(for key: Key) -> PWChatTools? {
+        guard let listed, listed.key == key else { return nil }
+        return listed.tools
     }
 }

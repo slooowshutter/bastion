@@ -641,6 +641,12 @@ extension Fixture {
         ".context/handoff/\(chatID)-1.md"
     }
 
+    /// The model and the effort that a command gave the agent of a change
+    /// that waits, as the engine keeps them in that agent's row of
+    /// `chat_session` (2.1 rule 6), by chat and then by agent. The change
+    /// at the end of the turn takes them (2.3).
+    public typealias AgentPicks = [String: [String: (model: String, effort: String)]]
+
     /// What the host of the fixture answers to `update_chat` with `agent` for
     /// `chat` (`nil`: the host has no such chat), with the entries `agents`
     /// and the accounts of the organization `accounts`, by CONTRACTS-14.md 2.1:
@@ -652,16 +658,19 @@ extension Fixture {
     ///    account after the agent changes.".
     /// 5. `agent` is the agent of the chat: `next_agent` becomes empty.
     /// 6. A turn runs (`starting`, `running`, `compacting` or
-    ///    `requires_action`): `next_agent` = `agent`; the change waits for
-    ///    `finishAgentChange`, at the end of the turn. Any other state (the
-    ///    fixture stops an idle process at once): the change of 2.2 now
-    ///    (`agentChange`).
+    ///    `requires_action`): `next_agent` = `agent`, and a `model` or an
+    ///    `effort` of the command goes into `picks` for that agent; the
+    ///    change waits for `finishAgentChange`, at the end of the turn. Any
+    ///    other state (the fixture stops an idle process at once): the change
+    ///    of 2.2 now (`agentChange`), with the `model` and `effort` of the
+    ///    command, else those that `picks` holds for that agent (2.3).
     ///
     /// `events`: the stored events that the change gives on the `session:`
     /// stream of the chat, numbered from `seq`, at `tsMs`. Empty for an
     /// error and for a change that waits.
     public static func updateChat(
-        _ update: PWUpdateChat, of chat: PWChat?, agents: [PWAgent], accounts: [PWAgentAccount] = [], seq: UInt64, tsMs: UInt64
+        _ update: PWUpdateChat, of chat: PWChat?, agents: [PWAgent], accounts: [PWAgentAccount] = [], picks: inout AgentPicks, seq: UInt64,
+        tsMs: UInt64
     ) -> (result: PWCommandResult.OneOf_Result, events: [PWAgentEvent]) {
         func error(_ code: PWErrorCode, _ message: String) -> (PWCommandResult.OneOf_Result, [PWAgentEvent]) {
             var error = PWError()
@@ -678,26 +687,32 @@ extension Fixture {
             chat.nextAgent = ""
             return (.chat(chat), [])
         }
+        // 2.1 rule 6: the row of that agent keeps what the command gave it.
+        var row = picks[chat.chatID]?[update.agent] ?? (model: "", effort: "")
+        if update.hasModel { row.model = update.model }
+        if update.hasEffort { row.effort = update.effort }
         switch chat.state {
         case .starting, .running, .compacting, .requiresAction:
             chat.nextAgent = update.agent
+            if update.hasModel || update.hasEffort { picks[chat.chatID, default: [:]][update.agent] = row }
             return (.chat(chat), [])
         default:
-            let changed = agentChange(
-                chat, to: entry, model: update.hasModel ? update.model : "", effort: update.hasEffort ? update.effort : "", accounts: accounts, seq: seq,
-                tsMs: tsMs)
+            picks[chat.chatID]?[update.agent] = nil
+            let changed = agentChange(chat, to: entry, model: row.model, effort: row.effort, accounts: accounts, seq: seq, tsMs: tsMs)
             return (.chat(changed.chat), changed.events)
         }
     }
 
     /// The end of the turn of a chat whose `next_agent` waits (2.4): the
-    /// change of 2.2 to that agent, with no model (2.3). `nil` when no change
-    /// waits, or when its agent is no entry of `agents`.
+    /// change of 2.2 to that agent, with the model and the effort that
+    /// `picks` keeps for it (2.3; empty: the agent's default). `nil` when no
+    /// change waits, or when its agent is no entry of `agents`.
     public static func finishAgentChange(
-        _ chat: PWChat, agents: [PWAgent], accounts: [PWAgentAccount] = [], seq: UInt64, tsMs: UInt64
+        _ chat: PWChat, agents: [PWAgent], accounts: [PWAgentAccount] = [], picks: inout AgentPicks, seq: UInt64, tsMs: UInt64
     ) -> (chat: PWChat, events: [PWAgentEvent])? {
         guard !chat.nextAgent.isEmpty, let entry = agents.first(where: { $0.agentID == chat.nextAgent }) else { return nil }
-        return agentChange(chat, to: entry, model: "", effort: "", accounts: accounts, seq: seq, tsMs: tsMs)
+        let row = picks[chat.chatID]?.removeValue(forKey: chat.nextAgent) ?? (model: "", effort: "")
+        return agentChange(chat, to: entry, model: row.model, effort: row.effort, accounts: accounts, seq: seq, tsMs: tsMs)
     }
 
     /// The change of CONTRACTS-14.md 2.2 in the fixture: the record of the
@@ -723,13 +738,8 @@ extension Fixture {
         default: chat.capabilities = ["model_list"]
         }
 
-        let name = AgentChoices.name(of: entry.agentID, in: [entry])
-        let turns = handoffTurns == 1 ? "1 turn" : "\(handoffTurns) turns"
-        var notice = PWNotice()
-        notice.level = .info
-        notice.text = "\(name)\(model.isEmpty ? "" : " · \(model)") from here. It has this chat as text (\(turns))."
-        notice.action = "agent_changed"
-        notice.subject = handoffFile(of: chat.chatID)
+        let notice = agentChangedNotice(
+            AgentChoices.name(of: entry.agentID, in: [entry]), model: model, turns: handoffTurns, returning: false, file: handoffFile(of: chat.chatID))
         var exited = PWSessionStateChanged()
         exited.state = .exited
         let events = [PWAgentEvent.OneOf_Body.notice(notice), .sessionState(exited)].enumerated().map { offset, body in
@@ -740,5 +750,93 @@ extension Fixture {
             return event
         }
         return (chat, events)
+    }
+}
+
+extension Fixture {
+    /// The notice of a note `agent` (CONTRACTS-14.md 3.1): the level `info`,
+    /// the action `agent_changed`, the handoff `file`, and the text of
+    /// section 7 for an agent new to the chat or one that comes back.
+    static func agentChangedNotice(_ name: String, model: String, turns: UInt32, returning: Bool, file: String) -> PWNotice {
+        let count = turns == 1 ? "1 turn" : "\(turns) turns"
+        var notice = PWNotice()
+        notice.level = .info
+        notice.action = "agent_changed"
+        notice.subject = turns == 0 ? "" : file
+        if returning {
+            notice.text = "\(name) from here. It continues its own session\(turns == 0 ? "" : ", with the \(count) since it left")."
+        } else if turns == 0 {
+            notice.text = "\(name) from here."
+        } else {
+            notice.text = "\(name)\(model.isEmpty ? "" : " · \(model)") from here. It has this chat as text (\(count))."
+        }
+        return notice
+    }
+
+    /// Card A1402 (CONTRACTS-14.md 8.2 point 5). The changes of agent of the
+    /// fixture window. In "Tie-break rule", after its first turn, the owner
+    /// went on with Codex for one turn, then back to Claude Code, which
+    /// continued its own session: each change is its line across the chat,
+    /// between the turns. "Review before merge", whose turn runs, goes on
+    /// with Codex at the end of it: its `next_agent`, the line "Codex after
+    /// this turn" of its model menu.
+    static func addAgentChangeSample(_ work: inout WorkState, _ chats: inout [String: ChatState]) {
+        let chatID = chatIDs[0]
+        if var reference = chats[chatID], let end = reference.entries.firstIndex(where: { $0.id == "turn-t1" }) {
+            let from = reference.entries[end].tsMs
+            let next = reference.entries.dropFirst(end + 1).first { $0.turnID == "t2" }?.tsMs ?? from + 360_000
+            var codex = ChatState()
+            // The numbers of these events come after every number of the chat.
+            codex.lastSeq = reference.lastSeq + 1000
+            var seq = codex.lastSeq
+            func stored(_ body: PWAgentEvent.OneOf_Body, turn: String = "", item: String = "", at tsMs: UInt64) {
+                seq += 1
+                var event = PWAgentEvent()
+                event.seq = seq
+                event.tsMs = tsMs
+                event.turnID = turn
+                event.itemID = item
+                event.body = body
+                ChatStore.apply(&codex, event)
+            }
+            func completed(_ item: PWItem) -> PWAgentEvent.OneOf_Body {
+                var body = PWItemCompleted()
+                body.item = item
+                return .itemCompleted(body)
+            }
+            let turn = "t-codex"
+            stored(.notice(agentChangedNotice("Codex", model: "gpt-5.5", turns: 1, returning: false, file: ".context/handoff/\(chatID)-1.md")), at: from + 40_000)
+            var prompt = PWItem()
+            prompt.itemID = "prompt-codex-1"
+            prompt.kind = .userMessage
+            var block = PWPromptBlock()
+            block.text = "Read the fix with fresh eyes: can two members still swap places between two refreshes?"
+            prompt.blocks = [block]
+            stored(completed(prompt), turn: turn, item: prompt.itemID, at: from + 55_000)
+            var call = PWItem()
+            call.itemID = "codex-call-1"
+            call.kind = .toolCall
+            call.name = "shell"
+            call.toolKind = .execute
+            call.inputJson = #"{"command":"npm test -- lib/scoring"}"#
+            call.status = .completed
+            call.output = "ℹ tests 14\nℹ pass 14\nℹ fail 0"
+            stored(completed(call), turn: turn, item: call.itemID, at: from + 63_000)
+            var text = PWItem()
+            text.itemID = "codex-msg-0"
+            text.kind = .assistantText
+            text.model = "gpt-5.5"
+            text.text = "No. Members with the same total now sort by `userId` after the rank, so they keep their order on every refresh. The 14 scoring tests pass."
+            stored(completed(text), turn: turn, item: text.itemID, at: from + 74_000)
+            var ended = PWTurnCompleted()
+            ended.status = .completed
+            ended.durationMs = 21_000
+            stored(.turnCompleted(ended), turn: turn, at: from + 76_000)
+            let back = agentChangedNotice("Claude Code", model: "", turns: 1, returning: true, file: ".context/handoff/\(chatID)-2.md")
+            stored(.notice(back), at: max(from + 77_000, next - 15_000))
+            reference.entries.insert(contentsOf: codex.entries, at: end + 1)
+            chats[chatID] = reference
+        }
+        if let index = work.chats.firstIndex(where: { $0.chatID == chatIDs[1] }) { work.chats[index].nextAgent = "codex" }
     }
 }
