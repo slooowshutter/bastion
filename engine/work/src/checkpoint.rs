@@ -1368,112 +1368,25 @@ impl<const N: usize> Drop for AbortOnDrop<N> {
 }
 
 /// The hash of a git object: SHA-1 or SHA-256, by the format of the
-/// repository.
-enum ObjectHasher {
-    Sha1(Sha1),
-    Sha256(sha2::Sha256),
-}
+/// repository. SHA-1 is git's own name of an object here, never a secret.
+struct ObjectHasher(ring::digest::Context);
 
 impl ObjectHasher {
     fn new(sha256: bool) -> ObjectHasher {
-        if sha256 {
-            ObjectHasher::Sha256(<sha2::Sha256 as sha2::Digest>::new())
+        let algorithm = if sha256 {
+            &ring::digest::SHA256
         } else {
-            ObjectHasher::Sha1(Sha1::new())
-        }
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+        };
+        ObjectHasher(ring::digest::Context::new(algorithm))
     }
 
     fn update(&mut self, bytes: &[u8]) {
-        match self {
-            ObjectHasher::Sha1(state) => state.update(bytes),
-            ObjectHasher::Sha256(state) => sha2::Digest::update(state, bytes),
-        }
+        self.0.update(bytes);
     }
 
     fn hex(self) -> String {
-        let bytes: Vec<u8> = match self {
-            ObjectHasher::Sha1(state) => state.finish().to_vec(),
-            ObjectHasher::Sha256(state) => sha2::Digest::finalize(state).to_vec(),
-        };
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-}
-
-/// SHA-1 (FIPS 180-4), for the IDs of a git repository of that format.
-/// The crate has `sha2` and no SHA-1, and AGENTS.md rule 4 allows no new
-/// dependency. Not for any secret: git's own name of an object.
-struct Sha1 {
-    state: [u32; 5],
-    block: [u8; 64],
-    filled: usize,
-    length: u64,
-}
-
-impl Sha1 {
-    fn new() -> Sha1 {
-        Sha1 {
-            state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0],
-            block: [0; 64],
-            filled: 0,
-            length: 0,
-        }
-    }
-
-    fn update(&mut self, mut bytes: &[u8]) {
-        self.length = self.length.wrapping_add(bytes.len() as u64);
-        while !bytes.is_empty() {
-            let take = (64 - self.filled).min(bytes.len());
-            self.block[self.filled..self.filled + take].copy_from_slice(&bytes[..take]);
-            self.filled += take;
-            bytes = &bytes[take..];
-            if self.filled == 64 {
-                let block = self.block;
-                self.compress(&block);
-                self.filled = 0;
-            }
-        }
-    }
-
-    fn finish(mut self) -> [u8; 20] {
-        let bits = self.length.wrapping_mul(8);
-        self.update(&[0x80]);
-        while self.filled != 56 {
-            self.update(&[0]);
-        }
-        self.update(&bits.to_be_bytes());
-        let mut out = [0u8; 20];
-        for (place, word) in out.chunks_mut(4).zip(self.state) {
-            place.copy_from_slice(&word.to_be_bytes());
-        }
-        out
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 80];
-        for (i, word) in block.chunks(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = self.state;
-        for (i, word) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = next;
-        }
-        for (place, value) in self.state.iter_mut().zip([a, b, c, d, e]) {
-            *place = place.wrapping_add(value);
-        }
+        self.0.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
 
@@ -1593,6 +1506,16 @@ mod tests {
             hasher.update(piece);
         }
         assert_eq!(hasher.hex(), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+    }
+
+    /// Fix wave "work", item 5: `ring` in the place of the hand-written
+    /// SHA-1 gives git's IDs in both formats.
+    #[test]
+    fn fix_work_the_object_hasher_gives_the_ids_of_both_formats() {
+        let mut sha256 = ObjectHasher::new(true);
+        sha256.update(b"blob 0\0");
+        assert_eq!(sha256.hex(), "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813");
+        assert_eq!(sha1_hex(b"blob 6\0hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
     }
 
     #[test]
