@@ -19,22 +19,32 @@ struct PhoneCreateError: Error, Equatable, Sendable {
 
     /// The host `host` (its record's name) is not connected; "your Mac" with no name.
     static func notConnected(_ host: String) -> PhoneCreateError {
-        PhoneCreateError(message: "\(ChatScreen.hostName(host)) is not connected")
+        PhoneCreateError(message: "\(hostName(host)) is not connected")
     }
 
     /// The host's own words for a refusal (`CommandError.message`, written for
-    /// people); a lost connection or an answer of another kind gets one line.
-    static func of(_ error: any Error) -> PhoneCreateError {
+    /// people); a lost connection or an answer of another kind gets one line,
+    /// which names the host (`host`, its record's name; "your Mac" with none).
+    static func of(_ error: any Error, host: String = "") -> PhoneCreateError {
         if let made = error as? PhoneCreateError { return made }
         if let refused = error as? CommandError, !refused.message.isEmpty { return PhoneCreateError(message: refused.message) }
-        return PhoneCreateError(message: "your Mac did not answer")
+        return PhoneCreateError(message: "\(hostName(host)) did not answer")
     }
+
+    /// The host as a line names it: its record's name. A host can be Linux,
+    /// so only a host with no name reads "your Mac".
+    static func hostName(_ name: String) -> String { name.isEmpty ? "your Mac" : name }
 }
 
 extension PhoneModel {
     /// The record `recordID` is not connected: the error names its host.
     func notConnected(_ recordID: String) -> PhoneCreateError {
         .notConnected(hosts.first { $0.id == recordID }?.record.name ?? "")
+    }
+
+    /// `PhoneCreateError.of(error)`, naming the host of the record `recordID`.
+    func failure(_ error: any Error, on recordID: String) -> PhoneCreateError {
+        .of(error, host: hosts.first { $0.id == recordID }?.record.name ?? "")
     }
 
     /// "+" of the chat tabs: `create_chat` in `workspaceID` on `recordID`, then
@@ -51,7 +61,7 @@ extension PhoneModel {
             watchChat(chat.chatID, on: recordID)
         } catch {
             createLog.error("create_chat failed: \(String(describing: error), privacy: .public)")
-            throw PhoneCreateError.of(error)
+            throw failure(error, on: recordID)
         }
     }
 
@@ -72,7 +82,7 @@ extension PhoneModel {
             }
         } catch {
             createLog.error("create_workspace failed: \(String(describing: error), privacy: .public)")
-            throw PhoneCreateError.of(error)
+            throw failure(error, on: recordID)
         }
     }
 

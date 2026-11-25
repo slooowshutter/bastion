@@ -114,5 +114,12 @@ import Testing
     #expect(try head(agent: "claude", agents: AgentSamples.agents) == "Starting Claude Code")
     #expect(try head(agent: "", agents: AgentSamples.agents) == "Starting Claude Code", "an empty agent is Claude Code")
     #expect(try head(agent: "codex", agents: AgentSamples.agents) == "Starting Codex")
-    #expect(try head(agent: "claude", agents: []) == "Starting Claude", "a host with no registry")
+    #expect(try head(agent: "claude", agents: []) == "Starting Claude Code", "a host with no registry: the kinds table")
+}
+
+// From the check of wave 2: an entry with a model provider offers the provider's models, never a stored list.
+@Test func dyn_aModelProvidersModelsWinOverAStoredList() throws {
+    let local = try #require(AgentSamples.agents.first { $0.agentID == "codex-local" })
+    let choices = NewChatModel.choices(agents: [local], lists: ["codex-local": AgentSamples.models])
+    #expect(choices.map(\.model) == local.modelProvider.models)
 }

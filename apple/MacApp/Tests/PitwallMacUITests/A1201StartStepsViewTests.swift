@@ -320,7 +320,7 @@ private func drawn(_ state: ChatState, opens: Bool, expanded: Set<String> = []) 
         for opens in [false, true] {
             let (window, list) = try drawn(state, opens: opens)
             let title = try #require(find(list, StartStepsID.headTitle("start-\(liveID)")) as? NSTextField)
-            #expect(title.stringValue.hasPrefix(opens ? "Starting Claude · " : "Connecting MCP servers · "))
+            #expect(title.stringValue.hasPrefix(opens ? "Starting \(AgentKinds.claude.name) · " : "Connecting MCP servers · "))
             withExtendedLifetime(window) {}
         }
 

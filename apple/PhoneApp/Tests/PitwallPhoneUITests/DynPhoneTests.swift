@@ -12,6 +12,7 @@ import Testing
     #expect(ChatScreen.sendFailedLine(host: "charlot") == "Your message did not reach charlot. Try again.")
     #expect(ChatScreen.stopFailedLine(host: "charlot") == "The turn was not stopped: charlot is not connected.")
     #expect(PhoneCreateError.notConnected("charlot").message == "charlot is not connected")
+    #expect(PhoneCreateError.of(CancellationError(), host: "charlot").message == "charlot did not answer")
     #expect(ChatScreen.pickFailedLine(model: true, PhoneCreateError.notConnected("charlot").message) == "The model was not changed: charlot is not connected.")
     #expect(PhoneRoot.nothingToShow(host: "charlot") == "Nothing to show here yet. Open this workspace on charlot to start a chat or a terminal.")
     #expect(NewWorkspaceSheet.names(["charlot"]) == "charlot")

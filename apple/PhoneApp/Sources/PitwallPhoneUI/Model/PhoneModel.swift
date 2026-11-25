@@ -261,6 +261,9 @@ public final class PhoneModel {
     @ObservationIgnored var modelListsAsked: Set<String> = []
     /// The entries' own lists on their way, by the same key: a second ask waits for the first.
     @ObservationIgnored var modelListsAsking: [String: Task<PWModelList, any Error>] = [:]
+    /// How many times each record became ready: an answer asked on an
+    /// earlier connection leaves the state of this one alone.
+    @ObservationIgnored var modelListsConnection: [String: Int] = [:]
 
     func saveDefaultModel(_ choice: NewChatModel) {
         defaultNewChatModel = choice
@@ -909,6 +912,7 @@ extension PhoneModel {
             modelLists.markStale(host: recordID)
             modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
             modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
+            modelListsConnection[recordID, default: 0] += 1
             connectionReady?(recordID)
             ideasReady?(recordID)
         }
@@ -964,6 +968,8 @@ extension PhoneModel {
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
         WorkStore.reduce(&host.work, message)
+        // An entry added, edited or removed: its list is asked again.
+        if let agent = modelLists.apply(message, host: recordID) { modelListsAsked.remove("\(recordID)/\(agent)") }
         var gone = false
         if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
             host.catchingUp = false

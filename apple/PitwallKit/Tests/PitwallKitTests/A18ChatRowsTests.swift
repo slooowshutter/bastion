@@ -808,12 +808,12 @@ private func json(_ input: [String: Any]) throws -> String {
         change(&chat)
         return rows(chat.state).last
     }
-    #expect(last(.starting) == .working(WorkingRow(id: "working", gapAbove: .message, text: "Starting Claude")))
+    #expect(last(.starting) == .working(WorkingRow(id: "working", gapAbove: .message, text: "Starting \(AgentKinds.claude.name)")))
     #expect(last(.running) == .working(WorkingRow(id: "working", gapAbove: .message, text: "Working")))
     for quiet in [PWSessionState.idle, .requiresAction, .exited, .compacting, .limitWait, .unspecified] {
         #expect(last(quiet)?.id == "prompt-p1", "\(quiet)")
     }
-    #expect(rows(Chat(.starting).state) == [.working(WorkingRow(id: "working", gapAbove: .none, text: "Starting Claude"))], "also in a chat with no row yet")
+    #expect(rows(Chat(.starting).state) == [.working(WorkingRow(id: "working", gapAbove: .none, text: "Starting \(AgentKinds.claude.name)"))], "also in a chat with no row yet")
     // A text or a reasoning that streams says it already. One that is complete does not.
     func streams(_ kind: PWItemKind, _ text: String) -> (inout Chat) -> Void {
         { chat in

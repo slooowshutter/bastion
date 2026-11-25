@@ -197,9 +197,10 @@ private func startingText(agent: String, agents: [PWAgent]) -> String? {
     #expect(startingText(agent: "opencode", agents: registry) == "Starting OpenCode")
     #expect(startingText(agent: "claude", agents: registry) == "Starting Claude Code", "the name of the host's list")
     #expect(startingText(agent: "", agents: registry) == "Starting Claude Code", "an empty agent is claude")
-    // With no list: never Claude for another agent.
-    #expect(startingText(agent: "codex", agents: []) == "Starting")
-    #expect(startingText(agent: "my-agent", agents: registry) == "Starting", "an agent that the list does not hold")
-    #expect(startingText(agent: "claude", agents: []) == "Starting Claude")
-    #expect(startingText(agent: "", agents: []) == "Starting Claude", "an engine before part 5")
+    // With no list: never Claude for another agent. From the check of wave 2 (lead, 25 Nov 2026): the name of the
+    // kinds table, never "Claude" alone nor "Starting" alone.
+    #expect(startingText(agent: "codex", agents: []) == "Starting \(AgentKinds.name(ofAgent: "codex", in: []))")
+    #expect(startingText(agent: "my-agent", agents: registry) == "Starting my-agent", "an agent that the list does not hold")
+    #expect(startingText(agent: "claude", agents: []) == "Starting \(AgentKinds.claude.name)")
+    #expect(startingText(agent: "", agents: []) == "Starting \(AgentKinds.claude.name)", "an engine before part 5")
 }

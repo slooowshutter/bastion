@@ -1142,7 +1142,7 @@ extension PhoneRoot {
         let blocks = chatBlocks(
             of: ChatBlocksInput(
                 chatID: chat.chatID, state: chat.state, machine: machine(of: host.record), answers: model.answersOnTheirWay,
-                failed: model.failedAnswers, timeZone: .current, locale: .current))
+                failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents))
         // The model and the effort come from the host's list first, as on the Mac (`record(of:)`): it takes
         // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
         let source = listed ?? record
@@ -1707,6 +1707,8 @@ extension PhoneRoot {
         var failed: Set<PhoneApprovalKey>
         var timeZone: TimeZone
         var locale: Locale
+        /// The registry of the host: "Starting Claude Code", "Starting Codex".
+        var agents: [PWAgent] = []
     }
 
     /// The last blocks made, with what they were made of. One chat is on
@@ -1719,7 +1721,7 @@ extension PhoneRoot {
     /// of its answers.
     static func chatBlocks(of input: ChatBlocksInput) -> [PhoneChatEntry] {
         if let last = lastChatBlocks, last.input == input { return last.blocks }
-        let rows = ChatRows.make(input.state, timeZone: input.timeZone, locale: input.locale)
+        let rows = ChatRows.make(input.state, nestedRuns: [], timeZone: input.timeZone, locale: input.locale, agents: input.agents)
         let blocks = chatBlocks(rows, state: input.state, chatID: input.chatID, machine: input.machine, answers: input.answers, failed: input.failed)
         lastChatBlocks = (input, blocks)
         return blocks

@@ -119,9 +119,8 @@ private struct HostRowSlot: Layout {
 // MARK: The chat of a host (card A722)
 
 extension ChatScreen {
-    /// The host as a line names it: its record's name. A host can be Linux,
-    /// so only a host with no name reads "your Mac".
-    static func hostName(_ name: String) -> String { name.isEmpty ? "your Mac" : name }
+    /// The host as a line names it (`PhoneCreateError.hostName`).
+    static func hostName(_ name: String) -> String { PhoneCreateError.hostName(name) }
 
     /// The line under the field when a send did not reach the host (the
     /// lead's words), for a host with no name.

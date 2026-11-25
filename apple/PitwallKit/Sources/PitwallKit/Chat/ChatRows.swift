@@ -589,9 +589,11 @@ public enum ChatRows {
     /// approvals that no tool call holds. Its gap is the one of a notice.
     ///
     /// `agents`: the agent list of the host. The `.working` row of the state
-    /// `starting` says "Starting <name>" with the `name` of the entry whose
-    /// `agentID` is the agent of the chat (an empty agent is "claude"). With
-    /// no such entry: "Starting Claude" for "claude", else "Starting".
+    /// `starting` says "Starting <name>" with `AgentKinds.name(ofAgent:in:)`:
+    /// the `name` of the entry whose `agentID` is the agent of the chat (an
+    /// empty agent is "claude"); with no such entry, the name of the
+    /// built-in entry of that ID ("Claude Code", "Codex", "OpenCode"), else
+    /// the ID.
     ///
     /// A long chat that streams is not parsed again at each event: the blocks
     /// of an item are kept with its text, and only an item whose text
@@ -830,12 +832,10 @@ public enum ChatRows {
         }
     }
 
-    /// The text of the `.working` row of a chat that starts (`make`).
+    /// The text of the `.working` row of a chat that starts (`make`). An
+    /// empty agent is an engine before part 5: always Claude Code.
     private static func starting(_ chat: PWChat, agents: [PWAgent]) -> String {
-        // An empty agent is an engine before part 5: always Claude.
-        let agent = AgentKinds.orClaude(chat.agent)
-        if let name = agents.first(where: { $0.agentID == agent })?.name, !name.isEmpty { return "Starting \(name)" }
-        return agent == "claude" ? "Starting Claude" : "Starting"
+        "Starting \(AgentKinds.name(ofAgent: chat.agent, in: agents))"
     }
 
     private static func userRow(item: PWItem, restorePoint: UInt32?, time: String) -> UserRow {

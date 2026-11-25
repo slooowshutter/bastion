@@ -35,7 +35,7 @@ extension PhoneModel {
         do { result = try await currentChoices(ofChat: chatID, on: recordID) }
         catch {
             pickLog.error("current models failed: \(String(describing: error), privacy: .public)")
-            result = PhoneChoices(notices: [PhoneCreateError.of(error).message])
+            result = PhoneChoices(notices: [failure(error, on: recordID).message])
         }
         guard let host = hosts.first(where: { $0.id == recordID }),
             let current = host.work.chats.first(where: { $0.chatID == chatID }),
@@ -48,18 +48,19 @@ extension PhoneModel {
         var lists: [String: PWModelList] = [:]
         for agent in host.work.agents {
             do {
-                if agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider) {
-                    // The entry's own list, before any chat of it.
+                let account = AgentChoices.account(forNewChat: agent, accounts: accounts)
+                let chat = host.work.chats.first { $0.agent == agent.agentID && $0.account == account }
+                // Claude Code's own list, and Codex's before any chat of it. A Codex chat's own list comes
+                // first, as an older engine has no entry lists; an ACP entry lists its models only in a chat.
+                if agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider && chat == nil) {
                     lists[agent.agentID] = try await agentList(agent, on: recordID, connection: connection)
                     continue
                 }
-                // An ACP entry lists its models only inside a chat.
-                let account = AgentChoices.account(forNewChat: agent, accounts: accounts)
-                guard let chat = host.work.chats.first(where: { $0.agent == agent.agentID && $0.account == account }) else { continue }
+                guard let chat else { continue }
                 lists[agent.agentID] = try await connection.listModels(chat.chatID)
             } catch {
                 pickLog.error("new chat models failed: \(String(describing: error), privacy: .public)")
-                result.notices.append("\(AgentKinds.name(of: agent)): \(PhoneCreateError.of(error).message)")
+                result.notices.append("\(AgentKinds.name(of: agent)): \(failure(error, on: recordID).message)")
             }
         }
         result.newChatModels = NewChatModel.choices(agents: host.work.agents, lists: lists)
@@ -91,14 +92,18 @@ extension PhoneModel {
         let asking = modelListsAsking[key] ?? Task {
             do { return try await connection.listModels(agentID: agent.agentID) }
             catch {
-                guard let fallback = ModelChoices.list(after: error, kind: agent.kind) else { throw error }
+                guard let fallback = ModelChoices.entryList(after: error, kind: agent.kind) else { throw error }
                 return fallback
             }
         }
         modelListsAsking[key] = asking
-        defer { modelListsAsking[key] = nil }
+        let asked = modelListsConnection[recordID, default: 0]
         // A refusal is asked again by the next menu: only a list counts as asked.
-        let list = try await asking.value
+        let result = await asking.result
+        // An answer of an earlier connection leaves this one's requests and lists alone.
+        guard modelListsConnection[recordID, default: 0] == asked else { return try result.get() }
+        if modelListsAsking[key] == asking { modelListsAsking[key] = nil }
+        let list = try result.get()
         modelListsAsked.insert(key)
         modelLists.remember(list, host: recordID, agent: agent.agentID)
         return list
@@ -121,7 +126,7 @@ extension PhoneModel {
                 list = fallback
             } else {
                 pickLog.error("list_models failed: \(String(describing: error), privacy: .public)")
-                throw PhoneCreateError.of(error)
+                throw failure(error, on: recordID)
             }
         }
         // As the Mac's pickers: "Default" first, so a chat on the agent's default shows its check.
@@ -139,7 +144,7 @@ extension PhoneModel {
             _ = try await connection.updateChat(chatID, model: model, effort: effort)
         } catch {
             pickLog.error("update_chat failed: \(String(describing: error), privacy: .public)")
-            throw PhoneCreateError.of(error)
+            throw failure(error, on: recordID)
         }
     }
 }

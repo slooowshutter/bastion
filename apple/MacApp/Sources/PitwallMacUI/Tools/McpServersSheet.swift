@@ -247,10 +247,6 @@ public struct McpServerForm: Equatable, Sendable {
         return []
     }
 
-    /// The server to send in `upsert_mcp_server`: the fields of the
-    /// transport only (STDIO: `command` from the split and `env_names`,
-    /// `auth` `NONE`; HTTP: `url`, `auth`, and `header_name` for `HEADER`).
-    /// Call it only when `validate()` is empty.
     /// Where a secret of `slot` goes, as the form shows it: the URL for
     /// "header" and "oauth", the program (`command[0]`) for an "env:" slot;
     /// empty for any other (CONTRACTS-4.md section 5, `seen_target`). It is
@@ -262,6 +258,10 @@ public struct McpServerForm: Equatable, Sendable {
         return (try? CommandSplit.split(commandLine))?.first ?? ""
     }
 
+    /// The server to send in `upsert_mcp_server`: the fields of the
+    /// transport only (STDIO: `command` from the split and `env_names`,
+    /// `auth` `NONE`; HTTP: `url`, `auth`, and `header_name` for `HEADER`).
+    /// Call it only when `validate()` is empty.
     public func server() -> PWMcpServer {
         var server = PWMcpServer()
         server.serverID = serverID
