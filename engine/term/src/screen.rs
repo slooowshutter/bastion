@@ -126,6 +126,11 @@ impl vte::Perform for Collector {
     }
 }
 
+/// Takes what the scanner reports for plain text, and keeps none of it.
+struct Unheard;
+
+impl vte::Perform for Unheard {}
+
 /// Where the output is, by the rules of the state machine that every
 /// terminal parser follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,10 +259,12 @@ impl Screen {
     /// time gives, in one call to each parser. Plain text cannot switch
     /// the screen or save the cursor, and every byte of it goes to the log.
     fn process_plain(&mut self, run: &[u8], out: &mut Processed) {
-        self.collector.events.clear();
-        self.scanner.advance(&mut self.collector, run);
-        debug_assert!(self.collector.events.iter().all(|event| matches!(event, Event::Plain)));
-        if !self.collector.events.is_empty() && !self.parser.screen().alternate_screen() {
+        // The scanner reads the run so that its state stays right. What it
+        // reports is one `Plain` for each character, and a list of them
+        // would keep the room of the longest run for ever.
+        self.scanner.advance(&mut Unheard, run);
+        // A run is never empty, and its characters change the screen in use.
+        if !self.parser.screen().alternate_screen() {
             self.normal_changed = true;
         }
         self.parser.process(run);
@@ -955,6 +962,18 @@ mod tests {
                 assert_eq!(screen.release_held(), expected_held, "pieces of {piece}: the held bytes");
             }
         }
+    }
+
+    #[test]
+    fn e05_a_long_plain_run_leaves_no_large_buffer_behind() {
+        let mut screen = Screen::new(80, 24);
+        let mut raw = b"\x1b[31m".to_vec();
+        raw.extend(std::iter::repeat_n(b'x', 64 * 1024));
+        screen.process(&raw);
+        // A replay of the log gives runs this long. Every terminal would keep
+        // their room for its whole life.
+        let kept = screen.collector.events.capacity();
+        assert!(kept <= 16, "{kept} events of room kept after a plain run");
     }
 
     #[test]
