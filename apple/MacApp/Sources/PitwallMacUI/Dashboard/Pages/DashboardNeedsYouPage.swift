@@ -6,9 +6,13 @@ import SwiftUI
 // the ones whose last turn failed, each the longest wait first; under them, what was answered from here
 // ("Done today"). On the right, the item in front, in the web's block for its kind (`NeedsYouFront.swift`), with
 // exactly the buttons of the chat's own card. From 820 wide the two sit side by side, each scrolling; narrower,
-// the item goes under the list. Left out, as the app has no data for them: the web's "To test", "To do" and
-// "Defaults that stand" (and so its filter of the kinds, the one kind being "Decide"), Chief's mark, "Before it
-// asked", and the keys of the list.
+// the item goes under the list. Left out, as the app has no data for them: the web's "Defaults that stand" (and so
+// its filter of the kinds), Chief's mark, "Before it asked", and the keys of the list.
+//
+// Card A1712 (CONTRACTS-17.md 10). After the agents, "To test" (each OPEN test item of every workspace, the oldest
+// first) and "To do" (a setup that failed, a machine that needs an update), whose cards are in
+// NeedsYouTestsFront.swift and keep the A959 blocker's rules; under the list, "Workspaces by stage"
+// (NeedsYouStages.swift). The head of the list and the page's count count them too.
 
 extension DashboardPage {
     static let needsYou = DashboardPage(id: .needsYou, title: "Needs you") { model in AnyView(DashboardNeedsYouPage(model: model)) }
@@ -25,6 +29,11 @@ enum NeedsYouID {
     static func button(_ id: String) -> String { "needs-you.button.\(id)" }
     /// Card A959h. A note of a card (its "Ready in a moment.").
     static func note(_ id: String) -> String { "needs-you.note.\(id)" }
+    /// Card A1712. A field of a card (the note of "Does not work").
+    static func field(_ id: String) -> String { "needs-you.field.\(id)" }
+    /// Card A1712. "Workspaces by stage", and one workspace in it.
+    static let stages = "needs-you-stages"
+    static func stage(_ id: String) -> String { "needs-you.stage.\(id)" }
 }
 
 /// The page's lengths, each the web's.
@@ -43,28 +52,50 @@ enum NeedsYouMetrics {
     static let frontInset: CGFloat = 20
     static let rowRadius: CGFloat = 8
     static let groupHead: CGFloat = 32
+    /// Card A1712. The list's rows sit this far in from its pane (the web's `px-1.5`).
+    static let listInset: CGFloat = 6
 }
 
 struct DashboardNeedsYouPage: View {
     @ObservedObject var model: DashboardModel
 
     var body: some View {
+        // Card A1712: the test items and the to-dos of the hosts (none before the window is the app's).
+        NeedsYouPageBody(model: model, work: NeedsYouWork.of(model) ?? NeedsYouWork.empty)
+    }
+}
+
+private struct NeedsYouPageBody: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+
+    var body: some View {
+        let entries = NeedsYouEntry.all(model: model, work: work)
+        let front = model.needsYouFrontEntry(in: entries)
         GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
             Group {
                 if proxy.size.width >= NeedsYouMetrics.splitFrom {
                     let list = min(NeedsYouMetrics.listMax, max(NeedsYouMetrics.listMin, inner * NeedsYouMetrics.listShare))
                     HStack(alignment: .top, spacing: NeedsYouMetrics.gap) {
-                        ScrollView(.vertical) { NeedsYouList(model: model) }
-                            .frame(width: list)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                            .needsYouSurface(model.look)
+                        // Card A1712: "Workspaces by stage" under the list, in its pane.
+                        ScrollView(.vertical) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                NeedsYouList(model: model, work: work, entries: entries, front: front)
+                                NeedsYouStages(model: model, work: work)
+                                    .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 0.5) }
+                            }
+                        }
+                        .defaultScrollAnchor(work.startsAtStages ? .bottom : .top)
+                        .frame(width: list)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .needsYouSurface(model.look)
                         Group {
-                            if model.needsYouFront == nil {
-                                NeedsYouPane(model: model)
+                            if front == nil {
+                                NeedsYouPane(model: model, work: work, front: front)
                             } else {
                                 NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
-                                    NeedsYouPane(model: model)
+                                    NeedsYouPane(model: model, work: work, front: front)
                                 }
                             }
                         }
@@ -76,11 +107,14 @@ struct DashboardNeedsYouPage: View {
                     .padding(.bottom, NeedsYouMetrics.bottom)
                     .dashboardColumn()
                 } else {
-                    // A narrow tab: the item under the list, the page scrolling.
+                    // A narrow tab: the item under the list, the page scrolling; the stages under the item.
                     NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                         VStack(spacing: NeedsYouMetrics.gap) {
-                            NeedsYouList(model: model).needsYouSurface(model.look)
-                            NeedsYouPane(model: model).needsYouSurface(model.look)
+                            NeedsYouList(model: model, work: work, entries: entries, front: front).needsYouSurface(model.look)
+                            NeedsYouPane(model: model, work: work, front: front).needsYouSurface(model.look)
+                            if !work.state.stages.isEmpty {
+                                NeedsYouStages(model: model, work: work).needsYouSurface(model.look)
+                            }
                         }
                         .frame(width: inner)
                         .padding(.top, NeedsYouMetrics.top)
@@ -91,6 +125,8 @@ struct DashboardNeedsYouPage: View {
             }
         }
         .background(NeedsYouCoverWatch(model: model))
+        .onAppear { work.watch(true) }
+        .onDisappear { work.watch(false) }
         .accessibilityIdentifier(NeedsYouID.page)
     }
 }
@@ -128,6 +164,16 @@ enum NeedsYouWords {
         return ("\(word(waiting)) \(waiting == 1 ? "agent needs" : "agents need") you.", rest)
     }
 
+    /// Card A1712. The head with `more` test items and to-dos: they can wait, as the web's "Three more things can
+    /// wait."; with none, A955d's words.
+    static func head(waiting: Int, failed: Int, more: Int) -> (String, String) {
+        guard more > 0 else { return head(waiting: waiting, failed: failed) }
+        let things = "\(word(more)) \(waiting + failed > 0 ? "more " : "")\(more == 1 ? "thing" : "things") can wait."
+        let first = waiting == 0 ? "No agent needs you." : "\(word(waiting)) \(waiting == 1 ? "agent needs" : "agents need") you."
+        let failures = failed == 0 ? "" : "\(word(failed)) \(failed == 1 ? "agent" : "agents") failed. "
+        return (first, failures + things)
+    }
+
     /// The empty state's line: what keeps working.
     static func empty(running: Int) -> String {
         guard running > 0 else { return "What the agents need from you comes here." }
@@ -147,15 +193,20 @@ extension DashboardModel {
 
 private struct NeedsYouList: View {
     @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let entries: [NeedsYouEntry]
+    let front: NeedsYouEntry?
 
     var body: some View {
         let look = model.look
-        let items = model.needsYouItems
-        let front = model.needsYouFront
+        let items = entries.compactMap { entry -> NeedsYouItem? in if case .agent(let item) = entry { item } else { nil } }
         // Card A955d: those that need you, then those that failed, each under its own head.
         let waiting = items.filter(\.waits)
         let failed = items.filter { !$0.waits }
-        let (head, rest) = NeedsYouWords.head(waiting: waiting.count, failed: failed.count)
+        // Card A1712: then the test items, then the to-dos.
+        let tests = entries.compactMap { entry -> NeedsYouTest? in if case .test(let test) = entry { test } else { nil } }
+        let todos = entries.compactMap { entry -> NeedsYouToDo? in if case .todo(let todo) = entry { todo } else { nil } }
+        let (head, rest) = NeedsYouWords.head(waiting: waiting.count, failed: failed.count, more: tests.count + todos.count)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(head).font(look.ui(13, .medium)).foregroundStyle(look.strong)
@@ -168,27 +219,40 @@ private struct NeedsYouList: View {
             .padding(.bottom, 12)
             VStack(alignment: .leading, spacing: 0) {
                 if !waiting.isEmpty {
-                    GroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, 6)
+                    NeedsYouGroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, 6)
                     ForEach(waiting) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
                     }
                 }
                 if !failed.isEmpty {
-                    GroupHead(title: "Failed", count: failed.count, look: look).padding(.top, waiting.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "Failed", count: failed.count, look: look).padding(.top, waiting.isEmpty ? 6 : 12)
                     ForEach(failed) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
                     }
                 }
-                let done = model.needsYouDone
+                if !tests.isEmpty {
+                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look).padding(.top, items.isEmpty ? 6 : 12)
+                    ForEach(tests) { test in
+                        NeedsYouOwnRow(model: model, work: work, entry: .test(test), isOn: front?.id == test.id)
+                    }
+                }
+                if !todos.isEmpty {
+                    NeedsYouGroupHead(title: "To do", count: todos.count, look: look).padding(.top, items.isEmpty && tests.isEmpty ? 6 : 12)
+                    ForEach(todos) { todo in
+                        NeedsYouOwnRow(model: model, work: work, entry: .todo(todo), isOn: front?.id == todo.id)
+                    }
+                }
+                // Card A1712: what was answered here, the agents' and the tests' and to-dos', the newest first.
+                let done = (model.needsYouDone + work.doneToday).sorted { $0.at > $1.at }
                 if !done.isEmpty {
-                    GroupHead(title: "Done today", count: done.count, look: look).padding(.top, 12)
+                    NeedsYouGroupHead(title: "Done today", count: done.count, look: look).padding(.top, 12)
                     VStack(spacing: 0) {
                         ForEach(done) { done in DoneRow(model: model, done: done) }
                     }
                     .accessibilityIdentifier(NeedsYouID.done)
                 }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, NeedsYouMetrics.listInset)
             .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,7 +260,7 @@ private struct NeedsYouList: View {
     }
 }
 
-private struct GroupHead: View {
+struct NeedsYouGroupHead: View {
     let title: String
     let count: Int
     let look: DashboardLook
@@ -259,6 +323,71 @@ private struct NeedsYouRow: View {
     }
 }
 
+/// Card A1712. A test item or a to-do of the list: its workspace's mark (a machine's alert for a machine), its title
+/// (two lines at most), and its workspace and project; "Sending…" while its answer is on its way.
+private struct NeedsYouOwnRow: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let entry: NeedsYouEntry
+    let isOn: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let look = model.look
+        Button {
+            model.pickNeedsYou(entry.id)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                mark(look).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.title)
+                        .font(look.ui(13)).foregroundStyle(look.strong)
+                        .lineLimit(2).lineSpacing(1.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(place).font(look.ui(12)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+                if work.sending[entry.id] != nil {
+                    Text("Sending…").font(look.ui(12)).foregroundStyle(look.soft).padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: NeedsYouMetrics.rowRadius, style: .continuous)
+                    .fill(isOn ? Color(look.tokens.text, alpha: look.tokens.pressAlpha) : hovering ? look.tint : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier(NeedsYouID.row(entry.id))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private var place: String {
+        switch entry {
+        case .test(let test): [test.workspace, test.project].filter { !$0.isEmpty }.joined(separator: ", ")
+        case .todo(let todo): todo.place
+        case .agent(let item): [item.agent.name, item.project].filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+    }
+
+    @ViewBuilder
+    private func mark(_ look: DashboardLook) -> some View {
+        switch entry {
+        case .test(let test): DashboardAgentMark(id: test.markID, look: look, size: 20)
+        case .todo(let todo):
+            if case .update = todo.kind {
+                DashboardGlyph(icon: .alert, size: 16, color: look.amber).frame(width: 20, height: 20)
+            } else {
+                DashboardAgentMark(id: todo.markID, look: look, size: 20)
+            }
+        case .agent(let item): DashboardAgentMark(id: item.agent.id, look: look, size: 20)
+        }
+    }
+}
+
 /// An item answered from here: its words, then how and when.
 private struct DoneRow: View {
     @ObservedObject var model: DashboardModel
@@ -286,17 +415,26 @@ private struct DoneRow: View {
 
 private struct NeedsYouPane: View {
     @ObservedObject var model: DashboardModel
+    @ObservedObject var work: NeedsYouWork
+    let front: NeedsYouEntry?
 
     var body: some View {
-        if let item = model.needsYouFront {
+        if let front {
             // Card A959b: the item drawn in front is pinned there; a wait that arrives later takes nothing from it.
-            NeedsYouFront(model: model, item: item)
-                .id(item.id)
-                .frame(maxWidth: NeedsYouMetrics.front)
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier(NeedsYouID.front)
-                .onAppear { model.pinNeedsYou(item.id) }
-                .onChange(of: item.id) { _, id in model.pinNeedsYou(id) }
+            // Card A1712: a test item or a to-do in its own block, pinned the same way.
+            Group {
+                switch front {
+                case .agent(let item): NeedsYouFront(model: model, item: item)
+                case .test(let test): NeedsYouTestFront(model: model, work: work, test: test)
+                case .todo(let todo): NeedsYouToDoFront(model: model, work: work, todo: todo)
+                }
+            }
+            .id(front.id)
+            .frame(maxWidth: NeedsYouMetrics.front)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier(NeedsYouID.front)
+            .onAppear { model.pinNeedsYou(front.id) }
+            .onChange(of: front.id) { _, id in model.pinNeedsYou(id) }
         } else {
             NeedsYouEmpty(model: model)
                 .accessibilityIdentifier(NeedsYouID.empty)
