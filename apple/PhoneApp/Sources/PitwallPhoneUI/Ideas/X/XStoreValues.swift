@@ -33,7 +33,7 @@ extension XPostRow {
 extension XPostValues {
     /// The screen of `post` at `now`.
     static func of(
-        _ post: PhoneXPost, folders: [PhoneXFolder], now: Date, ready: Bool, calendar: Calendar = .current, tile: XTile = xPlainTile
+        _ post: PhoneXPost, folders: [PhoneXFolder], now: Date, calendar: Calendar = .current, tile: XTile = xPlainTile
     ) -> XPostValues {
         let content = post.content
         let names = Dictionary(folders.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -45,8 +45,7 @@ extension XPostValues {
             quotedAvatar: content.quoted?.avatarURL.map { tile(XPictureID.avatar($0), 400, 400, .thumb) },
             quotedMedia: tiles(content.quoted?.media ?? []), posted: XFormat.posted(content.createdAt, calendar: calendar),
             saved: "Saved " + IdeaValues.date(post.saved, now: now, calendar: calendar),
-            folders: post.folderIDs.compactMap { names[$0] }, quotedDate: XFormat.date(content.quoted?.createdAt, now: now, calendar: calendar),
-            ready: ready)
+            folders: post.folderIDs.compactMap { names[$0] }, quotedDate: XFormat.date(content.quoted?.createdAt, now: now, calendar: calendar))
     }
 }
 
@@ -113,7 +112,7 @@ extension XStore {
 
     /// The screen of one listed post, or nil when the list has it no more.
     func values(ofPost postID: String, now: Date) -> XPostValues? {
-        post(postID).map { XPostValues.of($0, folders: folders, now: now, ready: host.isReady(), tile: cachedTile) }
+        post(postID).map { XPostValues.of($0, folders: folders, now: now, tile: cachedTile) }
     }
 
     /// Puts the posts, the folders, the line of the sync, the asks and the

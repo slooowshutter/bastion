@@ -169,8 +169,6 @@ struct XPostValues: Equatable, Sendable {
     var folders: [String]
     /// The date of the quoted post, as a timeline writes it.
     var quotedDate: String
-    /// The host is connected: Build it can start.
-    var ready: Bool
 
     /// The photos only, for the viewer, with the place of each in `media`.
     var photos: [(place: Int, tile: IdeaPhotoTile)] {

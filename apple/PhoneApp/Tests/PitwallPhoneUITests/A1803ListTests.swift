@@ -137,7 +137,7 @@ private func a1803_ids(_ sections: [IdeasItemSection]) -> [String] {
     #expect(mara.media.isEmpty && mara.photos.isEmpty)
     #expect(mara.posted.range(of: #"^\d\d:\d\d · 1[89] Nov 2026$"#, options: .regularExpression) != nil)
     #expect(mara.saved == "Saved Friday 20 November at 18:40")
-    #expect(mara.folders == ["Infra"] && mara.ready)
+    #expect(mara.folders == ["Infra"])
 
     let counts = XPostScreen.counts(post.metrics)
     #expect(counts.map { "\($0.value) \($0.label)" } == ["96 Replies", "540 Reposts", "88 Quotes", "4.7K Likes", "3.9K Bookmarks"])

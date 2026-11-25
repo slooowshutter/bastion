@@ -1244,6 +1244,6 @@ enum PhoneXSample {
 
     /// The screen of one post, its pictures loaded.
     static func values(ofPost postID: String) -> XPostValues? {
-        posts.first { $0.id == postID }.map { XPostValues.of($0, folders: phoneFolders, now: PhoneIdeasSample.now, ready: true, tile: tile) }
+        posts.first { $0.id == postID }.map { XPostValues.of($0, folders: phoneFolders, now: PhoneIdeasSample.now, tile: tile) }
     }
 }
