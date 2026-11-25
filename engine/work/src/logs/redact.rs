@@ -135,12 +135,16 @@ fn secret_at(input: &[u8], at: usize, no_jwt_before: &mut usize) -> Option<Range
             found
         }
         b's' | b'r' if word_start && KEY_STARTS.iter().any(|start| here.starts_with(start)) => {
-            // A key, not a word (`/repo/sk-learn-x`): a known prefix, or a
-            // long body with a digit. Too much masked only hides a few
-            // characters; too little leaks a key.
+            // A key: a known prefix, or a long body. After `/` or `.` the
+            // long body also needs a digit, so a word in a path
+            // (`/repo/sk-learn-experiments`) stays; elsewhere it does not,
+            // as a random key can have none. Too much masked only hides a
+            // few characters; too little leaks a key.
             let body = long(at + 3, base64, 1)?;
             let known = KNOWN_KEYS.iter().any(|known| here.starts_with(known));
-            (known || (body.len() >= GITHUB_MIN && input[body.clone()].iter().any(u8::is_ascii_digit))).then_some(body)
+            let in_path = at > 0 && b"/.".contains(&input[at - 1]);
+            let digit = || input[body.clone()].iter().any(u8::is_ascii_digit);
+            (known || (body.len() >= GITHUB_MIN && (!in_path || digit()))).then_some(body)
         }
         b'b' | b'B' if here.get(..6).is_some_and(|word| word.eq_ignore_ascii_case(b"bearer")) => {
             // Spaces or tabs only: a line end ends the header.
@@ -445,6 +449,8 @@ mod tests {
             ("cfg.sk_live_x", "cfg.sk_******".to_string()),
             ("/x/rk_test_1", "/x/rk_******".to_string()),
             ("/x/sk-AbCdEf0123456789ghijkl", format!("/x/sk-{}", "*".repeat(22))),
+            // A long key with no digit, at a word start.
+            ("key sk-AbCdEfGhIjKlMnOpQrStUvWx", format!("key sk-{}", "*".repeat(24))),
         ] {
             assert_eq!(hide(input), masked, "{input}");
         }
