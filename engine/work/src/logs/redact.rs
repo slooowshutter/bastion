@@ -63,7 +63,9 @@ pub(crate) fn hide(text: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
-/// A GitHub token is its prefix and at least this many letters and digits.
+/// A GitHub token is its prefix and at least this many letters and digits;
+/// so is an API key after `sk-` or `sk_`, and the user part of a URL that
+/// has no password (a GitLab or hex token).
 const GITHUB_MIN: usize = 20;
 const GITHUB: [&[u8]; 5] = [b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"];
 const AMZ_SIGNATURE: &[u8] = b"x-amz-signature=";
@@ -71,12 +73,14 @@ const AMZ_SIGNATURE: &[u8] = b"x-amz-signature=";
 /// The secret part of each bare token of `input`, wherever it is: after
 /// `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`, after a Slack
 /// `xox<letter>-`, a JWT after its `eyJ` (two dots), the value of
-/// `X-Amz-Signature=`, and the `user:password` of a URL.
+/// `X-Amz-Signature=`, a key after `sk-` or `sk_` (`sk-ant-`, `sk_live_`),
+/// the token after `Bearer`, and the user part of a URL up to its last `@`
+/// (`user:password`, or a long token with no password).
 fn secrets(input: &[u8]) -> impl Iterator<Item = Range<usize>> + '_ {
-    let mut at = 0;
+    let (mut at, mut no_jwt_before) = (0, 0);
     std::iter::from_fn(move || {
         while at < input.len() {
-            if let Some(found) = secret_at(input, at) {
+            if let Some(found) = secret_at(input, at, &mut no_jwt_before) {
                 at = found.end.max(at + 1);
                 return Some(found);
             }
@@ -86,12 +90,17 @@ fn secrets(input: &[u8]) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-fn secret_at(input: &[u8], at: usize) -> Option<Range<usize>> {
+/// The token that starts at `at`, if any. A JWT that fails at `at` fails at
+/// each later `eyJ` of the same run too (its header ends at the same byte):
+/// `no_jwt_before` skips those, so a run of `eyJeyJ…` is read once, not
+/// once per `eyJ`.
+fn secret_at(input: &[u8], at: usize, no_jwt_before: &mut usize) -> Option<Range<usize>> {
     let here = &input[at..];
     // The end of the run of `ok` bytes from `from`.
     let run = |from: usize, ok: fn(&u8) -> bool| from + input.get(from..).map_or(0, |rest| rest.iter().take_while(|b| ok(b)).count());
     let long = |from: usize, ok: fn(&u8) -> bool, min: usize| Some(from..run(from, ok)).filter(|range| range.len() >= min);
     let base64 = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_';
+    let word_start = at == 0 || !base64(&input[at - 1]);
     match here[0] {
         b'g' if GITHUB.iter().any(|prefix| here.starts_with(prefix)) => long(at + 4, u8::is_ascii_alphanumeric, GITHUB_MIN),
         b'g' if here.starts_with(b"github_pat_") => long(at + 11, |b| b.is_ascii_alphanumeric() || *b == b'_', GITHUB_MIN),
@@ -105,17 +114,75 @@ fn secret_at(input: &[u8], at: usize) -> Option<Range<usize>> {
         {
             long(at + AMZ_SIGNATURE.len(), u8::is_ascii_alphanumeric, 1)
         }
-        b'e' if here.starts_with(b"eyJ") => {
-            let header = long(at + 3, base64, 8)?;
-            let payload = long(header.end + 1, base64, 8).filter(|_| input.get(header.end) == Some(&b'.'))?;
-            (input.get(payload.end) == Some(&b'.')).then(|| at + 3..run(payload.end + 1, base64))
+        b'e' if at >= *no_jwt_before && here.starts_with(b"eyJ") => {
+            let jwt = || {
+                let header = long(at + 3, base64, 8)?;
+                let payload = long(header.end + 1, base64, 8).filter(|_| input.get(header.end) == Some(&b'.'))?;
+                (input.get(payload.end) == Some(&b'.')).then(|| at + 3..run(payload.end + 1, base64))
+            };
+            let found = jwt();
+            if found.is_none() {
+                *no_jwt_before = run(at + 3, base64);
+            }
+            found
+        }
+        b's' if word_start && (here.starts_with(b"sk-") || here.starts_with(b"sk_")) => long(at + 3, base64, GITHUB_MIN),
+        b'b' | b'B' if here.get(..6).is_some_and(|word| word.eq_ignore_ascii_case(b"bearer")) => {
+            let token = run(at + 6, u8::is_ascii_whitespace);
+            // RFC 6750: the characters of a bearer token.
+            long(token, |b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(b), 1).filter(|_| token > at + 6)
         }
         b':' if here.starts_with(b"://") => {
-            let user = long(at + 3, |b| b.is_ascii_graphic() && !b"/@\"'<>".contains(b), 1)?;
-            (input.get(user.end) == Some(&b'@') && input[user.clone()].contains(&b':')).then_some(user)
+            // The user part runs to the last `@` before the host's end: a
+            // password can hold an `@` (`u:p@ss@host`).
+            let authority = run(at + 3, |b| b.is_ascii_graphic() && !b"/\"'<>".contains(b));
+            let user = at + 3..at + 3 + input[at + 3..authority].iter().rposition(|&b| b == b'@')?;
+            (input[user.clone()].contains(&b':') || user.len() >= GITHUB_MIN).then_some(user)
         }
         _ => None,
     }
+}
+
+/// The marks that start a token of `secrets`, in lower case.
+const TOKEN_STARTS: [&[u8]; 13] = [
+    b"ghp_",
+    b"gho_",
+    b"ghu_",
+    b"ghs_",
+    b"ghr_",
+    b"github_pat_",
+    b"xox",
+    b"eyj",
+    b"x-amz-signature=",
+    b"sk-",
+    b"sk_",
+    b"bearer",
+    b"://",
+];
+
+/// Where the end of `bytes`, the last bytes of a log that is being
+/// written, could still grow into a token that `mask` does not see yet
+/// (`ghp_aBcD` before the rest is written): the start of its last word, or
+/// of the two last words (`Bearer ab`), when it holds a mark of
+/// `TOKEN_STARTS` or ends with its first bytes. `None`: the end can be
+/// sent as it is.
+pub(crate) fn open_end(bytes: &[u8]) -> Option<usize> {
+    if bytes.last().is_none_or(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let word_start = |end: usize| bytes[..end].iter().rposition(u8::is_ascii_whitespace).map_or(0, |space| space + 1);
+    let opens = |from: usize| {
+        let tail = bytes[from..].to_ascii_lowercase();
+        TOKEN_STARTS
+            .iter()
+            .any(|mark| tail.windows(mark.len()).any(|seen| seen == *mark) || (1..mark.len()).any(|cut| tail.ends_with(&mark[..cut])))
+    };
+    let last = word_start(bytes.len());
+    if opens(last) {
+        return Some(last);
+    }
+    let before = word_start(bytes[..last].iter().rposition(|b| !b.is_ascii_whitespace())? + 1);
+    opens(before).then_some(before)
 }
 
 /// True when `text` starts with a white space, in ASCII or not.
@@ -148,7 +215,7 @@ fn prefix(input: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::{WORDS, hide, line, mask};
+    use super::{WORDS, hide, line, mask, open_end};
 
     fn sent(input: &str) -> String {
         String::from_utf8(line(input.as_bytes()).into_owned()).expect("UTF-8")
@@ -309,6 +376,82 @@ mod tests {
             "a café ✓",
         ] {
             assert_eq!(hide(plain), plain);
+        }
+    }
+    /// The lead's finding 2: a long run of `eyJ` is read once. The old scan
+    /// read the rest of the run at each `eyJ`: 1 MiB took minutes.
+    #[test]
+    fn fix_agents_engine_a_long_run_of_jwt_starts_is_read_in_linear_time() {
+        for piece in ["eyJ", "eyJ-", "eyJ_x"] {
+            let text = piece.repeat((1 << 20) / piece.len());
+            let started = std::time::Instant::now();
+            let mut bytes = text.clone().into_bytes();
+            mask(&mut bytes);
+            assert_eq!(line(text.as_bytes()).len(), text.len(), "{piece}: no token, no word: as it is");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(1),
+                "{piece}: {:?}",
+                started.elapsed()
+            );
+        }
+        // A JWT after a run of `eyJ` that is none is still found.
+        let mut bytes = format!("{}eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig", "eyJ".repeat(100)).into_bytes();
+        mask(&mut bytes);
+        assert!(!String::from_utf8(bytes).expect("UTF-8").contains("IUzI1NiJ9"));
+    }
+
+    /// The lead's finding 3: tokens that `mask` let through.
+    #[test]
+    fn fix_agents_engine_more_bare_tokens_are_masked() {
+        for (input, masked) in [
+            (
+                "https://0123456789abcdef0123456789abcdef01234567@github.com/a.git",
+                format!("https://{}@github.com/a.git", "*".repeat(40)),
+            ),
+            (
+                "https://glpat-AbCdEfGhIjKlMnOpQrSt@gitlab.com/a.git",
+                format!("https://{}@gitlab.com/a.git", "*".repeat(26)),
+            ),
+            ("https://u:p@ss@host/x", "https://******@host/x".to_string()),
+            (
+                "key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv done",
+                format!("key sk-{} done", "*".repeat(32)),
+            ),
+            ("sk_live_51HAbCdEfGhIjKlMnOpQr", format!("sk_{}", "*".repeat(26))),
+            ("sk_test_51HAbCdEfGhIjKlMnOpQr", format!("sk_{}", "*".repeat(26))),
+            (
+                "Authorization: Bearer abc.def-ghi_jkl",
+                format!("Authorization: Bearer {}", "*".repeat(15)),
+            ),
+            ("BEARER\tx", "BEARER\t*".to_string()),
+        ] {
+            assert_eq!(hide(input), masked, "{input}");
+        }
+        // Not tokens: a short user with no password, `sk-` inside a word,
+        // a short key, `bearer` with nothing after it.
+        for plain in [
+            "ssh://git@github.com/a/b.git",
+            "the task-runner-and-its-very-long-name",
+            "a disk_image_of_the_build_machine",
+            "sk-short",
+            "the bearer",
+        ] {
+            assert_eq!(hide(plain), plain);
+        }
+    }
+
+    /// The end of a log that is being written is held back while it could
+    /// still grow into a token.
+    #[test]
+    fn fix_agents_engine_an_open_end_is_found() {
+        assert_eq!(open_end(b"pushed ghp_aBcD"), Some(7));
+        assert_eq!(open_end(b"Authorization: Bearer 12"), Some(15));
+        assert_eq!(open_end(b"Authorization: Bearer"), Some(15));
+        assert_eq!(open_end(b"to https://bob:hu"), Some(3));
+        assert_eq!(open_end(b"half a mark g"), Some(12));
+        assert_eq!(open_end(b"jwt eyJhbGciOiJIUzI1NiJ9.eyJz"), Some(4));
+        for done in [&b"0123456789"[..], b"progress 50%", b"ends with a line end\n", b""] {
+            assert_eq!(open_end(done), None, "{}", String::from_utf8_lossy(done));
         }
     }
 }

@@ -687,9 +687,11 @@ pub(super) fn read(paths: &Paths, entry: &Entry, offset: u64) -> Result<(Vec<u8>
 /// A log, from `offset`, with each bare token masked in place (the log is
 /// sent to paired devices): the offsets stay those of the file. The chunk
 /// is judged with `LOG_MASK_CONTEXT_BYTES` of the file on each side, so a
-/// token cut by its edge is found.
+/// token cut by its edge is found. The end of a last line with no line end
+/// yet that could still grow into a token (`redact::open_end`) is held
+/// back, and the size ends before it, until more of it is written.
 fn read_at(file: &File, offset: u64) -> io::Result<(Vec<u8>, u64)> {
-    let size = file.metadata()?.len();
+    let mut size = file.metadata()?.len();
     let start = offset.saturating_sub(LOG_MASK_CONTEXT_BYTES as u64);
     let mut reader = file;
     reader.seek(SeekFrom::Start(start))?;
@@ -699,8 +701,16 @@ fn read_at(file: &File, offset: u64) -> io::Result<(Vec<u8>, u64)> {
         .take((before + LOG_READ_MAX_BYTES + LOG_MASK_CONTEXT_BYTES) as u64)
         .read_to_end(&mut window)?;
     redact::mask(&mut window);
-    let from = before.min(window.len());
-    let to = (from + LOG_READ_MAX_BYTES).min(window.len());
+    let mut end = window.len();
+    if start + window.len() as u64 >= size {
+        let line = window.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        if let Some(open) = redact::open_end(&window[line..]) {
+            end = line + open;
+            size = start + end as u64;
+        }
+    }
+    let from = before.min(end);
+    let to = (from + LOG_READ_MAX_BYTES).min(end);
     Ok((window[from..to].to_vec(), size))
 }
 
@@ -1170,6 +1180,36 @@ mod tests {
         let inside = (LOG_READ_MAX_BYTES + 10) as u64;
         let (tail, _) = read(&paths, &entry, inside).expect("read");
         assert_eq!(tail, masked.as_bytes()[inside as usize..]);
+    }
+
+    /// The lead's finding 7: a token that is being written is not sent in
+    /// clear before its end comes. The old code sent `ghp_aBcDeFgH`, too
+    /// short then to be a token, as it was.
+    #[test]
+    fn fix_agents_engine_a_token_being_written_is_held_back() {
+        let (_dir, paths) = root();
+        let entry = parse_id(&paths, "engine_log:state/pitwalld.log").expect("entry");
+        for (part, sent) in [
+            ("line one\npushed ghp_aBcDeFgH", "line one\npushed "),
+            ("line one\nAuthorization: Bearer ab", "line one\nAuthorization: "),
+            ("line one\nfrom https://bob:hun", "line one\nfrom "),
+            ("line one\nhalf a mark gh", "line one\nhalf a mark "),
+        ] {
+            std::fs::write(paths.log_file(), part).expect("write");
+            assert_eq!(
+                read(&paths, &entry, 0).expect("read"),
+                (sent.as_bytes().to_vec(), sent.len() as u64),
+                "{part}"
+            );
+        }
+        let token = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+        std::fs::write(paths.log_file(), format!("line one\npushed {token}\n")).expect("write");
+        let (rest, size) = read(&paths, &entry, 9).expect("read");
+        assert_eq!(String::from_utf8(rest).expect("text"), format!("pushed ghp_{}\n", "*".repeat(36)));
+        assert_eq!(size, 9 + 7 + token.len() as u64 + 1);
+        // A last line with no mark of a token is sent as it is.
+        std::fs::write(paths.log_file(), "line one\nprogress 50%").expect("write");
+        assert_eq!(read(&paths, &entry, 0).expect("read").0, b"line one\nprogress 50%");
     }
 
     #[test]
