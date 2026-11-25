@@ -104,6 +104,31 @@ pub enum ApprovalKind {
     McpTool,
 }
 
+/// The kind of an approval request of the agent (9.2), from its method and
+/// its params: `item/commandExecution/requestApproval`,
+/// `item/fileChange/requestApproval`, and `mcpServer/elicitation/request`
+/// with the `mode` `form` and `_meta.codex_approval_kind` `mcp_tool_call`
+/// (5.8). `None` for every other request: one of "the others" of 5.8,
+/// also an elicitation of another mode with that `_meta`.
+pub fn approval_kind(request: &Value) -> Option<ApprovalKind> {
+    let params = request.get("params").unwrap_or(&Value::Null);
+    match request.get("method").and_then(Value::as_str)? {
+        "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
+        "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
+        "mcpServer/elicitation/request"
+            if params.get("mode").and_then(Value::as_str) == Some("form")
+                && params
+                    .get("_meta")
+                    .and_then(|meta| meta.get("codex_approval_kind"))
+                    .and_then(Value::as_str)
+                    == Some("mcp_tool_call") =>
+        {
+            Some(ApprovalKind::McpTool)
+        }
+        _ => None,
+    }
+}
+
 /// One block of the `input` of `turn/start` (5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input<'a> {

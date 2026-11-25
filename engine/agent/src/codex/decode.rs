@@ -134,6 +134,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::claude::decode::LimitTurn;
+use crate::codex::wire::{self, ApprovalKind};
 use crate::decode::DecodeError;
 use crate::journal::{RecordRef, Source};
 use crate::notes_events::{self, CUT_INPUT, NoteState, bound, cut_text, get_str, get_u64, make, raw_event};
@@ -468,14 +469,10 @@ impl Decoder {
     }
 
     fn frame_request(&mut self, obj: &Value, id: &Value, method: &str, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
-        match method {
-            "item/commandExecution/requestApproval" => self.approval(obj, id, method, ApprovalKind::Command, ts_ms, raw_ref),
-            "item/fileChange/requestApproval" => self.approval(obj, id, method, ApprovalKind::FileChange, ts_ms, raw_ref),
-            "mcpServer/elicitation/request" if is_mcp_approval(obj) => {
-                self.approval(obj, id, method, ApprovalKind::McpTool, ts_ms, raw_ref)
-            }
-            other => vec![
-                raw_event(ts_ms, other, raw_ref),
+        match wire::approval_kind(obj) {
+            Some(kind) => self.approval(obj, id, method, kind, ts_ms, raw_ref),
+            None => vec![
+                raw_event(ts_ms, method, raw_ref),
                 make(
                     ts_ms,
                     &self.turn_id(),
@@ -483,7 +480,7 @@ impl Decoder {
                     raw_ref,
                     Body::Notice(pb::Notice {
                         level: pb::NoticeLevel::Warning as i32,
-                        text: format!("The agent asked for something that Bastion does not support yet ({other})."),
+                        text: format!("The agent asked for something that Bastion does not support yet ({method})."),
                         ..Default::default()
                     }),
                 ),
@@ -1531,25 +1528,6 @@ impl Default for Decoder {
 }
 
 // ------------------------------------------------------------ helpers
-
-#[derive(Debug, Clone, Copy)]
-enum ApprovalKind {
-    Command,
-    FileChange,
-    McpTool,
-}
-
-/// 5.8: the mode `form` and `_meta.codex_approval_kind` `mcp_tool_call`.
-/// Another mode is one of "the others", even with that `_meta`.
-fn is_mcp_approval(obj: &Value) -> bool {
-    let params = obj.get("params");
-    params.and_then(|params| params.get("mode")).and_then(Value::as_str) == Some("form")
-        && params
-            .and_then(|params| params.get("_meta"))
-            .and_then(|meta| meta.get("codex_approval_kind"))
-            .and_then(Value::as_str)
-            == Some("mcp_tool_call")
-}
 
 fn window_percent(window: Option<&Value>) -> Option<f64> {
     window.and_then(|window| window.get("usedPercent")).and_then(Value::as_f64)
