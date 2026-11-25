@@ -214,15 +214,40 @@ private func phoneRGBA(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) -> (r: In
     return (Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255), Int(c.alphaComponent * 255))
 }
 
+/// `color` as `phonePicture` draws it. The picture goes through the color
+/// space of the Mac, which moves the dark greys of the theme by a few steps,
+/// so a test compares with the drawn value, never with the hex of the theme.
+@MainActor func drawnColor(_ color: Color, dimmed: Double = 0) -> (r: Int, g: Int, b: Int) {
+    let key = "\(color)/\(dimmed)"
+    if let known = drawnColors[key] { return known }
+    guard let bitmap = try? phonePicture(color.overlay(Color.black.opacity(dimmed)).ignoresSafeArea()) else { return (-99, -99, -99) }
+    let p = phoneRGBA(bitmap, bitmap.pixelsWide / 2, bitmap.pixelsHigh / 2)
+    drawnColors[key] = (p.r, p.g, p.b)
+    return (p.r, p.g, p.b)
+}
+
+@MainActor private var drawnColors: [String: (r: Int, g: Int, b: Int)] = [:]
+
+/// True when `p` is within `spread` of `color` in each channel.
+func phoneNear(_ p: (r: Int, g: Int, b: Int), _ color: (r: Int, g: Int, b: Int), _ spread: Int = 3) -> Bool {
+    abs(p.r - color.r) <= spread && abs(p.g - color.g) <= spread && abs(p.b - color.b) <= spread
+}
+
 /// A picture of a new screen state is not blank and is in the colors of the
 /// theme. The part that the view drew is the box around every pixel that is
 /// not clear (sampled every third pixel) (a full screen fills the picture; a bar is a strip): every
 /// pixel of that box is opaque, its four corners are the `bg` of the theme
-/// (or `surface`, for a part that sits on a card),
+/// (or `surface`, for a part that sits on a card, `bg` behind a sheet, or
+/// the black of another app behind the card of the share extension),
 /// it has more than `least` colors, and some of it is a text color of the
 /// theme (`text`, `body`, `soft` or `mute`). A view on a wrong background, or
-/// with clear holes, fails.
-func expectThemePicture(_ bitmap: NSBitmapImageRep, _ what: String, colors least: Int = 8) {
+/// with clear holes, fails. The colors are those of Graphite since the
+/// owner's redesign of 24 Nov 2026 (they were design 15's black before).
+@MainActor func expectThemePicture(_ bitmap: NSBitmapImageRep, _ what: String, colors least: Int = 8) {
+    typealias C = PhoneTheme.Color
+    let texts = [C.text, C.body, C.soft, C.mute].map { drawnColor($0) }
+    // Black: the app behind the card of the share extension, in its pictures.
+    let grounds = [drawnColor(C.bg), drawnColor(C.surface), drawnColor(C.bg, dimmed: 0.6), (r: 0, g: 0, b: 0)]
     var (minX, minY, maxX, maxY) = (Int.max, Int.max, -1, -1)
     for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
         for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) where phoneRGBA(bitmap, x, y).a > 0 {
@@ -241,17 +266,14 @@ func expectThemePicture(_ bitmap: NSBitmapImageRep, _ what: String, colors least
             let p = phoneRGBA(bitmap, x, y)
             if p.a < 255 { clear += 1 }
             colors.insert(p.r << 16 | p.g << 8 | p.b)
-            for (tr, tg, tb) in [(0xf4, 0xf4, 0xf5), (0xd0, 0xd0, 0xd4), (0xa0, 0xa0, 0xa6), (0x6c, 0x6c, 0x73)]
-            where abs(p.r - tr) <= 3 && abs(p.g - tg) <= 3 && abs(p.b - tb) <= 3 {
-                themeText = true
-            }
+            if !themeText, texts.contains(where: { phoneNear((p.r, p.g, p.b), $0) }) { themeText = true }
         }
     }
     #expect(clear == 0, "\(what): \(clear) pixels of what it drew are not opaque")
     for (x, y) in [(minX, minY), (maxX, minY), (minX, maxY), (maxX, maxY)] {
         let p = phoneRGBA(bitmap, x, y)
-        let dark = (p.r <= 2 && p.g <= 2 && p.b <= 2) || (abs(p.r - 0x0b) <= 2 && abs(p.g - 0x0b) <= 2 && abs(p.b - 0x0c) <= 2)
-        #expect(dark && p.a == 255, "\(what): the corner \(x),\(y) is not bg or surface but \(p)")
+        let ground = grounds.contains { phoneNear((p.r, p.g, p.b), $0, 2) }
+        #expect(ground && p.a == 255, "\(what): the corner \(x),\(y) is not bg or surface but \(p)")
     }
     #expect(colors.count > least, "\(what) drew \(colors.count) colors")
     #expect(themeText, "\(what) has no text in the colors of the theme")

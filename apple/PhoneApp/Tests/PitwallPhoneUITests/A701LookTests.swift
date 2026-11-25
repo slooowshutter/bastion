@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import SwiftUI
 import Testing
 @testable import PitwallPhoneUI
 
@@ -22,12 +23,16 @@ import Testing
     }
 }
 
-/// The corners are the black of design 15, on every screen.
-@MainActor @Test func a701_theBackgroundIsBlack() throws {
+/// The corners are the window color of Graphite on every screen (the black
+/// of design 15 until the owner's redesign of 24 Nov 2026), or that color
+/// behind the dark veil of a sheet.
+@MainActor @Test func a701_theBackgroundIsGraphite() throws {
+    let grounds = [drawnColor(PhoneTheme.Color.bg), drawnColor(PhoneTheme.Color.bg, dimmed: 0.6)]
     for screen in PhoneScreen.allCases {
         let bitmap = try #require(NSBitmapImageRep(data: try PhoneSnapshot.png(of: screen)))
-        let corner = try #require(bitmap.colorAt(x: 2, y: 2))
-        #expect(corner.redComponent < 0.02 && corner.greenComponent < 0.02 && corner.blueComponent < 0.02, "\(screen)")
+        let corner = try #require(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+        let p = (r: Int(corner.redComponent * 255), g: Int(corner.greenComponent * 255), b: Int(corner.blueComponent * 255))
+        #expect(grounds.contains { phoneNear(p, $0, 2) }, "\(screen): \(p)")
     }
 }
 #endif

@@ -67,6 +67,42 @@ struct PhoneHairline: View {
     }
 }
 
+// MARK: Cards of rows
+
+/// Graphite's soft inset panel, cut into its rows so that a lazy list stays
+/// lazy: `surface`, the top corners round on the first row and the bottom
+/// ones on the last, a hairline between two rows from `inset` points into the
+/// content, and `hover` under the finger. The card keeps `side` from the
+/// edges of the screen.
+struct PhoneCardRowStyle: ButtonStyle {
+    var first: Bool
+    var last: Bool
+    /// Where the line above the row starts, from the left of its content:
+    /// under the text, past a dot.
+    var inset: CGFloat = 0
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.phoneCardRow(first: first, last: last, inset: inset, pressed: configuration.isPressed)
+    }
+}
+
+extension View {
+    /// A row of a card (`PhoneCardRowStyle`), for a row that is not a button.
+    func phoneCardRow(first: Bool, last: Bool, inset: CGFloat = 0, pressed: Bool = false) -> some View {
+        let radius = Metric.cardRadius
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: first ? radius : 0, bottomLeadingRadius: last ? radius : 0,
+            bottomTrailingRadius: last ? radius : 0, topTrailingRadius: first ? radius : 0, style: .continuous)
+        return padding(.horizontal, Metric.cardInside)
+            .background(shape.fill(pressed ? PhoneTheme.Color.hover : PhoneTheme.Color.surface))
+            .overlay(alignment: .top) {
+                if !first { PhoneHairline().padding(.leading, Metric.cardInside + inset) }
+            }
+            .contentShape(Rectangle())
+            .padding(.horizontal, Metric.side)
+    }
+}
+
 // MARK: Row of tabs
 
 /// A row of tabs that scrolls sideways. When the tabs are wider than the

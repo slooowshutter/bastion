@@ -219,7 +219,7 @@ import AppKit
     // The buttons of the card are as high as their text line.
     let chat = try #require(NSBitmapImageRep(data: try PhoneSnapshot.png(of: .chat, dynamicTypeSize: largest)))
     let line = PhoneTheme.naturalLine(PhoneTheme.Approval.buttonSize, factor: PhoneTheme.factor(largest))
-    let allow = a701_tallest(chat, matching: (0xf4, 0xf4, 0xf5))
+    let allow = a701_tallest(chat, matching: try a701_drawn(PhoneTheme.Color.text))
     #expect(allow / PhoneSnapshot.scale >= line, "Allow is \(allow / PhoneSnapshot.scale) points high for a line of \(line)")
 }
 
@@ -253,7 +253,8 @@ import AppKit
     // The button, the inside of the card and the space under the last block.
     let reach = PhoneTheme.Approval.buttonHeight + PhoneTheme.Approval.inside + PhoneTheme.Chat.listBottom + 20
     let band = Int(composerTop - reach) * scale..<Int(composerTop) * scale
-    let fill = a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: band) { a701_near($0, (0xf4, 0xf4, 0xf5)) }
+    let text = try a701_drawn(PhoneTheme.Color.text)
+    let fill = a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: band) { a701_near($0, text) }
     #expect(fill > 30_000, "the band above the composer has \(fill) pixels of the fill of Allow")
 }
 
@@ -267,7 +268,9 @@ import AppKit
     let groupHead = PhoneTheme.naturalLine(W.groupSize, factor: 1)
     let rowTop = PhoneSnapshot.safeTop + W.headHeight + W.groupTopFirst + groupHead + W.groupBottom
     let band = Int(rowTop) * scale..<Int(rowTop + W.rowMinHeight) * scale
-    let column = Int(PhoneTheme.Metric.side) * scale..<Int(PhoneTheme.Metric.side + W.rowDot) * scale
+    // The dot sits inside the card of the group (Graphite, 24 Nov 2026).
+    let dotLeft = PhoneTheme.Metric.side + PhoneTheme.Metric.cardInside
+    let column = Int(dotLeft) * scale..<Int(dotLeft + W.rowDot) * scale
     let orange = a701_count(bitmap, x: column, y: band) { a701_near($0, (0xf5, 0x89, 0x4d)) }
     let blue = a701_count(bitmap, x: column, y: band) { a701_near($0, (0x6e, 0xa8, 0xff)) }
     #expect(orange > 200, "the first row has \(orange) pixels of the orange dot")
@@ -355,6 +358,13 @@ private func a701_pixel(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) -> (Int,
     return (raw[0], raw[1], raw[2])
 }
 
+/// `color` as a picture holds it, read as `a701_pixel` reads: the colors of
+/// the theme, never their hex (the owner's Graphite of 24 Nov 2026).
+@MainActor private func a701_drawn(_ color: Color) throws -> (Int, Int, Int) {
+    let bitmap = try phonePicture(color.ignoresSafeArea())
+    return a701_pixel(bitmap, bitmap.pixelsWide / 2, bitmap.pixelsHigh / 2)
+}
+
 private func a701_near(_ pixel: (Int, Int, Int), _ color: (Int, Int, Int), _ spread: Int = 3) -> Bool {
     abs(pixel.0 - color.0) <= spread && abs(pixel.1 - color.1) <= spread && abs(pixel.2 - color.2) <= spread
 }
@@ -396,16 +406,19 @@ private func a701_lit(_ bitmap: NSBitmapImageRep) -> Int {
     a701_count(bitmap, x: 0..<bitmap.pixelsWide, y: 0..<bitmap.pixelsHigh) { $0.0 + $0.1 + $0.2 > 90 }
 }
 
-/// The strips of 4 points at the two sides hold nothing but black and the
-/// thin lines: no text runs past the margin. (The icon of the terminal button
-/// sits 5 points from the edge at the largest size: its touch area is flush
-/// with the screen.)
+/// The strips of 4 points at the two sides hold nothing but the fills of the
+/// theme (up to `hover`, which a key of the terminal has when its row
+/// scrolls to the edge) and the thin lines: no text runs past the margin.
+/// (The icon of the terminal button sits 5 points from the edge at the
+/// largest size: its touch area is flush with the screen.)
 @MainActor private func a701_expectEdgesDark(_ bitmap: NSBitmapImageRep, _ what: String) {
     let strip = 4 * Int(PhoneSnapshot.scale)
     let sides = [0..<strip, (bitmap.pixelsWide - strip)..<bitmap.pixelsWide]
+    let fill = (try? a701_drawn(PhoneTheme.Color.hover)) ?? (0x3a, 0x3a, 0x37)
+    let most = max(fill.0, fill.1, fill.2) + 8
     for side in sides {
         let lit = a701_count(bitmap, x: side, y: 0..<bitmap.pixelsHigh) {
-            $0.0 > 0x30 || $0.1 > 0x30 || $0.2 > 0x30
+            $0.0 > most || $0.1 > most || $0.2 > most
         }
         #expect(lit == 0, "\(what): \(lit) lit pixels at the edge")
     }

@@ -489,7 +489,7 @@ private struct ChatTabs: View {
         }
         .padding(.horizontal, K.tabSide)
         .phoneMinHeight(K.tabHeight, text: K.tabSize)
-        .background(Capsule().fill(tab.selected ? C.raised : .clear))
+        .background(RoundedRectangle(cornerRadius: K.tabRadius, style: .continuous).fill(tab.selected ? C.raised : .clear))
     }
 }
 
@@ -767,19 +767,23 @@ private struct OwnerMessage: View {
     var text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: K.ownerHeadToText) {
-            HStack(spacing: K.ownerHeadGap) {
-                Text("You").foregroundStyle(C.mute)
-                Text(time).foregroundStyle(C.faint)
-            }
-            .phoneFont(K.ownerHeadSize)
+        // A bubble at the right that hugs a short message, the time under it.
+        VStack(alignment: .trailing, spacing: K.ownerHeadToText) {
             Text(text)
-                .phoneFont(K.ownerSize, .medium, lineHeight: K.ownerLine)
+                .phoneFont(K.ownerSize, lineHeight: K.ownerLine)
                 .foregroundStyle(C.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, K.bubbleSide)
+                .padding(.vertical, K.bubbleVertical)
+                .background(RoundedRectangle(cornerRadius: K.bubbleRadius, style: .continuous).fill(C.raised))
+            Text(time)
+                .phoneFont(K.ownerHeadSize)
+                .foregroundStyle(C.faint)
         }
-        .accessibilityElement(children: .combine)
+        .padding(.leading, K.bubbleLead)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "You, \(time), \(text)"))
     }
 }
 
@@ -807,7 +811,7 @@ private struct ApprovalCard: View {
         }
         .padding(A.inside)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: A.radius, style: .continuous).fill(C.surface))
+        .background(RoundedRectangle(cornerRadius: A.radius, style: .continuous).fill(C.approvalFill))
         .overlay(
             RoundedRectangle(cornerRadius: A.radius, style: .continuous)
                 .strokeBorder(C.approvalBorder, lineWidth: A.border)

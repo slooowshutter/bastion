@@ -50,14 +50,14 @@ struct WorkspacesScreen: View {
         zip(workspaces, recordIDs).map { Entry(recordID: $1, workspace: $0) }
     }
 
-    private func rowButton(_ row: PhoneWorkspace, recordID: String) -> some View {
+    private func rowButton(_ row: PhoneWorkspace, recordID: String, first: Bool, last: Bool) -> some View {
         Button {
             onOpen(row)
             if !recordID.isEmpty { actions.openOnRecord(recordID, row) }
         } label: {
             WorkspaceRow(workspace: row, host: host)
         }
-        .buttonStyle(WorkspaceRowStyle())
+        .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: W.rowDot + W.rowDotGap))
         .accessibilityLabel(row.spoken(host: host))
         .accessibilityIdentifier(recordID.isEmpty ? "workspace.\(row.id)" : "workspace.\(recordID).\(row.id)")
     }
@@ -85,11 +85,15 @@ struct WorkspacesScreen: View {
                         let groups = PhoneWorkspaceOrder.groups(workspaces)
                         ForEach(Array(groups.enumerated()), id: \.element.group) { index, entry in
                             WorkspaceGroupHead(title: entry.group.title, count: entry.rows.count, first: index == 0)
-                            ForEach(entry.rows) { row in rowButton(row, recordID: "") }
+                            ForEach(Array(entry.rows.enumerated()), id: \.element.id) { place, row in
+                                rowButton(row, recordID: "", first: place == 0, last: place == entry.rows.count - 1)
+                            }
                         }
                     } else {
                         Color.clear.frame(height: W.groupTopFirst)
-                        ForEach(entries) { entry in rowButton(entry.workspace, recordID: entry.recordID) }
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { place, entry in
+                            rowButton(entry.workspace, recordID: entry.recordID, first: place == 0, last: place == entries.count - 1)
+                        }
                     }
                 }
                 .background(
@@ -210,7 +214,7 @@ private struct WorkspacesHead: View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
             RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
-                .fill(C.text)
+                .fill(C.accent)
                 .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
                 .overlay {
                     Text(String(organization.prefix(1)))
@@ -305,6 +309,9 @@ struct WorkspaceGroupHead: View {
     var title: String
     var count: Int
     var first: Bool
+    /// Over a card of rows: in line with the content of the card. False
+    /// over rows with no card (a sheet), in line with their text.
+    var overCard = true
 
     var body: some View {
         HStack {
@@ -316,7 +323,8 @@ struct WorkspaceGroupHead: View {
                 .phoneFont(W.groupSize)
                 .foregroundStyle(C.faint)
         }
-        .padding(.horizontal, PhoneTheme.Metric.side)
+        // In line with the content of the card under it.
+        .padding(.horizontal, PhoneTheme.Metric.side + (overCard ? PhoneTheme.Metric.cardInside : 0))
         .padding(.top, first ? W.groupTopFirst : W.groupTop)
         .padding(.bottom, W.groupBottom)
         .accessibilityElement(children: .combine)

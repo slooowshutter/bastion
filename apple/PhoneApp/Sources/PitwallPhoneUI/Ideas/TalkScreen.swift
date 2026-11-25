@@ -344,7 +344,7 @@ private struct ResumeBar: View {
                 .foregroundStyle(C.bg)
                 .frame(maxWidth: .infinity)
                 .phoneMinHeight(T.barHeight, text: T.barSize)
-                .background(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous).fill(C.text))
+                .background(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous).fill(C.accent))
                 .contentShape(RoundedRectangle(cornerRadius: T.barRadius, style: .continuous))
             }
             .buttonStyle(PhonePlainStyle())
