@@ -42,6 +42,9 @@ const REVIEWED: &str = r#"{"statusCheckRollup":[
   "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/2","startedAt":"2026-11-25T10:00:00Z","completedAt":"2026-11-25T10:03:00Z"}
 ],"mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","mergeStateStatus":"BEHIND"}"#;
 
+/// The list of a round of the engine (one for the whole project).
+const ROUND_LIST: &str = "[pr][list][--repo][acme/app][--state][all]";
+
 /// The view of the round of the engine: the checks and the review in one run.
 const VIEW: &str = "[--json][statusCheckRollup,mergeable,reviewDecision,mergeStateStatus]";
 
@@ -132,15 +135,17 @@ async fn state_where(states: &mut tokio::sync::watch::Receiver<pb::GitState>, fi
 
 /// 8.1 and 8.2: from its start, the engine reads the git facts of a
 /// workspace that no app shows (its fetch, its pull request, the checks and
-/// the review of that pull request), and not those of an archived one. An
-/// app that subscribes then gets that state at once, from the same loop:
-/// no second fetch and no second round.
+/// the review of that pull request), and not those of an archived one. The
+/// first round after the start reads every READY workspace of the project,
+/// and not only those whose loop had started. An app that subscribes then
+/// gets that state at once, from the same loop.
 #[tokio::test(flavor = "multi_thread")]
 async fn e1711_from_its_start_the_engine_reads_the_git_facts_of_a_workspace_no_app_shows() {
     let mut w = EngineWorld::new(GH).await;
     let gh = gh_folder(&w.top);
     let project = w.project("alpha", "").await;
     let shown = w.workspace(&project.project_id).await;
+    let quiet = w.workspace(&project.project_id).await;
     let archived = w.workspace(&project.project_id).await;
     let id = shown.workspace_id.clone();
     on_github(&w, &project);
@@ -148,7 +153,7 @@ async fn e1711_from_its_start_the_engine_reads_the_git_facts_of_a_workspace_no_a
     w.set_state(&archived.workspace_id, WorkspaceState::Archived);
     write(
         &gh.join("list.json"),
-        &json!([listed(12, &shown.branch), listed(13, &archived.branch)]).to_string(),
+        &json!([listed(12, &shown.branch), listed(13, &archived.branch), listed(14, &quiet.branch)]).to_string(),
     );
     write(&gh.join("view.json"), REVIEWED);
     // Another clone pushes one commit to origin: only a fetch sees it.
@@ -172,10 +177,22 @@ async fn e1711_from_its_start_the_engine_reads_the_git_facts_of_a_workspace_no_a
     let fetched = || git(&main, &["rev-parse", "origin/main"]).trim() == theirs;
     until("the engine fetches the project by itself", fetched).await;
     let view_of = |number: u32| format!("[pr][view][{number}][--repo][acme/app]{VIEW}");
-    until("the engine reads the pull request of the workspace by itself", || {
-        pr_calls(&gh).contains(&view_of(12))
+    until("the engine reads the pull requests of the workspaces by itself", || {
+        let calls = pr_calls(&gh);
+        calls.contains(&view_of(12)) && calls.contains(&view_of(14))
     })
     .await;
+    // Both in the first round: the calls up to the next round's list, if
+    // a slow machine got that far. The archived workspace's branch is
+    // never read.
+    let calls = pr_calls(&gh);
+    let rounds: Vec<usize> = (0..calls.len()).filter(|at| calls[*at].starts_with(ROUND_LIST)).collect();
+    let first_round = &calls[rounds[0]..rounds.get(1).copied().unwrap_or(calls.len())];
+    assert!(
+        first_round.contains(&view_of(12)) && first_round.contains(&view_of(14)),
+        "{calls:?}"
+    );
+    assert!(!calls.contains(&view_of(13)), "{calls:?}");
 
     // An app subscribes: the state of the engine's own loop.
     let mut states = Upper::watch_git(&w.engine, id.clone()).await.expect("subscribe");
@@ -191,12 +208,6 @@ async fn e1711_from_its_start_the_engine_reads_the_git_facts_of_a_workspace_no_a
         (pull_request.review_decision.as_str(), pull_request.merge_state.as_str()),
         ("CHANGES_REQUESTED", "BEHIND")
     );
-    // One list for the project, one view for the one watched branch with a
-    // pull request: the archived workspace's branch is not read.
-    let calls = pr_calls(&gh);
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls[0].starts_with("[pr][list][--repo][acme/app][--state][all]"), "{}", calls[0]);
-    assert_eq!(calls[1], view_of(12));
     // The archived one has no stream.
     let error = Upper::watch_git(&w.engine, archived.workspace_id.clone())
         .await
@@ -204,7 +215,7 @@ async fn e1711_from_its_start_the_engine_reads_the_git_facts_of_a_workspace_no_a
     assert_eq!(error.code, ErrorCode::FailedPrecondition);
 
     // A push: the command reads no review, and the stream keeps the one
-    // of the round until the next round.
+    // of the round (`src/git_stream.rs` tests the rule itself).
     let pushed = w
         .engine
         .execute(
@@ -221,11 +232,6 @@ async fn e1711_from_its_start_the_engine_reads_the_git_facts_of_a_workspace_no_a
     assert!(matches!(pushed.result, Some(Outcome::PullRequest(_))), "{pushed:?}");
     let state = state_where(&mut states, |state| state.unpushed == 0).await;
     let pull_request = state.pull_request.expect("the pull request");
-    assert_eq!(
-        (pull_request.review_decision.as_str(), pull_request.merge_state.as_str()),
-        ("CHANGES_REQUESTED", "BEHIND")
-    );
-    // And the fetch and the round of the start were the only ones.
-    assert_eq!(pr_calls(&gh).iter().filter(|call| call.contains("[--state][all]")).count(), 1);
+    assert_eq!(pull_request.review_decision, "CHANGES_REQUESTED");
     w.registry.shutdown().await;
 }

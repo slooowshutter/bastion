@@ -970,7 +970,15 @@ pub async fn round(
     branches: &[String],
     tmp: &Path,
 ) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
-    round_asking(tools, main, env, repo, branches, tmp, ROUND_VIEW).await
+    let mut by_branch = listed(tools, main, env, repo, tmp).await?;
+    for branch in branches {
+        let Some(pull_request) = by_branch.get_mut(branch) else {
+            continue;
+        };
+        let json = viewed(tools, main, env, repo, pull_request.number, ROUND_VIEW, tmp).await?;
+        fill(pull_request, &json)?;
+    }
+    Ok(by_branch)
 }
 
 /// What `round` asks of each watched branch (5.4 rule 2).
@@ -978,35 +986,65 @@ const ROUND_VIEW: &str = "statusCheckRollup,mergeable";
 
 /// What the round of the `git:` loops asks of each watched branch: also its
 /// review (CONTRACTS-17.md 8.2), in the same run of `gh`, so a round costs
-/// no run more than before.
+/// no run more for it.
 const REVIEW_VIEW: &str = "statusCheckRollup,mergeable,reviewDecision,mergeStateStatus";
 
-/// Part 17 (CONTRACTS-17.md 8.2), card E1711: `round`, whose view of each
-/// watched branch also asks for `reviewDecision` and `mergeStateStatus`,
-/// which fill `review_decision` and `merge_state` of its pull request
-/// (`review_of`). The `git:` loops of the engine call it; `round` stays as
-/// CONTRACTS-6.md 5.4 says it, word for word, as its acceptance test holds.
+/// Part 17 (CONTRACTS-17.md 8.2), card E1711: the round of the `git:`
+/// loops of the engine. `round` stays as CONTRACTS-6.md 5.4 says it, word
+/// for word, as its acceptance test holds. Here, in the same steps:
+///
+/// - The view of a branch also asks for `reviewDecision` and
+///   `mergeStateStatus`, which fill `review_decision` and `merge_state`
+///   (`review_of`).
+/// - Only an open pull request (or a draft, or one of a state that has no
+///   name) is viewed at each round. A merged or closed one keeps the view
+///   that `known` (the answer of the last round) has of it, the same number
+///   in the same state; with none it is viewed once. Every watched
+///   workspace has its branch here, and the open pull requests are few:
+///   the rounds cost GitHub little.
+/// - The answer holds only the branches of `branches`, each one viewed: a
+///   pull request whose checks were never read is left out rather than
+///   shown with no check.
 pub(crate) async fn round_with_reviews(
     tools: &Tools,
     main: &Path,
     env: &Env,
     repo: &str,
     branches: &[String],
+    known: &HashMap<String, pb::PullRequest>,
     tmp: &Path,
 ) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
-    round_asking(tools, main, env, repo, branches, tmp, REVIEW_VIEW).await
+    let listed = listed(tools, main, env, repo, tmp).await?;
+    let mut by_branch = HashMap::new();
+    for branch in branches {
+        let Some(mut pull_request) = listed.get(branch).cloned() else {
+            continue;
+        };
+        if by_branch.contains_key(branch) {
+            continue;
+        }
+        let finished = [PullRequestState::Merged as i32, PullRequestState::Closed as i32].contains(&pull_request.state);
+        match known.get(branch) {
+            Some(old) if finished && old.number == pull_request.number && old.state == pull_request.state => {
+                pull_request = pb::PullRequest {
+                    existed: false,
+                    url: pull_request.url,
+                    ..old.clone()
+                };
+            }
+            _ => {
+                let json = viewed(tools, main, env, repo, pull_request.number, REVIEW_VIEW, tmp).await?;
+                fill(&mut pull_request, &json)?;
+            }
+        }
+        by_branch.insert(branch.clone(), pull_request);
+    }
+    Ok(by_branch)
 }
 
-/// `round`, with `view` the fields of the `gh pr view` of each watched branch.
-async fn round_asking(
-    tools: &Tools,
-    main: &Path,
-    env: &Env,
-    repo: &str,
-    branches: &[String],
-    tmp: &Path,
-    view: &str,
-) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+/// Step 1 of `round`: the pull requests of the project, by branch, with no
+/// checks.
+async fn listed(tools: &Tools, main: &Path, env: &Env, repo: &str, tmp: &Path) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
     let limit = PR_LIST_MAX.to_string();
     let json = gh_to_file(
         tools,
@@ -1027,24 +1065,26 @@ async fn round_asking(
         tmp,
     )
     .await?;
-    let mut by_branch = pull_requests_of(&json)?;
-    for branch in branches {
-        let Some(number) = by_branch.get(branch).map(|pull_request| pull_request.number) else {
-            continue;
-        };
-        let number = number.to_string();
-        let checks_json = gh_to_file(tools, &["pr", "view", &number, "--repo", repo, "--json", view], main, env, tmp).await?;
-        let (checks, counts) = checks_of(&checks_json)?;
-        if let Some(pull_request) = by_branch.get_mut(branch) {
-            pull_request.checks = checks;
-            pull_request.checks_passed = counts.passed;
-            pull_request.checks_failed = counts.failed;
-            pull_request.checks_pending = counts.pending;
-            pull_request.conflicts = conflicts_of(&checks_json, pull_request.state);
-            (pull_request.review_decision, pull_request.merge_state) = review_of(&checks_json);
-        }
-    }
-    Ok(by_branch)
+    pull_requests_of(&json)
+}
+
+/// `gh pr view <number> --repo <repo> --json <fields>`: what it printed.
+async fn viewed(tools: &Tools, main: &Path, env: &Env, repo: &str, number: u32, fields: &str, tmp: &Path) -> Result<String, EngineError> {
+    let number = number.to_string();
+    gh_to_file(tools, &["pr", "view", &number, "--repo", repo, "--json", fields], main, env, tmp).await
+}
+
+/// Step 2 of `round`: the checks, `conflicts` and the review of a pull
+/// request, from what its view printed.
+fn fill(pull_request: &mut pb::PullRequest, json: &str) -> Result<(), EngineError> {
+    let (checks, counts) = checks_of(json)?;
+    pull_request.checks = checks;
+    pull_request.checks_passed = counts.passed;
+    pull_request.checks_failed = counts.failed;
+    pull_request.checks_pending = counts.pending;
+    pull_request.conflicts = conflicts_of(json, pull_request.state);
+    (pull_request.review_decision, pull_request.merge_state) = review_of(json);
+    Ok(())
 }
 
 #[cfg(test)]

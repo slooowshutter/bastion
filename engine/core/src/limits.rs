@@ -169,7 +169,7 @@ pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
 /// process that the tool left behind can hold the pipe open.
 pub const TOOL_DRAIN: Duration = Duration::from_secs(1);
 
-/// Between two looks at `behind` and `ahead` of a workspace that a client watches.
+/// Between two looks at `behind` and `ahead` of a workspace that is not archived (CONTRACTS-17.md 8.1).
 pub const GIT_STATE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Between two fetches of a project.
