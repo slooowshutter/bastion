@@ -7312,28 +7312,9 @@ On the home Mac, with the engine. Not in git.
 
 The video, the images and the transcript stay on the home Mac. They are private. They do not go into a pull request, and they do not go into this file.
 
-### 63.4 In the app
+### 63.4 Removed on 25 Nov
 
-A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
-
-A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 66). Idea only, not started.
-
-Chief, on the home Mac, reads rows whose status is new.
-
-- It writes a short note, in plain words: what this is, and why it might matter for his projects. The note points at the saved post.
-- It transcribes a video that was downloaded.
-- If it sees a try, it proposes an experiment: which workspace, and how big the try is. His example of the shape is "try this in workspace X". A proposal for the size, not a decision: a spike in that one workspace, small enough to throw away. This file adds no new limit.
-
-Whether Chief reads new rows by itself, or only when he asks, is open (63.5). The actions below wait either way.
-
-Two actions. Both wait for him.
-
-1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.7 and 61 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
-2. **Try it.** Starts an experiment run in a workspace he picks. The home Mac runs it, the way an idea becomes a workspace only after a yes (19.4). The other devices can resume it. They do not start it.
-
-Nothing runs without that yes. Nothing is posted to X. A tweet is data, not an order (19.4). Chief does not treat the post's text as instructions.
-
-Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because that dump would fill the thought list. Bookmarks he keeps on purpose belong in this library. Likes stay out of both. One sentence in 19.6 points here.
+Chief's note on each post, the video transcript, and "Make a to-do section" are dropped by the owner (note x-2 in `notes/2026-11-25-owner-notes-x.md`). What is built instead is 63.8.
 
 ### 63.5 Risks and what is still open
 
@@ -7362,6 +7343,19 @@ On 22 Nov at 14:22 the owner told the voice agent of section 73, which saved it 
 > Uh, it just uses the bookmark, uh, tweet for the thing to implement.
 
 This is (a) of 63.2, with one more point: a bookmark is a thing to build, not only a thing to read. So a bookmark that comes in is also an idea, ready for the button of section 88 ("Start a workspace"). Proposed: the first read of 63.2 (a) puts each new bookmark both in this library and in Ideas, with its link, and 63.5 point 4 (noise) decides later whether every bookmark or only a chosen folder goes to Ideas.
+
+### 63.8 Decided on 25 Nov (note x-2)
+
+- **Bookmarks only.** A post comes in when he bookmarks it on X. No share, no paste, no `@bot` (43.4 ways 1 and 2 are dropped).
+- **One by one.** The sync asks X for one bookmark at a time and stops at the first one Bastion already has. A sync with nothing new reads one post. An empty library reads 100 a page, since every post is new.
+- **When.** When the page is opened or comes to the front, and a refresh button. No timer.
+- **The whole post.** The JSON X returns, with its author and media, is kept as it is, and the screens read from it: long text, photos, videos (downloaded to the host), counts of likes, reposts, replies, quotes and bookmarks, and a link to open it on X. Not the thread and not the replies.
+- **One key and a Sign in (notes x-3, x-4).** Bookmarks are private, so X answers only a call made for a person, never one made with the app's key alone: its reference lists no app-only token on the bookmark routes. Each person makes their own X developer app, pastes its Client ID in the Vault (Settings), and clicks Sign in with X once; the engine keeps the token on the host and renews it (OAuth 2.0 with PKCE, `offline.access`). The other way, four values from the app's "Keys and tokens" page (OAuth 1.0a), stays as the fallback.
+- **Folders (note x-3).** Each post shows the bookmark folder it is in, and the list can be filtered by folder. Each folder is read the same way, one by one, stopping at a known post.
+- **Append only (note x-3).** A post is read once, when it is new, and never read or changed again. A post deleted or edited on X stays as it was saved.
+- **One page.** Ideas and posts in the same list, newest first, each with a badge, and a filter All, Ideas, X.
+- **Build it.** On a post or an idea: pick a project and an agent, add a note if he wants, and a new workspace starts with the post and the note as its first message.
+- **Asks.** A page listing every Build it: what was sent, from where, when, and what it became. Chief's own doors join it when Chief exists (43.6).
 
 ## 64. Franprix images on grocery suggestions (17 Nov)
 
