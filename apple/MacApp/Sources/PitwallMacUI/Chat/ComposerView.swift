@@ -423,6 +423,8 @@ public final class ComposerView: NSView {
     public var model: ComposerModel {
         get { storedModel }
         set {
+            // The chat sets it at each keystroke: an equal value makes nothing again.
+            guard newValue != storedModel else { return }
             let previous = storedModel
             storedModel = newValue
             if newValue.draft != previous.draft, newValue.draft != textView.string {
@@ -478,6 +480,25 @@ public final class ComposerView: NSView {
     private var dictateButton: RoundButton?
     private var hostLabel: NSTextField?
     private var sendOrStop: RoundButton?
+
+    /// What the chips, the row, send and the queue were made from last: each
+    /// is made again only when its own inputs change, so a keystroke makes
+    /// none of them again (but send, when the box fills or empties). `nil`:
+    /// made at the next render (a new theme).
+    private var builtChips: ChipsInput?
+    private var builtRow: ComposerModel?
+    private var builtSend: SendInput?
+    private var builtQueue: [ChatQueueRow]?
+
+    private struct ChipsInput: Equatable {
+        var attachments: [ComposerAttachment]
+        var picturesAsPath: Bool
+    }
+
+    private enum SendInput: Equatable {
+        case stop(enabled: Bool)
+        case send(on: Bool)
+    }
 
     /// True while the view puts text into the box, so that no `.draftChanged`
     /// goes out for a change that the owner did not make.
@@ -731,6 +752,10 @@ public final class ComposerView: NSView {
         if let storage = textView.textStorage {
             storage.addAttribute(.foregroundColor, value: Theme.Color.text, range: NSRange(location: 0, length: storage.length))
         }
+        builtChips = nil
+        builtRow = nil
+        builtSend = nil
+        builtQueue = nil
         render()
     }
 
@@ -784,6 +809,9 @@ public final class ComposerView: NSView {
     }
 
     private func buildChips() {
+        let input = ChipsInput(attachments: storedModel.attachments, picturesAsPath: sendsPicturesAsPath)
+        guard input != builtChips else { return }
+        builtChips = input
         chipScroll?.removeFromSuperview()
         chipScroll = nil
         guard !storedModel.attachments.isEmpty else { return }
@@ -806,7 +834,8 @@ public final class ComposerView: NSView {
         }
         content.frame = NSRect(x: 0, y: 0, width: max(0, x - Look.chipGap), height: Look.chipHeight)
         scroll.documentView = content
-        box.addSubview(scroll)
+        // Under the row, as when everything was made at once.
+        box.addSubview(scroll, positioned: .above, relativeTo: placeholderLabel)
         chipScroll = scroll
     }
 
@@ -972,6 +1001,27 @@ public final class ComposerView: NSView {
     }
 
     private func buildControls() {
+        buildRow()
+        buildSendOrStop()
+    }
+
+    /// What the row but send shows: the model without what it never reads.
+    private var rowInput: ComposerModel {
+        var input = storedModel
+        input.draft = ""
+        input.attachments = []
+        input.queue = []
+        input.placeholder = ""
+        input.hostColorHex = ""
+        return input
+    }
+
+    private func buildRow() {
+        let input = rowInput
+        guard input != builtRow else { return }
+        builtRow = input
+        // Send sits after attach: it is made again with the row.
+        builtSend = nil
         for view in controlViews { view.removeFromSuperview() }
         controlViews.removeAll()
         modelPill = nil
@@ -980,7 +1030,6 @@ public final class ComposerView: NSView {
         attachButton = nil
         dictateButton = nil
         hostLabel = nil
-        sendOrStop = nil
 
         let enabled = storedModel.isEnabled
 
@@ -1000,24 +1049,6 @@ public final class ComposerView: NSView {
         attachButton = attach
         addControl(attach)
 
-        if showStop {
-            let stop = makeRoundButton(
-                id: ComposerID.stop, symbol: "stop.fill", icon: Look.sendIcon, diameter: Look.sendButton,
-                color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
-            stop.isEnabled = enabled
-            sendOrStop = stop
-            addControl(stop)
-        } else {
-            let send = makeRoundButton(
-                id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
-                color: isSendOn ? Theme.Color.bg : Theme.Color.mute,
-                background: isSendOn ? Theme.Color.text : Look.sendOff,
-                selector: #selector(sendPressed))
-            send.isEnabled = isSendOn
-            sendOrStop = send
-            addControl(send)
-        }
-
         let dictate = makeRoundButton(
             id: ComposerID.dictate, symbol: "mic", icon: Look.micIcon, diameter: Look.micButton,
             color: Theme.Color.mute, background: nil, selector: #selector(dictatePressed))
@@ -1035,7 +1066,35 @@ public final class ComposerView: NSView {
         }
     }
 
+    /// Send, or stop: the one control that the text of the box changes.
+    private func buildSendOrStop() {
+        let input: SendInput = showStop ? .stop(enabled: storedModel.isEnabled) : .send(on: isSendOn)
+        guard input != builtSend else { return }
+        builtSend = input
+        sendOrStop?.removeFromSuperview()
+        let button: RoundButton
+        switch input {
+        case .stop(let enabled):
+            button = makeRoundButton(
+                id: ComposerID.stop, symbol: "stop.fill", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
+            button.isEnabled = enabled
+        case .send(let on):
+            button = makeRoundButton(
+                id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: on ? Theme.Color.bg : Theme.Color.mute,
+                background: on ? Theme.Color.text : Look.sendOff,
+                selector: #selector(sendPressed))
+            button.isEnabled = on
+        }
+        sendOrStop = button
+        // In the row's order: after attach, before dictate.
+        box.addSubview(button, positioned: .above, relativeTo: attachButton)
+    }
+
     private func buildQueue() {
+        guard storedModel.queue != builtQueue else { return }
+        builtQueue = storedModel.queue
         for view in queueRowViews { view.removeFromSuperview() }
         queueRowViews.removeAll()
         for entry in storedModel.queue {
