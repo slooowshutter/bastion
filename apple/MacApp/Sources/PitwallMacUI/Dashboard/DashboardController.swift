@@ -104,7 +104,7 @@ final class DashboardController {
             agent.children = agent.children.map(since)
             guard agent.status == .needsYou,
                 let held = NeedsYouItem.heldState(ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id), in: chat),
-                let approval = held.approvals.first, let entry = held.entries.last(where: { $0.id == approval.itemID }), entry.tsMs >= DashboardState.knownFrom
+                let approval = held.approvals.first, let entry = held.entry(of: approval), entry.tsMs >= DashboardState.knownFrom
             else { return agent }
             agent.waitsSinceMs = entry.tsMs
             return agent

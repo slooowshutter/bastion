@@ -35,8 +35,10 @@ extension Fixture {
     public static func dockWindow(style: StyleModel, newerHost: Bool = false) throws -> DockWindowController {
         let chips = try shellModel().hosts
         let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let sample = chatWorkState()
+        var sample = chatWorkState()
         var states = chatStates()
+        // Card A1402: a change of agent in the chat in front, and one that waits.
+        addAgentChangeSample(&sample, &states)
         if newerHost, var first = states[chatIDs[0]] {
             for index in first.approvals.indices { first.approvals[index].request.options.append(.UNRECOGNIZED(9)) }
             states[chatIDs[0]] = first

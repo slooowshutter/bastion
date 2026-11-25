@@ -85,12 +85,17 @@ public struct ChatApproval: Equatable, Sendable, Identifiable {
     public var id: String
     /// The tool call that waits.
     public var itemID: String
+    /// Part 14: the turn of the tool call that waits (an item ID can repeat
+    /// in another turn, CONTRACTS-14.md 8.1 point 4). Empty when the event
+    /// had none.
+    public var turnID: String
     /// The tool, the title, the description, the input and the options.
     public var request: PWApprovalRequested
 
-    public init(itemID: String, request: PWApprovalRequested) {
+    public init(itemID: String, request: PWApprovalRequested, turnID: String = "") {
         self.id = request.requestID
         self.itemID = itemID
+        self.turnID = turnID
         self.request = request
     }
 }
@@ -141,6 +146,17 @@ public struct ChatState: Equatable, Sendable {
     public var sessionState: PWSessionState { chat.state }
     /// True while `read_events` has older events to give.
     public var hasOlder: Bool { oldestSeq > 1 }
+
+    /// The tool call that `approval` waits on: the newest entry of a tool
+    /// call with its item ID in its turn (part 14: an item ID can repeat in
+    /// another turn). An approval with no turn takes the newest tool call of
+    /// its item ID. `nil`: no entry holds it.
+    public func entry(of approval: ChatApproval) -> ChatEntry? {
+        entries.last { entry in
+            guard case .item(let item) = entry.body, item.kind == .toolCall, item.itemID == approval.itemID else { return false }
+            return approval.turnID.isEmpty || entry.turnID == approval.turnID
+        }
+    }
 }
 
 public enum ChatStore {
@@ -309,7 +325,7 @@ public enum ChatStore {
             }
         // Also for a waiting approval of a reset, which is such an event.
         case .approvalRequested(let request)?:
-            let approval = ChatApproval(itemID: event.itemID, request: request)
+            let approval = ChatApproval(itemID: event.itemID, request: request, turnID: event.turnID)
             if let index = state.approvals.firstIndex(where: { $0.id == approval.id }) {
                 state.approvals[index] = approval
             } else {

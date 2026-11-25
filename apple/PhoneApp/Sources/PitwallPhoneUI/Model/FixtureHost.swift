@@ -910,11 +910,25 @@ enum FixtureContent {
     /// What a host gives a Claude chat (CONTRACTS-5.md 3.6): its effort menu shows.
     static let claudeCapabilities = ["images", "effort", "deny_message", "account", "limits"]
 
-    /// What a new chat of `agent` gets: its capabilities "from the start"
-    /// (CONTRACTS-5.md 3.6) and its account. A Codex chat is the one of the
-    /// samples, on the account "a"; every other agent is Claude's.
+    /// What a new chat of `agent` gets, by the kind of its entry in
+    /// `AgentSamples.agents`: its capabilities "from the start" (CONTRACTS-5.md
+    /// 3.6) and its account (13.1). Claude Code: Claude's, with no account
+    /// named. Codex: the capabilities and the account "a" of the sample Codex
+    /// chat; a Codex entry with a model provider has no `account` and no
+    /// `limits`, and its account is `provider:<provider>`. An ACP agent
+    /// (OpenCode): `model_list`, on the account "a".
     static func start(of agent: String) -> (capabilities: [String], account: String) {
-        agent == "codex" ? (AgentSamples.codexChat.capabilities, AgentSamples.codexChat.account) : (claudeCapabilities, "")
+        let entry = AgentSamples.agents.first { $0.agentID == agent }
+        switch entry?.kind {
+        case .codex?:
+            let provider = entry?.hasModelProvider == true ? entry?.modelProvider.provider ?? "" : ""
+            guard !provider.isEmpty else { return (AgentSamples.codexChat.capabilities, AgentSamples.codexChat.account) }
+            return (AgentSamples.codexChat.capabilities.filter { $0 != "account" && $0 != "limits" }, "provider:\(provider)")
+        case .acp?:
+            return (["model_list"], "a")
+        default:
+            return (claudeCapabilities, "")
+        }
     }
 
     /// A process of the chat is in a turn: a change of agent waits for its

@@ -521,10 +521,10 @@ public enum ChatRows {
     /// - An item of the kind `assistantText`: one `.text` row for each block
     ///   of `ChatMarkdown.blocks(text)`. No block: no row.
     /// - An item of the kind `reasoning`: one `.reasoning` row.
-    /// - An item of the kind `toolCall`: when an entry of `state.approvals`
-    ///   has its `itemID`, and no later tool call has that item ID (part
-    ///   14: an ID can repeat in another turn), one `.approval` row for that
-    ///   approval. Else one line of a `.tools` row.
+    /// - An item of the kind `toolCall`: when it is the entry of an entry of
+    ///   `state.approvals` (`ChatState.entry(of:)`: its turn and its item;
+    ///   part 14, an item ID can repeat in another turn), one `.approval`
+    ///   row for that approval. Else one line of a `.tools` row.
     /// - An item of any other kind: no row.
     /// - A notice: one `.notice` row.
     /// - A checkpoint with `restored` true: one `.restored` row. Any other
@@ -537,8 +537,9 @@ public enum ChatRows {
     /// its group in two, and after the answer the group is one again.
     ///
     /// **After the entries:**
-    /// - Each entry of `state.approvals` whose `itemID` no tool call of
-    ///   `entries` has: one `.approval` row, in the order of `approvals`.
+    /// - Each entry of `state.approvals` that no tool call of `entries`
+    ///   holds (`ChatState.entry(of:)` is `nil`): one `.approval` row, in
+    ///   the order of `approvals`.
     /// - One `.working` row when the state of the chat is `starting` or
     ///   `running`, unless the last row so far is a `.text` or a
     ///   `.reasoning` row with `isStreaming` true. Its text in `starting`
@@ -590,12 +591,14 @@ public enum ChatRows {
         // A stable sort: two runs of one millisecond keep their order.
         nested = nested.enumerated().sorted { ($0.element.tsMs, $0.offset) < ($1.element.tsMs, $1.offset) }.map(\.element)
 
-        let approvalsByItem = Dictionary(state.approvals.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
-        // Part 14: an approval waits in the newest turn, so it goes to the
-        // newest call of its item ID.
-        var approvalPlaces: [String: String] = [:]
-        for entry in state.entries {
-            if case .item(let item) = entry.body, item.kind == .toolCall { approvalPlaces[item.itemID] = entry.id }
+        // Part 14: an approval goes to the call of its turn and its item
+        // (`ChatState.entry(of:)`): an item ID can repeat in another turn.
+        var approvalsByEntry: [String: ChatApproval] = [:]
+        var heldApprovals = Set<String>()
+        for approval in state.approvals {
+            guard let entry = state.entry(of: approval) else { continue }
+            heldApprovals.insert(approval.id)
+            if approvalsByEntry[entry.id] == nil { approvalsByEntry[entry.id] = approval }
         }
         let firstApprovalID = state.approvals.first?.id
 
@@ -635,7 +638,7 @@ public enum ChatRows {
             case .item(let item):
                 switch item.kind {
                 case .toolCall:
-                    if let approval = approvalsByItem[item.itemID], approvalPlaces[item.itemID] == entry.id {
+                    if let approval = approvalsByEntry[entry.id] {
                         flush()
                         rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
                     } else {
@@ -685,11 +688,7 @@ public enum ChatRows {
         flush()
         placeNested(before: nil)
 
-        let toolItemIDs = Set(state.entries.compactMap { entry -> String? in
-            if case .item(let item) = entry.body, item.kind == .toolCall { return item.itemID }
-            return nil
-        })
-        for approval in state.approvals where !toolItemIDs.contains(approval.itemID) {
+        for approval in state.approvals where !heldApprovals.contains(approval.id) {
             rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
         }
 

@@ -88,6 +88,7 @@ private func updated(_ command: PWCommand) -> PWCommandResult.OneOf_Result? {
     model.modelID = "opus"
     model.newChatModels = [codex, codexLive, openCode]
     model.changesAgent = true
+    model.nextAgentName = "Codex"
     model.nextAgent = codexLive
     model.isRunning = true
     let view = ComposerView(model: model)
@@ -105,8 +106,16 @@ private func updated(_ command: PWCommand) -> PWCommandResult.OneOf_Result? {
     let png = try shoot(panel, size: NSSize(width: panel.menuWidth, height: panel.preferredHeight), as: "a1402-model-menu.png")
     try? png.write(to: URL(fileURLWithPath: "/tmp/p14-mac-model-menu.png"))
 
-    // No change waits: no line.
+    // A change from the limit card or another device: the line, and no
+    // check, since the engine picks the model (2.3).
     model.nextAgent = nil
+    view.model = model
+    let elsewhere = try #require(find(view, ComposerID.model)?.menu)
+    #expect(elsewhere.items.first?.title == "Codex after this turn")
+    #expect(!elsewhere.items.contains { $0.state == .on && $0.representedObject is NewChatModel }, "no row is checked")
+
+    // No change waits: no line.
+    model.nextAgentName = ""
     view.model = model
     let after = try #require(find(view, ComposerID.model)?.menu)
     #expect(!titles(after).contains { $0.hasSuffix("after this turn") })
@@ -139,7 +148,7 @@ private func updated(_ command: PWCommand) -> PWCommandResult.OneOf_Result? {
         bench.window.work.changed()
         bench.layout()
         let next = try #require(composer(bench.chat).model.nextAgent)
-        #expect(next.id == "codex-local/qwen3-coder-next" && next.agentName == "Codex local")
+        #expect(next.id == "codex-local/qwen3-coder-next" && composer(bench.chat).model.nextAgentName == "Codex local")
         let leading = try #require(find(composer(bench.chat), ComposerID.model)?.menu)
         #expect(leading.items.first?.title == "Codex local after this turn")
         #expect(leading.items.first { $0.state == .on && $0.representedObject is NewChatModel }?.title == "qwen3-coder-next")
@@ -336,6 +345,7 @@ private func agentLine(_ id: String, subject: String) -> NoticeRow {
         bench.layout()
         bench.chat.setModelList(AgentSamples.models, ofChat: chatID, model: "")
         #expect(bench.chat.limitAccounts[chatID] == "a" && bench.chat.part5.modelLists[chatID] != nil)
+        #expect(bench.chat.knownModelLists(of: "claude", onHost: Fixture.workHostID).count == 1)
 
         var record = try #require(bench.chat.chats(ofWorkspace: Fixture.chatWorkspaceID, onHost: Fixture.workHostID).first { $0.chatID == chatID })
         @MainActor func upsert(_ chat: PWChat) {
@@ -350,9 +360,14 @@ private func agentLine(_ id: String, subject: String) -> NoticeRow {
         #expect(bench.chat.limitAccounts[chatID] == "a" && bench.chat.part5.modelLists[chatID] != nil)
 
         // Another agent: its model list, its limit and the pick that waited go.
+        // Before the record comes, the host's list already names OpenCode,
+        // and the list of Claude Code would pass for OpenCode's.
+        change(chatID, in: bench) { $0.agent = "opencode" }
+        #expect(bench.chat.knownModelLists(of: "opencode", onHost: Fixture.workHostID).count == 1)
         bench.chat.part5.agentPicks[chatID] = openCode
         record.agent = "opencode"
         upsert(record)
+        #expect(bench.chat.knownModelLists(of: "opencode", onHost: Fixture.workHostID).isEmpty, "no list of Claude Code for a new OpenCode chat")
         #expect(bench.chat.part5.modelLists[chatID] == nil, "the models of Claude Code are not OpenCode's")
         #expect(bench.chat.limitAccounts[chatID] == nil)
         #expect(bench.chat.part5.agentPicks[chatID] == nil)
@@ -371,6 +386,7 @@ private func agentLine(_ id: String, subject: String) -> NoticeRow {
     chat.nativeSessionID = "s-claude"
     chat.state = .idle
     let agents = AgentSamples.agents
+    var picks = Fixture.AgentPicks()
     func update(_ agent: String, model: String? = nil, edit: (inout PWUpdateChat) -> Void = { _ in }) -> PWUpdateChat {
         var update = PWUpdateChat()
         update.chatID = "c1"
@@ -385,16 +401,20 @@ private func agentLine(_ id: String, subject: String) -> NoticeRow {
     }
 
     // 2.1 rules 1 to 4.
-    #expect(message(Fixture.updateChat(update("codex"), of: nil, agents: agents, seq: 1, tsMs: 0).result) == "notFound no chat c1")
-    #expect(message(Fixture.updateChat(update("aider"), of: chat, agents: agents, seq: 1, tsMs: 0).result) == "notFound No agent aider.")
+    let missing = Fixture.updateChat(update("codex"), of: nil, agents: agents, picks: &picks, seq: 1, tsMs: 0)
+    #expect(message(missing.result) == "notFound no chat c1")
+    let unknown = Fixture.updateChat(update("aider"), of: chat, agents: agents, picks: &picks, seq: 1, tsMs: 0)
+    #expect(message(unknown.result) == "notFound No agent aider.")
     var nested = chat
     nested.parentChatID = "c0"
-    #expect(message(Fixture.updateChat(update("codex"), of: nested, agents: agents, seq: 1, tsMs: 0).result) == "failedPrecondition A nested chat keeps its agent.")
+    let keeps = Fixture.updateChat(update("codex"), of: nested, agents: agents, picks: &picks, seq: 1, tsMs: 0)
+    #expect(message(keeps.result) == "failedPrecondition A nested chat keeps its agent.")
     let withAccount = update("codex") { $0.account = "Codex Pro" }
-    #expect(message(Fixture.updateChat(withAccount, of: chat, agents: agents, seq: 1, tsMs: 0).result) == "invalidArgument Change the account after the agent changes.")
+    let both = Fixture.updateChat(withAccount, of: chat, agents: agents, picks: &picks, seq: 1, tsMs: 0)
+    #expect(message(both.result) == "invalidArgument Change the account after the agent changes.")
 
     // Rule 6, no turn runs: the change now, with the notice of the note and `EXITED`.
-    let now = Fixture.updateChat(update("codex", model: "gpt-5.5"), of: chat, agents: agents, accounts: [a949Account("a3", "codex", "Codex Pro")], seq: 7, tsMs: 5)
+    let now = Fixture.updateChat(update("codex", model: "gpt-5.5"), of: chat, agents: agents, accounts: [a949Account("a3", "codex", "Codex Pro")], picks: &picks, seq: 7, tsMs: 5)
     guard case .chat(let changed) = now.result else {
         Issue.record("\(now.result)")
         return
@@ -411,31 +431,98 @@ private func agentLine(_ id: String, subject: String) -> NoticeRow {
     #expect(notice.text == "Codex · gpt-5.5 from here. It has this chat as text (3 turns).")
     #expect(exited.state == .exited)
     // Without a model: section 7's text without it.
-    let plain = Fixture.updateChat(update("opencode"), of: chat, agents: agents, seq: 1, tsMs: 0)
+    let plain = Fixture.updateChat(update("opencode"), of: chat, agents: agents, picks: &picks, seq: 1, tsMs: 0)
     if case .notice(let notice)? = plain.events.first?.body {
         #expect(notice.text == "OpenCode from here. It has this chat as text (3 turns).")
     } else {
         Issue.record("\(plain.events)")
     }
 
-    // Rule 6, a turn runs: `next_agent`, and the change at the end of the turn.
+    // Rule 6, a turn runs: `next_agent`; the model and the effort of the
+    // command are kept for that agent, and the change at the end of the
+    // turn takes them.
     var running = chat
     running.state = .running
-    let waits = Fixture.updateChat(update("codex"), of: running, agents: agents, seq: 1, tsMs: 0)
+    let waits = Fixture.updateChat(update("codex", model: "gpt-5.5") { $0.effort = "high" }, of: running, agents: agents, picks: &picks, seq: 1, tsMs: 0)
     guard case .chat(let waiting) = waits.result else {
         Issue.record("\(waits.result)")
         return
     }
-    #expect(waiting.nextAgent == "codex" && waiting.agent == "claude" && waits.events.isEmpty)
-    let finished = try #require(Fixture.finishAgentChange(waiting, agents: agents, seq: 3, tsMs: 0))
+    #expect(waiting.nextAgent == "codex" && waiting.agent == "claude" && waiting.model == "opus" && waits.events.isEmpty)
+    #expect(picks["c1"]?["codex"]?.model == "gpt-5.5" && picks["c1"]?["codex"]?.effort == "high")
+    let finishing = Fixture.finishAgentChange(waiting, agents: agents, picks: &picks, seq: 3, tsMs: 0)
+    let finished = try #require(finishing)
     #expect(finished.chat.agent == "codex" && finished.chat.nextAgent.isEmpty && finished.events.count == 2)
-    #expect(Fixture.finishAgentChange(chat, agents: agents, seq: 3, tsMs: 0) == nil, "no change waits")
+    #expect(finished.chat.model == "gpt-5.5" && finished.chat.effort == "high", "2.3: the values the command left")
+    if case .notice(let notice)? = finished.events.first?.body {
+        #expect(notice.text == "Codex · gpt-5.5 from here. It has this chat as text (3 turns).")
+    }
+    #expect(picks["c1"]?["codex"] == nil, "used by the change")
+    let none = Fixture.finishAgentChange(chat, agents: agents, picks: &picks, seq: 3, tsMs: 0)
+    #expect(none == nil, "no change waits")
 
     // Rule 5: the agent of the chat calls a change that waits off.
-    let off = Fixture.updateChat(update("claude"), of: waiting, agents: agents, seq: 1, tsMs: 0)
+    let off = Fixture.updateChat(update("claude"), of: waiting, agents: agents, picks: &picks, seq: 1, tsMs: 0)
     if case .chat(let back) = off.result {
         #expect(back.nextAgent.isEmpty && back.agent == "claude" && off.events.isEmpty)
     } else {
         Issue.record("\(off.result)")
     }
+}
+
+// MARK: - The review of part 14
+
+@Test func a1402_theToolsOfTheDrawerAreKeyedByTheChatAndItsAgent() {
+    var cache = ChatToolsCache()
+    let claude = ChatToolsCache.Key(chatID: "c1", agent: "claude")
+    let codex = ChatToolsCache.Key(chatID: "c1", agent: "codex")
+    #expect(cache.needsRead(claude))
+    cache.ask(claude)
+    #expect(!cache.needsRead(claude) && cache.tools(for: claude) == nil)
+    var tools = PWChatTools()
+    tools.chatID = "c1"
+    cache.received(tools, for: claude)
+    #expect(cache.tools(for: claude) == tools)
+    // The chat changes agent: the list is asked again, and the one of Claude
+    // Code is never shown for Codex.
+    #expect(cache.needsRead(codex) && cache.tools(for: codex) == nil)
+    cache.ask(codex)
+    #expect(!cache.needsRead(codex) && cache.tools(for: codex) == nil)
+    // An answer of Claude Code that comes late shows for Claude Code only.
+    cache.received(tools, for: claude)
+    #expect(cache.tools(for: codex) == nil)
+    cache.received(tools, for: codex)
+    #expect(cache.tools(for: codex) == tools)
+    #expect(cache.needsRead(ChatToolsCache.Key(chatID: "c2", agent: "codex")), "another chat")
+}
+
+@MainActor @Test func a1402_theFixtureWindowShowsAChangeOfAgentAndOneThatWaits() throws {
+    let suite = "pitwall.test.a1402.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let dock = try Fixture.dockWindow(style: StyleModel(defaults: defaults))
+    let chat = try #require(dock.chat)
+    let rows = ChatRows.make(chat.state, timeZone: chat.timeZone, locale: chat.locale)
+    let lines = rows.compactMap { row -> NoticeRow? in
+        if case .notice(let notice) = row, notice.action == "agent_changed" { return notice }
+        return nil
+    }
+    #expect(lines.map(\.text) == [
+        "Codex · gpt-5.5 from here. It has this chat as text (1 turn).",
+        "Claude Code from here. It continues its own session, with the 1 turn since it left.",
+    ])
+    #expect(lines.map(\.subject) == [".context/handoff/\(tieRule)-1.md", ".context/handoff/\(tieRule)-2.md"])
+    // Between the two turns of Claude Code, with the turn of Codex between them.
+    let ids = rows.map(\.id)
+    let first = try #require(ids.firstIndex(of: lines[0].id))
+    let second = try #require(ids.firstIndex(of: lines[1].id))
+    #expect(try #require(ids.firstIndex(of: "turn-t1")) < first && first < second && second < (ids.firstIndex(of: "prompt-p2") ?? ids.count))
+    #expect(ids[first..<second].contains("turn-t-codex"))
+    #expect(rows.last.map { if case .approval = $0 { true } else { false } } == true, "the approval stays last")
+
+    // "Review before merge" runs, and goes on with Codex after its turn.
+    chat.send(ChatTabsAction.select(Fixture.chatIDs[1]))
+    dock.window?.contentView?.layoutSubtreeIfNeeded()
+    let waiting = chat.pane.composer.model
+    #expect(waiting.nextAgentName == "Codex" && waiting.nextAgent == nil, "the line, and no check: this app made no pick")
 }

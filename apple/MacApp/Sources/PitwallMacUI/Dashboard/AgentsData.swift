@@ -267,7 +267,9 @@ enum AgentsData {
         let times = Dictionary(state.entries.map { ($0.id, $0.tsMs) }, uniquingKeysWith: { first, _ in first })
         var request: AgentsRequest?
         if case .approval(let row)? = rows.first(where: { if case .approval = $0 { true } else { false } }) {
-            request = AgentsRequest(row: row, moved: moved, atMs: times[row.itemID])
+            // Part 14: the call of the approval's turn, as its row has it (an item ID can repeat).
+            let call = state.approvals.first { $0.id == row.requestID }.flatMap { state.entry(of: $0) }
+            request = AgentsRequest(row: row, moved: moved, atMs: call?.tsMs)
         }
         let lines = rows.flatMap { row -> [ToolLine] in
             if case .tools(let tools) = row { return tools.lines }

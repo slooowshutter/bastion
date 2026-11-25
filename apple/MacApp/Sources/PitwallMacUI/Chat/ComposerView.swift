@@ -46,11 +46,14 @@ public struct ComposerModel: Equatable, Sendable {
     /// the menu of PR #120, "New <name> chat" and `.newChatModel`, which
     /// make a new chat. Its owner gives a nested chat no group.
     public var changesAgent = false
-    /// Part 14. The change of agent that waits for the end of the turn
-    /// (`Chat.next_agent`), with the model that was picked for it ("" when
-    /// this app does not know it). The model menu starts with the line
-    /// "<agentName> after this turn", off, and the row of this choice (by
-    /// `id`) has a check mark.
+    /// Part 14. The name of the agent that the chat changes to at the end
+    /// of the turn (`Chat.next_agent`). Not empty: the model menu starts
+    /// with the line "<nextAgentName> after this turn", off.
+    public var nextAgentName = ""
+    /// Part 14. The row that this app picked for the change that waits:
+    /// that row (by `id`) has a check mark. `nil` when the change came from
+    /// elsewhere (the limit card, another device): the engine then picks
+    /// the model (CONTRACTS-14.md 2.3), and no row is checked.
     public var nextAgent: NewChatModel?
     /// The text of the box, as the owner of the view knows it. See
     /// `ComposerView.model` for when the view takes it.
@@ -1305,9 +1308,9 @@ public final class ComposerView: NSView {
     private func appendNewChatModels() {
         for item in freshModelItems { item.menu?.removeItem(item) }
         freshModelItems = []
-        guard let menu = modelPill?.menu, storedModel.nextAgent != nil || !storedModel.newChatModels.isEmpty else { return }
-        if let next = storedModel.nextAgent {
-            let line = NSMenuItem(title: "\(next.agentName) after this turn", action: nil, keyEquivalent: "")
+        guard let menu = modelPill?.menu, !storedModel.nextAgentName.isEmpty || !storedModel.newChatModels.isEmpty else { return }
+        if !storedModel.nextAgentName.isEmpty {
+            let line = NSMenuItem(title: "\(storedModel.nextAgentName) after this turn", action: nil, keyEquivalent: "")
             line.isEnabled = false
             let separator = NSMenuItem.separator()
             menu.insertItem(line, at: 0)

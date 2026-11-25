@@ -258,3 +258,32 @@ private let twoAgents: [PWAgentEvent] = [
         == .working(WorkingRow(id: "working", gapAbove: .none, text: "Starting Codex")))
     #expect(ChatRows.make(state, timeZone: utc, locale: posix).last == .working(WorkingRow(id: "working", gapAbove: .none, text: "Starting Claude")))
 }
+
+// MARK: - The review: an approval keeps its turn
+
+@Test func a1401_anApprovalKeepsItsTurnAndFindsTheCallOfThatTurn() {
+    var events = Array(twoAgents.prefix(4))
+    events.append(storedStart(5, tool("call-1", .awaitingApproval), turn: "t2"))
+    events.append(approval(6, request: "1:call-1", item: "call-1", turn: "t2"))
+    let state = apply(events)
+    let waiting = try? #require(state.approvals.first)
+    #expect(waiting?.turnID == "t2" && waiting?.itemID == "call-1")
+    #expect(waiting.flatMap { state.entry(of: $0) }?.id == "t2/call-1", "the call of its own turn, not the one of t1")
+    // An approval with no turn (an older host) takes the newest call of its item ID.
+    let noTurn = ChatApproval(itemID: "call-1", request: PWApprovalRequested())
+    #expect(state.entry(of: noTurn)?.id == "t2/call-1")
+}
+
+@Test func a1401_anApprovalWhoseCallIsNotHeldNeverLandsOnAnOlderTurn() {
+    // The newest page holds the approval of t2, and its call is not read yet;
+    // t1 has a call with the same item ID.
+    var events = Array(twoAgents.prefix(4))
+    events.append(approval(5, request: "1:call-1", item: "call-1", turn: "t2"))
+    let state = apply(events)
+    #expect(state.approvals.first.flatMap { state.entry(of: $0) } == nil)
+    let rows = ChatRows.make(state, timeZone: utc, locale: posix)
+    // The call of t1 stays a line; the approval is its own row, after the entries.
+    #expect(rows.compactMap { row -> String? in if case .tools(let tools) = row { tools.id } else { nil } } == ["call-1"])
+    #expect(rows.last?.id == "approval-1:call-1")
+    #expect(rows.filter { if case .approval = $0 { true } else { false } }.count == 1)
+}

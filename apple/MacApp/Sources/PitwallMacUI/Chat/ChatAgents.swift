@@ -675,14 +675,15 @@ extension ChatController {
     }
 
     /// Part 14. The change of agent that waits in a chat, as its model menu
-    /// shows it (`ComposerModel.nextAgent`): the row that this app picked
-    /// for that agent, else that agent's row of its default model (a change
-    /// from the limit card, or from another device). `nil`: none waits.
-    func nextAgentChoice(of chat: ShownChat, record: PWChat, choices: [NewChatModel]) -> NewChatModel? {
-        guard !record.nextAgent.isEmpty else { return nil }
-        if let pick = part5.agentPicks[chat.chatID], pick.agent == record.nextAgent { return pick }
-        if let row = choices.first(where: { $0.agent == record.nextAgent && $0.model.isEmpty }) { return row }
-        return NewChatModel(agent: record.nextAgent, model: "", name: "Default", agentName: AgentChoices.name(of: record.nextAgent, in: agents(onHost: chat.hostID)))
+    /// shows it: the name of that agent (`ComposerModel.nextAgentName`, empty
+    /// when none waits), and the row that this app picked for it
+    /// (`ComposerModel.nextAgent`). A change from the limit card or from
+    /// another device has no row: the engine picks its model (2.3), which
+    /// this app does not know, so no row gets a check mark.
+    func nextAgentChoice(of chat: ShownChat, record: PWChat) -> (name: String, pick: NewChatModel?) {
+        guard !record.nextAgent.isEmpty else { return ("", nil) }
+        let pick = part5.agentPicks[chat.chatID].flatMap { $0.agent == record.nextAgent ? $0 : nil }
+        return (pick?.agentName ?? AgentChoices.name(of: record.nextAgent, in: agents(onHost: chat.hostID)), pick)
     }
 
     // MARK: - Approvals (18.3, section 9)
