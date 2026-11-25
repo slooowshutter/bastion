@@ -475,4 +475,15 @@ public enum Limits {
     /// The most the app reads of one log file into its viewer, in bytes: the
     /// last 16 MiB of the size of the first answer (`LOG_VIEW_MAX_BYTES`).
     public static let logViewMaxBytes: UInt64 = 16_777_216
+
+    // To-do 24, the retries (CONTRACTS-3.md 5.11).
+
+    /// The retry line shows for a try whose wait is at least this, in
+    /// seconds (`RETRY_SHOW_DELAY`).
+    public static let retryShowDelay: TimeInterval = 3
+    /// The retry line shows from this try on, whatever the wait (`RETRY_SHOW_ATTEMPT`).
+    public static let retryShowAttempt: UInt32 = 2
+    /// Chats that show the retry line at once, from which the window shows
+    /// one line at its top (`RETRY_BANNER_CHATS`).
+    public static let retryBannerChats = 2
 }

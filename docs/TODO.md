@@ -3115,6 +3115,8 @@ At the next real limit on one account: record the stream frames at the limit (AR
 
 ## 24. "Retrying (3/10)": show the agent's retries, and what happens when the laptop sleeps
 
+**Status, 25 Nov 2026: part 19, cards E1901 and A1901 (CONTRACTS-3.md 5.11).** E1901 is built: the stored event `api_retry` from Claude's frame and from Codex's `error` with `willRetry`, `Chat.retry` until the next frame of the model, `CLAUDE_CODE_MAX_RETRIES=15` (24.7 question 1, choice b), the thresholds of question 2 (3 s or the second try) in the limits. A1901 (the line in the Mac and iPhone chat, the sidebar mark, the banner) waits: the Mac's disk was too full to build the apps. Left out: our own retry loop and the restart of a dead turn (24.4 point 3, 24.7 choice c), `CLAUDE_CODE_RETRY_WATCHDOG` (24.6), retries of ACP agents (they print none).
+
 Asked by the owner on 12 Nov, in chat, in the owner's words:
 
 > we need to add retry system like conductior that when error then show retrying (1/10) if ranodm error (which error) sometimes when i close laptop go home i arrive home with retrying atemp 7 or something so it must be retrying when i have it closed? how does that work? dont modify code for now just brainstorm

@@ -669,6 +669,10 @@ pub fn bound(event: &mut pb::AgentEvent) {
             bound_name(&mut exited.reason);
         }
         Some(Body::Raw(raw)) => bound_name(&mut raw.native_type),
+        Some(Body::ApiRetry(retry)) => {
+            shorten(&mut retry.error, EVENT_TEXT_MAX_BYTES);
+            shorten(&mut retry.message, EVENT_TEXT_MAX_BYTES);
+        }
         Some(Body::NestedRun(run)) => {
             bound_name(&mut run.chat_id);
             bound_name(&mut run.agent);

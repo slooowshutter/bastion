@@ -6941,6 +6941,18 @@ public nonisolated struct PWChat: @unchecked Sendable {
     set {_uniqueStorage()._parentChatID = newValue}
   }
 
+  /// To-do 24: the newest try of a model request that the agent retries now
+  /// (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
+  /// 14, 19 and 20 are to-do 23.
+  public var retry: PWApiRetry {
+    get {_storage._retry ?? PWApiRetry()}
+    set {_uniqueStorage()._retry = newValue}
+  }
+  /// Returns true if `retry` has been explicitly set.
+  public var hasRetry: Bool {_storage._retry != nil}
+  /// Clears the value of `retry`. Subsequent reads from it will return its default value.
+  public mutating func clearRetry() {_uniqueStorage()._retry = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -7733,6 +7745,41 @@ public nonisolated struct PWRawEvent: Sendable {
   public init() {}
 }
 
+/// To-do 24: one try of a model request that the agent retries by itself
+/// (CONTRACTS-3.md 5.11). Stored. The next frame of the model ends the retry:
+/// an item event, `turn_completed` or `session_exited`. Protocol 2 only.
+public nonisolated struct PWApiRetry: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The try that comes next, from 1. 0: the agent gave no count.
+  public var attempt: UInt32 = 0
+
+  /// The tries that the agent makes in all. 0: not known.
+  public var maxRetries: UInt32 = 0
+
+  /// The wait before that try. 0: not known (Codex does not say).
+  public var retryDelayMs: UInt64 = 0
+
+  /// The HTTP status of the request that failed. 0: none, the connection
+  /// broke before an answer.
+  public var errorStatus: UInt32 = 0
+
+  /// The error as the agent gave it: Claude's kind ("overloaded",
+  /// "rate_limit"), or Codex's details. For the detail of the line.
+  public var error: String = String()
+
+  /// The words of the agent for the line, when it has some: the text of a
+  /// Codex `error` notification ("Reconnecting... 2/5"). Empty for Claude:
+  /// the app makes its words from `error_status`.
+  public var message: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 /// One event of a chat (CONTRACTS-3.md section 5).
 public nonisolated struct PWAgentEvent: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -7915,6 +7962,16 @@ public nonisolated struct PWAgentEvent: Sendable {
     set {body = .startSteps(newValue)}
   }
 
+  /// To-do 24: the agent retries a model request (CONTRACTS-3.md 5.11).
+  /// Stored. Protocol 2 only.
+  public var apiRetry: PWApiRetry {
+    get {
+      if case .apiRetry(let v)? = body {return v}
+      return PWApiRetry()
+    }
+    set {body = .apiRetry(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -7940,6 +7997,9 @@ public nonisolated struct PWAgentEvent: Sendable {
     /// Part 12: the steps of a start (CONTRACTS-12.md section 2). Transient
     /// while the start runs, stored once when it ends. Protocol 2 only.
     case startSteps(PWStartSteps)
+    /// To-do 24: the agent retries a model request (CONTRACTS-3.md 5.11).
+    /// Stored. Protocol 2 only.
+    case apiRetry(PWApiRetry)
 
   }
 
@@ -20223,7 +20283,7 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{2}\u{4}retry\0")
 
   fileprivate class _StorageClass {
     var _chatID: String = String()
@@ -20243,6 +20303,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     var _resetsAtMs: UInt64 = 0
     var _capabilities: [String] = []
     var _parentChatID: String = String()
+    var _retry: PWApiRetry? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -20270,6 +20331,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       _resetsAtMs = source._resetsAtMs
       _capabilities = source._capabilities
       _parentChatID = source._parentChatID
+      _retry = source._retry
     }
   }
 
@@ -20305,6 +20367,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         case 15: try { try decoder.decodeSingularUInt64Field(value: &_storage._resetsAtMs) }()
         case 16: try { try decoder.decodeRepeatedStringField(value: &_storage._capabilities) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._parentChatID) }()
+        case 21: try { try decoder.decodeSingularMessageField(value: &_storage._retry) }()
         default: break
         }
       }
@@ -20313,6 +20376,10 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
     try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
       if !_storage._chatID.isEmpty {
         try visitor.visitSingularStringField(value: _storage._chatID, fieldNumber: 1)
       }
@@ -20364,6 +20431,9 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       if !_storage._parentChatID.isEmpty {
         try visitor.visitSingularStringField(value: _storage._parentChatID, fieldNumber: 17)
       }
+      try { if let v = _storage._retry {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -20390,6 +20460,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         if _storage._resetsAtMs != rhs_storage._resetsAtMs {return false}
         if _storage._capabilities != rhs_storage._capabilities {return false}
         if _storage._parentChatID != rhs_storage._parentChatID {return false}
+        if _storage._retry != rhs_storage._retry {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -21821,9 +21892,64 @@ nonisolated extension PWRawEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   }
 }
 
+nonisolated extension PWApiRetry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ApiRetry"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}attempt\0\u{3}max_retries\0\u{3}retry_delay_ms\0\u{3}error_status\0\u{1}error\0\u{1}message\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.attempt) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.maxRetries) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.retryDelayMs) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.errorStatus) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.error) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.message) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.attempt != 0 {
+      try visitor.visitSingularUInt32Field(value: self.attempt, fieldNumber: 1)
+    }
+    if self.maxRetries != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxRetries, fieldNumber: 2)
+    }
+    if self.retryDelayMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.retryDelayMs, fieldNumber: 3)
+    }
+    if self.errorStatus != 0 {
+      try visitor.visitSingularUInt32Field(value: self.errorStatus, fieldNumber: 4)
+    }
+    if !self.error.isEmpty {
+      try visitor.visitSingularStringField(value: self.error, fieldNumber: 5)
+    }
+    if !self.message.isEmpty {
+      try visitor.visitSingularStringField(value: self.message, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWApiRetry, rhs: PWApiRetry) -> Bool {
+    if lhs.attempt != rhs.attempt {return false}
+    if lhs.maxRetries != rhs.maxRetries {return false}
+    if lhs.retryDelayMs != rhs.retryDelayMs {return false}
+    if lhs.errorStatus != rhs.errorStatus {return false}
+    if lhs.error != rhs.error {return false}
+    if lhs.message != rhs.message {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension PWAgentEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AgentEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}ts_ms\0\u{3}turn_id\0\u{3}item_id\0\u{3}raw_ref\0\u{4}\u{5}session_started\0\u{3}session_state\0\u{3}turn_started\0\u{1}prompt\0\u{3}item_started\0\u{3}item_delta\0\u{3}item_updated\0\u{3}item_completed\0\u{3}approval_requested\0\u{3}approval_resolved\0\u{3}usage_updated\0\u{3}ratelimit_updated\0\u{1}notice\0\u{3}turn_completed\0\u{3}session_exited\0\u{1}checkpoint\0\u{1}raw\0\u{3}nested_run\0\u{3}start_steps\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}ts_ms\0\u{3}turn_id\0\u{3}item_id\0\u{3}raw_ref\0\u{4}\u{5}session_started\0\u{3}session_state\0\u{3}turn_started\0\u{1}prompt\0\u{3}item_started\0\u{3}item_delta\0\u{3}item_updated\0\u{3}item_completed\0\u{3}approval_requested\0\u{3}approval_resolved\0\u{3}usage_updated\0\u{3}ratelimit_updated\0\u{1}notice\0\u{3}turn_completed\0\u{3}session_exited\0\u{1}checkpoint\0\u{1}raw\0\u{3}nested_run\0\u{3}start_steps\0\u{3}api_retry\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -22083,6 +22209,19 @@ nonisolated extension PWAgentEvent: SwiftProtobuf.Message, SwiftProtobuf._Messag
           self.body = .startSteps(v)
         }
       }()
+      case 29: try {
+        var v: PWApiRetry?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .apiRetry(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .apiRetry(v)
+        }
+      }()
       default: break
       }
     }
@@ -22184,6 +22323,10 @@ nonisolated extension PWAgentEvent: SwiftProtobuf.Message, SwiftProtobuf._Messag
     case .startSteps?: try {
       guard case .startSteps(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
+    }()
+    case .apiRetry?: try {
+      guard case .apiRetry(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
     }()
     case nil: break
     }

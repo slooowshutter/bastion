@@ -574,6 +574,18 @@ pub fn event_line(event: &pb::AgentEvent) -> String {
         Some(Event::NestedRun(run)) => ("nested_run", format!("{}  {}  {}", run.chat_id, run.agent, short(&run.title))),
         // CONTRACTS-12.md section 6: each step with its seconds.
         Some(Event::StartSteps(start)) => ("start_steps", steps_text(start)),
+        // CONTRACTS-3.md 5.11: the try, its wait, the status and the error.
+        Some(Event::ApiRetry(retry)) => (
+            "api_retry",
+            format!(
+                "{}/{}  in {} s  {}  {}",
+                retry.attempt,
+                retry.max_retries,
+                seconds(retry.retry_delay_ms),
+                retry.error_status,
+                short(if retry.message.is_empty() { &retry.error } else { &retry.message })
+            ),
+        ),
         None => ("empty", String::new()),
     };
     format!("{:>6}  {kind:<18}  {text}", event.seq).trim_end().to_string()
