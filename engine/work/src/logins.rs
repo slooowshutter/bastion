@@ -148,9 +148,11 @@ pub const HOST_LOGIN_NAME: &str = "GitHub on this machine";
 /// The folder of the login "GitHub on this machine": `link`, its folder in
 /// `state/gh/`, is a link to `own`, the `~/.config/gh` of the host user, so
 /// every path that sets `GH_CONFIG_DIR` works unchanged. False, and nothing
-/// is touched, when `own` is not a folder. True when the link is made, or
-/// when something is at `link` already: that stays as it is, and the engine
-/// never removes it or what it points to.
+/// is touched, when `own` is not a folder. A link that points elsewhere (or
+/// nowhere) is removed itself, never followed, and made again. A real
+/// folder or file at `link` stays as it is, with a warning: then false, and
+/// the login is not offered. The engine never removes what a link points
+/// to.
 pub async fn link_host_login(own: &Path, link: &Path) -> Result<bool, EngineError> {
     match tokio::fs::metadata(own).await {
         Ok(metadata) if metadata.is_dir() => {}
@@ -159,7 +161,25 @@ pub async fn link_host_login(own: &Path, link: &Path) -> Result<bool, EngineErro
         Err(error) => return Err(EngineError::internal("the gh folder of the host user", error)),
     }
     match tokio::fs::symlink_metadata(link).await {
-        Ok(_) => return Ok(true),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let points_to = tokio::fs::read_link(link)
+                .await
+                .map_err(|error| EngineError::internal("the link of the GitHub login of this machine", error))?;
+            if points_to == own {
+                return Ok(true);
+            }
+            // `remove_file` of a link removes the link, not its target.
+            tokio::fs::remove_file(link)
+                .await
+                .map_err(|error| EngineError::internal("the old link of the GitHub login of this machine", error))?;
+        }
+        Ok(_) => {
+            tracing::warn!(
+                folder = %link.display(),
+                "the folder of the GitHub login of this machine is no link; it stays, and the login is not offered"
+            );
+            return Ok(false);
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(EngineError::internal("the folder of the GitHub login of this machine", error)),
     }
@@ -168,11 +188,10 @@ pub async fn link_host_login(own: &Path, link: &Path) -> Result<bool, EngineErro
             .await
             .map_err(|error| EngineError::internal("the folder of the GitHub logins", error))?;
     }
-    match tokio::fs::symlink(own, link).await {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
-        Err(error) => Err(EngineError::internal("the link of the GitHub login of this machine", error)),
-    }
+    tokio::fs::symlink(own, link)
+        .await
+        .map_err(|error| EngineError::internal("the link of the GitHub login of this machine", error))?;
+    Ok(true)
 }
 
 /// The variable that a process gets for this login: `GH_CONFIG_DIR`.

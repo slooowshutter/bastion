@@ -771,4 +771,53 @@ mod tests {
             ]
         );
     }
+
+    /// Review of E1703: `run_with_lines` keeps the time limit of `run`, and
+    /// its kill of the whole group.
+    #[tokio::test]
+    async fn e1703_the_time_limit_still_kills_a_tool_that_hands_its_lines() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let into = seen.clone();
+        let script = "echo begun >&2; sleep 300 & echo $! > child.pid; wait";
+        let started = std::time::Instant::now();
+        let error = run_with_lines(
+            &sh(),
+            &["-c", script],
+            dir.path(),
+            &[],
+            Duration::from_secs(1),
+            Box::new(move |line| {
+                if let Ok(mut seen) = into.lock() {
+                    seen.push(line.to_string());
+                }
+            }),
+        )
+        .await
+        .expect_err("the limit");
+        assert_eq!(error.code, ErrorCode::ToolFailed);
+        assert!(error.message.contains("did not end in 1 seconds"), "{}", error.message);
+        assert!(started.elapsed() < Duration::from_secs(10), "it took {:?}", started.elapsed());
+        assert_eq!(*seen.lock().expect("lock"), ["begun"]);
+        let child: i32 = std::fs::read_to_string(dir.path().join("child.pid"))
+            .expect("pid")
+            .trim()
+            .parse()
+            .expect("a number");
+        let mut gone = false;
+        for _ in 0..100 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &child.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill")
+                .success();
+            if !alive {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(gone, "the child {child} of the tool lived on");
+    }
 }

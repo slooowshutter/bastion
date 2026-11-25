@@ -1410,6 +1410,12 @@ impl Engine {
             &self.inner.options.home,
             Arc::new(move |steps| registry.publish(|_| Some(Event::CommandSteps(steps)))),
         );
+        // `/opt/pitwall/state/…` is a path of the host too.
+        let root = self.paths().root();
+        steps.hide(root, "the engine folder");
+        if let Ok(resolved) = tokio::fs::canonicalize(root).await {
+            steps.hide(&resolved, "the engine folder");
+        }
         let result = async {
             let mut env = self.logged_in_env(&clone.git_login_id).await?;
             env.extend(organization_env(
@@ -1600,10 +1606,18 @@ impl Engine {
             return Ok(());
         }
         if self.store(|s| s.git_login(logins::HOST_LOGIN_ID))?.is_none() {
+            // A name is unique in any case of its letters (`NOCASE`): a
+            // login of the owner can have this one already.
+            let taken: Vec<String> = self.store(|s| s.git_logins())?.into_iter().map(|row| row.name).collect();
+            let free = |name: &String| !taken.iter().any(|old| old.eq_ignore_ascii_case(name));
+            let name = std::iter::once(logins::HOST_LOGIN_NAME.to_string())
+                .chain((2..).map(|number| format!("{} ({number})", logins::HOST_LOGIN_NAME)))
+                .find(free)
+                .unwrap_or_else(|| logins::HOST_LOGIN_NAME.to_string());
             self.store(|s| {
                 s.insert_git_login(&GitLoginRow {
                     git_login_id: logins::HOST_LOGIN_ID.to_string(),
-                    name: logins::HOST_LOGIN_NAME.to_string(),
+                    name,
                     created_ms: now_ms(),
                 })
             })?;

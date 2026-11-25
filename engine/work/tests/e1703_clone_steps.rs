@@ -32,9 +32,11 @@ fn long_line() -> String {
 
 /// A `gh` that is logged in when the folder of its login holds `hosts.yml`,
 /// and that clones `<top>/remotes/<owner>/<name>.git` with `git clone` and
-/// the flags after `--`. Before git, it prints the folder, 40 progress
-/// lines in 1.2 s and `long_line`; after git, one last line and 0.6 s of
-/// quiet. Each clone writes its arguments to `clones.log`.
+/// the flags after `--`. Before git, it prints the folder of the clone and
+/// the folder of its login (in the engine folder), 40 progress lines in
+/// 1.2 s and `long_line`; after git, one last line and 0.6 s of quiet.
+/// `acme/broken` fails as git does after its progress, with a credential
+/// in its URL. Each clone writes its arguments to `clones.log`.
 fn gh_script() -> String {
     format!(
         r#"top=$(dirname "$0")
@@ -46,8 +48,19 @@ case "$1 $2" in
     repo=$3; dir=$4; shift 4
     if [ "$1" = "--" ]; then shift; fi
     echo "$repo $dir $*" >> "$top/clones.log"
+    if [ "$repo" = acme/broken ]; then
+      printf "Cloning into '%s'...\n" "$dir" >&2
+      printf 'remote: Enumerating objects: 2866, done.\nremote: Counting objects:  50%% (1/2)\rremote: Counting objects: 100%% (2/2), done.\n' >&2
+      printf 'remote: Total 2866 (delta 0), reused 0 (delta 0), pack-reused 0\n' >&2
+      i=1
+      while [ $i -le 20 ]; do printf 'Receiving objects: %d%% (%d/20)\n' $((i * 5)) $i >&2; i=$((i + 1)); done
+      echo "fatal: unable to access 'https://ana:ghp_secret@github.com/acme/broken.git/': The requested URL returned error: 500" >&2
+      exit 128
+    fi
     if [ ! -d "$top/remotes/$repo.git" ]; then echo "GraphQL: Could not resolve to a Repository with the name '$repo'." >&2; exit 1; fi
     printf "Cloning into '%s'...\n" "$dir" >&2
+    sleep 0.4
+    echo "With $GH_CONFIG_DIR" >&2
     sleep 0.4
     i=1
     while [ $i -le 40 ]; do printf 'Receiving objects: %3d%% (%d/40)\r' $((i * 100 / 40)) $i >&2; sleep 0.03; i=$((i + 1)); done
@@ -210,6 +223,8 @@ async fn e1703_a_clone_sends_its_steps_in_order() {
     let details: Vec<&str> = cloning.iter().map(|(event, _)| event.steps[1].detail.as_str()).collect();
     assert_eq!(details[0], "", "the first event of the clone has no line yet");
     assert!(details.contains(&"Cloning into 'alpha'..."), "{details:?}");
+    let login_folder = format!("With the engine folder/state/gh/{HOST_LOGIN_ID}");
+    assert!(details.contains(&login_folder.as_str()), "{details:?}");
     assert!(details.iter().any(|d| d.starts_with("Receiving objects:")), "{details:?}");
     let long = long_line();
     let cut = &long[..long.floor_char_boundary(COMMAND_STEP_DETAIL_MAX_BYTES)];
@@ -289,6 +304,27 @@ async fn e1703_a_failed_step_holds_its_cause_and_the_rest_stays_pending() {
     assert_eq!(last.steps[1].detail, error.message, "the cause is the text of the error");
     assert!(last.steps[2].detail.is_empty());
 
+    // The clone fails after git's progress, with a credential in a URL:
+    // the error and the detail end with git's cause, with no progress and
+    // no credential.
+    let command_id = new_id();
+    let (result, events, _) = run_watched(&w, &command_id, clone_body("acme/broken", HOST_LOGIN_ID)).await;
+    let error = result.expect_err("git fails");
+    assert_eq!(error.code, ErrorCode::ToolFailed as i32);
+    let cause = "fatal: unable to access 'https://github.com/acme/broken.git/': The requested URL returned error: 500";
+    assert!(error.message.ends_with(cause), "{}", error.message);
+    let steps = steps_of(&events, &command_id);
+    check_form(&steps, &w.top);
+    let last = &steps[steps.len() - 1].0;
+    assert_eq!(states(last), [Done, Failed, Pending]);
+    assert_eq!(
+        last.steps[1].detail,
+        format!("gh repo clone failed with status 128: Cloning into 'broken'... {cause}")
+    );
+    for text in [error.message.as_str(), last.steps[1].detail.as_str()] {
+        assert!(!text.contains("ghp_secret") && !text.contains("objects"), "{text}");
+    }
+
     // The check fails: a login that does not exist.
     let command_id = new_id();
     let unknown = new_id();
@@ -323,7 +359,11 @@ async fn e1703_a_failed_step_holds_its_cause_and_the_rest_stays_pending() {
         error.message.replace(target.to_str().expect("utf-8"), "alpha")
     );
     let log = std::fs::read_to_string(w.top.join("clones.log")).expect("the log of gh");
-    assert_eq!(log.lines().count(), 1, "gh ran for the missing repository only: {log}");
+    assert_eq!(
+        log.lines().count(),
+        2,
+        "gh ran for the missing and the broken repository only: {log}"
+    );
     w.registry.shutdown().await;
 }
 
@@ -427,10 +467,13 @@ async fn e1703_the_login_of_the_machine_is_offered_and_given_to_organizations_wi
     w.registry.shutdown().await;
 }
 
-/// CONTRACTS-17.md 4.1 rule 1: the engine never removes the login of the
-/// machine or what its link points to: the files of `~/.config/gh` stay
-/// through every start, and with `~/.config/gh` gone the link and the row
-/// stay, and work again when it is back.
+/// CONTRACTS-17.md 4.1 rule 1: the engine never removes what the link of
+/// the login of the machine points to. A link to another place, or to
+/// nowhere, is removed itself and made again; a failed new login removes
+/// its own folder only; with `~/.config/gh` gone the link and the row stay
+/// and work again when it is back; a real folder in the place of the link
+/// stays, and the login is not given. `~/.config/gh` keeps its files
+/// through all of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn e1703_the_link_is_never_followed_for_a_removal() {
     let mut w = world().await;
@@ -445,9 +488,41 @@ async fn e1703_the_link_is_never_followed_for_a_removal() {
         names.sort();
         names
     };
+    let intact = |own: &Path| {
+        assert_eq!(files(own), ["config.yml", "hosts.yml"]);
+        assert_eq!(std::fs::read_to_string(own.join("hosts.yml")).expect("hosts.yml"), "github.com:\n");
+    };
+    let relink = |to: &Path| {
+        std::fs::remove_file(&link).expect("the link goes");
+        std::os::unix::fs::symlink(to, &link).expect("a link");
+    };
     w.restart(true).await;
-    assert_eq!(files(&own), ["config.yml", "hosts.yml"]);
-    assert_eq!(std::fs::read_to_string(own.join("hosts.yml")).expect("hosts.yml"), "github.com:\n");
+    intact(&own);
+
+    // A link to another folder: that link is removed and made again, and
+    // the other folder keeps its files.
+    let other = w.top.join("home/other-gh");
+    write(&other.join("keep.yml"), "mine\n");
+    relink(&other);
+    w.restart(true).await;
+    assert_eq!(std::fs::read_link(&link).expect("the link"), own);
+    assert_eq!(files(&other), ["keep.yml"]);
+    intact(&own);
+    // A link to nowhere: the same.
+    relink(&w.top.join("home/nowhere"));
+    w.restart(true).await;
+    assert_eq!(std::fs::read_link(&link).expect("the link"), own);
+    intact(&own);
+
+    // A new login whose terminal cannot open removes its own folder, and
+    // nothing of the login of the machine.
+    std::fs::rename(w.top.join("home"), w.top.join("away")).expect("the home folder goes away");
+    let failed = w.run(Body::CreateGitLogin(pb::CreateGitLogin { name: "personal".into() })).await;
+    assert_eq!(failed.expect_err("no folder for the terminal").code, ErrorCode::NotFound as i32);
+    std::fs::rename(w.top.join("away"), w.top.join("home")).expect("the home folder is back");
+    assert_eq!(files(&w.top.join("root/state/gh")), [HOST_LOGIN_ID]);
+    assert_eq!(std::fs::read_link(&link).expect("the link"), own);
+    intact(&own);
 
     // `~/.config/gh` is gone: the link and the row stay as they are.
     let away = w.top.join("home/gh-away");
@@ -455,7 +530,7 @@ async fn e1703_the_link_is_never_followed_for_a_removal() {
     w.restart(true).await;
     assert_eq!(std::fs::read_link(&link).expect("the link stays"), own);
     assert!(w.store.lock().expect("lock").git_login(HOST_LOGIN_ID).expect("store").is_some());
-    assert_eq!(files(&away), ["config.yml", "hosts.yml"]);
+    intact(&away);
 
     // It is back: the login works again through the same link.
     std::fs::rename(&away, &own).expect("move it back");
@@ -470,6 +545,67 @@ async fn e1703_the_link_is_never_followed_for_a_removal() {
         panic!("check")
     };
     assert_eq!(checked.state, pb::GitLoginState::LoggedIn as i32);
-    assert_eq!(files(&own), ["config.yml", "hosts.yml"]);
+    intact(&own);
+
+    // A real folder in the place of the link stays, and an organization
+    // with no login does not get the login of the machine.
+    std::fs::remove_file(&link).expect("the link goes");
+    write(&link.join("mine"), "x\n");
+    let Ok(Outcome::Organization(bare)) = w
+        .run(Body::CreateOrganization(pb::CreateOrganization {
+            organization_id: new_id(),
+            name: "Bare".into(),
+        }))
+        .await
+    else {
+        panic!("create")
+    };
+    w.restart(true).await;
+    assert!(std::fs::symlink_metadata(&link).expect("the folder").is_dir());
+    assert_eq!(files(&link), ["mine"]);
+    let organization = w
+        .store
+        .lock()
+        .expect("lock")
+        .organization(&bare.organization_id)
+        .expect("store")
+        .expect("the organization");
+    assert!(organization.git_login_id.is_empty(), "the login was given with no link");
+    intact(&own);
+    w.registry.shutdown().await;
+}
+
+/// Review of E1703: a login name is unique in any case of its letters; when
+/// the owner has one named "GitHub on this machine", the login of the
+/// machine gets the first free number.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1703_a_name_that_is_taken_gets_a_number() {
+    let mut w = EngineWorld::new(&gh_script()).await;
+    for name in ["github ON this machine", "GitHub on this machine (2)"] {
+        let row = GitLoginRow {
+            git_login_id: new_id(),
+            name: name.into(),
+            created_ms: 1,
+        };
+        w.store.lock().expect("lock").insert_git_login(&row).expect("a login");
+    }
+    write(&w.top.join("home/.config/gh/hosts.yml"), "github.com:\n");
+    w.restart(true).await;
+    let login = w
+        .store
+        .lock()
+        .expect("lock")
+        .git_login(HOST_LOGIN_ID)
+        .expect("store")
+        .expect("the login of the machine");
+    assert_eq!(login.name, format!("{HOST_LOGIN_NAME} (3)"));
+    let first = w.store.lock().expect("lock").first_organization().expect("first");
+    assert_eq!(first.git_login_id, HOST_LOGIN_ID);
+    w.restart(true).await;
+    assert_eq!(
+        w.store.lock().expect("lock").git_login(HOST_LOGIN_ID).expect("store"),
+        Some(login),
+        "a second start changes nothing"
+    );
     w.registry.shutdown().await;
 }

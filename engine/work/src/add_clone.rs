@@ -227,16 +227,17 @@ impl Shared {
         self.hidden.sort_by_key(|(known, _)| std::cmp::Reverse(known.len()));
     }
 
-    /// `text` as one line of a detail: its lines joined by a space, each
-    /// hidden path in its short form, cut to
+    /// `text` as one line of a detail: its lines joined by a space, with
+    /// no credentials in a URL, each hidden path in its short form, cut to
     /// `COMMAND_STEP_DETAIL_MAX_BYTES` at a character boundary.
     fn shown(&self, text: &str) -> String {
-        let mut line = text
+        let joined = text
             .split(['\r', '\n'])
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
+        let mut line = without_userinfo(&joined);
         for (path, shown) in &self.hidden {
             line = replace_path(&line, path, shown);
         }
@@ -265,14 +266,56 @@ fn replace_path(text: &str, path: &str, shown: &str) -> String {
     out
 }
 
-/// What a terminal shows of `text`: of each line, the last part after a
-/// `\r`. git's progress rewrites its line with `\r`, so the error of a
-/// clone keeps git's last words and not every step of its progress.
-fn as_on_a_terminal(text: &str) -> String {
-    text.split('\n')
+/// `text` with the credentials of each URL taken out:
+/// `https://ana:secret@github.com/x` is `https://github.com/x`.
+fn without_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '(' | ')'))
+            .unwrap_or(tail.len());
+        rest = match tail[..end].rfind('@') {
+            Some(user_end) => &tail[user_end + 1..],
+            None => tail,
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// True for a line of git's progress, which is no cause of a failure:
+/// `Receiving objects:  42% (1204/2866)`, `remote: Counting objects: 3,
+/// done.`, `remote: Total 3 (delta 0), …`. Its title starts with a capital,
+/// and a number comes after the colon; git's own words (`fatal:`,
+/// `error:`) are in lower case.
+fn is_progress(line: &str) -> bool {
+    let line = line.trim();
+    let line = line.strip_prefix("remote:").map_or(line, str::trim_start);
+    if line.starts_with("Total ") {
+        return true;
+    }
+    let Some((title, rest)) = line.split_once(':') else {
+        return false;
+    };
+    title.starts_with(|c: char| c.is_ascii_uppercase())
+        && title.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
+        && rest.trim_start().starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// What git said that can be a cause, for the error of a clone: of each
+/// line the last part after a `\r` (git's progress rewrites its line), no
+/// line of progress, and no credentials in a URL. So the `fatal:` line is
+/// among the last lines of the error and in the detail of the step.
+fn what_git_said(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .split('\n')
         .map(|line| line.rsplit('\r').find(|part| !part.trim().is_empty()).unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .filter(|line| !is_progress(line))
+        .collect();
+    without_userinfo(&lines.join("\n"))
 }
 
 /// True when `part` is one part of a repository name by the rule of 3.1:
@@ -452,7 +495,7 @@ pub(crate) async fn clone_with_steps(
     let ran = match steps {
         None => run(&context.tools.gh, &args, projects_folder, login_env, CLONE_TIMEOUT).await,
         Some(steps) => {
-            if let Ok(resolved) = std::fs::canonicalize(&target) {
+            if let Ok(resolved) = tokio::fs::canonicalize(&target).await {
                 steps.hide(&resolved, name);
             }
             steps.next();
@@ -469,7 +512,8 @@ pub(crate) async fn clone_with_steps(
             )
             .await
             .map(|mut ran| {
-                ran.stderr = as_on_a_terminal(&ran.stderr);
+                ran.stdout = what_git_said(&ran.stdout);
+                ran.stderr = what_git_said(&ran.stderr);
                 ran
             })
         }
@@ -687,13 +731,52 @@ mod tests {
         assert!(long.starts_with(&detail));
     }
 
+    /// Review of E1703: the progress that `--progress` adds never pushes
+    /// git's cause out of the error or out of the detail.
     #[test]
-    fn e1703_the_error_of_a_clone_keeps_the_last_words_of_each_progress_line() {
+    fn e1703_the_error_of_a_clone_keeps_the_cause_and_no_progress() {
+        let stderr = "Cloning into 'a'...\nremote: Enumerating objects: 2866, done.\nremote: Counting objects:   1% (1/100)\rremote: Counting objects: 100% (100/100), done.\nremote: Total 2866 (delta 0), reused 0 (delta 0), pack-reused 0\nReceiving objects:  1% (1/2866)\rReceiving objects: 42% (1204/2866)\r\nResolving deltas: 100% (3/3), done.\nUpdating files: 100% (3/3), done.\nerror: RPC failed; curl 56\nfatal: early EOF\n";
         assert_eq!(
-            as_on_a_terminal("Cloning into 'a'...\nReceiving objects:  1%\rReceiving objects: 50%\r\nfatal: early EOF\n"),
-            "Cloning into 'a'...\nReceiving objects: 50%\nfatal: early EOF\n"
+            what_git_said(stderr),
+            "Cloning into 'a'...\nerror: RPC failed; curl 56\nfatal: early EOF\n"
         );
-        assert_eq!(as_on_a_terminal("plain\ntext"), "plain\ntext");
+        assert_eq!(what_git_said("plain\ntext"), "plain\ntext");
+        assert_eq!(
+            what_git_said("GraphQL: Could not resolve to a Repository with the name 'acme/x'."),
+            "GraphQL: Could not resolve to a Repository with the name 'acme/x'."
+        );
+        // The error of `ok` takes its last five lines: the cause is there.
+        let ran = crate::tools::ToolRun {
+            status: Some(128),
+            stdout: String::new(),
+            stderr: what_git_said(&format!("{}fatal: early EOF\n", "Receiving objects: 9% (9/99)\n".repeat(50))),
+        };
+        let error = ran.ok("gh repo clone").expect_err("status 128");
+        assert_eq!(error.message, "gh repo clone failed with status 128: fatal: early EOF");
+    }
+
+    /// Review of E1703: no credentials of a URL in a detail or an error.
+    #[test]
+    fn e1703_the_credentials_of_a_url_never_reach_a_detail_or_an_error() {
+        assert_eq!(
+            without_userinfo("fatal: unable to access 'https://ana:ghp_secret@github.com/acme/a.git/': 403"),
+            "fatal: unable to access 'https://github.com/acme/a.git/': 403"
+        );
+        assert_eq!(
+            without_userinfo("x https://ghp_token@github.com y ssh://git@host:22/a and https://github.com/a@b"),
+            "x https://github.com y ssh://host:22/a and https://github.com/a@b"
+        );
+        assert_eq!(what_git_said("from https://u:p@h/x\n"), "from https://h/x\n");
+        let (steps, sent) = recorded("/Users/ana");
+        steps.hide(Path::new("/opt/pitwall"), "the engine folder");
+        steps.end(&Err::<(), _>(EngineError::new(
+            ErrorCode::Internal,
+            "https://x-access-token:ghs_abc@github.com/a in /opt/pitwall/state/gh",
+        )));
+        assert_eq!(
+            sent.lock().expect("lock")[1].1.steps[0].detail,
+            "https://github.com/a in the engine folder/state/gh"
+        );
     }
 
     #[tokio::test]
