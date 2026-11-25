@@ -285,8 +285,6 @@ impl Store {
     }
 
     /// For the table files of this crate.
-    // Not used until the first table card is merged.
-    #[allow(dead_code)]
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
