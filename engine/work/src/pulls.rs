@@ -21,6 +21,9 @@
 //!
 //! `github_repo` is the lead's and is written: the `git:` stream needs it.
 //! Every other function is a stub of card E44.
+//!
+//! Part 17 (CONTRACTS-17.md 8.2), card E1711: `round_with_reviews`, the
+//! round of the `git:` loops, also reads the review of each watched branch.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -888,10 +891,40 @@ fn view_pull_request(json: &str) -> Result<pb::PullRequest, EngineError> {
         checks_failed: counts.failed,
         checks_pending: counts.pending,
         conflicts: conflicts_of(json, state),
-        // Part 17 (CONTRACTS-17.md 8.2): card E1711 reads them.
+        // The read back asks for no review (its arguments are those of 5.3
+        // step 7): the next round of the `git:` loops reads it
+        // (`round_with_reviews`), and `Engine::pushed` keeps the last one.
         review_decision: String::new(),
         merge_state: String::new(),
     })
+}
+
+/// The words of `reviewDecision` that `PullRequest.review_decision` takes
+/// (CONTRACTS-17.md 6.1).
+const REVIEW_DECISIONS: [&str; 3] = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"];
+
+/// The words of GitHub's `MergeStateStatus` that `PullRequest.merge_state`
+/// takes (GitHub's GraphQL reference, enum `MergeStateStatus`).
+const MERGE_STATES: [&str; 8] = ["BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE"];
+
+/// CONTRACTS-17.md 8.2: `reviewDecision` and `mergeStateStatus` of the
+/// object that `gh pr view` printed, as (`review_decision`, `merge_state`).
+/// A word that GitHub does not list, no value (`gh` prints an empty text
+/// for none), or an output that cannot be read: an empty text, so no other
+/// text of GitHub reaches a client. Pure.
+fn review_of(json: &str) -> (String, String) {
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) else {
+        return (String::new(), String::new());
+    };
+    let word = |key: &str, known: &[&str]| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|word| known.contains(word))
+            .unwrap_or("")
+            .to_string()
+    };
+    (word("reviewDecision", &REVIEW_DECISIONS), word("mergeStateStatus", &MERGE_STATES))
 }
 
 /// CONTRACTS-6.md 5.6 rule 2: true when `mergeable` of the object that
@@ -937,6 +970,43 @@ pub async fn round(
     branches: &[String],
     tmp: &Path,
 ) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+    round_asking(tools, main, env, repo, branches, tmp, ROUND_VIEW).await
+}
+
+/// What `round` asks of each watched branch (5.4 rule 2).
+const ROUND_VIEW: &str = "statusCheckRollup,mergeable";
+
+/// What the round of the `git:` loops asks of each watched branch: also its
+/// review (CONTRACTS-17.md 8.2), in the same run of `gh`, so a round costs
+/// no run more than before.
+const REVIEW_VIEW: &str = "statusCheckRollup,mergeable,reviewDecision,mergeStateStatus";
+
+/// Part 17 (CONTRACTS-17.md 8.2), card E1711: `round`, whose view of each
+/// watched branch also asks for `reviewDecision` and `mergeStateStatus`,
+/// which fill `review_decision` and `merge_state` of its pull request
+/// (`review_of`). The `git:` loops of the engine call it; `round` stays as
+/// CONTRACTS-6.md 5.4 says it, word for word, as its acceptance test holds.
+pub(crate) async fn round_with_reviews(
+    tools: &Tools,
+    main: &Path,
+    env: &Env,
+    repo: &str,
+    branches: &[String],
+    tmp: &Path,
+) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+    round_asking(tools, main, env, repo, branches, tmp, REVIEW_VIEW).await
+}
+
+/// `round`, with `view` the fields of the `gh pr view` of each watched branch.
+async fn round_asking(
+    tools: &Tools,
+    main: &Path,
+    env: &Env,
+    repo: &str,
+    branches: &[String],
+    tmp: &Path,
+    view: &str,
+) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
     let limit = PR_LIST_MAX.to_string();
     let json = gh_to_file(
         tools,
@@ -963,14 +1033,7 @@ pub async fn round(
             continue;
         };
         let number = number.to_string();
-        let checks_json = gh_to_file(
-            tools,
-            &["pr", "view", &number, "--repo", repo, "--json", "statusCheckRollup,mergeable"],
-            main,
-            env,
-            tmp,
-        )
-        .await?;
+        let checks_json = gh_to_file(tools, &["pr", "view", &number, "--repo", repo, "--json", view], main, env, tmp).await?;
         let (checks, counts) = checks_of(&checks_json)?;
         if let Some(pull_request) = by_branch.get_mut(branch) {
             pull_request.checks = checks;
@@ -978,6 +1041,7 @@ pub async fn round(
             pull_request.checks_failed = counts.failed;
             pull_request.checks_pending = counts.pending;
             pull_request.conflicts = conflicts_of(&checks_json, pull_request.state);
+            (pull_request.review_decision, pull_request.merge_state) = review_of(&checks_json);
         }
     }
     Ok(by_branch)
@@ -1115,5 +1179,31 @@ mod tests {
         // A run that did not start is not a time limit.
         let error = EngineError::new(ErrorCode::ToolFailed, "gh pr create did not start: no such file");
         assert_eq!(gh_failure(&error).message, GH_FAILED);
+    }
+
+    /// CONTRACTS-17.md 8.2: the two words of GitHub, and only the words it lists.
+    #[test]
+    fn e1711_the_review_and_the_merge_state_are_words_that_github_lists() {
+        let both = r#"{"statusCheckRollup":[],"reviewDecision":"CHANGES_REQUESTED","mergeStateStatus":"BEHIND"}"#;
+        assert_eq!(review_of(both), ("CHANGES_REQUESTED".to_string(), "BEHIND".to_string()));
+        for word in REVIEW_DECISIONS {
+            let json = serde_json::json!({ "reviewDecision": word }).to_string();
+            assert_eq!(review_of(&json), (word.to_string(), String::new()));
+        }
+        for word in MERGE_STATES {
+            let json = serde_json::json!({ "mergeStateStatus": word }).to_string();
+            assert_eq!(review_of(&json), (String::new(), word.to_string()));
+        }
+        // None (gh prints an empty text), another word, another kind, no JSON.
+        for json in [
+            r#"{"reviewDecision":"","mergeStateStatus":""}"#,
+            r#"{"reviewDecision":"approved","mergeStateStatus":"<b>CLEAN</b>"}"#,
+            r#"{"reviewDecision":null,"mergeStateStatus":3}"#,
+            r#"{"statusCheckRollup":[]}"#,
+            r#"["APPROVED"]"#,
+            "not json",
+        ] {
+            assert_eq!(review_of(json), (String::new(), String::new()), "{json}");
+        }
     }
 }
