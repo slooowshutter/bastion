@@ -104,7 +104,7 @@ The address, for each read: `GET https://api.x.com/2/users/<user_id>/bookmarks?m
 2. **Else, one at a time:** `max_results=1`. The post is in the store: stop. Else store it and read the next one with the `next_token` of that answer. No `next_token`: stop.
 3. **Stop early and keep what was read** on a 429 (`problem` "X asks to wait until <HH:MM>.", from `x-rate-limit-reset`), at `X_SYNC_WAIT`, on a 5xx or a network error (`problem` "X could not be reached."), and on 401 (3.3). A post is stored as soon as it is read, so a stop loses nothing. The answer is `x_sync` with what was done and the `problem`; it is never an error once the sync began.
 4. **The order.** X gives the newest bookmark first. Each stored post gets `seq`: on the first sync, the first post of the first page gets the highest; later, each new post is above every stored `seq`, and the posts of one sync keep X's order between them (the first read is the highest). The lists sort by `seq`.
-5. **Then the folders** (4.4), then the media (4.5), in the background: the answer does not wait for them.
+5. **Then the folders** (4.4, only when this sync stored a new post), then the media (4.5), in the background: the answer does not wait for them.
 6. `reads` counts the posts X returned in this sync (the probe that stopped it included). `last_sync_ms`, `last_sync_new`, `last_sync_reads` and `problem` (empty when the sync ended well) go into `x.json`.
 
 **Known gaps, by design (63.8).** A bookmark removed on X stays. An old post bookmarked again comes back at the top and stops the sync, so newer bookmarks saved just before it are read only at the next sync where it is not first. Posts are never read again: their counts are those of the day they were saved.
@@ -128,7 +128,7 @@ The old names: `tweet.fields` with `note_tweet` and `referenced_tweets`, and exp
 
 ### 4.4 Folders
 
-After the posts, in the background, one at a time on a host:
+After the posts, in the background, one at a time on a host, **only after a sync that stored at least one new post** (and after the first sync): a page visit with nothing new costs one read, not one per folder. A post moved into a folder later is linked at the next sync that brings a new post.
 
 1. `GET /2/users/<user_id>/bookmarks/folders` (all pages) → `{id, name}` of each folder. Stored; a folder no longer listed is removed (with its links to posts).
 2. For each folder: `GET /2/users/<user_id>/bookmarks/folders/<folder_id>`, the IDs of its posts. On the first read of a folder (no link to it yet): all pages, `max_results` 100. Else one at a time, stopping at the first post already linked to that folder, as 4.1.
