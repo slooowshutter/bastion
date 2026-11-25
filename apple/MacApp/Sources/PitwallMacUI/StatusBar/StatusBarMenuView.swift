@@ -433,7 +433,7 @@ final class StatusBarMenuRow: NSView {
         toolTip = spec.tooltip
         setAccessibilityElement(true)
         setAccessibilityRole(.menuItem)
-        setAccessibilityLabel([spec.text, spec.detail].compactMap { $0 }.joined(separator: ", "))
+        setAccessibilityLabel(([spec.text] + detailLines).joined(separator: ", "))
         if spec.selected { setAccessibilityValue("checked") }
         if case .check(let on) = spec.leading { setAccessibilityValue(on ? "checked" : "unchecked") }
         setAccessibilityEnabled(spec.run != nil)
@@ -449,8 +449,14 @@ final class StatusBarMenuRow: NSView {
     func height(for width: CGFloat) -> CGFloat {
         if isFooter { return StatusBarLook.footerHeight }
         if spec.compact { return StatusBarLook.compactRowHeight }
-        let lines = StatusBarLook.rowTextLeading + (spec.detail == nil ? 0 : StatusBarLook.rowDetailLeading)
+        let lines = StatusBarLook.rowTextLeading + CGFloat(detailLines.count) * StatusBarLook.rowDetailLeading
         return 2 * StatusBarLook.rowPaddingY + lines
+    }
+
+    /// Card A3101. The quiet lines under the text: one for each line of the
+    /// detail (a machine's state, then its work).
+    private var detailLines: [String] {
+        spec.detail.map { $0.components(separatedBy: "\n") } ?? []
     }
 
     override func updateTrackingAreas() {
@@ -528,13 +534,15 @@ final class StatusBarMenuRow: NSView {
         let textHeight = ceil(words.size().height)
         words.draw(
             with: CGRect(x: x, y: (middle - textHeight / 2).rounded(), width: room, height: textHeight), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        if let detail = spec.detail, !spec.compact {
-            let quiet = StatusBarLook.menuText(detail, size: StatusBarLook.menuDetailFont, color: tokens.soft.color())
-            let height = ceil(quiet.size().height)
-            let lineTop = StatusBarLook.rowPaddingY + StatusBarLook.rowTextLeading
-            quiet.draw(
-                with: CGRect(x: x, y: lineTop + ((StatusBarLook.rowDetailLeading - height) / 2).rounded(), width: room, height: height),
-                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        if !spec.compact {
+            for (index, line) in detailLines.enumerated() {
+                let quiet = StatusBarLook.menuText(line, size: StatusBarLook.menuDetailFont, color: tokens.soft.color())
+                let height = ceil(quiet.size().height)
+                let lineTop = StatusBarLook.rowPaddingY + StatusBarLook.rowTextLeading + CGFloat(index) * StatusBarLook.rowDetailLeading
+                quiet.draw(
+                    with: CGRect(x: x, y: lineTop + ((StatusBarLook.rowDetailLeading - height) / 2).rounded(), width: room, height: height),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            }
         }
         if spec.selected {
             let check = StatusBarLook.checkSlot

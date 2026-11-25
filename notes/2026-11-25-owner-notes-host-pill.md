@@ -26,3 +26,9 @@ Answer:
 > let's do it pls implmenet and when it's done send me some screenshots
 
 Answer: step 1 built as card A3101 (above), with screenshots from the Simulator.
+
+## hp-3, 25 Nov
+
+> sick what about the desktop app
+
+Answer: the Mac had the list already, on the Machine item at the bottom left of the status bar, but each Mac said only "Connected" or "Not connected". Now each row says what the iPhone's sheet says: the state and the address, then "6 workspaces · 2 working · 1 needs you"; a Mac that is not connected says "Click to connect again" and connects again on a click. The title is "Machines", as on the iPhone. The Mac has no pill at the top right: the title bar there shows the pull request.
