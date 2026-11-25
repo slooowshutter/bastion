@@ -2,6 +2,39 @@
 
 Date: 11 Nov 2026. Each idea stays here until the owner puts it in a part of PLAN.md. Nothing here is designed in ARCHITECTURE.md yet, and no review agent checked this file.
 
+## The order: every idea ranked (24 Nov)
+
+Ranked by the planning chat on 21 Nov and again on 24 Nov, with 54 to 68 added. The ranking is a proposal: the owner moves any idea up or down. The order follows four rules:
+
+1. Keep the chats and the daily loop working while Conductor shuts down.
+2. Save the owner's attention across about 20 workspaces.
+3. Check the work of the agents.
+4. Everything else.
+
+| Tier | Ideas, most important first |
+|---|---|
+| 1. Next | 20, 23, 18, 35, 30, 5 (with 68), 24, 34, 2, 13 |
+| 2. Big multipliers | 51, 52, 49, 56, 58, 37 (with 36 and 67), 15, 53, 42, 41, 44, 33, 8, 11, 28, 40 (with 65) |
+| 3. Useful, later | 17, 59 (with 60), 27, 1, 22, 54 (with 15.12 and 55), 19, 32, 45, 61, 26, 47, 7, 3, 21, 4, 43, 31, 16 |
+| 4. Extras | 12, 46, 14, 50, 25, 48, 57, 62, 6, 9, 10, 29, 38, 63, 39, 64, 66 |
+
+**Why tier 1, and its size.** On 24 Nov, none of the ten ideas below is in the code. The phone shows "needs you" as the state of a chat, but the page of section 30 does not exist.
+
+| # | Why it comes first | Size |
+|---|---|---|
+| 20 | Conductor deletes its data in early 2027, and about 14 GB of chats live only in the agents' own folders. The copy of Claude's sessions can come before part 5 | Medium. The change of agent waits for part 5 |
+| 23 | A chat stuck at a limit waits for the owner to press Retry. The engine already has the reset time (card E46) | Small to medium |
+| 18 | The owner called his first try "horrendous". 6 of the 10 problems he hit are still open, and he planned this pass for the end of the build, which is close | Medium |
+| 35 | "I never know when a workspace is ready for a PR." Plain code with no tokens: the stage, who it waits on, and what is left before merge | Medium |
+| 30 | One list of what waits on the owner, from every workspace, with a link that opens each new page | Medium. Needs 35 |
+| 5 | Chief, the main agent. It reads the screens of 35 and 30, so it comes after them | Large: part 9 |
+| 24 | Claude Code already sends each retry. The engine stores the frame and the app shows nothing | About a day |
+| 34 | A new workspace shows one amber line. Each step goes to the Setup terminal | Small |
+| 2 | 18 small settings that Conductor has, for example auto-archive: the owner archived 1,210 of his 1,262 workspaces by hand | Small each |
+| 13 | The database has had 7 migrations since 13.4 was written, and none can be undone. Its rules apply from the next migration on | Small now, larger with each migration |
+
+**Sections that say the same thing.** Each group could become one section: 36, 37 and 67 · 30, 35 and 44 · 5 and 68 · 29, 38, 43 and 63 · 17, 42 and 48 · 47, 49 and 52 · 45, 59 and 60 · 15.12, 54 and 55 · 40 and 65 · 56 and 62.
+
 ## 1. An MCP page in the settings
 
 Asked by the owner on 11 Nov (notes, note 24).
@@ -859,6 +892,7 @@ Ideas:
 - The name is **Chief** (from crew chief), chosen by the owner on 11 Nov. It replaces "Big Bro", the first working name. The Big Bro bot of Grok Bot (idea 6) is a separate bot.
 - Each role has an icon and a color, so the owner sees at a glance who is talking.
 - A role can be given to any agent (Claude Code, Codex, OpenCode). Chief can be swapped like any other agent (idea 5).
+- A third level between the two, an agent for each workspace over its chats, that the owner can also talk to directly (section 99, 23 Nov). Idea only, not started.
 
 ### 7.3 Permissions
 
@@ -4532,6 +4566,8 @@ The app's AI can bring a person's request to Chief, answer follow-up questions w
 
 **Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
 
+Feedback from the users of an app built with this SDK, sorted by an agent and ranked by effort and impact, is section 71.
+
 ## 40. An agent tool to report app bugs and send feedback to Chief
 
 Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
@@ -7364,7 +7400,7 @@ The owner wants sections 64 and 65 in one place, in the Pitwall app, on the Mac 
 
 **Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 63) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 63.4 points here.
 
-**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Both are idea only, not started. What the page shows first stays open (66.1).
+**More on the same dashboard.** Consumption across branches and workspaces, with each conversation as a row, is section 67. A general chat with Chief on this dashboard is section 68. Feedback from the users of the owner's apps, through the SDK, ranked by effort and impact, is section 71. All three are idea only, not started. What the page shows first stays open (66.1).
 
 ### 66.1 Open questions
 
@@ -7514,6 +7550,54 @@ One profile for each kind of project. The first is "Web app". Others, an iPhone 
 
 Idea only. Not started. Not in PLAN.md. No profile, no page and no check.
 
+## 71. Feedback from the users of an app, through the SDK: an agent sorts it, and the dashboard ranks it by effort and impact (21 Nov)
+
+Also in sections 39 (the SDK), 40 (an agent tool that sends feedback about Pitwall itself), 43 (every ask carries its door, `sdk` among them), 65 (feedback as a tool of the agent) and 66 (the user dashboard).
+
+Asked by the owner on 21 Nov, in a chat (typed quickly: typos fixed, one false start left out):
+
+> It would be nice if the app also has, when we have the SDK available, it would be nice if we can make also like a feedback thing, so that you can receive like feedback from people like on the app, and everything will get analyzed and automatically connected to your agent that would do classification of feedback inside this app directly, and we can make a nice design API for the SDK, something very cool where they can just make a SDK design, and we can even make that for them. And then in the dashboard we could see stuff about it with most feedback received and classified either effort and impact score
+
+Idea only, no build. Not started. Not in PLAN.md. It waits for the SDK of section 39, which does not exist yet.
+
+**What is new compared with sections 39, 40 and 65.** Section 39 lets a user of the owner's app talk to Chief. Section 40 sends bug reports about Pitwall itself. Section 65 is the owner's own feedback on a suggestion. This section is feedback from the people who use an app built with the SDK: many short messages, not one conversation, sorted by an agent and ranked on a dashboard.
+
+**What he asked.**
+
+1. **Collect.** Once the SDK exists, an app built with it can receive feedback from its users, inside that app.
+2. **Analyse and classify.** Every piece of feedback is analysed automatically and goes to an agent in Pitwall that classifies it, inside Pitwall.
+3. **A well-designed SDK API.** The feedback part of the SDK should be simple and "very cool" to use. Pitwall could also design the feedback UI for the app, so the app's developer does not have to.
+4. **The dashboard.** On the dashboard (section 66), the feedback received, classified, with the most common first, and an effort score and an impact score for each.
+
+### 71.1 What others do
+
+Read on 21 Nov, from each tool's own page.
+
+| Tool | What it does with feedback | What we could take |
+|---|---|---|
+| Sentry User Feedback | A widget in the app, bottom right by default, with a screenshot on by default and, when Session Replay is on, up to 30 seconds of the session before the widget opened. An API (`captureFeedback`) for an app that builds its own form: only the message is required. No AI sorting on that page ([docs](https://docs.sentry.io/platforms/javascript/user-feedback/)) | A ready widget and an API for a custom form, side by side. Context sent with the message, not asked from the user |
+| Linear, customer requests | Feedback from Intercom, Zendesk, Front, Slack or Asks becomes a "customer request" on an issue, with the user's own words, the source link, the name and the time. Views sort by number of customers, revenue or tier ([docs](https://linear.app/docs/customer-requests)) | The user's original words kept on the item. "Most feedback received" as a count of people on one item |
+| Canny Autopilot | AI pulls feedback from sources (Intercom, Zendesk, app stores, Gong, an API) into an inbox. The admin approves each one as a new post or as a vote on an existing post. It spots likely duplicates and suggests a merge, and can run without review ([help](https://help.canny.io/en/articles/8202451-autopilot)) | The agent proposes, the owner approves. Duplicates merged into one item that counts votes |
+| RICE scoring (Intercom) | Reach, Impact, Confidence, Effort. Impact on a scale from 0.25 (minimal) to 3 (massive), effort in person-months. Effort divides the total, so the score is impact per time worked ([Intercom](https://www.intercom.com/blog/rice-simple-prioritization-for-product-managers/)) | One known way to turn effort and impact into one order. Not chosen |
+
+### 71.2 Open questions
+
+None of these is decided.
+
+1. Which SDK. Proposed reading: the SDK of section 39, for the owner's own apps. Whether it is also for apps that are not his is not said.
+2. What the SDK offers: a ready feedback widget, an API for the app's own form, or both. What "Pitwall designs it for them" means: a generated component in the app's own code (a PR, through section 39), a widget that Pitwall hosts, or a design the developer copies.
+3. What is sent with a message: a screenshot, the screen or route, the app version, the device, the user's identity and role (39.2). What the end user agrees to, and what is redacted (17.6).
+4. Which agent classifies: Chief, or a separate agent that Chief starts. When it runs: on each message, or in batches.
+5. The classes. Bug, feature request, praise, question, and the part of the app it is about, are possible ones. Not chosen. Whether the owner can edit the list.
+6. Duplicates. Whether the agent merges two messages that ask for the same thing into one item, and whether the owner approves each merge.
+7. Effort and impact. Who scores them, the agent or the owner. On what scale. Whether effort comes from the code (the agent reads the repository) or is a guess. Whether "most feedback received" is a third number, or part of impact as RICE's reach is.
+8. What happens next. Whether a sorted item can become an issue (as in section 40), a task in "Needs you" (section 30) or a request to Chief (section 39), and whether the user who sent it hears back.
+9. The dashboard. Whether this is a block of the dashboard of section 66, one page per app, or both. How it sits beside the owner's own feedback of section 65.
+
+### 71.3 Status
+
+Idea only. Not started. Not in PLAN.md. No SDK, no widget, no classifying agent, no scores and no dashboard block.
+
 ## 72. Choose the stack by seeing it: the options of a new project drawn side by side, a short lesson on the one picked, and a map of the app (22 Nov)
 
 Asked by the owner on 22 Nov, in two messages (sg-1 and sg-2 in `notes/2026-11-22-owner-notes-stack-guide.md`). In the owner's words:
@@ -7587,6 +7671,7 @@ A short lesson on the stack picked, built from this project, not from a generic 
 - **Try it.** On a switch: one small piece to write by hand in each step, as the Learning style of Claude Code, which leaves one `TODO(human)` for the person to write.
 - **Check yourself.** One question at the end of a step, on a button, never in the way.
 - **Kept.** The lesson is kept on the project's page in Bastion and opens again from the map (72.5).
+- **Drawn and animated.** Section 100 turns this lesson into explainers: pictures, a request that travels on the drawing, and four levels of understanding.
 
 ### 72.5 The map of the app
 
@@ -7595,6 +7680,7 @@ Once the project exists, the same drawings stay as its map: what runs where, the
 - **True to the code, not to the plan.** The map is drawn again from the code when a PR merges into the base branch, for the parts that changed only, with a cheap model. It says "as of" a commit. When the code left the plan, it says so: "The plan had no queue. The code has one since PR #12."
 - **Each box opens.** A file opens in the viewer (16). A server opens its bar of what runs (41).
 - **One drawing for every project.** It works the same for a project made before this section: "Draw the map" reads the code.
+- **Explained.** Section 100 adds explainers on top of the map: one for each topic (front, back, data, auth), animated, at the owner's level, with comments.
 
 ### 72.6 What goes into the repo
 
@@ -7704,7 +7790,7 @@ vercel.json       the daily cron
 4. Where is the lesson kept? Proposed: in Bastion, on the project's page. Only the decision (`docs/STACK.md`) goes into the repo.
 5. Which model? Proposed: the owner's default model for the options, once for each project. A cheap model to keep the map true.
 6. Web apps only, or native apps and command-line tools too? Proposed: web first, the owner's most common kind (70). The data shape already has the places "phone" and "desktop".
-7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later.
+7. Projects that exist: only the map, or also "what if we had used X", to plan a move? Proposed: the map now, the "what if" later. Section 100.6 draws the "what if" in pictures.
 
 ### 72.11 Status
 
@@ -7715,6 +7801,15 @@ Idea only. Not started. Not in PLAN.md. No options sheet, no drawing, no measure
 Asked by the owner on 21 Nov, on a voice call, then narrowed the same evening in a chat (`notes/2026-11-21-owner-notes-voice.md`). **Built and merged on 22 Nov (PR #93, CONTRACTS-10.md); on TestFlight from build 202611221716.** The parts that take longer are in section 74. Both take 5.8 (voice for Chief) further: 5.8 says what a voice agent does, 73 and 74 say where and how the owner uses it.
 
 **The goal, in his words.** On the call: "I need to be able to walk in the street, talk to an agent, that can then classify all those things into the dashboard of the app." In the chat: "I just want to be able to talk to an agent that IDs brainstorm with it and then it to write all those stuff so I can access them later on because I'll do all my ideas." Mid effort, very high impact: "I would be ten times more productive if I can just start and talk to my agent." Why voice: he thinks the next way to work with agents is voice plus a visual UI, not reading and writing text.
+
+**Why it matters: creativity. Hyper important.** Added by the owner on 21 Nov, as the reason for the whole voice agent. In his words: "we keep saying AI cannot be creative as us, so then maybe they can help us extract our creativity by having voice." And: "The voice agent can help the user be more creative by talking to them and exploring ideas, going on walk, putting music on."
+
+- **A partner that pulls ideas out of you.** It talks, encourages, explores, and makes you think further about an idea in real time, with more knowledge than you have alone.
+- **Hit the wall early, not after 6 months.** It knows the known limits of a field, so it can tell you on day one that a path is impossible, before you spend months on it.
+- **Your ideas stay yours.** It pushes on ideas that AI does not know yet. It helps you be more creative; it does not replace your creativity.
+- **For everyone, not only the owner.** Any user of Bastion can go for a walk with music on and think out loud with it.
+
+This is the bar for every choice in 73 and 74: the agent asks back and pushes on the idea (73.1) because the goal is more and better ideas, not a transcript.
 
 **Why version 1 first.** With it, "at least the backbone of the app is usable", so the rest of the app can be built through the app.
 
@@ -9511,12 +9606,317 @@ None of these is decided.
 3. On "You steer", may Chief still do what only keeps the workspace healthy and changes nothing that the agent sees, such as a rebase of a branch that is behind or a restart of a dev server that crashed? Proposal: no, it puts them on "Needs you".
 4. The default budget of a workspace that Chief steers, and whether it counts turns, time or the share of the limit.
 5. When the owner types in a workspace that Chief steers: does it stay with Chief (the proposal in 97.5), or go back to "You steer" by itself?
-6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69.
+6. A level for each workspace or for each chat in it. Proposal: the workspace, since the owner thinks in workspaces. A chat with no workspace is section 69. An agent for each workspace, which could hold this level, is section 99.
 7. Where it goes in PLAN.md: with part 9 "Pit wall" (5.7, decision 1), since it needs Chief.
 
 ### 97.8 Status
 
 Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+
+## 99. Three levels of agent: the agent of a chat, the agent of a workspace, and Chief over everything, and talking to just one workspace (23 Nov)
+
+Asked by the owner on 21 Nov, by voice, in a chat (lost to a usage limit and picked up again on 23 Nov). Idea only, no build. Not started. Not in PLAN.md. It belongs with Chief (section 5), its threads (5.8.4), the roles and permissions of 7.2 and 7.3, the level of each workspace (97) and Chief's plan of tasks (93).
+
+In the owner's words:
+
+> Can you make please a new PR also that we should have different type of movement of agents? Maybe we should have the agent of the conversation, the agent of the workspace. And maybe, I don't know if you want to talk just with the workspace, and then maybe the agent, the global chief. I don't know, what do you think?
+
+**What he asked.** Not one kind of agent and one Chief, but three levels: the agent of a chat, which does the work; an agent of the workspace, over all the chats of one workspace; and Chief, over every workspace. And maybe a way to talk to just one workspace, without going through Chief. He asked what we think, so 99.5 gives a proposal. His questions stay open in 99.7.
+
+**Why two levels are not enough.** 7.2 has two roles today: the chat agent, inside one workspace on one task, and Chief, which sees and steers everything. That leaves a gap in the middle:
+
+- **A workspace often has more than one chat:** the builder, a reviewer (7.2), a chat that writes tests, a chat that fixes a failed check. Nobody inside the workspace holds them together. Chief does it today, from far away, for every workspace at once.
+- **Chief's context fills up.** For Chief to steer ten workspaces, it reads the briefs of every chat of every workspace (5.2). With one agent for each workspace, Chief reads one line for each workspace, and asks the workspace when it needs more.
+- **The owner thinks in workspaces** (97.7, question 6). "Where is the login fix?" is a question to the workspace, not to one chat and not to Chief.
+- **A workspace that Chief steers (97) needs someone close by** who answers the agent's questions every few minutes. Chief can, but each answer costs a turn of Chief, with all of Chief's context loaded.
+
+### 99.1 The three levels
+
+| Level | Who it is | What it sees | What it does | What it never does |
+|---|---|---|---|---|
+| **Chat agent** (today) | Every normal chat. Claude Code, Codex or OpenCode | Its own chat and the files of its workspace | The work: code, tests, commits, within its mode (7.1) and its permissions (7.3) | Start, stop or talk to other chats. It asks the level above |
+| **Workspace agent** (new, the name is open, 99.7 question 2) | One for each workspace, only when the workspace needs one (99.3) | Every chat of its workspace, the diff, the terminals, the ports, the stage (35) and the card (5.3) | Holds the chats of the workspace together: gives the task to the builder, starts a reviewer, answers the builder's questions from the card, says when the workspace is done, and writes the brief of the workspace. The owner can talk to it directly (99.2) | Write code itself. Read or touch another workspace. Change its own level (97) |
+| **Chief** (today, section 5) | One for the owner, with its threads (5.8.4) | Every workspace, through one line from each workspace agent, the board and "Needs you" | Plans across workspaces (93), starts and archives workspaces, warns about clashes, talks to the owner by text and voice | Write code itself. Talk to a chat over the head of its workspace agent, except when the owner asks |
+
+The rule of thumb: **the chat agent does, the workspace agent holds one workspace together, Chief holds the whole factory together.** Each level talks to the level next to it, and the owner can talk to any of them.
+
+### 99.2 Talking to just one workspace
+
+The owner asked whether he can talk "just with the workspace". Proposal: yes, in three places.
+
+- **In the workspace.** A "Workspace" tab next to its chats (on the Mac and the phone). It is the chat with the workspace agent. "Where are we?", "stop the reviewer, I like the design", "tell the builder to use Supabase auth, not our own".
+- **By voice.** "Talk to beijing" moves the voice (73) to that workspace's agent, the way "Switch to FitFight" moves it to a Chief thread (5.8.4). "Back to Chief" moves it back.
+- **From Chief.** "Ask beijing why the build fails" goes to that workspace agent, which answers from what it sees. Chief does not need to load the chats.
+
+What the owner says to the workspace agent is kept in the brief of the workspace, so Chief sees it the next time it reads the workspace. Nothing goes behind Chief's back, and nothing goes behind the owner's back either.
+
+The owner can still type in any chat directly, at any level, as today (97.5). The workspace agent reads it and steers with it from then on.
+
+### 99.3 When a workspace gets its own agent
+
+Not every workspace needs one. A workspace with one chat that the owner is in the middle of has nobody to hold together. An agent there costs part of the limit and adds a voice for nothing (5.5, 5.8.5).
+
+| Case | Workspace agent? |
+|---|---|
+| One chat, the owner steers it (97, "You steer") | No. The brief of the chat is the brief of the workspace, as today |
+| The owner opens the "Workspace" tab or says "talk to beijing" | Yes, started then, and it stops when the workspace goes quiet |
+| Two chats or more in the workspace (a builder and a reviewer, for example) | Yes |
+| The workspace is handed to Chief ("Chief steers", 97) | Yes. Chief hands the workspace to its agent and waits for the final result (97.3) |
+| A task from Chief's plan (93), the night shift (5.2) | Yes |
+
+When it stops, the workspace agent leaves a short "workspace notes" file in the workspace (next to `.context/brief.md`), so the next one starts where it left.
+
+### 99.4 How the three talk to each other
+
+- **Up:** a chat agent that is blocked asks its workspace agent. The workspace agent answers from the card, the owner's notes (45) and his memory (32). If it cannot, it asks Chief, and Chief asks the owner on "Needs you" (30). Each step answers if it can, so the owner only gets what nobody below could answer.
+- **Down:** Chief sends a task to a workspace, not to a chat. The workspace agent decides which chat does it, or starts one.
+- **Sideways:** two workspace agents never talk to each other. A clash between two workspaces (5.2) goes up to Chief.
+- **Every message shows who wrote it**, with the icon and the color of its role (7.2): the owner, Chief, the workspace agent or a chat agent.
+- **The engine carries the messages, not the prompt** (7.3). A workspace agent's tool that sends to a chat only works on the chats of its own workspace, and only at the level of 97 that the workspace has.
+
+### 99.5 What we think (proposal, not decided)
+
+Yes to three levels, built the cheap way:
+
+1. **The workspace agent is a Chief thread pinned to one workspace.** 5.8.4 already proposes Chief threads pinned to a project, each its own Claude Code chat with Chief's tools. The workspace agent is the same thing pinned one step lower, to a workspace, with its tools cut to that workspace. No new kind of agent to build, only a pin and a smaller set of tools.
+2. **Started only when needed** (99.3), so a quiet workspace costs nothing.
+3. **The owner can talk to it directly** (99.2), and Chief sees what was said through the brief.
+4. **Chief talks to workspaces, not chats.** Chief's context stays small, which matters most when it steers ten things at once (93).
+5. **A cheaper model is enough** for the workspace agent most of the time (Sonnet 5.5, or Haiku 5.5 for a quiet workspace), since it coordinates and answers from the card and writes no code. To test (99.6).
+
+### 99.6 What others do, and what we take
+
+From sections 5.4 and 97.6, and from memory. Not checked on the web again on 23 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code agent teams (2026) | One lead session that plans and hands tasks to teammate sessions, with a shared task list. The user can also talk to a teammate directly | The workspace agent as a lead over the chats of one workspace, and talking to any level directly |
+| Cursor Projects (Sep 2026, 5.4) | A coordinator agent plans and hands the work to other agents, and writes no code itself | No level above the chat agent writes code |
+| Gas Town (Steve Yegge, Jan 2026, 5.4) | A "Mayor" agent the user talks to, over workers, with agents in between that watch the workers of one project | Three levels already work in practice, with one in the middle for each unit of work |
+| Formula 1 (the name of the app) | On the pit wall, the chief strategist sees every car. Each car has a race engineer who talks to its driver. The driver drives | Chief is the strategist, the workspace agent is the race engineer, the chat agent is the driver. "Engineer" is one name for the workspace agent (99.7, question 2) |
+
+### 99.7 Open questions
+
+None of these is decided.
+
+1. Three levels or two. Two (today's 7.2) is simpler; three keeps Chief's context small and gives the owner one voice for each workspace.
+2. The name of the workspace agent: "Workspace agent", "Lead", or "Engineer" (the race engineer of 99.6).
+3. Does the owner talk to the workspace agent directly (the proposal in 99.2), or only through Chief, so that he keeps one voice?
+4. Does every workspace get one, or only the ones in 99.3?
+5. Which model it runs on, and whether it counts against the same 5-hour and weekly limits as the chats (37).
+6. Is it the same thing as a Chief thread pinned to a workspace (the proposal in 99.5), or its own role in 7.2 and 7.3 with its own column of permissions?
+7. With a workspace agent, does the level of 97 belong to it ("the workspace agent steers") rather than to Chief?
+
+### 99.8 Status
+
+Idea only. Not started. Not in PLAN.md. Chief itself is not built (section 5), so nothing here can be built before it.
+
+## 100. See how the app works, at your own level: the stack and the architecture explained in pictures and animations, not in a chat, in a file the owner comments on (21 Nov, hyper important)
+
+Asked by the owner on 21 Nov, by voice, in the same message as the levels of agents (99). Written on 23 Nov. **Hyper important**: the owner, "this is mega important". In the owner's words:
+
+> make a new PR after that, just about the learning about, like, when you start a new project, they should have like visual recommendation of like why they choose which language and system and architecture for this app that they want to build. And if they don't care, they just don't care, whatever. If they care, they can have like some tutorial […] because technically also you need to make like an agent empty, or like maybe like a new file with the what we call in front of the chart. You know, the chart of the thing, because we try to move away from chat UI. So we need to have dashboard, so we need to have explainer diagram, like in a nice UI, very pretty UI with like shape and illustration. How code and how one, for example, like changing one backend architecture versus another one with the backend, and then having visuals rather than text. Also, maybe we can comment and refine and give more knowledge to refine those things, but maybe we can have some sort of animation explaining us the architecture, the front end, the back end, the authentication, what documents we do for like a normal user level, you know. Maybe that doesn't understand, maybe we can make different level of understanding.
+
+Idea only, no build. Not started. Not in PLAN.md. It builds on 72 (choose the stack by seeing it), and on the viewer (16), the memory of the owner (32), the MCP server (38), the canvas of agents (42), the workspace card (44), the sheet and the Compare page (56), the user dashboard (66), the profile of how the owner builds (70), the voice agent (73), the plan as a graph (93) and the screens people make (94).
+
+**What the owner asked.**
+
+- When a project starts, a recommendation in pictures: why this language, this system, this architecture.
+- Skip it when you do not care. A tutorial when you do.
+- Away from chat: a dashboard, and explainer diagrams in a pretty UI, with shapes and illustrations.
+- How the code works, and what changes from one backend architecture to another, shown, not written.
+- Animations of the architecture: the front, the back, the authentication.
+- Levels of understanding, down to a person who has never built an app.
+- Comments on an explainer, to refine it and to give it more knowledge.
+- An agent, or a new file, that holds these drawings.
+
+**What 72 already covers, and what this section adds.** Section 72 chooses the stack of a new project: options side by side, a short lesson, and a map of the app. It has no animation, no level, no comment, and it ends once the stack is picked. This section turns those drawings into explainers that last for the whole life of the project.
+
+| Asked on 21 Nov | In 72 | Added here |
+|---|---|---|
+| A recommendation, and why | Yes: options, "Why?" and the proposal (72.1 to 72.3) | Nothing |
+| Skip it when you do not care | "I know my stack" | "Just pick for me": no option shown, no lesson. The explainers can still open later (100.11) |
+| A tutorial | A lesson in text, on the project's files (72.4) | The lesson drawn and animated, at a level (100.4, 100.7) |
+| Away from chat | Cards and columns | An explainer is a file and a screen, never a chat message (100.2) |
+| Shapes and illustrations | Lanes and boxes | One visual language for all of Bastion (100.3) |
+| Animation | None | A request that travels on the drawing, step by step (100.4) |
+| Front, back, auth | "What runs where" and one request | A set of topics, auth included (100.5) |
+| One architecture against another | For a new project only | Also for a project that exists: "What if" (100.6) |
+| Levels of understanding | Skips what the owner knows | Four levels on a slider (100.7) |
+| Comment and refine | None | Comments on any shape, and a new version after each one (100.8) |
+| An agent or a new file | None | The explainer file, and an Explainer role that returns data (100.9) |
+
+**The problem today.** An agent explains the architecture in a chat, in paragraphs. The paragraphs scroll away and nobody keeps them. They have one level, the agent's. Nothing can be pointed at or commented. A person who did not study software reads "the JWT is checked by the middleware before the route handler" and learns nothing. The diagrams that exist (72, and DeepWiki or Codemaps for other tools) are still pictures: they show the boxes, not what moves between them.
+
+### 100.1 The flow
+
+1. **At the start of a project.** After "What are you building?" (72.1), three buttons: "Help me choose" (72), "I know my stack" (72 and 70), and "Just pick for me". The last one shows nothing and builds with the proposal.
+2. **After the pick.** With "Help me choose", the lesson of 72.4 is now an explainer: the Overview and the topic the owner asks for, at the owner's level (100.7).
+3. **For the life of the project.** A tab "How it works" on the project's page. Each topic is one explainer. They are drawn again from the code when a PR merges, as the map of 72.5.
+4. **Any time.** "Explain this" on a file, a folder, a route or a box of the map opens the explainer of the topic it belongs to, at that place.
+
+### 100.2 An explainer is a file, not a message
+
+The owner: "a new file". An explainer is a kind of document in Bastion, like a notebook (51, 60), not a chat.
+
+- **What it holds.** One topic, a set of scenes, and the flows that animate them. A scene is one drawing and one or two sentences. A flow is a list of steps over the drawing (100.4).
+- **Where it opens.** In the viewer (16), full screen, on the project's page, on the workspace card (44) and on the dashboard (66). On the phone, one scene at a time, swiped.
+- **Where it is kept.** In Bastion, for each project, as data, as the map of 72.5. A chat can link to an explainer, never hold it.
+- **Export.** On ask: a Markdown page with pictures into `docs/explain/`, for people who do not use Bastion. Not by default: pictures in git age (72.6).
+
+### 100.3 One visual language: shapes, colors and illustrations
+
+The owner asked for "a very pretty UI with shape and illustration". Pretty here means the same shapes everywhere, so a person learns them once.
+
+| Kind | Shape | Example |
+|---|---|---|
+| A device of the user | A phone or a browser window | The member's phone |
+| A server or functions | A rounded box with the language's color | Next.js on Vercel |
+| A database | A cylinder | Postgres |
+| A queue or a scheduled job | A pipe, or a box with a clock | The reminder of the day before |
+| An outside service | A cloud with a plain icon and the name, no logo | Payments (Stripe), Email |
+| Auth | A key for a secret, a badge for a session, a lock on a route | The session cookie |
+| Data that moves | A small card that travels on an arrow | The booking form, a token |
+
+- **Colors by place.** The lanes of 72.2: the user's device, the edge, the server, the data, the outside. The same colors in light and dark mode.
+- **Illustrations.** A small drawn set made for Bastion, one for each topic and each kind, plus SF Symbols on the Apple apps. Fixed, not generated: a generated image changes each time, invents text, and cannot be checked against the code.
+- **One grammar.** The same shapes in 72, in this section, in the plan as a graph (93) and on the canvas of agents (42).
+
+### 100.4 Animations: watch a request travel
+
+- **A dot that travels.** "Play" moves a dot along the arrows, one hop at a time: from the phone to the server, to the database, and back. Each hop lights up its box and shows its caption: "The server asks the database for the free courts of Tuesday."
+- **What it carries.** The data rides on the arrow as a small card: the form, the cookie, the row. A card that changes on the way changes in front of the person: the password becomes a hash before it reaches the database.
+- **Controls.** Play, pause, one step forward, one step back, and the speed. The arrow keys step, as the Compare page (56.3).
+- **Branches.** A step can fork: "The password is right" and "The password is wrong". The person picks the branch, or plays both, one after the other.
+- **Time.** When 72.3 measured the route, each hop shows its time in milliseconds, solid. Otherwise none, or an estimate drawn grey with its reason.
+- **Reduce Motion.** With the system setting on, the steps change with no movement.
+- **Made from data.** A flow is a list of steps: from, to, what it carries, the caption, the branch. The app animates it natively. The agent never makes a video.
+
+### 100.5 The topics
+
+For a web app, one explainer for each topic. Each one has one drawing and one flow of its main path. A topic the project does not have is not shown.
+
+| Topic | The drawing | The flow that plays |
+|---|---|---|
+| Overview | What runs where (72.2) | The main action, end to end |
+| Frontend | The pages, the shared parts, where state lives | A tap that changes the page |
+| Backend | The routes and the jobs | One route, from the request to the answer |
+| Data | The tables and their links | A row written, then read |
+| Authentication | The sign-up, the login, the session, who may do what | A login, then a call that needs it |
+| Outside services | Payments, email, files | A payment, with its webhook |
+| Deploy | From `git push` to the live app | A push that goes live |
+| Errors and logs | Where an error goes and who sees it | A request that fails |
+
+**Authentication, for the padel club of 72.9.**
+
+1. The member types an email on the phone. The card "email" travels to the server.
+2. The server sends a link by email (Email service). The arrow goes out, then comes back when the member taps the link.
+3. The server checks the link, then gives the phone a badge: a session cookie. The badge travels back and stays on the phone.
+4. The member books a court. The badge travels with the booking. The lock on `POST /api/bookings` opens.
+5. Branch: no badge, or an old one. The lock stays shut and the phone goes back to the login page.
+
+### 100.6 One architecture against another, in pictures
+
+- **Side by side, played at once.** Two drawings, and the same request plays in both at the same time. The one that takes more hops is seen to take more hops. What one adds is in the accent color, with its cost in one line, as 72.3: "B adds a Python server: one more deploy, one more language."
+- **For a project that exists: "What if".** Today's drawing, from the code (72.5), next to the one proposed. For example, "the API as functions" next to "one server that runs all the time", or "sessions in a cookie" next to "tokens in the app". It shows what changes: the boxes, the files touched (a count, with the list), one more deploy or one less, the cost of hosting (72.2). This brings forward question 7 of 72.10.
+- **Nothing changes by itself.** "Make this change" starts a workspace with the plan, on the owner's click only.
+
+### 100.7 Levels of understanding
+
+A slider on every explainer, four steps. The drawing and the words change together.
+
+| Level | For | The drawing | The words |
+|---|---|---|---|
+| 1. Everyone | A person who uses apps and has never built one | Few boxes: "the phone", "the server", "the booking book" | Pictures from daily life, no jargon |
+| 2. Builder | A person who builds with agents and reads a little code | The real boxes, named | The real names, each new word explained once |
+| 3. Developer | A person who writes code | The files and the routes on each box | Libraries, trade-offs, where each thing lives |
+| 4. Expert | A person who runs it in production | Every box split: the edge, the functions, the pool of connections | Times, limits, how it fails, with sources |
+
+- **The same step at two levels.** Step 3 of the login above. Level 1: "The server checks the link and gives the phone a pass, like a wristband at a festival. The phone shows it each time." Level 3: "`app/api/auth/callback/route.ts` checks the token of the link, makes a session row, and sets an `HttpOnly` cookie. `middleware.ts` reads it on each request."
+- **A word, tapped.** Any word of the field opens its meaning at the current level, in one or two sentences.
+- **The default level.** From the memory of the owner (32), for each topic. A person can be level 4 in data and level 2 in auth. Bastion asks once, at the first explainer, and then learns from the slider.
+- **Kept the same.** Only the level changes. The facts under it come from the same data, so level 1 never says something that level 4 contradicts.
+
+### 100.8 Comment and refine
+
+- **A comment on anything.** On a shape, an arrow, a step, a caption, as on a design file. Typed, or spoken (73).
+- **Three kinds, each answered differently.**
+  - *A question*: "Why is this here?" The answer goes under the comment. If the question comes back, it becomes a scene.
+  - *A correction*: "We use Resend, not SendGrid." The agent checks the code first. If the code agrees with the owner, the explainer is drawn again. If not, it says so: "The code still calls SendGrid in `lib/email.ts`."
+  - *Knowledge*: "Our members are often offline at the club." It is kept as a note of the project (59), and the explainers it changes are drawn again, for example a scene on what happens with no network.
+- **A new version each time.** The old one stays. "What changed" shows the drawing with the boxes added in green and the boxes removed struck out.
+
+### 100.9 Who makes them: an Explainer role, not a chat
+
+The owner asked for "an agent" or "a new file". Both: the file of 100.2, made by one role.
+
+- **One role, its own prompt.** The Explainer reads the code, `docs/STACK.md` (72.6) and the map (72.5). Its prompt is one of the prompts that the owner can change (28).
+- **It returns data, never a picture.** As 72.7: one fixed shape for the nodes, the arrows, the scenes, the captions at each level and the flows. A tool of the MCP server (38), `propose_explainer`, takes it.
+- **True to the code.** Each box points at a file or a source. A box with no file yet is marked "planned". After a merge, only the topics whose files changed are drawn again, with a cheap model (72.5).
+- **It never writes code.** "Make this change" (100.6) goes to a workspace.
+- **Only when opened.** An explainer is made the first time someone opens it, then kept fresh. A project where nobody opens one costs nothing.
+
+### 100.10 Where it shows
+
+- The start of a new project (72), with the three buttons of 100.1.
+- A tab "How it works" on the project's page, with one card for each topic.
+- The workspace card (44): the topics that the workspace changed, before and after.
+- The dashboard (66): "How it works" for each project, at a glance.
+- The phone: one scene at a time, swiped, with Play.
+
+### 100.11 Skip it
+
+The owner: "if they don't care, they just don't care". "Just pick for me" shows nothing and asks nothing. No nudge, no badge, no "you have not read". The tab stays, empty until opened.
+
+### 100.12 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The data shape: nodes, arrows, scenes, captions at four levels, flows | Engine, MCP server (38) |
+| 2 | The shapes of 100.3 and the drawing of a scene, shared with 72 and 93 | App |
+| 3 | The flows: Play, steps, branches, Reduce Motion | App |
+| 4 | The Explainer role and its prompt; the topics of 100.5 | Engine, prompt (28) |
+| 5 | The slider of levels and the words to tap | App, engine |
+| 6 | Comments and versions | App, engine |
+| 7 | "What if": two drawings played at once | App, engine |
+
+Native in SwiftUI on the Mac and the phone, as 72.7. No web view, no Mermaid, no video.
+
+### 100.13 What others do
+
+Checked on 23 Nov. The tools of 72.8 (DeepWiki, Code Wiki, Codemaps, Kiro, the C4 model) still apply.
+
+| Who | What they do | What we take |
+|---|---|---|
+| IcePanel, Flows | Steps of messages over a C4 diagram, played with a button, Back and Next, or the arrow keys. Steps can branch (one path or another) or run in parallel. A step can go to a flow at another C4 level | Flows played step by step over the drawing, with branches (100.4). IcePanel moves step to step; Bastion also moves the data on the arrow |
+| Eraser, AI diagrams | A diagram from a prompt or a code snippet, edited by hand or by another prompt. Comments on a diagram or a shape, which move with it, with @-mentions | Comments pinned to a shape (100.8), and a new version from a prompt |
+| NotebookLM, Video Overviews (29 July 2025) | Narrated slides made from the person's own documents, with visuals pulled from them. The person sets the topic, the goals and the audience | Explaining from the person's own material, steered by who reads. Not a video: Bastion stays live and checked against the code |
+| Google, Learn Your Way (16 Sep 2025) | A textbook re-leveled to the learner's grade, with examples from their interests, as text, slides, audio, mind maps and quizzes. In Google's study of 60 students, 78 % against 67 % on a test 3 to 5 days later | Levels (100.7), and examples from the person's own world: here, their own project |
+| Claude Code, output styles | "Explanatory" adds insights on choices. "Learning" leaves one `TODO(human)` | Already in 72.4 |
+
+**What nobody does.** Explainers of one project's own architecture that are animated (the data travels on the drawing), at four levels with the same facts under each, with comments that the agent checks against the code before it redraws, and kept true after each merge. And the same request played on two architectures at once, for a project that already exists.
+
+Sources:
+
+- [IcePanel: Flows](https://docs.icepanel.io/features/flows)
+- [Eraser: AI diagrams](https://docs.eraser.io/ai-diagrams), [Eraser: comments](https://docs.eraser.io/comments)
+- [Google: NotebookLM Video Overviews](https://blog.google/technology/google-labs/notebooklm-video-overviews-studio-upgrades/)
+- [Google Research: Learn Your Way](https://research.google/blog/learn-your-way-reimagining-textbooks-with-generative-ai/)
+- [Claude Code: output styles](https://code.claude.com/docs/en/output-styles)
+
+### 100.14 Open questions, each with a proposal
+
+1. One section with 72, or two? Proposed: two. 72 chooses the stack once. 100 explains the app for its whole life. 72.4 and 72.5 point here.
+2. How many levels? Proposed: four, on a slider. Fewer cannot reach both a person who never built an app and an expert.
+3. Who decides the level? Proposed: the owner's memory (32) for each topic, asked once, then learned from the slider.
+4. Kept in Bastion or in the repo? Proposed: in Bastion, with a Markdown export on ask (100.2).
+5. Drawn by the app or by a library in a web view? Proposed: by the app, natively, as 72.7, so the Mac and the phone match and no web dependency comes in.
+6. Made up front or when opened? Proposed: when opened, then kept fresh after each merge. It saves the model's cost on projects nobody looks at.
+7. For other people too, not only the owner? Proposed: yes. Every user of Bastion who builds with agents and is not an engineer is who this is for, as the voice agent (73).
+
+### 100.15 Status
+
+Idea only. Not started. Not in PLAN.md. No explainer, no animation, no level slider and no comments exist yet. Hyper important, by the owner's word.
 
 ## 101. Every point of a voice note done: a numbered list that the agent works through to the end, and a check of each point by the agent above it (23 Nov)
 
@@ -9661,6 +10061,9 @@ Sources: [Anthropic: effective harnesses for long-running agents](https://anthro
 - Idea added 23 Nov, idea only and not started: 97, a level for each workspace: the owner keeps it and Chief only reads it, Chief drafts the messages, or Chief steers it and brings back only the result. Not in PLAN.md. It was 80 in PR #106; 80 went to the spare Macs (PR #105), 81 to 96 are taken or held by other workspaces (96 is PR #119), so it took 97. 97 points at 5, 5.2, 5.3, 5.4, 5.7, 7.1, 7.2, 7.3, 7.4, 23, 30, 32, 35, 37, 45, 69 and 93. One sentence in 5.2 and one in 7.3 point at 97, and the two mentions of PR #106 in 93 now say 97. "Still to do for this list" moved from 95 to 98.
 - Idea added 23 Nov, idea only and not started: 82, "Needs you" as a workbench: the card on the right is a draft that the owner fills (text, voice notes, pins, files, a talk with Chief), sent with one Send at the top right; PRs from GitHub as items, with their message, files, a visual and the running server; and a visual for each item, made as data by plain code, the agent or one small call (83). Not in PLAN.md. 82 points at 5, 8, 30, 35, 41, 56 and 73. One sentence in section 30 points at 82.
 - Idea added 23 Nov, idea only and not started: 83, small calls: one structured answer from a small model, the same through Claude Code (`--json-schema`), Codex (`--output-schema`) and OpenCode (to check); a chat's title from its first message, and a summary at the top right of the chat after every 3 messages of the owner. Not in PLAN.md. 83 points at 5.2, 30, 44, 82 and ARCHITECTURE.md 19 and 21. 82.7 now makes its visuals with it, not with Chief. One sentence in 5.2 points at 83.
+- Idea added 23 Nov (asked 21 Nov), idea only and not started: 99, three levels of agent: the agent of a chat, an agent of each workspace over its chats, and Chief over everything, and talking to just one workspace. Not in PLAN.md. 98 was "Still to do for this list", so 99 was the next free number. 99 points at 5, 5.2, 5.3, 5.4, 5.5, 5.8.4, 5.8.5, 7.1, 7.2, 7.3, 30, 32, 35, 37, 45, 73, 93 and 97. One sentence in 7.2 and one in 97.7 point at 99. "Still to do for this list" moved from 98 to 100; PR #132 then took 101 and moved it to 102.
 - Idea added 23 Nov, idea only and not started: 101, every point of a voice note done: the owner's recorded feedback becomes a numbered list with the owner's words, the engine keeps it in the agent's context and pushes the agent until every point is marked with its proof, then the agent above it checks each point in a fresh context and sends the misses back, up to 3 rounds. Not in PLAN.md. 98 was this list; 99 and 100 are held by PR #122 and PR #123, not merged yet, so it took 101. 101 points at 5.2, 5.3, 7.2, 30, 30.4, 33, 52, 73, 83, 93 and 99, and at CONTRACTS-3.md 16.4 and CONTRACTS-11.md. One sentence in 93.7 points at 101. "Still to do for this list" moved from 98 to 102.
 - Added and built on 23 Nov: 96, the order of the Claude accounts: skip a full account until its reset, and move chats back to the first account after it. Not in PLAN.md; its rule is CONTRACTS-6.md 9.3. 96 points at 23, 79.1 and 79.8, at ARCHITECTURE.md 8, 15 and 21, and at CONTRACTS-6.md 9.1 and 9.2. One sentence in 23.2 point 2 points at 96. 85 to 95 are held by other sections and PRs. 97 to 101 are held by other sections; "Still to do for this list" stays at 102.
 - Idea added 23 Nov, idea only and not started: 74.7, a local voice stack on the Mac: Hugging Face's speech-to-speech pipeline with a Qwen model on MLX, as a free and private alternative to ElevenLabs, with what came out in November and the speed of each model on an M1 Max with 64 GB. Not in PLAN.md. A subsection of 74, so no new number. 74.7 points at 73.2, 74.1, 74.3, 74.5, 74.6 and note 42. One sentence in 74.1 points at 74.7.
+- Idea added 23 Nov, from the owner's voice message of 21 Nov, idea only and not started, hyper important: 100, explainers of a project's stack and architecture in pictures and animations, at four levels of understanding, in a file that the owner comments on, made by an Explainer role that returns data. Not in PLAN.md. It builds on 72 and adds what 72 lacks: animation, levels, comments, and explainers for the whole life of the project. 99 is held by PR #122, the levels of agents, written the same day from the same message. 100 points at 16, 28, 32, 38, 42, 44, 51, 56, 59, 60, 66, 70, 72, 73, 93 and 94. One sentence in 72.4 and one in 72.5 point at 100, and question 7 of 72.10 points at 100.6. "Still to do for this list" stays at 102, where PR #132 moved it.
+- Idea added 21 Nov, written again on develop on 23 Nov, idea only and not started: 71, feedback from the users of an app built with the SDK, sorted by an agent and ranked on the dashboard by effort and impact. Not in PLAN.md. It was PR #92, which targets main; this copy targets develop, where 71 was kept free for it. 71 points at 17.6, 39, 39.2, 40, 43, 65 and 66. One sentence in 39 and one in 66 point at 71. "Still to do for this list" stays at 102.
