@@ -44,8 +44,8 @@ use pitwall_agent::mcp_client::{McpClient, McpClientError, McpTransport, ServerE
 use pitwall_agent::tools::assign_hub_names;
 use pitwall_core::limits::{
     AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, MCP_COMMAND_ARG_MAX_BYTES, MCP_COMMAND_ARGS_MAX, MCP_ENV_MAX,
-    MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX, MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES, MCP_URL_MAX_BYTES,
-    OAUTH_REFRESH_EARLY, SECRET_MAX_BYTES,
+    MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX, MCP_SECRET_LINE_MIN_BYTES, MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES,
+    MCP_URL_MAX_BYTES, OAUTH_REFRESH_EARLY, SECRET_MAX_BYTES,
 };
 use pitwall_core::{EngineError, Secret};
 use pitwall_net::mcp_http::{HttpError, HttpTransport, HttpWaits, LoginHeader, TokenSource};
@@ -109,7 +109,8 @@ pub(crate) struct Servers {
     /// One list of the snapshot at a time, so an older list never replaces a newer one.
     publishing: Mutex<()>,
     /// One change of what a server trusts at a time (6.1): `upsert_mcp_server`
-    /// from its checks to its write (with the secrets that it removes), and
+    /// from its checks to its write (with the secrets that it removes),
+    /// `set_mcp_secret` from its read of the row to its write, and
     /// `finish_mcp_login` from its last check of the row to its secrets. So no
     /// write of another connection comes between a check and what it allows.
     trust: tokio::sync::Mutex<()>,
@@ -608,9 +609,10 @@ impl Engine {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => tracing::warn!(%error, server = %row.name, "the folder of a removed server was not removed"),
         }
-        let list = self.server_list(self.inner.secrets.get())?;
         {
+            // The list is made under the lock: a state published meanwhile is in it.
             let _one = self.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+            let list = self.server_list(self.inner.secrets.get())?;
             self.registry().publish(|snapshot| {
                 snapshot.mcp_servers = list;
                 Some(Event::McpServerRemoved(pb::Removed { id: server_id.to_string() }))
@@ -625,6 +627,10 @@ impl Engine {
     /// `INVALID_ARGUMENT`. An empty value removes the slot. A running server
     /// connects again.
     pub(crate) async fn set_mcp_secret(&self, set: pb::SetMcpSecret) -> Result<(), EngineError> {
+        // From the read of the row to the write: an upsert that points the
+        // server elsewhere comes whole before or after, so no header of the
+        // old site and no `env:` value of the old program is kept for it.
+        let trust = self.inner.servers.trust.lock().await;
         let row = self
             .store(|s| s.mcp_server(&set.server_id))?
             .ok_or_else(|| EngineError::not_found(format!("no server {}", set.server_id)))?;
@@ -653,6 +659,7 @@ impl Engine {
         } else {
             secrets.put(&row.server_id, slot, &Secret::new(set.value)).await?;
         }
+        drop(trust);
         if row.enabled {
             let memory = self.tool_memory().await?;
             self.inner.servers.ensure(&row.server_id, &row.name);
@@ -1721,6 +1728,7 @@ async fn open_log(path: &Path, truncate: bool) -> std::io::Result<tokio::fs::Fil
 /// replaced, each line cut at `AGENT_STDERR_LINE_MAX` (6.2 rule 4). At most
 /// a line and `SECRET_MAX_BYTES` are held in memory.
 async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hidden: Vec<Secret>) {
+    let hidden = with_lines(hidden);
     let keep = AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES;
     let mut reader = BufReader::new(stderr);
     let mut line: Vec<u8> = Vec::new();
@@ -1755,6 +1763,22 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
     if !line.is_empty() {
         emit(&mut log, &mut tail, &mut line, &mut end, &hidden).await;
     }
+}
+
+/// The secrets, and each line of a secret with line breaks (a PEM key):
+/// `stderr.log` is read in lines, so no line holds such a secret whole. A
+/// line shorter than `MCP_SECRET_LINE_MIN_BYTES` stays out: it would hide
+/// ordinary text.
+fn with_lines(secrets: Vec<Secret>) -> Vec<Secret> {
+    let lines: Vec<Secret> = secrets
+        .iter()
+        .filter(|secret| secret.expose().contains('\n'))
+        .flat_map(|secret| secret.expose().lines())
+        .map(str::trim)
+        .filter(|line| line.len() >= MCP_SECRET_LINE_MIN_BYTES)
+        .map(|line| Secret::new(line.to_string()))
+        .collect();
+    secrets.into_iter().chain(lines).collect()
 }
 
 /// Writes one line, its secrets replaced and cut; `read_end` becomes the
@@ -2063,6 +2087,22 @@ mod tests {
         assert_eq!(redact(b"abcdef", b"plain", &hidden), b"plain".to_vec());
     }
 
+    /// Brief "chats", item 3: each line of a secret with line breaks is
+    /// hidden, its spaces and `\r` trimmed; a short line is not, so the
+    /// text around it stays.
+    #[test]
+    fn fix_chats_each_long_line_of_a_secret_is_hidden() {
+        let hidden = with_lines(vec![
+            Secret::new("one-long-line\r\nend\n  second-long-line  \n".to_string()),
+            Secret::new("plain-token".to_string()),
+        ]);
+        let shown = |line: &str| String::from_utf8(redact(b"", line.as_bytes(), &hidden)).expect("UTF-8");
+        assert_eq!(shown("key one-long-line\r"), "key <secret>\r");
+        assert_eq!(shown("second-long-line"), "<secret>");
+        assert_eq!(shown("the end of plain-token"), "the end of <secret>");
+        assert_eq!(hidden.len(), 4);
+    }
+
     /// Code check 3, finding 9: a line full of one secret is kept up to
     /// `AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES`, so its last copy there is
     /// cut and never matches. The old code wrote the text cut at the limit
@@ -2086,6 +2126,122 @@ mod tests {
             redact(b"", plain.as_bytes(), &hidden),
             plain.as_bytes()[..AGENT_STDERR_LINE_MAX].to_vec()
         );
+    }
+
+    /// An engine on a temp root, with no tools.
+    async fn engine(dir: &Path) -> Engine {
+        let paths = pitwall_core::Paths::new(dir.join("root"));
+        std::fs::create_dir_all(dir.join("root/state")).expect("state");
+        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = pitwall_term::registry::RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = pitwall_term::registry::Registry::load(options).await.expect("the registry");
+        Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine")
+    }
+
+    /// A stdio server that is off, so no runner starts.
+    fn off_server(name: &str, env: &[&str]) -> pb::McpServer {
+        pb::McpServer {
+            server_id: pitwall_protocol::ids::new_id(),
+            name: name.into(),
+            transport: pb::McpTransport::Stdio as i32,
+            command: vec!["/bin/cat".into()],
+            env_names: env.iter().map(|e| e.to_string()).collect(),
+            auth: pb::McpAuth::None as i32,
+            enabled: false,
+            ..Default::default()
+        }
+    }
+
+    /// Brief "chats", item 1: `set_mcp_secret` checks its slot against the
+    /// row that it reads under `trust`, so an upsert that holds `trust`
+    /// (here: the test, which changes the row meanwhile) comes whole before
+    /// or after it. The old code wrote `env:A` for a row that no longer
+    /// takes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix_chats_a_secret_is_checked_against_the_row_under_trust() {
+        let dir = tempfile::Builder::new().prefix("pwfc1").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let server = off_server("one", &["A"]);
+        engine
+            .upsert_mcp_server(pb::UpsertMcpServer {
+                server: Some(server.clone()),
+            })
+            .await
+            .expect("made");
+        let trust = engine.inner.servers.trust.lock().await;
+        let set = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = server.server_id.clone();
+            async move {
+                engine
+                    .set_mcp_secret(pb::SetMcpSecret {
+                        server_id,
+                        slot: "env:A".into(),
+                        value: "value".into(),
+                    })
+                    .await
+            }
+        });
+        // Time for the old code to read the row, check it and write.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut row = engine.store(|s| s.mcp_server(&server.server_id)).expect("read").expect("the row");
+        row.env_names = vec!["B".into()];
+        engine.store(|s| s.upsert_mcp_server(&row, false, now_ms())).expect("written");
+        drop(trust);
+        let refused = set.await.expect("the task").expect_err("env:A is not a slot of the row of now");
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        let slots = engine.secrets().await.expect("secrets").slots(&server.server_id);
+        assert!(slots.is_empty(), "{slots:?}");
+        engine.stop_agents().await;
+    }
+
+    /// Brief "chats", item 2: `remove_mcp_server` makes the list of the
+    /// snapshot under `publishing`, so a state written meanwhile (here: by
+    /// the test, which holds `publishing`) is not put back to an older one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)] // The test holds `publishing` on purpose while the remove waits for it.
+    async fn fix_chats_a_remove_publishes_the_states_of_now() {
+        let dir = tempfile::Builder::new().prefix("pwfc2").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let (gone, stays) = (off_server("gone", &[]), off_server("stays", &[]));
+        for server in [&gone, &stays] {
+            engine
+                .upsert_mcp_server(pb::UpsertMcpServer {
+                    server: Some(server.clone()),
+                })
+                .await
+                .expect("made");
+        }
+        let publishing = engine.inner.servers.publishing.lock().unwrap_or_else(PoisonError::into_inner);
+        let remove = tokio::spawn({
+            let engine = engine.clone();
+            let server_id = gone.server_id.clone();
+            async move { engine.remove_mcp_server(&server_id).await }
+        });
+        // Time for the old code to make its list before it waits.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if let Some(entry) = engine.inner.servers.entries().get_mut(&stays.server_id) {
+            entry.state = State::Failed;
+            entry.error = SERVER_STOPPED.to_string();
+        }
+        drop(publishing);
+        remove.await.expect("the task").expect("removed");
+        let snapshot = engine.registry().host_snapshot();
+        let listed: Vec<(&str, i32)> = snapshot.mcp_servers.iter().map(|s| (s.name.as_str(), s.state)).collect();
+        assert_eq!(listed, [("stays", State::Failed as i32)]);
+        engine.stop_agents().await;
     }
 
     #[test]

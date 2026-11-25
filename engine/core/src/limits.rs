@@ -1237,3 +1237,9 @@ pub const INVENTORY_STATUS_EVERY: Duration = Duration::from_secs(1);
 /// example when the engine has no file handle left: it goes on accepting
 /// after it, and does not spin.
 pub const ACCEPT_RETRY_WAIT: Duration = Duration::from_millis(100);
+
+// Fix wave, brief "chats".
+
+/// A line of a secret with line breaks (a PEM key) shorter than this is not
+/// hidden on its own in `stderr.log`: it would hide ordinary text.
+pub const MCP_SECRET_LINE_MIN_BYTES: usize = 8;
