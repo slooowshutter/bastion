@@ -137,16 +137,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::codex::wire::{self, ApprovalKind};
-use crate::decode::DecodeError;
+use crate::decode::{DecodeError, capability};
 use crate::decoder_core::{
     Events, LimitTurn, Limits, agent_cancelled, approval_asked, close_turn, item_completed, item_started, load_state, not_supported,
     notice, object_of, session_state, tool_item,
 };
+use crate::hub;
 use crate::journal::{RecordRef, Source};
 use crate::notes_events::{
     self, AgentApproval, CUT_INPUT, NoteState, OpenTurn, bound, cut_text, get_str, get_u64, input_json_of, make, raw_event,
 };
 use crate::rpc::{self, Shape};
+use crate::tools::{CODEX_APPLY_PATCH, CODEX_SHELL};
 
 /// Changes when the same records can give other stored events
 /// (CONTRACTS-5.md 4.4).
@@ -520,10 +522,16 @@ impl Decoder {
             permission_mode,
             tools: Vec::new(),
             commands: Vec::new(),
-            capabilities: ["images", "model_list", "effort", "account", "limits"]
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect(),
+            capabilities: [
+                capability::IMAGES,
+                capability::MODEL_LIST,
+                capability::EFFORT,
+                capability::ACCOUNT,
+                capability::LIMITS,
+            ]
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
         };
         let turn_id = self.state.turn_id();
         let mut events = vec![make(ts_ms, &turn_id, "", raw_ref, Body::SessionStarted(started))];
@@ -674,7 +682,7 @@ impl Decoder {
                 let title = if known {
                     self.call_field(&item_id, |call| call.title.clone()).unwrap_or_default()
                 } else {
-                    "shell".to_string()
+                    CODEX_SHELL.name.to_string()
                 };
                 let input = serde_json::json!({
                     "command": get_str(params, "command"),
@@ -683,7 +691,7 @@ impl Decoder {
                 let (input_json, input_cut) = input_json_of(&input);
                 (
                     item_id,
-                    "shell".to_string(),
+                    CODEX_SHELL.name.to_string(),
                     title,
                     get_str(params, "reason").to_string(),
                     input_json,
@@ -697,7 +705,7 @@ impl Decoder {
                 let title = if known {
                     self.call_field(&item_id, |call| call.title.clone()).unwrap_or_default()
                 } else {
-                    "apply_patch".to_string()
+                    CODEX_APPLY_PATCH.name.to_string()
                 };
                 let input_json = if known {
                     self.call_field(&item_id, |call| call.changes.clone())
@@ -711,7 +719,7 @@ impl Decoder {
                 let input_cut = input_json == CUT_INPUT;
                 (
                     item_id,
-                    "apply_patch".to_string(),
+                    CODEX_APPLY_PATCH.name.to_string(),
                     title,
                     get_str(params, "reason").to_string(),
                     input_json,
@@ -869,16 +877,16 @@ impl Decoder {
         let turn_id = self.state.turn_id();
         let (name, kind, title, changes, server, output) = match item_type {
             "commandExecution" => (
-                "shell".to_string(),
-                pb::ToolKind::Execute as i32,
+                CODEX_SHELL.name.to_string(),
+                CODEX_SHELL.kind as i32,
                 command_title(item),
                 None,
                 String::new(),
                 get_str(item, "aggregatedOutput").to_string(),
             ),
             "fileChange" => (
-                "apply_patch".to_string(),
-                pb::ToolKind::Edit as i32,
+                CODEX_APPLY_PATCH.name.to_string(),
+                CODEX_APPLY_PATCH.kind as i32,
                 file_change_title(item.get("changes")),
                 Some(changes_value(item.get("changes"))),
                 String::new(),
@@ -1084,7 +1092,7 @@ impl Decoder {
     fn frame_mcp_startup(&mut self, params: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
         let name = get_str(params, "name");
         let status = get_str(params, "status");
-        if name == "pitwall" && status == "failed" {
+        if name == hub::SERVER_NAME && status == "failed" {
             return vec![make(
                 ts_ms,
                 &self.state.turn_id(),

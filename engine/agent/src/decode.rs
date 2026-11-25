@@ -6,12 +6,18 @@
 //! journal, and `decoder_version` for `chat_turn.decoder_version` and the
 //! epoch of the `session:` stream. Nothing else in the engine looks at the
 //! kind of a decoder.
+//!
+//! What differs from one kind to another is one row of `AGENTS`: its name,
+//! its decoder and that decoder's version, the rule of what is journaled,
+//! the family of its built-in tools, and whether its turns end at a usage
+//! limit.
 
 use pitwall_protocol::pb;
 use serde_json::Value;
 
-use crate::claude::decode::LimitTurn;
+pub use crate::decoder_core::LimitTurn;
 use crate::journal::{RecordRef, Source};
+use crate::tools::Family;
 use crate::{acp, claude, codex};
 
 /// The kind of an agent: it chooses the driver and the decoder.
@@ -23,25 +29,98 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    /// Its row of `AGENTS`.
+    pub fn spec(self) -> &'static AgentSpec {
+        // The rows are in the order of the kinds (a test checks it).
+        &AGENTS[self as usize]
+    }
+
     /// The text form: `claude`, `codex` or `acp`. It is the column
     /// `limit_sample.agent` and `AgentAccount.agent` (CONTRACTS-5.md 12.1, 13.1).
     pub fn name(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Acp => "acp",
-        }
+        self.spec().name
     }
 
     /// The kind of a text form. `None` for any other text.
     pub fn from_name(name: &str) -> Option<AgentKind> {
-        match name {
-            "claude" => Some(AgentKind::Claude),
-            "codex" => Some(AgentKind::Codex),
-            "acp" => Some(AgentKind::Acp),
-            _ => None,
-        }
+        AGENTS.iter().find(|spec| spec.name == name).map(|spec| spec.kind)
     }
+
+    /// The family of the built-in tools of an entry of this kind and
+    /// `flavor` (CONTRACTS-4.md section 1). `None` for an ACP agent that is
+    /// not OpenCode.
+    pub fn family(self, flavor: &str) -> Option<Family> {
+        let spec = self.spec();
+        (spec.flavor.is_empty() || spec.flavor == flavor).then_some(spec.family)
+    }
+}
+
+/// One kind of agent: what the engine knows of a kind by its kind.
+#[derive(Debug)]
+pub struct AgentSpec {
+    pub kind: AgentKind,
+    /// The text form of the kind (`AgentKind::name`).
+    pub name: &'static str,
+    /// The `DECODER_VERSION` of its decoder (CONTRACTS-5.md 4.4).
+    pub decoder_version: u32,
+    /// Its turns can end at a usage limit (CONTRACTS-6.md 9.2,
+    /// CONTRACTS-5.md 12.4): its decoder gives `limit_turn`.
+    pub limits: bool,
+    /// The family of its built-in tools, for an entry of the flavor
+    /// `flavor`, or of every flavor when `flavor` is empty.
+    pub family: Family,
+    pub flavor: &'static str,
+    /// False for a line of the agent that the journal does not keep.
+    journaled: fn(&[u8]) -> bool,
+    new: fn() -> Box<dyn KindDecoder>,
+    from_state: fn(&str) -> Result<Box<dyn KindDecoder>, DecodeError>,
+}
+
+/// The kinds of agent, one row each, in the order of `AgentKind`.
+pub static AGENTS: [AgentSpec; 3] = [
+    AgentSpec {
+        kind: AgentKind::Claude,
+        name: "claude",
+        decoder_version: claude::decode::DECODER_VERSION,
+        limits: true,
+        family: Family::Claude,
+        flavor: "",
+        journaled: claude_journaled,
+        new: || Box::new(claude::decode::Decoder::new()),
+        from_state: |state| Ok(Box::new(claude::decode::Decoder::from_state(state)?)),
+    },
+    AgentSpec {
+        kind: AgentKind::Codex,
+        name: "codex",
+        decoder_version: codex::decode::DECODER_VERSION,
+        limits: true,
+        family: Family::Codex,
+        flavor: "",
+        journaled: codex_journaled,
+        new: || Box::new(codex::decode::Decoder::new()),
+        from_state: |state| Ok(Box::new(codex::decode::Decoder::from_state(state)?)),
+    },
+    AgentSpec {
+        kind: AgentKind::Acp,
+        name: "acp",
+        decoder_version: acp::decode::DECODER_VERSION,
+        limits: false,
+        family: Family::OpenCode,
+        flavor: "opencode",
+        // Every line of an ACP agent is journaled.
+        journaled: |_| true,
+        new: || Box::new(acp::decode::Decoder::new()),
+        from_state: |state| Ok(Box::new(acp::decode::Decoder::from_state(state)?)),
+    },
+];
+
+/// The names of the capabilities of a session (CONTRACTS-5.md 3.6).
+pub mod capability {
+    pub const IMAGES: &str = "images";
+    pub const MODEL_LIST: &str = "model_list";
+    pub const EFFORT: &str = "effort";
+    pub const ACCOUNT: &str = "account";
+    pub const LIMITS: &str = "limits";
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -56,11 +135,37 @@ pub enum DecodeError {
 
 /// The `DECODER_VERSION` of the decoder of a kind (CONTRACTS-5.md 4.4).
 pub fn decoder_version(kind: AgentKind) -> u32 {
-    match kind {
-        AgentKind::Claude => claude::decode::DECODER_VERSION,
-        AgentKind::Codex => codex::decode::DECODER_VERSION,
-        AgentKind::Acp => acp::decode::DECODER_VERSION,
-    }
+    kind.spec().decoder_version
+}
+
+/// False for a line of the agent that the journal does not keep, true for
+/// every other record (CONTRACTS-5.md 4.2, CONTRACTS-3.md 2.2 rule 7).
+///
+/// - `claude`: a `stream_event` frame, read exactly as part 3 read it (see
+///   `ClaudeHead`).
+/// - `codex`: a notification (a text `method`, no `id`) with a method of
+///   the table of 4.2, or one that starts with `thread/realtime/`.
+/// - `acp`: none.
+pub fn journaled(kind: AgentKind, source: Source, payload: &[u8]) -> bool {
+    source != Source::Agent || (kind.spec().journaled)(payload)
+}
+
+fn claude_journaled(payload: &[u8]) -> bool {
+    serde_json::from_slice::<ClaudeHead>(payload).map_or(true, |head| head.kind != "stream_event")
+}
+
+fn codex_journaled(payload: &[u8]) -> bool {
+    let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(payload) else {
+        return true;
+    };
+    let method = match message.get("method") {
+        Some(Value::String(method)) if !message.contains_key("id") => method.as_str(),
+        _ => return true,
+    };
+    !CODEX_PARTIAL.iter().any(|partial| match partial.strip_suffix('/') {
+        Some(_) => method.starts_with(partial),
+        None => method == *partial,
+    })
 }
 
 /// The methods of the Codex notifications that are not journaled: the
@@ -80,37 +185,6 @@ const CODEX_PARTIAL: [&str; 13] = [
     "process/outputDelta",
     "thread/realtime/",
 ];
-
-/// False for a line of the agent that the journal does not keep, true for
-/// every other record (CONTRACTS-5.md 4.2, CONTRACTS-3.md 2.2 rule 7).
-///
-/// - `claude`: a `stream_event` frame, read exactly as part 3 read it (see
-///   `ClaudeHead`).
-/// - `codex`: a notification (a text `method`, no `id`) with a method of
-///   the table of 4.2, or one that starts with `thread/realtime/`.
-/// - `acp`: none.
-pub fn journaled(kind: AgentKind, source: Source, payload: &[u8]) -> bool {
-    if source != Source::Agent {
-        return true;
-    }
-    match kind {
-        AgentKind::Claude => serde_json::from_slice::<ClaudeHead>(payload).map_or(true, |head| head.kind != "stream_event"),
-        AgentKind::Codex => {
-            let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(payload) else {
-                return true;
-            };
-            let method = match message.get("method") {
-                Some(Value::String(method)) if !message.contains_key("id") => method.as_str(),
-                _ => return true,
-            };
-            !CODEX_PARTIAL.iter().any(|partial| match partial.strip_suffix('/') {
-                Some(_) => method.starts_with(partial),
-                None => method == *partial,
-            })
-        }
-        AgentKind::Acp => true,
-    }
-}
 
 /// The frame of Claude as the session manager of part 3 parsed it to decide
 /// what is journaled: a frame that does not parse into this form (a wrong
@@ -143,71 +217,98 @@ struct ClaudeHeadResponse {
     _subtype: String,
 }
 
+/// The decoder of one kind, as `AnyDecoder` holds it. Each kind's
+/// `Decoder` implements it with its own methods of the same names.
+pub(crate) trait KindDecoder: std::fmt::Debug + Send + Sync {
+    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent>;
+    fn state(&self) -> String;
+    /// `None` for a kind whose turns never end at a usage limit.
+    fn limit_turn(&self) -> Option<LimitTurn> {
+        None
+    }
+}
+
+impl KindDecoder for claude::decode::Decoder {
+    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        claude::decode::Decoder::push(self, source, ts_ms, payload, at)
+    }
+
+    fn state(&self) -> String {
+        claude::decode::Decoder::state(self)
+    }
+
+    fn limit_turn(&self) -> Option<LimitTurn> {
+        claude::decode::Decoder::limit_turn(self)
+    }
+}
+
+impl KindDecoder for codex::decode::Decoder {
+    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        codex::decode::Decoder::push(self, source, ts_ms, payload, at)
+    }
+
+    fn state(&self) -> String {
+        codex::decode::Decoder::state(self)
+    }
+
+    fn limit_turn(&self) -> Option<LimitTurn> {
+        codex::decode::Decoder::limit_turn(self)
+    }
+}
+
+impl KindDecoder for acp::decode::Decoder {
+    fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
+        acp::decode::Decoder::push(self, source, ts_ms, payload, at)
+    }
+
+    fn state(&self) -> String {
+        acp::decode::Decoder::state(self)
+    }
+}
+
 /// The decoder of one chat, of the kind of its agent.
-// One for each chat, never in a long list; and the decoders of Codex and
-// ACP are as large as the one of Claude once cards E51 and E52 build them.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
-pub enum AnyDecoder {
-    Claude(claude::decode::Decoder),
-    Codex(codex::decode::Decoder),
-    Acp(acp::decode::Decoder),
+pub struct AnyDecoder {
+    kind: AgentKind,
+    decoder: Box<dyn KindDecoder>,
 }
 
 impl AnyDecoder {
     /// A decoder at the start of a chat.
     pub fn new(kind: AgentKind) -> AnyDecoder {
-        match kind {
-            AgentKind::Claude => AnyDecoder::Claude(claude::decode::Decoder::new()),
-            AgentKind::Codex => AnyDecoder::Codex(codex::decode::Decoder::new()),
-            AgentKind::Acp => AnyDecoder::Acp(acp::decode::Decoder::new()),
+        AnyDecoder {
+            kind,
+            decoder: (kind.spec().new)(),
         }
     }
 
     /// A decoder of this kind from the text that `state` gave.
     pub fn from_state(kind: AgentKind, state: &str) -> Result<AnyDecoder, DecodeError> {
-        Ok(match kind {
-            AgentKind::Claude => AnyDecoder::Claude(claude::decode::Decoder::from_state(state)?),
-            AgentKind::Codex => AnyDecoder::Codex(codex::decode::Decoder::from_state(state)?),
-            AgentKind::Acp => AnyDecoder::Acp(acp::decode::Decoder::from_state(state)?),
+        Ok(AnyDecoder {
+            kind,
+            decoder: (kind.spec().from_state)(state)?,
         })
     }
 
     pub fn kind(&self) -> AgentKind {
-        match self {
-            AnyDecoder::Claude(_) => AgentKind::Claude,
-            AnyDecoder::Codex(_) => AgentKind::Codex,
-            AnyDecoder::Acp(_) => AgentKind::Acp,
-        }
+        self.kind
     }
 
     /// The state as one JSON text (CONTRACTS-3.md 5.1 rule 6).
     pub fn state(&self) -> String {
-        match self {
-            AnyDecoder::Claude(decoder) => decoder.state(),
-            AnyDecoder::Codex(decoder) => decoder.state(),
-            AnyDecoder::Acp(decoder) => decoder.state(),
-        }
+        self.decoder.state()
     }
 
     /// Takes one record and returns its events (CONTRACTS-3.md 5.1).
     pub fn push(&mut self, source: Source, ts_ms: u64, payload: &[u8], at: Option<RecordRef>) -> Vec<pb::AgentEvent> {
-        match self {
-            AnyDecoder::Claude(decoder) => decoder.push(source, ts_ms, payload, at),
-            AnyDecoder::Codex(decoder) => decoder.push(source, ts_ms, payload, at),
-            AnyDecoder::Acp(decoder) => decoder.push(source, ts_ms, payload, at),
-        }
+        self.decoder.push(source, ts_ms, payload, at)
     }
 
     /// The newest turn when it ended at a usage limit (CONTRACTS-6.md 9.2).
     /// Claude and Codex have the limit rule (12.4); an ACP agent never
     /// ends a turn at a limit and gives `None`.
     pub fn limit_turn(&self) -> Option<LimitTurn> {
-        match self {
-            AnyDecoder::Claude(decoder) => decoder.limit_turn(),
-            AnyDecoder::Codex(decoder) => decoder.limit_turn(),
-            AnyDecoder::Acp(_) => None,
-        }
+        self.decoder.limit_turn()
     }
 }
 
@@ -264,5 +365,61 @@ mod tests {
         ));
         assert!(journaled(AgentKind::Claude, Source::Agent, b"not json"));
         assert!(journaled(AgentKind::Acp, Source::Agent, frame));
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    use crate::notes;
+
+    #[test]
+    fn agent_the_table_is_in_the_order_of_the_kinds() {
+        for (place, spec) in AGENTS.iter().enumerate() {
+            assert_eq!(spec.kind as usize, place);
+            assert_eq!(spec.kind.spec().name, spec.name);
+        }
+    }
+
+    #[test]
+    fn agent_the_family_of_a_kind_and_its_flavor() {
+        assert_eq!(AgentKind::Claude.family(""), Some(Family::Claude));
+        assert_eq!(AgentKind::Codex.family("any"), Some(Family::Codex));
+        assert_eq!(AgentKind::Acp.family("opencode"), Some(Family::OpenCode));
+        assert_eq!(AgentKind::Acp.family(""), None);
+        assert_eq!(AgentKind::Acp.family("gemini"), None);
+        // `Family::of` reads the same table.
+        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Acp] {
+            for flavor in ["", "opencode", "gemini"] {
+                assert_eq!(Family::of(kind.name(), flavor), kind.family(flavor));
+            }
+        }
+        assert_eq!(Family::of("opencode", "opencode"), None);
+    }
+
+    #[test]
+    fn agent_limits_says_which_kinds_give_a_limit_turn() {
+        for spec in &AGENTS {
+            let mut decoder = AnyDecoder::new(spec.kind);
+            let at = Some(RecordRef { segment: 1, offset: 0 });
+            decoder.push(Source::Engine, 1, &notes::process(1, "v", false, "a"), at);
+            decoder.push(Source::Engine, 2, &notes::limit_wait(99), at);
+            assert_eq!(decoder.limit_turn().is_some(), spec.limits, "{}", spec.name);
+            assert_eq!(decoder.kind(), spec.kind);
+        }
+    }
+
+    #[test]
+    fn agent_each_kind_has_its_decoder_and_version() {
+        for spec in &AGENTS {
+            let state = AnyDecoder::new(spec.kind).state();
+            assert!(
+                state.starts_with(&format!("{{\"decoder_version\":{},", spec.decoder_version)),
+                "{state}"
+            );
+            assert_eq!(decoder_version(spec.kind), spec.decoder_version);
+            let again = AnyDecoder::from_state(spec.kind, &state).expect("the state loads");
+            assert_eq!(again.state(), state);
+        }
     }
 }

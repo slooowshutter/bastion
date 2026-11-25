@@ -44,9 +44,24 @@ pub struct HubContext {
     pub shared: Vec<String>,
 }
 
+/// The name of the hub, written once: `SERVER_NAME` and the two forms of
+/// the name of a hub tool are made of it at compile time.
+macro_rules! hub_name {
+    () => {
+        "pitwall"
+    };
+}
+
 /// The name of the MCP server of the hub. The agent names its tools
 /// `mcp__pitwall__<tool>`.
-pub const SERVER_NAME: &str = "pitwall";
+pub const SERVER_NAME: &str = hub_name!();
+
+/// What Claude and Codex call a hub tool: `mcp__pitwall__<tool>`.
+pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", hub_name!(), "__");
+
+/// What OpenCode calls a hub tool: `pitwall_<tool>` (CONTRACTS-4.md 10.4
+/// rule 2).
+pub const OPENCODE_TOOL_PREFIX: &str = concat!(hub_name!(), "_");
 
 /// The one tool of part 3 (section 16.4).
 const WORKSPACE_INFO: &str = "workspace_info";

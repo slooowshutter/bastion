@@ -18,11 +18,16 @@
 //!
 //! Pure: no I/O, no clock, no log. Nothing here panics.
 
+use crate::hub::SERVER_NAME;
 use crate::rpc::{self, Dialect};
 use crate::tools::Family;
 use pitwall_core::limits::HUB_CALL_MAX;
 use pitwall_protocol::pb;
 use serde_json::{Value, json};
+
+/// The name of the permission profile of a chat (5.7). The same word as
+/// the hub, and its own name.
+const PROFILE: &str = "pitwall";
 
 /// The compact JSON text of a value, with U+007F (DEL) written as
 /// `\u007f`: `serde_json` escapes a `"`, a `\` and the control characters
@@ -233,45 +238,22 @@ pub fn tool_flags(off: &[String]) -> Vec<String> {
     let mut result = Vec::new();
     push_flag(
         &mut result,
-        "mcp_servers.pitwall.tool_timeout_sec",
+        &format!("mcp_servers.{SERVER_NAME}.tool_timeout_sec"),
         &json_text(&json!(HUB_CALL_MAX.as_secs())),
     );
-    for tool in Family::Codex.builtins().iter().filter(|tool| off.iter().any(|name| name == *tool)) {
-        for (key, value) in off_flags(tool) {
-            push_flag(&mut result, key, &json_text(&value));
+    // The flags of each tool are in the table of the tools of Codex.
+    for tool in Family::Codex.tools().iter().filter(|tool| off.iter().any(|name| name == tool.name)) {
+        for (key, value) in tool.off {
+            push_flag(&mut result, key, value);
         }
     }
     result
 }
 
-/// The `-c` keys and values that turn off one built-in tool of Codex
-/// (CONTRACTS-4.md 10.5), in the order of 10.5. None for `apply_patch`: no
-/// flag turns it off, and it is locked (10.2 rule 4).
-fn off_flags(tool: &str) -> Vec<(&'static str, Value)> {
-    let off = |keys: &[&'static str]| -> Vec<(&'static str, Value)> { keys.iter().map(|key| (*key, json!(false))).collect() };
-    match tool {
-        // `unified_exec` gives the model a second command tool, `exec_command`.
-        "shell" => off(&["features.shell_tool", "features.unified_exec"]),
-        "web_search" => vec![("web_search", json!("disabled"))],
-        "view_image" => off(&["features.view_image"]),
-        "image_generation" => off(&["features.image_generation"]),
-        "browser_use" => off(&[
-            "features.browser_use",
-            "features.browser_use_external",
-            "features.browser_use_full_cdp_access",
-            "features.in_app_browser",
-        ]),
-        "computer_use" => off(&["features.computer_use"]),
-        "sleep_tool" => off(&["features.sleep_tool"]),
-        "tool_suggest" => off(&["features.tool_suggest"]),
-        _ => Vec::new(),
-    }
-}
-
 /// The arguments of `chat_args`, with `part4` (whole `-c` pairs) after
 /// entry 8.
 fn build_chat_args(args: &ChatArgs<'_>, part4: &[String]) -> Result<Vec<String>, ArgsError> {
-    if args.owner_servers.iter().any(|name| name == "pitwall") {
+    if args.owner_servers.iter().any(|name| name == SERVER_NAME) {
         return Err(ArgsError::HubName);
     }
     if let Some(bad) = args.owner_servers.iter().find(|name| !server_name_ok(name)) {
@@ -286,16 +268,20 @@ fn build_chat_args(args: &ChatArgs<'_>, part4: &[String]) -> Result<Vec<String>,
     for name in args.owner_servers {
         push_flag(&mut result, &format!("mcp_servers.{name}.enabled"), "false");
     }
-    push_flag(&mut result, "mcp_servers.pitwall.command", &json_string(args.tool));
+    push_flag(&mut result, &format!("mcp_servers.{SERVER_NAME}.command"), &json_string(args.tool));
     push_flag(
         &mut result,
-        "mcp_servers.pitwall.args",
+        &format!("mcp_servers.{SERVER_NAME}.args"),
         &json_text(&json!(["--root", args.root, "mcp", "--chat", args.chat_id])),
     );
     result.extend_from_slice(part4);
-    push_flag(&mut result, "permissions.pitwall.filesystem", &filesystem_table(args.profile));
-    push_flag(&mut result, "permissions.pitwall.network.enabled", "false");
-    push_flag(&mut result, "default_permissions", &json_string("pitwall"));
+    push_flag(
+        &mut result,
+        &format!("permissions.{PROFILE}.filesystem"),
+        &filesystem_table(args.profile),
+    );
+    push_flag(&mut result, &format!("permissions.{PROFILE}.network.enabled"), "false");
+    push_flag(&mut result, "default_permissions", &json_string(PROFILE));
     if !args.model_provider.is_empty() {
         push_flag(&mut result, "model_provider", &json_string(args.model_provider));
     }

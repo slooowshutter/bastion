@@ -111,6 +111,7 @@ use crate::journal::{RecordRef, Source};
 use crate::notes;
 pub use crate::notes_events::CUT_INPUT;
 use crate::notes_events::{self, NoteState, OpenTurn, bound, cut_text, get_str, get_u64, input_json_of, make, raw_event};
+use crate::tools::Family;
 
 /// Changes when the same records can give other stored events. It is the
 /// epoch of every `session:` stream (CONTRACTS-3.md section 11.2), and the
@@ -1117,18 +1118,13 @@ fn tool_result_output(content: Option<&Value>) -> String {
     }
 }
 
+/// The kind of a tool by its name: the table of Claude's tools, then an
+/// MCP tool by its prefix.
 fn tool_kind_for(name: &str) -> pb::ToolKind {
-    match name {
-        "Read" | "NotebookRead" => pb::ToolKind::Read,
-        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => pb::ToolKind::Edit,
-        "Glob" | "Grep" | "ToolSearch" => pb::ToolKind::Search,
-        "Bash" | "BashOutput" | "KillShell" => pb::ToolKind::Execute,
-        "WebFetch" | "WebSearch" => pb::ToolKind::Fetch,
-        "Task" | "Agent" => pb::ToolKind::Agent,
-        "AskUserQuestion" => pb::ToolKind::Question,
-        "ExitPlanMode" => pb::ToolKind::PlanExit,
-        _ if name.starts_with("mcp__") => pb::ToolKind::Mcp,
-        _ => pb::ToolKind::Other,
+    match Family::Claude.tool(name) {
+        Some(tool) => tool.kind,
+        None if name.starts_with("mcp__") => pb::ToolKind::Mcp,
+        None => pb::ToolKind::Other,
     }
 }
 

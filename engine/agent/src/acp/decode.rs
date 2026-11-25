@@ -139,11 +139,12 @@ use pitwall_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::decode::DecodeError;
+use crate::decode::{DecodeError, capability};
 use crate::decoder_core::{
     Events, approval_asked, close_turn, item_completed, item_started, load_state, not_supported, notice, object_of, session_state,
     tool_item,
 };
+use crate::hub::{MCP_TOOL_PREFIX, OPENCODE_TOOL_PREFIX};
 use crate::journal::{RecordRef, Source};
 #[cfg(test)]
 use crate::notes_events::CUT_INPUT;
@@ -339,17 +340,15 @@ impl Decoder {
 
     /// The capabilities of 3.6 that hold now, in their order.
     fn capabilities(&self) -> Vec<String> {
-        let mut caps = Vec::new();
-        if self.state.image {
-            caps.push("images".to_string());
-        }
-        if self.state.has_model {
-            caps.push("model_list".to_string());
-        }
-        if self.state.has_effort {
-            caps.push("effort".to_string());
-        }
-        caps
+        [
+            (self.state.image, capability::IMAGES),
+            (self.state.has_model, capability::MODEL_LIST),
+            (self.state.has_effort, capability::EFFORT),
+        ]
+        .into_iter()
+        .filter(|(holds, _)| *holds)
+        .map(|(_, name)| name.to_string())
+        .collect()
     }
 
     /// A `session_started` with the fields the decoder holds now and the
@@ -1086,8 +1085,8 @@ impl NoteState for State {
 /// The name and kind of a tool call: the `title` of the frame is the name,
 /// and `pitwall_` names the hub (8.3).
 fn name_kind(title: &str, acp_kind: &str) -> (String, pb::ToolKind) {
-    match title.strip_prefix("pitwall_") {
-        Some(rest) => (format!("mcp__pitwall__{rest}"), pb::ToolKind::Mcp),
+    match title.strip_prefix(OPENCODE_TOOL_PREFIX) {
+        Some(rest) => (format!("{MCP_TOOL_PREFIX}{rest}"), pb::ToolKind::Mcp),
         None => (title.to_string(), tool_kind(acp_kind)),
     }
 }
