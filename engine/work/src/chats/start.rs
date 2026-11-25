@@ -492,14 +492,17 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
             state.unfinished = Some(note.clone());
         }
         // A refused resume emptied the session of the agent of now, and its
-        // second note is missing (section 5 rule 2): the handoff is of the
-        // whole chat, as that note would say.
-        if note.to == state.row.agent && note.resume && state.row.native_session_id.is_empty() {
+        // second note is missing (section 5 rule 2): the next turn gets the
+        // whole chat, as that note would give it, also when a turn took the
+        // handoff of this one.
+        let whole = note.to == state.row.agent && note.resume && state.row.native_session_id.is_empty();
+        if whole {
             note.resume = false;
         }
         state.swap = Swap {
-            due: note.turns > 0 && !used,
+            due: whole || (note.turns > 0 && !used),
             note: Some((at, note)),
+            whole,
         };
     }
     state.had_process = had_process;
