@@ -89,6 +89,11 @@ enum Command {
         reply: oneshot::Sender<Result<SnapshotAt, EngineError>>,
     },
     Redraw,
+    /// Lines of the engine for the screen and the log, never for the program.
+    Note {
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<()>,
+    },
     Stop {
         reply: oneshot::Sender<ExitStatus>,
     },
@@ -173,7 +178,7 @@ impl TerminalSession {
 
         let pty = Pty::spawn(&spec)
             .map_err(|e| EngineError::new(ErrorCode::SpawnFailed, format!("{} did not start: {e}", spec.argv.join(" "))))?;
-        TerminalSession::launch(pty, log, screen, spec.cols, spec.rows, options)
+        TerminalSession::launch(pty, log, screen, spec.cols, spec.rows, options, true)
     }
 
     /// Takes over a terminal that lived through a stop of the engine
@@ -221,14 +226,16 @@ impl TerminalSession {
         })
         .await
         .map_err(log_error)?;
-        let session = TerminalSession::launch(pty, log, screen, cols, rows, options)?;
+        let session = TerminalSession::launch(pty, log, screen, cols, rows, options, false)?;
         if crashed {
             session.redraw().await;
         }
         Ok(session)
     }
 
-    /// The three tasks of a terminal, around a PTY that runs.
+    /// The three tasks of a terminal, around a PTY that runs. `fresh`: the
+    /// process is new and the cursor is at the start of a line, so the first
+    /// note goes above everything that the process writes.
     fn launch(
         pty: Pty,
         log: ByteLog,
@@ -236,6 +243,7 @@ impl TerminalSession {
         cols: u16,
         rows: u16,
         options: SessionOptions,
+        fresh: bool,
     ) -> Result<TerminalSession, EngineError> {
         let process = pty.identity();
         let master = pty.master().map_err(|e| EngineError::internal("the terminal handle", e))?;
@@ -299,6 +307,8 @@ impl TerminalSession {
             stop: Some(stop_tx),
             stop_waiters: Vec::new(),
             stopped: None,
+            under_note: fresh.then(Vec::new),
+            typed: !fresh,
         };
         tokio::spawn(core.run(reader, command_rx, exit_rx));
 
@@ -396,6 +406,25 @@ impl TerminalSession {
         self.ask(Command::Snapshot { reply }, answer).await?
     }
 
+    /// Writes lines of the engine on the screen and into the log, through the
+    /// path of the output of the process; the process never reads them
+    /// (CONTRACTS-16.md 3.3). `bytes` are whole lines: they end with a line
+    /// end. The note goes above what the process wrote since the last note,
+    /// until the first input, and above the line of the cursor after it: so
+    /// a prompt that waits is written again under the note, and never cuts
+    /// it. `INTERNAL` when the session is gone.
+    pub async fn note(&self, bytes: &[u8]) -> Result<(), EngineError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(
+            Command::Note {
+                bytes: bytes.to_vec(),
+                reply,
+            },
+            answer,
+        )
+        .await
+    }
+
     /// Changes the PTY size by one row and back, so that a full-screen
     /// program draws again (ARCHITECTURE.md section 6, item 6).
     pub async fn redraw(&self) {
@@ -441,6 +470,14 @@ struct Core {
     stop_waiters: Vec<oneshot::Sender<ExitStatus>>,
     /// Set by the clean stop.
     stopped: Option<ExitStatus>,
+    /// The output that a note goes above: everything since the last note
+    /// until the first input (the first prompt of a shell, also on two
+    /// lines), then only the line of the cursor. `None` when it is longer
+    /// than `OUTPUT_SLICE_BYTES`, or not known: a note then starts on a
+    /// new line.
+    under_note: Option<Vec<u8>>,
+    /// Input reached the process.
+    typed: bool,
 }
 
 impl Core {
@@ -547,11 +584,18 @@ impl Core {
         }
     }
 
-    /// Output of the PTY: answers go back at once, bytes for the log wait
-    /// for the window, and the first bytes after an idle time go out at once.
+    /// Output of the PTY.
     async fn output(&mut self, raw: &[u8]) {
+        self.keep_under_note(raw);
+        self.show(raw, true).await;
+    }
+
+    /// Bytes for the screen and the log: with `answer`, answers to the
+    /// queries go back to the process at once. Bytes for the log wait for
+    /// the window, and the first bytes after an idle time go out at once.
+    async fn show(&mut self, raw: &[u8], answer: bool) {
         let processed = self.screen.process(raw);
-        if !processed.replies.is_empty() {
+        if answer && !processed.replies.is_empty() {
             // A program that asks and never reads gets no more answers.
             if self.waiting.load(Ordering::Relaxed) <= limits::ANSWER_QUEUE_BYTES {
                 self.write(processed.replies);
@@ -566,6 +610,47 @@ impl Core {
             let title = self.screen.title().to_string();
             self.status.send_modify(|s| s.title = title);
         }
+    }
+
+    fn keep_under_note(&mut self, raw: &[u8]) {
+        let line_end = raw.iter().rposition(|byte| *byte == b'\n');
+        match (&mut self.under_note, line_end) {
+            (_, Some(at)) if self.typed => self.under_note = Some(raw[at + 1..].to_vec()),
+            (Some(under), _) => under.extend_from_slice(raw),
+            (None, _) => {}
+        }
+        if self
+            .under_note
+            .as_ref()
+            .is_some_and(|under| under.len() > limits::OUTPUT_SLICE_BYTES)
+        {
+            self.under_note = None;
+        }
+    }
+
+    /// A note of the engine. The output that it goes above is erased, from
+    /// the start of its first line, and written again after it, with no
+    /// answer to a query a second time. A cursor moved up by a line feed
+    /// counts; a line that wrapped does not, and stays above the note.
+    async fn note(&mut self, note: &[u8]) {
+        let bytes = match self.under_note.take() {
+            Some(under) if under.is_empty() => {
+                self.under_note = Some(under);
+                note.to_vec()
+            }
+            Some(under) => {
+                let lines = under.iter().filter(|byte| **byte == b'\n').count();
+                let up = if lines == 0 { String::new() } else { format!("\x1b[{lines}A") };
+                let bytes = [format!("\r{up}\x1b[J").as_bytes(), note, &under].concat();
+                self.under_note = Some(under);
+                bytes
+            }
+            None => {
+                self.under_note = Some(Vec::new());
+                [b"\r\n".as_slice(), note].concat()
+            }
+        };
+        self.show(&bytes, false).await;
     }
 
     /// Gives bytes to the writer and counts them as waiting.
@@ -630,9 +715,14 @@ impl Core {
                     ))
                 } else {
                     self.write(bytes);
+                    self.typed = true;
                     Ok(())
                 };
                 let _ = reply.send(result);
+            }
+            Command::Note { bytes, reply } => {
+                self.note(&bytes).await;
+                let _ = reply.send(());
             }
             Command::Resize { cols, rows, reply } => {
                 let range = limits::MIN_TERMINAL_SIZE..=limits::MAX_TERMINAL_SIZE;
